@@ -1,21 +1,25 @@
 :root {
-  color-scheme: dark;
-  --tg-color-paper: #0a0a0b;
-  --tg-color-surface: #151517;
-  --tg-color-surface-2: #1c1c1f;
-  --tg-color-ink: #f5f5f6;
-  --tg-color-muted: #a1a1a8;
-  --tg-color-subtle: #8a8a93;
-  --tg-color-rule: #262629;
-  --tg-color-rule-strong: #37373d;
-  --tg-color-accent: #f5483d;
-  --tg-color-accent-ink: #ff8b83;
-  --tg-color-accent-fill: #d63a2f;
-  --tg-color-accent-fill-hover: #c93025;
-  --tg-color-focus: #ff8b83;
-  --tg-font-display: "Bricolage Grotesque Variable", "Bricolage Grotesque", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", sans-serif;
-  --tg-font-body: var(--tg-font-display);
-  --tg-font-mono: "JetBrains Mono Variable", "JetBrains Mono", monospace;
+  color-scheme: light dark;
+  --tg-color-paper: #fafaf9;
+  --tg-color-surface: #ffffff;
+  --tg-color-surface-2: #f3f2ef;
+  --tg-color-ink: #111113;
+  --tg-color-muted: #4b4b53;
+  --tg-color-subtle: #666670;
+  --tg-color-rule: #e4e3de;
+  --tg-color-rule-strong: #cfcec7;
+  --tg-color-accent: #c83720;
+  --tg-color-accent-ink: #b22d18;
+  --tg-color-accent-fill: #c83720;
+  --tg-color-accent-fill-hover: #ae2c17;
+  --tg-color-accent-tint: rgba(200, 55, 32, 0.08);
+  --tg-color-focus: #c83720;
+  --tg-shadow-frame: 0 1px 2px rgba(17, 17, 19, 0.04), 0 16px 36px -20px rgba(17, 17, 19, 0.14);
+
+  --tg-font-display: "Bricolage Grotesque Variable", "Bricolage Grotesque", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Noto Sans JP", sans-serif;
+  --tg-font-body: "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Noto Sans JP", "Bricolage Grotesque Variable", system-ui, sans-serif;
+  --tg-font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
   --tg-space-xs: 4px;
   --tg-space-sm: 8px;
   --tg-space-md: 16px;
@@ -24,50 +28,38 @@
   --tg-space-2xl: 48px;
   --tg-space-3xl: 64px;
   --tg-space-4xl: 96px;
-  --tg-text-sm: .875rem;
+
+  --tg-text-xs: 0.75rem;
+  --tg-text-sm: 0.875rem;
   --tg-text-md: 1rem;
-  --tg-text-lg: 1.125rem;
-  --tg-text-xl: 1.5rem;
-  --tg-text-display: clamp(2.75rem, 5vw, 4rem);
-  --tg-ease-out: cubic-bezier(.2,.7,.2,1);
+  --tg-text-lg: 1.0625rem;
+  --tg-text-xl: 1.375rem;
+  --tg-text-display: clamp(1.85rem, 3.2vw, 2.75rem);
+
+  --tg-ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
   --tg-dur-short: 140ms;
   --tg-rule-thin: 1px;
-  --tg-radius-control: 999px;
-  --tg-radius-panel: 24px;
+  --tg-radius-control: 5px;
+  --tg-radius-panel: 8px;
+  --tg-radius-icon: 10px;
 }
 
-:root[data-theme="light"] {
-  color-scheme: light;
-  --tg-color-paper: #f7f7f8;
-  --tg-color-surface: #ffffff;
-  --tg-color-surface-2: #f1f1f3;
-  --tg-color-ink: #18181b;
-  --tg-color-muted: #66666f;
-  --tg-color-subtle: #6b6b74;
-  --tg-color-rule: #e6e6e9;
-  --tg-color-rule-strong: #d6d6db;
-  --tg-color-accent: #e0362a;
-  --tg-color-accent-ink: #c42f24;
-  --tg-color-accent-fill: #d32f24;
-  --tg-color-accent-fill-hover: #c42f24;
-  --tg-color-focus: #c42f24;
-}
-
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme]) {
-    color-scheme: light;
-    --tg-color-paper: #f7f7f8;
-    --tg-color-surface: #ffffff;
-    --tg-color-surface-2: #f1f1f3;
-    --tg-color-ink: #18181b;
-    --tg-color-muted: #66666f;
-    --tg-color-subtle: #6b6b74;
-    --tg-color-rule: #e6e6e9;
-    --tg-color-rule-strong: #d6d6db;
-    --tg-color-accent: #e0362a;
-    --tg-color-accent-ink: #c42f24;
-    --tg-color-accent-fill: #d32f24;
-    --tg-color-accent-fill-hover: #c42f24;
-    --tg-color-focus: #c42f24;
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tg-color-paper: #0c0c0e;
+    --tg-color-surface: #141418;
+    --tg-color-surface-2: #1b1b21;
+    --tg-color-ink: #f4f4f6;
+    --tg-color-muted: #a6a6b2;
+    --tg-color-subtle: #888896;
+    --tg-color-rule: #25252d;
+    --tg-color-rule-strong: #383844;
+    --tg-color-accent: #ef5b42;
+    --tg-color-accent-ink: #f47660;
+    --tg-color-accent-fill: #d64229;
+    --tg-color-accent-fill-hover: #e55239;
+    --tg-color-accent-tint: rgba(239, 91, 66, 0.12);
+    --tg-color-focus: #f47660;
+    --tg-shadow-frame: 0 1px 2px rgba(0, 0, 0, 0.4), 0 18px 40px -20px rgba(0, 0, 0, 0.7);
   }
 }
