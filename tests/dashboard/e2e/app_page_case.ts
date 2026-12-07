@@ -2843,7 +2843,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           const retry = settings.getByRole("button", { name: "Review again", exact: true });
           if (outcome === "competing") {
             await expect(retry).toHaveCount(0);
-            await expect(start).toBeDisabled();
+            await expect(start).toHaveCount(0);
             expect(errors).toEqual([]);
             return;
           }
