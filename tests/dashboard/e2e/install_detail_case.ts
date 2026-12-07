@@ -2008,9 +2008,17 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         const review = await waitForPlan(page);
         await review.getByRole("button", { name: "Install", exact: true }).click();
         await expect.poll(() => fixture.mutations.filter((mutation) => mutation === applyMutation).length).toBe(1);
-        if (outcome === "needs attention") fixture.fail(true);
-        else fixture.finish();
-        if (outcome === "uninstalled") fixture.destroy();
+        // Let the original install settle before observing the reopened page.
+        // Otherwise its successful Apply can read screens during navigation.
+        if (outcome === "needs attention") {
+          fixture.fail(true);
+          await expect(review.getByRole("button", { name: "Retry installation", exact: true })).toBeVisible();
+        } else {
+          fixture.finish();
+          await expect(page.getByTestId("install-complete").getByRole("link", { name: "Open", exact: true }))
+            .toHaveAttribute("href", "https://apps.example.test/inline-app");
+          if (outcome === "uninstalled") fixture.destroy();
+        }
 
         // Current server app views keep applied=true when a failed Apply or
         // completed Destroy saved a StateVersion. It is not launch readiness.
