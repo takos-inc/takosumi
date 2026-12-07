@@ -2663,6 +2663,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       ["missing", "leaves nothing to approve without a saved Plan"],
       ["saved-timeout", "reads back the saved settings and reopens the same Plan"],
       ["prepared-timeout", "resumes a saved configuration whose Plan has not been created"],
+      ["unchanged-503", "retries after a successful unchanged readback with the same key and no Apply"],
       ["stalled-response", "reopens the saved Plan when the browser receives no response"],
       ["incomplete-conflict", "reopens the saved Plan after an unreadable 409 response"],
       ["competing", "does not offer a replay when another Plan is pending and only the guard changed"],
@@ -2673,10 +2674,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const preparedOnly = outcome === "prepared-timeout";
         const stalledResponse = outcome === "stalled-response";
         const incompleteConflict = outcome === "incomplete-conflict";
+        const unchanged503 = outcome === "unchanged-503";
         const planSaveTimeout = outcome === "saved-timeout" || preparedOnly;
-        const saved = outcome !== "missing" && !preparedOnly;
-        const rebound = outcome !== "missing" && outcome !== "competing";
-        const retryExact = outcome === "matching" || planSaveTimeout;
+        const saved = outcome !== "missing" && !preparedOnly && !unchanged503;
+        const rebound = outcome !== "missing" && outcome !== "competing" && !unchanged503;
+        const retryExact = outcome === "matching" || planSaveTimeout || unchanged503;
         let planSaved = saved;
         if (stalledResponse) await page.clock.install();
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
@@ -2700,6 +2702,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         let submitted = false;
         let applied = false;
         let appReadsAfterSubmit = 0;
+        const requestKeys: string[] = [];
+        const contextReadbacks: Array<{ installConfigId: string | undefined; authorityGuard: string | undefined }> = [];
         let stalled: Route | undefined;
         let originalRequest: { readonly body: unknown; readonly key: string } | undefined;
         await page.route("**/api/v1/**", async (route) => {
@@ -2708,17 +2712,24 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           if (shouldRecordControlPlaneMutation(mode, origin, request.url(), request.method())) {
             mutations.push(`${request.method()} ${path}`);
           }
-          if (path === appPath) return route.fulfill({ json: {
+          if (path === appPath) {
+            const installConfigId = submitted && rebound
+              ? successor
+              : PORTABLE_CAPSULES.ws_alpha[0]?.installConfigId;
+            const authorityGuard = submitted && (saved || rebound) ? `sha256:${"b".repeat(64)}` : AUTHORITY_GUARD;
+            if (submitted) contextReadbacks.push({ installConfigId, authorityGuard });
+            return route.fulfill({ json: {
             capsule: {
               ...PORTABLE_CAPSULES.ws_alpha[0],
-              ...(submitted && rebound ? { installConfigId: successor } : {}),
+              ...(installConfigId ? { installConfigId } : {}),
               ...(applied ? { currentStateGeneration: 2, currentStateVersionId: "sv_recovered_settings" } : {}),
             },
             installConfigReAdoption: {
-              authorityGuard: submitted && (saved || rebound) ? `sha256:${"b".repeat(64)}` : AUTHORITY_GUARD,
+              authorityGuard,
               ...(submitted && preparedOnly && !planSaved ? { configurationPlanResumable: true } : {}),
             },
           } });
+          }
           if (path === `${appPath}/app`) {
             if (submitted) appReadsAfterSubmit += 1;
             return route.fulfill({ json: { app: appView(CAPSULE_ID, "Repository Office", {
@@ -2738,6 +2749,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           if (path === planPath && request.method() === "POST") {
             const body = request.postDataJSON();
             const key = request.headers()["idempotency-key"]!;
+            requestKeys.push(key);
             expect(key).toBeTruthy();
             expect(body.variablePatch).toEqual({ set: { region: "changed" }, remove: [] });
             if (originalRequest) {
@@ -2751,6 +2763,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             }
             originalRequest = { body, key };
             submitted = true;
+            if (unchanged503) return route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "The configuration Plan was not saved." } } });
             if (stalledResponse) {
               stalled = route;
               return;
@@ -2788,7 +2801,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const start = settings.getByRole("button", { name: "Review", exact: true });
         await region.fill("changed");
         const lost = stalledResponse ? undefined : page.waitForResponse((response) =>
-          response.url().endsWith(planPath) && response.status() === (planSaveTimeout || incompleteConflict ? 409 : 502));
+          response.url().endsWith(planPath) && response.status() === (unchanged503 ? 503 : planSaveTimeout || incompleteConflict ? 409 : 502));
         const contextReadback = page.waitForResponse((response) =>
           submitted && new URL(response.url()).pathname === appPath && response.status() === 200);
         await start.click();
@@ -2802,7 +2815,24 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await contextReadback;
         await stalled?.abort("failed").catch(() => undefined);
         const waiting = page.locator('[data-problem="review-waiting"]');
-        if (saved || preparedOnly) {
+        if (unchanged503) {
+          await expect(waiting).toHaveCount(0);
+          await expect(page.getByTestId("app-review")).toHaveCount(0);
+          await expect(region).toHaveValue("changed");
+          await expect(start).toBeEnabled();
+          expect(contextReadbacks).toEqual([{ installConfigId: INSTALL_CONFIG_ID, authorityGuard: AUTHORITY_GUARD }]);
+          expect(mutations).toEqual([`POST ${planPath}`]);
+          const firstKey = requestKeys[0];
+          expect(firstKey).toBeTruthy();
+          await start.click();
+          await expect.poll(() => requestKeys.length).toBe(2);
+          expect(requestKeys).toEqual([firstKey, firstKey]);
+          const review = page.getByTestId("app-review");
+          await expect(review).toContainText("settings_change");
+          await expect(review.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+          expect(mutations).toEqual([`POST ${planPath}`, `POST ${planPath}`]);
+          expect(mutations.some((mutation) => mutation.endsWith("/apply"))).toBe(false);
+        } else if (saved || preparedOnly) {
           if (preparedOnly) {
             await expect(waiting).toHaveCount(0);
             await expect(page.getByTestId("app-review")).toHaveCount(0);
