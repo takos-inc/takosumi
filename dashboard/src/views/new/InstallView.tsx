@@ -820,14 +820,16 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
       </a>
       <article class="iv-app-surface" aria-labelledby="iv-app-title">
         <header class="iv-app-detail" data-testid="install-app-header">
-          <AppFace name={title()} iconUrl={listed()?.iconUrl} class="iv-app-icon" monogramFrameClass="iv-app-monogram" />
-          <div class="iv-app-intro">
-            <h1 id="iv-app-title">{title() || t("common.loading")}</h1>
-            <Show when={publisher()}>{(name) => <span class="iv-app-publisher">{name()}</span>}</Show>
-            <Show when={fromStore()}><StoreRating rating={listed()?.rating} locale={locale()} showEmpty /></Show>
-            <Show when={description()}>{(text) => <p>{text()}</p>}</Show>
-            <Show when={listingBadge()}>{(text) => <p class="iv-app-badge">{text()}</p>}</Show>
+          <div class="iv-app-identity">
+            <AppFace name={title()} iconUrl={listed()?.iconUrl} class="iv-app-icon" monogramFrameClass="iv-app-monogram" />
+            <div class="iv-app-intro">
+              <h1 id="iv-app-title">{title() || t("common.loading")}</h1>
+              <Show when={publisher()}>{(name) => <span class="iv-app-publisher">{name()}</span>}</Show>
+              <Show when={fromStore()}><StoreRating rating={listed()?.rating} locale={locale()} showEmpty /></Show>
+            </div>
           </div>
+          <Show when={description()}>{(text) => <p class="iv-app-description">{text()}</p>}</Show>
+          <Show when={listingBadge()}>{(text) => <p class="iv-app-badge">{text()}</p>}</Show>
         </header>
 
         <Show when={handoff()}>

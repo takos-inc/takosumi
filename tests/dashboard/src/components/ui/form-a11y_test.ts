@@ -52,7 +52,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(componentsCss).toContain("a.wordmark {\n  min-height: var(--tg-control-height);\n}");
     expect(appPageCss).toMatch(/\.ap-history-link\s*\{[^}]*min-height:\s*44px;/u);
     expect(installViewCss).toMatch(/\.iv-git-example a\s*\{[^}]*min-height:\s*44px;/u);
-    expect(installViewCss).toContain(".iv-app-intro p.iv-app-badge");
+    expect(installViewCss).toMatch(/\.iv-app-detail > p\.iv-app-badge\s*\{[^}]*max-width:\s*100%;/u);
   });
 
   test("Wave 2 ergonomics: Home empty search recovery, RunView title & diagnostic copy, API key focus handoff, WorkspaceSwitcher retry target", () => {
@@ -119,7 +119,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(appManageSource.match(/headingLevel=\{1\}/gu)?.length).toBe(2);
     expect(appManageSource).toContain('notFound() ? t("app.notFound") : t("app.loadFailedTitle")');
     expect(routeErrorBoundarySource).toContain("headingLevel={1}");
-    expect(appListSource).toContain('<h1 id={titleId}>{t("apps.sectionYours")}</h1>');
+    expect(appListSource).toContain('<h1 id={titleId}>{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>');
 
     // Legal navigation announces the current page and mobile touch targets
     // meet 44px across Legal, Store, Account tips, checkboxes, and toasts.

@@ -9,7 +9,7 @@
  * reviewed in place and applies only from the explicit approval click.
  * `/apps/:id` is the canonical URL; older app URLs redirect there.
  */
-import { type BrowserContext, expect, test, type Page, type Route } from "@playwright/test";
+import { type BrowserContext, expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../providers/credential-recipes.generated.ts";
 import reAdoptionCoreSeam from "../fixtures/re-adoption-core-seam.json" with { type: "json" };
 import {
@@ -168,7 +168,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
     });
 
     for (const revoked of [false, true]) {
-      test(`an interrupted session check preserves navigation before ${revoked ? "sign-in" : "settings recovery"}`, async ({ page }) => {
+      test(`an interrupted session check preserves navigation before ${revoked ? "sign-in" : "app recovery"}`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         const start = Date.now();
         await page.clock.setFixedTime(start);
@@ -176,6 +176,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         let signedOut = false;
         const mutations: string[] = [];
         const documents: string[] = [];
+        const appOverview = `/apps/${CAPSULE_ID}`;
         const appSettings = `/apps/${CAPSULE_ID}#settings`;
         const healthPath = "/auth/oidc/session";
 
@@ -198,8 +199,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "settings");
         const menu = page.locator(".sidebar-nav");
         await menu.getByRole("link", { name: "Home", exact: true }).click();
-        const settings = page.getByRole("link", { name: `Settings for ${PORTABLE_EXPECTATIONS.appName}` });
-        await expect(settings).toBeVisible();
+        await page.getByTestId("home-manage-toggle").click();
+        const manage = page.getByRole("link", { name: `Manage ${PORTABLE_EXPECTATIONS.appName}`, exact: true });
+        await expect(manage).toHaveAttribute("href", appOverview);
 
         page.on("request", (request) => {
           if (request.isNavigationRequest()) documents.push(new URL(request.url()).pathname);
@@ -208,7 +210,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         connectionLost = true;
         const failedHealth = page.waitForEvent("requestfailed", (request) =>
           new URL(request.url()).pathname === healthPath);
-        await settings.evaluate((link: HTMLAnchorElement) => link.click());
+        await manage.evaluate((link: HTMLAnchorElement) => link.click());
         await failedHealth;
         const retry = page.getByRole("button", { name: "Retry", exact: true });
         await expect(retry).toBeVisible();
@@ -222,12 +224,12 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await retry.click();
         if (revoked) {
           await expect(page).toHaveURL(/\/sign-in\?return=/u);
-          expect(new URL(page.url()).searchParams.get("return")).toBe(appSettings);
+          expect(new URL(page.url()).searchParams.get("return")).toBe(appOverview);
           await expect(menu).toHaveCount(0);
           await expect(page.getByTestId("app-management")).toHaveCount(0);
           expect(documents).toEqual(["/sign-in"]);
         } else {
-          await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "settings");
+          await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
           await expect(menu).toBeVisible();
           expect(documents).toEqual([]);
         }
@@ -5351,10 +5353,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(tile("Chat")).toHaveCount(0);
       await expect(tile("Failed preview")).toHaveCount(0);
       await expect(tile("Old Wiki")).toContainText("Uninstall scheduled");
-      // Only the app with an authorized screen opens; it keeps a link to its page.
+      // Only the app with an authorized screen opens outside the dashboard.
       const office = tile(PORTABLE_EXPECTATIONS.appName);
       await expect(office.getByRole("link", { name: `Open ${PORTABLE_EXPECTATIONS.appName} in a new tab` })).toHaveAttribute("href", PORTABLE_EXPECTATIONS.appUrl);
-      await expect(office.getByRole("link", { name: `Settings for ${PORTABLE_EXPECTATIONS.appName}` })).toHaveAttribute("href", "/apps/cap_repository_office#settings");
+      await expect(office.getByRole("link")).toHaveCount(1);
+      await expect(office).toHaveAttribute("data-home-mode", "launch");
       await expect(office.locator(".av-tile-icon")).toHaveCSS("opacity", "1");
       // Every other tile opens the app page; the state is its description.
       const mail = tile("Mail Relay").getByRole("link", { name: "Mail Relay", exact: true });
@@ -5368,14 +5371,35 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(tile("Object Storage")).toContainText("Stopped");
       await expect(tile("Object Storage").getByRole("link", { name: /^Open\b/u })).toHaveCount(0);
       await expect(tile("Object Storage").getByRole("link", { name: "Object Storage", exact: true })).toHaveAttribute("href", "/apps/cap_storage");
-      await expect(tile("Mail Relay").locator(".av-tile-dot")).toBeVisible();
+      await expect(tile("Mail Relay").locator(".av-tile-state-alert")).toBeVisible();
       await page.setViewportSize({ width: 1200, height: 800 });
       const officeIcon = await office.locator(".av-tile-icon").boundingBox();
       const blogIcon = await tile("Team Blog").locator(".av-tile-icon").boundingBox();
-      expect(officeIcon!.width).toBeGreaterThan(96);
+      expect(officeIcon!.width).toBeGreaterThanOrEqual(48);
+      expect(officeIcon!.width).toBeLessThanOrEqual(64);
       expect(officeIcon!.width).toBe(officeIcon!.height);
       expect(officeIcon!.y).toBe(blogIcon!.y);
       expect(officeIcon!.x).toBeLessThan(blogIcon!.x);
+      await page.setViewportSize({ width: 375, height: 812 });
+      const manageToggle = page.getByTestId("home-manage-toggle");
+      await expect(manageToggle).toHaveAttribute("aria-pressed", "false");
+      await manageToggle.press("Space");
+      await expect(manageToggle).toHaveAttribute("aria-pressed", "true");
+      await expect(manageToggle).toBeFocused();
+      await expect(tiles).toHaveCount(5);
+      await expect(office).toHaveAttribute("data-home-mode", "manage");
+      const officeManage = office.getByRole("link", { name: `Manage ${PORTABLE_EXPECTATIONS.appName}`, exact: true });
+      await expect(officeManage).toHaveAttribute("href", "/apps/cap_repository_office");
+      await expect(officeManage).not.toHaveAttribute("target", /./u);
+      await expect(tile("Object Storage").getByRole("link")).toHaveAttribute("href", "/apps/cap_storage");
+      const manageBox = await officeManage.boundingBox();
+      expect(manageBox!.width).toBeGreaterThanOrEqual(44);
+      expect(manageBox!.height).toBeGreaterThanOrEqual(44);
+      await manageToggle.press("Enter");
+      await expect(manageToggle).toHaveAttribute("aria-pressed", "false");
+      await expect(manageToggle).toBeFocused();
+      await expect(tiles).toHaveCount(5);
+      await expect(office.getByRole("link")).toHaveAttribute("href", PORTABLE_EXPECTATIONS.appUrl);
       await capture(page, "home-mixed");
       chatDeployed = true;
       await page.reload({ waitUntil: "domcontentloaded" });
@@ -5384,8 +5408,58 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       traffic.assertNoFailures();
     });
 
+    for (const input of ["touch", "keyboard"] as const) {
+      test.describe(`Home management with ${input}`, () => {
+        test.use({ hasTouch: input === "touch", viewport: { width: 375, height: 812 } });
+        test("keeps Manage on the same Home history entry until Done", async ({ page }) => {
+          await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+          const writes: string[] = [];
+          page.on("request", (request) => {
+            const path = new URL(request.url()).pathname;
+            if (path.startsWith("/api/v1/") && request.method() !== "GET") writes.push(`${request.method()} ${path}`);
+          });
+          const activate = (control: Locator) => input === "touch" ? control.tap() : control.press("Enter");
+          await page.goto("/", { waitUntil: "domcontentloaded" });
+          const tiles = page.getByTestId("home-app");
+          const shared = tiles.filter({ hasText: "Beta Office" });
+          const toggle = page.getByTestId("home-manage-toggle");
+          await expect(toggle).toHaveCount(1);
+          await expect(toggle).toHaveAccessibleName("Manage apps");
+          await expect(tiles).toHaveCount(PORTABLE_APPS.length);
+          const launch = shared.getByRole("link", { name: "Open Beta Office in a new tab", exact: true });
+          await expect(launch).toHaveAttribute("href", "https://apps.example.test/beta-office");
+
+          await activate(toggle);
+          await expect(toggle).toHaveAttribute("aria-pressed", "true");
+          await expect(toggle).toHaveAccessibleName("Done");
+          await expect(tiles).toHaveCount(PORTABLE_APPS.length);
+          const manage = shared.getByRole("link", { name: "Manage Beta Office", exact: true });
+          await expect(manage).toHaveAttribute("href", "/apps/cap_beta_office");
+          await activate(manage);
+          await expect(page).toHaveURL((url) => url.pathname === "/apps/cap_beta_office" && !url.search && !url.hash);
+          await expect(page.getByRole("heading", { name: "Beta Office", level: 1 })).toBeVisible();
+          await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
+          await expect(appOverviewRow(page, "history")).toBeVisible();
+          await expect(appOverviewRow(page, "danger")).toHaveCount(0);
+
+          await page.goBack();
+          await expect(page).toHaveURL((url) => url.pathname === "/" && url.search === "?manage=1");
+          await expect(toggle).toHaveAttribute("aria-pressed", "true");
+          await expect(manage).toHaveAttribute("href", "/apps/cap_beta_office");
+          await expect(tiles).toHaveCount(PORTABLE_APPS.length);
+          await activate(toggle);
+          await expect(page).toHaveURL((url) => url.pathname === "/" && !url.search);
+          await expect(toggle).toHaveAttribute("aria-pressed", "false");
+          await expect(tiles).toHaveCount(PORTABLE_APPS.length);
+          await expect(launch).toHaveAttribute("href", "https://apps.example.test/beta-office");
+          expect(writes).toEqual([]);
+        });
+      });
+    }
+
     test("Home scrolls continuously across 300 apps without detail requests", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 320, height: 744 });
       const ids = Array.from({ length: 300 }, (_, i) => `cap_library_${String(i).padStart(3, "0")}`);
       const apps = ids.map((capsuleId, i) => ({
         capsuleId, name: i === 299 ? "Aardvark" : `Library app ${String(i).padStart(3, "0")}`, role: "owner", state: "installed", primaryAction: "open",
@@ -5466,23 +5540,43 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(details).toEqual([]);
     });
 
-    test("Home keeps long localized names and captions inside their rows", async ({ page }) => {
+    test("Home keeps two-line localized names and captions inside their tiles", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
       const apps = Array.from({ length: 60 }, (_, i) => ({
-        capsuleId: `cap_long_${i}`, name: `共有されたアプリのとても長い名前を持つテスト ${i}`, role: "member", ownerDisplayName: "とても長い名前の共有元チームの担当者",
+        capsuleId: `cap_long_${i}`, name: i === 0 ? "Yurucommu" : `共有されたアプリのとても長い名前を持つテスト ${i}`, role: "member", ownerDisplayName: "とても長い名前の共有元チームの担当者",
         state: "needs_attention", primaryAction: "retry", screens: [{ interfaceId: `if_long_${i}`, name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }],
       }));
       await page.route("**/api/v1/apps", (route) => route.fulfill({ json: { apps } }));
       await page.goto("/", { waitUntil: "domcontentloaded" });
-      for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      for (const size of [{ width: 1440, height: 900 }, { width: 375, height: 812 }, { width: 320, height: 720 }]) {
         await page.setViewportSize(size);
-        const columns = () => page.locator(".av-home-grid").evaluate((grid) => getComputedStyle(grid).gridTemplateColumns.split(" ").length);
-        await expect.poll(columns).toBeGreaterThanOrEqual(3);
-        await expect.poll(() => page.getByTestId("home-app").evaluateAll((tiles) => tiles.every((tile) => {
-          const row = tile.getBoundingClientRect();
+        const tiles = page.getByTestId("home-app");
+        await expect(tiles.first()).toBeVisible();
+        const shortName = tiles.getByText("Yurucommu", { exact: true });
+        await expect(shortName).toBeVisible();
+        const shortNameFits = await shortName.evaluate((element) => {
+          const sample = element.cloneNode(true) as HTMLElement;
+          sample.style.cssText = "position:absolute; visibility:hidden; display:inline-block; width:max-content; max-width:none; white-space:nowrap";
+          element.after(sample);
+          const fits = sample.getBoundingClientRect().width <= element.getBoundingClientRect().width;
+          sample.remove();
+          return fits;
+        });
+        await expect.poll(() => tiles.evaluateAll((nodes, fits) => nodes.length > 0 && nodes.every((tile) => {
+          const item = tile.getBoundingClientRect();
           const content = tile.querySelector(".av-tile-wrap")!.getBoundingClientRect();
-          return content.bottom <= row.bottom + 1 && content.top >= row.top - 1;
-        }))).toBe(true);
+          const name = tile.querySelector(".av-tile-name")!;
+          const nameHeight = name.getBoundingClientRect().height;
+          const lineHeight = Number.parseFloat(getComputedStyle(name).lineHeight);
+          const parts = tile.querySelectorAll(".av-tile-icon, .av-tile-name, .av-tile-state");
+          const expectedLines = name.textContent === "Yurucommu" && fits ? 1 : 2;
+          return Math.abs(nameHeight - expectedLines * lineHeight) <= 1 &&
+            content.bottom <= item.bottom + 1 && content.top >= item.top - 1 &&
+            [...parts].every((part) => {
+              const bounds = part.getBoundingClientRect();
+              return bounds.left >= item.left - 1 && bounds.right <= item.right + 1;
+            });
+        }), shortNameFits)).toBe(true);
         await expectNoHorizontalOverflow(page, "long Home names");
       }
     });
@@ -5519,7 +5613,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(inventoryReads).toBe(1);
     });
 
-    test("Home keeps app icons, searches without app detail reads and goes straight to settings", async ({ page, baseURL }) => {
+    test("Home keeps app icons, searches without app detail reads and manages from the app overview", async ({ page, baseURL }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
       const errors = pageErrors(page);
       const reads: string[] = [];
@@ -5597,8 +5691,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await expectNoHorizontalOverflow(page, `Home at ${width}px`);
         const browseBox = await findApps.boundingBox();
         expect(browseBox!.height).toBeGreaterThanOrEqual(44);
-        const settings = office.getByRole("link", { name: `${PORTABLE_EXPECTATIONS.appName} の設定` });
-        const box = await settings.boundingBox();
+        const box = await page.getByTestId("home-manage-toggle").boundingBox();
         expect(box!.height).toBeGreaterThanOrEqual(44);
         await page.screenshot({ path: test.info().outputPath(`home-clarity-${width}.png`), fullPage: true, animations: "disabled" });
       }
@@ -5606,17 +5699,39 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
       await page.screenshot({ path: test.info().outputPath("home-clarity-light-390.png"), fullPage: true, animations: "disabled" });
       await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
-      await office.getByRole("link", { name: `${PORTABLE_EXPECTATIONS.appName} の設定` }).click();
-      await expect(page).toHaveURL(/#settings$/u);
-      await expect(page.locator("#settings")).toBeInViewport();
+      const manageToggle = page.getByTestId("home-manage-toggle");
+      await expect(manageToggle).toHaveAccessibleName("管理");
+      await manageToggle.click();
+      await expect(manageToggle).toHaveAccessibleName("完了");
+      await expect(manageToggle).toHaveAttribute("aria-pressed", "true");
+      await expect(tiles).toHaveCount(2);
+      const officeManage = office.getByRole("link", { name: `${PORTABLE_EXPECTATIONS.appName} を管理`, exact: true });
+      await expect(officeManage).toHaveAttribute("href", `/apps/${CAPSULE_ID}`);
+      await officeManage.click();
+      await expect(page).toHaveURL((url) => url.pathname === `/apps/${CAPSULE_ID}` && !url.search && !url.hash);
+      await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
+      await expect(page.locator("#settings")).not.toBeVisible();
       const headerFace = page.getByTestId("app-header").locator(".ap-icon");
       await expect(headerFace.locator("img")).toHaveJSProperty("naturalWidth", 64);
       await expect(headerFace).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       await expect(headerFace).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+      await openAppPane(page, "settings");
+      await expect(page.locator("#settings")).toBeInViewport();
       await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "settings");
       await expect(page.getByTestId("app-phone")).not.toBeVisible();
       await showAppOverview(page);
       await expect(appOverviewRow(page, "settings")).toBeFocused();
+      await openAppPane(page, "version");
+      await showAppOverview(page);
+      await openAppPane(page, "history");
+      await showAppOverview(page);
+      await openAppPane(page, "connections");
+      await showAppOverview(page);
+      await page.locator(".mobile-tabs").getByRole("link", { name: "ホーム", exact: true }).click();
+      await expect(page).toHaveURL((url) => url.pathname === "/" && !url.search && !url.hash);
+      await expect(manageToggle).toHaveAttribute("aria-pressed", "false");
+      await expect(tiles).toHaveCount(2);
+      await expect(office.getByRole("link")).toHaveAttribute("href", PORTABLE_EXPECTATIONS.appUrl);
       expect(mutations).toEqual([]);
       expect(errors).toEqual([]);
     });

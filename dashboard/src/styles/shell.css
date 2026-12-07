@@ -13,6 +13,7 @@
   background: var(--tg-canvas);
   color: var(--tg-fg);
   line-height: var(--tg-lh-body);
+  -webkit-tap-highlight-color: color-mix(in srgb, var(--tg-fg) 12%, transparent);
 }
 /* The skip link sits on a solid accent fill and keeps its own white label
    (base.css); inheriting the body ink here dropped it to 3.5:1 in light. */
@@ -40,11 +41,10 @@
   max-width: var(--tg-content-max);
   width: 100%;
   margin: 0 auto;
-  transition: opacity 160ms ease;
 }
 /* Route-transition feedback. A slow lazy-route load (notably the heavy /new
    screen) keeps the previous page on screen while the URL + header title already
-   change; this bar + a gentle fade make it read as "loading", not "frozen". */
+   change. Keep the previous screen readable while the progress bar runs. */
 .route-progress {
   /* `absolute` pinned it to the top of the document-height column, so any
      navigation started below the fold rendered the bar off-screen and left a
@@ -82,9 +82,6 @@
     transform: translateX(320%);
   }
 }
-.app-shell-content.routing {
-  opacity: 0.5;
-}
 /* Fallback for a direct/first load of a lazy route (no previous page to keep
    visible during the transition). */
 .route-loading {
@@ -99,9 +96,6 @@
     animation: none;
     width: 100%;
     opacity: 0.7;
-  }
-  .app-shell-content {
-    transition: none;
   }
 }
 
@@ -138,8 +132,8 @@
   font-size: var(--tg-fs-sm);
   white-space: nowrap;
 }
-.app-shell .sidebar-link { color: var(--tg-fg-muted); }
-.app-shell .sidebar-link:is([aria-current="page"], :hover) { color: var(--tg-fg); }
+.app-shell .sidebar .sidebar-link { color: var(--tg-fg-muted); }
+.app-shell .sidebar .sidebar-link:is([aria-current="page"], :hover) { color: var(--tg-fg); }
 .sidebar-link[aria-current="page"] {
   font-weight: 650;
   box-shadow: inset 0 -2px var(--tg-accent);
@@ -440,9 +434,9 @@
   width: 32px;
   height: 32px;
   border-radius: var(--tg-r-full);
-  background: var(--tg-accent-soft);
-  color: var(--tg-accent-text);
-  font-weight: 700;
+  background: var(--tg-bg-hi);
+  color: var(--tg-fg);
+  font-weight: 650;
   font-size: var(--tg-fs-sm);
 }
 /* ===== User menu popover ===== */
@@ -640,17 +634,16 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
+    gap: 3px;
     min-width: 0;
-    color: var(--tg-fg-subtle);
     text-decoration: none;
     transition: color var(--tg-dur) var(--tg-ease);
   }
   .mobile-tab-label {
     max-width: 100%;
     overflow: hidden;
-    font-size: 0.68rem;
-    font-weight: 650;
+    font-size: 0.75rem;
+    font-weight: 500;
     line-height: 1.2;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -658,20 +651,17 @@
   .mobile-tab svg {
     flex: none;
   }
-  .mobile-tab:active {
+  .app-shell .mobile-tabs .mobile-tab {
     color: var(--tg-fg-muted);
   }
-  .mobile-tab.active {
+  .app-shell .mobile-tabs .mobile-tab[aria-current="page"] {
     color: var(--tg-accent-text);
   }
-  .mobile-tab.active::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    width: 22px;
-    height: 3px;
-    border-radius: 0 0 var(--tg-r-full) var(--tg-r-full);
-    background: var(--tg-accent);
+  .mobile-tab[aria-current="page"] .mobile-tab-label {
+    font-weight: 700;
+  }
+  .mobile-tab[aria-current="page"] svg {
+    stroke-width: 2.5;
   }
 }
 @media (prefers-reduced-motion: reduce) {

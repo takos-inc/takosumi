@@ -2,10 +2,32 @@
   border-top: 1px solid var(--tg-line);
 }
 .tcs-product-reviews > summary {
-  align-content: center;
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-3);
   min-height: 44px;
+  list-style: none;
   cursor: pointer;
   font-weight: 600;
+}
+.tcs-product-reviews > summary::-webkit-details-marker {
+  display: none;
+}
+.tcs-product-reviews > summary > svg {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--tg-fg-muted);
+}
+.tcs-product-reviews[open] > summary > svg {
+  transform: rotate(180deg);
+}
+.tcs-product-reviews > summary:hover > svg,
+.tcs-product-reviews > summary:focus-visible > svg {
+  color: var(--tg-fg);
+}
+.tcs-product-reviews > summary:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 2px;
 }
 .tcs-product-reviews[open] > :not(summary) {
   margin-block: var(--tg-s-3);

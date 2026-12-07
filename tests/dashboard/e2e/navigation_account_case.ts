@@ -338,6 +338,16 @@ export function registerNavigationAccountCases(mode: string): void {
         test.setTimeout(75_000);
         const errors = collectPageErrors(page);
         const fixture = await accountFixture(page);
+        const homeApps = Array.from({ length: 14 }, (_, index) => {
+          const app = PORTABLE_APPS[index % PORTABLE_APPS.length]!;
+          const capsuleId = index < PORTABLE_APPS.length ? app.capsuleId : `cap_fit_${index}`;
+          const name = index < PORTABLE_APPS.length ? app.name : `Fixture app ${index}`;
+          return {
+            ...app, capsuleId, name, displayName: name,
+            screens: [{ interfaceId: `if_${capsuleId}`, name: "app.launcher", title: name, url: PORTABLE_EXPECTATIONS.appUrl }],
+          };
+        });
+        await page.route("**/api/v1/apps", (route) => route.fulfill({ json: { apps: homeApps } }));
         await page.addInitScript(({ language, theme }) => {
           localStorage.setItem("tg_lang", language);
           localStorage.setItem("tg_theme", theme);
@@ -378,15 +388,32 @@ export function registerNavigationAccountCases(mode: string): void {
             await expect(order).toHaveValue("created");
             await options.click();
           }
+          let previousColumns = 0;
           for (const width of [320, 375, 414, 768, 1440]) {
             const label = `${name}-${language}-${theme}-${width}`;
             await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
             if (name === "home") {
-              // The virtual grid recomputes its columns on the next animation frame.
-              const grid = page.locator(".av-home-grid");
-              await expect.poll(() => grid.evaluate((node) =>
-                getComputedStyle(node).gridTemplateColumns.trim().split(/\s+/u).length
-              ), `${label} Home columns`).toBeGreaterThanOrEqual(3);
+              const apps = page.getByTestId("home-app");
+              await expect(apps).toHaveCount(homeApps.length);
+              for (const app of await apps.all()) await expect(app).toBeVisible();
+              const layout = () => apps.evaluateAll((nodes) => {
+                const bounds = nodes.map((node) => node.getBoundingClientRect());
+                return {
+                  columns: new Set(bounds.map((rect) => Math.round(rect.left))).size,
+                  rows: new Set(bounds.map((rect) => Math.round(rect.top))).size,
+                };
+              });
+              const columns = expect.poll(async () => (await layout()).columns, `${label} Home columns`);
+              if (width <= 414) {
+                await columns.toBe(width === 320 ? 3 : 4);
+              } else if (width === 768) {
+                await columns.toBeGreaterThanOrEqual(previousColumns);
+              } else {
+                await columns.toBeGreaterThan(previousColumns);
+              }
+              const measured = await layout();
+              expect(measured.rows, `${label} Home rows`).toBe(Math.ceil(homeApps.length / measured.columns));
+              previousColumns = measured.columns;
             }
             await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth), label).toBeLessThanOrEqual(1);
             const size = await primary.boundingBox();
@@ -709,6 +736,33 @@ export function registerNavigationAccountCases(mode: string): void {
         expect(errors).toEqual([]);
       });
     }
+
+    test("Account preference selects reflect saved settings on a fresh visit", async ({ page }) => {
+      const fixture = await accountFixture(page);
+      await page.addInitScript(() => {
+        if (!localStorage.getItem("tg_lang")) localStorage.setItem("tg_lang", "en");
+        if (!localStorage.getItem("tg_theme")) localStorage.setItem("tg_theme", "light");
+      });
+      await page.goto("/account", { waitUntil: "domcontentloaded" });
+      const language = page.getByRole("combobox", { name: /^(Language|言語)$/u });
+      const appearance = page.getByRole("combobox", { name: /^(Appearance|表示)$/u });
+      const documentRoot = page.locator("html");
+      await expect(documentRoot).toHaveAttribute("lang", "en");
+      await expect(documentRoot).toHaveAttribute("data-theme", "light");
+      await expect(language).toHaveValue("en");
+      await expect(appearance).toHaveValue("light");
+
+      await language.selectOption("ja");
+      await appearance.selectOption("dark");
+      await expect(documentRoot).toHaveAttribute("lang", "ja");
+      await expect(documentRoot).toHaveAttribute("data-theme", "dark");
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(language).toHaveValue("ja");
+      await expect(appearance).toHaveValue("dark");
+      await expect(documentRoot).toHaveAttribute("lang", "ja");
+      await expect(documentRoot).toHaveAttribute("data-theme", "dark");
+      expect(fixture.mutations).toEqual([]);
+    });
 
     test("アカウント has only personal profile, usage, CLI and notification device sections", async ({ page }) => {
       const errors = collectPageErrors(page);

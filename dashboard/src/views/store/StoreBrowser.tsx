@@ -31,7 +31,7 @@ import {
   removeTcsServer,
 } from "../../lib/tcs-servers.ts";
 import type { TcsListing, TcsSort } from "../../lib/tcs-client.ts";
-import { Search, SlidersHorizontal, X } from "lucide-solid";
+import { ChevronRight, Search, SlidersHorizontal, X } from "lucide-solid";
 import { openModalDialog } from "../../lib/modal-dialog.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import AppFace from "../../components/AppFace.tsx";
@@ -817,11 +817,14 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                     <Show when={publisherLabel(listing)}>
                       {(publisher) => <p class="tcs-card-by">{publisher()}</p>}
                     </Show>
-                    <Show when={pick(listing.description, props.locale)}>
-                      {(description) => <p class="tcs-card-desc">{description()}</p>}
-                    </Show>
                   </div>
+                  <Show when={props.onSelectListing}>
+                    <ChevronRight class="tcs-card-chevron" size={18} aria-hidden="true" />
+                  </Show>
                 </div>
+                <Show when={pick(listing.description, props.locale)}>
+                  {(description) => <p class="tcs-card-desc">{description()}</p>}
+                </Show>
                 <Show when={!props.onSelectListing && listing.seenOn.length > 1}>
                   <div class="tcs-card-meta">
                     <span class="tcs-tag tcs-muted">

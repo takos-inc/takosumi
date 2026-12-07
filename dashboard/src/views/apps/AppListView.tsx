@@ -8,7 +8,8 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { Inbox, Plus, Search, Settings2, X } from "lucide-solid";
+import { useSearchParams } from "@solidjs/router";
+import { Inbox, Plus, Search, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
 import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
 import Page from "../account/components/auth/Page.tsx";
@@ -42,6 +43,8 @@ function Inner() {
   const { home, firstPage, cursor, apps, names, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
     searching, searchComplete } = createHomeLibrary();
+  const [searchParams, setSearchParams] = useSearchParams<{ manage?: string }>();
+  const managing = createMemo(() => searchParams.manage === "1");
   const titleId = createUniqueId();
   const transferSectionId = createUniqueId();
   const [pendingTransfer, setPendingTransfer] = createSignal(false);
@@ -58,29 +61,42 @@ function Inner() {
       <div data-testid="home-apps">
         <Show when={showSearch() || (home.loading && !firstPage()) || home.error}>
           <div class="av-section-head">
-            <h1 id={titleId}>{t("apps.sectionYours")}</h1>
+            <h1 id={titleId}>{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>
             <Show when={showSearch()}>
-              <Show when={pendingTransfer()} fallback={
-                <a class="av-home-browse" href="/new">
-                  <Plus size={18} aria-hidden="true" />
-                  {t("apps.browse")}
-                </a>
-              }>
-                <a
-                  class="av-home-browse"
-                  href={`#${transferSectionId}`}
-                  onClick={(event) => {
-                    const section = document.getElementById(transferSectionId);
-                    if (!section) return;
-                    event.preventDefault();
-                    section.focus({ preventScroll: true });
-                    section.scrollIntoView({ block: "start" });
-                  }}
-                >
-                  <Inbox size={18} aria-hidden="true" />
-                  {t("apps.incomingTransfer")}
-                </a>
-              </Show>
+              <div class="av-home-toolbar">
+                <Show when={apps().length > 0}>
+                  <button
+                    type="button"
+                    class="av-home-manage-toggle"
+                    data-testid="home-manage-toggle"
+                    aria-pressed={managing()}
+                    onClick={() => setSearchParams({ manage: managing() ? undefined : "1" }, { replace: true, scroll: false })}
+                  >
+                    {t(managing() ? "apps.doneManaging" : "apps.manageApps")}
+                  </button>
+                </Show>
+                <Show when={pendingTransfer()} fallback={
+                  <a class="av-home-browse" href="/new">
+                    <Plus size={18} aria-hidden="true" />
+                    {t("apps.browse")}
+                  </a>
+                }>
+                  <a
+                    class="av-home-browse"
+                    href={`#${transferSectionId}`}
+                    onClick={(event) => {
+                      const section = document.getElementById(transferSectionId);
+                      if (!section) return;
+                      event.preventDefault();
+                      section.focus({ preventScroll: true });
+                      section.scrollIntoView({ block: "start" });
+                    }}
+                  >
+                    <Inbox size={18} aria-hidden="true" />
+                    {t("apps.incomingTransfer")}
+                  </a>
+                </Show>
+              </div>
             </Show>
           </div>
         </Show>
@@ -148,7 +164,7 @@ function Inner() {
                 apps={matches()} labelId={titleId}
                 onVisible={setVisible}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
-                render={(app, position) => <HomeAppTile position={position} name={names().get(app.id) ?? app.name} app={{ ...app, ...screens().get(app.id)?.detail }} />}
+                render={(app, position) => <HomeAppTile managing={managing} position={position} name={names().get(app.id) ?? app.name} app={{ ...app, ...screens().get(app.id)?.detail }} />}
               />
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
             </Show>
@@ -171,7 +187,7 @@ function kindClass(kind: string | undefined): string {
     : "av-tile-k-default";
 }
 
-function HomeAppTile(props: { readonly name: string; readonly app: HomeApp; readonly position: () => JSX.CSSProperties }) {
+function HomeAppTile(props: { readonly name: string; readonly app: HomeApp; readonly managing: () => boolean; readonly position: () => JSX.CSSProperties }) {
   const name = () => props.name;
   const icon = createMemo(() => {
     const surface = props.app.surfaces[0];
@@ -187,7 +203,7 @@ function HomeAppTile(props: { readonly name: string; readonly app: HomeApp; read
   });
   const pageHref = () => appPageHref(props.app.id);
   const anchor = createMemo(() => { const open = route(); return open && openRouteAnchor(open); });
-  const settings = () => props.app.state === "ready" || props.app.state === "update_available";
+  const manageMode = () => props.managing();
 
   return (
     <li
@@ -195,17 +211,18 @@ function HomeAppTile(props: { readonly name: string; readonly app: HomeApp; read
       data-testid="home-app"
       data-app-state={props.app.state}
       data-app-opens={Boolean(route()) ? "true" : "false"}
+      data-home-mode={manageMode() ? "manage" : "launch"}
       data-capsule-id={props.app.id}
     >
       <span class="av-tile-wrap">
         <a
           class="av-tile"
           classList={{ "av-tile-waiting": homeAppWaiting(props.app) }}
-          href={anchor()?.href ?? pageHref()}
-          target={anchor()?.target}
-          rel={anchor()?.rel}
-          data-open-route={route()?.kind}
-          aria-label={route() ? openRouteAria(route()!, name()) : name()}
+          href={manageMode() ? pageHref() : anchor()?.href ?? pageHref()}
+          target={manageMode() ? undefined : anchor()?.target}
+          rel={manageMode() ? undefined : anchor()?.rel}
+          data-open-route={manageMode() ? undefined : route()?.kind}
+          aria-label={manageMode() ? t("apps.manageAria", { name: name() }) : route() ? openRouteAria(route()!, name()) : name()}
           aria-describedby={describedBy()}
           title={name()}
         >
@@ -221,9 +238,6 @@ function HomeAppTile(props: { readonly name: string; readonly app: HomeApp; read
               iconUrl={props.app.iconUrl ?? icon().imageSrc}
               emoji={icon().emoji}
             />
-            <Show when={mark()}>
-              {(state) => <span class={`av-tile-dot av-tile-dot-${state().kind}`} aria-hidden="true" />}
-            </Show>
           </span>
           <span class="av-tile-label">
             <span class="av-tile-name">{name()}</span>
@@ -239,18 +253,6 @@ function HomeAppTile(props: { readonly name: string; readonly app: HomeApp; read
             </Show>
           </span>
         </a>
-        <Show when={settings() || route()}>
-          <span class="av-tile-actions">
-            <a
-              class="av-tile-manage"
-              href={settings() ? appPageHref(props.app.id, "settings") : pageHref()}
-              aria-label={t(settings() ? "apps.settingsAria" : "apps.manageAria", { name: name() })}
-            >
-              <Settings2 size={13} aria-hidden="true" />
-              <span>{t(settings() ? "app.settings.title" : "apps.manage")}</span>
-            </a>
-          </span>
-        </Show>
       </span>
     </li>
   );
@@ -260,7 +262,7 @@ function LauncherSkeleton() {
   return (
     <ul class="av-launcher" aria-hidden="true">
       <For each={[0, 1, 2, 3, 4, 5]}>
-        {() => <li><span class="av-tile"><span class="tg-skel av-tile-skel" /></span></li>}
+        {() => <li><span class="av-tile"><span class="tg-skel av-tile-skel" /><span class="tg-skel av-tile-name-skel" /></span></li>}
       </For>
     </ul>
   );

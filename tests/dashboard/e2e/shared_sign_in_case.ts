@@ -96,14 +96,16 @@ export function registerSharedSignInCases(mode: DashboardE2EMode): void {
       }));
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.goto("/");
-      const appSettings = page.locator('a[href="/apps/cap_repository_office#settings"]');
-      await expect(appSettings).toBeVisible();
+      await page.getByTestId("home-manage-toggle").click();
+      const appOverview = page.getByTestId("home-app")
+        .getByRole("link", { name: "Manage Repository Office", exact: true });
+      await expect(appOverview).toHaveAttribute("href", "/apps/cap_repository_office");
       await page.clock.setFixedTime(new Date(Date.now() + 31_000));
       refreshPending = true;
       const refreshStarted = page.waitForRequest((request) =>
         new URL(request.url()).pathname === "/api/v1/dashboard/bootstrap");
       try {
-        await appSettings.click();
+        await appOverview.click();
         await refreshStarted;
         await page.locator("button.topbar-user").click();
         const logoutStarted = page.waitForRequest((request) => request.method() === "DELETE" &&

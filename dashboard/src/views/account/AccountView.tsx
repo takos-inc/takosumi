@@ -98,7 +98,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   return (
     <Show when={section()} fallback={<Navigate href="/account" />}>
       {(current) => (
-        <div class="acct-page tg-settings-page" ref={content}>
+        <div class="acct-page tg-settings-page acct-account" ref={content}>
           <Show when={current() !== "me"}>
             <A class="tg-settings-back" href="/account">
               <ArrowLeft size={16} aria-hidden="true" />
