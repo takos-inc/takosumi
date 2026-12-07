@@ -1348,6 +1348,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.goto(`/apps/${id}`, { waitUntil: "domcontentloaded" });
       await openAppPane(page, "version");
       const version = page.getByTestId("app-version");
+      await version.locator("details.ap-version-disclosure").nth(2).locator("summary").click();
       await version.locator(".ap-version-form input").fill(context.targetRef);
       await version.locator(".ap-version-form button[type=submit]").click();
       const form = page.getByTestId("app-target-inputs");
@@ -2564,6 +2565,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         requestKeys.length = 0;
         await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
         await openAppPane(page, "version");
+        if (rollback) {
+          await page.getByTestId("app-version").locator("details.ap-version-disclosure").nth(1).locator("summary").click();
+        }
         const rejected = definiteRejection
           ? page.waitForResponse((response) => response.url().endsWith(actionPath) && response.status() === (stalledRollbackStatus ?? 409))
           : undefined;
@@ -2622,6 +2626,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             holdReadback = false;
             committed = false;
             await page.reload({ waitUntil: "domcontentloaded" });
+            await page.getByTestId("app-version").locator("details.ap-version-disclosure").nth(1).locator("summary").click();
             await expect(start).toBeEnabled();
             expect(mutations).toEqual([`POST ${actionPath}`]);
             await start.click();
