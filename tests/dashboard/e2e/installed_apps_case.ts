@@ -445,7 +445,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await page.getByLabel("並び順").selectOption("created");
       await page.getByLabel("表示ストア").selectOption(otherStore);
       await search.fill("旅");
-      const selected = page.locator('[data-tcs-listing-id="example/travel-app"]').getByRole("button", { name: "旅アプリ" });
+      const selected = page.locator('[data-tcs-listing-id="example/travel-app"]').getByRole("button", { name: "旅アプリ", exact: true });
       await expect(selected).toBeVisible();
       await expect(page.locator('[data-tcs-listing-id="example/installed-app"]')).toHaveCount(0);
 
