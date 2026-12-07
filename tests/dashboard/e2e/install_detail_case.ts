@@ -3295,7 +3295,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
     test.skip(mode !== "portable", "controlled API fixture; not production evidence");
 
     async function openUninstall(page: Page): Promise<Locator> {
-      await page.getByTestId("app-management").locator('[data-app-section-link="danger"]').click();
+      const management = page.getByTestId("app-management");
+      const row = management.locator('[data-app-section-link="danger"]');
+      await expect(row).toBeAttached();
+      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+      if (!(await row.isVisible())) {
+        await management.locator(".ap-management-more > summary").click();
+      }
+      await row.click();
       await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "danger");
       const section = page.getByTestId("app-uninstall");
       await expect(section).toBeVisible();
@@ -3397,8 +3404,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await history.click();
       expect((await firstHistory).ok()).toBe(true);
       const events = page.getByTestId("app-history");
-      const firstLink = events.locator(`a[href="/runs/${firstRun.id}"]`);
-      const olderLink = events.locator(`a[href="/runs/${olderRun.id}"]`);
+      const firstLink = events.locator(`a[href="/runs/${firstRun.id}?from=app-history"]`);
+      const olderLink = events.locator(`a[href="/runs/${olderRun.id}?from=app-history"]`);
       const more = events.getByRole("button", { name: "Show more", exact: true });
       if (loadedHistory) {
         await expect(firstLink).toBeVisible();

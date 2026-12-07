@@ -5140,26 +5140,21 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await header.getByRole("button", { name: "Continue installing", exact: true }).click();
       await expect(page).toHaveURL(/\/new\?installPlan=gip_00000000005ea7e5$/u);
       await expect(page.getByTestId("install-configuration")).toBeVisible();
-      attemptAwaitsInput = false;
-      await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
-
       // The person who started an install waiting for input continues it on
       // its install page; the notice links there.
       scene = "awaiting_your_input";
-      attemptAwaitsInput = true;
-      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
       await expect(problems.locator('[data-progress="awaiting-input"]')).toHaveText("This install still needs your input. Continue it from the install page.");
       await expect(header.getByRole("button")).toHaveCount(0);
       await problems.getByRole("link", { name: "Continue installing", exact: true }).click();
       await expect(page).toHaveURL(/\/new\?installPlan=gip_00000000005ea7e5$/u);
       await expect(page.getByTestId("install-configuration")).toBeVisible();
-      attemptAwaitsInput = false;
-      await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
 
       // Someone else's install waiting for input says whose input it needs,
       // and offers nothing that cannot advance it.
       scene = "awaiting_input";
-      await page.reload({ waitUntil: "domcontentloaded" });
+      attemptAwaitsInput = false;
+      await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-state", "installing");
       await expect(problems.locator('[data-progress="awaiting-input"]')).toHaveText("This install is waiting for input from the person who started it.");
       await expect(header.getByRole("button")).toHaveCount(0);

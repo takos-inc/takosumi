@@ -332,7 +332,7 @@ describe("Run review ProviderConnection evidence", () => {
     expect(runViewSource).toContain('rel="noreferrer noopener"');
     expect(runViewSource.indexOf('t("apps.openApp")')).toBeLessThan(
       runViewSource.indexOf(
-        't("run.backToApp")',
+        "{appReturnLabel()}",
         runViewSource.indexOf('t("apps.openApp")'),
       ),
     );
