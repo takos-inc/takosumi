@@ -22,12 +22,14 @@ import { useParams } from "@solidjs/router";
 import { Layers } from "lucide-solid";
 import Page from "../account/components/auth/Page.tsx";
 import {
+  ControlApiError,
   getRunGroup,
   type Run,
   type RunGroupWithRuns,
 } from "../../lib/control-api.ts";
 import { listCapsulesCached } from "../../lib/capsule-list.ts";
-import { runCapsuleId } from "../../lib/run-approval.ts";
+import { isReviewRun, runCapsuleId } from "../../lib/run-approval.ts";
+import { runGroupMemberHref } from "../../lib/run-group-links.ts";
 import { runGroupFailures } from "../../lib/run-group-failures.ts";
 import { operationLabel, runStatusLabel, runTone } from "../../lib/labels.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
@@ -56,11 +58,23 @@ function Inner() {
   // poll failure must neither blank the member list nor stop the poll — keep
   // rendering this snapshot and surface a quiet inline notice instead. The
   // EmptyState below is reserved for a failed INITIAL load.
-  const [snapshot, setSnapshot] = createSignal<RunGroupWithRuns | undefined>();
+  const [receivedSnapshot, setSnapshot] = createSignal<RunGroupWithRuns | undefined>();
+  // The router can keep this component mounted while :id changes. Never show
+  // the last group's rows, links, or refresh action under the next group URL
+  // or after a definitive access refusal. Transient reads keep the snapshot.
+  const readRetired = () => group.error instanceof ControlApiError &&
+    (group.error.status === 401 || group.error.status === 403 || group.error.status === 404);
+  const snapshot = () => {
+    const value = receivedSnapshot();
+    return !readRetired() && value?.runGroup.id === groupId() ? value : undefined;
+  };
+  createEffect(() => {
+    if (readRetired()) setSnapshot(undefined);
+  });
   createEffect(() => {
     if (group.error) return;
     const latest = group.latest;
-    if (latest) setSnapshot(latest);
+    if (latest?.runGroup.id === groupId()) setSnapshot(latest);
   });
   // A grouped update executes over minutes — a single static read would never
   // show members progressing to デプロイ済み. Mirror RunView's fallback poll:
@@ -153,14 +167,16 @@ function Inner() {
         subtitle={t("runGroup.subtitle")}
         actions={
           <>
-            <Button
-              variant="secondary"
-              type="button"
-              busy={manualRefreshing()}
-              onClick={() => void manualRefresh()}
-            >
-              {t("common.refresh")}
-            </Button>
+            <Show when={snapshot()}>
+              <Button
+                variant="secondary"
+                type="button"
+                busy={manualRefreshing()}
+                onClick={() => void manualRefresh()}
+              >
+                {t("common.refresh")}
+              </Button>
+            </Show>
             <Button variant="ghost" href="/">
               {t("app.backHome")}
             </Button>
@@ -274,6 +290,7 @@ function Inner() {
                         {(run) => (
                           <RunGroupMemberRow
                             run={run}
+                            groupId={g().runGroup.id}
                             serviceName={capsuleNames().get(
                               runCapsuleId(run) ?? "",
                             )}
@@ -302,10 +319,12 @@ function Inner() {
 
 function RunGroupMemberRow(props: {
   readonly run: Run;
+  readonly groupId: string;
   readonly serviceName?: string | undefined;
 }) {
   const run = () => props.run;
   const name = () => props.serviceName;
+  const review = () => isReviewRun(run());
   return (
     <li class="wa-run-group-row">
       <div class="wa-run-group-main">
@@ -339,12 +358,12 @@ function RunGroupMemberRow(props: {
       />
       <a
         class="wa-run-group-review"
-        href={`/runs/${encodeURIComponent(run().id)}`}
+        href={runGroupMemberHref(run().id, props.groupId)}
         aria-label={
-          name() ? t("runGroup.openRunAria", { name: name()! }) : undefined
+          name() ? t(review() ? "runGroup.openRunAria" : "runGroup.openStatusAria", { name: name()! }) : undefined
         }
       >
-        {t("runGroup.openRun")}
+        {t(review() ? "runGroup.openRun" : "runGroup.openStatus")}
       </a>
     </li>
   );

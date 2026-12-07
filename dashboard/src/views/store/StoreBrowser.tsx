@@ -24,6 +24,7 @@ import {
   type TcsAggregateState,
   type TcsLocale,
 } from "../../lib/tcs-aggregate.ts";
+import { tcsListingIdentity } from "../../lib/tcs-client.ts";
 import {
   addTcsServer,
   getTcsServers,
@@ -172,6 +173,13 @@ export interface StoreCatalogCache {
     readonly expiresAt: number;
     readonly state: TcsAggregateState;
   };
+  /** Kept only by the host route while a listing page replaces this browser. */
+  browse?: {
+    readonly search: string;
+    readonly store: string;
+    readonly sort: TcsSort;
+    readonly focusListing?: string;
+  };
 }
 
 export interface StoreBrowserProps {
@@ -189,10 +197,11 @@ export interface StoreBrowserProps {
 }
 
 export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
-  const [sort, setSort] = createSignal<TcsSort>("updated");
-  const [searchInput, setSearchInput] = createSignal("");
-  const [activeStore, setActiveStore] = createSignal("");
+  const [sort, setSort] = createSignal<TcsSort>(props.catalogCache?.browse?.sort ?? "updated");
+  const [searchInput, setSearchInput] = createSignal(props.catalogCache?.browse?.search ?? "");
+  const [activeStore, setActiveStore] = createSignal(props.catalogCache?.browse?.store ?? "");
   const [agg, setAgg] = createSignal<TcsAggregateState>(EMPTY);
+  const [catalogStarted, setCatalogStarted] = createSignal(false);
   const [selected, setSelected] = createSignal<AggregatedTcsListing | null>(
     null,
   );
@@ -204,6 +213,18 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const displayOptionsId = createUniqueId();
   const showSourceControls = () => props.showSourceControls ?? true;
   const showSortControl = () => props.showSortControl ?? true;
+
+  // This cache belongs to one host route, not localStorage or a shared Store
+  // singleton. Keep the person's current results when the listing replaces it.
+  createEffect(() => {
+    if (!props.catalogCache) return;
+    props.catalogCache.browse = {
+      ...props.catalogCache.browse,
+      search: searchInput(),
+      store: activeStore(),
+      sort: sort(),
+    };
+  });
 
   let reqToken = 0;
   onCleanup(() => { reqToken++; });
@@ -243,6 +264,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   onMount(() => {
     if (props.loadRemoteOnMount ?? true) void rebuild(true);
+    setCatalogStarted(true);
   });
   // Re-sort (cheap) on locale change without a refetch.
   createEffect(() => {
@@ -256,6 +278,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   createEffect(() => {
     const selected = activeStore();
     if (!selected) return;
+    if (agg().status.length === 0) return;
     const stillPresent = agg().status.some((st) => st.base === selected);
     if (!stillPresent) setActiveStore("");
   });
@@ -353,6 +376,38 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           !activeStore() || l.seenOn.includes(activeStore()),
       )
       .map((listing) => listingForActiveStore(listing));
+  });
+
+  const listingKey = (listing: AggregatedTcsListing) =>
+    JSON.stringify([listing.primaryServer, listing.id, tcsListingIdentity(listing.source)]);
+  const listingButtons = new Map<string, HTMLButtonElement>();
+  const selectListing = (listing: AggregatedTcsListing) => {
+    if (props.onSelectListing) {
+      if (props.catalogCache) {
+        props.catalogCache.browse = {
+          search: searchInput(), store: activeStore(), sort: sort(),
+          focusListing: listingKey(listing),
+        };
+      }
+      props.onSelectListing(listing);
+    } else {
+      setSelected(listing);
+    }
+  };
+  createEffect(() => {
+    const target = props.catalogCache?.browse?.focusListing;
+    if (!target || !catalogStarted()) return;
+    const present = displayed().some((listing) => listingKey(listing) === target);
+    if (!present && (agg().loading || !agg().done)) return;
+    queueMicrotask(() => {
+      const cache = props.catalogCache;
+      if (cache?.browse?.focusListing !== target) return;
+      const button = present ? listingButtons.get(target) : undefined;
+      if (document.activeElement === document.body || document.activeElement === document.documentElement) {
+        (button?.isConnected ? button : searchEl)?.focus();
+      }
+      cache.browse = { ...cache.browse, focusListing: undefined };
+    });
   });
 
   // Store-listing byline. Presentation only — publisher identity never grants
@@ -753,7 +808,8 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                       <button
                         type="button"
                         class="tcs-card-open"
-                        onClick={() => props.onSelectListing ? props.onSelectListing(listing) : setSelected(listing)}
+                        ref={(button) => listingButtons.set(listingKey(listing), button)}
+                        onClick={() => selectListing(listing)}
                       >
                         {pick(listing.name, props.locale)}
                       </button>
@@ -761,9 +817,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                     <Show when={publisherLabel(listing)}>
                       {(publisher) => <p class="tcs-card-by">{publisher()}</p>}
                     </Show>
-                    <p class="tcs-card-desc">
-                      {pick(listing.description, props.locale)}
-                    </p>
+                    <Show when={pick(listing.description, props.locale)}>
+                      {(description) => <p class="tcs-card-desc">{description()}</p>}
+                    </Show>
                   </div>
                 </div>
                 <Show when={!props.onSelectListing && listing.seenOn.length > 1}>

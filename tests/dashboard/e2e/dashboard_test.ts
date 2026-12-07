@@ -2233,7 +2233,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     await gotoDashboardDocument(page, "/notifications");
     await expect(page.getByRole("button", { name: /再試行|Retry/u })).toBeVisible();
     await page.getByRole("button", { name: /再試行|Retry/u }).click();
-    await expect(page.getByRole("main").getByRole("link", { name: /^(Find apps in the store|ストアでアプリを探す)$/u })).toBeVisible();
+    await expect(page.getByRole("main").getByRole("link", { name: /^(Back to Home|ホームへ)$/u })).toBeVisible();
     await assertNoPageErrors(errors);
   });
 
@@ -2250,11 +2250,12 @@ test.describe("Takosumi dashboard browser surface", () => {
     // An empty notification feed offers the next step, not just a sentence.
     await gotoDashboardDocument(page, "/notifications");
     await expect(
-      page.getByRole("main").getByRole("link", { name: /^(Find apps in the store|ストアでアプリを探す)$/u }),
+      page.getByRole("main").getByRole("link", { name: /^(Back to Home|ホームへ)$/u }),
     ).toBeVisible();
 
+    await page.getByRole("main").getByRole("link", { name: /^(Back to Home|ホームへ)$/u }).click();
+    await expect(page).toHaveURL(/\/$/u);
     // The app list is the Home authority; verify both owned and shared cards.
-    await gotoDashboardDocument(page, "/");
     const home = page.getByTestId("home-apps");
     await expect(home.getByTestId("home-app").filter({ hasText: expectations.appName }).first()).toBeVisible();
     await expect(home.getByTestId("home-app").filter({ hasText: "Beta Office" }).first()).toBeVisible();

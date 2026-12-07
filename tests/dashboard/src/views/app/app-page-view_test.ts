@@ -401,6 +401,8 @@ describe("installed app page", () => {
     expect(page).toContain("capsuleInstallConfigId={inst().installConfigId}");
     expect(settings).toContain("props.installConfig.id === props.capsuleInstallConfigId");
     expect(settings).toContain("!props.installConfigLoading &&");
-    expect(settings).toMatch(/disabled=\{\s*props\.accessKnown === false \|\|\s*props\.reviewBusy \|\|\s*!configCurrent\(\)/u);
+    expect(settings).toContain("!props.changeWaits && props.accessKnown !== false");
+    expect(settings).toContain("currentRead()?.bindings && dirty() && !conflicts()");
+    expect(settings).toContain('{t("app.settings.review")}');
   });
 });

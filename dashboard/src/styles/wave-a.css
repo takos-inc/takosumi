@@ -74,6 +74,14 @@
   font-weight: 700;
   white-space: nowrap;
 }
+@media (pointer: coarse) {
+  .wa-run-group-service,
+  .wa-run-group-review {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
 
 /* --- Inline code / id chips ------------------------------------------------- */
 

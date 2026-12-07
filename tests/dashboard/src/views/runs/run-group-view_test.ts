@@ -16,7 +16,7 @@ describe("RunGroupView", () => {
     expect(source).toContain('class="wa-run-group-list"');
     expect(source).toContain("RunGroupMemberRow");
     expect(source).toContain('t("runGroup.openService")');
-    expect(source).toContain('t("runGroup.openRun")');
+    expect(source).toContain('t(review() ? "runGroup.openRun" : "runGroup.openStatus")');
     expect(source).toContain('<summary>{t("run.details.title")}</summary>');
     expect(source).not.toContain('class="wa-run-group-details"');
     expect(source).not.toContain('t("run.details.runId")');
@@ -26,6 +26,8 @@ describe("RunGroupView", () => {
     expect(en["runGroup.title"]).toBe("App updates");
     expect(en["runGroup.openRun"]).toBe("Review change");
     expect(ja["runGroup.openRun"]).toBe("変更内容を開く");
+    expect(en["runGroup.openStatus"]).toBe("View status");
+    expect(ja["runGroup.openStatus"]).toBe("状態を確認");
     expect(en["runGroup.groupId"]).toBe("Update ID");
     expect(ja["runGroup.groupId"]).toBe("更新 ID");
     expect(en["runGroup.members"]).not.toContain("executions");
@@ -79,7 +81,7 @@ describe("RunGroupView", () => {
     // from anyMemberActive). Keep rendering the last good snapshot with a
     // quiet inline notice; the EmptyState is reserved for a failed INITIAL
     // load (which now offers a retry).
-    expect(source).toContain("const [snapshot, setSnapshot] = createSignal");
+    expect(source).toContain("const [receivedSnapshot, setSnapshot] = createSignal");
     expect(source).toContain("<Match when={group.error && !snapshot()}>");
     expect(source).toContain("<Match when={snapshot()}>");
     expect(source).toContain('t("runGroup.refreshFailed")');
@@ -101,16 +103,26 @@ describe("RunGroupView", () => {
     expect(source).toContain(
       't("runGroup.openServiceAria", { name: name()! })',
     );
-    expect(source).toContain('t("runGroup.openRunAria", { name: name()! })');
+    expect(source).toContain('t(review() ? "runGroup.openRunAria" : "runGroup.openStatusAria", { name: name()! })');
     expect(source).toContain('{name() ?? t("runGroup.openService")}');
     expect(ja["runGroup.openServiceAria"]).toContain("{name}");
     expect(en["runGroup.openServiceAria"]).toContain("{name}");
     expect(ja["runGroup.openRunAria"]).toContain("{name}");
     expect(en["runGroup.openRunAria"]).toContain("{name}");
+    expect(ja["runGroup.openStatusAria"]).toContain("{name}");
+    expect(en["runGroup.openStatusAria"]).toContain("{name}");
   });
 
   test("encodes opaque run identifiers in member links", () => {
-    expect(source).toContain('href={`/runs/${encodeURIComponent(run().id)}`}');
+    expect(source).toContain("href={runGroupMemberHref(run().id, props.groupId)}");
+  });
+
+  test("retires old rows on route switch or authoritative denial", () => {
+    expect(source).toContain("value?.runGroup.id === groupId()");
+    expect(source).toContain("group.error.status === 403");
+    expect(source).toContain("group.error.status === 404");
+    expect(source).toContain("if (readRetired()) setSnapshot(undefined)");
+    expect(source).toContain("<Match when={group.error && !snapshot()}>");
   });
 
   test('announces member progress politely ("3/5 完了") for assistive tech', () => {

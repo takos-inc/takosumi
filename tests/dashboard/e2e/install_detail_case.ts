@@ -348,6 +348,100 @@ async function expectNothingStored(page: Page, ...values: string[]): Promise<voi
 export function registerInstallDetailCases(mode: string, base: (page: Page, provider: boolean) => Promise<BaseFixture>) {
   test.describe("Inline app detail installation", () => {
     test.skip(mode !== "portable", "controlled API fixture; not production evidence");
+    test("the Store restores the history entry's version and submits that ref", async ({ page }) => {
+      const fixture = await detailFixture(page, base);
+      const store = "https://history-store.example.test";
+      const id = "example/history-service";
+      const listing = {
+        id, source: { git: "https://github.com/example/cloudflare-service.git", path: "." },
+        name: { ja: "履歴テスト", en: "History service" },
+        suggestedName: "history-service", createdAt: now, updatedAt: now,
+      };
+      let listingUnavailable = false;
+      await page.addInitScript((value) => localStorage.setItem("tcs.stores", JSON.stringify([value])), store);
+      await page.route(`${store}/tcs/v2/listings?**`, (route) => route.fulfill({ json: { items: [listing] } }));
+      await page.route(`${store}/tcs/v2/listings/${id}`, (route) => listingUnavailable
+        ? route.fulfill({ status: 503 })
+        : route.fulfill({ json: listing }));
+      await page.route(`${store}/tcs/v2/listings/${id}/reviews**`, (route) => route.fulfill({ json: { items: [] } }));
+
+      await page.goto("/new");
+      const card = page.getByRole("button", { name: "History service", exact: true });
+      await card.click();
+      const candidate = page.getByTestId("install-start");
+      const prepare = candidate.getByRole("button", { name: "Review settings", exact: true });
+      await expect(prepare).toBeEnabled();
+      const listingUrl = page.url();
+      await page.evaluate(() => history.replaceState({ ...history.state, fixtureState: "keep" }, ""));
+      const versions = page.getByTestId("install-source-fields");
+      await expandDetails(page, "install-source-fields");
+      await versions.getByRole("button", { name: "Development preview", exact: true }).click();
+      const ref = versions.locator("input[name=ref]");
+      await expect(ref).toHaveValue("HEAD");
+      expect(await page.evaluate(() => history.state.fixtureState)).toBe("keep");
+      await expect(page).toHaveURL(listingUrl);
+
+      await page.goBack();
+      await expect(card).toBeVisible();
+      listingUnavailable = true;
+      await page.goForward();
+      await expect(page).toHaveURL(listingUrl);
+      await expect(versions.locator("summary")).toContainText("Development preview");
+      await expandDetails(page, "install-source-fields");
+      await expect(ref).toHaveValue("HEAD");
+      const retryListing = page.getByRole("button", { name: "Retry Store details", exact: true });
+      await expect(retryListing).toBeVisible();
+      listingUnavailable = false;
+      await retryListing.click();
+      await expect(retryListing).toHaveCount(0);
+      await expect(ref).toHaveValue("HEAD");
+      expect(fixture.mutations).toEqual([]);
+      await prepare.click();
+      await expect.poll(() => fixture.attempts.log.creates.at(0)?.source?.ref).toBe("HEAD");
+      expect(fixture.attempts.log.creates).toHaveLength(1);
+      expect(fixture.mutations.some((entry) => entry.endsWith("/apply"))).toBe(false);
+    });
+
+    test("browser history restores a safe Git draft without retaining credential URLs", async ({ page }) => {
+      const fixture = await detailFixture(page, base);
+      const git = "https://github.com/example/cloudflare-service.git";
+      const secret = "git-credential-history-fixture";
+      await page.goto("/new");
+      await page.getByRole("link", { name: "Install from Git", exact: true }).click();
+      const input = page.getByRole("textbox", { name: "Git URL", exact: true });
+      await input.fill(git);
+      await page.goBack();
+      await expect(page.getByRole("heading", { level: 1, name: "Store", exact: true })).toBeVisible();
+      await page.goForward();
+      await expect(input).toHaveValue(git);
+      const stored = await page.evaluate(() => JSON.stringify({ history: history.state, local: { ...localStorage }, session: { ...sessionStorage } }));
+      expect(stored).not.toContain(git);
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+      await expect(page.getByRole("heading", { level: 1, name: "cloudflare-service", exact: true })).toBeVisible();
+      expect(new URL(page.url()).searchParams.get("git")).toBe(git);
+      await page.goBack();
+      await expect(input).toHaveValue(git);
+      await input.fill(`https://person:${secret}@github.com/example/cloudflare-service.git`);
+      await page.goBack();
+      await expect(page.getByRole("heading", { level: 1, name: "Store", exact: true })).toBeVisible();
+      await page.goForward();
+      await expect(input).toHaveValue("");
+      await expectNothingStored(page, secret);
+      expect(JSON.stringify(await page.evaluate(() => history.state))).not.toContain(secret);
+
+      // Adjacent entries can have the same URL and initially have no app state.
+      await page.goBack();
+      await page.getByRole("link", { name: "Install from Git", exact: true }).click();
+      await expect(input).toHaveValue("");
+      await page.evaluate(() => history.pushState(null, "", location.href));
+      await input.fill(git);
+      await page.goBack();
+      await expect(input).toHaveValue("");
+      await page.goForward();
+      await expect(input).toHaveValue(git);
+      expect(fixture.mutations).toEqual([]);
+    });
+
     test("a stalled Git connection read can be retried before choosing a private repository connection", async ({ page }) => {
       await page.clock.install();
       const f = await detailFixture(page, base);
@@ -947,23 +1041,30 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(page.getByRole("dialog")).toBeHidden();
       await expect(page.getByRole("heading", { name: "What’s new" })).toBeVisible();
       await expect(page.getByText("Release notes for this version")).toBeVisible();
-      await expect(page.getByRole("heading", { name: "Ratings and reviews" })).toBeVisible();
+      const reviewsToggle = page.locator("summary").filter({ hasText: "Ratings and reviews" });
+      expect(storeRequests.filter((request) => request.endsWith("/reviews"))).toHaveLength(0);
+      await reviewsToggle.click();
       await expect(page.getByText("A reviewer")).toBeVisible();
       await expect(page.getByText("A useful service.")).toBeVisible();
-      expect(storeRequests).toContain("GET /tcs/v2/listings/tako/service/reviews");
+      await reviewsToggle.click();
+      await reviewsToggle.click();
+      await expect(page.getByText("A reviewer")).toBeVisible();
+      expect(storeRequests.filter((request) => request.endsWith("/reviews"))).toEqual(["GET /tcs/v2/listings/tako/service/reviews"]);
 
       const provenance = page.getByTestId("install-provenance");
       const openProvenance = () => page.getByText("Source and version", { exact: true }).click();
+      const versions = page.getByTestId("install-source-fields");
+      const versionInput = versions.locator("input");
+      await expect(page.getByText("Source and version", { exact: true })).toHaveCount(1);
+      await expect(versionInput).not.toBeVisible();
       await openProvenance();
+      await expect(versionInput).toBeVisible();
       await expect(provenance).toContainText("github.com/example/store-service");
       await expect(provenance).toContainText("Module path deploy/service");
       await expect(provenance).not.toContainText("Source path");
       await expect(provenance).toContainText("Store connection hint Cloudflare");
       await expect(provenance).toContainText("Latest selects the newest stable tag and its commit when you start installation.");
 
-      const versions = page.getByTestId("install-source-fields");
-      const versionInput = versions.locator("input");
-      await versions.locator("summary").click();
       await expect(versionInput).toHaveAttribute("id", "install-source-ref");
       await expect(versionInput).toHaveAttribute("name", "ref");
       await expect(versions.getByRole("button", { name: "Latest", exact: true })).toHaveAttribute("aria-pressed", "true");

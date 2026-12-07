@@ -1,3 +1,16 @@
+.tcs-product-reviews {
+  border-top: 1px solid var(--tg-line);
+}
+.tcs-product-reviews > summary {
+  align-content: center;
+  min-height: 44px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.tcs-product-reviews[open] > :not(summary) {
+  margin-block: var(--tg-s-3);
+}
+
 .tcs-product-section {
   display: grid;
   gap: var(--tg-s-3);

@@ -2093,6 +2093,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                       <OpenAppButton
                         surfaces={screens()}
                         appName={displayName()}
+                        variant={activeSection() ? "secondary" : undefined}
                         capsuleId={capsuleId()}
                         onChoose={showChooser}
                       />

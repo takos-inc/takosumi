@@ -343,7 +343,7 @@ export default function AppAttentionSection(props: {
                   fallback={
                     <Show when={offerUninstallNow() && !uninstallConnectionNotice()}>
                       <Button
-                        variant="secondary"
+                        variant="primary"
                         type="button"
                         busy={props.startingAction === "uninstall_now"}
                         disabled={props.busy}
