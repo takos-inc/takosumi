@@ -97,7 +97,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(installSheetSource).not.toMatch(/event\.key === "Enter"\)/u);
     expect(modalDialogSource).toContain("if (isImeComposing(event)) return;");
     expect(userMenuSource).toContain('e.key === "Escape" && !isImeComposing(e)');
-    expect(appUiSource).toContain('event.key === "Escape" && !isImeComposing(event)');
+    expect(appUiSource).toMatch(/if \(isImeComposing\(event\) \|\| !open\(\)\) return;\s*if \(event.key === "Escape"\)/u);
 
     // First-run sign-in controls reach 44px on touch, decorative arrows are
     // hidden from AT, and long JA titles wrap cleanly.

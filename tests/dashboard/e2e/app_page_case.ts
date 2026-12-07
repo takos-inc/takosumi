@@ -44,12 +44,24 @@ function appOverviewRow(page: Page, section: AppPane) {
   return page.getByTestId("app-management").locator(`[data-app-section-link="${section}"]`);
 }
 
+async function ensureAppOverviewRowVisible(page: Page, section: AppPane): Promise<void> {
+  const row = appOverviewRow(page, section);
+  await expect(row).toBeAttached();
+  // Give overview navigation's focus restoration a frame to reopen its row.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  if (!(await row.isVisible())) {
+    await row.locator("xpath=ancestor::details[1]").locator(":scope > summary").click();
+  }
+  await expect(row).toBeVisible();
+}
+
 async function showAppOverview(page: Page): Promise<void> {
   await page.getByTestId("app-section-back").click();
   await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
 }
 
 async function openAppPane(page: Page, section: AppPane): Promise<void> {
+  await ensureAppOverviewRowVisible(page, section);
   await appOverviewRow(page, section).click();
   await expect(page).toHaveURL(new RegExp(`#${section}$`, "u"));
   await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", section);
@@ -280,6 +292,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       try {
         await page.goto(`/apps/${CAPSULE_ID}#version`, { waitUntil: "domcontentloaded" });
         const section = page.getByTestId("app-version");
+        await section.locator("details.ap-version-disclosure").nth(1).locator("summary").click();
         const failed = section.getByText("Couldn't load previous versions.", { exact: true });
         const retry = section.getByRole("button", { name: "Retry", exact: true });
         const rollback = section.getByRole("button", { name: "Go back to this version", exact: true });
@@ -373,7 +386,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const retry = section.getByRole("button", { name: "Retry", exact: true });
       const more = section.getByRole("button", { name: "Show more", exact: true });
       const alert = section.getByRole("alert");
-      const runLink = (id: string) => section.locator(`a[href="/runs/${id}"]`);
+      const runLink = (id: string) => section.locator(`a[href="/runs/${id}?from=app-history"]`);
       await expect(page.locator("html")).toHaveAttribute("data-history-body-held", "first");
       await page.clock.fastForward(30_100);
       await expect(alert).toHaveText("Couldn't load the history.");
@@ -468,7 +481,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const section = page.getByTestId("app-history");
       const retry = section.getByRole("button", { name: "Retry", exact: true });
       const more = section.getByRole("button", { name: "Show more", exact: true });
-      const runLink = (id: string) => section.locator(`a[href="/runs/${id}"]`);
+      const runLink = (id: string) => section.locator(`a[href="/runs/${id}?from=app-history"]`);
       await expect(runLink(first.id)).toBeVisible();
       appPhase = "updating";
       await page.clock.fastForward(15_100);
@@ -1156,7 +1169,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       for (const state of ["no-run", "review", "scheduled-plan", "member", "owner"] as const) {
         scene = state;
         await page.reload({ waitUntil: "domcontentloaded" });
-        await expect(appOverviewRow(page, "sharing")).toBeVisible();
+        await ensureAppOverviewRowVisible(page, "sharing");
         await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-state", "uninstalling");
         if (state === "owner") {
           await expect(progressLink).toHaveAttribute("href", `/runs/${apply.id}`);
@@ -1335,6 +1348,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.goto(`/apps/${id}`, { waitUntil: "domcontentloaded" });
       await openAppPane(page, "version");
       const version = page.getByTestId("app-version");
+      await version.locator("details.ap-version-disclosure").nth(2).locator("summary").click();
       await version.locator(".ap-version-form input").fill(context.targetRef);
       await version.locator(".ap-version-form button[type=submit]").click();
       const form = page.getByTestId("app-target-inputs");
@@ -1560,6 +1574,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             await expect.poll(() => Boolean(screenRetry)).toBe(true);
           }
           const checkbox = page.getByRole("checkbox", { name: "Update automatically when a newer version is found" });
+          await page.getByTestId("app-version").locator("details.ap-version-disclosure").first().locator("summary").click();
           const feedback = page.getByTestId("app-version").getByRole("alert");
           await expect(checkbox).toBeChecked({ checked: !requestedValue });
           if (overlapping) {
@@ -1871,6 +1886,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(app.getByTestId("app-uninstall")).not.toContainText("Team Wiki");
       await showAppOverview(page);
       await expect(appOverviewRow(page, "danger")).toBeFocused();
+      await expect(app.getByTestId("app-management").locator("details.ap-management-more")).toHaveAttribute("open", "");
 
       await openAppPane(page, "links");
       await expect(app.getByTestId("app-linked")).toContainText("No apps are linked.");
@@ -1921,7 +1937,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(history.locator("li").first()).toContainText("Changed settings");
       await expect(history.locator("li").last()).toContainText("Installed");
       await expect(history.locator("li").last()).toContainText("main · 0123456");
-      await expect(history.locator("li").first().getByRole("link", { name: /Details/u })).toHaveAttribute("href", "/runs/run_settings_apply");
+      await expect(history.locator("li").first().getByRole("link", { name: /Details/u }))
+        .toHaveAttribute("href", "/runs/run_settings_apply?from=app-history");
       await app.getByTestId("app-history").screenshot({ path: test.info().outputPath("app-history-desktop.png") });
       await page.setViewportSize({ width: 390, height: 844 });
       await app.getByTestId("app-history").screenshot({ path: test.info().outputPath("app-history-mobile.png") });
@@ -1955,6 +1972,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
 
       // Automatic updates are a plain switch.
       await openAppPane(page, "version");
+      await app.getByTestId("app-version").locator("details.ap-version-disclosure").first().locator("summary").click();
       const [autoUpdateResponse] = await Promise.all([
         page.waitForResponse((response) =>
           response.url() === `${origin}/api/v1/capsules/${CAPSULE_ID}` &&
@@ -1980,7 +1998,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await showAppOverview(page);
       await openAppPane(page, "version");
       await expect(connection).not.toBeVisible();
-      await versionSection.getByRole("button", { name: "Update", exact: true }).click();
+      await versionSection.getByRole("button", { name: "Review changes", exact: true }).click();
       await expect.poll(() => revisionPlanBodies).toEqual([{ ref: "main" }]);
       const review = versionSection.getByTestId("app-review");
       await expect(review.getByRole("heading", { name: "What the update changes" })).toBeVisible();
@@ -2011,6 +2029,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       // A later context read returns a different saved config and authority receipt.
       await showAppOverview(page);
       await openAppPane(page, "version");
+      await versionSection.locator("details.ap-version-disclosure").first().locator("summary").click();
       changedConfiguration = true;
       const readLatest = page.waitForResponse((response) =>
         new URL(response.url()).pathname === configPath(latestConfigId) && response.ok());
@@ -2546,6 +2565,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         requestKeys.length = 0;
         await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
         await openAppPane(page, "version");
+        if (rollback) {
+          await page.getByTestId("app-version").locator("details.ap-version-disclosure").nth(1).locator("summary").click();
+        }
         const rejected = definiteRejection
           ? page.waitForResponse((response) => response.url().endsWith(actionPath) && response.status() === (stalledRollbackStatus ?? 409))
           : undefined;
@@ -2604,6 +2626,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             holdReadback = false;
             committed = false;
             await page.reload({ waitUntil: "domcontentloaded" });
+            await page.getByTestId("app-version").locator("details.ap-version-disclosure").nth(1).locator("summary").click();
             await expect(start).toBeEnabled();
             expect(mutations).toEqual([`POST ${actionPath}`]);
             await start.click();
@@ -2942,11 +2965,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
 
       // Update → Cancel → Update: the second Update is a new request, not a
       // replay of the plan that was already returned.
-      await version.getByRole("button", { name: "Update", exact: true }).click();
+      await version.getByRole("button", { name: "Review changes", exact: true }).click();
       await expect(version.getByTestId("app-review")).toContainText("revision_1");
       await version.getByTestId("app-review").getByRole("button", { name: "Cancel", exact: true }).click();
       await expect(version.getByTestId("app-review")).toHaveCount(0);
-      await version.getByRole("button", { name: "Update", exact: true }).click();
+      await version.getByRole("button", { name: "Review changes", exact: true }).click();
       // The second plan failed: Review again goes back through the revision
       // request with a fresh key, never through a plain re-plan of the app.
       const review = version.getByTestId("app-review");
@@ -3141,7 +3164,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(page.getByTestId("app-header").getByRole("button", { name: "Cancel uninstall", exact: true })).toBeVisible();
       await expect(scheduled.getByRole("button", { name: "Cancel uninstall", exact: true })).toHaveCount(0);
       await expect(page.getByTestId("app-uninstall")).toHaveCount(0);
-      await scheduled.getByRole("button", { name: "Uninstall now", exact: true }).click();
+      await scheduled.getByRole("button", { name: "Review removal", exact: true }).click();
       const review = problems.getByTestId("app-review");
       await expect(review.getByRole("heading", { name: "What uninstalling removes" })).toBeVisible();
       // A removal that recorded no deletions has unknown counts, not 0/0/0,
@@ -3155,7 +3178,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(problems.getByTestId("app-review")).toHaveCount(0);
 
       // A removal that waits for approval asks before approving.
-      await scheduled.getByRole("button", { name: "Uninstall now", exact: true }).click();
+      await scheduled.getByRole("button", { name: "Review removal", exact: true }).click();
       await problems.getByTestId("app-review").getByRole("button", { name: "Approve this change", exact: true }).click();
       const dialog = page.getByRole("dialog");
       await expect(dialog).toContainText("Run this deletion?");
@@ -4936,7 +4959,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const scheduled = problems.locator('[data-problem="uninstall"]');
       await expect(scheduled).toContainText(`${NAME} will be uninstalled on`);
       await expect(scheduled).toContainText("This server can't export data");
-      await expect(scheduled.getByRole("button", { name: "Uninstall now", exact: true })).toBeVisible();
+      await expect(scheduled.getByRole("button", { name: "Review removal", exact: true })).toBeVisible();
       // During the grace period the app keeps running and stays openable.
       await expect(header.getByRole("link", { name: "Open", exact: true })).toHaveAttribute("href", "https://apps.example.test/state-echo");
       await expect(app.getByTestId("app-uninstall")).toHaveCount(0);
@@ -4947,7 +4970,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(scheduled).toContainText(`Uninstalling ${NAME} is on hold.`);
       await expect(scheduled).toContainText("The cloud connection for this uninstall was removed.");
       await expect(scheduled.getByRole("link", { name: "View cloud connections" })).toHaveCount(0);
-      await expect(scheduled.getByRole("button", { name: "Uninstall now", exact: true })).toHaveCount(0);
+      await expect(scheduled.getByRole("button", { name: "Review removal", exact: true })).toHaveCount(0);
       await expect(problems.locator('[data-problem="connection_unavailable"]')).toHaveCount(0);
       await scheduled.getByRole("button", { name: "Choose connection for uninstall" }).click();
       const choices = scheduled.getByRole("combobox", { name: "Cloudflare" });
@@ -5117,26 +5140,21 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await header.getByRole("button", { name: "Continue installing", exact: true }).click();
       await expect(page).toHaveURL(/\/new\?installPlan=gip_00000000005ea7e5$/u);
       await expect(page.getByTestId("install-configuration")).toBeVisible();
-      attemptAwaitsInput = false;
-      await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
-
       // The person who started an install waiting for input continues it on
       // its install page; the notice links there.
       scene = "awaiting_your_input";
-      attemptAwaitsInput = true;
-      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
       await expect(problems.locator('[data-progress="awaiting-input"]')).toHaveText("This install still needs your input. Continue it from the install page.");
       await expect(header.getByRole("button")).toHaveCount(0);
       await problems.getByRole("link", { name: "Continue installing", exact: true }).click();
       await expect(page).toHaveURL(/\/new\?installPlan=gip_00000000005ea7e5$/u);
       await expect(page.getByTestId("install-configuration")).toBeVisible();
-      attemptAwaitsInput = false;
-      await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
 
       // Someone else's install waiting for input says whose input it needs,
       // and offers nothing that cannot advance it.
       scene = "awaiting_input";
-      await page.reload({ waitUntil: "domcontentloaded" });
+      attemptAwaitsInput = false;
+      await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-state", "installing");
       await expect(problems.locator('[data-progress="awaiting-input"]')).toHaveText("This install is waiting for input from the person who started it.");
       await expect(header.getByRole("button")).toHaveCount(0);
@@ -5175,7 +5193,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(problems.locator('[data-problem="review-waiting"]')).toBeVisible();
       await expect(header.getByRole("button", { name: "Update", exact: true })).toHaveCount(0);
       await openAppPane(page, "version");
-      await expect(app.getByTestId("app-version").getByRole("button", { name: "Update", exact: true })).toBeDisabled();
+      await expect(app.getByTestId("app-version").getByRole("button", { name: "Review changes", exact: true })).toBeDisabled();
       // Settings wait too, and say why.
       await showAppOverview(page);
       await openAppPane(page, "settings");

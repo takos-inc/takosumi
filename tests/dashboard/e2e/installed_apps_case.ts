@@ -156,7 +156,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
         await expect(page.getByTestId("install-provenance")).toContainText("github.com/example/repository-office");
         const open = page.getByTestId("install-existing-apps").getByRole("link").first();
         await expect(open).toHaveAttribute("href", "/apps/cap_repository_office");
-        await expect(page.getByRole("button", { name: "もう1つ入れる", exact: true })).toBeEnabled();
+        await expect(page.getByRole("button", { name: "もう1つ設定する", exact: true })).toBeEnabled();
         expect(h.mutations).toEqual([]);
         await open.click();
         await expect(page).toHaveURL(/\/apps\/cap_repository_office$/u);
@@ -168,7 +168,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
         await version.locator(":scope > summary").click();
         await version.getByRole("button", { name: "開発版", exact: true }).click();
         await expect(version.getByRole("textbox")).toHaveValue("HEAD");
-        await page.getByRole("button", { name: "もう1つ入れる", exact: true }).click();
+        await page.getByRole("button", { name: "もう1つ設定する", exact: true }).click();
         await expect.poll(() => h.attempts.latest()?.source.url).toBe(`${repository}.git`);
         expect(h.attempts.latest()?.source.ref).toBe("HEAD");
         expect(h.attempts.latest()?.options.modulePath).toBe(modulePath);
@@ -185,7 +185,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
         git: `${repository}.git`, path: modulePath, name: "another-office",
       })}`;
       await page.goto(shared);
-      await page.getByRole("button", { name: "インストール", exact: true }).click();
+      await page.getByRole("button", { name: "設定を確認", exact: true }).click();
       await expect(page).toHaveURL((url) => url.searchParams.has("installPlan"));
       const saved = page.url();
       const attemptId = new URL(saved).searchParams.get("installPlan")!;
@@ -206,7 +206,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await expect(page.getByTestId("install-provenance")).toContainText("github.com/example/repository-office");
       await page.getByTestId("install-source-mismatch").getByRole("link").click();
       await expect(page).toHaveURL((url) => !url.searchParams.has("installPlan") && url.searchParams.get("git") === `${repository}.git`);
-      await expect(page.getByRole("button", { name: "インストール", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "設定を確認", exact: true })).toBeEnabled();
       expect(h.mutations).toEqual(before);
       expect(h.mutations.some((entry) => /\/(?:apply|approve)$/u.test(entry))).toBe(false);
       expect(h.errors).toEqual([]);
@@ -224,7 +224,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await expect(installed.getByText("インストール済み", { exact: true })).toBeVisible();
       expect(h.reads).not.toContain("/api/v1/capsules/cap_repository_office");
       expect(h.reads.some((path) => path.startsWith("/api/v1/capsule-configs/"))).toBe(false);
-      await expect(page.getByRole("button", { name: "もう1つ入れる", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "もう1つ設定する", exact: true })).toBeEnabled();
       await expect(page.getByText(hint, { exact: true })).toBeVisible();
       expect(h.mutations).toEqual([]);
       await installed.getByRole("link", { name: "開く: 共有オフィス", exact: true }).click();
@@ -235,11 +235,11 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const query = new URLSearchParams({ git: `${repository}.git`, path: modulePath, ref: "v2.0.0", name: "another-office" });
       await page.goto(`/new?${query}`);
       await expect(page.getByTestId("install-existing-apps").getByText("インストール済み", { exact: true })).toBeVisible();
-      await expect(page.getByRole("button", { name: "もう1つ入れる", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "もう1つ設定する", exact: true })).toBeEnabled();
       await expect(page.getByText(hint, { exact: true })).toBeVisible();
       await capture(page, "new-installed-one");
       expect(h.mutations).toEqual([]);
-      await page.getByRole("button", { name: "もう1つ入れる", exact: true }).click();
+      await page.getByRole("button", { name: "もう1つ設定する", exact: true }).click();
       await expect.poll(() => h.mutations.filter((entry) => entry === "POST /api/v1/install-plans").length).toBe(1);
       expect(h.errors).toEqual([]);
     });
@@ -266,7 +266,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const query = new URLSearchParams({ git: repository, path: "deploy/other", ref: "main", name: "other-module" });
       await page.goto(`/new?${query}`);
       await expect(page.getByTestId("install-existing-apps")).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "インストール", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "設定を確認", exact: true })).toBeEnabled();
       expect(h.mutations).toEqual([]);
       expect(h.errors).toEqual([]);
     });
@@ -281,7 +281,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
       await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
       await expect(page.getByText("インストール済みのアプリを確認できませんでした。", { exact: true })).toBeVisible();
-      await expect(page.getByRole("button", { name: "インストール", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "設定を確認", exact: true })).toBeEnabled();
       expect(h.errors).toEqual([]);
     });
 
@@ -312,16 +312,16 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       });
       const query = new URLSearchParams({ git: `${repository}.git`, path: modulePath, ref: "main" });
       await page.goto(`/new?${query}`);
-      await expect(page.getByRole("button", { name: "インストール", exact: true })).toBeDisabled();
+      await expect(page.getByRole("button", { name: "設定を確認", exact: true })).toBeDisabled();
       expect(h.mutations).toEqual([]);
       releaseRead();
       await expect(page.getByText("インストール済みのアプリを確認できませんでした。", { exact: true })).toBeVisible();
-      await expect(page.getByRole("button", { name: "インストール", exact: true })).toBeDisabled();
+      await expect(page.getByRole("button", { name: "設定を確認", exact: true })).toBeDisabled();
       expect(h.reads.some((path) => path.endsWith("/installed-apps"))).toBe(false);
       expect(h.mutations).toEqual([]);
       await page.getByRole("button", { name: "再試行", exact: true }).click();
       await expect(page.getByTestId("install-existing-apps")).toBeVisible();
-      await expect(page.getByRole("button", { name: "もう1つ入れる", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "もう1つ設定する", exact: true })).toBeEnabled();
       expect(h.mutations).toEqual([]);
       expect(h.errors).toEqual([]);
     });
@@ -337,7 +337,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
       await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
-      const install = page.getByRole("button", { name: "インストール", exact: true });
+      const install = page.getByRole("button", { name: "設定を確認", exact: true });
       await expect(install).toBeDisabled();
       expect(h.mutations).toEqual([]);
       releaseRead();
@@ -389,7 +389,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await page.route("**/api/v1/workspaces", (route) => route.fulfill({ status: 404, json: { error: "not_found" } }));
       const query = new URLSearchParams({ git: repository, path: modulePath, ref: PORTABLE_SOURCE_COMMIT });
       await page.goto(`/new?${query}`);
-      const install = page.getByRole("button", { name: "インストール", exact: true });
+      const install = page.getByRole("button", { name: "設定を確認", exact: true });
       await expect(install).toBeEnabled();
       await install.click();
       await expect.poll(() => h.mutations).toContain("POST /api/v1/install-plans");
@@ -404,7 +404,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await page.route("**/api/v1/install-plans", (route) => route.fulfill({ status: 404, json: { error: "not_found" } }));
       const query = new URLSearchParams({ git: repository, path: modulePath, ref: "main" });
       await page.goto(`/new?${query}`);
-      await page.getByRole("button", { name: "インストール", exact: true }).click();
+      await page.getByRole("button", { name: "設定を確認", exact: true }).click();
       await expect.poll(() => h.mutations).toContain("POST /api/v1/workspaces/ws_alpha/install-plans");
       expect(h.reads).toContain("/api/v1/apps");
       expect(h.mutations.filter((entry) => /^POST \/api\/v1\/(?:workspaces\/[^/]+\/)?install-plans$/u.test(entry)))
@@ -420,7 +420,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
         await page.route("**/api/v1/install-plans", (route) => route.fulfill({ status: failure.status, json: { error: { code: failure.code, message: "Requested install is unavailable." } } }));
         const query = new URLSearchParams({ git: repository, path: modulePath, ref: "main" });
         await page.goto(`/new?${query}`);
-        await page.getByRole("button", { name: "インストール", exact: true }).click();
+        await page.getByRole("button", { name: "設定を確認", exact: true }).click();
         await expect.poll(() => h.mutations.filter((entry) => entry.includes("install-plans"))).toEqual([
           "POST /api/v1/install-plans",
         ]);

@@ -164,7 +164,6 @@ export default function NotificationsView() {
           <>
             <PageHeader
               title={t("notif.title")}
-              subtitle={t("notif.subtitle")}
               actions={
                 <Show when={failureCount() > 0}>
                   <Button
@@ -213,7 +212,6 @@ export default function NotificationsView() {
                       <EmptyState
                         icon={<Bell />}
                         title={t("notif.empty.title")}
-                        message={t("notif.empty.message")}
                         action={
                           <Button variant="primary" href="/new">
                             {t("notif.empty.cta")}

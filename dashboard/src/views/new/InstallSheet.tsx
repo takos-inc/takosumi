@@ -1,5 +1,5 @@
 /**
- * The one install screen (TASK-0115): everything between 「インストール」 and
+ * The one install screen (TASK-0115): everything between 「設定を確認」 and
  * 「インストール」, with optional detail disclosed on demand.
  *
  * - The version and selected configuration, with a progress line while reading.
@@ -8,10 +8,10 @@
  * - One row per provider (chosen on its own when there is one candidate,
  *   connectable right here), and the settings (required, then optional;
  *   write-only ones never shown back).
- * - Cost stays visible. The resource inventory is available in details;
+ * - Cost and change counts appear in the review. The resource inventory is available in details;
  *   policy failures and destructive changes are revealed without an extra click.
- * - 「インストール」 from the start, disabled with the reason until the
- *   Plan is ready, and 「インストールをやめる」 throughout.
+ * - The next required input or progress until the Plan is ready, and
+ *   「インストールをやめる」 until an Apply may have been sent.
  *
  * Nothing here asks for a "next" click: the attempt controller confirms a
  * complete sheet on its own and prepares the install again after a change.
@@ -252,40 +252,21 @@ function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action
   );
 }
 
-/**
- * Before the Plan: the definition's preview of what the app creates, the
- * cost as not known yet, and 「インストール」 disabled with its reason.
- */
+/** Keep the next input or progress in view until the actual review is ready. */
 function PlanPreview(props: { readonly attempt: InstallAttempt }) {
   const block = () => props.attempt.view().applyBlock;
   return (
     <section class="iv-execution" data-testid="install-plan-preview" data-apply-block={block() ?? ""} aria-label={t("installStore.reviewTitle")}>
 
       <div class="iv-decision">
-        <section class="iv-sheet-block" data-testid="install-cost-pending" aria-labelledby="iv-cost-pending-title">
-          <h3 class="iv-visually-hidden" id="iv-cost-pending-title">{t("installStore.costTitle")}</h3>
-          <p class="iv-muted">{t("installStore.costPending")}</p>
-        </section>
         <Show when={!props.attempt.view().progress ? block() : undefined}>
           {(reason) => (
-            <p class="iv-apply-reason" id={APPLY_REASON_ID} data-testid="install-apply-reason">
+            <p class="iv-apply-reason" role="status" id={APPLY_REASON_ID} data-testid="install-apply-reason">
               {t(APPLY_WAIT_TEXT[reason()])}
             </p>
           )}
         </Show>
         <div class="iv-action-row">
-          {/* Focusable (aria-disabled, not disabled) so its reason is read
-              out; it never does anything before the Plan is ready. */}
-          <Button
-            type="button"
-            variant="primary"
-            size="lg"
-            aria-disabled="true"
-            aria-describedby={block() ? APPLY_REASON_ID : undefined}
-            onClick={(event) => event.preventDefault()}
-          >
-            {t("installStore.allowInstall")}
-          </Button>
           <StopButton attempt={props.attempt} />
         </div>
       </div>
@@ -368,6 +349,21 @@ function PlanReview(props: {
     }
   });
   const block = () => props.attempt.view().applyBlock;
+  const committedTarget = () => {
+    if (block()) return;
+    const response = props.attempt.response();
+    if (response?.installPlan.planRunId !== props.action.planRunId || !response.reviewSummary) return;
+    const { connections, settings } = response.reviewSummary;
+    const endpoints = settings.filter((setting) => setting.publicEndpoint === true);
+    const inMemory = endpoints.length === 0 ? props.attempt.sheet()?.variables.find(isCloudflarePublicUrl) : undefined;
+    const field = endpoints.length === 1
+      ? endpoints[0]
+      : inMemory && settings.find((setting) => setting.name === inMemory.name);
+    const value = field?.set && field.sensitive === false && typeof field.value === "string" ? field.value : undefined;
+    const parsed = value && URL.canParse(value) ? new URL(value) : undefined;
+    const url = parsed?.protocol === "https:" && !parsed.port && parsed.origin === value ? value : undefined;
+    return { destinations: [...new Set(connections.map(({ displayName }) => displayName))], url };
+  };
   return (
     <section class="iv-plan-review" data-testid="install-review" data-apply-block={block() ?? ""}>
       <Show when={entry.error}>
@@ -406,6 +402,14 @@ function PlanReview(props: {
           }>
           <InstallExecution
             showPolicyReasons
+            installTarget={<Show when={committedTarget()}>{(target) => (
+              <dl class="iv-install-target" data-testid="install-plan-target">
+                <Show when={target().destinations.length > 0}>
+                  <dt>{t("installStore.planTarget")}</dt><dd>{target().destinations.join(locale() === "ja" ? "、" : ", ")}</dd>
+                </Show>
+                <Show when={target().url}>{(url) => <><dt>{t("installStore.planUrl")}</dt><dd>{url()}</dd></>}</Show>
+              </dl>
+            )}</Show>}
             planRunId={props.action.planRunId}
             initialRunId={resolved()?.initialRunId}
             capsuleId={props.action.capsuleId}

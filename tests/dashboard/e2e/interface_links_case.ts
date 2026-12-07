@@ -10,6 +10,17 @@ import {
 import { monitorDashboardTraffic } from "./traffic-monitor.ts";
 import type { DashboardE2EMode } from "./traffic-policy.ts";
 
+async function openAdditionalAppSection(page: Page, section: string): Promise<void> {
+  const management = page.getByTestId("app-management");
+  const row = management.locator(`[data-app-section-link="${section}"]`);
+  await expect(row).toBeAttached();
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  if (!(await row.isVisible())) {
+    await management.locator(".ap-management-more > summary").click();
+  }
+  await row.click();
+}
+
 const ID = "cap_links_e2e";
 const NOW = "2026-10-28T00:00:00.000Z";
 const PLAN = "run_links_install_e2e";
@@ -183,7 +194,7 @@ export function registerInterfaceLinksCases(mode: DashboardE2EMode): void {
       const requirement = (requirementKey: string, candidates: ReturnType<typeof candidate>[]) => ({ requirementKey, type: `example.${requirementKey}`, version: "1.0.0", permissions: ["read"], candidates });
       const attempts = await installFixture(page, [requirement("zero", []), requirement("one", [candidate("if_one", "保管庫")]), requirement("many", [candidate("if_first", "保管庫 A"), candidate("if_second", "保管庫 B")])]);
       await page.goto(`/new?git=https%3A%2F%2Fgithub.com%2Fexample%2Finterface-links.git&ref=${PORTABLE_SOURCE_COMMIT}&path=.&name=interface-links`);
-      await page.getByRole("button", { name: /^インストール$/u }).click();
+      await page.getByRole("button", { name: "設定を確認", exact: true }).click();
       const section = page.getByTestId("install-interfaces");
       await expect(section).toContainText("連携するアプリ");
       const zero = section.locator('[data-testid="install-required-interface"][data-requirement-key="zero"]');
@@ -373,7 +384,7 @@ export function registerInterfaceLinksCases(mode: DashboardE2EMode): void {
           new URL(response.url()).pathname === `/api/v1/capsules/${ID}/app`);
         release();
         expect((await readback).ok()).toBe(true);
-        await page.getByTestId("app-management").locator('[data-app-section-link="links"]').click();
+        await openAdditionalAppSection(page, "links");
         const row = page.getByTestId("app-link-used-by").filter({ hasText: "Reader" });
         await expect(row.getByRole("button", { name: /Revoke link with Reader/u })).toBeVisible();
         await expect(row.getByRole("button", { name: /Approve link with Reader/u })).toHaveCount(0);
@@ -420,8 +431,7 @@ export function registerInterfaceLinksCases(mode: DashboardE2EMode): void {
 
       // Removal explains the affected app by name before any DELETE is sent.
       await page.getByTestId("app-section-back").click();
-      const management = page.getByTestId("app-management");
-      await management.locator('[data-app-section-link="danger"]').click();
+      await openAdditionalAppSection(page, "danger");
       const removal = page.getByTestId("app-uninstall");
       await expect(removal).toContainText("チームWiki は リンク検証 の機能を使えなくなります（アプリ自体は残ります）");
       await expect(removal.getByRole("button", { name: "削除内容を確認", exact: true })).toBeVisible();
@@ -434,7 +444,7 @@ export function registerInterfaceLinksCases(mode: DashboardE2EMode): void {
       expect(fixture.mutations).toEqual([]);
 
       await page.getByTestId("app-section-back").click();
-      await management.locator('[data-app-section-link="links"]').click();
+      await openAdditionalAppSection(page, "links");
       await expect(page).toHaveURL(/#links$/u);
       await use("files").getByRole("button", { name: /との連携を変更/u }).click();
       await use("files").getByRole("combobox").selectOption("if_files_b");

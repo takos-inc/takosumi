@@ -143,11 +143,17 @@ test("committed review exposes only values backed by accepted non-secret reposit
       public_url: "https://app.example.test",
       api_token: "do-not-project-token",
       generic_setting: "do-not-project-generic",
+      unrelated_url: "https://another.example.test",
     } }),
     variablePresentation: [
-      { name: "public_url", type: "string", label: { ja: "URL", en: "URL" } },
+      { name: "public_url", type: "string", format: "cloudflare-workers-url", label: { ja: "URL", en: "URL" } },
+      { name: "service_name", type: "string", defaultValue: { source: "capsule_name" }, label: { en: "Name" } },
       { name: "api_token", type: "string", label: { ja: "Token", en: "Token" } },
+      { name: "unrelated_url", type: "string", label: { en: "Unrelated URL" } },
     ],
+    installExperience: { repositoryInstallUx: { status: "accepted" }, projections: [
+      ...acceptedProjections(), { kind: "service_name", variable: "service_name" },
+    ] },
   };
   const plan = {
     sourceSnapshotId: "snapshot_install_attempt_variables",
@@ -166,6 +172,7 @@ test("committed review exposes only values backed by accepted non-secret reposit
         { name: "public_url", type: "string", required: false, sensitive: false },
         { name: "api_token", type: "string", required: false, sensitive: true },
         { name: "generic_setting", type: "string", required: false, sensitive: true },
+        { name: "unrelated_url", type: "string", required: false, sensitive: false },
       ],
     } },
   } as unknown as StoredGitInstallPlan;
@@ -181,9 +188,11 @@ test("committed review exposes only values backed by accepted non-secret reposit
   });
   expect(summary.settings).toEqual([
     { name: "public_url", type: "string", required: false, sensitive: false, set: true,
-      value: "https://app.example.test" },
+      value: "https://app.example.test", publicEndpoint: true },
     { name: "api_token", sensitive: true, set: true },
     { name: "generic_setting", sensitive: true, set: true },
+    { name: "unrelated_url", type: "string", required: false, sensitive: false, set: true,
+      value: "https://another.example.test" },
   ]);
   expect(summary.interfaces).toEqual([
     { requirementKey: "storage", choice: { kind: "interface", interfaceId: "if_storage" }, autoSelected: true },
@@ -212,6 +221,12 @@ test("committed review exposes only values backed by accepted non-secret reposit
   });
   expect(operatorOwned.settings[0]).toEqual({ name: "public_url", sensitive: true, set: true });
   expect(JSON.stringify(operatorOwned)).not.toContain("operator-private-value");
+  const unmarked = committedAttemptReviewSummary({
+    plan, installConfig: { ...installConfig, variableMapping: {
+      ...installConfig.variableMapping, public_url: "https://app.example.test/path",
+    } }, baseConfig, bindingSet, connections: [],
+  });
+  expect(unmarked.settings[0]?.publicEndpoint).toBeUndefined();
 });
 
 test("provided accepted repository OIDC public URL must be a canonical HTTPS origin", () => {

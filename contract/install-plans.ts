@@ -558,6 +558,8 @@ export interface GitInstallPlanReviewSummary {
     readonly set: boolean;
     /** Only trusted, non-sensitive repository presentation permits a value. */
     readonly value?: JsonValue;
+    /** The disclosed value is the accepted app endpoint, not a generic URL setting. */
+    readonly publicEndpoint?: true;
   }[];
 }
 

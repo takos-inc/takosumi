@@ -349,6 +349,14 @@
   background: color-mix(in srgb, var(--tg-fg) 4%, var(--tg-bg-elev));
   color: var(--tg-fg);
 }
+.av-incoming-transfers {
+  margin-block-start: var(--tg-s-5);
+  scroll-margin-top: calc(var(--tg-topbar-h) + var(--tg-s-4));
+}
+.av-incoming-transfers > h2 {
+  font-size: var(--tg-fs-base);
+  margin: 0 0 var(--tg-s-2);
+}
 /* ===== app launcher (home) =====
  * A phone-home-screen grid: each app is one tappable icon tile (icon + name),
  * no timestamps / ops fields. Tapping opens the app's screen, or the app page

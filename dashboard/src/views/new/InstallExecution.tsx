@@ -135,6 +135,7 @@ interface Props {
    * page shows them above its review instead.
    */
   readonly showPolicyReasons?: boolean;
+  readonly installTarget?: JSX.Element;
   /**
    * The reviewed Plan no longer matches what the person chose (they changed
    * something and the install is being prepared again): the apply click is
@@ -903,34 +904,28 @@ export default function InstallExecution(props: Props) {
     </Button>
   );
 
-  const resourceDetails = (current: () => NonNullable<ReturnType<typeof runLatest>>) => (<>
-              <details class="iv-disclosure iv-resource-disclosure" data-testid="install-resource-details"
-                open={(props.purpose ?? "install") !== "install" || destructive() || (summary()?.change ?? 0) > 0}>
-                <summary>{t("installStore.resourceDetails")}<ChevronDown size={16} aria-hidden="true" /></summary>
-                <Show when={isReviewRun(current().type) && summary()}>
-                  <dl class="iv-change-counts" aria-label={t("installStore.changes")}>
-                    <div>
-                      <dt>{t("installStore.createCount")}</dt>
-                      <dd>{summary()?.add ?? 0}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("installStore.updateCount")}</dt>
-                      <dd>{summary()?.change ?? 0}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("installStore.deleteCount")}</dt>
-                      <dd>{summary()?.destroy ?? 0}</dd>
-                    </div>
-                  </dl>
-                </Show>
+  const changeCounts = () => (
+    <Show when={summary()}>
+      {(counts) => <dl class="iv-change-counts" aria-label={t("installStore.changes")}>
+        <div><dt>{t("installStore.createCount")}</dt><dd>{counts().add}</dd></div>
+        <div><dt>{t("installStore.updateCount")}</dt><dd>{counts().change}</dd></div>
+        <div><dt>{t("installStore.deleteCount")}</dt><dd>{counts().destroy}</dd></div>
+      </dl>}
+    </Show>
+  );
 
-                <Show when={reviewedPlanRunId()}>
-                  <section data-testid="install-plan-resources">
-                    <PlanResourceList resources={current().planResources ?? []} sortByAction />
-                  </section>
-                </Show>
-              </details>
-            </>);
+  const resourceDetails = (current: () => NonNullable<ReturnType<typeof runLatest>>) => (
+    <details class="iv-disclosure iv-resource-disclosure" data-testid="install-resource-details"
+      open={!isInstall() || destructive() || (summary()?.change ?? 0) > 0}>
+      <summary>{t("installStore.resourceDetails")}<ChevronDown size={16} aria-hidden="true" /></summary>
+      <Show when={!isInstall() && isReviewRun(current().type)}>{changeCounts()}</Show>
+      <Show when={reviewedPlanRunId()}>
+        <section data-testid="install-plan-resources">
+          <PlanResourceList resources={current().planResources ?? []} sortByAction />
+        </section>
+      </Show>
+    </details>
+  );
 
   return (
     <section class="iv-execution" aria-labelledby="iv-review-title">
@@ -1003,6 +998,10 @@ export default function InstallExecution(props: Props) {
             </Show>
 
             <div classList={{ "iv-decision": isInstall() && (Boolean(reviewedPlanRunId()) || current().status === "waiting_approval"), "iv-execution-contents": true }}>
+              <Show when={isInstall() && isReviewRun(current().type)}>
+                {props.installTarget}
+                {changeCounts()}
+              </Show>
               <Show when={reviewedPlanRunId()}>
                 <section class="iv-sheet-block" data-testid="install-plan-cost" aria-labelledby="iv-cost-title">
                   <h3 classList={{ "iv-visually-hidden": isInstall() }} id="iv-cost-title">{t("installStore.costTitle")}</h3>

@@ -5,7 +5,7 @@
  * - `/new` lists the Store.
  * - `/new?tcsBase&tcsListing…`, `/new?git=…` (and `/install`, `/store`, which
  *   forward here) show one app, not installed. Opening it creates nothing.
- * - 「インストール」 starts one install attempt and opens the one install
+ * - 「設定を確認」 starts one install attempt and opens the one install
  *   screen: everything the install needs, visible at once, while the
  *   coordinator reads the repository and makes the Plan. Its id joins the
  *   URL (`installPlan=gip_…`) so a reload reopens the same attempt, read-only
@@ -25,10 +25,10 @@ import { StoreBrowser, type StoreCatalogCache } from "../store/StoreBrowser.tsx"
 import { StoreGallery, StoreOfferDetails, StoreRating } from "../store/StoreListingDetails.tsx";
 import { tcsProviderLabel } from "../store/store-labels.ts";
 import { buildNewQuery } from "../store/store-link.ts";
-import { locale, setDocumentTitle, t } from "../../i18n/index.ts";
-import { listConnections, listInstalledApps } from "../../lib/control-api.ts";
+import { formatDateTime, locale, setDocumentTitle, t } from "../../i18n/index.ts";
+import { ControlApiError, getCapsuleApp, getGitInstallPlan, isImmutableSourceRevision, listConnections, listInstalledApps } from "../../lib/control-api.ts";
 import { capsuleNameFromUrl, GIT_INSTALL_ENTRY, hasInstallPrefillParams, parseInstallPrefill } from "../../lib/install-link.ts";
-import { installReturnPathFromPrefill } from "../../lib/install-return-context.ts";
+import { installReturnPathFromPrefill, providerConnectionsHrefForInstallReturn, STANDALONE_EXAMPLE_INSTALL } from "../../lib/install-return-context.ts";
 import {
   appendAppHandoff,
   appHandoffFromSearch,
@@ -45,6 +45,7 @@ import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import { InstallScreen } from "./InstallSheet.tsx";
 import AppPhoneSection from "../app/AppPhoneSection.tsx";
 import {
+  attemptBelongsHere,
   attemptProblemKey,
   CHOOSE_STORE_CONFIGURATION_PARAM,
   INSTALL_SCREEN_STAGES,
@@ -56,6 +57,7 @@ import {
   withoutInstallContext,
   hasGitInstallEntry,
 } from "./install-attempt.ts";
+import { readStoreInstallReceipts, releaseStoreInstallReceipt, retainStoreInstallReceipt, storeInstallReceiptKey } from "./install-start-receipt.ts";
 import {
   useInstallAttempt,
   type InstallAttempt,
@@ -236,13 +238,6 @@ function StorePage(props: {
 }
 
 // The same provider-free example as the standalone quickstart.
-const standaloneExample = installReturnPathFromPrefill({
-  git: "https://github.com/tako0614/takosumi.git",
-  ref: "v2.0.0",
-  path: "examples/opentofu-basic",
-  name: "OpenTofu sample",
-});
-
 function GitInstallPage() {
   const navigate = useNavigate();
   const [gitUrl, setGitUrl] = createSignal("");
@@ -277,7 +272,7 @@ function GitInstallPage() {
         </FormField>
         <Button type="submit">{t("installStore.continue")}</Button>
       </form>
-      <Show when={standaloneExample}>
+      <Show when={STANDALONE_EXAMPLE_INSTALL}>
         {(href) => <p class="iv-muted iv-git-example">
           <a href={href()}>{t("installStore.tryExample")}</a>
         </p>}
@@ -345,12 +340,18 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     return path ? (appendAppHandoff(path, handoff()) ?? path).replace(/^\/new/u, "") : "";
   };
 
+  let startingStoreSelection: ReturnType<typeof storeResumeSelection>;
   const attempt = useInstallAttempt({
     principalId: props.principalId,
     accountId: props.accountId,
     attemptId,
-    onStarted: (attemptId) =>
-      navigate(`${location.pathname}${withInstallAttempt(location.search, attemptId)}`, { replace: true }),
+    onStarted: (id, started) => {
+      const selection = startingStoreSelection;
+      if (selection && started.requestDigest && matchesStoreResumePlan(started, selection)) {
+        retainStoreInstallReceipt(selection.key, { attemptId: id, workspaceId: started.workspaceId, requestDigest: started.requestDigest });
+      }
+      navigate(`${location.pathname}${withInstallAttempt(location.search, id)}`, { replace: true });
+    },
     onLeft: (plan) => navigate(`${location.pathname}${leaveSearch(plan)}`, { replace: true }),
     fromStore,
   });
@@ -409,6 +410,58 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     navigate(`${location.pathname}?${params}`, { replace: true, scroll: false });
   };
   const candidateModulePath = () => choosingStoreConfiguration() ? undefined : defaultModulePath();
+  const storeResumeSelection = createMemo(() => {
+    const listing = store();
+    const url = selectedGitUrl();
+    const modulePath = resolvedListing()?.verifiedModulePath;
+    if (!listing || !fromStore() || !url || !modulePath || attemptId() ||
+      candidateSourcePath() !== "." || candidateModulePath() !== modulePath) return;
+    const source = { url: normalizeInstallConfigSourceUrl(url), modulePath, ref: ref().trim() };
+    const key = storeInstallReceiptKey([props.principalId, props.accountId, currentWorkspaceId() || undefined], listing, source);
+    return { ...source, key, sessionIsCurrent: currentSessionCheck() };
+  });
+  function matchesStoreResumePlan(saved: GitInstallPlan, selection: NonNullable<ReturnType<typeof storeResumeSelection>>): boolean {
+    return normalizeInstallConfigSourceUrl(saved.source.url) === selection.url &&
+      saved.source.path === "." && saved.source.authConnectionId === undefined &&
+      saved.options.modulePath === selection.modulePath &&
+      (saved.installModulePath === undefined || saved.installModulePath === selection.modulePath) &&
+      (selection.ref ? saved.source.ref === selection.ref : isImmutableSourceRevision(saved.source.ref));
+  }
+  const [resume] = createResource(storeResumeSelection, async (selection) => {
+    const isCurrent = () => !disposed && storeResumeSelection() === selection && selection.sessionIsCurrent();
+    const candidates = await Promise.all(readStoreInstallReceipts(selection.key).map(async (receipt) => {
+      try {
+        const reply = await getGitInstallPlan(receipt.attemptId, { isCurrent });
+        const saved = reply.installPlan;
+        if (!isCurrent() || !attemptBelongsHere(reply, { attemptId: receipt.attemptId, principalId: props.principalId }) ||
+          saved.workspaceId !== receipt.workspaceId || saved.requestDigest !== receipt.requestDigest ||
+          !matchesStoreResumePlan(saved, selection)) return;
+        if (reply.invalidated || saved.phase === "discarded") {
+          releaseStoreInstallReceipt(selection.key, receipt);
+          return;
+        }
+        if (saved.capsuleId) {
+          const app = await getCapsuleApp(saved.capsuleId, { isCurrent, cache: "no-store" });
+          if (!isCurrent() || app.capsuleId !== saved.capsuleId || app.workspaceId !== saved.workspaceId) return;
+          if (app.applied || app.status === "destroyed") {
+            releaseStoreInstallReceipt(selection.key, receipt);
+            return;
+          }
+        }
+        return { id: receipt.attemptId, name: saved.capsule.name, createdAt: saved.createdAt };
+      } catch (cause) {
+        // Retain the locator across transient and authorization failures.
+        if (isCurrent() && cause instanceof ControlApiError && cause.status === 404) {
+          releaseStoreInstallReceipt(selection.key, receipt);
+        }
+      }
+    }));
+    return { key: selection.key, attempts: candidates.filter((entry) => entry !== undefined) };
+  });
+  const resumableAttempts = () => {
+    const current = readyOrUndefined(resume);
+    return current && current.key === storeResumeSelection()?.key ? current.attempts : [];
+  };
   const [installedApps, { refetch: refetchInstalledApps }] = createResource(
     () => ({ workspaceId: currentWorkspaceId() || undefined }),
     (scope) => listInstalledApps(scope.workspaceId),
@@ -439,6 +492,12 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
   type ConnectionOwner = NonNullable<ReturnType<typeof connectionOwner>>;
   const ownsConnections = (owner: ConnectionOwner) =>
     !disposed && connectionOwner() === owner && owner.sessionIsCurrent();
+  const gitConnectionHref = () => {
+    const params = new URLSearchParams(location.search);
+    if (ref().trim()) params.set("ref", ref().trim());
+    else params.delete("ref");
+    return providerConnectionsHrefForInstallReturn(`${location.pathname}?${params}`);
+  };
   const [connections, { refetch: refetchConnections }] = createResource<
     { readonly rows: Awaited<ReturnType<typeof listConnections>>; readonly isCurrent: () => boolean },
     ConnectionOwner
@@ -535,9 +594,11 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     (!choosingStoreConfiguration() || canChooseStoreConfiguration());
 
   const install = () => {
-    if (!canStartInstall()) return;
+    if (!canStartInstall() || attempt.mutating()) return;
     const selected = selectedSourceAuth();
     const choosing = choosingStoreConfiguration();
+    const selection = storeResumeSelection();
+    startingStoreSelection = selection;
     void attempt.start(
       {
         url: gitUrl(),
@@ -549,10 +610,13 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
       {
         fromStore: fromStore(),
         isCurrent: () => choosingStoreConfiguration() === choosing &&
+          (!selection || storeResumeSelection() === selection) &&
           (!selected || (ownsConnections(selected.owner) &&
             selected.owner.route === browserCandidateRoute() && !installAttemptId(window.location.search))),
       },
-    );
+    ).finally(() => {
+      if (startingStoreSelection === selection) startingStoreSelection = undefined;
+    });
   };
 
   const readCompletionScreen = async (target: InstallCompletionTarget, tries: number) => {
@@ -732,32 +796,51 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
                     <p class="iv-error" role="alert">{t("installStore.installedReadFailed")}</p>
                     <Button type="button" variant="secondary" onClick={() => void refetchInstalledApps()}>{t("common.retry")}</Button>
                   </Show>
-                  <Show when={connectionOwner() && connections.error && !connections.loading}>
-                    <p class="iv-error" role="alert">{t("installStore.sourceConnectionsLoadFailed")}</p>
-                    <Button type="button" variant="secondary" onClick={retryConnections}>{t("common.retry")}</Button>
-                  </Show>
-                  <Show when={sourceConnections().length > 0}>
-                    <FormField label={t("installStore.sourceAuth")}>
-                      <Select value={selectedSourceAuth()?.id ?? ""} onChange={(event) => setSourceAuth(event.currentTarget.value)}>
-                        <option value="">{t("installStore.publicSource")}</option>
-                        <For each={sourceConnections()}>
-                          {(connection) => (
-                            <option value={connection.id}>{providerConnectionDisplayName(connection)}</option>
-                          )}
-                        </For>
-                      </Select>
-                    </FormField>
+                  <Show when={connectionOwner()}>
+                    <details class="iv-disclosure" data-testid="install-private-source">
+                      <summary>{t("installStore.privateSourceOptions")}<ChevronDown size={16} aria-hidden="true" /></summary>
+                      <Show when={connections.loading}>
+                        <p class="iv-muted" role="status">{t("common.loading")}</p>
+                      </Show>
+                      <Show when={connections.error && !connections.loading}>
+                        <p class="iv-error" role="alert">{t("installStore.sourceConnectionsLoadFailed")}</p>
+                        <Button type="button" variant="secondary" onClick={retryConnections}>{t("common.retry")}</Button>
+                      </Show>
+                      <Show when={sourceConnections().length > 0}>
+                        <FormField label={t("installStore.sourceAuth")}>
+                          <Select value={selectedSourceAuth()?.id ?? ""} onChange={(event) => setSourceAuth(event.currentTarget.value)}>
+                            <option value="">{t("installStore.publicSource")}</option>
+                            <For each={sourceConnections()}>
+                              {(connection) => <option value={connection.id}>{providerConnectionDisplayName(connection)}</option>}
+                            </For>
+                          </Select>
+                        </FormField>
+                      </Show>
+                      <Button variant="secondary" size="sm" href={gitConnectionHref()}>{t("installStore.connectGit")}</Button>
+                    </details>
                   </Show>
                   <div class="iv-decision">
                     <div class="iv-action-row">
+                      <For each={resumableAttempts()}>{(saved) => (
+                        <Button variant="primary" size="lg" href={`${location.pathname}${withInstallAttempt(location.search, saved.id)}`}>
+                          {t("installStore.resumeAttempt")}
+                          <Show when={resumableAttempts().length > 1}>
+                            {` · ${saved.name} · ${formatDateTime(saved.createdAt)}`}
+                            <Show when={resumableAttempts().some((other) => other.id !== saved.id &&
+                              other.name === saved.name && formatDateTime(other.createdAt) === formatDateTime(saved.createdAt))}>
+                              {` · ${saved.id.slice(-6)}`}
+                            </Show>
+                          </Show>
+                        </Button>
+                      )}</For>
                       <Button
                         type="submit"
-                        variant={existingApps().length > 0 ? "secondary" : "primary"}
+                        variant={existingApps().length > 0 || resumableAttempts().length > 0 ? "secondary" : "primary"}
                         size="lg"
                         busy={attempt.mutating() === "start"}
                         disabled={!canStartInstall()}
                       >
-                        {existingApps().length > 0 ? t("installStore.installAnother") : t("installStore.install")}
+                        {existingApps().length > 0 || resumableAttempts().length > 0 ? t("installStore.prepareAnother") : t("installStore.prepare")}
                       </Button>
                     </div>
                     <Show when={existingApps().length > 0}>

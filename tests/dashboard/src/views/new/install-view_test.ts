@@ -87,12 +87,11 @@ describe("attempt-driven install page", () => {
     // Once an Apply started, the screen's answers are locked.
     expect(sheet).toContain("onApplyStarted={() => props.attempt.lockAnswers()}");
     expect(execution).toContain("if (hasSeenApply() || applying() || applyUnconfirmed()) props.onApplyStarted?.();");
-    // Before the Plan, 「許可してインストール」 is shown (focusable, with its
-    // reason) but does nothing.
+    // Before the Plan, the next required input is announced without an Apply control.
     const preview = between(sheet, "function PlanPreview(", "function PlanReview(");
-    expect(preview).toContain('aria-disabled="true"');
-    expect(preview).toContain("aria-describedby={block() ? APPLY_REASON_ID : undefined}");
-    expect(preview).toContain("onClick={(event) => event.preventDefault()}");
+    expect(preview).toContain('role="status"');
+    expect(preview).toContain("t(APPLY_WAIT_TEXT[reason()])");
+    expect(preview).not.toContain("installStore.allowInstall");
     expect(preview).not.toContain("confirm(");
   });
 
@@ -237,15 +236,17 @@ describe("attempt-driven install page", () => {
     expect(view).toContain("navigate(`/new?${buildNewQuery(listing)}`);");
   });
 
-  test("the not-installed page has one Install and lets the person choose the version", () => {
+  test("the candidate offers settings or a verified resume before the final install", () => {
     const candidate = between(view, '<Match when={stage() === "candidate" || stage() === "starting"}>', "</Match>");
-    expect(candidate.match(/variant="primary"/gu)).toHaveLength(1);
-    expect(candidate).toContain('t("installStore.install")');
+    expect(candidate).toContain('t("installStore.prepare")');
+    expect(candidate).toContain('t("installStore.prepareAnother")');
+    expect(candidate).toContain('<For each={resumableAttempts()}');
+    expect(candidate).not.toContain('t("installStore.install")');
     expect(candidate).toContain('label={t("installStore.sourceRef")}');
     expect(view).toContain('data-testid="install-provenance"');
     const readiness = between(view, "const canStartInstall =", "const install =");
     expect(readiness).toContain('installedApps.state === "ready"');
-    expect(view).toContain("if (!canStartInstall()) return;");
+    expect(view).toContain("if (!canStartInstall() || attempt.mutating()) return;");
     expect(candidate).toContain("disabled={!canStartInstall()}");
     expect(view).toContain('readyOrUndefined(connections)');
   });

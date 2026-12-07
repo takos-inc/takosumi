@@ -40,6 +40,10 @@
 .iv-change-counts > div { padding: var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); background: var(--tg-bg-hi); }
 .iv-change-counts dt { color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
 .iv-change-counts dd { margin: var(--tg-s-2) 0 0; font-family: var(--tg-font-mono); font-size: var(--tg-fs-xl); }
+.iv-install-target { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--tg-s-1) var(--tg-s-3); margin: 0; }
+.iv-install-target:empty { display: none; }
+.iv-install-target dt { color: var(--tg-fg-muted); }
+.iv-install-target dd { margin: 0; overflow-wrap: anywhere; }
 .iv-log-lines { max-height: 18rem; overflow: auto; padding: var(--tg-s-3); background: var(--tg-bg-subtle); border-radius: var(--tg-r-md); font-family: var(--tg-font-mono); font-size: var(--tg-fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media (min-width: 40rem) {

@@ -75,6 +75,14 @@ export function installReturnPathFromPrefill(
   return `/new?${canonical.toString()}`;
 }
 
+// A provider-free example from the standalone quickstart. Visiting starts no Run.
+export const STANDALONE_EXAMPLE_INSTALL = installReturnPathFromPrefill({
+  git: "https://github.com/tako0614/takosumi.git",
+  ref: "v2.0.0",
+  path: "examples/opentofu-basic",
+  name: "OpenTofu sample",
+});
+
 export function installReturnPathFromContext(
   context: Pick<
     InstallReturnContext,

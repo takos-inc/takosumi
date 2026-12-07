@@ -693,6 +693,9 @@ export function committedAttemptReviewSummary(input: {
   const presented = new Map(
     (installConfig?.variablePresentation ?? []).map((entry) => [entry.name, entry]),
   );
+  const publicEndpoint = trustedRepositoryPresentation
+    ? publicEndpointPresentation(installConfig, baseConfig)?.variable
+    : undefined;
   return {
     modulePath: installConfig?.modulePath ?? plan.installModulePath ??
       plan.attemptFacts?.inputs?.modulePath ?? plan.options.modulePath ?? ".",
@@ -727,14 +730,14 @@ export function committedAttemptReviewSummary(input: {
         !Object.prototype.hasOwnProperty.call(baseConfig.variableMapping, variable.name) &&
         !baseConfig.variablePresentation?.some((entry) => entry.name === variable.name) &&
         !isSecretKey(variable.name);
+      const value = set && publicValue ? installConfig?.variableMapping[variable.name] as JsonValue : undefined;
       return {
         name: variable.name,
         sensitive: !publicValue,
         set,
         ...(publicValue ? { type: variable.type, required: variable.required } : {}),
-        ...(set && publicValue
-          ? { value: installConfig?.variableMapping[variable.name] as JsonValue }
-          : {}),
+        ...(value !== undefined ? { value } : {}),
+        ...(variable.name === publicEndpoint && isCanonicalHttpsOrigin(value) ? { publicEndpoint: true as const } : {}),
       };
     }),
   };

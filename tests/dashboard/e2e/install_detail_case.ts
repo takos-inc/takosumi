@@ -289,7 +289,7 @@ async function expandDetails(page: Page, testId: string) {
 }
 
 async function openInstallSheet(page: Page): Promise<Locator> {
-  await page.getByRole("button", { name: "Install", exact: true }).click();
+  await page.getByRole("button", { name: "Review settings", exact: true }).click();
   const sheet = installSheet(page);
   await expect(sheet).toBeVisible();
   return sheet;
@@ -392,9 +392,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto(sourceUrl, { waitUntil: "domcontentloaded" });
       await expect(page.locator("html")).toHaveAttribute("data-install-git-connection-body-held", "true");
+      await expect(page.getByLabel("Git connection")).not.toBeVisible();
+      await expandDetails(page, "install-private-source");
       await page.clock.fastForward(30_100);
       await expect(page.getByRole("alert").getByText("Couldn't load Git connections.")).toBeVisible();
-      const install = page.getByRole("button", { name: "Install", exact: true });
+      const install = page.getByRole("button", { name: "Review settings", exact: true });
       await expect(install).toBeEnabled();
       expect(f.mutations).toEqual([]);
       await page.getByRole("button", { name: "Retry", exact: true }).click();
@@ -438,6 +440,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(workspace).toHaveValue("ws_alpha");
       await expect.poll(() => reads).toEqual(["ws_alpha"]);
       await workspace.selectOption("ws_beta");
+      await expandDetails(page, "install-private-source");
       await expect(choices.locator("option")).toHaveText(["Public repository", "Beta Git fixture"]);
       const previousResponse = page.waitForResponse((response) => {
         const url = new URL(response.url());
@@ -447,6 +450,27 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(await (await previousResponse).finished()).toBeNull();
       await expect(choices.locator("option")).toHaveText(["Public repository", "Beta Git fixture"]);
       expect(reads).toEqual(["ws_alpha", "ws_beta"]);
+      expect(f.mutations).toEqual([]);
+    });
+
+    test("a direct Git candidate offers setup for a private repository when no connections exist", async ({ page }) => {
+      const f = await detailFixture(page, base);
+      await page.route((url) => url.pathname === "/api/v1/connections", (route) =>
+        route.fulfill({ json: { connections: [] } }));
+      await page.goto(sourceUrl);
+      const addGit = page.getByRole("link", { name: "Connect Git", exact: true });
+      await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
+      await expect(addGit).toBeHidden();
+      await expandDetails(page, "install-source-fields");
+      const selectedRef = "refs/heads/chosen-branch";
+      await page.locator("#install-source-ref").fill(selectedRef);
+      await expandDetails(page, "install-private-source");
+      await expect(addGit).toBeVisible();
+      const connection = new URL((await addGit.getAttribute("href"))!, "https://fixture.invalid");
+      expect(connection.pathname).toBe("/connections");
+      const back = new URL(connection.searchParams.get("return")!, "https://fixture.invalid");
+      expect(back.pathname).toBe("/new");
+      expect(back.searchParams.get("ref")).toBe(selectedRef);
       expect(f.mutations).toEqual([]);
     });
 
@@ -794,7 +818,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
 
         await page.goto(url);
         if (refusedReplay) await page.evaluate(() => { document.documentElement.dataset.blockInstallReceipt = "yes"; });
-        const installButton = page.getByRole("button", { name: "Install", exact: true });
+        const installButton = page.getByRole("button", { name: "Review settings", exact: true });
         await installButton.click();
         await expect(page.locator(".iv-error[role=alert]")).toBeVisible();
         expect(keys).toHaveLength(1);
@@ -841,7 +865,12 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         }
 
         await page.goto(url);
-        await openInstallSheet(page);
+        if (entry === "Store") {
+          await page.getByRole("button", { name: "Set up another app", exact: true }).click();
+          await expect(installSheet(page)).toBeVisible();
+        } else {
+          await openInstallSheet(page);
+        }
         expect(keys[submissions]).not.toBe(keys[0]);
         expect(acceptedIds[2]).not.toBe(acceptedIds[0]);
         expect(refs[submissions]).toBe(entry === "Store" ? newCommit : sourceCommit);
@@ -1035,7 +1064,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const failedDetail = page.waitForResponse((response) => response.url() === detailPath && response.status() === 503);
       await chooseSelectedStore();
       await failedDetail;
-      await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+      await expect(page.getByTestId("install-start").getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
       await expandDetails(page, "install-source-fields");
       await expect(page.locator("#install-source-configuration")).toHaveCount(0);
       await expect(primaryNote).toHaveCount(0);
@@ -1081,7 +1110,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await page.goto(`/new?${search}`);
         await expect(header.getByRole("heading", { name: "Takos on the Store", exact: true })).toBeVisible();
         await expect(page.getByTestId("install-start").getByRole("button", {
-          name: matchesListing ? "Install another" : "Install", exact: true,
+          name: matchesListing ? "Set up another app" : "Review settings", exact: true,
         })).toBeEnabled();
         await expect(badge).toHaveCount(matchesListing ? 1 : 0);
         await page.getByText("Source and version", { exact: true }).click();
@@ -1108,7 +1137,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(`/new?${explicit}`);
       await expect(header.getByRole("heading", { name: "Takos on the Store", exact: true })).toBeVisible();
       const request = page.waitForRequest((entry) => entry.method() === "POST" && new URL(entry.url()).pathname === "/api/v1/install-plans");
-      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+      await page.getByTestId("install-start").getByRole("button", { name: "Review settings", exact: true }).click();
       expect((await request).postDataJSON()).toMatchObject({
         source: { path: "apps/service" }, options: { modulePath: alternateModule },
       });
@@ -1161,7 +1190,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await configuration.selectOption("choose");
       await expect(sourceRef).toHaveValue(ref);
       expect(f.mutations).toEqual([]);
-      await page.getByRole("button", { name: "Install", exact: true }).click();
+      await page.getByRole("button", { name: "Review settings", exact: true }).click();
       const chooser = installSheet(page).getByTestId("install-module-chooser");
       await expect(chooser.getByRole("button", { name: /deploy\/takoform.*4\.1\.0/u })).toBeVisible();
       const alternate = chooser.getByRole("button", { name: /deploy\/takoform-v2.*5\.0\.0/u });
@@ -1198,7 +1227,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expandDetails(page, "install-source-fields");
       const configuration = page.locator("#install-source-configuration");
       const sourceRef = page.locator("#install-source-ref");
-      const install = page.getByRole("button", { name: "Install", exact: true });
+      const install = page.getByRole("button", { name: "Review settings", exact: true });
       await expect(configuration).toHaveValue("choose");
       await expect(install).toBeDisabled();
       await sourceRef.fill(sourceCommit);
@@ -1245,7 +1274,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           await expect(configuration).toHaveCount(0);
         }
         expect(f.attempts.log.creates).toHaveLength(0);
-        await page.getByRole("button", { name: "Install", exact: true }).click();
+        await page.getByRole("button", { name: "Review settings", exact: true }).click();
         if (listingResponse === "match" || listingResponse === "no-module-hint") {
           await installSheet(page).getByTestId("install-module-chooser")
             .getByRole("button", { name: /deploy\/takoform-v2.*5\.0\.0/u }).click();
@@ -1318,7 +1347,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       const git = "https://github.com/example/yurucommu.git";
       await page.goto(`/new?${new URLSearchParams({ git, ref: sourceCommit, path })}`);
-      await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+      await page.getByTestId("install-start").getByRole("button", { name: "Review settings", exact: true }).click();
       const row = connectionRows(page);
       await row.getByRole("button", { name: "Connect", exact: true }).click();
       const picker = row.locator("#connection-provider");
@@ -1384,13 +1413,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
         }, sourceUrl);
         await expect(page.getByTestId("install-app-header")).toContainText("cloudflare-service");
-        await page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true }).click();
+        await page.getByTestId("install-start").getByRole("button", { name: "Review settings", exact: true }).click();
         await expect.poll(() => f.attempts.log.creates.length).toBe(1);
         const originalAttempt = f.attempts.latest()!.id;
 
         await page.goBack();
         await expect(page.getByTestId("install-app-header")).toContainText("other-service");
-        const start = page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true });
+        const start = page.getByTestId("install-start").getByRole("button", { name: "Review settings", exact: true });
         await expect(start).toBeEnabled();
 
         const reply = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/install-plans" &&
@@ -1434,15 +1463,12 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.waitForTimeout(500);
       expect(f.mutations).toEqual([]);
 
-      await page.getByRole("button", { name: "Install", exact: true }).click();
-      // One screen from here on: the progress is a line on it, and
-      // 「インストール」 is there from the start, waiting with its reason.
+      await page.getByRole("button", { name: "Review settings", exact: true }).click();
+      // Preparation shows its progress on the same screen and offers no Apply.
       const progress = installSheet(page).getByTestId("install-progress");
       await expect(progress).toHaveText("Preparing…");
       await expect(page).toHaveURL(/[?&]installPlan=gip_[0-9a-f]{16}/u);
-      const waiting = planPreview(page).getByRole("button", { name: "Install", exact: true });
-      await expect(waiting).toBeDisabled();
-      await expect(waiting).toHaveAccessibleDescription("Preparing…");
+      await expect(planPreview(page).getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
       await expect(page.getByTestId("install-apply-reason")).toHaveCount(0);
       await expect(page.getByRole("dialog")).toHaveCount(0);
       await expect(planPreview(page).getByTestId("install-planned-resources")).toContainText("Shown after reading the repository.");
@@ -1470,15 +1496,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const sheet = await openInstallSheet(page);
       await expect(sheet).toHaveAttribute("data-install-state", "connections");
       await expect(page.getByTestId("install-apply-reason")).toHaveText("Choose a connection to check it");
-      // Held, not removed from the keyboard: it stays focusable and names
-      // its reason, and pressing it does nothing.
-      const waiting = planPreview(page).getByRole("button", { name: "Install", exact: true });
-      await expect(waiting).toBeDisabled();
-      await expect(waiting).toHaveAttribute("aria-describedby", "iv-apply-reason");
+      await expect(planPreview(page).getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
       await expect(page.getByRole("dialog")).toHaveCount(0);
-      await waiting.focus();
-      await expect(waiting).toBeFocused();
-      await waiting.click({ force: true });
       expect(f.continued()).toBeUndefined();
       expect(f.mutations.some((m) => m.endsWith("/apply"))).toBe(false);
       await expandDetails(page, "install-customization");
@@ -1706,9 +1725,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(sheet).toContainText("Not saved. Sent only to check what will be created.");
       await expect(page.getByRole("dialog")).toHaveCount(0);
       // Until the setting is in, the preview keeps the definition's resource
-      // details available and explains why the button waits.
+      // details and the next needed input visible.
       const preview = planPreview(page);
-      await expect(preview.getByRole("button", { name: "Install", exact: true })).toBeDisabled();
+      await expect(preview.getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
       await expect(page.getByTestId("install-apply-reason")).toHaveText("Fill in the required settings");
       const planned = preview.getByTestId("install-planned-resources");
       await expect(planned.locator("li").first()).not.toBeVisible();
@@ -1743,6 +1762,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(page.getByTestId("install-optional-settings").locator("input").first()).not.toBeVisible();
       await expect(review.getByTestId("install-plan-resources")).not.toBeVisible();
       await expect(review.getByTestId("install-plan-cost")).toBeVisible();
+      await expect(review.locator('.iv-change-counts[aria-label="Changes"]')).toBeVisible();
       for (const width of [320, 375, 414, 768]) {
         await page.setViewportSize({ width, height: 900 });
         await expectNoHorizontalOverflow(page, `default install at ${width}px`);
@@ -1779,7 +1799,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(configuration).toBeFocused();
       }
     });
-    test("two Install clicks: prepare, then apply; the app stays on the same screen", async ({ page, context }) => {
+    test("separate setup and install decisions keep the app on the same screen", async ({ page, context }) => {
       await page.clock.install();
       const f = await detailFixture(page, base);
       const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
@@ -1795,7 +1815,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         route.fulfill({ status: 403, json: { error: "forbidden" } }));
       await page.goto(sourceUrl);
       // Decision 1.
-      const install = page.getByRole("button", { name: "Install", exact: true });
+      const install = page.getByRole("button", { name: "Review settings", exact: true });
       const appHeading = page.getByRole("heading", { name: "cloudflare-service", exact: true });
       await expect(install).toBeEnabled();
       const initialHeading = await documentPosition(appHeading);
@@ -1804,8 +1824,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const review = await waitForPlan(page);
       await expect(installSheet(page).getByTestId("install-customization")).toBeVisible();
       await expect(installSheet(page).getByTestId("install-basics")).not.toBeVisible();
-      await expect(install).toHaveCount(1);
-      await expect(install).toBeEnabled();
+      await expect(install).toHaveCount(0);
+      await expect(review.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
       await expect(page.getByRole("dialog")).toHaveCount(0);
       expect(await documentPosition(appHeading)).toEqual(initialHeading);
       await expect(review.getByTestId("install-plan-resources")).toContainText("Cloudflare Workers Script");
@@ -2202,7 +2222,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(sourceUrl);
-      await page.getByRole("button", { name: "Install", exact: true }).click();
+      await page.getByRole("button", { name: "Review settings", exact: true }).click();
       const first = await waitForPlan(page);
       const firstAttempt = new URL(page.url()).searchParams.get("installPlan");
       // The only connection was chosen on its own; the first Plan carries no values.
@@ -2340,7 +2360,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await planPreview(page).getByRole("button", { name: "Stop installing", exact: true }).click();
       await expect(installSheet(page)).toHaveCount(0);
       await expect(page.getByTestId("install-app-header")).toContainText("cloudflare-service");
-      await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
       await expect(page.getByTestId("install-start")).toBeVisible();
       expect(f.mutations.filter((m) => m === `DELETE /api/v1/install-plans/${attemptId}`)).toHaveLength(1);
       expect(f.attempts.log.discards).toEqual([{ id: attemptId, expectedGeneration: f.attempts.latest()!.generation - 1 }]);
@@ -2352,7 +2372,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(discarded.searchParams.get("git")).toBe("https://github.com/example/cloudflare-service.git");
       await page.reload();
       await expect(page.getByRole("heading", { level: 1, name: "cloudflare-service" })).toBeVisible();
-      await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
       expect(f.mutations.filter((m) => m === attemptPost)).toHaveLength(1);
     });
     test("Stop installing from the review discards the attempt and its unapplied app", async ({ page }) => {
@@ -2362,7 +2382,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const review = await waitForPlan(page);
       await review.getByRole("button", { name: "Stop installing", exact: true }).click();
       await expect(installSheet(page)).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
       await expect(page).not.toHaveURL(/[?&]installPlan=/u);
       expect(f.mutations.filter((m) => m.startsWith("DELETE /api/v1/install-plans/"))).toHaveLength(1);
       expect(f.mutations.some((m) => m.endsWith("/apply") || m.startsWith("DELETE /api/v1/capsules/") || m.includes("/abandon"))).toBe(false);
@@ -2387,7 +2407,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await planPreview(page).getByRole("button", { name: "Stop installing", exact: true }).click();
       await expect(page).not.toHaveURL(/[?&]installPlan=/u);
       await expect(page.getByRole("heading", { level: 1, name: "cloudflare-service" })).toBeVisible();
-      await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
       expect(fixture.attempts.log.discards).toEqual([{ id, expectedGeneration: generation }]);
       expect(traffic).toEqual(["DELETE", "GET"]);
       expect(fixture.mutations).toEqual(mutationsBeforeStop);
@@ -2467,11 +2487,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.clock.install();
       const f = await detailFixture(page, base, false, false, "not_applicable", { roundsPerPhase: 1_000 });
       await page.goto(sourceUrl);
-      await page.getByRole("button", { name: "Install", exact: true }).click();
+      await page.getByRole("button", { name: "Review settings", exact: true }).click();
       await expect(installSheet(page).getByTestId("install-progress")).toHaveText("Preparing…");
       await expect.poll(() => f.attempts.log.reconciles).toBeGreaterThan(0);
       await planPreview(page).getByRole("button", { name: "Stop installing", exact: true }).click();
-      await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
       // The user's own stop is not reported as a failure.
       await expect(page.locator(".iv-error")).toHaveCount(0);
       expect(f.mutations.filter((m) => m.startsWith("DELETE /api/v1/install-plans/"))).toHaveLength(1);
@@ -2526,7 +2546,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         ],
       });
       await page.goto(`/new?git=${encodeURIComponent("https://github.com/example/cloudflare-service.git")}&name=cloudflare-service`);
-      await page.getByRole("button", { name: "Install", exact: true }).click();
+      await page.getByRole("button", { name: "Review settings", exact: true }).click();
       // The choice is part of the same screen, not a step of its own.
       const chooser = installSheet(page).getByTestId("install-module-chooser");
       await expect(chooser.getByRole("heading", { name: "Choose a configuration" })).toBeVisible();
@@ -2563,7 +2583,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         const source = new URL(sourceUrl, "https://fixture.invalid");
         source.searchParams.delete("path");
         await page.goto(source.pathname + source.search);
-        await page.getByRole("button", { name: "Install", exact: true }).click();
+        await page.getByRole("button", { name: "Review settings", exact: true }).click();
         const chooser = installSheet(page).getByTestId("install-module-chooser");
         await expect(chooser).toBeVisible();
         const attemptId = f.attempts.latest()!.id;
@@ -2625,7 +2645,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         failAt: { phase: "analyzing_compatibility", code: "source_sync_failed" },
       });
       await page.goto(sourceUrl);
-      await page.getByRole("button", { name: "Install", exact: true }).click();
+      await page.getByRole("button", { name: "Review settings", exact: true }).click();
       const problem = page.getByTestId("install-attempt-problem");
       await expect(problem).toHaveAttribute("data-install-stage", "failed");
       await expect(problem).toContainText("The Git repository couldn't be read.");
@@ -2644,7 +2664,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const mutationDispatches = await observeInstallMutationDispatches(page);
       const f = await detailFixture(page, base, false, false, "not_applicable", { roundsPerPhase: 3 });
       await page.goto(sourceUrl);
-      await page.getByRole("button", { name: "Install", exact: true }).click();
+      await page.getByRole("button", { name: "Review settings", exact: true }).click();
       await expect(page).toHaveURL(/[?&]installPlan=gip_/u);
       const attemptId = new URL(page.url()).searchParams.get("installPlan")!;
       // Opening a saved attempt URL must not advance the coordinator.
@@ -2684,6 +2704,80 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(sheet).toHaveCount(0);
       expect(f.mutations.filter((m) => m === `DELETE /api/v1/install-plans/${attemptId}`)).toHaveLength(1);
       expect(f.mutations.filter((m) => m === attemptPost)).toHaveLength(1);
+    });
+    test("the exact Store listing offers a saved install without opening or creating it automatically", async ({ page }) => {
+      const module = "deploy/service";
+      const git = "https://github.com/example/cloudflare-service.git";
+      const store = "https://store.example.test";
+      const f = await detailFixture(page, base, true, false, "not_applicable", {
+        modules: [{ path: module, providers: ["cloudflare/cloudflare"] }],
+      });
+      for (const id of ["tako/service", "other/service"]) {
+        const detail = `${store}/tcs/v2/listings/${id}`;
+        await page.route(`${detail}/reviews**`, (route) => route.fulfill({ json: { items: [] } }));
+        await page.route(detail, (route) => route.fulfill({ json: {
+          id, source: { git, path: module }, name: { en: "Store service" }, createdAt: now, updatedAt: now,
+        } }));
+      }
+      const href = (listingId: string, ref = sourceCommit) => `/new?${new URLSearchParams({
+        tcsBase: store, tcsListing: listingId, git, path: module, ref,
+      })}`;
+      const resume = page.getByRole("link", { name: "Resume installation", exact: true });
+      await page.goto(href("tako/service"));
+      await expect(await openInstallSheet(page)).toHaveAttribute("data-install-state", "connections");
+      const attemptId = new URL(page.url()).searchParams.get("installPlan");
+      const mutations = [...f.mutations];
+
+      await page.goto(href("other/service"));
+      await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
+      await expect(resume).toHaveCount(0);
+      await page.goto(href("tako/service", "fedcba9876543210fedcba9876543210fedcba98"));
+      await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
+      await expect(resume).toHaveCount(0);
+
+      await page.goto(href("tako/service"));
+      await expect(resume).toBeVisible();
+      expect(new URL(page.url()).searchParams.has("installPlan")).toBe(false);
+      expect(f.mutations).toEqual(mutations);
+      await resume.click();
+      await expect(installSheet(page)).toHaveAttribute("data-install-state", "connections");
+      expect(new URL(page.url()).searchParams.get("installPlan")).toBe(attemptId);
+      expect(f.mutations).toEqual(mutations);
+
+      await page.goto(href("tako/service"));
+      await expect(resume).toBeVisible();
+      await page.getByRole("button", { name: "Set up another app", exact: true }).click();
+      await expect(installSheet(page)).toHaveAttribute("data-install-state", "connections");
+      const secondId = new URL(page.url()).searchParams.get("installPlan");
+      expect(secondId).not.toBe(attemptId);
+
+      const choices = page.getByRole("link", { name: /^Resume installation/u });
+      const resumeIds = () => choices.evaluateAll((links) => links.map((link) =>
+        new URL((link as HTMLAnchorElement).href).searchParams.get("installPlan")));
+      const expectChoices = async (ids: readonly (string | null)[]) => {
+        await expect(choices).toHaveCount(ids.length);
+        expect(await resumeIds()).toEqual(ids);
+      };
+      await page.goto(href("tako/service"));
+      await expectChoices([secondId, attemptId]);
+      expect(await choices.first().innerText()).not.toBe(await choices.last().innerText());
+
+      let status: number | undefined = 503;
+      await page.route(`**/api/v1/install-plans/${attemptId}`, (route) => status === undefined ? route.fallback() :
+        route.fulfill({ status, json: { error: { code: status === 404 ? "not_found" : "unavailable" } } }));
+      await page.reload();
+      await expectChoices([secondId]);
+      status = undefined;
+      await page.reload();
+      await expectChoices([secondId, attemptId]);
+      status = 404;
+      await page.reload();
+      await expectChoices([secondId]);
+      status = undefined;
+      await page.reload();
+      await expectChoices([secondId]);
+      expect(f.mutations.filter((entry) => entry === attemptPost)).toHaveLength(2);
+      expect(f.mutations.some((entry) => entry.endsWith("/apply"))).toBe(false);
     });
     test("an expired attempt says so and starts over", async ({ page }) => {
       const f = await detailFixture(page, base);
@@ -2826,7 +2920,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       // A new explicit attempt's own canonical P2 is valid, even though P1 could not adopt it.
       mode = "other_plan";
       await page.goto(sourceUrl);
-      await page.getByRole("button", { name: "Install another", exact: true }).click();
+      await page.getByRole("button", { name: "Set up another app", exact: true }).click();
       await expect(installSheet(page)).toBeVisible();
       await expect((await waitForPlan(page)).getByRole("button", { name: "Install", exact: true })).toBeEnabled();
       expect(f.mutations.filter((m) => m === attemptPost)).toHaveLength(2);
@@ -3201,7 +3295,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
     test.skip(mode !== "portable", "controlled API fixture; not production evidence");
 
     async function openUninstall(page: Page): Promise<Locator> {
-      await page.getByTestId("app-management").locator('[data-app-section-link="danger"]').click();
+      const management = page.getByTestId("app-management");
+      const row = management.locator('[data-app-section-link="danger"]');
+      await expect(row).toBeAttached();
+      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+      if (!(await row.isVisible())) {
+        await management.locator(".ap-management-more > summary").click();
+      }
+      await row.click();
       await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "danger");
       const section = page.getByTestId("app-uninstall");
       await expect(section).toBeVisible();
@@ -3303,8 +3404,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await history.click();
       expect((await firstHistory).ok()).toBe(true);
       const events = page.getByTestId("app-history");
-      const firstLink = events.locator(`a[href="/runs/${firstRun.id}"]`);
-      const olderLink = events.locator(`a[href="/runs/${olderRun.id}"]`);
+      const firstLink = events.locator(`a[href="/runs/${firstRun.id}?from=app-history"]`);
+      const olderLink = events.locator(`a[href="/runs/${olderRun.id}?from=app-history"]`);
       const more = events.getByRole("button", { name: "Show more", exact: true });
       if (loadedHistory) {
         await expect(firstLink).toBeVisible();

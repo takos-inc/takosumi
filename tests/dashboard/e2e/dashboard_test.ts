@@ -536,12 +536,12 @@ function installConnectionRows(page: Page) {
 }
 
 /**
- * Press the app page's one Install button and wait for the install screen.
+ * Press Review settings and wait for the install screen.
  * A sheet with nothing missing is confirmed on its own, which makes the Plan;
  * it never applies it.
  */
 async function prepareInlineFixture(page: Page): Promise<void> {
-  await page.getByRole("button", { name: /^(Install|インストール)$/u }).click();
+  await page.getByRole("button", { name: /^(Review settings|設定を確認)$/u }).click();
   await expect.poll(async () =>
     await page.getByTestId("install-configuration").isVisible() ||
     await page.locator(".iv-error, .iv-compat-warning").count() > 0,
@@ -1693,7 +1693,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     await page.getByRole("textbox", { name: /Git URL/u }).fill("https://github.com/example/direct-service.git");
     await page.getByRole("button", { name: "Continue" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toContainText("direct-service");
-    await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
     await expect(page.getByRole("link", { name: "Install from Git", exact: true }))
       .toHaveAttribute("href", "/new?entry=git");
     expect(mutations).toEqual([]);
@@ -1783,9 +1783,9 @@ test.describe("Takosumi dashboard browser surface", () => {
       await expect(page.getByTestId("install-source-fields").locator(":scope > summary")).toContainText("最新");
       await expect(page.getByRole("heading", { level: 2, name: "Example Service" })).toHaveCount(0);
       await expect(page.getByTestId("install-steps")).toHaveCount(0);
-      // One primary Install plus "choose again"; no second form behind it.
-      await expect(page.getByRole("button", { name: "インストール", exact: true })).toHaveCount(1);
-      await expect(page.getByRole("button", { name: "インストール", exact: true })).toBeVisible();
+      // The listing offers setup; only the final review offers installation.
+      await expect(page.getByRole("button", { name: "インストール", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "設定を確認", exact: true })).toBeVisible();
       await expect(page.getByRole("link", { name: "ストアに戻る", exact: true })).toBeVisible();
       await expect(page.getByTestId("install-provenance")).toContainText("github.com/example/service");
       await expect(page.getByTestId("install-configuration")).toHaveCount(0);

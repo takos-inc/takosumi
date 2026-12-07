@@ -4,7 +4,7 @@
  * previous version, or naming a version. Every change opens the same in-page
  * review before anything is applied.
  */
-import { createMemo, createSignal, For, type JSX, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, type JSX, Show } from "solid-js";
 import { RefreshCw, RotateCcw } from "lucide-solid";
 import { Button, Checkbox, FormField, Input, Skeleton } from "../../components/ui/index.ts";
 import type {
@@ -46,6 +46,7 @@ export default function AppVersionSection(props: {
 }): JSX.Element {
   const [requestedRef, setRequestedRef] = createSignal("");
   const [showAllPrevious, setShowAllPrevious] = createSignal(false);
+  const [autoUpdateOpen, setAutoUpdateOpen] = createSignal(Boolean(props.autoUpdateError));
   let previousListRef: HTMLUListElement | undefined;
   const current = () => versionLabel(props.version.current?.ref, props.version.current?.commit);
   const saved = () => props.version.savedReAdoption;
@@ -65,6 +66,9 @@ export default function AppVersionSection(props: {
   const shownPrevious = () =>
     showAllPrevious() ? previous() : previous().slice(0, PREVIOUS_VERSIONS_SHOWN);
   const review = props.review;
+  createEffect(() => {
+    if (props.autoUpdateError) setAutoUpdateOpen(true);
+  });
 
   return (
     <AppSection
@@ -116,16 +120,14 @@ export default function AppVersionSection(props: {
           <strong>
             {saved() ? t("app.version.savedSettings") : updateAvailable() ? t("app.version.updateAvailable") : t("app.version.checkTitle")}
           </strong>
-          <Show when={newVersion()}>
+          <Show when={newVersion()} fallback={<Show when={!saved() && !updateAvailable()}><p>{t("app.version.checkHint")}</p></Show>}>
             {(label) => (
-              <p>
-                <Show when={!saved()}>{t("app.version.newVersion")}{" "}</Show>
+              <p class="ap-version-target">
+                <code data-testid="app-current-version-target">{current() ?? t("app.version.unknown")}</code>
+                <span aria-hidden="true"> → </span>
                 <code data-testid="app-new-version">{label()}</code>
               </p>
             )}
-          </Show>
-          <Show when={!saved() && !updateAvailable()}>
-            <p>{t("app.version.checkHint")}</p>
           </Show>
         </div>
         <Button
@@ -136,7 +138,7 @@ export default function AppVersionSection(props: {
           disabled={props.reviewBusy || !props.revisionReady}
           onClick={() => props.onUpdate(saved()?.ref)}
         >
-          {saved() ? t("app.version.reviewSavedSettings") : updateAvailable() ? t("app.version.update") : t("app.version.check")}
+          {saved() || updateAvailable() ? t("app.version.reviewUpdate") : t("app.version.check")}
         </Button>
       </div>
 
@@ -149,8 +151,15 @@ export default function AppVersionSection(props: {
       {props.targetInputs}
       {review}
 
-      <div class="ap-subsection">
-        <h3>{t("app.version.autoTitle")}</h3>
+      <details
+        class="ap-subsection ap-version-disclosure"
+        open={autoUpdateOpen()}
+        onToggle={(event) => setAutoUpdateOpen(event.currentTarget.open)}
+      >
+        <summary>
+          <strong>{t("app.version.autoTitle")}</strong>
+          <span>{props.version.autoUpdate === true ? t("app.version.autoOn") : t("app.version.autoOff")}</span>
+        </summary>
         <Checkbox
           name="autoUpdate"
           checked={props.version.autoUpdate === true}
@@ -171,10 +180,10 @@ export default function AppVersionSection(props: {
             {t("app.version.autoCheckSaved")}
           </Button>
         </Show>
-      </div>
+      </details>
 
-      <div class="ap-subsection">
-        <h3>{t("app.version.previousTitle")}</h3>
+      <details class="ap-subsection ap-version-disclosure">
+        <summary><strong>{t("app.version.previousTitle")}</strong></summary>
         <Show
           when={!props.stateVersionsLoading || props.stateVersions.length > 0}
           fallback={<Skeleton variant="row" count={2} />}
@@ -250,17 +259,18 @@ export default function AppVersionSection(props: {
             </Show>
           </Show>
         </Show>
-      </div>
+      </details>
 
+      <details class="ap-subsection ap-version-disclosure">
+      <summary><strong>{t("app.version.pinTitle")}</strong></summary>
       <form
-        class="ap-subsection ap-version-form"
+        class="ap-version-form"
         onSubmit={(event) => {
           event.preventDefault();
           const ref = requestedRef().trim();
           if (ref) props.onUpdate(ref);
         }}
       >
-        <h3>{t("app.version.pinTitle")}</h3>
         <FormField label={t("app.version.pinLabel")} hint={t("app.version.pinHint")}>
           <Input
             name="versionRef"
@@ -281,6 +291,7 @@ export default function AppVersionSection(props: {
           </Button>
         </div>
       </form>
+      </details>
     </AppSection>
   );
 }

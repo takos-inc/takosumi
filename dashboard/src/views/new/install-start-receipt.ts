@@ -15,10 +15,68 @@ interface InstallStartReceipt {
 
 type InstallReceiptScope = readonly [principalId: string, accountId: string, workspaceId: string | undefined];
 
-function receiptKey(intent: readonly unknown[]): string {
+function receiptKey(intent: readonly unknown[], kind = "install-start"): string {
   const input = new TextEncoder().encode(JSON.stringify(intent));
   // Self-hosted HTTP sites can use sessionStorage without having crypto.subtle.
-  return `takosumi.install-start:${bytesToHex(sha256(input))}`;
+  return `takosumi.${kind}:${bytesToHex(sha256(input))}`;
+}
+
+interface StoreInstallReceipt {
+  readonly attemptId: string;
+  readonly workspaceId: string;
+  readonly requestDigest: string;
+}
+
+const STORE_INSTALL_RECEIPT_LIMIT = 4;
+
+/** Key locators by exact Store selection without persisting Git details or inputs. */
+export function storeInstallReceiptKey(
+  scope: InstallReceiptScope,
+  listing: { readonly base: string; readonly listingId: string },
+  source: { readonly url: string; readonly modulePath: string; readonly ref: string },
+): string {
+  return receiptKey([scope, listing.base, listing.listingId, source.url, source.modulePath, source.ref], "store-install");
+}
+
+export function readStoreInstallReceipts(key: string): readonly StoreInstallReceipt[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const values = JSON.parse(raw);
+    if (!Array.isArray(values)) return [];
+    return values.slice(0, STORE_INSTALL_RECEIPT_LIMIT).flatMap((saved) =>
+      typeof saved?.attemptId === "string" && /^gip_[a-f0-9]{16}$/u.test(saved.attemptId) &&
+        typeof saved.workspaceId === "string" && typeof saved.requestDigest === "string" && saved.requestDigest
+        ? [{ attemptId: saved.attemptId, workspaceId: saved.workspaceId, requestDigest: saved.requestDigest }]
+        : []);
+  } catch {
+    // Storage is optional. The install URL can still reopen the attempt.
+    return [];
+  }
+}
+
+export function retainStoreInstallReceipt(key: string, receipt: StoreInstallReceipt): void {
+  try {
+    const saved = readStoreInstallReceipts(key);
+    if (saved.length < STORE_INSTALL_RECEIPT_LIMIT && !saved.some(({ attemptId }) => attemptId === receipt.attemptId)) {
+      window.localStorage.setItem(key, JSON.stringify([receipt, ...saved]));
+    }
+  } catch {
+    // The URL still records the attempt id.
+  }
+}
+
+export function releaseStoreInstallReceipt(key: string, receipt: StoreInstallReceipt): void {
+  try {
+    const saved = readStoreInstallReceipts(key);
+    const retained = saved.filter(({ attemptId, workspaceId, requestDigest }) =>
+      attemptId !== receipt.attemptId || workspaceId !== receipt.workspaceId || requestDigest !== receipt.requestDigest);
+    if (retained.length === saved.length) return;
+    if (retained.length === 0) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, JSON.stringify(retained));
+  } catch {
+    // The next read will still refuse a terminal attempt.
+  }
 }
 
 /** The receipt matches an exact intent without storing the Git URL or input. */
