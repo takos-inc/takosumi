@@ -393,8 +393,134 @@
 .tg-settings-tip[open] > summary::before {
   transform: rotate(90deg);
 }
-.tg-settings-page .wc-api-key-create {
+/* Personal settings use quiet dividers, with the controls carrying the affordance. */
+.acct-account {
+  gap: var(--tg-s-3);
+}
+.acct-account > .acct-section {
+  margin-block-start: var(--tg-s-2);
+}
+.acct-account .acct-stack {
+  gap: var(--tg-s-5);
+}
+.acct-account :is(.tg-settings-group, .acct-list) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.acct-account .tg-settings-group > * {
+  border-radius: 0;
+}
+.acct-account :is(.tg-settings-heading, .tg-settings-row, .acct-row),
+.acct-account .tg-settings-section > .tg-settings-note {
+  padding-inline: 0;
+}
+.acct-account .tg-settings-heading {
+  color: var(--tg-fg);
+  font-size: var(--tg-fs-base);
+}
+.acct-account .tg-settings-values > .tg-settings-row {
+  display: grid;
+  grid-template-columns: minmax(5rem, 24%) minmax(0, 1fr);
+  min-height: 36px;
+  padding-block: var(--tg-s-1);
+  border: 0;
+}
+.acct-account .tg-settings-values .tg-settings-label {
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+}
+.acct-account .tg-settings-values .tg-settings-value {
+  color: var(--tg-fg);
+  font-size: var(--tg-fs-base);
+  text-align: start;
+}
+.acct-account .acct-profile > nav,
+.acct-account .acct-list {
+  border-block: 1px solid var(--tg-line);
+}
+.acct-account .tg-settings-link {
+  min-height: 48px;
+  padding-inline: var(--tg-s-2);
+}
+.acct-account .tg-settings-symbol {
+  width: 24px;
+  height: auto;
+  background: transparent;
+  color: var(--tg-fg-muted);
+}
+.acct-account .tg-settings-select.tg-select {
+  width: 8rem;
+  border-color: var(--tg-line-strong);
+  border-radius: var(--tg-r-md);
+  color: var(--tg-fg);
+  text-align: start;
+}
+.acct-account .tg-settings-select.tg-select:focus {
+  border-color: var(--tg-accent);
+}
+.acct-account .acct-sign-out {
+  border-top: 1px solid var(--tg-line);
+}
+.acct-account .acct-sign-out .tg-settings-link,
+.acct-account .tg-settings-group > p.tg-settings-row {
+  color: var(--tg-fg-muted);
+}
+.acct-account .acct-sign-out .tg-settings-link:hover,
+.acct-account .acct-sign-out .tg-settings-link:focus-visible {
+  color: var(--tg-fg);
+}
+.acct-sign-in-methods {
+  display: grid;
+  justify-items: start;
+  gap: var(--tg-s-3);
+}
+.acct-sign-in-methods > p {
+  margin: 0;
+}
+.acct-sign-in-methods .password-form {
+  width: min(100%, 28rem);
+}
+.acct-sign-in-methods .password-form .tg-btn {
+  justify-self: start;
+}
+.acct-account .wc-api-keys {
   grid-template-columns: minmax(0, 1fr);
+  gap: var(--tg-s-3);
+}
+.acct-account .wc-api-key-create {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--tg-s-4);
+  padding: var(--tg-s-4) 0;
+  border: 0;
+  border-block: 1px solid var(--tg-line);
+  border-radius: 0;
+  background: transparent;
+}
+.acct-account .wc-api-key-create > .tg-field {
+  min-width: 0;
+}
+.acct-account .wc-api-key-scopes {
+  display: grid;
+  gap: 0;
+}
+.acct-account .wc-api-key-scopes .tg-checkbox {
+  min-height: 44px;
+  padding-block: var(--tg-s-1);
+}
+.acct-account .wc-api-key-scopes .tg-checkbox input {
+  flex: none;
+}
+.acct-account .tg-settings-tip > summary:focus-visible {
+  outline: 2px solid var(--tg-accent);
+}
+@media (min-width: 641px) {
+  .acct-account .wc-api-key-create {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+  .acct-account .wc-api-key-create > :is(.acct-help, .wc-api-key-scope-field, .wc-form-actions) {
+    grid-column: 1 / -1;
+  }
 }
 .conn-add-action {
   display: flex;

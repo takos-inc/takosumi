@@ -1,5 +1,5 @@
 import { createEffect, createSignal, createUniqueId, For, on, onCleanup, Show } from "solid-js";
-import { ExternalLink, Play, Star, X } from "lucide-solid";
+import { ChevronDown, ExternalLink, Play, Star, X } from "lucide-solid";
 import type { TcsLocale } from "../../lib/tcs-aggregate.ts";
 import {
   fetchTcsReviewsPage,
@@ -244,7 +244,7 @@ export function StoreOfferDetails(props: {
             if (event.currentTarget.open && reviews() === undefined && !loading() && !failed()) void load();
           }}
         >
-          <summary>{labels().reviews}</summary>
+          <summary><span>{labels().reviews}</span><ChevronDown size={18} aria-hidden="true" /></summary>
           <Show when={props.listing.rating}>
             <StoreRating rating={props.listing.rating} locale={props.locale} showEmpty />
           </Show>

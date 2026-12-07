@@ -329,6 +329,7 @@
 }
 .tcs-card-desc {
   margin: 0;
+  max-width: 64ch;
   color: var(--c-muted);
   font-size: var(--tg-fs-sm, 0.88rem);
   line-height: 1.5;
@@ -617,7 +618,24 @@
 }
 
 .tcs-page-list .tcs-card-top {
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
+}
+
+.tcs-card-chevron {
+  color: var(--c-muted);
+  pointer-events: none;
+}
+
+.tcs-page-list .tcs-card:hover .tcs-card-chevron,
+.tcs-page-list .tcs-card:focus-within .tcs-card-chevron {
+  color: var(--c-fg);
+}
+
+@media (min-width: 521px) {
+  .tcs-page-list .tcs-card-desc {
+    margin-inline-start: calc(3.5rem + var(--tg-s-3, 12px));
+  }
 }
 
 .tcs-page-list .tcs-card-main {

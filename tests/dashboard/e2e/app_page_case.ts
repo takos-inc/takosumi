@@ -5356,6 +5356,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(office.getByRole("link", { name: `Open ${PORTABLE_EXPECTATIONS.appName} in a new tab` })).toHaveAttribute("href", PORTABLE_EXPECTATIONS.appUrl);
       await expect(office.getByRole("link", { name: `Settings for ${PORTABLE_EXPECTATIONS.appName}` })).toHaveAttribute("href", "/apps/cap_repository_office#settings");
       await expect(office.locator(".av-tile-icon")).toHaveCSS("opacity", "1");
+      const officeSettings = office.getByRole("link", { name: `Settings for ${PORTABLE_EXPECTATIONS.appName}` });
+      await expect(officeSettings).toHaveAttribute("title", `Settings for ${PORTABLE_EXPECTATIONS.appName}`);
       // Every other tile opens the app page; the state is its description.
       const mail = tile("Mail Relay").getByRole("link", { name: "Mail Relay", exact: true });
       await expect(mail).toHaveAttribute("href", "/apps/cap_mail");
@@ -5368,14 +5370,20 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(tile("Object Storage")).toContainText("Stopped");
       await expect(tile("Object Storage").getByRole("link", { name: /^Open\b/u })).toHaveCount(0);
       await expect(tile("Object Storage").getByRole("link", { name: "Object Storage", exact: true })).toHaveAttribute("href", "/apps/cap_storage");
-      await expect(tile("Mail Relay").locator(".av-tile-dot")).toBeVisible();
+      await expect(tile("Mail Relay").locator(".av-tile-state-alert")).toBeVisible();
       await page.setViewportSize({ width: 1200, height: 800 });
       const officeIcon = await office.locator(".av-tile-icon").boundingBox();
       const blogIcon = await tile("Team Blog").locator(".av-tile-icon").boundingBox();
-      expect(officeIcon!.width).toBeGreaterThan(96);
+      expect(officeIcon!.width).toBeGreaterThanOrEqual(48);
+      expect(officeIcon!.width).toBeLessThanOrEqual(64);
       expect(officeIcon!.width).toBe(officeIcon!.height);
       expect(officeIcon!.y).toBe(blogIcon!.y);
       expect(officeIcon!.x).toBeLessThan(blogIcon!.x);
+      await page.setViewportSize({ width: 375, height: 812 });
+      const settingsBox = await officeSettings.boundingBox();
+      expect(settingsBox!.width).toBe(44);
+      expect(settingsBox!.height).toBe(44);
+      await expect(office.locator(".av-tile-name")).toHaveCSS("font-size", "16px");
       await capture(page, "home-mixed");
       chatDeployed = true;
       await page.reload({ waitUntil: "domcontentloaded" });
@@ -5474,10 +5482,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       }));
       await page.route("**/api/v1/apps", (route) => route.fulfill({ json: { apps } }));
       await page.goto("/", { waitUntil: "domcontentloaded" });
-      for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      for (const size of [{ width: 1440, height: 900 }, { width: 375, height: 812 }, { width: 320, height: 720 }]) {
         await page.setViewportSize(size);
         const columns = () => page.locator(".av-home-grid").evaluate((grid) => getComputedStyle(grid).gridTemplateColumns.split(" ").length);
-        await expect.poll(columns).toBeGreaterThanOrEqual(3);
+        await expect.poll(columns).toBe(size.width > 640 ? 2 : 1);
         await expect.poll(() => page.getByTestId("home-app").evaluateAll((tiles) => tiles.every((tile) => {
           const row = tile.getBoundingClientRect();
           const content = tile.querySelector(".av-tile-wrap")!.getBoundingClientRect();

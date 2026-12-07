@@ -8,7 +8,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { Inbox, Plus, Search, Settings2, X } from "lucide-solid";
+import { Inbox, Plus, Search, Settings, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
 import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
 import Page from "../account/components/auth/Page.tsx";
@@ -221,9 +221,6 @@ function HomeAppTile(props: { readonly name: string; readonly app: HomeApp; read
               iconUrl={props.app.iconUrl ?? icon().imageSrc}
               emoji={icon().emoji}
             />
-            <Show when={mark()}>
-              {(state) => <span class={`av-tile-dot av-tile-dot-${state().kind}`} aria-hidden="true" />}
-            </Show>
           </span>
           <span class="av-tile-label">
             <span class="av-tile-name">{name()}</span>
@@ -245,8 +242,9 @@ function HomeAppTile(props: { readonly name: string; readonly app: HomeApp; read
               class="av-tile-manage"
               href={settings() ? appPageHref(props.app.id, "settings") : pageHref()}
               aria-label={t(settings() ? "apps.settingsAria" : "apps.manageAria", { name: name() })}
+              title={t(settings() ? "apps.settingsAria" : "apps.manageAria", { name: name() })}
             >
-              <Settings2 size={13} aria-hidden="true" />
+              <Settings size={20} aria-hidden="true" />
               <span>{t(settings() ? "app.settings.title" : "apps.manage")}</span>
             </a>
           </span>

@@ -435,51 +435,32 @@
 }
 /* ----- EmptyState ----- */
 .tg-empty {
-  position: relative;
-  overflow: hidden;
-  padding: var(--tg-s-7) var(--tg-s-5);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-lg);
-  text-align: center;
-  background: var(--tg-bg-elev);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--tg-s-3);
+  padding: clamp(2rem, 6vw, 4rem) var(--tg-s-4);
+  text-align: center;
 }
 .tg-empty-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 48px;
-  height: 48px;
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-subtle);
-  border: 1px solid var(--tg-line);
+  display: grid;
+  place-items: center;
   color: var(--tg-fg-muted);
-  position: relative;
-  z-index: 1;
+  margin-bottom: var(--tg-s-1);
 }
 .tg-empty-title {
-  font-family: var(--tg-font-display);
-  font-size: var(--tg-fs-lg);
-  font-weight: 700;
-  letter-spacing: 0;
   margin: 0;
-  position: relative;
-  z-index: 1;
+  font: 650 var(--tg-fs-lg)/var(--tg-lh-snug) var(--tg-font-display);
+  text-wrap: balance;
 }
 .tg-empty-message {
-  color: var(--tg-fg-muted);
+  max-width: 42ch;
   margin: 0;
-  max-width: 48ch;
-  position: relative;
-  z-index: 1;
+  color: var(--tg-fg-muted);
+  overflow-wrap: anywhere;
 }
 .tg-empty-action {
   margin-top: var(--tg-s-2);
-  position: relative;
-  z-index: 1;
 }
 /* ----- Skeleton ----- */
 .tg-skel {

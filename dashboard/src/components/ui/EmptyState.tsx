@@ -2,7 +2,7 @@ import { type JSX, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
 
 interface Props {
-  /** Leading icon (lucide element); shown on an accent-soft disc. */
+  /** Optional icon identifying the empty or unavailable item. */
   icon?: JSX.Element;
   title: JSX.Element;
   message?: JSX.Element;

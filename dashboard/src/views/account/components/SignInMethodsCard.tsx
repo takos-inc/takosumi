@@ -1,5 +1,5 @@
 import { createResource, createSignal, onCleanup, Show } from "solid-js";
-import { Button, Card, CardHeader, CardSection, FormField, Input, KVList } from "../../../components/ui/index.ts";
+import { Button, FormField, Input, KVList } from "../../../components/ui/index.ts";
 import { type MessageKey, t } from "../../../i18n/index.ts";
 import { passwordErrorKey, readSignInMethods, setAccountPassword, validNewPassword } from "../lib/password-auth.ts";
 import { refreshSession } from "../lib/session.ts";
@@ -45,9 +45,10 @@ export default function SignInMethodsCard() {
   }
 
   return <Show when={methods.loading || methods.error || data()}>
-    <Card>
-      <CardHeader title={t("password.methods.title")} subtitle={t("password.methods.body")} />
-      <CardSection>
+    <section class="tg-settings-section" aria-labelledby="account-sign-in-methods-heading">
+      <h2 id="account-sign-in-methods-heading" class="tg-settings-heading">{t("password.methods.title")}</h2>
+      <p class="tg-settings-note">{t("password.methods.body")}</p>
+      <div class="acct-sign-in-methods">
         <Show when={methods.error}>
           <p role="alert">{t(passwordErrorKey(methods.error))}</p>
           <Button type="button" onClick={() => void refetch()}>{t("common.retry")}</Button>
@@ -89,7 +90,7 @@ export default function SignInMethodsCard() {
         </Show>
         <Show when={saved()}><p role="status">{t("password.methods.saved")}</p></Show>
         <Show when={error()}><p class="sign-in-error" role="alert">{t(error()!)}</p></Show>
-      </CardSection>
-    </Card>
+      </div>
+    </section>
   </Show>;
 }

@@ -52,7 +52,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(componentsCss).toContain("a.wordmark {\n  min-height: var(--tg-control-height);\n}");
     expect(appPageCss).toMatch(/\.ap-history-link\s*\{[^}]*min-height:\s*44px;/u);
     expect(installViewCss).toMatch(/\.iv-git-example a\s*\{[^}]*min-height:\s*44px;/u);
-    expect(installViewCss).toContain(".iv-app-intro p.iv-app-badge");
+    expect(installViewCss).toMatch(/\.iv-app-detail > p\.iv-app-badge\s*\{[^}]*max-width:\s*100%;/u);
   });
 
   test("Wave 2 ergonomics: Home empty search recovery, RunView title & diagnostic copy, API key focus handoff, WorkspaceSwitcher retry target", () => {

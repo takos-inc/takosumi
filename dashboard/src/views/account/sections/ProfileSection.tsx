@@ -109,7 +109,7 @@ export default function ProfileSection(props: {
   ];
 
   return (
-    <div class="acct-stack">
+    <div class="acct-stack acct-profile">
       <section class="tg-settings-section" aria-label={t("account.profile.title")}>
         <dl class="tg-settings-group tg-settings-values">
           <For each={identityRows()}>
@@ -135,15 +135,14 @@ export default function ProfileSection(props: {
             <Select
               name="language"
               class="tg-settings-select"
-              value={locale()}
               aria-label={t("account.language.title")}
               onChange={(event) => {
                 const language = event.currentTarget.value;
                 if (language === "ja" || language === "en") setLocale(language);
               }}
             >
-              <option value="ja" lang="ja">日本語</option>
-              <option value="en" lang="en">English</option>
+              <option value="ja" lang="ja" selected={locale() === "ja"}>日本語</option>
+              <option value="en" lang="en" selected={locale() === "en"}>English</option>
             </Select>
           </label>
           <label class="tg-settings-row">
@@ -151,7 +150,6 @@ export default function ProfileSection(props: {
             <Select
               name="theme"
               class="tg-settings-select"
-              value={themePreference()}
               aria-label={t("account.theme.title")}
               onChange={(event) => {
                 const theme = event.currentTarget.value;
@@ -160,7 +158,7 @@ export default function ProfileSection(props: {
               }}
             >
               <For each={THEMES}>
-                {(theme) => <option value={theme}>{t(THEME_LABEL_KEY[theme])}</option>}
+                {(theme) => <option value={theme} selected={themePreference() === theme}>{t(THEME_LABEL_KEY[theme])}</option>}
               </For>
             </Select>
           </label>
@@ -210,7 +208,7 @@ export default function ProfileSection(props: {
         </section>
       </Show>
 
-      <section class="tg-settings-section" aria-label={t("account.signOut.title")}>
+      <section class="tg-settings-section acct-sign-out" aria-label={t("account.signOut.title")}>
         <div class="tg-settings-group">
           <Show when={confirmingSignOut()} fallback={
             <button
