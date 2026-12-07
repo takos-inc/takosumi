@@ -722,6 +722,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     () => Boolean(capsule() && app()),
   ], ([section, ready], previous) => {
     if (!ready || (!section && !previous?.[0])) return;
+    let restoreFrame = 0;
     const frame = requestAnimationFrame(() => {
       if (section) {
         const heading = document.getElementById(`${APP_PAGE_SECTIONS[section]}-title`) ??
@@ -732,10 +733,19 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
         const row = document.querySelector<HTMLElement>(`[data-app-section-link="${previous?.[0]}"]`) ??
           document.getElementById("ap-app-title");
         // Restore the focused row into view, including at short mobile heights.
-        row?.focus();
+        const disclosure = row?.closest<HTMLDetailsElement>("details");
+        if (disclosure && !disclosure.open) {
+          disclosure.open = true;
+          restoreFrame = requestAnimationFrame(() => row?.focus());
+        } else {
+          row?.focus();
+        }
       }
     });
-    onCleanup(() => cancelAnimationFrame(frame));
+    onCleanup(() => {
+      cancelAnimationFrame(frame);
+      cancelAnimationFrame(restoreFrame);
+    });
   }));
 
   const clearCaches = () => {
@@ -2177,31 +2187,82 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                 <p class="ap-notice" role="status">{t("app.installedNotice")}</p>
               </Show>
 
+              <AppAttentionSection
+                canUninstall={isOwner()}
+                app={view()}
+                uninstallScope={uninstallScope()}
+                displayName={displayName()}
+                busy={reviewBusy() || uninstallBusy()}
+                {...(starting()?.section === "attention" && starting()?.action
+                  ? { startingAction: starting()!.action! }
+                  : {})}
+                uninstallBusy={uninstallBusy()}
+                screenRetryBusy={screenRetryBusy()}
+                {...(errorFor("attention") && !sectionError()?.uninstallPlanUnconfirmed ? { error: errorFor("attention")! } : {})}
+                {...(noticeFor("attention") ? { notice: noticeFor("attention")! } : {})}
+                {...(review()?.section === "attention"
+                  ? { reviewRunId: review()!.initialRunId ?? review()!.planRunId }
+                  : {})}
+                switchableReviewId={switchableUninstallReview(view())?.runId}
+                review={reviewPanel("attention")}
+                actions={{
+                  retry,
+                  retryScreen: (problem) => void retryScreen(problem),
+                  fixConnection,
+                  fixInterfaceLink: () => openSection("links"),
+                  continueInstall,
+                  cancelUninstall: () => void cancelUninstall(),
+                  uninstallNow,
+                  reviewUninstallWithConnection,
+                  openReview: openRunReview,
+                  continueRevision,
+                }}
+              />
+
               <Show when={!activeSection()}>
                 <nav class="ap-management" aria-label={t("app.jump.label")} data-testid="app-management">
                   <Show when={managed()}>
                     <ul class="ap-menu-group">
-                      {managementRow("settings", "app.settings.title", <Settings2 size={19} />)}
                       {managementRow("version", "app.version.title", <RefreshCw size={18} />, {
                         detail: updateAvailable(view()) ? t("app.version.update") : undefined,
                       })}
-                      {managementRow("connections", "app.manage.connections", <Plug size={19} />)}
-                      {managementRow("links", "app.links.title", <Link2 size={19} />)}
+                      {managementRow("settings", "app.settings.title", <Settings2 size={19} />)}
+                      <Show when={view().primaryAction === "view_resources"}>
+                        {managementRow("created", "app.manage.resources", <FolderOpen size={19} />)}
+                      </Show>
                     </ul>
                   </Show>
                   <ul class="ap-menu-group">
-                    <Show when={managed()}>
-                      {managementRow("created", "app.manage.resources", <FolderOpen size={19} />)}
-                    </Show>
                     {managementRow("history", "app.history.title", <Clock3 size={19} />)}
-                    <Show when={!destroyed() && appRole() !== undefined && sharingAvailable() !== false}>
-                      {managementRow("sharing", "app.sharing.title", <Users size={19} />)}
-                    </Show>
-                    <Show when={!destroyed() && (view().primaryAction === "open" || secondaryScreens(view())) && chooserScreen()}>
-                      {managementRow("phone", "app.phone.title", <Smartphone size={18} />)}
-                    </Show>
                   </ul>
-                  <Show when={!destroyed() && isOwner() && !view().uninstall.scheduled &&
+                  <Show when={managed() || (!destroyed() && appRole() !== undefined && sharingAvailable() !== false) ||
+                    (!destroyed() && (view().primaryAction === "open" || secondaryScreens(view())) && Boolean(chooserScreen())) ||
+                    (!destroyed() && isOwner() && !view().uninstall.scheduled &&
+                      view().state !== "uninstalling" && view().state !== "uninstall_scheduled")}>
+                    <details class="ap-management-more">
+                      <summary>{t("app.jump.more")}</summary>
+                      <ul class="ap-menu-group">
+                        <Show when={managed()}>
+                          {managementRow("connections", "app.manage.connections", <Plug size={19} />)}
+                          {managementRow("links", "app.links.title", <Link2 size={19} />)}
+                          <Show when={view().primaryAction !== "view_resources"}>
+                            {managementRow("created", "app.manage.resources", <FolderOpen size={19} />)}
+                          </Show>
+                        </Show>
+                        <Show when={!destroyed() && appRole() !== undefined && sharingAvailable() !== false}>
+                          {managementRow("sharing", "app.sharing.title", <Users size={19} />)}
+                        </Show>
+                        <Show when={!destroyed() && (view().primaryAction === "open" || secondaryScreens(view())) && chooserScreen()}>
+                          {managementRow("phone", "app.phone.title", <Smartphone size={18} />)}
+                        </Show>
+                        <Show when={managed() && !destroyed() && isOwner() && !view().uninstall.scheduled &&
+                          view().state !== "uninstalling" && view().state !== "uninstall_scheduled"}>
+                          {managementRow("danger", "app.uninstall.title", <Trash2 size={19} />, { danger: true })}
+                        </Show>
+                      </ul>
+                    </details>
+                  </Show>
+                  <Show when={!managed() && !destroyed() && isOwner() && !view().uninstall.scheduled &&
                     view().state !== "uninstalling" && view().state !== "uninstall_scheduled"}>
                     <ul class="ap-menu-group">
                       {managementRow("danger", "app.uninstall.title", <Trash2 size={19} />, { danger: true })}
@@ -2243,38 +2304,6 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                 </div>
               </Show>
               {reservedRemovalControl(submittedRemovalReceipt)}
-              <AppAttentionSection
-                canUninstall={isOwner()}
-                app={view()}
-                uninstallScope={uninstallScope()}
-                displayName={displayName()}
-                busy={reviewBusy() || uninstallBusy()}
-                {...(starting()?.section === "attention" && starting()?.action
-                  ? { startingAction: starting()!.action! }
-                  : {})}
-                uninstallBusy={uninstallBusy()}
-                screenRetryBusy={screenRetryBusy()}
-                {...(errorFor("attention") && !sectionError()?.uninstallPlanUnconfirmed ? { error: errorFor("attention")! } : {})}
-                {...(noticeFor("attention") ? { notice: noticeFor("attention")! } : {})}
-                {...(review()?.section === "attention"
-                  ? { reviewRunId: review()!.initialRunId ?? review()!.planRunId }
-                  : {})}
-                switchableReviewId={switchableUninstallReview(view())?.runId}
-                review={reviewPanel("attention")}
-                actions={{
-                  retry,
-                  retryScreen: (problem) => void retryScreen(problem),
-                  fixConnection,
-                  fixInterfaceLink: () => openSection("links"),
-                  continueInstall,
-                  cancelUninstall: () => void cancelUninstall(),
-                  uninstallNow,
-                  reviewUninstallWithConnection,
-                  openReview: openRunReview,
-                  continueRevision,
-                }}
-              />
-
               <Show when={managed() && sectionVisited("version")}>
                 <AppVersionSection
                   version={view().version}

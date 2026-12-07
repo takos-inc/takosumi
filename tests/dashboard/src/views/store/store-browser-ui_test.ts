@@ -52,7 +52,7 @@ describe("StoreBrowser install UI", () => {
     // Adding a store source remains a different action (addServer).
     expect(table).not.toMatch(/サービス|\bservices?\b/iu);
     expect(table).toContain(
-      `install: { ja: "${jaMessages["installStore.install"]}", en: "${enMessages["installStore.install"]}" }`,
+      `install: { ja: "${jaMessages["installStore.allowInstall"]}", en: "${enMessages["installStore.allowInstall"]}" }`,
     );
     // Every entry carries both locales...
     const entries = table.match(/ja: "([^"]*)"/g) ?? [];

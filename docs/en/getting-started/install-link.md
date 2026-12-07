@@ -2,7 +2,7 @@
 
 Put an install link in a README or on a website, and readers can open the app install screen with
 the source already filled in. The link only fills in the form. **Opening it creates nothing.**
-Pressing **Install** reads the Git version and shows the version and configuration. The person checks
+Pressing **Review settings** reads the Git version and shows the version and configuration. The person checks
 required connections, inputs and the cost, then chooses **Install** to apply the changes.
 Open **Configuration** for connections, the app name and optional settings; the resource list is under **Resource details**.
 
@@ -78,7 +78,7 @@ Write folders like `deploy/opentofu`. A folder cannot start with `/` or `./`, en
 contain an empty part (`a//b`), a `.` or `..` part, `\`, or a drive name (`C:`), or be longer than
 1,024 characters.
 
-After the person presses **Install**, Takosumi checks the repository and compares `path` with
+After the person presses **Review settings**, Takosumi checks the repository and compares `path` with
 what it found:
 
 - The scan confirms `path`: Takosumi uses that module without a selection screen, even if other modules exist.
@@ -161,7 +161,7 @@ once decoded behaves the same way.
 ## Check before you share
 
 Open the link yourself. On the app page, open **About this app**; **Source and version** should show the intended repository.
-If the link specifies `ref`, check that version too. Choose **Install** to check the required connections,
+If the link specifies `ref`, check that version too. Choose **Review settings** to check the required connections,
 settings, and planned changes.
 Check the link's `path` against the `sourcePath` rules above.
 If the store list opens with an invalid-link message, check the rules above.
@@ -173,11 +173,11 @@ The first screen is the same one shown in the
 1. Someone who is not signed in sees the sign-in screen with context for the app they are installing.
    After signing in, they return to the install screen.
 2. The app page shows its name, description and a compact version choice. **About this app** contains the repository and pinned version.
-3. Pressing **Install** pins `ref` to a commit and checks the repository. The person checks the
+3. Pressing **Review settings** pins `ref` to a commit and checks the repository. The person checks the
    version, configuration, required connections and settings, and cost, then chooses
-   **Install** to apply them. To enter a Git URL manually, choose **Install from Git** on an empty Home or in the Store, enter the URL,
+   **Install** to apply them. To enter a Git URL manually, choose **Install from Git** in the Store, enter the URL,
    then choose **Continue**. An existing app
-   also offers **Open** and **Install another**.
+   also offers **Open** and **Set up another app**.
 
 Link values end up in browser history and logs. Keep secrets out of the link.
 

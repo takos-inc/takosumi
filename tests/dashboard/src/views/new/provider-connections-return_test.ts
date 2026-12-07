@@ -19,8 +19,10 @@ describe("/new Provider Connections return context", () => {
     expect(sheet).toContain(
       "attempt().adoptConnection(requirement, connectionId, isCurrent)",
     );
-    for (const source of [sheet, view, controller]) {
+    for (const source of [sheet, controller]) {
       expect(source).not.toContain("providerConnectionsHrefForInstallReturn");
+    }
+    for (const source of [sheet, view, controller]) {
       expect(source).not.toContain("sessionStorage");
       expect(source).not.toContain("localStorage");
     }

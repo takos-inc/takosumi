@@ -49,7 +49,7 @@ export function registerInstallReopenCases(
       });
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.goto(sourceUrl);
-      await page.getByRole("button", { name: "Install", exact: true }).click();
+      await page.getByRole("button", { name: "Review settings", exact: true }).click();
 
       const sheet = page.getByTestId("install-configuration");
       await expect(sheet.getByTestId("install-settings")).toBeVisible();

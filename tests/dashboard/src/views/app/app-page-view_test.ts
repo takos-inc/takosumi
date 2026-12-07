@@ -31,11 +31,11 @@ describe("installed app page", () => {
     expect(route).toContain("appPageSectionFromHash(location.hash)");
   });
 
-  test("overview keeps the app header above its existing behavior sections", () => {
+  test("overview shows attention before the simplified navigation and preserves its behavior sections", () => {
     const order = [
       'data-testid="app-header"',
-      'data-testid="app-management"',
       "<AppAttentionSection",
+      'data-testid="app-management"',
       "<AppVersionSection",
       "<AppSettingsSection",
       "<AppLinkedSection",
@@ -45,6 +45,11 @@ describe("installed app page", () => {
     ].map((marker) => page.indexOf(marker));
     expect(order.every((index) => index > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(page).toContain('t("app.jump.more")');
+    expect(page).toContain('class="ap-management-more"');
+    expect(page).toContain('managementRow("history", "app.history.title"');
+    expect(page).toContain('managementRow("created", "app.manage.resources"');
+    expect(page).toContain('when={view().primaryAction === "view_resources"}');
     // Section fragments the URL may name exist on the page.
     expect(attention).toContain('id="attention"');
     expect(version).toContain('id="version"');
@@ -52,6 +57,23 @@ describe("installed app page", () => {
     expect(linked).toContain('id="links"');
     expect(created).toContain('id="created"');
     expect(history).toContain('id="history"');
+  });
+
+  test("version maintenance uses concise native disclosures and keeps change review in place", () => {
+    expect(version).toContain('data-testid="app-current-version-target"');
+    expect(version).toContain('t("app.version.reviewUpdate")');
+    expect(version.match(/<details[\s\S]{0,120}class="ap-subsection ap-version-disclosure"/gu)).toHaveLength(3);
+    expect(version).toContain('onClick={() => props.onRollback(version.id)}');
+    expect(version).toContain('if (ref) props.onUpdate(ref);');
+  });
+
+  test("app history passes only a literal origin hint and RunView derives its history return from the Run", () => {
+    expect(history).toContain('?from=app-history`');
+    const run = read("views/runs/RunView.tsx");
+    expect(run).toContain('origins.length === 1 && origins[0] === "app-history"');
+    expect(run).toContain('appPageHref(id, fromAppHistory() ? "history" : undefined)');
+    expect(run).toContain('t(fromAppHistory() ? "run.backToAppHistory" : "run.backToApp")');
+    expect(run).toContain('t("run.diagnostics.logs")');
   });
 
   test("links render the server's per-app projection without the retired Workspace graph", () => {
@@ -276,7 +298,7 @@ describe("installed app page", () => {
     expect(ui).toContain("title={formatDateTime(props.iso)}");
     expect(ui).toContain("relativeTime(props.iso)");
     expect(history).toContain("<RelativeTime iso={event.at} />");
-    expect(history).toContain("href={`/runs/${encodeURIComponent(event.runId)}`}");
+    expect(history).toContain("href={`/runs/${encodeURIComponent(event.runId)}?from=app-history`}");
   });
 
   test("a returned settings Plan releases its key and marks the form clean", () => {

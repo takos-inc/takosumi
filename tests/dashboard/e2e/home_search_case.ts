@@ -56,7 +56,12 @@ export function registerHomeSearchCases(mode: string): void {
       }
     });
 
-    test("an empty home keeps the app discovery entry", async ({ page }) => {
+    test("an empty home offers the Store and can preview the sample without starting it", async ({ page }) => {
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() !== "GET" && path.startsWith("/api/")) writes.push(path);
+      });
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.route("**/api/v1/apps**", (route) => route.fulfill({ json: { apps: [] } }));
       await page.goto("/", { waitUntil: "domcontentloaded" });
@@ -64,6 +69,10 @@ export function registerHomeSearchCases(mode: string): void {
       await expect(home.getByRole("heading", { level: 1, name: "No apps yet" })).toBeVisible();
       await expect(home.getByRole("link", { name: "Find apps" })).toHaveAttribute("href", "/new");
       await expect(home.getByRole("searchbox")).toHaveCount(0);
+      await home.getByRole("link", { name: "Try a sample", exact: true }).click();
+      await expect(page).toHaveURL(/path=examples%2Fopentofu-basic/u);
+      await expect(page.getByRole("heading", { level: 1, name: "OpenTofu sample" })).toBeVisible();
+      expect(writes).toEqual([]);
     });
 
     test("applied-query search follows an empty candidate page without showing false no-results", async ({ page }) => {

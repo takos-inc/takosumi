@@ -26,7 +26,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { useIsRouting, useNavigate, useParams } from "@solidjs/router";
+import { useIsRouting, useLocation, useNavigate, useParams } from "@solidjs/router";
 import { Activity, Check, Copy, ExternalLink } from "lucide-solid";
 import { redactString } from "takosumi-contract/redaction";
 import Page from "../account/components/auth/Page.tsx";
@@ -523,6 +523,7 @@ function ProviderResolutionTable(props: {
 
 function Inner(props: { readonly session: SessionRecord }) {
   const params = useParams();
+  const routeLocation = useLocation();
   const navigate = useNavigate();
   const isRouting = useIsRouting();
   const runId = createMemo(() => {
@@ -551,6 +552,20 @@ function Inner(props: { readonly session: SessionRecord }) {
   const appHandoff = appHandoffFromSearch(
     typeof location === "undefined" ? "" : location.search,
   );
+  // App history passes one local, literal origin hint. The return target is
+  // always derived from this authorized Run's Capsule ID, never from query data.
+  const fromAppHistory = () => {
+    const params = new URLSearchParams(routeLocation.search);
+    const origins = params.getAll("from");
+    return origins.length === 1 && origins[0] === "app-history";
+  };
+  const withAppHistoryOrigin = (path: string) => {
+    if (!fromAppHistory()) return path;
+    const separator = path.includes("?") ? "&" : "?";
+    return `${path}${separator}from=app-history`;
+  };
+  const appReturnHref = (id: string) => appPageHref(id, fromAppHistory() ? "history" : undefined);
+  const appReturnLabel = () => t(fromAppHistory() ? "run.backToAppHistory" : "run.backToApp");
   const readScope = createMemo(() => ({ id: runId() }));
   const readOptions = (scope = readScope()) => {
     const isCurrentSession = currentSessionCheck();
@@ -1040,7 +1055,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   };
   const applyRunHref = (id: string): string => {
     const path = `/runs/${encodeURIComponent(id)}`;
-    return appendAppHandoff(path, appHandoff) ?? path;
+    return withAppHistoryOrigin(appendAppHandoff(path, appHandoff) ?? path);
   };
   const linkedApplyHref = (plan: Run): string | undefined => {
     if (!deployApprovalConsumed(plan) || unconfirmedApply()) return;
@@ -1256,7 +1271,7 @@ function Inner(props: { readonly session: SessionRecord }) {
       clearWorkspaceProjectionCaches(currentCapsule.workspaceId);
       if (isRouting()) return;
       pendingRestart = undefined;
-      navigate(appendAppHandoff(restartPath, appHandoff) ?? restartPath);
+      navigate(withAppHistoryOrigin(appendAppHandoff(restartPath, appHandoff) ?? restartPath));
     } catch (cause) {
       if (cause !== leavingReview && isCurrent()) throw cause;
     }
@@ -1278,8 +1293,8 @@ function Inner(props: { readonly session: SessionRecord }) {
       const newRunId = await retryPlanForRun(currentRun, capsule, retryApi, isCurrent);
       if (newRunId && isCurrent()) {
         navigate(
-          appendAppHandoff(`/runs/${newRunId}`, appHandoff) ??
-            `/runs/${newRunId}`,
+          withAppHistoryOrigin(appendAppHandoff(`/runs/${newRunId}`, appHandoff) ??
+            `/runs/${newRunId}`),
         );
       }
     } catch (cause) {
@@ -1728,9 +1743,9 @@ function Inner(props: { readonly session: SessionRecord }) {
               {(id) => (
                 <Button
                   variant="ghost"
-                  href={appPageHref(id())}
+                  href={appReturnHref(id())}
                 >
-                  {t("run.backToApp")}
+                  {appReturnLabel()}
                 </Button>
               )}
             </Show>
@@ -2016,9 +2031,9 @@ function Inner(props: { readonly session: SessionRecord }) {
                             variant={
                               completedRunLaunchUrl() ? "secondary" : "primary"
                             }
-                            href={appPageHref(id())}
+                            href={appReturnHref(id())}
                           >
-                            {t("run.backToApp")}
+                            {appReturnLabel()}
                           </Button>
                         </>
                       )}
@@ -2275,7 +2290,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                 {/* ===== diagnostics — shown only when there is signal ===== */}
                 <Show when={showDiagnosticsPanel()}>
                   <Card>
-                    <CardHeader title={t("run.diagnostics.title")} />
+                    <CardHeader title={t("run.diagnostics.logs")} />
                     <Show when={connectionVerificationRequired()}>
                       <div class="wa-stack">
                         <p class="wa-notice">
@@ -2302,7 +2317,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                         </Show>
                         <details class="wb-disclosure">
                           <summary>
-                            {t("common.details")}{" "}
+                            {t("run.diagnostics.logs")}{" "}
                             <Badge tone="muted">
                               {diagnosticRows().length}
                             </Badge>

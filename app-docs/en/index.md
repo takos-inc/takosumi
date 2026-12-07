@@ -12,7 +12,7 @@ apply, state, outputs, audit, usage, and prepaid credit together.
 
 1. Sign in to the [dashboard](https://app.takosumi.com/) (switch workspaces only if needed).
 2. Choose an app in the **Store**. Git URLs and app install links open the same app page.
-3. Check the description and source, then press **Install**. Nothing is created in your cloud yet.
+3. Check the description and source, then press **Review settings**. Nothing is created in your cloud yet.
    Stay on this app page throughout. **About this app** shows its repository and pinned version;
    open **Version** to choose a tag, branch or commit, and **Configuration** to change connections, the app name or optional settings.
    Missing required inputs, missing connections and invalid answers open their fields automatically.
@@ -21,21 +21,20 @@ apply, state, outputs, audit, usage, and prepaid credit together.
    Choose a configuration only when the repository has no unambiguous selection.
 5. Once nothing is missing, Takosumi says **Checking what will be created** and shows a cost estimate (or says when the cost can't be estimated).
    This check creates nothing in your cloud. Open **Resource details** to see what will be created; details open automatically for changes to existing resources or deletions.
-   **Install** is shown from the start; until it can be pressed, the reason is shown beside it (for example "Choose a connection to check it", "Fill in the required settings", "Checking…").
+   While preparing, Takosumi shows the next input or the current progress. When the review is ready, it shows **Install** with the numbers of resources to create, change, or delete and the cost estimate.
    Nothing is applied until you press **Install** (changes that delete or replace something need an extra confirmation). Nothing applies automatically, and reloading or opening a URL never grants consent.
 6. When the install finishes, the same screen offers **Open** (when the app has an authorized screen)
    and **Manage app** (the app's own page). Failures show the reason and the next step, and can be
    retried with a new review without discarding partially created state.
-7. **Uninstall** asks for confirmation before scheduling it. The app and its data remain during the
-   grace period, and **Cancel uninstall** brings it back. The confirmation names the other apps that
-   use this one.
+7. In **Uninstall**, choose **Review removal** to see which cloud resources and other apps are affected.
+   Complete any required approval and confirmation, then choose **Allow and uninstall** to start removal. If scheduling is available, **Cancel uninstall** cancels scheduled removal during the grace period.
 
 ### Changing inputs, resuming, or canceling
 
 - **Versions and input timing**: An unspecified Store version displays **Latest** and resolves the latest stable release when you start. Reopening a saved attempt shows its saved version; it does not automatically switch to a newer release. Typed settings, the name and the version count once you leave the field (or press Enter); while you type, checking and allowing wait.
 - **Re-planning after edits**: Changing the name, version, a connection or a setting after the check marks the shown result out of date (it can no longer be allowed) and checks again with your change, saying **Preparing the install again with your change**.
 - **Stopping an install**: **Stop installing** throws the whole install attempt away, including the unapplied app it created.
-- **Resuming later**: An install you leave without stopping is listed under **Unfinished installs** in the Store, where you can continue or stop it; reopening it moves nothing forward until you press **Continue**. An install started without this screen that stopped before creating its app is listed there as **Can't be continued here**, and can only be stopped.
+- **Resuming later**: You can reopen the same attempt using its saved URL. If Takosumi can confirm an unfinished attempt from the same listing in this browser, the listing offers **Resume installation**. Reopening an attempt never starts the actual installation.
 - **Secret handling**: Secret settings are never saved: they are sent only to check what will be created. Provider secrets and install inputs are not saved to browser storage.
 
 ## Keeping an installed app

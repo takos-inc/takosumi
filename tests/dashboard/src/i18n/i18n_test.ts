@@ -110,14 +110,11 @@ describe("i18n dictionaries", () => {
     }
   });
 
-  test("the install actions consistently use the user's Install terminology", () => {
-    // TASK-0115: two decisions, one label each. Install states the intent
-    // and only the final "Install" applies; the Plan in between is made on
-    // its own, so no "Review" step label remains.
-    expect(ja["installStore.install"]).toBe("インストール");
+  test("preparing installation has a different label from applying it", () => {
+    expect(ja["installStore.prepare"]).toBe("設定を確認");
     expect(ja["installStore.allowInstall"]).toBe("インストール");
     expect(ja["installStore.installing"]).toContain("インストール");
-    expect(en["installStore.install"]).toBe("Install");
+    expect(en["installStore.prepare"]).toBe("Review settings");
     expect(en["installStore.allowInstall"]).toBe("Install");
     expect(Object.hasOwn(ja, "installStore.reviewChanges")).toBe(false);
     expect(Object.hasOwn(en, "installStore.reviewChanges")).toBe(false);

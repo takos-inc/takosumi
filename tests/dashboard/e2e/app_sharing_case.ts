@@ -4,6 +4,17 @@ import { join } from "node:path";
 import { PORTABLE_APPS, PORTABLE_APP_MEMBERS, PORTABLE_PERSONAL_CONNECTIONS, PORTABLE_SHARED_APP_MEMBERS, portableAppConnectionLabels } from "./fixture-data.ts";
 import type { DashboardE2EMode } from "./traffic-policy.ts";
 
+async function openAdditionalAppSection(page: Page, section: string): Promise<void> {
+  const management = page.getByTestId("app-management");
+  const row = management.locator(`[data-app-section-link="${section}"]`);
+  await expect(row).toBeAttached();
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  if (!(await row.isVisible())) {
+    await management.locator(".ap-management-more > summary").click();
+  }
+  await row.click();
+}
+
 const OWNER_APP = "cap_repository_office";
 const SHARED_APP = "cap_beta_office";
 const TRANSFER_ID = "otf_portable_pending";
@@ -126,7 +137,7 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       });
 
       await page.goto(`/apps/${OWNER_APP}`, { waitUntil: "domcontentloaded" });
-      await page.getByTestId("app-management").locator('[data-app-section-link="sharing"]').click();
+      await openAdditionalAppSection(page, "sharing");
       const sharing = page.getByTestId("app-sharing");
       await expect(sharing).toBeVisible();
       await expect(sharing).toContainText("Portable E2E");
@@ -180,7 +191,7 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       const requests = await accountAs(page, "owner");
       await memberRoutes(page, OWNER_APP, PORTABLE_APP_MEMBERS);
       await page.goto(`/apps/${OWNER_APP}`, { waitUntil: "domcontentloaded" });
-      await page.getByTestId("app-management").locator('[data-app-section-link="sharing"]').click();
+      await openAdditionalAppSection(page, "sharing");
       const sharing = page.getByTestId("app-sharing");
       await sharing.locator('select[name="transfer-recipient"]').selectOption("tsub_kenta0123456789");
       const transfer = sharing.getByRole("button", { name: "所有権を譲渡", exact: true });
@@ -202,7 +213,7 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
         route.fulfill({ json: { connections: PORTABLE_PERSONAL_CONNECTIONS } }));
 
       await page.goto(`/apps/${OWNER_APP}`, { waitUntil: "domcontentloaded" });
-      await page.getByTestId("app-management").locator('[data-app-section-link="sharing"]').click();
+      await openAdditionalAppSection(page, "sharing");
       const sharing = page.getByTestId("app-sharing");
       const email = sharing.getByRole("textbox", { name: "メールアドレス" });
       await email.fill("missing-account@example.test");
@@ -236,7 +247,7 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       });
 
       await page.goto(`/apps/${SHARED_APP}`, { waitUntil: "domcontentloaded" });
-      await page.getByTestId("app-management").locator('[data-app-section-link="sharing"]').click();
+      await openAdditionalAppSection(page, "sharing");
       const sharing = page.getByTestId("app-sharing");
       await expect(sharing).toBeVisible();
       await expect(sharing).toContainText("Hanako Sato");
@@ -246,7 +257,7 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       await page.getByTestId("app-section-back").click();
       const management = page.getByTestId("app-management");
       await expect(management.locator('[data-app-section-link="danger"]')).toHaveCount(0);
-      await management.locator('[data-app-section-link="connections"]').click();
+      await openAdditionalAppSection(page, "connections");
       await expect(page.getByTestId("app-connections")).toBeVisible();
       await expect.poll(() => requests.some((request) => request.path === "/api/v1/connections")).toBe(true);
       const connectionReads = requests.filter((request) => request.method === "GET" && request.path === "/api/v1/connections");
@@ -257,7 +268,7 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "danger");
       await expect(page.getByTestId("app-uninstall")).toHaveCount(0);
       await page.getByTestId("app-section-back").click();
-      await management.locator('[data-app-section-link="sharing"]').click();
+      await openAdditionalAppSection(page, "sharing");
       await sharing.getByRole("button", { name: "共有から退出" }).click();
       const leaveDialog = page.getByRole("dialog");
       await expect(leaveDialog).toContainText("共有から退出します");
@@ -288,7 +299,7 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       });
 
       await page.goto(`/apps/${SHARED_APP}`, { waitUntil: "domcontentloaded" });
-      await page.getByTestId("app-management").locator('[data-app-section-link="sharing"]').click();
+      await openAdditionalAppSection(page, "sharing");
       const sharing = page.getByTestId("app-sharing");
       await expect(page).toHaveURL(/#sharing$/u);
       await expect(sharing).toBeVisible();
@@ -303,7 +314,7 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       await expect(sharing.getByRole("textbox", { name: "メールアドレス" })).toBeVisible();
       await expect(sharing.getByRole("button", { name: "共有から退出" })).toHaveCount(0);
       await page.getByTestId("app-section-back").click();
-      await page.getByTestId("app-management").locator('[data-app-section-link="danger"]').click();
+      await openAdditionalAppSection(page, "danger");
       await expect(page.getByTestId("app-uninstall").getByRole("button", { name: "削除内容を確認", exact: true })).toBeVisible();
       expect(requests.filter((request) => request.method === "POST")).toContainEqual({
         method: "POST",
@@ -312,7 +323,14 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
     });
 
     test("Home discovers incoming transfers for a recipient who is not an app member", async ({ page }) => {
+      await page.setViewportSize({ width: 375, height: 812 });
       const requests = await accountAs(page, "owner");
+      await page.route("**/api/v1/apps**", (route) => route.fulfill({
+        json: { apps: Array.from({ length: 36 }, (_, index) => ({
+          ...PORTABLE_APPS[0],
+          ...(index === 0 ? {} : { capsuleId: `cap_synthetic_${index}`, name: `App ${index}`, displayName: `App ${index}`, screens: [] }),
+        })) },
+      }));
       let pending = true;
       let releaseTransfers!: () => void;
       const delayedTransfers = new Promise<void>((resolve) => { releaseTransfers = resolve; });
@@ -327,17 +345,25 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
         return route.fulfill({ json: { transferId: TRANSFER_ID, state: "accepted" } });
       });
       const accept = page.getByRole("button", { name: "所有権を受け取る", exact: true });
+      const firstTile = page.getByTestId("home-app").first();
+      let tileTopBefore: number | undefined;
       try {
         const transferRead = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/v1/ownership-transfers");
         await page.goto("/", { waitUntil: "domcontentloaded" });
         await transferRead;
-        await expect(page.getByTestId("home-app").first()).toBeInViewport();
+        await expect(firstTile).toBeInViewport();
+        tileTopBefore = await firstTile.evaluate((element) => element.getBoundingClientRect().top);
         await expect(accept).toHaveCount(0);
       } finally {
         releaseTransfers();
       }
       await expect(page.locator('input[name="ownership-transfer-id"]')).toHaveCount(0);
-      await expect(accept).toBeVisible();
+      const transferLink = page.getByRole("link", { name: "譲渡を確認", exact: true });
+      await expect(transferLink).toBeInViewport();
+      expect(await firstTile.evaluate((element) => element.getBoundingClientRect().top)).toBe(tileTopBefore);
+      await transferLink.press("Enter");
+      await expect(page.getByRole("region").filter({ has: accept })).toBeFocused();
+      await expect(accept).toBeInViewport();
       await accept.click();
       await page.getByRole("dialog").getByRole("button", { name: "所有権を受け取る", exact: true }).click();
       await expect(accept).toHaveCount(0);

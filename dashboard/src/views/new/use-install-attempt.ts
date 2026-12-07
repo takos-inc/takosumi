@@ -307,7 +307,7 @@ export interface InstallAttemptOptions {
   /** The attempt the URL names, if any. */
   readonly attemptId: () => string | undefined;
   /** Put a new attempt's id into the URL. */
-  readonly onStarted: (attemptId: string) => void;
+  readonly onStarted: (attemptId: string, plan: GitInstallPlan) => void;
   /** Take the attempt out of the URL; the page shows the same app again. */
   readonly onLeft: (plan: GitInstallPlan) => void;
   readonly pacing?: InstallAttemptPacing;
@@ -968,7 +968,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     if (created.userAction.kind === "provide_inputs") accept(created, expected);
     setLoadFailed(false);
     setArmed(true);
-    options.onStarted(created.installPlan.id);
+    options.onStarted(created.installPlan.id, created.installPlan);
     drive();
     return true;
   };

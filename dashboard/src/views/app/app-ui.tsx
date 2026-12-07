@@ -129,6 +129,7 @@ export function OpenAppButton(props: {
 }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   let container: HTMLDivElement | undefined;
+  let menuFocusFrame = 0;
   const primary = () => props.surfaces[0];
   const others = () => props.surfaces.slice(1);
   const surfaceName = (surface: OpenableScreen, index: number) =>
@@ -149,16 +150,33 @@ export function OpenAppButton(props: {
     if (container && !container.contains(event.target as Node)) setOpen(false);
   };
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && !isImeComposing(event) && open()) {
+    if (isImeComposing(event) || !open()) return;
+    if (event.key === "Escape") {
       event.stopPropagation();
       setOpen(false);
       container?.querySelector<HTMLElement>("[aria-haspopup]")?.focus();
+      return;
+    }
+    const items = [...(container?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    const activeIndex = items.indexOf(document.activeElement as HTMLElement);
+    let nextIndex: number | undefined;
+    if (event.key === "ArrowDown") nextIndex = activeIndex < 0 ? 0 : (activeIndex + 1) % items.length;
+    else if (event.key === "ArrowUp") nextIndex = activeIndex < 0 ? items.length - 1 : (activeIndex - 1 + items.length) % items.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = items.length - 1;
+    if (nextIndex !== undefined && items.length > 0) {
+      event.preventDefault();
+      items[nextIndex]?.focus();
     }
   };
   createEffect(() => {
     if (!open()) return;
+    menuFocusFrame = requestAnimationFrame(() => container?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
     document.addEventListener("click", onDocumentClick);
-    onCleanup(() => document.removeEventListener("click", onDocumentClick));
+    onCleanup(() => {
+      cancelAnimationFrame(menuFocusFrame);
+      document.removeEventListener("click", onDocumentClick);
+    });
   });
   return (
     <Show when={primary()}>

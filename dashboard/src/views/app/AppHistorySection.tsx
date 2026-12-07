@@ -103,7 +103,7 @@ export default function AppHistorySection(props: {
                     </Show>
                     <a
                       class="ap-history-link"
-                      href={`/runs/${encodeURIComponent(event.runId)}`}
+                      href={`/runs/${encodeURIComponent(event.runId)}?from=app-history`}
                       aria-label={t("app.history.detailsAria", { event: t(KIND_LABEL[event.kind]) })}
                     >
                       {t("app.history.details")}

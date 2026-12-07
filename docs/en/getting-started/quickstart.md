@@ -106,39 +106,34 @@ While signed in, open:
 https://app.takosumi.test/install?git=https://github.com/tako0614/takosumi.git&ref=v2.0.0&path=examples/opentofu-basic
 ```
 
-Adding takes three screens: the prefilled page, **Set up the service**, and
-**Review before adding**.
+From an empty Home, **Try a sample** opens the same page. The images below show an earlier dashboard layout.
 
-The first page opens with the service name, where the module comes from, and
-the steps that follow. The Git URL, ref, and module path are filled in under the
-collapsed **Source details**. Opening the link does not create anything. Check
-the service name and press **Add**: Takosumi pins the ref to a commit and checks
-the module.
+The first page shows the app name. **Source and version** shows where the module comes from.
+Opening the link does not create anything. Press **Review settings** to pin the ref to a
+commit and check the module.
 
 [![The first page. The service name takosumi is filled in, with the source github.com/tako0614/takosumi / version main / examples/opentofu-basic, the three steps that follow, and the Add button](/getting-started/quickstart-add-en.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-en.png){.light-only}
 [![The first page. The service name takosumi is filled in, with the source github.com/tako0614/takosumi / version main / examples/opentofu-basic, the three steps that follow, and the Add button](/getting-started/quickstart-add-en-dark.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-en-dark.png){.dark-only}
 
 The example needs no connection and declares two inputs, **Name** and
-**Example public URL**, so **Set up the service** comes next with only those two
-fields and no connection to choose. Both are optional. Leave them blank and press
-**Continue**: the module's defaults apply, and Takosumi prepares the changes
-(a plan) before anything is deployed.
+**Example public URL**. Both are optional and there is no connection to choose.
+Takosumi prepares the changes using the defaults if you leave both blank.
 
 [![Set up the service. The optional Name and Example public URL fields are empty, with the Continue button below](/getting-started/quickstart-setup-en.png){.screenshot width=1468 height=532}](/getting-started/quickstart-setup-en.png){.light-only}
 [![Set up the service. The optional Name and Example public URL fields are empty, with the Continue button below](/getting-started/quickstart-setup-en-dark.png){.screenshot width=1468 height=532}](/getting-started/quickstart-setup-en-dark.png){.dark-only}
 
-When it is ready, **Review before adding** shows how many resources will be
+When it is ready, the review shows how many resources will be
 created, changed, and deleted. The example has no provider and creates no
 resources, so all three are 0; it still lets you test the runner, plan, apply,
 and state storage without cloud credentials. Nothing has been added yet at this
-point. After checking the changes, press **Add** again to start the apply.
+point. After checking the changes, press **Install** to apply them.
 
 [![Review before adding. Create 0, Change 0 and Delete 0 are shown, with the Add button and the Technical details link below](/getting-started/quickstart-review-en.png){.screenshot width=1468 height=626}](/getting-started/quickstart-review-en.png){.light-only}
 [![Review before adding. Create 0, Change 0 and Delete 0 are shown, with the Add button and the Technical details link below](/getting-started/quickstart-review-en-dark.png){.screenshot width=1468 height=626}](/getting-started/quickstart-review-en-dark.png){.dark-only}
 
 A change that deletes, replaces, or imports a resource first needs
 **Approve this change**, then the **I reviewed these changes** checkbox, before
-**Add**; the example's first install shows neither. A change that a policy or
+**Install**. The example's first install shows neither. A change that a policy or
 billing check stops shows **Service setup did not finish**, and
 **Technical details** opens its Run.
 

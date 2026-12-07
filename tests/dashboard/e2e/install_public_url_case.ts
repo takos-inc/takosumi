@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { GitInstallPlanReviewSummary } from "takosumi-contract";
 import {
   createInstallAttemptFixture,
   PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS,
@@ -91,7 +92,10 @@ async function publicUrlFixture(page: Page, options: { alsoOfferConnectionB?: bo
       idempotencyKey: request.headers()["idempotency-key"],
     });
     if (reply) {
-      const json = reply.json as { userAction?: { kind: string; name: { current: string }; variables: readonly { name: string }[] } };
+      const json = reply.json as {
+        userAction?: { kind: string; name: { current: string }; variables: readonly { name: string }[] };
+        reviewSummary?: GitInstallPlanReviewSummary;
+      };
       if (json.userAction?.kind === "provide_inputs") {
         const name = json.userAction.name.current;
         return route.fulfill({ status: reply.status, json: { ...json, userAction: {
@@ -106,6 +110,15 @@ async function publicUrlFixture(page: Page, options: { alsoOfferConnectionB?: bo
               suggestedName: `worker-${name}`,
             },
           }),
+        } } });
+      }
+      if (json.reviewSummary) {
+        return route.fulfill({ status: reply.status, json: { ...json, reviewSummary: {
+          ...json.reviewSummary,
+          settings: json.reviewSummary.settings.map((setting) =>
+            setting.name === urlVariable && setting.set && !setting.sensitive
+              ? { ...setting, publicEndpoint: true }
+              : setting),
         } } });
       }
       return route.fulfill({ status: reply.status, json: reply.json });
@@ -195,6 +208,17 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
         expectedGeneration: expect.any(Number), continue: true, variables: { [urlVariable]: customUrl, welcome_note: "hello" },
       }]);
       await expect(page.getByTestId("install-review").getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+      const target = page.getByTestId("install-plan-target");
+      await expect(target).toContainText(customUrl);
+      await expect(target).not.toContainText("hello");
+      const prepared = [...fixture.mutations];
+      const attemptUrl = page.url();
+      await page.reload();
+      await expect(page).toHaveURL(attemptUrl);
+      await expect(target).toContainText(customUrl);
+      await expect(target).not.toContainText("hello");
+      await expect(page.getByTestId("install-review").getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+      expect(fixture.mutations).toEqual(prepared);
       expect(fixture.mutations.some((mutation) => mutation.endsWith("/apply"))).toBe(false);
       traffic.assertNoFailures();
     });
@@ -218,7 +242,7 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
         await expect.poll(() => fixture.metadataReads).toContain(connectionB.id);
         await expect(url.getByRole("status")).toContainText(/loading|checking/iu);
         await expect(output).toHaveCount(0);
-        await expect(page.getByTestId("install-plan-preview").getByRole("button", { name: "Install", exact: true })).toBeDisabled();
+        await expect(page.getByTestId("install-plan-preview").getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
         // Hold the read across the 900 ms automatic preparation debounce.
         const before = await mutationDispatches();
         await page.clock.runFor(1_100);

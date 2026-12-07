@@ -1,5 +1,6 @@
 import {
   createMemo,
+  createSignal,
   createUniqueId,
   For,
   type JSX,
@@ -7,7 +8,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { Plus, Search, Settings2, X } from "lucide-solid";
+import { Inbox, Plus, Search, Settings2, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
 import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
 import Page from "../account/components/auth/Page.tsx";
@@ -21,7 +22,7 @@ import { Button, Input, Toast } from "../../components/ui/index.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
-import { GIT_INSTALL_ENTRY } from "../../lib/install-link.ts";
+import { STANDALONE_EXAMPLE_INSTALL } from "../../lib/install-return-context.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 
 type MarkKind = "alert" | "info" | "warn" | "quiet";
@@ -42,6 +43,8 @@ function Inner() {
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
     searching, searchComplete } = createHomeLibrary();
   const titleId = createUniqueId();
+  const transferSectionId = createUniqueId();
+  const [pendingTransfer, setPendingTransfer] = createSignal(false);
   const showSearch = createMemo((wasShown) => {
     if (term()) return true;
     if (home.loading || home.error) return wasShown;
@@ -52,16 +55,32 @@ function Inner() {
 
   return (
     <>
-      <IncomingOwnershipTransfers appNames={names()} onChanged={refresh} />
       <div data-testid="home-apps">
         <Show when={showSearch() || (home.loading && !firstPage()) || home.error}>
           <div class="av-section-head">
             <h1 id={titleId}>{t("apps.sectionYours")}</h1>
             <Show when={showSearch()}>
-              <a class="av-home-browse" href="/new">
-                <Plus size={18} aria-hidden="true" />
-                {t("apps.browse")}
-              </a>
+              <Show when={pendingTransfer()} fallback={
+                <a class="av-home-browse" href="/new">
+                  <Plus size={18} aria-hidden="true" />
+                  {t("apps.browse")}
+                </a>
+              }>
+                <a
+                  class="av-home-browse"
+                  href={`#${transferSectionId}`}
+                  onClick={(event) => {
+                    const section = document.getElementById(transferSectionId);
+                    if (!section) return;
+                    event.preventDefault();
+                    section.focus({ preventScroll: true });
+                    section.scrollIntoView({ block: "start" });
+                  }}
+                >
+                  <Inbox size={18} aria-hidden="true" />
+                  {t("apps.incomingTransfer")}
+                </a>
+              </Show>
             </Show>
           </div>
         </Show>
@@ -136,6 +155,12 @@ function Inner() {
           </Match>
         </Switch>
       </div>
+      <IncomingOwnershipTransfers
+        id={transferSectionId}
+        appNames={names()}
+        onPending={setPendingTransfer}
+        onChanged={refresh}
+      />
     </>
   );
 }
@@ -249,7 +274,9 @@ function AppStartPanel() {
       </div>
       <div class="av-start-actions">
         <a href="/new" class="av-start-action"><span>{t("apps.start.optionStore")}</span></a>
-        <a href={GIT_INSTALL_ENTRY} class="av-start-secondary">{t("installStore.fromGit")}</a>
+        <Show when={STANDALONE_EXAMPLE_INSTALL}>
+          {(href) => <a href={href()} class="av-start-secondary">{t("apps.start.optionExample")}</a>}
+        </Show>
       </div>
     </section>
   );

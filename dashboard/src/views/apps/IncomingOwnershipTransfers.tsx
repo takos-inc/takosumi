@@ -1,4 +1,4 @@
-import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { Button, Toast } from "../../components/ui/index.ts";
 import { settledValue } from "../../lib/app-page.ts";
 import { acceptAppOwnershipTransfer, listIncomingOwnershipTransfers } from "../../lib/control-api.ts";
@@ -8,7 +8,12 @@ import { t } from "../../i18n/index.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 
 /** Recipients can discover and accept a transfer without already being a member. */
-export default function IncomingOwnershipTransfers(props: { readonly onChanged: () => Promise<unknown>; readonly appNames?: ReadonlyMap<string, string> }) {
+export default function IncomingOwnershipTransfers(props: {
+  readonly id: string;
+  readonly onPending: (pending: boolean) => void;
+  readonly onChanged: () => Promise<unknown>;
+  readonly appNames?: ReadonlyMap<string, string>;
+}) {
   const controller = new AbortController();
   const sessionIsCurrent = currentSessionCheck();
   const isCurrent = () => !controller.signal.aborted && sessionIsCurrent();
@@ -18,6 +23,7 @@ export default function IncomingOwnershipTransfers(props: { readonly onChanged: 
   // Solid's latest accessor can suspend until the first response. Ownership
   // notices should never hold back the app list.
   const incoming = () => settledValue(transfers);
+  createEffect(() => props.onPending((incoming()?.length ?? 0) > 0));
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const { confirm } = useConfirmDialog();
@@ -28,7 +34,7 @@ export default function IncomingOwnershipTransfers(props: { readonly onChanged: 
       </Toast>
     </Show>
     <Show when={(incoming()?.length ?? 0) > 0}>
-      <section aria-label={t("app.sharing.incomingApp")}>
+      <section id={props.id} class="av-incoming-transfers" tabindex="-1" aria-label={t("app.sharing.incomingApp")}>
         <h2>{t("app.sharing.incomingApp")}</h2>
         <For each={incoming()}>{(transfer) => <div class="acct-row tg-card">
           <p>{t("app.sharing.incoming")}</p>
