@@ -223,7 +223,7 @@ export const en: Record<keyof typeof ja, string> = {
   "installStore.runDetails": "Technical details",
   "installStore.installing": "Installing",
   "installStore.installingHint": "This page updates automatically. You can wait here while the app installs.",
-  "installStore.installAcceptedHint": "Installation continues if you close this tab.",
+  "installStore.installAcceptedHint": "You can close this tab while the app installs.",
   "installStore.startingApply": "Checking that installation started",
   "installStore.startingApplyHint": "Waiting for the start response. You can keep this page open.",
   "installStore.checkingSavedApp": "Checking the saved app state",

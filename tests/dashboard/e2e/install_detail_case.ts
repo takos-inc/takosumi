@@ -1995,7 +1995,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
 
       const progress = page.getByTestId("install-apply-progress");
       await expect(progress).toBeVisible();
-      await expect(progress).toContainText("Installation continues if you close this tab.");
+      await expect(progress).toContainText("You can close this tab while the app installs.");
       await expect(page.getByTestId("install-app-header").getByRole("heading", { name: "cloudflare-service" })).toBeVisible();
       await expect(installSheet(page)).toHaveAttribute("data-apply-started", "true");
       const savedSettings = page.getByTestId("install-saved-settings");
