@@ -194,7 +194,7 @@ export function registerInterfaceLinksCases(mode: DashboardE2EMode): void {
       const requirement = (requirementKey: string, candidates: ReturnType<typeof candidate>[]) => ({ requirementKey, type: `example.${requirementKey}`, version: "1.0.0", permissions: ["read"], candidates });
       const attempts = await installFixture(page, [requirement("zero", []), requirement("one", [candidate("if_one", "保管庫")]), requirement("many", [candidate("if_first", "保管庫 A"), candidate("if_second", "保管庫 B")])]);
       await page.goto(`/new?git=https%3A%2F%2Fgithub.com%2Fexample%2Finterface-links.git&ref=${PORTABLE_SOURCE_COMMIT}&path=.&name=interface-links`);
-      await page.getByRole("button", { name: /^インストール$/u }).click();
+      await page.getByRole("button", { name: "設定を確認", exact: true }).click();
       const section = page.getByTestId("install-interfaces");
       await expect(section).toContainText("連携するアプリ");
       const zero = section.locator('[data-testid="install-required-interface"][data-requirement-key="zero"]');

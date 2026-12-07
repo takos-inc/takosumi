@@ -865,7 +865,12 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         }
 
         await page.goto(url);
-        await openInstallSheet(page);
+        if (entry === "Store") {
+          await page.getByRole("button", { name: "Set up another app", exact: true }).click();
+          await expect(installSheet(page)).toBeVisible();
+        } else {
+          await openInstallSheet(page);
+        }
         expect(keys[submissions]).not.toBe(keys[0]);
         expect(acceptedIds[2]).not.toBe(acceptedIds[0]);
         expect(refs[submissions]).toBe(entry === "Store" ? newCommit : sourceCommit);
@@ -1794,7 +1799,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(configuration).toBeFocused();
       }
     });
-    test("two Install clicks: prepare, then apply; the app stays on the same screen", async ({ page, context }) => {
+    test("separate setup and install decisions keep the app on the same screen", async ({ page, context }) => {
       await page.clock.install();
       const f = await detailFixture(page, base);
       const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
@@ -1819,8 +1824,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const review = await waitForPlan(page);
       await expect(installSheet(page).getByTestId("install-customization")).toBeVisible();
       await expect(installSheet(page).getByTestId("install-basics")).not.toBeVisible();
-      await expect(install).toHaveCount(1);
-      await expect(install).toBeEnabled();
+      await expect(install).toHaveCount(0);
+      await expect(review.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
       await expect(page.getByRole("dialog")).toHaveCount(0);
       expect(await documentPosition(appHeading)).toEqual(initialHeading);
       await expect(review.getByTestId("install-plan-resources")).toContainText("Cloudflare Workers Script");
