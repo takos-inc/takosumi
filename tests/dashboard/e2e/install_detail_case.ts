@@ -2726,7 +2726,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(href("other/service"));
       await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
       await expect(resume).toHaveCount(0);
-      await page.goto(href("tako/service", "0123456789abcdef0123456789abcdef01234567"));
+      await page.goto(href("tako/service", "fedcba9876543210fedcba9876543210fedcba98"));
       await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
       await expect(resume).toHaveCount(0);
 
