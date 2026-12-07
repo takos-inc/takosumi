@@ -338,6 +338,16 @@ export function registerNavigationAccountCases(mode: string): void {
         test.setTimeout(75_000);
         const errors = collectPageErrors(page);
         const fixture = await accountFixture(page);
+        const homeApps = Array.from({ length: 14 }, (_, index) => {
+          const app = PORTABLE_APPS[index % PORTABLE_APPS.length]!;
+          const capsuleId = index < PORTABLE_APPS.length ? app.capsuleId : `cap_fit_${index}`;
+          const name = index < PORTABLE_APPS.length ? app.name : `Fixture app ${index}`;
+          return {
+            ...app, capsuleId, name, displayName: name,
+            screens: [{ interfaceId: `if_${capsuleId}`, name: "app.launcher", title: name, url: PORTABLE_EXPECTATIONS.appUrl }],
+          };
+        });
+        await page.route("**/api/v1/apps", (route) => route.fulfill({ json: { apps: homeApps } }));
         await page.addInitScript(({ language, theme }) => {
           localStorage.setItem("tg_lang", language);
           localStorage.setItem("tg_theme", theme);
@@ -378,24 +388,32 @@ export function registerNavigationAccountCases(mode: string): void {
             await expect(order).toHaveValue("created");
             await options.click();
           }
+          let previousColumns = 0;
           for (const width of [320, 375, 414, 768, 1440]) {
             const label = `${name}-${language}-${theme}-${width}`;
             await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
             if (name === "home") {
               const apps = page.getByTestId("home-app");
-              await expect(apps).toHaveCount(PORTABLE_APPS.length);
+              await expect(apps).toHaveCount(homeApps.length);
               for (const app of await apps.all()) await expect(app).toBeVisible();
-              const columns = width === 1440 ? 2 : 1;
-              await expect.poll(() => apps.evaluateAll((nodes) => {
+              const layout = () => apps.evaluateAll((nodes) => {
                 const bounds = nodes.map((node) => node.getBoundingClientRect());
                 return {
                   columns: new Set(bounds.map((rect) => Math.round(rect.left))).size,
                   rows: new Set(bounds.map((rect) => Math.round(rect.top))).size,
                 };
-              }), `${label} Home layout`).toEqual({
-                columns,
-                rows: Math.ceil(PORTABLE_APPS.length / columns),
               });
+              const columns = expect.poll(async () => (await layout()).columns, `${label} Home columns`);
+              if (width <= 414) {
+                await columns.toBe(width === 320 ? 3 : 4);
+              } else if (width === 768) {
+                await columns.toBeGreaterThanOrEqual(previousColumns);
+              } else {
+                await columns.toBeGreaterThan(previousColumns);
+              }
+              const measured = await layout();
+              expect(measured.rows, `${label} Home rows`).toBe(Math.ceil(homeApps.length / measured.columns));
+              previousColumns = measured.columns;
             }
             await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth), label).toBeLessThanOrEqual(1);
             const size = await primary.boundingBox();

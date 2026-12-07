@@ -359,9 +359,7 @@
 }
 /* ===== app launcher (home) =====
  * A phone-home-screen grid: each app is one tappable icon tile (icon + name),
- * no timestamps / ops fields. Tapping opens the app's screen, or the app page
- * for an app without one. A state that needs a word (要対応, 更新あり,
- * インストール中, …) is a corner dot plus a one-line caption. */
+ * with compact sharing and state captions. */
 /* Section heading above a shelf of tiles ("あなたのアプリ" / "さがす"). Keeps the
    home reading as a library of apps rather than a bare, unlabelled grid. */
 .av-section-head {
@@ -560,31 +558,10 @@
   color: var(--tg-k-default-fg);
   box-shadow: var(--tg-tile-shadow);
 }
-/* The icon plus its status dot. The dot sits beside the face (not inside it)
- * so a muted face does not fade the dot. */
 .av-tile-face {
   position: relative;
   display: block;
   width: 100%;
-}
-.av-tile-dot {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  width: 15px;
-  height: 15px;
-  border-radius: var(--tg-r-full);
-  background: var(--tg-warn);
-  border: 3px solid var(--tg-bg-elev);
-}
-.av-tile-dot-alert {
-  background: var(--tg-danger);
-}
-.av-tile-dot-info {
-  background: var(--tg-info);
-}
-.av-tile-dot-quiet {
-  background: var(--tg-fg-subtle);
 }
 /* An app that cannot be opened yet (installing, never applied, failed, being
  * removed, stopped) keeps its tile, quieter; its tap opens the app page. */
@@ -612,45 +589,6 @@
   gap: var(--tg-s-1);
   min-width: 0;
   width: 100%;
-}
-.av-tile-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--tg-s-1);
-  flex-wrap: wrap;
-  max-width: 100%;
-  margin-top: -2px;
-}
-.av-tile-manage {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 44px;
-  min-width: 44px;
-  padding: 0 var(--tg-s-2);
-  border: 0;
-  border-radius: var(--tg-r-full);
-  background: transparent;
-  color: var(--tg-fg-muted);
-  font: inherit;
-  font-size: var(--tg-fs-xs);
-  cursor: pointer;
-}
-.av-tile-manage:hover {
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg);
-}
-.av-tile-manage:active {
-  background: var(--tg-bg-hi);
-  color: var(--tg-fg);
-}
-.av-tile-manage:focus-visible {
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg);
-  /* A bg shade alone (~1.4:1) is not a visible focus indicator. */
-  outline: 2px solid var(--tg-accent);
-  outline-offset: 2px;
 }
 .av-tile-skel {
   width: 100%;
@@ -1112,112 +1050,157 @@
   }
 }
 
-/* The launcher uses the same measured tracks for loading and virtual rows. */
+/* A phone-style app launchpad. Keep the min track token in px or % because
+   HomeAppGrid measures it to keep virtual rows and CSS columns in sync. */
 .av-launcher {
-  --home-column-min: 384px;
+  --home-column-min: 160px;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--home-column-min)), 1fr));
-  gap: 0 var(--tg-s-4);
-  justify-items: stretch;
+  gap: var(--tg-s-4);
+  justify-items: center;
 }
 .av-tile-face, .av-tile-skel {
-  width: 3.5rem;
-  height: 3.5rem;
+  display: grid;
+  place-items: center;
+  width: 4rem;
+  height: 4rem;
 }
 .av-launcher > li {
   display: flex;
-  justify-content: stretch;
+  justify-content: center;
   width: 100%;
   min-width: 0;
-  border-bottom: 1px solid var(--tg-line);
 }
 .av-tile-wrap {
   display: flex;
-  flex-direction: row;
+  flex-direction: column;
   align-items: center;
   width: 100%;
-  max-width: none;
+  max-width: 180px;
   min-width: 0;
-  gap: var(--tg-s-2);
+  gap: var(--tg-s-1);
   height: 100%;
 }
 .av-tile {
+  display: flex;
   flex: 1 1 auto;
-  flex-direction: row;
+  flex-direction: column;
+  align-items: center;
   justify-content: flex-start;
+  width: 100%;
+  max-width: 180px;
   min-width: 0;
-  min-height: 100%;
-  max-width: none;
-  gap: var(--tg-s-3);
-  padding: var(--tg-s-2) var(--tg-s-1);
-  text-align: start;
+  min-height: 44px;
+  gap: var(--tg-s-1);
+  padding: var(--tg-s-3) var(--tg-s-1) var(--tg-s-1);
+  text-align: center;
 }
 .av-tile:focus-visible .av-tile-icon {
   outline: 2px solid var(--tg-accent);
   outline-offset: 3px;
 }
 .av-tile-icon {
-  width: 3.5rem;
-  height: 3.5rem;
-  aspect-ratio: auto;
-  border-radius: var(--tg-r-lg);
+  width: 4rem;
+  height: 4rem;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--tg-r-xl);
 }
 .av-tile-label {
-  align-content: center;
-  justify-items: start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
   gap: 2px;
-  flex: 1 1 auto;
-  width: auto;
+  width: 100%;
+  min-width: 0;
 }
 .av-tile-name {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
-  font-size: var(--tg-fs-base);
+  font-size: var(--tg-fs-sm);
   line-height: 1.25;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   white-space: normal;
   text-overflow: unset;
   overflow-wrap: anywhere;
+  text-align: center;
 }
 .av-tile-captions {
-  align-items: flex-start;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   margin-top: 0;
 }
 .av-tile-state {
   -webkit-line-clamp: 1;
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   white-space: nowrap;
   text-overflow: ellipsis;
+  text-align: center;
+  overflow: hidden;
 }
-.av-tile-actions {
-  flex: 0 0 auto;
-  justify-content: flex-end;
-  margin: 0;
-}
-.av-tile-manage {
-  min-width: 44px;
-  min-height: 44px;
-  padding-inline: var(--tg-s-2);
-  color: var(--tg-fg-muted);
-  white-space: nowrap;
+.av-tile-name-skel {
+  width: 72%;
+  height: 0.9rem;
+  border-radius: var(--tg-r-sm);
 }
 .av-home-grid {
-  grid-auto-rows: 6rem;
+  grid-auto-rows: 10rem;
   padding-block: 0;
   align-content: start;
   overflow-anchor: none;
 }
 .av-home-grid > li { align-items: stretch; }
 .av-home-loading { text-align: center; color: var(--tg-fg-muted); }
+.av-home-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--tg-s-2);
+  flex-wrap: wrap;
+}
+.av-home-manage-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: var(--tg-s-3);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  background: var(--tg-bg-elev);
+  color: var(--tg-fg);
+  font: inherit;
+  font-size: var(--tg-fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.av-home-manage-toggle[aria-pressed="true"] {
+  border-color: var(--tg-accent);
+  background: color-mix(in srgb, var(--tg-accent) 10%, var(--tg-bg-elev));
+}
+.av-home-manage-toggle:hover,
+.av-home-manage-toggle:active {
+  background: var(--tg-bg-subtle);
+}
+.av-home-manage-toggle:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 2px;
+}
 @media (max-width: 640px) {
   .av-home-search { max-width: none; }
-  .av-launcher { --home-column-min: 100%; gap: 0; }
-  .av-tile-face, .av-tile-skel { width: 3.25rem; height: 3.25rem; }
-  .av-tile-icon { width: 3.25rem; height: 3.25rem; }
-  .av-tile-manage {
-    width: 44px;
-    height: 44px;
-    padding: 0;
-    justify-content: center;
-  }
-  .av-tile-manage > span { display: none; }
-  .av-home-grid { grid-auto-rows: 5.5rem; }
+  .av-launcher { --home-column-min: 72px; gap: var(--tg-s-2); }
+  .av-tile-wrap { max-width: none; gap: var(--tg-s-1); }
+  .av-tile-face, .av-tile-skel { width: 3.5rem; height: 3.5rem; }
+  .av-tile-icon { width: 3.5rem; height: 3.5rem; }
+  .av-tile { max-width: none; gap: var(--tg-s-1); padding: var(--tg-s-2) 2px var(--tg-s-1); }
+  .av-tile-name { font-size: var(--tg-fs-sm); }
+  .av-home-grid { grid-auto-rows: 8.5rem; }
 }

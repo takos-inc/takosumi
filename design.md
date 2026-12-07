@@ -17,10 +17,14 @@ The existing app icons and Takosumi brand remain unchanged.
   repeated subtitles and explanations of self-evident buttons.
 - Interactive targets are at least 44 CSS pixels. Use visible keyboard focus,
   readable contrast, reduced motion and stable space for loading/error states.
-- Home pairs each installed app’s artwork with its name and available actions.
-  Shared ownership and attention states sit with the name. Store pairs each
-  listing’s identity with its description; details retain the real publisher,
-  source, reviews and media. Artwork supplies its own shape and frame.
+- Home is a launcher. Give each app a stable place in an icon grid, with its
+  name below its artwork. Tapping opens its available screen or its app page.
+  One Manage control switches the same grid to app management. A tile in
+  Manage opens the app overview, where settings, version and history are
+  available according to the user’s role. Keep the search and order in place.
+- Store is for choosing. Pair each listing’s identity with its description;
+  details retain the real publisher, source, reviews and media. Artwork
+  supplies its own shape and frame on both Home and Store.
 - In the mobile tab bar, weight and accent identify the current destination.
   Keep previously rendered text at full contrast while the next route loads.
 
