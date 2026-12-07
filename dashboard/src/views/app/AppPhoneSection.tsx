@@ -213,7 +213,7 @@ function PhoneSection(props: {
   };
 
   const qrBlock = () => (
-    <div class="ap-phone" data-testid="app-phone-share">
+    <div class="ap-phone" data-phone-device={phone ? "" : undefined} data-testid="app-phone-share">
       <Show when={qr()} fallback={<p class="ap-muted ap-phone-noqr">{t("app.phone.qrUnavailable")}</p>}>
         {(code) => (
           <figure class="ap-phone-qr" data-testid="app-phone-qr">

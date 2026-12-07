@@ -319,9 +319,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
                         <div class="acct-row-meta">
                           <RelativeTime iso={event.createdAt} />
                           <span>
-                            {t("billing.usage.quantityLine", {
-                              quantity: formatBillingNumber(event.quantity),
-                            })}
+                            {usageQuantity(event)}
                           </span>
                         </div>
                       </div>
@@ -441,4 +439,11 @@ function usageKindLabel(kind: string): string {
   const key = `billing.usage.kind.${kind}` as MessageKey;
   const translated = t(key);
   return translated === key ? t("common.unknown") : translated;
+}
+
+function usageQuantity(event: UsageEvent): string {
+  const value = { quantity: formatBillingNumber(event.quantity) };
+  if (event.kind === "runner_minute") return t("billing.usage.minutes", value);
+  if (event.kind === "operation") return t("billing.usage.operations", value);
+  return t("billing.usage.quantityLine", value);
 }

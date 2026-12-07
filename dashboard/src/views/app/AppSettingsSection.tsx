@@ -657,21 +657,16 @@ export default function AppSettingsSection(props: {
               {t("app.review.retry")}
             </Button>
           </Show>
-          <Button
-            variant="primary"
-            type="submit"
-            busy={props.starting}
-            disabled={
-              props.accessKnown === false ||
-              props.reviewBusy ||
-              !configCurrent() ||
-              !currentRead()?.bindings ||
-              conflicts() ||
-              !dirty()
-            }
-          >
-            {t("app.settings.review")}
-          </Button>
+          <Show when={!props.changeWaits && props.accessKnown !== false && currentRead()?.bindings && dirty() && !conflicts()}>
+            <Button
+              variant="primary"
+              type="submit"
+              busy={props.starting}
+              disabled={props.reviewBusy}
+            >
+              {t("app.settings.review")}
+            </Button>
+          </Show>
         </div>
       </form>
       {review}

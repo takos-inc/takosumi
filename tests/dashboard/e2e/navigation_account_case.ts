@@ -751,6 +751,8 @@ export function registerNavigationAccountCases(mode: string): void {
       await page.goForward();
       await expect(usageHeading).toBeFocused();
       await expect(page.getByRole("heading", { name: "利用量", level: 2 })).toBeVisible();
+      await expect(page.getByText("3 分", { exact: true })).toBeVisible();
+      await expect(page.getByText("1 回", { exact: true })).toBeVisible();
       await expect(page.locator(".acct-row-amount").filter({ hasText: "金額不明" })).toHaveCount(1);
       expect(fixture.reads.some((path) => path === "/api/v1/usage" || path.startsWith("/api/v1/usage?"))).toBe(true);
       expect(fixture.reads.some((path) => path.startsWith("/api/v1/workspaces/"))).toBe(false);

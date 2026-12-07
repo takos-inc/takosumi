@@ -436,7 +436,7 @@ export function registerInterfaceLinksCases(mode: DashboardE2EMode): void {
       await expect(removal).toContainText("チームWiki は リンク検証 の機能を使えなくなります（アプリ自体は残ります）");
       await expect(removal.getByRole("button", { name: "削除内容を確認", exact: true })).toBeVisible();
       await capture(page, "interface-uninstall-options");
-      await removal.getByRole("button", { name: "7 日後の削除を予約", exact: true }).click();
+      await removal.getByRole("button", { name: "任意で 7 日後の削除を予約", exact: true }).click();
       const dialog = page.getByRole("dialog");
       await expect(dialog).toContainText("チームWiki は リンク検証 の機能を使えなくなります（アプリ自体は残ります）");
       await capture(page, "interface-uninstall-impact");

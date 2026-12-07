@@ -48,6 +48,14 @@ afterEach(() => {
 });
 
 describe("TCS repo metadata", () => {
+  test("keeps a listing browsable when localized presentation fields are absent", async () => {
+    globalThis.fetch = (async () => Response.json({ items: [
+      wireListing({ id: "tako/minimal", name: undefined, description: undefined }),
+    ] })) as typeof fetch;
+    const page = await fetchTcsListingsPage("https://store.example.test");
+    expect(page.items[0]?.name).toEqual(text("tako/minimal"));
+    expect(page.items[0]?.description).toEqual(text(""));
+  });
   test("prefers v2 server-info and falls back to the legacy well-known route only on 404", async () => {
     const requested: string[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {

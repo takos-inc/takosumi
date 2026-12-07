@@ -116,20 +116,20 @@ export default function AppVersionSection(props: {
       </dl>
 
       <div class="ap-callout" classList={{ "ap-callout-info": updateAvailable() }} data-testid="app-update">
-        <div>
-          <strong>
-            {saved() ? t("app.version.savedSettings") : updateAvailable() ? t("app.version.updateAvailable") : t("app.version.checkTitle")}
-          </strong>
-          <Show when={newVersion()} fallback={<Show when={!saved() && !updateAvailable()}><p>{t("app.version.checkHint")}</p></Show>}>
-            {(label) => (
-              <p class="ap-version-target">
-                <code data-testid="app-current-version-target">{current() ?? t("app.version.unknown")}</code>
-                <span aria-hidden="true"> → </span>
-                <code data-testid="app-new-version">{label()}</code>
-              </p>
-            )}
-          </Show>
-        </div>
+        <Show when={saved() || updateAvailable()}>
+          <div>
+            <strong>{saved() ? t("app.version.savedSettings") : t("app.version.updateAvailable")}</strong>
+            <Show when={newVersion()}>
+              {(label) => (
+                <p class="ap-version-target">
+                  <code data-testid="app-current-version-target">{current() ?? t("app.version.unknown")}</code>
+                  <span aria-hidden="true"> → </span>
+                  <code data-testid="app-new-version">{label()}</code>
+                </p>
+              )}
+            </Show>
+          </div>
+        </Show>
         <Button
           variant={saved() || updateAvailable() ? "primary" : "secondary"}
           type="button"

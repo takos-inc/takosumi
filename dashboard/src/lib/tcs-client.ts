@@ -300,6 +300,8 @@ function sanitizeTcsListing(listing: unknown, base: string): TcsListing {
   // canonical source and the fields this client validates.
   return {
     ...rest,
+    name: localized(unsafe.name) ?? { ja: text(unsafe.id) ?? "", en: text(unsafe.id) ?? "" },
+    description: localized(unsafe.description) ?? { ja: "", en: "" },
     source: sanitizeTcsListingSource(unsafe.source),
     ...(iconUrl ? { iconUrl } : {}),
     ...(rating ? { rating } : {}),

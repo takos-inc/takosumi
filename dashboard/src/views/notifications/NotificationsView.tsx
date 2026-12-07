@@ -213,8 +213,8 @@ export default function NotificationsView() {
                         icon={<Bell />}
                         title={t("notif.empty.title")}
                         action={
-                          <Button variant="primary" href="/new">
-                            {t("notif.empty.cta")}
+                          <Button variant="secondary" href="/">
+                            {t("app.backHome")}
                           </Button>
                         }
                       />

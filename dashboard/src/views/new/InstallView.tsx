@@ -13,8 +13,8 @@
  * - Nothing applies before 「インストール」; the install then finishes
  *   on the same screen, which offers 「開く」 and the app's own page.
  */
-import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch } from "solid-js";
-import { Navigate, useLocation, useNavigate } from "@solidjs/router";
+import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import { type Location, Navigate, useLocation, useNavigate } from "@solidjs/router";
 import { ArrowLeft, ChevronDown, ExternalLink } from "lucide-solid";
 import { matchingInstalledApps, normalizeInstallConfigSourceUrl, type GitInstallPlan } from "takosumi-contract";
 import Page from "../account/components/auth/Page.tsx";
@@ -27,7 +27,7 @@ import { tcsProviderLabel } from "../store/store-labels.ts";
 import { buildNewQuery } from "../store/store-link.ts";
 import { formatDateTime, locale, setDocumentTitle, t } from "../../i18n/index.ts";
 import { ControlApiError, getCapsuleApp, getGitInstallPlan, isImmutableSourceRevision, listConnections, listInstalledApps } from "../../lib/control-api.ts";
-import { capsuleNameFromUrl, GIT_INSTALL_ENTRY, hasInstallPrefillParams, parseInstallPrefill } from "../../lib/install-link.ts";
+import { capsuleNameFromUrl, GIT_INSTALL_ENTRY, hasInstallPrefillParams, isSafeHttpsGitUrl, parseInstallPrefill } from "../../lib/install-link.ts";
 import { installReturnPathFromPrefill, providerConnectionsHrefForInstallReturn, STANDALONE_EXAMPLE_INSTALL } from "../../lib/install-return-context.ts";
 import {
   appendAppHandoff,
@@ -39,6 +39,7 @@ import { fetchTcsListing, tcsListingIdentity, type TcsListing } from "../../lib/
 import { listAuthorizedUiSurfaces } from "../../lib/ui-surface-interfaces.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { providerConnectionDisplayName } from "../../lib/provider-connections.ts";
+import { randomUuid } from "../../lib/random-uuid.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
@@ -151,6 +152,81 @@ interface InstallCompletionTarget {
   readonly workspaceId?: string;
 }
 
+interface InstallHistoryState {
+  readonly takosumiInstallDraft?: string;
+}
+
+const INSTALL_HISTORY_DRAFT_LIMIT = 24;
+const installHistoryDrafts = new Map<string, {
+  readonly scope: string;
+  readonly value: string;
+  readonly sessionIsCurrent: () => boolean;
+}>();
+
+function installPageIdentity(pathname: string, search: string): string {
+  const params = new URLSearchParams(search);
+  params.delete(CHOOSE_STORE_CONFIGURATION_PARAM);
+  return `${pathname}${withInstallAttempt(params.toString(), undefined)}`;
+}
+
+function browserOwnsInstallHistoryEntry(location: Location): boolean {
+  const browser = window.location;
+  return `${browser.pathname}${browser.search}${browser.hash}` === `${location.pathname}${location.search}${location.hash}`;
+}
+
+function installHistoryState(location: Location): unknown {
+  return browserOwnsInstallHistoryEntry(location) ? window.history.state : location.state;
+}
+
+/** Keep values in this document's memory. History only carries the entry's opaque id. */
+function useInstallHistoryDraft(scope: () => string | undefined, fallback: () => string, retainedValue: (value: string) => string = (value) => value) {
+  const location = useLocation<InstallHistoryState>();
+  const restore = (owner: string | undefined, state: unknown) => {
+    const id = (state as InstallHistoryState | null | undefined)?.takosumiInstallDraft;
+    const draft = id ? installHistoryDrafts.get(id) : undefined;
+    return draft?.scope === owner && draft?.sessionIsCurrent() ? draft.value : fallback();
+  };
+  const [value, setValue] = createSignal(restore(scope(), location.state));
+  createEffect(on([scope, () => location.state], ([owner, state], previous) => {
+    // Native history navigation supplies the incoming state. A same-entry data
+    // refresh instead needs the id replaceState wrote after the Router read it.
+    const entry = previous && state === previous[1] ? installHistoryState(location) : state;
+    setValue(restore(owner, entry));
+  }));
+  onMount(() => {
+    const restorePoppedEntry = () => {
+      // The Router may skip an update when adjacent entries have the same URL
+      // and its last state never saw the id our browser replaceState wrote.
+      if (browserOwnsInstallHistoryEntry(location)) setValue(restore(scope(), window.history.state));
+    };
+    window.addEventListener("popstate", restorePoppedEntry);
+    onCleanup(() => window.removeEventListener("popstate", restorePoppedEntry));
+  });
+
+  const edit = (next: string) => {
+    setValue(next);
+    const owner = scope();
+    if (!owner || !browserOwnsInstallHistoryEntry(location)) return;
+    const state: unknown = window.history.state;
+    if (state !== null && (typeof state !== "object" || Array.isArray(state))) return;
+    const previousId = (state as InstallHistoryState | null)?.takosumiInstallDraft;
+    const previous = previousId ? installHistoryDrafts.get(previousId) : undefined;
+    const id = previousId && previous?.scope === owner && previous.sessionIsCurrent() ? previousId : randomUuid();
+    try {
+      if (id !== previousId) window.history.replaceState({ ...state, takosumiInstallDraft: id }, "");
+    } catch {
+      return;
+    }
+    installHistoryDrafts.delete(id);
+    if (installHistoryDrafts.size === INSTALL_HISTORY_DRAFT_LIMIT) {
+      const oldest = installHistoryDrafts.keys().next().value;
+      if (oldest) installHistoryDrafts.delete(oldest);
+    }
+    installHistoryDrafts.set(id, { scope: owner, value: retainedValue(next), sessionIsCurrent: currentSessionCheck() });
+  };
+  return [value, edit] as const;
+}
+
 export default function InstallView() {
   return (
     <Page title={t("installStore.title")}>
@@ -168,11 +244,7 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
         (!hasGitInstallEntry(new URLSearchParams(location.search)) && storeHandoff(location.search)) ||
         parseInstallPrefill(withoutInstallContext(location.search)),
     );
-  const pageIdentity = () => {
-    const params = new URLSearchParams(location.search);
-    params.delete(CHOOSE_STORE_CONFIGURATION_PARAM);
-    return `${location.pathname}${withInstallAttempt(params.toString(), undefined)}`;
-  };
+  const pageIdentity = () => installPageIdentity(location.pathname, location.search);
   return (
     <Switch fallback={
       <StorePage
@@ -191,7 +263,7 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
         </Show>
       </Match>
       <Match when={`${location.pathname}${location.search}` === GIT_INSTALL_ENTRY}>
-        <GitInstallPage />
+        <GitInstallPage principalId={props.principalId} accountId={props.accountId} />
       </Match>
     </Switch>
   );
@@ -238,9 +310,13 @@ function StorePage(props: {
 }
 
 // The same provider-free example as the standalone quickstart.
-function GitInstallPage() {
+function GitInstallPage(props: { readonly principalId: string; readonly accountId: string }) {
   const navigate = useNavigate();
-  const [gitUrl, setGitUrl] = createSignal("");
+  const [gitUrl, setGitUrl] = useInstallHistoryDraft(
+    () => JSON.stringify(["git", props.principalId, props.accountId, currentWorkspaceId()]),
+    () => "",
+    (value) => isSafeHttpsGitUrl(value) ? value.trim() : "",
+  );
   const [invalid, setInvalid] = createSignal(false);
   createEffect(() => {
     setDocumentTitle(t("installStore.fromGit"));
@@ -305,10 +381,6 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     },
     ({ expectedGit, ...source }) => readListing(source, expectedGit),
   );
-  const [ref, setRef] = createSignal(prefill()?.ref ?? "");
-  createEffect(on([storeGit, store], () => {
-    setRef(prefill()?.ref ?? "");
-  }, { defer: true }));
   const [completed, setCompleted] = createSignal<InstallCompletionTarget & {
     readonly screen: "reading" | "empty" | "unavailable" | "ready";
     readonly url?: string;
@@ -350,9 +422,9 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
       if (selection && started.requestDigest && matchesStoreResumePlan(started, selection)) {
         retainStoreInstallReceipt(selection.key, { attemptId: id, workspaceId: started.workspaceId, requestDigest: started.requestDigest });
       }
-      navigate(`${location.pathname}${withInstallAttempt(location.search, id)}`, { replace: true });
+      navigate(`${location.pathname}${withInstallAttempt(location.search, id)}`, { replace: true, state: installHistoryState(location) });
     },
-    onLeft: (plan) => navigate(`${location.pathname}${leaveSearch(plan)}`, { replace: true }),
+    onLeft: (plan) => navigate(`${location.pathname}${leaveSearch(plan)}`, { replace: true, state: installHistoryState(location) }),
     fromStore,
   });
   const plan = () => attempt.response()?.installPlan;
@@ -393,6 +465,15 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
   const candidateSourcePath = () => prefill()?.sourcePath ?? ".";
   const defaultModulePath = () => prefill()?.path ||
     (!gitInstallEntry() && candidateSourcePath() === "." ? listed()?.source.path : undefined);
+  const [ref, setRef] = useInstallHistoryDraft(() => {
+    const url = selectedGitUrl();
+    if (!url) return;
+    return JSON.stringify([
+      "version", props.principalId, props.accountId, currentWorkspaceId(),
+      installPageIdentity(location.pathname, location.search),
+      normalizeInstallConfigSourceUrl(url), candidateSourcePath(), defaultModulePath(),
+    ]);
+  }, () => prefill()?.ref ?? "");
   // An explicit choice requests the same pinned source without a module hint.
   // The normal coordinator then selects a sole root or asks about scanned roots.
   const choosingStoreConfiguration = () => {
@@ -407,7 +488,7 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     const params = new URLSearchParams(location.search);
     if (choose) params.set(CHOOSE_STORE_CONFIGURATION_PARAM, "1");
     else params.delete(CHOOSE_STORE_CONFIGURATION_PARAM);
-    navigate(`${location.pathname}?${params}`, { replace: true, scroll: false });
+    navigate(`${location.pathname}?${params}`, { replace: true, scroll: false, state: installHistoryState(location) });
   };
   const candidateModulePath = () => choosingStoreConfiguration() ? undefined : defaultModulePath();
   const storeResumeSelection = createMemo(() => {
@@ -564,7 +645,7 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
   };
   const provenanceModulePath = () => {
     const current = provenancePlan();
-    return current ? current.options.modulePath : candidateModulePath();
+    return current ? current.installModulePath ?? current.options.modulePath : candidateModulePath();
   };
   const isListingCandidate = () => !attemptId() && attempt.view().stage === "candidate";
   const listingProvider = () => {
@@ -588,6 +669,26 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
       ? `${resolved.tag} · ${resolved.commit.slice(0, 7)}`
       : versionLabel(current.source.ref) ?? current.source.ref;
   };
+  const sourceProvenance = () => (
+    <div data-testid="install-provenance">
+      <p class="iv-provenance">
+        <code>{repositoryLabel(gitUrl())}</code>
+        <Show when={version()}>{(text) => <> · <code>{text()}</code></>}</Show>
+      </p>
+      <Show when={provenanceSourcePath()}>
+        {(path) => <p class="iv-provenance">{t("installStore.provenanceSourcePath")} <code>{path()}</code></p>}
+      </Show>
+      <Show when={provenanceModulePath()}>
+        {(path) => <p class="iv-provenance">{t("installStore.provenanceModulePath")} <code>{path()}</code></p>}
+      </Show>
+      <Show when={listingProvider()}>
+        {(provider) => <p class="iv-provenance">{t("installStore.provenanceStoreProvider")} <span>{provider()}</span></p>}
+      </Show>
+      <Show when={fromStore() && !ref().trim() && !provenancePlan()}>
+        <p class="iv-provenance">{t("installStore.latestAtStart")}</p>
+      </Show>
+    </div>
+  );
 
   const canStartInstall = () => !sourceMismatch() && Boolean(gitUrl()) &&
     installedApps.state === "ready" && !(store() !== undefined && listing.loading) &&
@@ -849,11 +950,12 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
                   </div>
                   <details class="iv-disclosure iv-choice iv-version-choice iv-start-version" data-testid="install-source-fields">
                     <summary>
-                      <span>{t("installStore.versionLabel")}</span>
+                      <span>{t("installStore.provenance")}</span>
                       <strong>{ref() === "HEAD" && fromStore() ? t("installStore.developmentPreview") : ref() ? versionLabel(ref()) ?? t("installStore.defaultBranch") : t(fromStore() ? "installStore.latest" : "installStore.defaultBranch")}</strong>
                       <ChevronDown size={16} aria-hidden="true" />
                     </summary>
                     <div class="iv-choice-content">
+                      <Show when={gitUrl()}>{sourceProvenance()}</Show>
                       <Show when={fromStore()}>
                         <div class="iv-action-row" role="group" aria-label={t("installStore.versionLabel")}>
                           <Button type="button" size="sm" variant={ref().trim() ? "ghost" : "secondary"} aria-pressed={!ref().trim()}
@@ -864,7 +966,7 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
                       </Show>
                       <FormField
                         label={t("installStore.sourceRef")}
-                        hint={fromStore() ? t("installStore.latestAtStart") : t("installStore.sourceRefHint")}
+                        hint={fromStore() ? undefined : t("installStore.sourceRefHint")}
                       >
                         <Input
                           id="install-source-ref"
@@ -989,27 +1091,10 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
             </div>
           )}
         </Show>
-        <Show when={gitUrl()}>
+        <Show when={gitUrl() && (sourceMismatch() || completed() || (stage() !== "candidate" && stage() !== "starting"))}>
           <details class="iv-app-about">
             <summary>{t("installStore.provenance")}<ChevronDown size={16} aria-hidden="true" /></summary>
-            <div data-testid="install-provenance">
-              <p class="iv-provenance">
-                <code>{repositoryLabel(gitUrl())}</code>
-                <Show when={version()}>{(text) => <> · <code>{text()}</code></>}</Show>
-              </p>
-              <Show when={provenanceSourcePath()}>
-                {(path) => <p class="iv-provenance">{t("installStore.provenanceSourcePath")} <code>{path()}</code></p>}
-              </Show>
-              <Show when={provenanceModulePath()}>
-                {(path) => <p class="iv-provenance">{t("installStore.provenanceModulePath")} <code>{path()}</code></p>}
-              </Show>
-              <Show when={listingProvider()}>
-                {(provider) => <p class="iv-provenance">{t("installStore.provenanceStoreProvider")} <span>{provider()}</span></p>}
-              </Show>
-              <Show when={fromStore() && !ref().trim() && !provenancePlan()}>
-                <p class="iv-provenance">{t("installStore.latestAtStart")}</p>
-              </Show>
-            </div>
+            {sourceProvenance()}
           </details>
         </Show>
       </article>

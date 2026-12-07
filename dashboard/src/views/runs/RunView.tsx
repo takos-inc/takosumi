@@ -136,6 +136,7 @@ import CostSummary from "../../components/run/CostSummary.tsx";
 import PlanResourceList from "../../components/run/PlanResourceList.tsx";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
 import { appPageHref } from "../../lib/app-links.ts";
+import { runGroupReturnHref } from "../../lib/run-group-links.ts";
 import AppPhoneSection from "../app/AppPhoneSection.tsx";
 import { fetchFailedMessage } from "../../lib/error-copy.ts";
 import { observeRun } from "./run-observation.ts";
@@ -584,6 +585,7 @@ function Inner(props: { readonly session: SessionRecord }) {
     (r) => r.id === runId(),
     (error) => !isRunReadUnavailable(error),
   );
+  const groupReturnPath = () => runGroupReturnHref(runLatest(), routeLocation.search);
   const [logs, { refetch: refetchLogs }] = createResource<
     { scope: ReturnType<typeof readScope>; logs: RunLogs },
     ReturnType<typeof readScope>
@@ -1731,24 +1733,31 @@ function Inner(props: { readonly session: SessionRecord }) {
             </span>
           }
           subtitle={appName() ? `${appName()}` : undefined}
-          actions={completedAppActionId() || isRunReadUnavailable(run.error) ? undefined : (
-            <Show
-              when={capsuleId()}
-              fallback={
-                <Button variant="ghost" href="/">
-                  {t("app.backHome")}
-                </Button>
-              }
-            >
-              {(id) => (
-                <Button
-                  variant="ghost"
-                  href={appReturnHref(id())}
+          actions={isRunReadUnavailable(run.error) ? undefined : (
+            <>
+              <Show when={groupReturnPath()}>
+                {(path) => <Button variant="ghost" href={path()}>{t("run.backToGroup")}</Button>}
+              </Show>
+              <Show when={!completedAppActionId()}>
+                <Show
+                  when={capsuleId()}
+                  fallback={
+                    <Button variant="ghost" href="/">
+                      {t("app.backHome")}
+                    </Button>
+                  }
                 >
-                  {appReturnLabel()}
-                </Button>
-              )}
-            </Show>
+                  {(id) => (
+                    <Button
+                      variant="ghost"
+                      href={appReturnHref(id())}
+                    >
+                      {appReturnLabel()}
+                    </Button>
+                  )}
+                </Show>
+              </Show>
+            </>
           )}
         />
 

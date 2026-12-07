@@ -690,7 +690,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const loadFailed = page.getByRole("heading", { name: "Couldn't load this app", exact: true });
       const retry = page.getByRole("button", { name: "Retry", exact: true });
       await expect(appPage).toHaveAttribute("data-app-section", "danger");
-      await page.getByTestId("app-uninstall").getByRole("button", { name: "Schedule removal in 7 days", exact: true }).click();
+      await page.getByTestId("app-uninstall").getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
       await expect(dialog).toBeVisible();
 
       phase = "transient";
@@ -956,9 +956,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
         await openAppPane(page, "danger");
         const removal = page.getByTestId("app-uninstall");
-        await expect(removal.getByRole("button", { name: "Schedule removal in 7 days" }))
+        await expect(removal.getByRole("button", { name: "Optionally schedule removal in 7 days" }))
           .toHaveCount(response === "lost response" ? 1 : 0);
-        const automatic = removal.getByRole("button", { name: "Queue automatic removal", exact: true });
+        const automatic = removal.getByRole("button", { name: "Optionally queue automatic removal", exact: true });
         if (response === "save timeout") {
           await automatic.click();
           const dialog = page.getByRole("dialog");
@@ -1882,7 +1882,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(detailReads).toEqual([]);
 
       await openAppPane(page, "danger");
-      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Schedule removal in 7 days" })).toBeVisible();
+      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Optionally schedule removal in 7 days" })).toBeVisible();
       await expect(app.getByTestId("app-uninstall")).not.toContainText("Team Wiki");
       await showAppOverview(page);
       await expect(appOverviewRow(page, "danger")).toBeFocused();
@@ -1913,7 +1913,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const configReadError = settings.locator('[data-settings-read-error="config"]');
       // Connections cannot review against settings it could not read.
       await expect(configReadError).toBeVisible();
-      await expect(reviewSettings).toBeDisabled();
+      await expect(reviewSettings).toHaveCount(0);
       configReadUnavailable = false;
       await retryReads.click();
       await expect(configReadError).toHaveCount(0);
@@ -1946,8 +1946,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
 
       await showAppOverview(page);
       await openAppPane(page, "version");
+      await expect(open).toHaveClass(/tg-btn-secondary/u);
       await expect(app.getByTestId("app-current-version")).toHaveText("main · 0123456");
       await showAppOverview(page);
+      await expect(open).toHaveClass(/tg-btn-primary/u);
       await expect(app.getByTestId("app-version")).not.toBeVisible();
 
       // Several screens: the declared primary opens from the button, every
@@ -1960,6 +1962,20 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(header.getByRole("menuitem", { name: "Documentation" })).toHaveAttribute("href", "https://apps.example.test/documentation");
       await page.keyboard.press("Escape");
       await expect(header.getByRole("menuitem")).toHaveCount(0);
+      await expect(header.getByRole("button", { name: "Other screens" })).toBeFocused();
+      const screenToggle = header.getByRole("button", { name: "Other screens" });
+      await screenToggle.click();
+      const docsMenuItem = header.getByRole("menuitem", { name: "Documentation" });
+      await expect(docsMenuItem).toBeFocused();
+      await page.keyboard.press("End");
+      await expect(docsMenuItem).toBeFocused();
+      await page.keyboard.press("Tab");
+      const versionRow = appOverviewRow(page, "version");
+      await expect(versionRow).toBeFocused();
+      await expect(screenToggle).toHaveAttribute("aria-expanded", "false");
+      await expect(header.getByRole("menuitem")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(versionRow).toBeFocused();
       for (const width of [320, 375, 414, 768]) {
         await page.setViewportSize({ width, height: 844 });
         await expect(primary).toBeVisible();
@@ -2041,7 +2057,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const conflict = settings.getByTestId("app-settings-draft-conflict");
       await expect(conflict.getByRole("alert")).toBeVisible();
       await expect(connection).toHaveValue("pc_takosumi_cloud");
-      await expect(reviewSettings).toBeDisabled();
+      await expect(reviewSettings).toHaveCount(0);
       expect(configurationPlanBodies).toEqual([]);
       await conflict.getByRole("button", { name: "Discard edits and reload", exact: true }).click();
       await expect(conflict).toHaveCount(0);
@@ -2114,14 +2130,14 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await openAppPane(page, "settings");
       await expect(region).toHaveValue("server-latest");
       await expect(multiplier).toHaveValue("1");
-      await expect(reviewSettings).toBeDisabled();
+      await expect(reviewSettings).toHaveCount(0);
 
       // Settings cannot review while its hidden Connections read has failed.
       bindingsReadUnavailable = true;
       await page.reload({ waitUntil: "domcontentloaded" });
       const bindingsReadError = settings.locator('[data-settings-read-error="bindings"]');
       await expect(bindingsReadError).toBeVisible();
-      await expect(reviewSettings).toBeDisabled();
+      await expect(reviewSettings).toHaveCount(0);
       bindingsReadUnavailable = false;
       await retryReads.click();
       await expect(bindingsReadError).toHaveCount(0);
@@ -2647,6 +2663,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       ["missing", "leaves nothing to approve without a saved Plan"],
       ["saved-timeout", "reads back the saved settings and reopens the same Plan"],
       ["prepared-timeout", "resumes a saved configuration whose Plan has not been created"],
+      ["unchanged-503", "retries after a successful unchanged readback with the same key and no Apply"],
       ["stalled-response", "reopens the saved Plan when the browser receives no response"],
       ["incomplete-conflict", "reopens the saved Plan after an unreadable 409 response"],
       ["competing", "does not offer a replay when another Plan is pending and only the guard changed"],
@@ -2657,10 +2674,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const preparedOnly = outcome === "prepared-timeout";
         const stalledResponse = outcome === "stalled-response";
         const incompleteConflict = outcome === "incomplete-conflict";
+        const unchanged503 = outcome === "unchanged-503";
         const planSaveTimeout = outcome === "saved-timeout" || preparedOnly;
-        const saved = outcome !== "missing" && !preparedOnly;
-        const rebound = outcome !== "missing" && outcome !== "competing";
-        const retryExact = outcome === "matching" || planSaveTimeout;
+        const saved = outcome !== "missing" && !preparedOnly && !unchanged503;
+        const rebound = outcome !== "missing" && outcome !== "competing" && !unchanged503;
+        const retryExact = outcome === "matching" || planSaveTimeout || unchanged503;
         let planSaved = saved;
         if (stalledResponse) await page.clock.install();
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
@@ -2684,6 +2702,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         let submitted = false;
         let applied = false;
         let appReadsAfterSubmit = 0;
+        const requestKeys: string[] = [];
+        const contextReadbacks: Array<{ installConfigId: string | undefined; authorityGuard: string | undefined }> = [];
         let stalled: Route | undefined;
         let originalRequest: { readonly body: unknown; readonly key: string } | undefined;
         await page.route("**/api/v1/**", async (route) => {
@@ -2692,17 +2712,24 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           if (shouldRecordControlPlaneMutation(mode, origin, request.url(), request.method())) {
             mutations.push(`${request.method()} ${path}`);
           }
-          if (path === appPath) return route.fulfill({ json: {
+          if (path === appPath) {
+            const installConfigId = submitted && rebound
+              ? successor
+              : PORTABLE_CAPSULES.ws_alpha[0]?.installConfigId;
+            const authorityGuard = submitted && (saved || rebound) ? `sha256:${"b".repeat(64)}` : AUTHORITY_GUARD;
+            if (submitted) contextReadbacks.push({ installConfigId, authorityGuard });
+            return route.fulfill({ json: {
             capsule: {
               ...PORTABLE_CAPSULES.ws_alpha[0],
-              ...(submitted && rebound ? { installConfigId: successor } : {}),
+              ...(installConfigId ? { installConfigId } : {}),
               ...(applied ? { currentStateGeneration: 2, currentStateVersionId: "sv_recovered_settings" } : {}),
             },
             installConfigReAdoption: {
-              authorityGuard: submitted && (saved || rebound) ? `sha256:${"b".repeat(64)}` : AUTHORITY_GUARD,
+              authorityGuard,
               ...(submitted && preparedOnly && !planSaved ? { configurationPlanResumable: true } : {}),
             },
           } });
+          }
           if (path === `${appPath}/app`) {
             if (submitted) appReadsAfterSubmit += 1;
             return route.fulfill({ json: { app: appView(CAPSULE_ID, "Repository Office", {
@@ -2722,6 +2749,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           if (path === planPath && request.method() === "POST") {
             const body = request.postDataJSON();
             const key = request.headers()["idempotency-key"]!;
+            requestKeys.push(key);
             expect(key).toBeTruthy();
             expect(body.variablePatch).toEqual({ set: { region: "changed" }, remove: [] });
             if (originalRequest) {
@@ -2735,6 +2763,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             }
             originalRequest = { body, key };
             submitted = true;
+            if (unchanged503) return route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "The configuration Plan was not saved." } } });
             if (stalledResponse) {
               stalled = route;
               return;
@@ -2772,7 +2801,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const start = settings.getByRole("button", { name: "Review", exact: true });
         await region.fill("changed");
         const lost = stalledResponse ? undefined : page.waitForResponse((response) =>
-          response.url().endsWith(planPath) && response.status() === (planSaveTimeout || incompleteConflict ? 409 : 502));
+          response.url().endsWith(planPath) && response.status() === (unchanged503 ? 503 : planSaveTimeout || incompleteConflict ? 409 : 502));
         const contextReadback = page.waitForResponse((response) =>
           submitted && new URL(response.url()).pathname === appPath && response.status() === 200);
         await start.click();
@@ -2786,7 +2815,24 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await contextReadback;
         await stalled?.abort("failed").catch(() => undefined);
         const waiting = page.locator('[data-problem="review-waiting"]');
-        if (saved || preparedOnly) {
+        if (unchanged503) {
+          await expect(waiting).toHaveCount(0);
+          await expect(page.getByTestId("app-review")).toHaveCount(0);
+          await expect(region).toHaveValue("changed");
+          await expect(start).toBeEnabled();
+          expect(contextReadbacks).toEqual([{ installConfigId: INSTALL_CONFIG_ID, authorityGuard: AUTHORITY_GUARD }]);
+          expect(mutations).toEqual([`POST ${planPath}`]);
+          const firstKey = requestKeys[0];
+          expect(firstKey).toBeTruthy();
+          await start.click();
+          await expect.poll(() => requestKeys.length).toBe(2);
+          expect(requestKeys).toEqual([firstKey, firstKey]);
+          const review = page.getByTestId("app-review");
+          await expect(review).toContainText("settings_change");
+          await expect(review.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+          expect(mutations).toEqual([`POST ${planPath}`, `POST ${planPath}`]);
+          expect(mutations.some((mutation) => mutation.endsWith("/apply"))).toBe(false);
+        } else if (saved || preparedOnly) {
           if (preparedOnly) {
             await expect(waiting).toHaveCount(0);
             await expect(page.getByTestId("app-review")).toHaveCount(0);
@@ -2797,7 +2843,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           const retry = settings.getByRole("button", { name: "Review again", exact: true });
           if (outcome === "competing") {
             await expect(retry).toHaveCount(0);
-            await expect(start).toBeDisabled();
+            await expect(start).toHaveCount(0);
             expect(errors).toEqual([]);
             return;
           }
@@ -2917,6 +2963,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             configurationKeys.push(request.headers()["idempotency-key"] ?? "");
             configurationBodies.push(request.postDataJSON());
             const n = configurationKeys.length;
+            if (n === 1) return route.fulfill({ status: 422, json: { error: {
+              code: "invalid_configuration", message: "The submitted settings were refused.",
+            } } });
             runs.set(`run_config_plan_${n}`, configPlan(n));
             return route.fulfill({ status: 201, json: { capsule: capsule(app), configurationPlan: { replayed: false, previousInstallConfigId: `cfg_${app}`, targetInstallConfigId: `cfg_next_${n}`, sourceSnapshotId: `snap_${app}`, planRunId: `run_config_plan_${n}` }, links: { run: `/api/v1/runs/run_config_plan_${n}` } } });
           }
@@ -2992,9 +3041,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Review removal", exact: true })).toBeEnabled();
       expect(seenMutations.filter((entry) => entry.endsWith("/apply"))).toHaveLength(1);
 
-      // Settings work for an app without a provider binding set; a reviewed
-      // change leaves a clean form, a cancelled one shows what the app runs,
-      // and the next change is a new request.
+      // A definitive refusal keeps the draft editable and reviewable after a
+      // correction. Cancelling a returned Plan restores the app's saved values.
       await showAppOverview(page);
       await openAppPane(page, "connections");
       const settings = app.getByTestId("app-settings");
@@ -3005,24 +3053,33 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(region).toHaveValue("alpha-region");
       await region.fill("first-edit");
       await settings.getByRole("button", { name: "Review", exact: true }).click();
+      await expect(settings.getByRole("alert")).toBeVisible();
+      await expect(settings.getByRole("button", { name: "Review", exact: true })).toBeVisible();
+      await expect(settings.getByTestId("app-review")).toHaveCount(0);
+      await region.fill("corrected-edit");
+      await settings.getByRole("button", { name: "Review", exact: true }).click();
       await expect(settings.getByTestId("app-review").getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+      expect(configurationBodies.map(body => (body as { variablePatch: { set: { region: string } } }).variablePatch.set.region))
+        .toEqual(["first-edit", "corrected-edit"]);
       await settings.getByTestId("app-review").getByRole("button", { name: "Cancel", exact: true }).click();
       await expect(settings.getByTestId("app-review")).toHaveCount(0);
       await expect(region).toHaveValue("alpha-region");
-      await expect(settings.getByRole("button", { name: "Review", exact: true })).toBeDisabled();
+      await expect(settings.getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
       await region.fill("first-edit");
       await settings.getByRole("button", { name: "Review", exact: true }).click();
       await expect(settings.getByTestId("app-review").getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
-      expect(configurationKeys).toHaveLength(2);
-      expect(new Set(configurationKeys).size).toBe(2);
-      expect(configurationBodies[0]).toEqual(configurationBodies[1]);
+      expect(configurationKeys).toHaveLength(3);
+      expect(new Set(configurationKeys).size).toBe(3);
+      expect(configurationBodies.map(body => (body as { variablePatch: { set: { region: string } } }).variablePatch.set.region))
+        .toEqual(["first-edit", "corrected-edit", "first-edit"]);
       expect((configurationBodies[0] as { providerBindings: unknown }).providerBindings).toEqual([]);
       await settings.getByTestId("app-review").getByRole("button", { name: "Cancel", exact: true }).click();
 
       expect(errors).toEqual([]);
-      // The only failed request is the Apply whose outcome the fixture lost.
+      // Only the lost Apply response and the deliberately refused settings draft failed.
       expect(traffic.failures.map(({ kind, url, status }) => ({ kind, path: new URL(url).pathname, status }))).toEqual([
         { kind: "response", path: "/api/v1/runs/run_rev_plan_3/apply", status: 503 },
+        { kind: "response", path: "/api/v1/capsules/cap_keep_a/configuration-plans", status: 422 },
       ]);
     });
 
@@ -4198,7 +4255,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await expect(problems.locator('[data-problem="connection_unavailable"]')).toHaveCount(2);
         const danger = page.getByTestId("app-uninstall");
         if (canScheduleUninstall) {
-          await expect(danger.getByRole("button", { name: "Schedule removal in 7 days", exact: true })).toBeVisible();
+          await expect(danger.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true })).toBeVisible();
         }
         await danger.getByRole("button", { name: "Choose connection for uninstall" }).click();
         const choices = danger.getByRole("combobox", { name: "Cloudflare" });
@@ -4950,8 +5007,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         return;
       }
 
-      // Uninstall scheduled: its date, the export note, cancel as the one
-      // primary action; uninstalling now stays a secondary choice.
+      // Uninstall scheduled: its date and export note stay visible, with the
+      // immediate removal review as the prominent recovery action.
       await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-state", "uninstall_scheduled");
       await expect(page.getByTestId("app-state-sentence")).toHaveText("Uninstall is scheduled.");
@@ -4959,7 +5016,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const scheduled = problems.locator('[data-problem="uninstall"]');
       await expect(scheduled).toContainText(`${NAME} will be uninstalled on`);
       await expect(scheduled).toContainText("This server can't export data");
-      await expect(scheduled.getByRole("button", { name: "Review removal", exact: true })).toBeVisible();
+      const immediateReview = scheduled.getByRole("button", { name: "Review removal", exact: true });
+      await expect(immediateReview).toBeVisible();
+      await expect(immediateReview).toHaveClass(/tg-btn-primary/u);
       // During the grace period the app keeps running and stays openable.
       await expect(header.getByRole("link", { name: "Open", exact: true })).toHaveAttribute("href", "https://apps.example.test/state-echo");
       await expect(app.getByTestId("app-uninstall")).toHaveCount(0);
@@ -5041,7 +5100,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await showAppOverview(page);
       await openAppPane(page, "danger");
       // The option shows the grace period and confirms timing before scheduling.
-      await app.getByTestId("app-uninstall").getByRole("button", { name: "Schedule removal in 7 days", exact: true }).click();
+      await app.getByTestId("app-uninstall").getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
       await expect(page.getByRole("dialog")).toContainText("keeps its data for 7 days");
       await expect(page.getByRole("dialog")).toContainText("The cloud connection for this uninstall was removed.");
       await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
@@ -5059,7 +5118,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       // Nothing else changes the app while the server applies a change.
       await openAppPane(page, "danger");
       await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Review removal", exact: true })).toBeDisabled();
-      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Schedule removal in 7 days", exact: true })).toBeDisabled();
+      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true })).toBeDisabled();
       await showAppOverview(page);
       await openAppPane(page, "version");
       await expect(app.getByTestId("app-version").getByRole("button", { name: "Check for updates", exact: true })).toBeDisabled();
@@ -5199,7 +5258,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await openAppPane(page, "settings");
       await expect(app.getByTestId("app-settings").locator("[data-settings-waits]"))
         .toHaveText("Another change is under way or waiting for review. You can change settings after it finishes.");
-      await expect(app.getByTestId("app-settings").getByRole("button", { name: "Review", exact: true })).toBeDisabled();
+      await expect(app.getByTestId("app-settings").getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
 
       // An uninstalled app offers to install it again from its repository.
       await showAppOverview(page);
@@ -5905,6 +5964,13 @@ function registerPhoneOpenCases() {
       const phone = page.getByTestId("app-phone");
       await expect(phone.getByTestId("app-phone-native")).toBeInViewport();
       await expect(phone.getByTestId("app-phone-missing")).toHaveCount(0);
+      const share = phone.getByTestId("app-phone-share");
+      await expect(share).toHaveAttribute("data-phone-device", "");
+      const urlBox = await share.getByTestId("app-phone-url").boundingBox();
+      const qrBox = await share.getByTestId("app-phone-qr").boundingBox();
+      expect(urlBox).not.toBeNull();
+      expect(qrBox).not.toBeNull();
+      expect(urlBox!.y).toBeLessThan(qrBox!.y);
       const native = phone.getByTestId("app-phone-native");
       await expect(native.getByRole("link", { name: "Open in Yurucommu", exact: true })).toHaveAttribute("href", YURUCOMMU_OPEN);
       await expect(native.getByRole("link", { name: "Get it on the App Store", exact: true }))

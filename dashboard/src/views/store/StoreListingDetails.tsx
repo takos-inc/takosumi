@@ -20,6 +20,7 @@ const copy = {
     whatsNew: "更新情報",
     reviews: "評価とレビュー",
     emptyRating: "評価なし",
+    unavailable: "このストアはレビューを提供していません。",
     loading: "読み込み中…",
     failed: "レビューを読み込めませんでした。",
     retry: "再試行",
@@ -34,6 +35,7 @@ const copy = {
     whatsNew: "What’s new",
     reviews: "Ratings and reviews",
     emptyRating: "No ratings",
+    unavailable: "This store does not offer reviews.",
     loading: "Loading…",
     failed: "Reviews couldn’t be loaded.",
     retry: "Retry",
@@ -184,6 +186,7 @@ export function StoreOfferDetails(props: {
   const [reviews, setReviews] = createSignal<TcsReviewsPage | null>();
   const [loading, setLoading] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
+  let reviewsPanel: HTMLDetailsElement | undefined;
   let pending: AbortController | undefined;
   onCleanup(() => pending?.abort());
 
@@ -215,8 +218,11 @@ export function StoreOfferDetails(props: {
   createEffect(on(
     () => JSON.stringify([props.listing.primaryServer, props.listing.id]),
     () => {
+      pending?.abort();
+      if (reviewsPanel) reviewsPanel.open = false;
       setReviews(undefined);
-      void load();
+      setLoading(false);
+      setFailed(false);
     },
   ));
 
@@ -230,9 +236,15 @@ export function StoreOfferDetails(props: {
           </section>
         )}
       </Show>
-      <Show when={reviews() !== null || props.listing.rating}>
-        <section class="tcs-product-section tcs-product-reviews">
-          <h2>{labels().reviews}</h2>
+      <Show when={props.listing.primaryServer || props.listing.rating}>
+        <details
+          class="tcs-product-reviews"
+          ref={reviewsPanel}
+          onToggle={(event) => {
+            if (event.currentTarget.open && reviews() === undefined && !loading() && !failed()) void load();
+          }}
+        >
+          <summary>{labels().reviews}</summary>
           <Show when={props.listing.rating}>
             <StoreRating rating={props.listing.rating} locale={props.locale} showEmpty />
           </Show>
@@ -258,6 +270,10 @@ export function StoreOfferDetails(props: {
               </Show>
             )}
           </Show>
+          <Show when={reviews() === null}><p class="tcs-product-muted">{labels().unavailable}</p></Show>
+          <Show when={reviews()?.items.length === 0 && !props.listing.rating}>
+            <p class="tcs-product-muted">{labels().emptyRating}</p>
+          </Show>
           <Show when={loading()}><p role="status" class="tcs-product-muted">{labels().loading}</p></Show>
           <Show when={failed()}>
             <p role="status" class="tcs-product-muted">{labels().failed}</p>
@@ -277,7 +293,7 @@ export function StoreOfferDetails(props: {
               </Show>
             </div>
           </Show>
-        </section>
+        </details>
       </Show>
     </div>
   );

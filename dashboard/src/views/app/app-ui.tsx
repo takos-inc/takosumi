@@ -149,6 +149,14 @@ export function OpenAppButton(props: {
   const onDocumentClick = (event: MouseEvent) => {
     if (container && !container.contains(event.target as Node)) setOpen(false);
   };
+  const onFocusOut = (event: FocusEvent) => {
+    if (!open()) return;
+    const next = event.relatedTarget;
+    if (next instanceof Node && container?.contains(next)) return;
+    queueMicrotask(() => {
+      if (!container?.contains(document.activeElement)) setOpen(false);
+    });
+  };
   const onKeyDown = (event: KeyboardEvent) => {
     if (isImeComposing(event) || !open()) return;
     if (event.key === "Escape") {
@@ -187,7 +195,7 @@ export function OpenAppButton(props: {
           return value.kind === "native" ? value.client.name : undefined;
         };
         return (
-          <div class="ap-open" ref={container} onKeyDown={onKeyDown} data-open-route={route().kind}>
+          <div class="ap-open" ref={container} onKeyDown={onKeyDown} onFocusOut={onFocusOut} data-open-route={route().kind}>
             <Button
               variant={props.variant ?? "primary"}
               size={props.size ?? "md"}

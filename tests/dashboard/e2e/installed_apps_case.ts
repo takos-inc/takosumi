@@ -383,6 +383,50 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(h.errors).toEqual([]);
     });
 
+    test("returns to the selected Store result with search, source filter, sort, and focus", async ({ page }) => {
+      const h = await fixture(page, []);
+      const otherStore = "https://other-store.example.test";
+      const other = {
+        ...listing,
+        id: "example/travel-app",
+        name: { ja: "旅アプリ", en: "Travel app" },
+        source: { git: "https://github.com/example/travel-app", path: modulePath },
+      };
+      await page.addInitScript((stores) => localStorage.setItem("tcs.stores", JSON.stringify(stores)),
+        ["https://store.example.test", otherStore]);
+      await page.route(`${otherStore}/tcs/v2/listings**`, (route) => route.fulfill({
+        json: new URL(route.request().url()).pathname === "/tcs/v2/listings" ? { items: [other] } : other,
+      }));
+      await page.goto("/new");
+      const search = page.getByRole("searchbox", { name: "アプリを検索…" });
+      const options = page.locator(".tcs-display-options");
+      await options.click();
+      await page.getByLabel("並び順").selectOption("created");
+      await page.getByLabel("表示ストア").selectOption(otherStore);
+      await search.fill("旅");
+      const selected = page.locator('[data-tcs-listing-id="example/travel-app"]').getByRole("button", { name: "旅アプリ" });
+      await expect(selected).toBeVisible();
+      await expect(page.locator('[data-tcs-listing-id="example/installed-app"]')).toHaveCount(0);
+
+      await selected.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("heading", { level: 1, name: "旅アプリ" })).toBeVisible();
+      await page.goBack();
+      await expect(search).toHaveValue("旅");
+      await expect(selected).toBeFocused();
+      await options.click();
+      await expect(page.getByLabel("並び順")).toHaveValue("created");
+      await expect(page.getByLabel("表示ストア")).toHaveValue(otherStore);
+
+      await page.keyboard.press("Escape");
+      await selected.focus();
+      await page.keyboard.press("Enter");
+      await page.getByRole("link", { name: "ストアに戻る" }).click();
+      await expect(selected).toBeFocused();
+      expect(h.mutations).toEqual([]);
+      expect(h.errors).toEqual([]);
+    });
+
     test("a person can start app install without creating or selecting a workspace", async ({ page }) => {
       const h = await fixture(page, []);
       await page.addInitScript(() => localStorage.removeItem("takosumi.currentWorkspaceId"));

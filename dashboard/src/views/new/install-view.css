@@ -249,6 +249,7 @@
 .iv-configure-page .iv-progress { padding: var(--tg-s-2) var(--tg-s-3); border: 0; background: var(--tg-bg-subtle); font-size: var(--tg-fs-sm); }
 .iv-execution-contents:not(.iv-decision) { display: contents; }
 .iv-decision { display: grid; gap: var(--tg-s-3); padding: var(--iv-inset, var(--tg-s-4)); border: 1px solid var(--tg-line); border-radius: var(--tg-r-lg); background: var(--tg-bg-elev); }
+.iv-start .iv-decision { padding: 0; border: 0; background: transparent; }
 .iv-decision .iv-action-row { margin: 0; }
 .iv-decision .iv-action-row > .tg-btn-primary { min-height: 3rem; padding-inline: var(--tg-s-5); justify-content: center; border-radius: var(--tg-r-md); }
 .iv-decision .iv-start-hint, .iv-decision .iv-sheet-block > .iv-muted, .iv-decision .iv-review-warning { margin: 0; }

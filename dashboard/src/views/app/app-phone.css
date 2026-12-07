@@ -54,8 +54,14 @@
    that card's width (install-view.css .iv-workbench) and keeps a gap to it. */
 .iv-page > .ap-phone-section { width: min(100%, 46rem); margin: var(--tg-s-5) auto 0; }
 
+.ap-phone[data-phone-device] { grid-template-areas: "body qr"; }
+.ap-phone[data-phone-device] .ap-phone-body { grid-area: body; }
+.ap-phone[data-phone-device] .ap-phone-qr,
+.ap-phone[data-phone-device] .ap-phone-noqr { grid-area: qr; }
+
 @media (max-width: 39.99rem) {
   .ap-phone { grid-template-columns: minmax(0, 1fr); }
   .ap-phone-qr { justify-self: center; width: min(12rem, 100%); }
   .ap-phone-noqr { max-width: none; }
+  .ap-phone[data-phone-device] { grid-template-areas: "body" "qr"; }
 }

@@ -21,6 +21,72 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
   test.describe("App-owned Run details", () => {
     test.skip(mode !== "portable", "isolated app Run fixture only");
 
+    test("group member wording and exact return survive navigation, then a denied refresh retires the group", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const groupId = "rg_member_return_fixture";
+      const capsuleId = "cap_group_return_fixture";
+      const createdAt = "2026-11-30T00:00:00.000Z";
+      const plan = {
+        id: "plan_group_return_fixture", runGroupId: groupId, workspaceId: "ws_alpha", capsuleId,
+        type: "plan", status: "succeeded", policyStatus: "pass", createdBy: "portable-e2e", createdAt,
+      };
+      const apply = {
+        ...plan, id: "apply_group_return_fixture", type: "apply", planRunId: plan.id,
+      };
+      let groupStatus = 200;
+      let holdGroupRead: Promise<void> | undefined;
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/v1/")) {
+          writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+        }
+      });
+      await page.route(`**/api/v1/run-groups/${groupId}`, async (route) => {
+        await holdGroupRead;
+        return route.fulfill(groupStatus === 200
+          ? { json: { runGroup: { id: groupId, workspaceId: "ws_alpha", type: "workspace_update", status: "succeeded" }, runs: [plan, apply] } }
+          : { status: 403, json: { error: { code: "app_access_denied" } } });
+      });
+      await page.route("**/api/v1/workspaces/ws_alpha/capsules**", (route) => route.fulfill({ json: {
+        capsules: [{ id: capsuleId, workspaceId: "ws_alpha", name: "Group app", status: "active" }],
+      } }));
+      await page.route(`**/api/v1/runs/${apply.id}`, (route) => route.fulfill({ json: { run: apply } }));
+      await page.route(`**/api/v1/runs/${apply.id}/logs`, (route) => route.fulfill({ json: { diagnostics: [], auditEvents: [] } }));
+      await page.route(`**/api/v1/capsules/${capsuleId}`, (route) => route.fulfill({ json: { capsule: {
+        id: capsuleId, workspaceId: "ws_alpha", name: "Group app", slug: "group-app",
+        installConfigId: "cfg_group_return_fixture", status: "active", environment: "production", currentStateGeneration: 1,
+        createdAt, updatedAt: createdAt,
+      } } }));
+
+      await page.goto(`/run-groups/${groupId}`);
+      const rows = page.locator(".wa-run-group-row");
+      await expect(rows).toHaveCount(2);
+      await expect(rows.nth(0).locator(".wa-run-group-review")).toHaveText("Review change");
+      await expect(rows.nth(1).locator(".wa-run-group-review")).toHaveText("View status");
+      await rows.nth(1).locator(".wa-run-group-review").click();
+      await expect(page).toHaveURL((url) => url.pathname === `/runs/${apply.id}` &&
+        url.searchParams.get("from") === "run-group" && url.searchParams.get("group") === groupId);
+      const back = page.getByRole("link", { name: "Back to app updates", exact: true });
+      await expect(back).toHaveAttribute("href", `/run-groups/${groupId}`);
+      await back.click();
+      await expect(rows).toHaveCount(2);
+
+      groupStatus = 403;
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      await expect(rows).toHaveCount(0);
+      await expect(page.getByRole("link", { name: "Group app" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Refresh", exact: true })).toHaveCount(0);
+      let releaseRead!: () => void;
+      holdGroupRead = new Promise<void>((resolve) => { releaseRead = resolve; });
+      groupStatus = 200;
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(rows).toHaveCount(0);
+      await expect(page.getByRole("link", { name: "Group app" })).toHaveCount(0);
+      releaseRead();
+      await expect(rows).toHaveCount(2);
+      expect(writes).toEqual([]);
+    });
+
     for (const projection of ["healthy", "unavailable", "held", "denied", "maintenance"] as const) {
       test(`completed Run to Home refreshes the session (notifications: ${projection})`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));

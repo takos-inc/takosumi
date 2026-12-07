@@ -225,7 +225,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
           <Show when={!formOpen()}>
             <Button
               ref={createTriggerRef}
-              variant="primary"
+              variant={keys.error || issuanceUnconfirmed() ? "secondary" : "primary"}
               size="sm"
               icon={<Plus size={15} />}
               onClick={openCreateForm}
