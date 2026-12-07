@@ -5543,7 +5543,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
     test("Home keeps two-line localized names and captions inside their tiles", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
       const apps = Array.from({ length: 60 }, (_, i) => ({
-        capsuleId: `cap_long_${i}`, name: `共有されたアプリのとても長い名前を持つテスト ${i}`, role: "member", ownerDisplayName: "とても長い名前の共有元チームの担当者",
+        capsuleId: `cap_long_${i}`, name: i === 0 ? "Yurucommu" : `共有されたアプリのとても長い名前を持つテスト ${i}`, role: "member", ownerDisplayName: "とても長い名前の共有元チームの担当者",
         state: "needs_attention", primaryAction: "retry", screens: [{ interfaceId: `if_long_${i}`, name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }],
       }));
       await page.route("**/api/v1/apps", (route) => route.fulfill({ json: { apps } }));
@@ -5552,6 +5552,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await page.setViewportSize(size);
         const tiles = page.getByTestId("home-app");
         await expect(tiles.first()).toBeVisible();
+        await expect(tiles.getByText("Yurucommu", { exact: true })).toBeVisible();
         await expect.poll(() => tiles.evaluateAll((nodes) => nodes.length > 0 && nodes.every((tile) => {
           const item = tile.getBoundingClientRect();
           const content = tile.querySelector(".av-tile-wrap")!.getBoundingClientRect();
@@ -5559,7 +5560,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           const nameHeight = name.getBoundingClientRect().height;
           const lineHeight = Number.parseFloat(getComputedStyle(name).lineHeight);
           const parts = tile.querySelectorAll(".av-tile-icon, .av-tile-name, .av-tile-state");
-          return Math.abs(nameHeight - 2 * lineHeight) <= 1 &&
+          const expectedLines = name.textContent === "Yurucommu" ? 1 : 2;
+          return Math.abs(nameHeight - expectedLines * lineHeight) <= 1 &&
             content.bottom <= item.bottom + 1 && content.top >= item.top - 1 &&
             [...parts].every((part) => {
               const bounds = part.getBoundingClientRect();

@@ -1200,7 +1200,7 @@
   .av-tile-wrap { max-width: none; gap: var(--tg-s-1); }
   .av-tile-face, .av-tile-skel { width: 3.5rem; height: 3.5rem; }
   .av-tile-icon { width: 3.5rem; height: 3.5rem; }
-  .av-tile { max-width: none; gap: var(--tg-s-1); padding: var(--tg-s-2) 2px var(--tg-s-1); }
-  .av-tile-name { font-size: var(--tg-fs-sm); }
+  .av-tile { max-width: none; gap: var(--tg-s-1); padding: var(--tg-s-2) 0 var(--tg-s-1); }
+  .av-tile-name { font-size: 0.8125rem; }
   .av-home-grid { grid-auto-rows: 8.5rem; }
 }
