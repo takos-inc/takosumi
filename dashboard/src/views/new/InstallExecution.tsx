@@ -9,6 +9,7 @@ import {
   Show,
   type JSX,
 } from "solid-js";
+import { Portal } from "solid-js/web";
 import { AlertCircle, ChevronDown, ExternalLink, ShieldAlert } from "lucide-solid";
 import {
   approveRun,
@@ -122,6 +123,12 @@ interface Props {
   readonly onState?: (state: "installing" | "failed" | "ready") => void;
   readonly capsuleId: string;
   readonly onDone: () => void;
+  /** The install page's status position before its retained settings. */
+  readonly statusMount?: HTMLElement;
+  /** Only a verified active Apply Run may collapse the saved settings. */
+  readonly onInstallApplyActive?: (active: boolean) => void;
+  /** A Store listing can be revisited through its retained attempt receipt. */
+  readonly leaveHref?: string;
   readonly onRestart?: () => Promise<void>;
   readonly restartLabel?: string;
   /** Discards a never-applied attempt; omitted where the app is already installed. */
@@ -872,6 +879,24 @@ export default function InstallExecution(props: Props) {
     const status = runLatest()?.status;
     return status === "failed" || status === "cancelled" || status === "expired";
   };
+  const applyProgressVisible = (current: Run) =>
+    isApplyRun(current.type) &&
+    (current.status === "queued" || current.status === "running" ||
+      (current.type === "apply" && current.status === "succeeded" &&
+        !readinessFailure() && !readinessPaused() && !readinessState()));
+  createEffect(() => {
+    const current = runLatest();
+    props.onInstallApplyActive?.(Boolean(current?.type === "apply" && applyProgressVisible(current)));
+  });
+  const executionTitle = (current: Run) => {
+    if (!isApplyRun(current.type)) return t(copy().title);
+    if (failed()) return t(copy().failed);
+    if (readinessFailure()) return t("installStore.readinessFailedTitle");
+    if (readinessPaused()) return t("installStore.readinessPausedTitle");
+    if (readinessState() === "activation_failed") return t("installStore.activationFailedTitle");
+    if (current.status === "waiting_approval") return t("installStore.approvalNeeded");
+    return current.status === "succeeded" ? t("installStore.finalizing") : t(copy().applying);
+  };
 
   createEffect(() => {
     props.onState?.(failed() || error() ? "failed" : planReady() ? "ready" : "installing");
@@ -903,6 +928,9 @@ export default function InstallExecution(props: Props) {
       {t("installStore.runDetails")}
     </Button>
   );
+  const placeStatus = (content: JSX.Element) => props.statusMount
+    ? <Portal mount={props.statusMount}>{content}</Portal>
+    : content;
 
   const changeCounts = () => (
     <Show when={summary()}>
@@ -929,20 +957,26 @@ export default function InstallExecution(props: Props) {
 
   return (
     <section class="iv-execution" aria-labelledby="iv-review-title">
+      <Show when={isInstall() && applying() && !isApplyRun(runLatest()?.type)}>
+        {placeStatus(<div class="iv-status" role="status" data-testid="install-apply-starting">
+          <Spinner size={18} decorative />
+          <div><strong>{t("installStore.startingApply")}</strong><span>{t("installStore.startingApplyHint")}</span></div>
+        </div>)}
+      </Show>
       <Show when={run.loading && !run.error && !runLatest()}>
-        <div class="iv-status" role="status">
+        {placeStatus(<div class="iv-status" role="status">
           <Spinner size={18} />
           <div>
             <strong>{t(copy().loading)}</strong>
             <span>{t(copy().loadingHint)}</span>
           </div>
-        </div>
+        </div>)}
       </Show>
 
       {/* First read failed: say so and offer a retry. The fallback read keeps
           trying every 3s, so the review appears on its own once it loads. */}
       <Show when={run.error && !runLatest()}>
-        <div class="iv-status" role="alert">
+        {placeStatus(<div class="iv-status" role="alert">
           <AlertCircle size={18} />
           <div>
             <strong>{t("run.loadFailedTitle")}</strong>
@@ -957,7 +991,7 @@ export default function InstallExecution(props: Props) {
             {t("common.retry")}
           </Button>
           {closeButton()}
-        </div>
+        </div>)}
       </Show>
 
       <Show when={runLatest()}>
@@ -966,9 +1000,7 @@ export default function InstallExecution(props: Props) {
             <div classList={{ "iv-review-head": true, "iv-visually-hidden": isInstall() && (planReady() || isApplyRun(current().type)) }}>
               <div>
                 <h2 id="iv-review-title">
-                  {isApplyRun(current().type)
-                    ? t(copy().applying)
-                    : t(copy().title)}
+                  {executionTitle(current())}
                 </h2>
                 <Show when={!isInstall() || (!planReady() && !isApplyRun(current().type))}>
                   <p>
@@ -995,6 +1027,19 @@ export default function InstallExecution(props: Props) {
 
             <Show when={props.showPolicyReasons && isReviewRun(current().type) ? current().policyReasons : undefined}>
               {(reasons) => <PolicyReasonList reasons={reasons()} />}
+            </Show>
+
+            <Show when={applyProgressVisible(current())}>
+              {placeStatus(<div class="iv-status" role="status" aria-live="polite" data-testid="install-apply-progress">
+                <Spinner size={18} decorative />
+                <div>
+                  <strong>{current().status === "succeeded" ? t("installStore.finalizing") : t(copy().applying)}</strong>
+                  <span>{current().status === "succeeded" ? t("installStore.finalizingHint") : t(copy().applyingHint)}</span>
+                  <Show when={isInstall() && props.leaveHref}>
+                    {(href) => <Button variant="ghost" href={href()}>{t("installStore.back")}</Button>}
+                  </Show>
+                </div>
+              </div>)}
             </Show>
 
             <div classList={{ "iv-decision": isInstall() && (Boolean(reviewedPlanRunId()) || current().status === "waiting_approval"), "iv-execution-contents": true }}>
@@ -1122,37 +1167,11 @@ export default function InstallExecution(props: Props) {
 
             <Show
               when={
-                isApplyRun(current().type) &&
-                !failed() &&
-                !readinessFailure() &&
-                !readinessPaused() &&
-                readinessState() !== "activation_failed"
-              }
-            >
-              <div class="iv-status" role="status" aria-live="polite">
-                <Spinner size={18} />
-                <div>
-                  <strong>
-                    {current().status === "succeeded"
-                      ? t("installStore.finalizing")
-                      : t(copy().applying)}
-                  </strong>
-                  <span>
-                    {current().status === "succeeded"
-                      ? t("installStore.finalizingHint")
-                      : t(copy().applyingHint)}
-                  </span>
-                </div>
-              </div>
-            </Show>
-
-            <Show
-              when={
                 current().type === "apply" &&
                 (readinessFailure() || readinessPaused())
               }
             >
-              <div class="iv-error" role="alert">
+              {placeStatus(<div class="iv-error" role="alert">
                 <AlertCircle size={18} aria-hidden="true" />
                 <div>
                   <strong>{t(readinessPaused() ? "installStore.readinessPaused" : "installStore.readinessFailed")}</strong>
@@ -1188,11 +1207,11 @@ export default function InstallExecution(props: Props) {
                     </Button>
                   </div>
                 </div>
-              </div>
+              </div>)}
             </Show>
 
             <Show when={failed()}>
-              <div class="iv-error" role="alert">
+              {placeStatus(<div class="iv-error" role="alert">
                 <strong>{t(copy().failed)}</strong>
                 <p>{runFailureHint(current().errorCode)}</p>
                 <div class="iv-action-row">
@@ -1230,7 +1249,7 @@ export default function InstallExecution(props: Props) {
                   </Button>
                   {closeButton()}
                 </div>
-              </div>
+              </div>)}
               <Show when={!applyRequiresRecovery() && current().status === "failed" && isAppRemovalRun(current().type) && current().id} keyed>
                 {(runId) => props.uninstallConnectionRecovery?.(runId, "failed")}
               </Show>
@@ -1261,7 +1280,7 @@ export default function InstallExecution(props: Props) {
           `true` and rendered an empty alert. */}
       <Show when={runLatest() && !readinessFailure() && error()}>
         {(message) => (
-          <div class="iv-error" role="alert">
+          placeStatus(<div class="iv-error" role="alert">
             <AlertCircle size={18} aria-hidden="true" />
             <p>{message()}</p>
             {/* An Apply whose outcome is unknown is held — never retried from
@@ -1273,7 +1292,7 @@ export default function InstallExecution(props: Props) {
                 {t("common.retry")}
               </Button>
             </Show>
-          </div>
+          </div>)
         )}
       </Show>
       <Show when={refusedConnectionPlan()} keyed>

@@ -85,10 +85,13 @@
 /* Fallback for a direct/first load of a lazy route (no previous page to keep
    visible during the transition). */
 .route-loading {
+  min-height: 8rem;
+}
+.route-loading p {
   display: flex;
   align-items: center;
-  justify-content: center;
-  min-height: 40vh;
+  gap: var(--tg-s-2);
+  margin: var(--tg-s-3) 0;
   color: var(--tg-fg-subtle);
 }
 @media (prefers-reduced-motion: reduce) {

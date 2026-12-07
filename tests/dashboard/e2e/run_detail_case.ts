@@ -21,6 +21,52 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
   test.describe("App-owned Run details", () => {
     test.skip(mode !== "portable", "isolated app Run fixture only");
 
+    test("a running Plan distinguishes pending counts from recorded zero", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const id = "run_plan_pending_counts";
+      const runPath = `/api/v1/runs/${id}`;
+      const run = {
+        id, capsuleId: "cap_repository_office", workspaceId: "ws_alpha", type: "plan",
+        status: "running", createdBy: "portable-e2e", createdAt: "2026-11-30T00:00:00.000Z",
+      };
+      let recorded = false;
+      let readStatus = 200;
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() !== "GET" && path.startsWith("/api/v1/")) writes.push(path);
+      });
+      await page.route(`**${runPath}`, (route) => {
+        if (readStatus !== 200) {
+          return route.fulfill({ status: readStatus, json: { error: "fixture_read_unavailable" } });
+        }
+        return route.fulfill({
+          json: { run: recorded ? { ...run, summary: { add: 0, change: 0, destroy: 0 } } : run },
+        });
+      });
+      await page.route(`**${runPath}/logs`, (route) => route.fulfill({ json: { diagnostics: [], auditEvents: [] } }));
+      await page.route(`**${runPath}/stream`, (route) => route.fulfill({ contentType: "text/event-stream", body: "" }));
+      await page.goto(`/runs/${id}`);
+      const counts = page.locator(".wa-change-stat strong");
+      const pending = page.getByText("Waiting for change counts.", { exact: true });
+      await expect(pending).toBeVisible();
+      await expect(counts).toHaveCount(0);
+
+      recorded = true;
+      await returnToRunTab(page);
+      await expect(counts).toHaveText(["0", "0", "0"]);
+      await expect(pending).toHaveCount(0);
+      readStatus = 503;
+      await returnToRunTab(page);
+      await expect(page.getByText(/showing the last loaded state/)).toBeVisible();
+      await expect(counts).toHaveText(["0", "0", "0"]);
+      readStatus = 403;
+      await returnToRunTab(page);
+      await expect(page.getByRole("heading", { name: "You don't have access to this run" })).toBeVisible();
+      await expect(counts).toHaveCount(0);
+      expect(writes).toEqual([]);
+    });
+
     test("group member wording and exact return survive navigation, then a denied refresh retires the group", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const groupId = "rg_member_return_fixture";

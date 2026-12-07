@@ -121,7 +121,7 @@ describe("i18n dictionaries", () => {
     expect(ja["installStore.applyWait.connections"]).toBe("接続を選ぶと確認できます");
     expect(ja["installStore.applyWait.settings"]).toBe("必須の設定を入力してください");
     expect(ja["installStore.applyWait.checking"]).toBe("確認しています…");
-    expect(ja["installStore.progress.reading"]).toBe("準備中…");
+    expect(ja["installStore.progress.reading"]).toBe("アプリの準備中…");
     expect(ja["installStore.progress.planning"]).toBe("変更を確認中…");
     expect(ja["installStore.progress.replanning"]).toBe("変更を確認中…");
   });

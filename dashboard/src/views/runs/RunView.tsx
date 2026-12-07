@@ -899,19 +899,19 @@ function Inner(props: { readonly session: SessionRecord }) {
     changeCountsForRun(runLatest(), logData()?.auditEvents ?? []),
   );
   // `run.summary` is optional on the wire — when the backend recorded neither
-  // a summary nor log-parsable change items, changeCounts() is an all-zero
-  // FALLBACK, not a fact. The destructive gate and the completed-run changes
-  // card must both distinguish "0 changes" from "unknown".
-  const changeCountsKnown = createMemo(() => {
-    if (run.error) return false;
-    return changeCountsKnownForRun(runLatest(), logData()?.auditEvents ?? []);
-  });
+  // a summary nor log-parsable change items, changeCounts() defaults to zero.
+  // Keep the last recorded counts on a transient read failure. Approval still
+  // requires a current read.
+  const changeCountsRecorded = createMemo(() =>
+    changeCountsKnownForRun(runLatest(), logData()?.auditEvents ?? []),
+  );
+  const changeCountsKnown = () => !run.error && changeCountsRecorded();
   // A destroy plan that reports 削除0 is not a recorded fact — a removal
   // deletes resources by definition, so the backend simply did not record the
   // counts. Treat all-zero destroy counts as UNKNOWN so the honest 記録なし
   // shows instead of contradicting the destructive warning with 作成0/変更0/削除0.
   const changeCountsTrustworthy = createMemo(() => {
-    if (!changeCountsKnown()) return false;
+    if (!changeCountsRecorded()) return false;
     const r = runLatest();
     if (
       (r?.type === "destroy_plan" || r?.type === "destroy_apply") &&
@@ -2152,7 +2152,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                   )}
                 </Show>
 
-                {/* ===== changes (counts always, lists folded). Read-only
+                {/* ===== changes (recorded counts, lists folded). Read-only
                     preparation runs (確認 / 取得) never change resources —
                     an all-zero strip there is noise, so it renders only for
                     plan/apply-family runs. ===== */}
@@ -2175,21 +2175,16 @@ function Inner(props: { readonly session: SessionRecord }) {
                           : "run.changes.title",
                       )}
                     />
-                    {/* Honest zero: a settled run with neither a backend
-                        summary nor log-derived items must say "no record",
-                        never 作成0/変更0/削除0 (live-verified false zeros on a
-                        real apply). A destroy reporting 削除0 is likewise not a
-                        fact (see changeCountsTrustworthy) — it must not sit next
-                        to the "既存リソースの削除が含まれます" warning. While the log
-                        refetch is in flight the strip stays (record may arrive). */}
+                    {/* Report recorded counts, including zero. Until the read
+                        settles, distinguish a pending count from no record. */}
                     <Show
-                      when={
-                        changeCountsTrustworthy() ||
-                        !isTerminalRunStatus(r().status) ||
-                        logs.loading
-                      }
+                      when={changeCountsTrustworthy()}
                       fallback={
-                        <p class="muted">{t("run.changes.noRecord")}</p>
+                        <p class="muted">
+                          {t(!isTerminalRunStatus(r().status) || logs.loading
+                            ? "run.changes.pending"
+                            : "run.changes.noRecord")}
+                        </p>
                       }
                     >
                       <div class="wa-change-strip">

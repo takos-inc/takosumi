@@ -169,7 +169,7 @@ export default function UserMenu() {
               class="user-menu-lang-btn"
               classList={{ active: locale() === "ja" }}
               aria-pressed={locale() === "ja"}
-              onClick={() => setLocale("ja")}
+              onClick={() => void setLocale("ja")}
             >
               日本語
             </button>
@@ -178,7 +178,7 @@ export default function UserMenu() {
               class="user-menu-lang-btn"
               classList={{ active: locale() === "en" }}
               aria-pressed={locale() === "en"}
-              onClick={() => setLocale("en")}
+              onClick={() => void setLocale("en")}
             >
               English
             </button>

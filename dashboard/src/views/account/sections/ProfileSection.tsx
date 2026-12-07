@@ -1,5 +1,5 @@
 /** Profile, browser preferences, and the current device's sign-out. */
-import { createResource, createSignal, For, Show, type JSX } from "solid-js";
+import { createResource, createSignal, For, Show, Suspense, type JSX } from "solid-js";
 import { useNavigate } from "@solidjs/router";
 import { ExternalLink } from "lucide-solid";
 import { readSharedAccountProfile, signOutSession, type SessionRecord } from "../lib/session.ts";
@@ -24,6 +24,7 @@ import {
 } from "../../../lib/platform-contributions.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
+import { readyOrUndefined } from "../../../lib/resource-read.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
 
 const THEME_LABEL_KEY: Record<ThemePreference, MessageKey> = {
@@ -63,7 +64,7 @@ export default function ProfileSection(props: {
   );
   const profile = () => sharedAccount ? sharedProfile() : props.session;
   const accountPages = () =>
-    platformContributionsForSlot(contributions(), "navigation.manage");
+    platformContributionsForSlot(readyOrUndefined(contributions), "navigation.manage");
 
   const registerThisDevice = () => {
     try {
@@ -111,16 +112,18 @@ export default function ProfileSection(props: {
   return (
     <div class="acct-stack acct-profile">
       <section class="tg-settings-section" aria-label={t("account.profile.title")}>
-        <dl class="tg-settings-group tg-settings-values">
-          <For each={identityRows()}>
-            {(item) => (
-              <div class="tg-settings-row">
-                <dt class="tg-settings-label">{item.label}</dt>
-                <dd class="tg-settings-value">{item.value}</dd>
-              </div>
-            )}
-          </For>
-        </dl>
+        <Suspense fallback={<p class="tg-settings-note" role="status">{t("common.loading")}</p>}>
+          <dl class="tg-settings-group tg-settings-values">
+            <For each={identityRows()}>
+              {(item) => (
+                <div class="tg-settings-row">
+                  <dt class="tg-settings-label">{item.label}</dt>
+                  <dd class="tg-settings-value">{item.value}</dd>
+                </div>
+              )}
+            </For>
+          </dl>
+        </Suspense>
         <p class="tg-settings-note">{t("account.profile.nameHint")}</p>
       </section>
 
@@ -136,9 +139,16 @@ export default function ProfileSection(props: {
               name="language"
               class="tg-settings-select"
               aria-label={t("account.language.title")}
+              value={locale()}
               onChange={(event) => {
+                const select = event.currentTarget;
                 const language = event.currentTarget.value;
-                if (language === "ja" || language === "en") setLocale(language);
+                select.value = locale();
+                if (language === "ja" || language === "en") {
+                  void setLocale(language).then((applied) => {
+                    if (!applied) select.value = locale();
+                  });
+                }
               }}
             >
               <option value="ja" lang="ja" selected={locale() === "ja"}>日本語</option>

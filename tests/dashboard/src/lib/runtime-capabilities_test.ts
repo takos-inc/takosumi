@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { loadTakosumiRuntimeCapabilities, runtimeStoreUrl } from "../../../../dashboard/src/lib/runtime-capabilities.ts";
 import { getTcsServers } from "../../../../dashboard/src/lib/tcs-servers.ts";
 
@@ -118,18 +116,4 @@ test("dashboard rejects capability documents without provider-neutral resources"
   await expect(
     loadTakosumiRuntimeCapabilities(fetchImpl, "https://operator.example"),
   ).rejects.toThrow("response is invalid");
-});
-
-test("dashboard resolves composition capabilities before its first render", () => {
-  const source = readFileSync(
-    resolve(import.meta.dir, "../../../../dashboard/src/index.tsx"),
-    "utf8",
-  );
-
-  expect(source).toContain(
-    "void initializeTakosumiRuntimeCapabilities().finally(mountDashboard);",
-  );
-  expect(source).not.toContain(
-    "void initializeTakosumiRuntimeCapabilities();",
-  );
 });

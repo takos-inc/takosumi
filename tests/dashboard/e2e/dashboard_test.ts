@@ -1533,7 +1533,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === "/api/v1/apps") appReads++;
     });
-    await page.route("**/.well-known/takosumi", async (route) => {
+    await page.route("**/api/v1/capabilities", async (route) => {
       await discovery;
       await route.continue();
     });
@@ -1543,6 +1543,8 @@ test.describe("Takosumi dashboard browser surface", () => {
     try {
       await page.goto("/", { waitUntil: "domcontentloaded" });
       await downloads;
+      await expect(page.locator("#dashboard-boot-loading")).toBeVisible();
+      await expect(page.getByRole("navigation")).toHaveCount(0);
       expect(appReads).toBe(0);
     } finally {
       release();
@@ -1685,9 +1687,29 @@ test.describe("Takosumi dashboard browser surface", () => {
       localStorage.setItem("tg_lang", "en");
       localStorage.setItem("tcs.stores", JSON.stringify(["https://store.example.test"]));
     });
-    await page.route("https://store.example.test/**", (route) => route.fulfill({ status: 503 }));
+    let catalogReadable = false;
+    const releaseCatalog = Promise.withResolvers<void>();
+    await page.route("https://store.example.test/**", async (route) => {
+      await releaseCatalog.promise;
+      return route.fulfill(catalogReadable ? { json: { items: [] } } : { status: 503 });
+    });
     await page.goto("/new");
-    await expect(page.getByText("The store could not be reached.")).toBeVisible();
+    const catalog = page.getByRole("region", { name: "Find apps" });
+    const catalogStatus = catalog.getByRole("status");
+    const directGit = page.getByRole("link", { name: "Install from Git", exact: true });
+    try {
+      await expect(catalogStatus.filter({ hasText: "Loading…" })).toHaveCount(1);
+      await expect(directGit).toBeVisible();
+    } finally {
+      releaseCatalog.resolve();
+    }
+    await expect(catalog.locator(".tcs-empty")).toContainText("The store could not be reached.");
+    await expect(catalogStatus.filter({ hasText: "The store could not be reached." })).toHaveCount(1);
+    await expect(catalogStatus.filter({ hasText: "No matching apps" })).toHaveCount(0);
+    await expect(directGit).toBeVisible();
+    catalogReadable = true;
+    await catalog.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(catalogStatus.filter({ hasText: "No matching apps" })).toHaveCount(1);
     await page.getByRole("link", { name: "Install from Git", exact: true }).click();
     await expect(page).toHaveURL(/\/new\?entry=git$/u);
     await page.getByRole("textbox", { name: /Git URL/u }).fill("https://github.com/example/direct-service.git");

@@ -48,6 +48,32 @@ The existing app icons and Takosumi brand remain unchanged.
 - Button labels name the outcome. Copy supports a real decision, state or recovery;
   do not fill empty space with reassurance or implementation explanations.
 
+## Waiting during everyday use
+
+Home should let people tap a ready app as soon as its icon appears. In the Store,
+keep the current search and results available when someone opens a listing and
+comes back. In app management, activity, connections and account settings, keep
+the page title and navigation in place while a section loads. On refresh, retain
+the last confirmed value when the session and permissions still allow it.
+Put retry on the section that failed.
+
+An install has one recognizable place on the app detail screen. Keep the app's
+artwork and name there throughout these steps.
+
+| What has happened | What the person should see and be able to do |
+| --- | --- |
+| The install request has been sent | Immediate feedback that the request is being sent. A second tap cannot submit it again. |
+| The service is preparing the install | The current step advances when the service reports a change. Offer a way back to the same attempt once it has a saved identity. |
+| The service needs a decision | Show the settings, permissions, cost or changes that need review, with an explicit action to continue. |
+| The install is running | Show the app and the current operation together, within the first phone screen. Indeterminate motion is sufficient when the service cannot measure remaining work. |
+| Progress cannot be read | Explain what could not be checked. Retry reads the saved attempt. Submitting a new install or applying again requires a separate decision. |
+| The app is ready | Offer **Open** when a launch destination is available. Apps without a launch screen lead to their management page. |
+
+Measure cold arrival, return visits and input-to-visible-response separately.
+For a long-running operation, record both the time to first feedback and the
+time the service takes to finish. Keep the viewport, CPU, network and fixture
+data the same when comparing builds.
+
 ## Verification
 
 Verify desktop and 320/375/414/768 px, Japanese/English, dark/light, keyboard,

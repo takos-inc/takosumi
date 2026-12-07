@@ -338,8 +338,10 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   const storeChoices = createMemo(() => agg().status.map((st) => st.base));
 
-  // One reachable store plus one unreachable one = a silently-incomplete grid.
-  // Extracted so the visible notice and its persistent live region share it.
+  const loadFailed = createMemo(() =>
+    !agg().loading && agg().status.length > 0 && agg().status.every((status) => !status.ok)
+  );
+  // The visible notice and its persistent live region share this state.
   const partialOutage = createMemo(
     () =>
       !agg().loading &&
@@ -377,6 +379,18 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       )
       .map((listing) => listingForActiveStore(listing));
   });
+  const catalogAnnouncement = () => {
+    if (!catalogStarted()) return "";
+    const state = agg();
+    if (state.loading) return s("loadingAnnounce", props.locale);
+    if (loadFailed()) return s("loadFailed", props.locale);
+    const count = displayed().length;
+    if (count > 0) return s("resultsAnnounce", props.locale).replace("{n}", String(count));
+    if (state.status.length === 0) return s("noStore", props.locale);
+    // The separate outage announcement explains that results are incomplete.
+    if (partialOutage()) return "";
+    return s(state.done ? "none" : "noneUnfetched", props.locale);
+  };
 
   const listingKey = (listing: AggregatedTcsListing) =>
     JSON.stringify([listing.primaryServer, listing.id, tcsListingIdentity(listing.source)]);
@@ -567,14 +581,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       {/* Persistently-mounted polite live region: search / sort / load
           outcomes are otherwise conveyed only by the grid repainting. */}
       <p class="sr-only" role="status" aria-live="polite">
-        {agg().loading
-          ? s("loadingAnnounce", props.locale)
-          : displayed().length === 0
-            ? s("none", props.locale)
-            : s("resultsAnnounce", props.locale).replace(
-                "{n}",
-                String(displayed().length),
-              )}
+        {catalogAnnouncement()}
       </p>
 
       <div
@@ -721,11 +728,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         when={displayed().length > 0}
         fallback={
           <Show
-            when={
-              !agg().loading &&
-              agg().status.length > 0 &&
-              agg().status.every((st) => !st.ok)
-            }
+            when={loadFailed()}
             fallback={
               <Show
                 when={agg().loading}
