@@ -229,9 +229,11 @@ export const ja = {
   "installStore.confirmHint":
     "削除または明示承認が必要な変更を含みます。内容を確認してください。",
   "installStore.confirm": "変更内容を確認しました",
+  "installStore.costChecking": "料金の目安を確認中…",
   "installStore.runDetails": "技術的な詳細",
   "installStore.installing": "インストール中",
   "installStore.installingHint": "状況は自動で更新されます。このまま待てます。",
+  "installStore.installAcceptedHint": "この画面を離れても続きます。",
   "installStore.startingApply": "インストールの開始を確認中",
   "installStore.startingApplyHint": "開始の応答を待っています。この画面で続けて確認できます。",
   "installStore.checkingSavedApp": "保存済みのアプリ状態を確認中",

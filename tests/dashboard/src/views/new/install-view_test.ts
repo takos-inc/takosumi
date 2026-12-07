@@ -67,6 +67,29 @@ describe("attempt-driven install page", () => {
     expect(controller).not.toContain("ensureWorkspace");
   });
 
+  test("the Store Get action arms only the clicked exact listing and waits for its SPA history commit", () => {
+    const store = between(view, "function StorePage(", "// --- One app, not installed yet");
+    expect(store).toContain("const prepare = (listing: TcsListing)");
+    expect(store).toContain("const modulePath = listing.source.path;");
+    expect(store).toContain("if (!base || !listing.id || !modulePath)");
+    expect(store).toContain("pendingStorePreparation = {");
+    expect(store).toContain("navigate(target);");
+    expect(store).toContain("hasStoreReceipt");
+    expect(store).toContain("readStoreInstallReceipts(key).length > 0");
+    const quickPreparation = between(view, "// A Store card click can enter ordinary review preparation directly", "const readCompletionScreen = async");
+    expect(quickPreparation).toContain("route !== intent.route");
+    expect(quickPreparation).toContain("browserOwnsInstallHistoryEntry(location)");
+    expect(quickPreparation).toContain("historyCommitWaited");
+    expect(quickPreparation).toContain("props.principalId !== intent.principalId");
+    expect(quickPreparation).toContain("props.accountId !== intent.accountId");
+    expect(quickPreparation).toContain("workspaceId !== intent.workspaceId");
+    expect(quickPreparation).toContain("!intent.sessionIsCurrent()");
+    expect(quickPreparation).toContain("details.verifiedModulePath !== intent.modulePath");
+    expect(quickPreparation).toContain("installed.complete !== true");
+    expect(quickPreparation).toContain("readStoreInstallReceipts(selection.key).length > 0");
+    expect(quickPreparation).toContain("clearIntent();\n    install();");
+  });
+
   test("nothing applies from the page: the review's explicit click is the only apply", () => {
     for (const source of pageSources) {
       expect(source).not.toContain("createApplyRun");

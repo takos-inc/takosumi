@@ -219,9 +219,11 @@ export const en: Record<keyof typeof ja, string> = {
   "installStore.confirmHint":
     "These changes include a deletion or another change that needs your confirmation.",
   "installStore.confirm": "I reviewed these changes",
+  "installStore.costChecking": "Checking the cost…",
   "installStore.runDetails": "Technical details",
   "installStore.installing": "Installing",
   "installStore.installingHint": "This page updates automatically. You can wait here while the app installs.",
+  "installStore.installAcceptedHint": "Installation continues if you close this tab.",
   "installStore.startingApply": "Checking that installation started",
   "installStore.startingApplyHint": "Waiting for the start response. You can keep this page open.",
   "installStore.checkingSavedApp": "Checking the saved app state",

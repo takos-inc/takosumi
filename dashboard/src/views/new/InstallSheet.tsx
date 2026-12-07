@@ -270,7 +270,7 @@ function PlanPreview(props: { readonly attempt: InstallAttempt }) {
   return (
     <section class="iv-execution" data-testid="install-plan-preview" data-apply-block={block() ?? ""} aria-label={t("installStore.reviewTitle")}>
 
-      <div class="iv-decision">
+      <div class="iv-preparing-actions">
         <Show when={!props.attempt.view().progress ? block() : undefined}>
           {(reason) => (
             <p class="iv-apply-reason" role="status" id={APPLY_REASON_ID} data-testid="install-apply-reason">
@@ -278,9 +278,7 @@ function PlanPreview(props: { readonly attempt: InstallAttempt }) {
             </p>
           )}
         </Show>
-        <div class="iv-action-row">
-          <StopButton attempt={props.attempt} />
-        </div>
+        <StopButton attempt={props.attempt} />
       </div>
       <details class="iv-disclosure iv-resource-disclosure" data-testid="install-planned-resources" ref={(element) => revealWhen(element, () => props.attempt.sheet()?.resources.some((resource) => !resource.allowed))}>
         <summary>{t("installStore.resourceDetails")}<ChevronDown size={16} aria-hidden="true" /></summary>

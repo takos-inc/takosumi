@@ -93,6 +93,22 @@ function storeHandoff(search: string): { readonly base: string; readonly listing
 /** The most recent selection lets its page render while the detail is read. */
 let pickedListing: TcsListing | undefined;
 
+interface StorePreparationIntent {
+  readonly route: string;
+  readonly base: string;
+  readonly listingId: string;
+  readonly sourceIdentity: string;
+  readonly modulePath: string;
+  readonly principalId: string;
+  readonly accountId: string;
+  readonly workspaceId?: string;
+  readonly sessionIsCurrent: () => boolean;
+}
+
+// A direct Store action may start review preparation only in this document.
+// URLs, reloads, history restores, and copied links cannot arm this intent.
+let pendingStorePreparation: StorePreparationIntent | undefined;
+
 type StoreHandoff = NonNullable<ReturnType<typeof storeHandoff>>;
 
 interface StoreListingRead {
@@ -250,6 +266,8 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
       <StorePage
         catalogCache={catalogCache}
         rejectedInstallLink={hasInstallPrefillParams(withoutInstallContext(location.search))}
+        principalId={props.principalId}
+        accountId={props.accountId}
       />
     }>
       <Match when={legacyCapsuleLocator(location.search)}>
@@ -274,8 +292,18 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
 function StorePage(props: {
   readonly rejectedInstallLink: boolean;
   readonly catalogCache: StoreCatalogCache;
+  readonly principalId: string;
+  readonly accountId: string;
 }) {
   const navigate = useNavigate();
+  const [installedApps] = createResource(
+    () => ({
+      principalId: props.principalId,
+      accountId: props.accountId,
+      workspaceId: currentWorkspaceId() || undefined,
+    }),
+    ({ workspaceId }) => listInstalledApps(workspaceId),
+  );
   createEffect(() => {
     setDocumentTitle(t("installStore.title"));
   });
@@ -283,6 +311,46 @@ function StorePage(props: {
   const choose = (listing: TcsListing) => {
     pickedListing = listing;
     navigate(`/new?${buildNewQuery(listing)}`);
+  };
+  const prepare = (listing: TcsListing) => {
+    const base = storeBase(listing.primaryServer);
+    const modulePath = listing.source.path;
+    let sourceIdentity: string;
+    try {
+      sourceIdentity = tcsListingIdentity(listing.source);
+    } catch {
+      choose(listing);
+      return;
+    }
+    if (!base || !listing.id || !modulePath) {
+      choose(listing);
+      return;
+    }
+    const target = `/new?${buildNewQuery(listing)}`;
+    pendingStorePreparation = {
+      route: target,
+      base,
+      listingId: listing.id,
+      sourceIdentity,
+      modulePath,
+      principalId: props.principalId,
+      accountId: props.accountId,
+      workspaceId: currentWorkspaceId() || undefined,
+      sessionIsCurrent: currentSessionCheck(),
+    };
+    pickedListing = listing;
+    navigate(target);
+  };
+  const hasStoreReceipt = (listing: TcsListing) => {
+    const base = storeBase(listing.primaryServer);
+    const modulePath = listing.source.path;
+    if (!base || !listing.id || !modulePath) return false;
+    const key = storeInstallReceiptKey(
+      [props.principalId, props.accountId, currentWorkspaceId() || undefined],
+      { base, listingId: listing.id },
+      { url: normalizeInstallConfigSourceUrl(listing.source.url), modulePath, ref: "" },
+    );
+    return readStoreInstallReceipts(key).length > 0;
   };
   return (
     <div class="iv-page iv-browse-page">
@@ -299,7 +367,11 @@ function StorePage(props: {
         <StoreBrowser
           locale={locale()}
           catalogCache={props.catalogCache}
-          onConfigure={choose}
+          installedApps={readyOrUndefined(installedApps)?.installedApps}
+          installedAppsLoading={installedApps.loading}
+          installedAppsComplete={installedApps.state === "ready" && installedApps()?.complete === true}
+          hasStoreReceipt={hasStoreReceipt}
+          onConfigure={prepare}
           onSelectListing={choose}
           showSourceControls={true}
           showSortControl={true}
@@ -362,6 +434,12 @@ function GitInstallPage(props: { readonly principalId: string; readonly accountI
 function AppInstallPage(props: { readonly principalId: string; readonly accountId: string }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const candidateRoute = `${location.pathname}${location.search}`;
+  const entryStorePreparation = pendingStorePreparation;
+  const storePreparation = entryStorePreparation?.route === candidateRoute
+    ? entryStorePreparation
+    : undefined;
+  if (entryStorePreparation && !storePreparation) pendingStorePreparation = undefined;
   const attemptId = createMemo(() => installAttemptId(location.search));
   const handoff = createMemo(() => appHandoffFromSearch(location.search));
   const prefill = createMemo(() => parseInstallPrefill(withoutInstallContext(location.search)));
@@ -393,9 +471,16 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     setCompleted(undefined);
   };
   createEffect(on(attemptId, clearCompletion, { defer: true }));
+  const [historyCommitCheck, setHistoryCommitCheck] = createSignal(0);
+  let historyCommitTimer: ReturnType<typeof setTimeout> | undefined;
+  let historyCommitWaited = false;
   onCleanup(() => {
     disposed = true;
+    if (historyCommitTimer !== undefined) clearTimeout(historyCommitTimer);
     completionRead?.abort();
+    if (storePreparation && pendingStorePreparation === storePreparation) {
+      pendingStorePreparation = undefined;
+    }
   });
 
   /** Where to land once the attempt is gone: the same app, never a new start. */
@@ -719,6 +804,88 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
       if (startingStoreSelection === selection) startingStoreSelection = undefined;
     });
   };
+
+  // A Store card click can enter ordinary review preparation directly, but
+  // only after the exact listing and actor-scoped installation state are
+  // verified. The intent exists in memory for this route entry only.
+  createEffect(() => {
+    historyCommitCheck();
+    const intent = storePreparation;
+    if (!intent || pendingStorePreparation !== intent) return;
+    const clearIntent = () => {
+      if (pendingStorePreparation === intent) pendingStorePreparation = undefined;
+    };
+    const route = `${location.pathname}${location.search}`;
+    const workspaceId = currentWorkspaceId() || undefined;
+    if (route !== intent.route) {
+      clearIntent();
+      return;
+    }
+    // Solid Router can mount the new route before pushState updates the browser
+    // address. Let that navigation commit land before treating this as a
+    // non-owned (direct or restored) route.
+    if (!browserOwnsInstallHistoryEntry(location)) {
+      if (!historyCommitWaited && historyCommitTimer === undefined) {
+        historyCommitWaited = true;
+        historyCommitTimer = setTimeout(() => {
+          historyCommitTimer = undefined;
+          setHistoryCommitCheck((value) => value + 1);
+        }, 0);
+      } else if (historyCommitWaited && historyCommitTimer === undefined) {
+        clearIntent();
+      }
+      return;
+    }
+    if (props.principalId !== intent.principalId || props.accountId !== intent.accountId ||
+      workspaceId !== intent.workspaceId || !intent.sessionIsCurrent()) {
+      clearIntent();
+      return;
+    }
+    const selectedListing = store();
+    if (!selectedListing || !fromStore() || attemptId()) {
+      clearIntent();
+      return;
+    }
+    if (listing.loading || installedApps.loading) return;
+    if (listing.error || installedApps.error || listing.state !== "ready") {
+      clearIntent();
+      return;
+    }
+    const details = resolvedListing();
+    if (!details?.verifiedModulePath || !listed() ||
+      selectedListing.base !== intent.base || selectedListing.listingId !== intent.listingId ||
+      tcsListingIdentity(details.listing.source) !== intent.sourceIdentity ||
+      details.verifiedModulePath !== intent.modulePath ||
+      normalizeInstallConfigSourceUrl(details.listing.source.url) !==
+        normalizeInstallConfigSourceUrl(gitUrl())) {
+      clearIntent();
+      return;
+    }
+    const installed = installedApps();
+    if (!installed || installed.complete !== true || existingApps().length > 0) {
+      clearIntent();
+      return;
+    }
+    const selection = storeResumeSelection();
+    if (!selection) {
+      clearIntent();
+      return;
+    }
+    if (resume.loading || resume.state === "unresolved") return;
+    if (resume.error || resumableAttempts().length > 0 ||
+      readStoreInstallReceipts(selection.key).length > 0) {
+      clearIntent();
+      return;
+    }
+    if (ref().trim() || candidateModulePath() !== intent.modulePath ||
+      choosingStoreConfiguration() || selectedSourceAuth() || sourceMismatch() ||
+      attempt.view().stage !== "candidate" || !canStartInstall() || attempt.mutating()) {
+      clearIntent();
+      return;
+    }
+    clearIntent();
+    install();
+  });
 
   const readCompletionScreen = async (target: InstallCompletionTarget, tries: number) => {
     const ownsTarget = () => {

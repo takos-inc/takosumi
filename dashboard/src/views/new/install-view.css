@@ -273,6 +273,15 @@
 .iv-decision .iv-start-hint, .iv-decision .iv-sheet-block > .iv-muted, .iv-decision .iv-review-warning { margin: 0; }
 .iv-decision .iv-sheet-block { gap: var(--tg-s-1); }
 .iv-decision .iv-resource-disclosure > summary { padding-inline: 0; }
+.iv-decision-ordinary { border: 0; padding: 0; background: transparent; gap: var(--tg-s-2); }
+.iv-decision-ordinary .iv-action-row > .tg-btn-ghost { width: auto; align-self: center; color: var(--tg-fg-muted); }
+.iv-cost-fact { min-width: 0; }
+.iv-cost-fact > .iv-muted { margin: 0; line-height: 1.5; }
+.iv-cost-fact .wa-cost:not(.wa-cost-blocked) { margin: 0; padding: 0; border: 0; background: transparent; }
+.iv-cost-fact .wa-cost-line { margin: 0; line-height: 1.5; }
+.iv-preparing-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--tg-s-3); }
+.iv-preparing-actions .iv-apply-reason { flex: 1; }
+@media (max-width: 39.99rem) { .iv-preparing-actions { align-items: stretch; flex-direction: column; } }
 .iv-app-about { margin-top: var(--tg-s-2); }
 .iv-configure-page .iv-execution > .iv-resource-disclosure + .iv-resource-disclosure { margin-top: calc(-1 * var(--tg-s-3)); }
 .iv-configure-page .iv-advanced.iv-resource-disclosure { padding-top: 0; }

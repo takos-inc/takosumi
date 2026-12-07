@@ -14,7 +14,7 @@ import {
 import { observeInstallMutationDispatches } from "./traffic-monitor.ts";
 
 type BaseFixture = { readonly mutations: string[] };
-type CostFixture = "not_applicable" | "rated_zero" | "unrated" | "unavailable";
+type CostFixture = "not_applicable" | "rated_zero" | "estimated" | "unrated" | "unavailable";
 const capId = "cap_provider_destination_e2e";
 const sourceId = "src_provider_destination_e2e";
 const planId = "run_provider_plan_e2e";
@@ -220,7 +220,9 @@ async function detailFixture(
       if (cost === "unavailable") return route.fulfill({ status: 503, json: { error: "fixture_cost_unavailable" } });
       return route.fulfill({ json: { cost: {
         runId: path.split("/").at(-2), billingMode: cost === "not_applicable" ? "disabled" : "showback",
-        estimatedUsdMicros: 0, ratingStatus: cost === "rated_zero" ? "rated" : cost, blocked: false, reasons: [],
+        estimatedUsdMicros: cost === "estimated" ? 12_500_000 : 0,
+        ratingStatus: cost === "rated_zero" || cost === "estimated" ? "rated" : cost,
+        blocked: false, reasons: [],
       } } });
     }
     if (path === `/api/v1/runs/${planId}` || path.startsWith("/api/v1/runs/run_retry_fixture_") && !path.endsWith("/stream") && !path.endsWith("/logs")) return route.fulfill({ json: { run: { ...plan(), id: path.split("/").at(-1) } } });
@@ -1867,7 +1869,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(page.getByTestId("install-optional-settings").locator("input").first()).not.toBeVisible();
       await expect(review.getByTestId("install-plan-resources")).not.toBeVisible();
       await expect(review.getByTestId("install-plan-cost")).toBeVisible();
-      await expect(review.locator('.iv-change-counts[aria-label="Changes"]')).toBeVisible();
+      await expect(review.locator('.iv-change-counts[aria-label="Changes"]')).not.toBeVisible();
       for (const width of [320, 375, 414, 768]) {
         await page.setViewportSize({ width, height: 900 });
         await expectNoHorizontalOverflow(page, `default install at ${width}px`);
@@ -1880,6 +1882,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await details.locator(":scope > summary").focus();
       await page.keyboard.press("Enter");
       await expect(review.getByTestId("install-plan-resources")).toBeVisible();
+      await expect(review.locator('.iv-change-counts[aria-label="Changes"]')).toBeVisible();
       expect(f.mutations).not.toContain(applyMutation);
       await expandDetails(page, "install-customization");
       await expandDetails(page, "install-version-choice");
@@ -1992,7 +1995,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
 
       const progress = page.getByTestId("install-apply-progress");
       await expect(progress).toBeVisible();
-      await expect(progress).toContainText("This page updates automatically");
+      await expect(progress).toContainText("Installation continues if you close this tab.");
       await expect(page.getByTestId("install-app-header").getByRole("heading", { name: "cloudflare-service" })).toBeVisible();
       await expect(installSheet(page)).toHaveAttribute("data-apply-started", "true");
       const savedSettings = page.getByTestId("install-saved-settings");
@@ -2015,6 +2018,27 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(page.getByRole("button", { name: "Retry installation", exact: true })).toBeVisible();
       await page.screenshot({ path: test.info().outputPath("install-wait-failed-375.png") });
       expect(fixture.mutations.filter((mutation) => mutation === applyMutation)).toHaveLength(1);
+    });
+    test("a ready and accepted install stays compact in Japanese at 375px", async ({ page }) => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      const fixture = await detailFixture(page, base, false, false, "not_applicable");
+      await page.goto(sourceUrl);
+      await openInstallSheet(page);
+      const review = await waitForPlan(page);
+      await page.getByRole("button", { name: "User menu", exact: true }).click();
+      await page.getByRole("button", { name: "日本語", exact: true }).click();
+      await page.getByRole("button", { name: "User menu", exact: true }).click();
+      const install = review.getByRole("button", { name: "インストール", exact: true });
+      await expect(install).toBeVisible();
+      await expect(review.getByTestId("install-plan-cost")).toContainText("クラウドの利用料がかかる場合があります");
+      await expect(review.getByTestId("install-resource-details").getByRole("definition")).not.toBeVisible();
+      await expect(review.getByRole("checkbox")).toHaveCount(0);
+      await expectNoHorizontalOverflow(page, "ready install in Japanese at 375px");
+      await page.screenshot({ path: test.info().outputPath("install-ready-ja-375.png") });
+      await install.click();
+      await expect.poll(() => fixture.mutations.filter((mutation) => mutation === applyMutation).length).toBe(1);
+      await expect(page.getByTestId("install-apply-progress")).toContainText("画面を離れても続きます");
+      await page.screenshot({ path: test.info().outputPath("install-running-ja-375.png") });
     });
     test("an installed app offers Open without a Workspace selection or selector", async ({ page }) => {
       const fixture = await detailFixture(page, base, false, false, "not_applicable", { workspaceId: "" });
@@ -2453,7 +2477,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         expect(f.mutations.some((mutation) => mutation.endsWith("/apply"))).toBe(false);
       });
     }
-    for (const cost of ["rated_zero", "not_applicable", "unrated", "unavailable"] as const) {
+    for (const cost of ["rated_zero", "estimated", "not_applicable", "unrated", "unavailable"] as const) {
       test(`review exposes planned resources and the ${cost} cost before the Install click`, async ({ page }) => {
         if (cost === "rated_zero") await page.clock.install();
         const f = await detailFixture(page, base, false, false, cost);
@@ -2473,6 +2497,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(costBlock).toHaveAccessibleName("Cost estimate");
         const expectedCost = {
           rated_zero: "The estimate is $0.00.",
+          estimated: "Estimated cost: ~$12.50",
           not_applicable: "No estimate. Cloud usage charges may apply.",
           unrated: "Usage measured; no price policy is configured.",
           unavailable: "Could not load costs. Check pricing with the connected cloud.",

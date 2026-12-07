@@ -850,6 +850,10 @@ export default function InstallExecution(props: Props) {
       ? t("installStore.costRatedZero", { amount: formatUsdMicros(0) })
       : t("installStore.costNotApplicable");
   };
+  const costIsBlocked = () => {
+    const state = costState();
+    return state && state.kind !== "unavailable" && state.cost.blocked;
+  };
 
   const [discarding, setDiscarding] = createSignal(false);
   const discard = async () => {
@@ -946,7 +950,7 @@ export default function InstallExecution(props: Props) {
     <details class="iv-disclosure iv-resource-disclosure" data-testid="install-resource-details"
       open={!isInstall() || destructive() || (summary()?.change ?? 0) > 0}>
       <summary>{t("installStore.resourceDetails")}<ChevronDown size={16} aria-hidden="true" /></summary>
-      <Show when={!isInstall() && isReviewRun(current().type)}>{changeCounts()}</Show>
+      <Show when={isReviewRun(current().type)}>{changeCounts()}</Show>
       <Show when={reviewedPlanRunId()}>
         <section data-testid="install-plan-resources">
           <PlanResourceList resources={current().planResources ?? []} sortByAction />
@@ -1034,7 +1038,7 @@ export default function InstallExecution(props: Props) {
                 <Spinner size={18} decorative />
                 <div>
                   <strong>{current().status === "succeeded" ? t("installStore.finalizing") : t(copy().applying)}</strong>
-                  <span>{current().status === "succeeded" ? t("installStore.finalizingHint") : t(copy().applyingHint)}</span>
+                  <span>{isInstall() ? t("installStore.installAcceptedHint") : current().status === "succeeded" ? t("installStore.finalizingHint") : t(copy().applyingHint)}</span>
                   <Show when={isInstall() && props.leaveHref}>
                     {(href) => <Button variant="ghost" href={href()}>{t("installStore.back")}</Button>}
                   </Show>
@@ -1042,21 +1046,22 @@ export default function InstallExecution(props: Props) {
               </div>)}
             </Show>
 
-            <div classList={{ "iv-decision": isInstall() && (Boolean(reviewedPlanRunId()) || current().status === "waiting_approval"), "iv-execution-contents": true }}>
+            <div classList={{
+              "iv-decision": isInstall() && (Boolean(reviewedPlanRunId()) || current().status === "waiting_approval"),
+              "iv-decision-ordinary": isInstall() && planReady() && !destructive() && !costIsBlocked(),
+              "iv-execution-contents": true,
+            }}>
               <Show when={isInstall() && isReviewRun(current().type)}>
                 {props.installTarget}
-                {changeCounts()}
               </Show>
               <Show when={reviewedPlanRunId()}>
-                <section class="iv-sheet-block" data-testid="install-plan-cost" aria-labelledby="iv-cost-title">
+                <section classList={{ "iv-cost-fact": isInstall(), "iv-sheet-block": !isInstall() }} data-testid="install-plan-cost" aria-labelledby="iv-cost-title">
                   <h3 classList={{ "iv-visually-hidden": isInstall() }} id="iv-cost-title">{t("installStore.costTitle")}</h3>
-                  <Show when={costState()} fallback={<Spinner size={16} />}>
+                  <Show when={costState()} fallback={isInstall() ? <p class="iv-muted">{t("installStore.costChecking")}</p> : <Spinner size={16} />}>
                     {(state) => (
                       <>
                         <CostSummary state={state()} />
-                        <Show when={costLine(state())}>
-                          {(line) => <p class="iv-muted">{line()}</p>}
-                        </Show>
+                        <Show when={costLine(state())}>{(line) => <p class="iv-muted">{line()}</p>}</Show>
                       </>
                     )}
                   </Show>

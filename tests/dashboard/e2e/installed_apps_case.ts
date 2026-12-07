@@ -212,6 +212,47 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(h.errors).toEqual([]);
     });
 
+    test("a Store card opens details or prepares one install with Get", async ({ page }) => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      const h = await fixture(page, []);
+      await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,
+        (route) => route.fulfill({ json: listing }));
+      const title = page.getByRole("button", { name: "共有オフィス", exact: true });
+      await page.goto("/new");
+      await title.click();
+      const manualSetup = page.getByRole("button", { name: "設定を確認", exact: true });
+      await expect(manualSetup).toBeEnabled();
+      const detailUrl = page.url();
+      expect(h.mutations).toEqual([]);
+
+      await page.goBack();
+      const get = page.getByRole("button", { name: "入手: 共有オフィス", exact: true });
+      await expect(get).toBeVisible();
+      await get.click();
+      await expect(page).toHaveURL((url) => Boolean(url.searchParams.get("installPlan")));
+      expect(h.attempts.log.creates).toHaveLength(1);
+      expect(h.mutations.some((path) => /\/(apply|approve)$/u.test(path))).toBe(false);
+
+      await page.goto(detailUrl);
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("共有オフィス");
+      await page.goto("/new");
+      await expect(page.getByRole("button", { name: "状況を見る: 共有オフィス", exact: true })).toBeVisible();
+      expect(h.attempts.log.creates).toHaveLength(1);
+      expect(h.mutations.some((path) => /\/(apply|approve)$/u.test(path))).toBe(false);
+      expect(h.errors).toEqual([]);
+    });
+
+    test("Get leaves the choice on screen when the Store cannot verify its listing", async ({ page }) => {
+      const h = await fixture(page, []);
+      await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,
+        (route) => route.fulfill({ status: 503, json: {} }));
+      await page.goto("/new");
+      await page.getByRole("button", { name: "入手: 共有オフィス", exact: true }).click();
+      await expect(page.getByRole("button", { name: "ストアの詳細を再読み込み" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "設定を確認", exact: true })).toBeEnabled();
+      expect(h.mutations).toEqual([]);
+    });
+
     test("shows one installed app in Store and incoming Git links before starting another", async ({ page }) => {
       const h = await fixture(page, [app("cap_repository_office", "office-personal")]);
       await page.goto("/new");

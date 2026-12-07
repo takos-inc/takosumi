@@ -30,9 +30,9 @@ The existing app icons and Takosumi brand remain unchanged.
 
 ## Interaction and copy
 
-- From an app detail, standard install takes two primary actions: start setup,
-  then explicitly install the reviewed changes. Reading and planning advance
-  automatically. Required inputs are visible in the same setup surface.
+- Select a Store app’s name to read about it, or choose **Get** to go straight
+  to its installation. Ask for missing settings on that screen. Once the
+  changes are ready, **Install** starts the work.
 - A configuration selection updates the choice once; it does not require another
   confirmation. Only declared defaults or unique valid candidates are preselected.
   Keep latest distinct from an explicitly selected or resumed pinned version.
@@ -59,6 +59,14 @@ Put retry on the section that failed.
 
 An install has one recognizable place on the app detail screen. Keep the app's
 artwork and name there throughout these steps.
+
+Place the estimated cost beside **Install**. If the service cannot give an
+estimate, say so there. Keep resource counts and logs under details for an
+ordinary installation. Show consequential changes and required approvals
+where the person decides. This applies to each installation individually.
+
+Once the service accepts the install, the person can close the tab. Returning
+to the same app shows its status without submitting another request.
 
 | What has happened | What the person should see and be able to do |
 | --- | --- |

@@ -44,7 +44,6 @@ describe("StoreBrowser install UI", () => {
       "OpenTofu",
       "Terraform",
       "リポジトリ",
-      "入手",
     ]) {
       expect(table).not.toContain(banned);
     }
@@ -113,13 +112,18 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("tcs-badge");
     expect(storeBrowserSource).not.toContain("showKindFilters");
     expect(storeBrowserSource).not.toContain("localListings");
-    // App-store vocabulary and posture: the card action reads 追加 — the one
-    // verb, pinned above — and the grid uses the quiet variant so a page of
-    // apps is not a page of primary buttons. The filled accent is reserved for
-    // the detail drawer.
+    // Catalog rows offer one compact action. Details remain read-only; Get is
+    // available only after the installed-app projection is known and the
+    // listing pins an exact source path. Existing/unknown states route to the
+    // listing details instead of presenting a second install control.
     expect(storeBrowserSource).toContain('"tcs-btn tcs-install"');
-    expect(storeBrowserSource).toContain("installButton(listing(), true)");
-    expect(storeBrowserSource).toContain("installButton(listing)");
+    expect(storeBrowserSource).toContain('get: { ja: "入手", en: "Get" }');
+    expect(storeBrowserSource).toContain("const storeCardAction = (listing: AggregatedTcsListing)");
+    expect(storeBrowserSource).toContain("if (!listing.source.path || props.installedAppsComplete !== true)");
+    expect(storeBrowserSource).toContain("props.hasStoreReceipt?.(listing)");
+    expect(storeBrowserSource).toContain("return getButton(listing);");
+    expect(storeBrowserSource).toContain("when={!props.onSelectListing}");
+    expect(storeBrowserSource).toContain("<div class=\"tcs-card-actions\">{installButton(listing)}</div>");
     expect(storeBrowserSource).toContain('data-testid="store-installed-unknown"');
     expect(storeBrowserSource).toContain('props.installedAppsComplete === false');
     expect(storeBrowserSource).toContain('data-testid="store-installed-loading"');
@@ -154,6 +158,10 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserCss).toContain("@media (max-width: 520px)");
     expect(storeBrowserCss).toContain("grid-template-columns: 1fr");
     expect(storeBrowserCss).toContain("width: 100%");
+    expect(storeBrowserCss).toContain(".tcs-page-list .tcs-card-actions .tcs-btn");
+    expect(storeBrowserCss).toContain("min-width: 96px");
+    expect(storeBrowserCss).toContain("min-height: 44px");
+    expect(storeBrowserCss).toContain("z-index: 1");
   });
 
   test("the Store tab is store-driven, not a hardcoded template list", () => {
