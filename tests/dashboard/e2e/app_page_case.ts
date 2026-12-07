@@ -1946,10 +1946,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
 
       await showAppOverview(page);
       await openAppPane(page, "version");
-      await expect(primary).toHaveClass(/tg-btn-secondary/u);
+      await expect(open).toHaveClass(/tg-btn-secondary/u);
       await expect(app.getByTestId("app-current-version")).toHaveText("main · 0123456");
       await showAppOverview(page);
-      await expect(primary).toHaveClass(/tg-btn-primary/u);
+      await expect(open).toHaveClass(/tg-btn-primary/u);
       await expect(app.getByTestId("app-version")).not.toBeVisible();
 
       // Several screens: the declared primary opens from the button, every
@@ -3046,10 +3046,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await settings.getByTestId("app-review").getByRole("button", { name: "Cancel", exact: true }).click();
 
       expect(errors).toEqual([]);
-      // The only failed request is the Apply whose outcome the fixture lost.
+      // Only the lost Apply response and the deliberately refused settings draft failed.
       expect(traffic.failures.map(({ kind, url, status }) => ({ kind, path: new URL(url).pathname, status }))).toEqual([
-        { kind: "response", path: "/api/v1/capsules/cap_keep_a/configuration-plans", status: 422 },
         { kind: "response", path: "/api/v1/runs/run_rev_plan_3/apply", status: 503 },
+        { kind: "response", path: "/api/v1/capsules/cap_keep_a/configuration-plans", status: 422 },
       ]);
     });
 
