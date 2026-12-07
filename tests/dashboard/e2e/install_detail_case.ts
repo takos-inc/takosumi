@@ -3420,10 +3420,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const appPage = page.getByTestId("app-page");
       const section = await openUninstall(page);
       // The grace period shows before anything is scheduled.
-      await section.getByRole("button", { name: "Schedule removal in 7 days", exact: true }).click();
+      await section.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
       expect(f.mutations.some((m) => m.startsWith("DELETE"))).toBe(false);
-      await section.getByRole("button", { name: "Schedule removal in 7 days", exact: true }).click();
+      await section.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Schedule removal", exact: true }).click();
       await expect(appPage).toHaveAttribute("data-app-state", "uninstall_scheduled");
       await page.reload(); await expect(appPage).toHaveAttribute("data-app-state", "uninstall_scheduled");
@@ -3457,7 +3457,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto(`/apps/${capId}`);
       const section = await openUninstall(page);
-      await section.getByRole("button", { name: "Schedule removal in 7 days", exact: true }).click();
+      await section.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
       const receipt = page.waitForResponse((response) => response.request().method() === "DELETE" &&
         new URL(response.url()).pathname === `/api/v1/capsules/${capId}`);
       await page.getByRole("dialog").getByRole("button", { name: "Schedule removal", exact: true }).click();
@@ -3495,7 +3495,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto(`/apps/${capId}`);
       const section = await openUninstall(page);
-      await section.getByRole("button", { name: "Schedule removal in 7 days", exact: true }).click();
+      await section.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Schedule removal", exact: true }).click();
       await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-state", "uninstall_scheduled");
       await page.getByTestId("app-section-back").click();
@@ -3532,7 +3532,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           await page.getByTestId("app-section-back").click();
         }
         const restoredSection = await openUninstall(page);
-        await expect(restoredSection.getByRole("button", { name: "Schedule removal in 7 days", exact: true })).toBeEnabled();
+        await expect(restoredSection.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true })).toBeEnabled();
         expect(f.mutations).toEqual([`DELETE /api/v1/capsules/${capId}`, `POST ${cancelUninstallPath}`]);
       } finally {
         await heldHistory?.abort("failed").catch(() => undefined);
@@ -3551,7 +3551,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto(`/apps/${capId}`);
       const section = await openUninstall(page);
-      await section.getByRole("button", { name: "Schedule removal in 7 days", exact: true }).click();
+      await section.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Schedule removal", exact: true }).click();
       await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-state", "uninstall_scheduled");
       await expect(page.getByTestId("app-uninstall-recovery")).toBeVisible();
@@ -3594,7 +3594,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       try {
         await page.goto(`/apps/${capId}`);
         const section = await openUninstall(page);
-        await section.getByRole("button", { name: "Schedule removal in 7 days", exact: true }).click();
+        await section.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
         await page.getByRole("dialog").getByRole("button", { name: "Schedule removal", exact: true }).click();
         await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-state", "uninstall_scheduled");
         await page.getByTestId("app-section-back").click();
@@ -3644,7 +3644,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       try {
         await page.goto(`/apps/${capId}`);
         const section = await openUninstall(page);
-        await section.getByRole("button", { name: "Schedule removal in 7 days", exact: true }).click();
+        await section.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
         holdNextProbe = true;
         await page.getByRole("dialog").getByRole("button", { name: "Schedule removal", exact: true }).click();
         await expect.poll(() => Boolean(heldProbe)).toBe(true);
@@ -3699,7 +3699,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       });
       await page.goto(`/apps/${capId}`);
       const section = await openUninstall(page);
-      await section.getByRole("button", { name: "Schedule removal in 7 days", exact: true }).click();
+      await section.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Schedule removal", exact: true }).click();
       if (stalled) {
         await expect.poll(() => f.capsule().uninstall?.phase).toBe("scheduled");
@@ -3763,7 +3763,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       } } }));
       await page.goto(`/apps/${capId}`);
       const section = await openUninstall(page);
-      await section.getByRole("button", { name: "Schedule removal in 7 days", exact: true }).click();
+      await section.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Schedule removal", exact: true }).click();
       const appPage = page.getByTestId("app-page");
       await expect(appPage).toHaveAttribute("data-app-state", "uninstall_scheduled");
@@ -3855,7 +3855,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(`/new?capsule=${capId}`);
       const section = await openUninstall(page);
       await expect(section).not.toContainText("Linked apps");
-      await section.getByRole("button", { name: "Schedule removal in 7 days", exact: true }).click();
+      await section.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
       await expect(page.getByRole("dialog")).not.toContainText("Dependent app");
       await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
