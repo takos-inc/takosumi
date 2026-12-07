@@ -282,6 +282,10 @@ function connectionRows(page: Page): Locator {
 }
 
 async function expandDetails(page: Page, testId: string) {
+  const savedSettings = page.getByTestId("install-saved-settings");
+  if (await savedSettings.count() && !(await savedSettings.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await savedSettings.locator(":scope > summary").click();
+  }
   const details = page.getByTestId(testId);
   if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
     await details.locator(":scope > summary").click();
@@ -612,7 +616,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await page.goto(sourceUrl);
         await openInstallSheet(page);
         if (completion === "fallback GET") {
-          await expect(planReview(page).getByRole("alert")).toBeVisible();
+          await expect(page.getByTestId("install-live-status").getByRole("alert")).toBeVisible();
           expect(streamRequests).toEqual([]);
           await advanceInstallRunPoll(page, runPath);
           await expect.poll(() => streamRequests, { timeout: 5_000 }).toEqual(["GET"]);
@@ -804,7 +808,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
             await expect(page.locator("html")).toHaveAttribute("data-install-run-refusal-headers", String(denied));
             await page.clock.fastForward(30_000);
           }
-          await expect(review.getByRole("alert")).toBeVisible();
+          await expect(page.getByTestId("install-live-status").getByRole("alert")).toBeVisible();
           await expect(action).toHaveCount(0);
           await expect(planDetails).toHaveCount(0);
           await expect(logs).toHaveCount(0);
@@ -1567,7 +1571,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByRole("button", { name: "Review settings", exact: true }).click();
       // Preparation shows its progress on the same screen and offers no Apply.
       const progress = installSheet(page).getByTestId("install-progress");
-      await expect(progress).toHaveText("Preparing…");
+      await expect(progress).toHaveText("Preparing this app…");
       await expect(page).toHaveURL(/[?&]installPlan=gip_[0-9a-f]{16}/u);
       await expect(planPreview(page).getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
       await expect(page.getByTestId("install-apply-reason")).toHaveCount(0);
@@ -1975,6 +1979,43 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations.filter((m) => m === attemptPost)).toHaveLength(1);
       expect(errors).toEqual([]);
     });
+    test("a running install stays identifiable and updates above its locked settings", async ({ page }) => {
+      await page.clock.install();
+      await page.setViewportSize({ width: 375, height: 812 });
+      const fixture = await detailFixture(page, base);
+      await page.goto(sourceUrl);
+      await openInstallSheet(page);
+      const review = await waitForPlan(page);
+      await expect(page.getByTestId("install-apply-progress")).toHaveCount(0);
+      await review.getByRole("button", { name: "Install", exact: true }).click();
+      await expect.poll(() => fixture.mutations.filter((mutation) => mutation === applyMutation).length).toBe(1);
+
+      const progress = page.getByTestId("install-apply-progress");
+      await expect(progress).toBeVisible();
+      await expect(progress).toContainText("This page updates automatically");
+      await expect(page.getByTestId("install-app-header").getByRole("heading", { name: "cloudflare-service" })).toBeVisible();
+      await expect(installSheet(page)).toHaveAttribute("data-apply-started", "true");
+      const savedSettings = page.getByTestId("install-saved-settings");
+      await expect(savedSettings).toHaveAttribute("data-apply-active", "true");
+      await expect(savedSettings).not.toHaveAttribute("open", "");
+      const progressPosition = await documentPosition(progress);
+      const settingsPosition = await documentPosition(savedSettings);
+      expect(progressPosition.y).toBeLessThan(480);
+      expect(progressPosition.y).toBeLessThan(settingsPosition.y);
+      await expectNoHorizontalOverflow(page, "running install at 375px");
+      await page.screenshot({ path: test.info().outputPath("install-wait-running-375.png") });
+
+      await page.reload();
+      await expect(progress).toBeVisible();
+      await expect(page.getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
+      fixture.fail(true);
+      await advanceInstallRunPoll(page, `/api/v1/runs/${applyId}`);
+      await expect(progress).toHaveCount(0);
+      await expect(review.locator("#iv-review-title")).toHaveText("The app could not be installed");
+      await expect(page.getByRole("button", { name: "Retry installation", exact: true })).toBeVisible();
+      await page.screenshot({ path: test.info().outputPath("install-wait-failed-375.png") });
+      expect(fixture.mutations.filter((mutation) => mutation === applyMutation)).toHaveLength(1);
+    });
     test("an installed app offers Open without a Workspace selection or selector", async ({ page }) => {
       const fixture = await detailFixture(page, base, false, false, "not_applicable", { workspaceId: "" });
       await page.addInitScript(() => localStorage.removeItem("takosumi.currentWorkspaceId"));
@@ -2012,7 +2053,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         // Otherwise its successful Apply can read screens during navigation.
         if (outcome === "needs attention") {
           fixture.fail(true);
-          await expect(review.getByRole("button", { name: "Retry installation", exact: true })).toBeVisible();
+          await expect(page.getByTestId("install-live-status").getByRole("button", { name: "Retry installation", exact: true })).toBeVisible();
         } else {
           fixture.finish();
           await expect(page.getByTestId("install-complete").getByRole("link", { name: "Open", exact: true }))
@@ -2455,7 +2496,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         expect(f.mutations).not.toContain(applyMutation);
         await planReview(page).getByRole("button", { name: "Install", exact: true }).click();
         await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
-        await expect(planReview(page).getByRole("status").filter({ hasText: "Installing" })).toBeVisible();
+        await expect(page.getByTestId("install-apply-progress")).toBeVisible();
         expect(f.mutations.filter((m) => m === applyMutation)).toHaveLength(1);
         expect(errors).toEqual([]);
       });
@@ -2597,7 +2638,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const f = await detailFixture(page, base, false, false, "not_applicable", { roundsPerPhase: 1_000 });
       await page.goto(sourceUrl);
       await page.getByRole("button", { name: "Review settings", exact: true }).click();
-      await expect(installSheet(page).getByTestId("install-progress")).toHaveText("Preparing…");
+      await expect(installSheet(page).getByTestId("install-progress")).toHaveText("Preparing this app…");
       await expect.poll(() => f.attempts.log.reconciles).toBeGreaterThan(0);
       await planPreview(page).getByRole("button", { name: "Stop installing", exact: true }).click();
       await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
@@ -3011,12 +3052,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const review = await waitForPlan(page);
       await expect(installSheet(page).getByTestId("install-app-name")).toBeEnabled();
       await review.getByRole("button", { name: "Install", exact: true }).click();
-      await expect(review.getByRole("alert")).toContainText("We couldn't confirm the result.");
+      await expect(page.getByTestId("install-live-status").getByRole("alert")).toContainText("We couldn't confirm the result.");
       expect(applyPosts).toBe(1);
       // A reload first holds the outer sheet too, then follows the exact accepted Apply.
       pendingRead = new Promise<void>((resolve) => { releaseRead = resolve; });
       await page.reload();
-      await expect(page.getByTestId("install-review")).toBeVisible();
+      await expect(page.getByTestId("install-review")).toHaveCount(1);
+      const reading = page.getByTestId("install-review-reading");
+      await expect(reading).toBeVisible();
+      expect((await documentPosition(reading)).y).toBeLessThan((await documentPosition(page.getByTestId("install-saved-settings"))).y);
       await expandDetails(page, "install-customization");
       await expect(installSheet(page).getByTestId("install-app-name")).toBeDisabled();
       await expect(installSheet(page).getByTestId("install-review-edit")).toBeDisabled();
@@ -3242,20 +3286,20 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       f.fail(scenario === "partial" || scenario === "concurrent");
       f.failRetry(true);
       const review = planReview(page);
-      await expect(review.getByRole("button", { name: "Retry installation", exact: true })).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId("install-live-status").getByRole("button", { name: "Retry installation", exact: true })).toBeVisible({ timeout: 15_000 });
       if (scenario === "superseded") f.problem("active");
       const beforeRetry = [...f.mutations];
-      await review.getByRole("button", { name: "Retry installation", exact: true }).click();
-      const details = review.getByRole("link", { name: "Technical details", exact: true });
+      await page.getByTestId("install-live-status").getByRole("button", { name: "Retry installation", exact: true }).click();
+      const details = page.getByTestId("install-live-status").getByRole("link", { name: "Technical details", exact: true });
       if (scenario === "superseded") {
-        await expect(review.getByRole("alert").filter({ hasText: "Another change was applied first" })).toBeVisible();
+        await expect(page.getByTestId("install-live-status").getByRole("alert").filter({ hasText: "Another change was applied first" })).toBeVisible();
         await expect(details).toHaveAttribute("href", `/runs/${applyId}`);
         expect(f.mutations).toEqual(beforeRetry);
         expect(retryRequests).toEqual([]);
         return;
       }
       if (scenario === "concurrent") {
-        await expect(review.getByRole("alert").filter({ hasText: "The check result is out of date" })).toBeVisible();
+        await expect(page.getByTestId("install-live-status").getByRole("alert").filter({ hasText: "The check result is out of date" })).toBeVisible();
         await expect(details).toHaveAttribute("href", `/runs/${applyId}`);
         expect(retryRequests.map(({ path }) => path)).toEqual([rollbackPath]);
         expect(f.mutations).toEqual(beforeRetry);
@@ -3307,7 +3351,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await review.getByRole("button", { name: "Install", exact: true }).click();
         await expect.poll(() => f.mutations.filter((m) => m === applyMutation).length).toBe(1);
         f.fail(true);
-        await review.getByRole("button", { name: "Retry installation", exact: true }).click();
+        await page.getByTestId("install-live-status").getByRole("button", { name: "Retry installation", exact: true }).click();
         await expect.poll(() => planPosts).toBe(1);
         const current = new URL(page.url());
         const next = sourceUrl.replaceAll("cloudflare-service", "other-service");
@@ -3369,7 +3413,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(install).toBeEnabled();
       sessionUnavailable = true;
       await install.press("Enter");
-      await expect(review.getByRole("alert")).toContainText("Couldn't load. Please try again in a moment.");
+      await expect(page.getByTestId("install-live-status").getByRole("alert")).toContainText("Couldn't load. Please try again in a moment.");
       await expect(install).toBeEnabled();
       expect(unavailableReads).toBeGreaterThan(0);
       expect(f.mutations.filter((entry) => entry === applyMutation)).toEqual([]);
@@ -3387,7 +3431,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(posts).toBe(0);
       await review.getByRole("button", { name: "Install", exact: true }).click();
       await expect(review.getByRole("button", { name: "Install", exact: true })).toBeDisabled();
-      const recovery = review.getByRole("alert");
+      const recovery = page.getByTestId("install-live-status").getByRole("alert");
       await expect(recovery).toContainText("We couldn't confirm the result.");
       await recovery.getByRole("button", { name: "Retry", exact: true }).click();
       await expect(recovery.getByRole("button", { name: "Retry", exact: true })).toBeEnabled();

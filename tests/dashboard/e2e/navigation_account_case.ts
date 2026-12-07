@@ -515,7 +515,20 @@ export function registerNavigationAccountCases(mode: string): void {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
       const fixture = await accountFixture(page);
       await page.setViewportSize(DESKTOP);
-      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      let releaseConnections!: () => void;
+      const held = new Promise<void>((resolve) => { releaseConnections = resolve; });
+      await page.route((url) => url.pathname === "/api/v1/connections", async (route) => {
+        await held;
+        await route.fallback();
+      });
+      try {
+        await page.goto("/connections", { waitUntil: "domcontentloaded" });
+        const waiting = page.locator("main [data-route-pending]");
+        await expect(waiting.getByRole("heading", { name: "接続", level: 1 })).toBeVisible();
+        await expect(waiting.getByRole("status")).toHaveText("読み込み中…");
+      } finally {
+        releaseConnections();
+      }
       await expect(page).toHaveURL(/\/connections$/u);
       await expect(page.getByRole("heading", { name: "接続", exact: true, level: 1 })).toBeVisible();
       const direct = page.locator(".conn-details").filter({ hasText: DIRECT.displayName });
@@ -739,6 +752,11 @@ export function registerNavigationAccountCases(mode: string): void {
 
     test("Account preference selects reflect saved settings on a fresh visit", async ({ page }) => {
       const fixture = await accountFixture(page);
+      const localeAssets: string[] = [];
+      page.on("request", (request) => {
+        const asset = new URL(request.url()).pathname.split("/").at(-1);
+        if (asset && /^(?:ja|en)-[^/]+\.js$/u.test(asset)) localeAssets.push(asset);
+      });
       await page.addInitScript(() => {
         if (!localStorage.getItem("tg_lang")) localStorage.setItem("tg_lang", "en");
         if (!localStorage.getItem("tg_theme")) localStorage.setItem("tg_theme", "light");
@@ -751,6 +769,45 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(documentRoot).toHaveAttribute("data-theme", "light");
       await expect(language).toHaveValue("en");
       await expect(appearance).toHaveValue("light");
+      await expect.poll(() => localeAssets.some((asset) => asset.startsWith("en-"))).toBe(true);
+      expect(localeAssets.some((asset) => asset.startsWith("ja-"))).toBe(false);
+
+      let failedLocaleRequests = 0;
+      const japaneseAsset = /\/assets\/ja-[^/]+\.js$/u;
+      await page.route(japaneseAsset, async (route) => {
+        failedLocaleRequests++;
+        await route.abort();
+      });
+      await language.selectOption("ja");
+      await expect.poll(() => failedLocaleRequests).toBeGreaterThan(0);
+      await expect(documentRoot).toHaveAttribute("lang", "en");
+      await expect(language).toHaveValue("en");
+      expect(await page.evaluate(() => localStorage.getItem("tg_lang"))).toBe("en");
+      await page.unroute(japaneseAsset);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.locator("html")).toHaveAttribute("lang", "en");
+      await expect(language).toHaveValue("en");
+
+      let releaseJapanese!: () => void;
+      const japaneseGate = new Promise<void>((resolve) => { releaseJapanese = resolve; });
+      let heldJapaneseRequests = 0;
+      await page.route(japaneseAsset, async (route) => {
+        heldJapaneseRequests++;
+        await japaneseGate;
+        await route.continue();
+      });
+      const japaneseLoaded = page.waitForResponse((response) =>
+        new URL(response.url()).pathname.match(japaneseAsset) !== null,
+      );
+      await language.selectOption("ja");
+      await expect.poll(() => heldJapaneseRequests).toBeGreaterThan(0);
+      await expect(language).toHaveValue("en");
+      await language.selectOption("en");
+      releaseJapanese();
+      await japaneseLoaded;
+      await expect(documentRoot).toHaveAttribute("lang", "en");
+      await expect(language).toHaveValue("en");
+      await page.unroute(japaneseAsset);
 
       await language.selectOption("ja");
       await appearance.selectOption("dark");

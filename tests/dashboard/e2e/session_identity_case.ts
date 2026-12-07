@@ -86,6 +86,7 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
       const subject = "tsub_profile_fixture";
       const sharedRead = { "x-takosumi-shared-auth-read": "1" };
       const profilePath = "/api/v1/account/session/me?include=profile";
+      const heldProfile = Promise.withResolvers<void>();
       page.on("request", (request) => {
         const url = new URL(request.url());
         reads.push(url.pathname + url.search);
@@ -95,17 +96,32 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
         headers: sharedRead, json: { session: { subject }, notifications: [] },
       }));
       await page.route("**/api/v1/apps?**", (route) => route.fulfill({ headers: sharedRead, json: { apps: [] } }));
-      await page.route((url) => url.pathname + url.search === profilePath, (route) => route.fulfill({
-        json: { subject, displayName: "Profile Fixture", email: "profile@example.test" },
-      }));
+      await page.route((url) => url.pathname + url.search === profilePath, async (route) => {
+        await heldProfile.promise;
+        return route.fulfill({
+          json: { subject, displayName: "Profile Fixture", email: "profile@example.test" },
+        });
+      });
 
       await page.goto("/", { waitUntil: "domcontentloaded" });
       await expect(page.getByTestId("home-apps")).toBeVisible();
       expect(reads).not.toContain(profilePath);
-      await page.getByRole("link", { name: "Account", exact: true }).first().click();
+      const identity = page.getByRole("region", { name: "Signed in as" });
+      try {
+        await page.getByRole("link", { name: "Account", exact: true }).first().click();
+        await expect(identity.getByRole("status")).toHaveText("Loading…");
+        await expect(identity.locator(".tg-settings-values")).toHaveCount(0);
+        await expect(identity).not.toContainText("Not set");
+        await expect(page.getByRole("navigation", { name: "Account sections" }).getByRole("link", { name: "CLI & API" })).toBeVisible();
+        await page.getByRole("combobox", { name: "Appearance" }).selectOption("light");
+        await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+      } finally {
+        heldProfile.resolve();
+      }
       const profile = page.locator(".tg-settings-values");
       await expect(profile).toContainText("Profile Fixture");
       await expect(profile).toContainText("profile@example.test");
+      await expect(identity.getByRole("status")).toHaveCount(0);
       expect(reads.filter((path) => path === profilePath)).toEqual([profilePath]);
       expect(reads).not.toContain("/api/v1/account/sign-in-methods");
     });

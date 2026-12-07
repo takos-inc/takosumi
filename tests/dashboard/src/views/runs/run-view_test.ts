@@ -100,7 +100,9 @@ describe("RunView", () => {
     // "no record", never 作成0/変更0/削除0; apply-family terminal runs get the
     // past-tense heading.
     expect(source).toContain("changeCountsKnownForRun");
-    expect(source).toContain('t("run.changes.noRecord")');
+    expect(source).toContain('when={changeCountsTrustworthy()}');
+    expect(source).toContain('"run.changes.pending"');
+    expect(source).toContain('"run.changes.noRecord"');
     expect(source).toContain('"run.changes.titleDone"');
     expect(ja["run.changes.titleDone"]).toBe("変更された内容");
     expect(en["run.changes.titleDone"]).toBe("What changed");

@@ -1,11 +1,12 @@
-import { createEffect, type JSX, on, Suspense } from "solid-js";
+import { createEffect, type JSX, on, Show, Suspense } from "solid-js";
 import { useIsRouting, useLocation } from "@solidjs/router";
 import TopBar from "./TopBar.tsx";
 import MobileTabs from "./MobileTabs.tsx";
 import { ConfirmDialogRenderer } from "../../../../components/ConfirmDialogRenderer.tsx";
 import RouteErrorBoundary from "../../../../components/RouteErrorBoundary.tsx";
 import { Spinner } from "../../../../components/ui/index.ts";
-import { t } from "../../../../i18n/index.ts";
+import { t, type MessageKey } from "../../../../i18n/index.ts";
+import { GIT_INSTALL_ENTRY } from "../../../../lib/install-link.ts";
 // Dashboard design system (tokens → base → components → shell → views). Imported once
 // here so every screen wrapped in <AppShell> gets the styles even when the
 // dashboard is consumed via the in-process takos-web alias.
@@ -19,11 +20,26 @@ interface Props {
   children: JSX.Element;
 }
 
+const loadingPageTitles = new Map<string, MessageKey>([
+  ["", "nav.home"],
+  ["new", "nav.store"],
+  ["apps", "app.pageTitle"],
+  ["runs", "run.title.other"],
+  ["run-groups", "runGroup.title"],
+  ["account", "nav.account"],
+  ["connections", "nav.connections"],
+  ["notifications", "nav.notifications"],
+]);
+
 /**
  * Desktop destinations and account controls share the header. Phones use bottom tabs.
  */
 export default function AppShell(props: Props) {
   const location = useLocation();
+  const loadingPageTitle = () =>
+    location.pathname + location.search === GIT_INSTALL_ENTRY
+      ? "installStore.fromGit"
+      : loadingPageTitles.get(location.pathname.split("/")[1] ?? "");
   // True while a navigation is resolving — including the download of a lazy
   // route chunk (e.g. the heavy /new screen) and any route data. Without a
   // signal here, SolidRouter keeps the PREVIOUS page on screen during that load
@@ -102,8 +118,9 @@ export default function AppShell(props: Props) {
           <RouteErrorBoundary>
             <Suspense
               fallback={
-                <div class="route-loading">
-                  <Spinner size={22} />
+                <div class="route-loading" data-route-pending>
+                  <Show when={loadingPageTitle()}>{(key) => <h1 class="tg-page-title">{t(key())}</h1>}</Show>
+                  <p role="status"><Spinner decorative size={18} />{t("common.loading")}</p>
                 </div>
               }
             >

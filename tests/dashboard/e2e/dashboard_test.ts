@@ -659,10 +659,10 @@ test.describe("Takosumi dashboard browser surface", () => {
         page, (route) => route.fulfill({ json: { stateVersions: [] } }), undefined, errorCode,
       );
       await fixture.startApply();
-      const review = installReview(page);
-      await expect(review.getByRole("alert").filter({ hasText: unknown ? "operation's outcome is unknown" : "Check the reason and logs" })).toBeVisible();
-      await expect(review.getByRole("link", { name: "Technical details" })).toHaveAttribute("href", "/runs/run_provider_apply_e2e");
-      const retry = review.getByRole("button", { name: "Retry installation", exact: true });
+      const status = page.getByTestId("install-live-status");
+      await expect(status.getByRole("alert").filter({ hasText: unknown ? "operation's outcome is unknown" : "Check the reason and logs" })).toBeVisible();
+      await expect(status.getByRole("link", { name: "Technical details" })).toHaveAttribute("href", "/runs/run_provider_apply_e2e");
+      const retry = page.getByRole("button", { name: "Retry installation", exact: true });
       if (unknown) await expect(retry).toHaveCount(0);
       else await expect(retry).toBeVisible();
       expect(fixture.applyPosts).toHaveLength(1);
@@ -739,7 +739,7 @@ test.describe("Takosumi dashboard browser surface", () => {
       await page.clock.runFor(9_100);
       expect(await readCount()).toBe(1);
       await page.clock.runFor(21_100);
-      await expect(page.locator('.iv-execution [role="alert"]')).toContainText(
+      await expect(page.getByTestId("install-live-status").getByRole("alert")).toContainText(
         "Couldn't load this run",
       );
       expect(await readCount()).toBe(1);
@@ -750,7 +750,7 @@ test.describe("Takosumi dashboard browser surface", () => {
         }).__installRunReadProbe;
         if (probe) probe.replyStatus = "running";
       });
-      await page.locator(".iv-execution").getByRole("button", { name: "Retry" }).click();
+      await page.getByTestId("install-live-status").getByRole("button", { name: "Retry" }).click();
       await expect.poll(readCount).toBe(2);
       await page.clock.runFor(3_100);
       await expect.poll(readCount).toBe(3);
@@ -926,7 +926,7 @@ test.describe("Takosumi dashboard browser surface", () => {
       },
     );
     await fixture.startApply();
-    await expect(page.getByText("You can open the app when it is ready.")).toBeVisible();
+    await expect(page.getByTestId("install-apply-progress").getByText("Preparing to open…", { exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
     expect(activityReads.slice(0, 2)).toEqual([
       "/api/v1/capsules/cap_provider_destination_e2e/activity?limit=100",
@@ -1032,17 +1032,17 @@ test.describe("Takosumi dashboard browser surface", () => {
           writes.push(request.method());
         }
       });
-      const review = installReview(page);
-      await expect(review.getByText("You can open the app when it is ready.")).toBeVisible();
+      const status = page.getByTestId("install-live-status");
+      await expect(status.getByText("Preparing to open…", { exact: true })).toBeVisible();
       await page.clock.fastForward(31_000);
-      await expect(review.getByText("The change was applied. App readiness hasn't been confirmed yet.")).toBeVisible();
+      await expect(status.getByText("The change was applied. App readiness hasn't been confirmed yet.")).toBeVisible();
       await expect.poll(() => failures).toEqual([expect.stringMatching(/ERR_ABORTED/u)]);
-      await expect(review.getByRole("link", { name: "Technical details" })).toHaveAttribute("href", "/runs/run_provider_apply_e2e");
-      await expect(review.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
+      await expect(status.getByRole("link", { name: "Technical details" })).toHaveAttribute("href", "/runs/run_provider_apply_e2e");
+      await expect(page.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
       await page.clock.fastForward(31_000);
       expect(fixture.readinessRequests).toHaveLength(1);
 
-      await review.getByRole("button", { name: "Check again" }).click();
+      await status.getByRole("button", { name: "Check again" }).click();
       await expect(page.getByTestId("install-complete")).toBeVisible();
       expect(fixture.readinessRequests).toHaveLength(2);
       expect(fixture.applyPosts).toHaveLength(1);
@@ -1295,7 +1295,7 @@ test.describe("Takosumi dashboard browser surface", () => {
       versionsResponse(200),
       page.getByRole("button", { name: "Retry", exact: true }).click(),
     ]);
-    await expect(page.getByText("You can open the app when it is ready.")).toBeVisible();
+    await expect(page.getByTestId("install-apply-progress").getByText("Preparing to open…", { exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
     await expect.poll(() => readinessTimers.evaluate(({ scheduled }) => scheduled.refetches)).toBe(1);
     activationAction = "release_activation.succeeded";
@@ -1533,7 +1533,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === "/api/v1/apps") appReads++;
     });
-    await page.route("**/.well-known/takosumi", async (route) => {
+    await page.route("**/api/v1/capabilities", async (route) => {
       await discovery;
       await route.continue();
     });
@@ -1543,6 +1543,8 @@ test.describe("Takosumi dashboard browser surface", () => {
     try {
       await page.goto("/", { waitUntil: "domcontentloaded" });
       await downloads;
+      await expect(page.locator("#dashboard-boot-loading")).toBeVisible();
+      await expect(page.getByRole("navigation")).toHaveCount(0);
       expect(appReads).toBe(0);
     } finally {
       release();
@@ -1685,9 +1687,29 @@ test.describe("Takosumi dashboard browser surface", () => {
       localStorage.setItem("tg_lang", "en");
       localStorage.setItem("tcs.stores", JSON.stringify(["https://store.example.test"]));
     });
-    await page.route("https://store.example.test/**", (route) => route.fulfill({ status: 503 }));
+    let catalogReadable = false;
+    const releaseCatalog = Promise.withResolvers<void>();
+    await page.route("https://store.example.test/**", async (route) => {
+      await releaseCatalog.promise;
+      return route.fulfill(catalogReadable ? { json: { items: [] } } : { status: 503 });
+    });
     await page.goto("/new");
-    await expect(page.getByText("The store could not be reached.")).toBeVisible();
+    const catalog = page.getByRole("region", { name: "Find apps" });
+    const catalogStatus = catalog.getByRole("status");
+    const directGit = page.getByRole("link", { name: "Install from Git", exact: true });
+    try {
+      await expect(catalogStatus.filter({ hasText: "Loading…" })).toHaveCount(1);
+      await expect(directGit).toBeVisible();
+    } finally {
+      releaseCatalog.resolve();
+    }
+    await expect(catalog.locator(".tcs-empty")).toContainText("The store could not be reached.");
+    await expect(catalogStatus.filter({ hasText: "The store could not be reached." })).toHaveCount(1);
+    await expect(catalogStatus.filter({ hasText: "No matching apps" })).toHaveCount(0);
+    await expect(directGit).toBeVisible();
+    catalogReadable = true;
+    await catalog.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect(catalogStatus.filter({ hasText: "No matching apps" })).toHaveCount(1);
     await page.getByRole("link", { name: "Install from Git", exact: true }).click();
     await expect(page).toHaveURL(/\/new\?entry=git$/u);
     await page.getByRole("textbox", { name: /Git URL/u }).fill("https://github.com/example/direct-service.git");

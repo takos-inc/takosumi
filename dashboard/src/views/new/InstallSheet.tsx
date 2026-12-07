@@ -16,7 +16,8 @@
  * Nothing here asks for a "next" click: the attempt controller confirms a
  * complete sheet on its own and prepares the install again after a change.
  */
-import { createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, Show, Suspense, Switch, type JSX } from "solid-js";
+import { Portal } from "solid-js/web";
 import { ChevronDown, ExternalLink, PlugZap } from "lucide-solid";
 import type {
   GitInstallPlanConnectionRequirement,
@@ -140,6 +141,9 @@ function StopButton(props: { readonly attempt: InstallAttempt }) {
  */
 function ProgressLine(props: { readonly attempt: InstallAttempt }) {
   const view = () => props.attempt.view();
+  const needsInput = () => !view().progress &&
+    (view().stage === "choose_module" ||
+      (view().stage === "provide_inputs" && !view().readyToConfirm));
   const stoppedText = (kind: InstallProgress) => {
     const error = props.attempt.error();
     if (error) return error;
@@ -157,6 +161,13 @@ function ProgressLine(props: { readonly attempt: InstallAttempt }) {
   const working = (kind: InstallProgress): kind is WorkingProgress =>
     kind !== "paused" && kind !== "replanPaused" && kind !== "failed";
   return (
+    <>
+    <Show when={needsInput()}>
+      <div class="iv-progress iv-progress-needed" role="status" aria-live="polite" data-testid="install-input-needed">
+        <strong>{t("installStore.actionRequired")}</strong>
+        <span>{t("installStore.actionRequiredHint")}</span>
+      </div>
+    </Show>
     <Show when={view().progress}>
       {(kind) => (
         <div
@@ -197,6 +208,7 @@ function ProgressLine(props: { readonly attempt: InstallAttempt }) {
         </div>
       )}
     </Show>
+    </>
   );
 }
 
@@ -295,6 +307,9 @@ function PlanPreview(props: { readonly attempt: InstallAttempt }) {
 function PlanReview(props: {
   readonly attempt: InstallAttempt;
   readonly action: ReviewRun;
+  readonly fromStore: boolean;
+  readonly statusMount?: HTMLElement;
+  readonly onApplyActive: (active: boolean) => void;
   readonly onDone: (capsuleId: string) => void;
 }) {
   // The coordinator owns the saved Plan ID. Capsule-wide latest work is not
@@ -364,44 +379,53 @@ function PlanReview(props: {
     const url = parsed?.protocol === "https:" && !parsed.port && parsed.origin === value ? value : undefined;
     return { destinations: [...new Set(connections.map(({ displayName }) => displayName))], url };
   };
+  const placeStatus = (content: JSX.Element) => props.statusMount
+    ? <Portal mount={props.statusMount}>{content}</Portal>
+    : content;
   return (
     <section class="iv-plan-review" data-testid="install-review" data-apply-block={block() ?? ""}>
       <Show when={entry.error}>
-        <div class="iv-error" role="alert" data-testid="install-review-read-error">
+        {placeStatus(<div class="iv-error" role="alert" data-testid="install-review-read-error">
           <span>{friendlyError(entry.error, t).message}</span>
           <Button type="button" variant="secondary" busy={entry.loading} onClick={() => void refetch()}>{t("common.retry")}</Button>
-        </div>
+        </div>)}
       </Show>
       <Show when={!entry.error}>
       <Show
         when={!entry.loading}
-        fallback={<div class="iv-status" role="status"><Spinner size={18} decorative /><span>{t("common.loading")}</span></div>}
+        fallback={placeStatus(<div class="iv-status" role="status" data-testid="install-review-reading">
+          <Spinner size={18} decorative />
+          <div><strong>{t("installStore.checkingSavedApp")}</strong><span>{t("installStore.checkingSavedAppHint")}</span></div>
+        </div>)}
       >
         <Show when={!resolved()?.existing} fallback={
           <Show when={resolved()?.existing === "manage" ? resolved()?.app : undefined}>
             {(app) => (
-              <div class="iv-status" role="status" data-testid="install-existing-app">
+              placeStatus(<div class="iv-status" role="status" data-testid="install-existing-app">
                 <p>{t(app().state === "needs_attention"
                   ? "installStore.existingNeedsAttention"
                   : appStateSentence(app()))}</p>
                 <Button variant="primary" href={appPageHref(app().capsuleId)}>
                   {t("installStore.manageApp")}
                 </Button>
-              </div>
+              </div>)
             )}
           </Show>
         }>
           <Show when={resolved()?.verified} fallback={
-            <div class="iv-error" role="alert" data-testid="install-review-unverified">
+            placeStatus(<div class="iv-error" role="alert" data-testid="install-review-unverified">
               <p>{t("installStore.recoveryUnverifiedHint")}</p>
               <Button type="button" variant="secondary" onClick={() => void refetch()}>{t("common.retry")}</Button>
               <Show when={resolved()?.initialRunId}>{(id) =>
                 <Button href={`/runs/${encodeURIComponent(id())}`} variant="ghost">{t("installStore.runDetails")}</Button>
               }</Show>
-            </div>
+            </div>)
           }>
           <InstallExecution
             showPolicyReasons
+            leaveHref={props.fromStore ? "/new" : undefined}
+            statusMount={props.statusMount}
+            onInstallApplyActive={props.onApplyActive}
             installTarget={<Show when={committedTarget()}>{(target) => (
               <dl class="iv-install-target" data-testid="install-plan-target">
                 <Show when={target().destinations.length > 0}>
@@ -445,6 +469,8 @@ export function InstallScreen(props: {
 }) {
   let disposed = false;
   onCleanup(() => { disposed = true; });
+  const [statusMount, setStatusMount] = createSignal<HTMLElement>();
+  const [applyActive, setApplyActive] = createSignal(false);
   const attempt = () => props.attempt;
   const view = () => props.attempt.view();
   const plan = () => props.attempt.response()?.installPlan;
@@ -939,13 +965,19 @@ export function InstallScreen(props: {
       class="iv-workbench iv-sheet"
       data-testid="install-configuration"
       data-install-state={view().applyBlock ?? "review"}
+      data-apply-started={locked() ? "true" : undefined}
       aria-labelledby="iv-sheet-title"
     >
       <div class="iv-section-head iv-visually-hidden">
         <h2 id="iv-sheet-title" data-stage-heading tabindex="-1">{t("installStore.sheetTitle")}</h2>
       </div>
       <ScreenError attempt={props.attempt} />
+      <div class="iv-install-live" data-testid="install-live-status" ref={setStatusMount} />
+      <ProgressLine attempt={props.attempt} />
 
+      <details class="iv-configuration-lock" data-testid="install-saved-settings"
+        data-apply-active={applyActive() ? "true" : undefined} open={!applyActive()}>
+        <summary>{t("installStore.showInstallSettings")}<ChevronDown size={16} aria-hidden="true" /></summary>
       <div class="iv-configuration-content" id="iv-configuration-editor">
           <Show when={resubmitting()}>
             <aside class="iv-setup-note" role="status" data-testid="install-resubmit">
@@ -1137,10 +1169,10 @@ export function InstallScreen(props: {
           </details>
 
       </div>
+      </details>
 
-      <ProgressLine attempt={props.attempt} />
       <Show when={reviewAction()} fallback={<PlanPreview attempt={props.attempt} />}>
-        {(action) => <PlanReview attempt={props.attempt} action={action()} onDone={props.onDone} />}
+        {(action) => <PlanReview attempt={props.attempt} action={action()} fromStore={props.fromStore} statusMount={statusMount()} onApplyActive={setApplyActive} onDone={props.onDone} />}
       </Show>
     </section>
   );

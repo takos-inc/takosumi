@@ -260,11 +260,14 @@ function HomeAppTile(props: { readonly name: string; readonly app: HomeApp; read
 
 function LauncherSkeleton() {
   return (
-    <ul class="av-launcher" aria-hidden="true">
-      <For each={[0, 1, 2, 3, 4, 5]}>
-        {() => <li><span class="av-tile"><span class="tg-skel av-tile-skel" /><span class="tg-skel av-tile-name-skel" /></span></li>}
-      </For>
-    </ul>
+    <>
+      <span class="sr-only" role="status">{t("common.loading")}</span>
+      <ul class="av-launcher" aria-hidden="true">
+        <For each={[0, 1, 2, 3, 4, 5]}>
+          {() => <li><span class="av-tile"><span class="tg-skel av-tile-skel" /><span class="tg-skel av-tile-name-skel" /></span></li>}
+        </For>
+      </ul>
+    </>
   );
 }
 

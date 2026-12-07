@@ -88,6 +88,21 @@
 .iv-sheet { display: grid; gap: var(--tg-s-3); }
 .iv-sheet > .iv-section-head { margin-bottom: 0; }
 .iv-sheet > .iv-error { margin: 0; }
+/* Live status is portalled here from the same Run controller instance, before
+   the locked settings in both visual and assistive-technology reading order. */
+.iv-install-live:empty { display: none; }
+.iv-install-live .iv-status, .iv-install-live .iv-error { margin: 0; }
+.iv-install-live .iv-status { flex-wrap: nowrap; }
+.iv-install-live .iv-status > div { flex: 1; min-width: 0; }
+.iv-install-live .iv-status .tg-btn { margin-top: var(--tg-s-2); }
+.iv-configuration-lock { min-width: 0; }
+.iv-configuration-lock > summary { display: none; }
+.iv-configuration-lock[data-apply-active="true"] { border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); background: var(--tg-bg-elev); }
+.iv-configuration-lock[data-apply-active="true"] > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--tg-s-3); min-height: 44px; padding: var(--tg-s-2) var(--tg-s-4); color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); font-weight: 600; cursor: pointer; list-style: none; }
+.iv-configuration-lock > summary::-webkit-details-marker { display: none; }
+.iv-configuration-lock > summary:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+.iv-configuration-lock[open] > summary > svg { transform: rotate(180deg); }
+.iv-configuration-lock[data-apply-active="true"] > .iv-configuration-content { padding: var(--tg-s-3); border-top: 1px solid var(--tg-line); }
 .iv-sheet-block { display: grid; gap: var(--tg-s-3); min-width: 0; padding-top: var(--tg-s-4); border-top: 1px solid var(--tg-line); }
 .iv-sheet-block h3 { margin: 0; font-size: var(--tg-fs-lg); letter-spacing: -0.01em; }
 .iv-sheet-block > .iv-muted { margin: 0; }
@@ -115,6 +130,8 @@
    the Plan is made, and the reason the apply button waits. */
 .iv-progress { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2) var(--tg-s-3); padding: var(--tg-s-3) var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); background: var(--tg-bg-hi); font-weight: 600; }
 .iv-progress > span { min-width: 0; overflow-wrap: anywhere; }
+.iv-progress-needed { display: grid; gap: var(--tg-s-1); }
+.iv-progress-needed > span { color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); font-weight: 400; }
 .iv-progress .tg-btn { margin-left: auto; }
 .iv-sheet-block h4 { margin: 0; font-size: var(--tg-fs-base); }
 .iv-sheet > .iv-execution, .iv-plan-review { padding-top: var(--tg-s-4); border-top: 1px solid var(--tg-line); }

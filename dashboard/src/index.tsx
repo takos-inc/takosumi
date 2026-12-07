@@ -10,6 +10,7 @@ import {
 } from "@solidjs/router";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
 import { initializeTakosumiRuntimeCapabilities } from "./lib/runtime-capabilities.ts";
+import { initializeI18n } from "./i18n/index.ts";
 import { installHandoffTarget } from "./lib/app-handoff.ts";
 import { parseInstallPrefill } from "./lib/install-link.ts";
 import { resolveLegacyAppUrl } from "./lib/app-links.ts";
@@ -323,6 +324,22 @@ function mountDashboard(): void {
   );
 }
 
+function showI18nRecovery(): void {
+  const root = document.getElementById("root");
+  if (!root) return;
+  const main = document.createElement("main");
+  const heading = document.createElement("h1");
+  const message = document.createElement("p");
+  const retry = document.createElement("button");
+  heading.textContent = "言語データを読み込めません / Unable to load language data";
+  message.textContent = "再読み込みしてください。 / Reload to try again.";
+  retry.type = "button";
+  retry.textContent = "再読み込み / Reload";
+  retry.addEventListener("click", () => window.location.reload());
+  main.append(heading, message, retry);
+  root.replaceChildren(main);
+}
+
 // Fetch the Home modules alongside discovery; the router still waits for the
 // server's capabilities, and the shell still checks the session before mounting
 // private content. Other entry routes do not pay for Home's code.
@@ -334,4 +351,10 @@ if (window.location.pathname === "/") {
 // Server capabilities are composition truth for the first route too. Mounting
 // before discovery completes can permanently select an OSS fallback inside an
 // untracked list item even after the capability signal updates.
-void initializeTakosumiRuntimeCapabilities().finally(mountDashboard);
+void Promise.all([
+  initializeTakosumiRuntimeCapabilities().catch(() => {}),
+  initializeI18n(),
+]).then(([, i18nReady]) => {
+  if (i18nReady) mountDashboard();
+  else showI18nRecovery();
+}).catch(showI18nRecovery);
