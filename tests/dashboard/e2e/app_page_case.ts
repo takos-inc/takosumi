@@ -5552,22 +5552,31 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await page.setViewportSize(size);
         const tiles = page.getByTestId("home-app");
         await expect(tiles.first()).toBeVisible();
-        await expect(tiles.getByText("Yurucommu", { exact: true })).toBeVisible();
-        await expect.poll(() => tiles.evaluateAll((nodes) => nodes.length > 0 && nodes.every((tile) => {
+        const shortName = tiles.getByText("Yurucommu", { exact: true });
+        await expect(shortName).toBeVisible();
+        const shortNameFits = await shortName.evaluate((element) => {
+          const sample = element.cloneNode(true) as HTMLElement;
+          sample.style.cssText = "position:absolute; visibility:hidden; display:inline-block; width:max-content; max-width:none; white-space:nowrap";
+          element.after(sample);
+          const fits = sample.getBoundingClientRect().width <= element.getBoundingClientRect().width;
+          sample.remove();
+          return fits;
+        });
+        await expect.poll(() => tiles.evaluateAll((nodes, fits) => nodes.length > 0 && nodes.every((tile) => {
           const item = tile.getBoundingClientRect();
           const content = tile.querySelector(".av-tile-wrap")!.getBoundingClientRect();
           const name = tile.querySelector(".av-tile-name")!;
           const nameHeight = name.getBoundingClientRect().height;
           const lineHeight = Number.parseFloat(getComputedStyle(name).lineHeight);
           const parts = tile.querySelectorAll(".av-tile-icon, .av-tile-name, .av-tile-state");
-          const expectedLines = name.textContent === "Yurucommu" ? 1 : 2;
+          const expectedLines = name.textContent === "Yurucommu" && fits ? 1 : 2;
           return Math.abs(nameHeight - expectedLines * lineHeight) <= 1 &&
             content.bottom <= item.bottom + 1 && content.top >= item.top - 1 &&
             [...parts].every((part) => {
               const bounds = part.getBoundingClientRect();
               return bounds.left >= item.left - 1 && bounds.right <= item.right + 1;
             });
-        }))).toBe(true);
+        }), shortNameFits)).toBe(true);
         await expectNoHorizontalOverflow(page, "long Home names");
       }
     });

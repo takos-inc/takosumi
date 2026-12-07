@@ -66,12 +66,38 @@ export function registerInstallAuthReturnCase(mode: DashboardE2EMode): void {
       });
     });
     await page.goto("/");
-    const appSettings = page.locator(`a[href="${destination}"]`);
+    const manageToggle = page.getByTestId("home-manage-toggle");
+    await expect(manageToggle).toBeVisible();
+    await manageToggle.click();
+    await expect(manageToggle).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => {
+      const current = new URL(page.url());
+      return current.pathname === "/" && current.searchParams.get("manage") === "1";
+    }).toBe(true);
+    const appTile = page.locator('[data-testid="home-app"][data-capsule-id="cap_repository_office"]');
+    await expect(appTile).toHaveAttribute("data-home-mode", "manage");
+    const appOverview = appTile.locator("a.av-tile");
+    await expect(appOverview).toHaveAttribute("href", "/apps/cap_repository_office");
+    await appOverview.click();
+    await expect.poll(() => {
+      const current = new URL(page.url());
+      return current.pathname === "/apps/cap_repository_office" && !current.search && !current.hash;
+    }).toBe(true);
+    const appSettings = page.locator('[data-app-section-link="settings"]');
     await expect(appSettings).toBeVisible();
+    await expect(appSettings).toHaveAttribute("href", destination);
+    await appSettings.click();
+    await expect(page).toHaveURL(new URL(destination, page.url()).href);
+    const storeLink = page.locator('.sidebar-nav a[href="/new"]');
+    await expect(storeLink).toBeVisible();
+    await storeLink.click();
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/new");
     // Expire the 30-second cache while keeping the cached record's expiry in the future.
     await page.clock.setFixedTime(new Date(Date.now() + 31_000));
     sessionExpired = true;
-    await appSettings.click();
+    // Browser Back remounts this route guard in the same document, so its
+    // module-level cache is stale and the sign-in return must retain #settings.
+    await page.goBack();
     await page.waitForURL((url) => url.pathname === "/sign-in");
     expect(new URL(page.url()).searchParams.get("return")).toBe(destination);
     await expect(page).toHaveTitle("Login boundary reached");
