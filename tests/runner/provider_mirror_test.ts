@@ -54,6 +54,14 @@ test("runner provider mirror caches the pinned Takoform v1 providers from regist
   expect(config).toContain('source  = "registry.opentofu.org/takos-inc/edge"');
   expect(config).toContain('source  = "registry.opentofu.org/takos-inc/takoform"');
   expect(config).toContain('version = "= 1.0.0"');
+  const localNames = Array.from(
+    config.matchAll(/^\s{4}([^\s=]+)\s*=\s*\{/gmu),
+    (match) => match[1]!,
+  );
+  expect(localNames.length).toBeGreaterThan(0);
+  for (const name of localNames) {
+    expect(name).toMatch(/^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/u);
+  }
 });
 
 test("runner image may curate a cache without making its providers runtime defaults", async () => {
