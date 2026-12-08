@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
 import { INSTALLED_APP_PROJECTION, installedAppSourceUrl, type InstalledAppSummary } from "../../../contract/installed-apps.ts";
 import { normalizeInstallConfigSourcePath } from "../../../contract/install-configs.ts";
 import { normalizeInstallConfigSourceUrl } from "../../../contract/install-configs.ts";
-import { storeInstallReceiptKey } from "../../../dashboard/src/views/new/install-start-receipt.ts";
 import { createInstallAttemptFixture, PORTABLE_SOURCE_COMMIT } from "./fixture-data.ts";
 import type { DashboardE2EMode } from "./traffic-policy.ts";
 
@@ -131,11 +131,13 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
     test("a completed installed projection supersedes a retained Store attempt locator", async ({ page }) => {
       const installed = app("cap_repository_office", "office-personal");
       const f = await fixture(page, [installed]);
-      const receiptKey = storeInstallReceiptKey(
+      // This browser job downloads the built dashboard and installs root
+      // dependencies only. Seed the browser's local fixture from Node.
+      const storedSelection = JSON.stringify([
         ["sub_portable_e2e", "sub_portable_e2e", "ws_alpha"],
-        { base: "https://store.example.test", listingId: listing.id },
-        { url: normalizeInstallConfigSourceUrl(repository), modulePath, ref: "" },
-      );
+        "https://store.example.test", listing.id, normalizeInstallConfigSourceUrl(repository), modulePath, "",
+      ]);
+      const receiptKey = `takosumi.store-install:${createHash("sha256").update(storedSelection).digest("hex")}`;
       await page.addInitScript((key) => {
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
         localStorage.setItem(key, JSON.stringify([{
@@ -158,6 +160,26 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await expect(card.getByRole("button", { name: "管理: 共有オフィス" })).toBeVisible();
       await expect(card.getByRole("button", { name: "状況を見る: 共有オフィス" })).toHaveCount(0);
       expect(f.mutations).toEqual([]);
+    });
+
+    test("Store detail reuses one verified projection, then rechecks before creating an attempt", async ({ page }) => {
+      const f = await fixture(page, []);
+      let projectionReads = 0;
+      page.on("request", (request) => {
+        if (isInstalledProjection(new URL(request.url()))) projectionReads++;
+      });
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      await expect(card.getByRole("heading", { name: "共有オフィス" })).toBeVisible();
+      await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
+      await expect(page.getByTestId("install-start")).toBeVisible();
+      expect(projectionReads).toBe(1);
+      expect(f.mutations).toEqual([]);
+
+      await page.getByTestId("install-start").getByRole("button", { name: "設定を確認", exact: true }).click();
+      await expect.poll(() => projectionReads).toBe(2);
+      await expect.poll(() => f.mutations.filter((entry) => entry === "POST /api/v1/install-plans").length).toBe(1);
+      expect(f.errors).toEqual([]);
     });
 
     for (const detail of ["repointed", "removed"] as const) {

@@ -94,6 +94,22 @@ function storeHandoff(search: string): { readonly base: string; readonly listing
 /** The most recent selection lets its page render while the detail is read. */
 let pickedListing: TcsListing | undefined;
 
+interface StoreInstalledProjectionHandoff {
+  readonly route: string;
+  readonly base: string;
+  readonly listingId: string;
+  readonly sourceIdentity: string;
+  readonly principalId: string;
+  readonly accountId: string;
+  readonly workspaceId?: string;
+  readonly sessionIsCurrent: () => boolean;
+  readonly projection: Awaited<ReturnType<typeof listInstalledApps>>;
+}
+
+// One verified, read-only projection may cross one explicit Store -> detail
+// SPA navigation. A deep link, reload, Get action, or different actor reads.
+let pendingStoreInstalledProjection: StoreInstalledProjectionHandoff | undefined;
+
 interface StorePreparationIntent {
   readonly route: string;
   readonly base: string;
@@ -313,15 +329,42 @@ function StorePage(props: {
     }),
     ({ workspaceId }) => listInstalledApps(workspaceId),
   );
+  onCleanup(() => {
+    // A cancelled navigation must never make a later direct detail visit look
+    // like the Store click that created this one-document handoff.
+    const pending = pendingStoreInstalledProjection;
+    if (pending) setTimeout(() => {
+      if (pendingStoreInstalledProjection === pending) pendingStoreInstalledProjection = undefined;
+    }, 0);
+  });
   createEffect(() => {
     setDocumentTitle(t("installStore.title"));
   });
   // Selecting a listing reflects it into the URL, so back and share work.
   const choose = (listing: TcsListing) => {
+    const target = `/new?${buildNewQuery(listing)}`;
+    const projection = readyOrUndefined(installedApps);
+    const base = storeBase(listing.primaryServer);
+    let sourceIdentity: string | undefined;
+    try {
+      sourceIdentity = tcsListingIdentity(listing.source);
+    } catch {
+      // The destination will perform its normal source and installed reads.
+    }
+    pendingStoreInstalledProjection = projection?.complete === true &&
+      installedApps.state === "ready" && base && listing.id && sourceIdentity
+      ? {
+        route: target, base, listingId: listing.id, sourceIdentity,
+        principalId: props.principalId, accountId: props.accountId,
+        workspaceId: currentWorkspaceId() || undefined,
+        sessionIsCurrent: currentSessionCheck(), projection,
+      }
+      : undefined;
     pickedListing = listing;
-    navigate(`/new?${buildNewQuery(listing)}`);
+    navigate(target);
   };
   const prepare = (listing: TcsListing) => {
+    pendingStoreInstalledProjection = undefined;
     const base = storeBase(listing.primaryServer);
     const modulePath = listing.source.path;
     let sourceIdentity: string;
@@ -431,6 +474,7 @@ function StorePage(props: {
     }
     if (!isCurrent()) return;
     if (!uncertain && choices.size === 1) {
+      pendingStoreInstalledProjection = undefined;
       navigate([...choices][0]![1].href);
     } else if (choices.size > 0) {
       setReceiptChoices([...choices.values()]);
@@ -539,6 +583,22 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     ? entryStorePreparation
     : undefined;
   if (entryStorePreparation && !storePreparation) pendingStorePreparation = undefined;
+  const entryProjection = pendingStoreInstalledProjection;
+  pendingStoreInstalledProjection = undefined;
+  const handoffStore = storeHandoff(location.search);
+  const transferredProjection = !storePreparation && !installAttemptId(location.search) &&
+    !hasGitInstallEntry(new URLSearchParams(location.search)) &&
+    entryProjection?.route === candidateRoute &&
+    entryProjection.principalId === props.principalId &&
+    entryProjection.accountId === props.accountId &&
+    entryProjection.workspaceId === (currentWorkspaceId() || undefined) &&
+    entryProjection.sessionIsCurrent() &&
+    entryProjection.base === handoffStore?.base &&
+    entryProjection.listingId === handoffStore?.listingId &&
+    pickedListing?.id === entryProjection.listingId &&
+    storeBase(pickedListing.primaryServer) === entryProjection.base &&
+    tcsListingIdentity(pickedListing.source) === entryProjection.sourceIdentity
+      ? entryProjection : undefined;
   const attemptId = createMemo(() => installAttemptId(location.search));
   const handoff = createMemo(() => appHandoffFromSearch(location.search));
   const prefill = createMemo(() => parseInstallPrefill(withoutInstallContext(location.search)));
@@ -728,9 +788,22 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     const current = readyOrUndefined(resume);
     return current && current.key === storeResumeSelection()?.key ? current.attempts : [];
   };
+  let reuseProjectionOnce = Boolean(transferredProjection);
+  let needsFreshInstalledBeforeStart = false;
+  const [verifyingInstalled, setVerifyingInstalled] = createSignal(false);
   const [installedApps, { refetch: refetchInstalledApps }] = createResource(
     () => ({ workspaceId: currentWorkspaceId() || undefined }),
-    (scope) => listInstalledApps(scope.workspaceId),
+    (scope) => {
+      if (reuseProjectionOnce && transferredProjection?.sessionIsCurrent() &&
+        scope.workspaceId === transferredProjection.workspaceId) {
+        reuseProjectionOnce = false;
+        needsFreshInstalledBeforeStart = true;
+        return transferredProjection.projection;
+      }
+      reuseProjectionOnce = false;
+      if (scope.workspaceId !== transferredProjection?.workspaceId) needsFreshInstalledBeforeStart = false;
+      return listInstalledApps(scope.workspaceId);
+    },
   );
   const existingApps = createMemo(() => matchingInstalledApps(
     !choosingStoreConfiguration() && !installedApps.loading && !installedApps.error ? installedApps()?.installedApps ?? [] : [],
@@ -880,7 +953,29 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     (!choosingStoreConfiguration() || canChooseStoreConfiguration());
 
   const install = () => {
-    if (!canStartInstall() || attempt.mutating()) return;
+    if (!canStartInstall() || attempt.mutating() || verifyingInstalled()) return;
+    if (needsFreshInstalledBeforeStart) {
+      const owner = transferredProjection;
+      const source = JSON.stringify([gitUrl(), ref(), candidateSourcePath(), candidateModulePath(),
+        selectedSourceAuth()?.id, choosingStoreConfiguration(), candidateRoute]);
+      const matches = existingApps().map((app) => app.capsuleId).sort().join("\n");
+      setVerifyingInstalled(true);
+      void Promise.resolve(refetchInstalledApps()).then((fresh) => {
+        if (disposed || !owner?.sessionIsCurrent() ||
+          owner.workspaceId !== (currentWorkspaceId() || undefined) ||
+          `${location.pathname}${location.search}` !== candidateRoute ||
+          source !== JSON.stringify([gitUrl(), ref(), candidateSourcePath(), candidateModulePath(),
+            selectedSourceAuth()?.id, choosingStoreConfiguration(), candidateRoute]) ||
+          !fresh?.complete || installedApps.state !== "ready") return;
+        needsFreshInstalledBeforeStart = false;
+        if (matches !== existingApps().map((app) => app.capsuleId).sort().join("\n")) return;
+        setVerifyingInstalled(false);
+        install();
+      }).catch(() => {
+        // The existing installed-app error and Retry keep the action blocked.
+      }).finally(() => setVerifyingInstalled(false));
+      return;
+    }
     const selected = selectedSourceAuth();
     const choosing = choosingStoreConfiguration();
     const selection = storeResumeSelection();
@@ -1209,7 +1304,7 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
                         variant={existingApps().length > 0 || resumableAttempts().length > 0 ? "secondary" : "primary"}
                         size="lg"
                         busy={attempt.mutating() === "start"}
-                        disabled={!canStartInstall()}
+                        disabled={!canStartInstall() || verifyingInstalled()}
                       >
                         {existingApps().length > 0 || resumableAttempts().length > 0 ? t("installStore.prepareAnother") : t("installStore.prepare")}
                       </Button>

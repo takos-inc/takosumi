@@ -256,7 +256,8 @@ describe("attempt-driven install page", () => {
     const gitEntry = between(view, "function GitInstallPage(", "// --- One app, not installed yet");
     expect(gitEntry).toContain('<a class="iv-back-link" href="/new">');
     // Selecting a listing reflects it into the URL so back and share work.
-    expect(view).toContain("navigate(`/new?${buildNewQuery(listing)}`);");
+    expect(view).toContain("const target = `/new?${buildNewQuery(listing)}`;");
+    expect(view).toContain("navigate(target);");
   });
 
   test("the candidate offers settings or a verified resume before the final install", () => {
@@ -269,8 +270,8 @@ describe("attempt-driven install page", () => {
     expect(view).toContain('data-testid="install-provenance"');
     const readiness = between(view, "const canStartInstall =", "const install =");
     expect(readiness).toContain('installedApps.state === "ready"');
-    expect(view).toContain("if (!canStartInstall() || attempt.mutating()) return;");
-    expect(candidate).toContain("disabled={!canStartInstall()}");
+    expect(view).toContain("if (!canStartInstall() || attempt.mutating() || verifyingInstalled()) return;");
+    expect(candidate).toContain("disabled={!canStartInstall() || verifyingInstalled()}");
     expect(view).toContain('readyOrUndefined(connections)');
   });
 });
