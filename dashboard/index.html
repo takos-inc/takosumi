@@ -31,10 +31,8 @@
         color: #f5f5f6;
       }
 
-      /* Capability discovery is intentionally complete before the SPA mounts,
-         so composed routes cannot freeze on the wrong product fallback. Keep
-         that boundary visible instead of leaving the document blank while it
-         is in flight. */
+      /* Keep the same status visible across the initial discovery, route
+         loading and session read. The SPA removes it as soon as it can paint. */
       #dashboard-boot-loading {
         min-height: 100vh;
         display: grid;
@@ -66,11 +64,10 @@
     </style>
   </head>
   <body>
-    <div id="root">
-      <div id="dashboard-boot-loading" role="status" aria-live="polite">
-        読み込み中…
-      </div>
+    <div id="dashboard-boot-loading" role="status" aria-live="polite">
+      読み込み中…
     </div>
+    <div id="root"></div>
     <script type="module" src="/src/index.tsx"></script>
   </body>
 </html>

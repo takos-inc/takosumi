@@ -1186,7 +1186,7 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
           <div class="iv-app-identity">
             <AppFace name={title()} iconUrl={listed()?.iconUrl} class="iv-app-icon" monogramFrameClass="iv-app-monogram" />
             <div class="iv-app-intro">
-              <h1 id="iv-app-title">{title() || t("common.loading")}</h1>
+              <h1 id="iv-app-title">{title() || t("app.pageTitle")}</h1>
               <Show when={publisher()}>{(name) => <span class="iv-app-publisher">{name()}</span>}</Show>
               <Show when={fromStore()}><StoreRating rating={listed()?.rating} locale={locale()} showEmpty /></Show>
             </div>

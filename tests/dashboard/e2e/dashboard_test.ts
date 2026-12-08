@@ -1553,6 +1553,40 @@ test.describe("Takosumi dashboard browser surface", () => {
     expect(appReads).toBe(1);
   });
 
+  test("Home keeps one startup indicator from discovery through the initial session", async ({ page }) => {
+    test.skip(mode !== "portable", "uses the isolated startup fixture");
+    const discovery = Promise.withResolvers<void>();
+    const session = Promise.withResolvers<void>();
+    await page.route("**/api/v1/capabilities", async (route) => {
+      await discovery.promise;
+      await route.continue();
+    });
+    await page.route("**/api/v1/dashboard/bootstrap?**", async (route) => {
+      await session.promise;
+      await route.continue();
+    });
+    const sessionRequest = page.waitForRequest((request) =>
+      new URL(request.url()).pathname === "/api/v1/dashboard/bootstrap"
+    );
+    const boot = page.locator("#dashboard-boot-loading");
+    try {
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect(boot).toBeVisible();
+      await boot.evaluate((element) => element.setAttribute("data-fixture-original", "true"));
+      discovery.resolve();
+      await sessionRequest;
+      await expect(boot).toHaveAttribute("data-fixture-original", "true");
+      await expect(boot).toBeVisible();
+      await expect(page.locator(".auth-loading")).toHaveCount(0);
+      await expect(page.getByRole("navigation")).toHaveCount(0);
+    } finally {
+      discovery.resolve();
+      session.resolve();
+    }
+    await expect(page.getByTestId("home-app").first()).toBeVisible();
+    await expect(boot).toHaveCount(0);
+  });
+
   test("Home uses the legacy app projection only when /api/v1/apps returns 404", async ({ page }) => {
     test.skip(mode !== "portable", "legacy route compatibility is exercised only against the local fixture");
     const errors = pageErrors(page);
