@@ -239,6 +239,9 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
       clientId,
       pairwiseSubjectSecret,
     });
+    // Preserve the legacy pre-Apply plan digest byte-for-byte by omitting the
+    // internal `originSource` discriminator on variable-backed profiles.
+    const { originSource: _originSource, ...legacyProfile } = exact;
     const digest = await stableJsonDigest({
       contract: exact.source,
       workspaceId: currentCapsule.workspaceId,
@@ -248,7 +251,7 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
       installConfigId: currentConfig.id,
       installConfigUpdatedAt: currentConfig.updatedAt,
       installingPrincipalId,
-      profile: exact,
+      profile: legacyProfile,
       publicOrigin,
       issuer,
       clientId,

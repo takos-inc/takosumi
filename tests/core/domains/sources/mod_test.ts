@@ -2243,6 +2243,11 @@ output "public_url" {
       modulePath: "deploy/opentofu",
       runId: "ccr_test00000004",
       requireProviderMirror: true,
+      allowedProviders: [
+        "registry.opentofu.org/custom/provider",
+        "registry.opentofu.org/hashicorp/external",
+        "registry.opentofu.org/hashicorp/null",
+      ],
     },
   ]);
   expect(report.level).toBe("ready");
@@ -2786,7 +2791,11 @@ output "url" {
   }, { kind: "fresh" });
 
   expect(observedOptions).toEqual([
-    { modulePath: "deploy/opentofu", runId: "ccr_test00000004" },
+    {
+      modulePath: "deploy/opentofu",
+      runId: "ccr_test00000004",
+      allowedProviders: ["cloudflare/cloudflare"],
+    },
   ]);
   expect(report.level).toBe("ready");
   expect(report.findings).toEqual([]);

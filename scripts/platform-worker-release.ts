@@ -2306,7 +2306,13 @@ async function confirmPlatformWorkerCode(args: readonly string[], runtime: Platf
       projection.path, expectedSource, environment, false, command, nativeRead, { id: version, source: versionSource },
     );
     assertPlatformContainerComplete(authority.container, runnerImage);
-    await readPlatformWorkerCodePublicEndpoints(environment, version, requiresLoginAdmission, runtime);
+    await readPlatformWorkerCodePublicEndpoints(
+      environment,
+      version,
+      requiresLoginAdmission,
+      runtime,
+      configExpectsHostedExtensions(source),
+    );
     await assertServing();
     assertPlatformWorkerCodeInputUnchanged(config, configBytes);
     projection.assertUnchanged();
@@ -2329,8 +2335,15 @@ async function readPlatformWorkerCodePublicEndpoints(
   version: string,
   requiresLoginAdmission: boolean,
   runtime: PlatformWorkerCodeRuntime,
+  expectHostedDiscovery = true,
 ): Promise<void> {
-  await (runtime.publicReadback ?? verifyPublicReadback)(environment, version);
+  if (runtime.publicReadback) {
+    await runtime.publicReadback(environment, version);
+  } else {
+    await verifyPublicReadback(environment, version, fetch, process.env, {
+      expectHostedDiscovery,
+    });
+  }
   if (requiresLoginAdmission) {
     await (runtime.loginStartReadback ?? ((versionId) => verifyPlatformLoginStart({
       origin: platformTargetForEnvironment(environment).origin,
@@ -2791,7 +2804,13 @@ async function runPlatformWorkerCodePublication(
     }
     assertPlatformWorkerCodeInputUnchanged(parsed.config, configBytes);
     activationConfig.assertUnchanged();
-    await readPlatformWorkerCodePublicEndpoints(environment, deployedVersionId, requiresLoginAdmission && !hostedMaintenance, runtime);
+    await readPlatformWorkerCodePublicEndpoints(
+      environment,
+      deployedVersionId,
+      requiresLoginAdmission && !hostedMaintenance,
+      runtime,
+      configExpectsHostedExtensions(configSource),
+    );
     await assertActivationDependency();
     assertAssetsUnchanged();
     retainSourceProvenance();
@@ -5275,8 +5294,21 @@ export async function completeRelease(
     );
     const runnerImage = configuredRunnerImage(custody.configPath);
     const runnerImageChanged = runnerImage !== plan.predecessorContainer.image;
+    const expectHostedDiscovery = configExpectsHostedExtensions(
+      readFileSync(custody.configPath, "utf8"),
+    );
+    const runPublicReadback = () =>
+      publicReadback === verifyPublicReadback
+        ? verifyPublicReadback(
+            plan.environment,
+            deployedVersionId,
+            fetch,
+            process.env,
+            { expectHostedDiscovery },
+          )
+        : publicReadback(plan.environment, deployedVersionId);
     if (!runnerImageChanged) {
-      await publicReadback(plan.environment, deployedVersionId);
+      await runPublicReadback();
     }
     const deployedContainer = await waitForPlatformContainer(
       custody.configPath,
@@ -5291,7 +5323,7 @@ export async function completeRelease(
       if (await readServingVersion(custody.configPath, command) !== deployedVersionId) {
         throw new Error("platform_worker_release_concurrent_version");
       }
-      await publicReadback(plan.environment, deployedVersionId);
+      await runPublicReadback();
     }
     custody.assertUnchanged();
     assertSource();
@@ -5632,7 +5664,13 @@ async function completeRestore(
       plan.predecessorVersionId,
       [restoreVersionId],
     );
-    await verifyPublicReadback(plan.environment, plan.predecessorVersionId);
+    await verifyPublicReadback(
+      plan.environment,
+      plan.predecessorVersionId,
+      fetch,
+      process.env,
+      { expectHostedDiscovery: "either" },
+    );
     const finalContainer = await waitForPlatformContainer(
       custody.configPath,
       plan.environment,
@@ -7883,14 +7921,20 @@ function platformReadbackHeaders(
   return headers;
 }
 
+export type PlatformPublicReadbackOptions = Readonly<{
+  readonly expectHostedDiscovery?: boolean | "either";
+}>;
+
 export async function verifyPublicReadback(
   environment: PlatformEnvironment,
   expectedVersionId: string,
   fetcher: (url: string, init: RequestInit) => Promise<Response> = fetch,
   variables: Readonly<Record<string, string | undefined>> = process.env,
+  options?: PlatformPublicReadbackOptions,
 ): Promise<void> {
   const target = platformTargetForEnvironment(environment);
   const headers = platformReadbackHeaders(environment, variables);
+  const expectHosted = options?.expectHostedDiscovery ?? true;
   for (const path of ["/", "/.well-known/takosumi"] as const) {
     let matched = false;
     for (let attempt = 1; attempt <= 8; attempt += 1) {
@@ -7904,11 +7948,15 @@ export async function verifyPublicReadback(
           response.headers.get("x-takosumi-version-id") === expectedVersionId
         ) {
           if (path === "/") matched = true;
-          else
-            matched = hasHostedDiscovery(
-              (await response.json()) as unknown,
-              target.origin,
-            );
+          else {
+            const discovery = (await response.json()) as unknown;
+            matched = expectHosted === true
+              ? hasHostedDiscovery(discovery, target.origin)
+              : expectHosted === false
+              ? hasCorePlatformDiscovery(discovery, target.origin)
+              : hasHostedDiscovery(discovery, target.origin) ||
+                hasCorePlatformDiscovery(discovery, target.origin);
+          }
         }
         if (matched) break;
       } catch {
@@ -7934,6 +7982,47 @@ export function hasHostedDiscovery(value: unknown, origin: string): boolean {
     extensions["openai.models.v1"] === `${origin}/api/v1/ai` &&
     extensions["openai.chat-completions.v1"] === `${origin}/api/v1/ai`
   );
+}
+
+export function hasCorePlatformDiscovery(
+  value: unknown,
+  origin: string,
+): boolean {
+  if (
+    !record(value) ||
+    value.product !== "takosumi" ||
+    !record(value.endpoints) ||
+    value.endpoints.api !== `${origin}/api/v1` ||
+    value.endpoints.capabilities !== `${origin}/api/v1/capabilities`
+  ) {
+    return false;
+  }
+  if (value.endpoints.extensions !== undefined) {
+    if (!record(value.endpoints.extensions)) return false;
+    const extensions = value.endpoints.extensions;
+    if (
+      extensions["openai.models.v1"] !== undefined ||
+      extensions["openai.chat-completions.v1"] !== undefined ||
+      extensions["takosumi.account.subscription.v1"] !== undefined ||
+      extensions["hosted-resource.inventory.v1"] !== undefined
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function configExpectsHostedExtensions(source: string): boolean {
+  try {
+    const parsed = Bun.TOML.parse(source) as Record<string, unknown>;
+    const vars = parsed.vars as Record<string, unknown> | undefined;
+    const descriptors = JSON.parse(
+      String(vars?.TAKOSUMI_PLATFORM_EXTENSIONS),
+    ) as unknown;
+    return Array.isArray(descriptors) && descriptors.length > 0;
+  } catch {
+    return true;
+  }
 }
 
 export function assertConfigTargetsSource(
@@ -7975,63 +8064,72 @@ export function assertConfigTargetsSource(
       String(vars?.TAKOSUMI_PLATFORM_EXTENSIONS),
     ) as unknown;
     if (Array.isArray(descriptors)) {
-      const hosted = descriptors.filter(
-        (entry) =>
-          entry &&
-          typeof entry === "object" &&
-          !Array.isArray(entry) &&
-          (entry as Record<string, unknown>).handlerKey === "HOSTED",
-      );
-      const sharedAuthStagingBillingEnabled =
-        environment === "staging" &&
-        vars?.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
-        vars?.TAKOSUMI_SHARED_AUTH_ORIGIN ===
-          "https://app-staging.takosumi.com";
-      const billingRouteValid =
-        hosted.length === 3 &&
-        sharedAuthStagingBillingEnabled &&
-        hosted.some(matchesHostedWorkspaceBillingRoute);
-      if (billingRouteValid) {
-        // The runtime owns complete route parsing and merge policy. Apply it
-        // only when admitting this new third route so legacy two-route configs
-        // retain their established release validation behavior.
-        platformExtensionRoutes({
-          TAKOSUMI_PLATFORM_EXTENSIONS: descriptors,
-          TAKOSUMI_SHARED_AUTH_PROFILE:
-            vars?.TAKOSUMI_SHARED_AUTH_PROFILE as string,
-          TAKOSUMI_SHARED_AUTH_ORIGIN:
-            vars?.TAKOSUMI_SHARED_AUTH_ORIGIN as string,
-        });
+      if (descriptors.length === 0) {
+        // Free-tier / extensionless platform configs explicitly declare
+        // `TAKOSUMI_PLATFORM_EXTENSIONS = "[]"` (zero legacy hosted extensions)
+        // while keeping the required Worker bindings and metadata checks above.
+        hostedRouteValid = true;
+        publicOriginAnswerValid = true;
+        handlerKeysBound = true;
+      } else {
+        const hosted = descriptors.filter(
+          (entry) =>
+            entry &&
+            typeof entry === "object" &&
+            !Array.isArray(entry) &&
+            (entry as Record<string, unknown>).handlerKey === "HOSTED",
+        );
+        const sharedAuthStagingBillingEnabled =
+          environment === "staging" &&
+          vars?.TAKOSUMI_SHARED_AUTH_PROFILE === "shared-account" &&
+          vars?.TAKOSUMI_SHARED_AUTH_ORIGIN ===
+            "https://app-staging.takosumi.com";
+        const billingRouteValid =
+          hosted.length === 3 &&
+          sharedAuthStagingBillingEnabled &&
+          hosted.some(matchesHostedWorkspaceBillingRoute);
+        if (billingRouteValid) {
+          // The runtime owns complete route parsing and merge policy. Apply it
+          // only when admitting this new third route so legacy two-route configs
+          // retain their established release validation behavior.
+          platformExtensionRoutes({
+            TAKOSUMI_PLATFORM_EXTENSIONS: descriptors,
+            TAKOSUMI_SHARED_AUTH_PROFILE:
+              vars?.TAKOSUMI_SHARED_AUTH_PROFILE as string,
+            TAKOSUMI_SHARED_AUTH_ORIGIN:
+              vars?.TAKOSUMI_SHARED_AUTH_ORIGIN as string,
+          });
+        }
+        hostedRouteValid =
+          (hosted.length === 2 || billingRouteValid) &&
+          hosted.some(matchesHostedSponsorshipRoute) &&
+          hosted.some(matchesHostedAiRoute);
+        // `capsulePublicOriginFromPlatformExtensions` throws when more than one
+        // route answers the public-origin question, because a Capsule has one
+        // public origin and array order is not an authority for splitting it. A
+        // released Worker that throws there cannot plan any Capsule needing its
+        // own origin, so the release refuses the composition instead.
+        const publicOriginAnswers = descriptors.filter((entry) =>
+          declaresPublicInputExchange(entry)
+        ).length;
+        const exactLegacyBroker = hosted.some((entry) =>
+          matchesHostedSponsorshipRoute(entry) && record(entry) &&
+          isHostedLegacyProviderCredentialBrokerShape(entry.providerCredentialBroker)
+        );
+        publicOriginAnswerValid = exactLegacyBroker
+          ? publicOriginAnswers === 0
+          : publicOriginAnswers === 1;
+        // Every descriptor dispatches through a bound service. A handlerKey with
+        // no `[[services]]` binding of that exact name is an unroutable route
+        // that only fails on the first real request after the upload.
+        const declaredBindings = new Set(services.map((entry) => entry[1]));
+        handlerKeysBound = descriptors.every(
+          (entry) =>
+            record(entry) &&
+            typeof entry.handlerKey === "string" &&
+            declaredBindings.has(entry.handlerKey),
+        );
       }
-      hostedRouteValid =
-        (hosted.length === 2 || billingRouteValid) &&
-        hosted.some(matchesHostedSponsorshipRoute) &&
-        hosted.some(matchesHostedAiRoute);
-      // `capsulePublicOriginFromPlatformExtensions` throws when more than one
-      // route answers the public-origin question, because a Capsule has one
-      // public origin and array order is not an authority for splitting it. A
-      // released Worker that throws there cannot plan any Capsule needing its
-      // own origin, so the release refuses the composition instead.
-      const publicOriginAnswers = descriptors.filter((entry) =>
-        declaresPublicInputExchange(entry)
-      ).length;
-      const exactLegacyBroker = hosted.some((entry) =>
-        matchesHostedSponsorshipRoute(entry) && record(entry) &&
-        isHostedLegacyProviderCredentialBrokerShape(entry.providerCredentialBroker)
-      );
-      publicOriginAnswerValid = exactLegacyBroker
-        ? publicOriginAnswers === 0
-        : publicOriginAnswers === 1;
-      // Every descriptor dispatches through a bound service. A handlerKey with
-      // no `[[services]]` binding of that exact name is an unroutable route
-      // that only fails on the first real request after the upload.
-      const declaredBindings = new Set(services.map((entry) => entry[1]));
-      handlerKeysBound = descriptors.every(
-        (entry) =>
-          record(entry) &&
-          typeof entry.handlerKey === "string" &&
-          declaredBindings.has(entry.handlerKey),
-      );
     }
   } catch {
     hostedRouteValid = false;

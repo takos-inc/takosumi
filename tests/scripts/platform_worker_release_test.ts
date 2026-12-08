@@ -11,6 +11,7 @@ import {
   assertPublishedVersion,
   bindingNames,
   dashboardAssetTreeSeal,
+  hasCorePlatformDiscovery,
   hasHostedDiscovery,
   injectPlatformExecutionEvidencePins,
   matchesHostedRenewableEnvDescriptor,
@@ -2860,6 +2861,167 @@ test("public release readback ignores capabilities owned by another extension", 
       origin,
     ),
   ).toBeFalse();
+});
+
+test("free-tier config with empty TAKOSUMI_PLATFORM_EXTENSIONS passes while malformed extension arrays still fail closed", () => {
+  const freeTierSource = (
+    environment: "staging" | "production",
+    extensionsValue: string = "'[]'",
+  ) => `
+name = "${environment === "staging" ? "takosumi-staging" : "takosumi"}"
+compatibility_flags = ["nodejs_compat", "enable_request_signal"]
+[assets]
+binding = "ASSETS"
+[version_metadata]
+binding = "TAKOSUMI_VERSION_METADATA"
+[[services]]
+binding = "HOSTED"
+service = "${environment === "staging" ? "takosumi-hosted-staging" : "takosumi-hosted"}"
+[vars]
+TAKOSUMI_ENVIRONMENT = "${environment}"
+TAKOSUMI_ACCOUNTS_PLATFORM_ACCESS = "open"
+TAKOSUMI_ALLOW_OPERATOR_BACKED_PROVIDER_ENVS = "false"
+TAKOSUMI_PLATFORM_EXTENSIONS = ${extensionsValue}
+`;
+
+  expect(() =>
+    assertConfigTargetsSource(freeTierSource("staging"), "staging")
+  ).not.toThrow();
+  expect(() =>
+    assertConfigTargetsSource(freeTierSource("production"), "production")
+  ).not.toThrow();
+
+  // Non-array, invalid JSON, or missing TAKOSUMI_PLATFORM_EXTENSIONS must fail closed.
+  for (const invalidValue of [`'{}'`, `'null'`, `'not-json'`, `'123'`]) {
+    expect(() =>
+      assertConfigTargetsSource(
+        freeTierSource("production", invalidValue),
+        "production",
+      )
+    ).toThrow("platform_worker_release_config_source_invalid");
+  }
+  expect(() =>
+    assertConfigTargetsSource(
+      freeTierSource("production").replace(
+        "TAKOSUMI_PLATFORM_EXTENSIONS = '[]'\n",
+        "",
+      ),
+      "production",
+    )
+  ).toThrow("platform_worker_release_config_source_invalid");
+
+  // Non-empty malformed or partial extension arrays must still fail closed.
+  for (
+    const malformed of [
+      [{ id: "unknown-route", basePath: "/api/v1/unknown", handlerKey: "HOSTED" }],
+      [
+        {
+          id: "takosumi-ai",
+          basePath: "/api/v1/ai",
+          handlerKey: "HOSTED",
+          authDelivery: "context",
+          ownsPathSubtree: true,
+          workspaceContext: "query-optional",
+          selfServicePatScopes: ["ai.models.read", "ai.chat"],
+          requestScopeRules: [
+            { path: "/models", methods: ["GET"], requiredScopes: ["ai.models.read"] },
+            { path: "/chat/completions", methods: ["POST"], requiredScopes: ["ai.chat"] },
+          ],
+          capabilities: ["openai.models.v1", "openai.chat-completions.v1"],
+        },
+      ],
+      ["not-an-object"],
+    ]
+  ) {
+    expect(() =>
+      assertConfigTargetsSource(
+        freeTierSource("production", `'${JSON.stringify(malformed)}'`),
+        "production",
+      )
+    ).toThrow("platform_worker_release_config_source_invalid");
+    expect(() =>
+      assertConfigTargetsSource(
+        freeTierSource("staging", `'${JSON.stringify(malformed)}'`),
+        "staging",
+      )
+    ).toThrow("platform_worker_release_config_source_invalid");
+  }
+
+  // Required Worker bindings/metadata still apply even when extensions are empty.
+  expect(() =>
+    assertConfigTargetsSource(
+      freeTierSource("production").replace('service = "takosumi-hosted"', 'service = "wrong-hosted"'),
+      "production",
+    )
+  ).toThrow("platform_worker_release_config_source_invalid");
+});
+
+test("extensionless public release readback verifies core discovery and rejects retired hosted extensions", async () => {
+  const origin = "https://app.takosumi.com";
+  const coreDiscovery = {
+    product: "takosumi",
+    endpoints: {
+      api: `${origin}/api/v1`,
+      capabilities: `${origin}/api/v1/capabilities`,
+    },
+  };
+  expect(hasCorePlatformDiscovery(coreDiscovery, origin)).toBeTrue();
+  expect(
+    hasCorePlatformDiscovery(
+      {
+        ...coreDiscovery,
+        endpoints: {
+          ...coreDiscovery.endpoints,
+          extensions: {
+            "takosumi.tcs-store.v1": "https://store.takosumi.com",
+          },
+        },
+      },
+      origin,
+    ),
+  ).toBeTrue();
+  for (
+    const retired of [
+      { "openai.models.v1": `${origin}/api/v1/ai` },
+      { "openai.chat-completions.v1": `${origin}/api/v1/ai` },
+      { "takosumi.account.subscription.v1": `${origin}/api/v1/account/subscription` },
+      { "hosted-resource.inventory.v1": `${origin}/api/v1/account/subscription` },
+    ]
+  ) {
+    expect(
+      hasCorePlatformDiscovery(
+        {
+          ...coreDiscovery,
+          endpoints: { ...coreDiscovery.endpoints, extensions: retired },
+        },
+        origin,
+      ),
+    ).toBeFalse();
+  }
+  expect(
+    hasCorePlatformDiscovery({ endpoints: { api: `${origin}/api/v1` } }, origin),
+  ).toBeFalse();
+
+  await verifyPublicReadback(
+    "production",
+    STATUS_VERSION_ID,
+    async () =>
+      Response.json(coreDiscovery, {
+        headers: { "x-takosumi-version-id": STATUS_VERSION_ID },
+      }),
+    {},
+    { expectHostedDiscovery: false },
+  );
+  await verifyPublicReadback(
+    "production",
+    STATUS_VERSION_ID,
+    async () =>
+      Response.json(coreDiscovery, {
+        headers: { "x-takosumi-version-id": STATUS_VERSION_ID },
+      }),
+    {},
+    { expectHostedDiscovery: "either" },
+  );
 });
 
 test("platform release parser exposes reviewed plan, execute, recovery, and restore actions", () => {
