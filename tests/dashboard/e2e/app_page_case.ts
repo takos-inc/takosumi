@@ -5652,8 +5652,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await homeSearch.fill("Beta");
           if (input === "keyboard") {
             await launch.focus();
-            await launch.press("Shift+F10");
-            await launch.press("ContextMenu");
+            await page.keyboard.press("Shift+F10");
             const settings = shared.getByRole("menuitem", { name: "Settings for Beta Office", exact: true });
             await expect(settings).toHaveAttribute("href", "/apps/cap_beta_office#settings");
             const settingsBox = await settings.boundingBox();
@@ -5662,8 +5661,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             expect(settingsBox!.x + settingsBox!.width).toBeLessThanOrEqual(375);
             await page.keyboard.press("Escape");
             await expect(launch).toBeFocused();
-            await launch.press("ContextMenu");
-            await settings.click();
+            await page.keyboard.press("ContextMenu");
+            await expect(settings).toBeFocused();
+            await page.keyboard.press("Enter");
             await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "settings");
             await page.goBack();
             await expect(homeSearch).toHaveValue("Beta");
