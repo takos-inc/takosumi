@@ -221,7 +221,20 @@ import {
   mergePolicyConfigs,
   requiredProvidersFromCompatibilityReport,
   withDefaultProviderSupplyChainPolicy,
+  type OperatorProviderPolicyCeiling,
 } from "./provider_policy.ts";
+import {
+  assertRunQuotaCountsWithinLimit,
+  clampRunDeadline,
+  enforceAccountRunQuota,
+  enforceWorkspaceRunQuota,
+  hasRunCountQuota,
+  readRunQuotaUsageSummary,
+  ROLLING_DAY_MS,
+  ROLLING_MONTH_MS,
+  type OperatorRunQuotaConfig,
+  type RunQuotaUsageSummary,
+} from "./run_quota.ts";
 import { DriftService } from "./drift_service.ts";
 import { RunCredentialBroker } from "./run_credential_broker.ts";
 import type {
@@ -412,6 +425,8 @@ export interface OpenTofuControllerDependencies {
    * recipes from provider names.
    */
   readonly credentialRecipes?: readonly CredentialRecipe[];
+  readonly operatorProviderPolicy?: OperatorProviderPolicyCeiling;
+  readonly runQuota?: OperatorRunQuotaConfig;
   /**
    * Source domain service (Core Specification §6). When present, the controller
    * exposes the Source lifecycle (`createSource` / `listSources` / `getSource` /
@@ -545,6 +560,12 @@ export class OpenTofuController {
   #connectionsService?: ConnectionsService;
   readonly #runEngine: RunEngine;
   readonly #credentialRecipes: readonly CredentialRecipe[];
+  readonly #operatorProviderPolicy?: OperatorProviderPolicyCeiling;
+  readonly #runQuota?: OperatorRunQuotaConfig;
+  readonly #ephemeralTagQuota = new Map<
+    string,
+    { active: number; timestamps: number[] }
+  >();
 
   constructor(dependencies: OpenTofuControllerDependencies = {}) {
     this.#store = dependencies.store ?? new InMemoryOpenTofuControlStore();
@@ -583,7 +604,13 @@ export class OpenTofuController {
     );
     this.#sourcesService = dependencies.sourcesService;
     this.#artifactReferenceAllocator = dependencies.artifactReferenceAllocator;
-    this.#connections = new ConnectionManagement(this.#store, this.#vault);
+    this.#operatorProviderPolicy = dependencies.operatorProviderPolicy;
+    this.#runQuota = dependencies.runQuota;
+    this.#connections = new ConnectionManagement(
+      this.#store,
+      this.#vault,
+      this.#runQuota,
+    );
     this.#capsules = new CapsuleQuery(this.#store, publicCapsule);
     this.#runQuery = new RunQueryService(this.#store);
     this.#capsuleCoordination = dependencies.capsuleCoordination;
@@ -757,6 +784,10 @@ export class OpenTofuController {
         dependencies.operatorProviderConnections ?? [],
       runnerProfiles,
       seededProfiles: this.#seededProfiles,
+      ...(this.#operatorProviderPolicy
+        ? { operatorProviderPolicy: this.#operatorProviderPolicy }
+        : {}),
+      ...(this.#runQuota ? { runQuota: this.#runQuota } : {}),
       ...(dependencies.executionEvidenceAuthority
         ? { executionEvidenceAuthority: dependencies.executionEvidenceAuthority }
         : {}),
@@ -1038,8 +1069,11 @@ export class OpenTofuController {
     return this.#runEngine.runQueuedRestore(runId);
   }
 
-  runQueuedSourceSync(runId: string): Promise<SourceSyncRun | undefined> {
-    return this.#runEngine.runQueuedSourceSync(runId);
+  runQueuedSourceSync(
+    runId: string,
+    control?: RunDispatchControl,
+  ): Promise<SourceSyncRun | undefined> {
+    return this.#runEngine.runQueuedSourceSync(runId, control);
   }
 
   markRunFailed(
@@ -1331,6 +1365,14 @@ export class OpenTofuController {
   }
 
   // --- Connections (provider credential registration; Phase 1A) -------------
+
+  async assertCanCreateConnection(scope: {
+    readonly scope?: CreateConnectionRequest["scope"];
+    readonly workspaceId?: string;
+    readonly ownerAccountId?: string;
+  }): Promise<void> {
+    await this.#connections.assertCanCreateConnection(scope);
+  }
 
   async createConnection(
     request: CreateConnectionRequest,
@@ -1637,14 +1679,31 @@ export class OpenTofuController {
     const workspace = await this.#requireWorkspace(source.workspaceId);
     return await this.#sourcesService.readCapsuleSourceFiles(snapshot, {
       ...options,
-      ...(workspace.policy?.providerInstallation?.requireMirror === true
+      ...(workspace.policy?.providerInstallation?.requireMirror === true ||
+      this.#operatorProviderPolicy?.requireMirror === true
         ? { requireProviderMirror: true }
+        : {}),
+      ...(workspace.policy?.allowedProviders !== undefined
+        ? { allowedProviders: workspace.policy.allowedProviders }
         : {}),
     });
   }
 
+  async getRunQuotaStatus(scope: {
+    readonly workspaceId?: string;
+    readonly accountId?: string;
+  }): Promise<RunQuotaUsageSummary | undefined> {
+    return await readRunQuotaUsageSummary(
+      this.#store,
+      scope,
+      this.#runQuota,
+      this.#now(),
+    );
+  }
+
   async resolveStableSourceTag(
     url: string,
+    scope?: { readonly accountId?: string; readonly workspaceId?: string },
   ): Promise<OpenTofuStableSourceTagResolutionResult> {
     const policy = evaluateSourceUrl(url);
     if (!policy.ok || policy.scheme !== "https") {
@@ -1653,17 +1712,104 @@ export class OpenTofuController {
         "stable source tag resolution requires a public HTTPS Git URL",
       );
     }
+    const nowMs = this.#now();
+    const quotaEnabled = hasRunCountQuota(this.#runQuota);
+    if (quotaEnabled) {
+      if (!scope?.workspaceId && !scope?.accountId) {
+        throw new OpenTofuControllerError(
+          "failed_precondition",
+          "A workspace or account scope is required to resolve source tags when run quotas are enabled.",
+        );
+      }
+      if (scope.workspaceId) {
+        await enforceWorkspaceRunQuota(
+          this.#store,
+          scope.workspaceId,
+          this.#runQuota,
+          nowMs,
+        );
+      } else if (scope.accountId) {
+        await enforceAccountRunQuota(
+          this.#store,
+          scope.accountId,
+          this.#runQuota,
+          nowMs,
+        );
+      }
+    }
     if (!this.#runner?.resolveStableSourceTag) {
       throw new OpenTofuControllerError(
         "not_implemented",
         "stable source tag resolution is not configured",
       );
     }
+    const runId = `source_tag_${crypto.randomUUID().replaceAll("-", "")}`;
+    const deadlineAt = clampRunDeadline(
+      undefined,
+      nowMs,
+      this.#runQuota?.maxDurationMs,
+    );
+
+    // Durably persist active & completed tag-resolution runs in the existing
+    // `runs` table when quotas are enabled so repeated or concurrent calls
+    // count toward `maxConcurrent`, `maxPerDay`, and `maxPerMonth` across
+    // Workers isolates (zero schema migrations). If the account has no
+    // Workspace yet, fall back to a bounded in-memory per-account ledger so
+    // workspace-less accounts cannot bypass run quotas either.
+    let trackedRun: Run | undefined;
+    let ephemeralKey: string | undefined;
+    if (quotaEnabled) {
+      let trackingWorkspaceId = scope?.workspaceId;
+      if (!trackingWorkspaceId && scope?.accountId) {
+        const owned = await this.#store.listWorkspacesByOwner(scope.accountId);
+        trackingWorkspaceId = owned[0]?.id;
+      }
+      if (trackingWorkspaceId) {
+        const startedIso = new Date(nowMs).toISOString();
+        trackedRun = await this.#store.putCompatibilityCheckRun({
+          id: runId,
+          workspaceId: trackingWorkspaceId,
+          type: "compatibility_check",
+          status: "running",
+          createdBy: scope?.accountId ?? "system",
+          createdAt: startedIso,
+          startedAt: startedIso,
+        });
+      } else if (scope?.accountId) {
+        ephemeralKey = scope.accountId;
+        const monthCutoff = nowMs - ROLLING_MONTH_MS;
+        const dayCutoff = nowMs - ROLLING_DAY_MS;
+        this.#pruneEphemeralTagQuota(monthCutoff);
+        const entry = this.#ephemeralTagQuota.get(ephemeralKey) ?? {
+          active: 0,
+          timestamps: [],
+        };
+        entry.timestamps = entry.timestamps.filter((ts) => ts >= monthCutoff);
+        assertRunQuotaCountsWithinLimit(
+          {
+            active: entry.active,
+            lastDay: entry.timestamps.filter((ts) => ts >= dayCutoff).length,
+            lastMonth: entry.timestamps.length,
+          },
+          this.#runQuota!,
+        );
+        entry.active += 1;
+        entry.timestamps.push(nowMs);
+        // Refresh insertion order so active/recent keys stay resident when bounded.
+        this.#ephemeralTagQuota.delete(ephemeralKey);
+        this.#ephemeralTagQuota.set(ephemeralKey, entry);
+      }
+    }
+
+    let succeeded = false;
     try {
-      return await this.#runner.resolveStableSourceTag({
-        runId: `source_tag_${crypto.randomUUID().replaceAll("-", "")}`,
+      const resolved = await this.#runner.resolveStableSourceTag({
+        runId,
         url,
+        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
       });
+      succeeded = true;
+      return resolved;
     } catch (error) {
       throw new OpenTofuControllerError(
         "failed_precondition",
@@ -1671,6 +1817,43 @@ export class OpenTofuController {
           ? error.message
           : "stable source tag resolution failed",
       );
+    } finally {
+      if (trackedRun) {
+        const finishedIso = new Date(this.#now()).toISOString();
+        await this.#store
+          .putCompatibilityCheckRun({
+            ...trackedRun,
+            status: succeeded ? "succeeded" : "failed",
+            finishedAt: finishedIso,
+          })
+          .catch(() => undefined);
+      }
+      if (ephemeralKey) {
+        const entry = this.#ephemeralTagQuota.get(ephemeralKey);
+        if (entry) {
+          entry.active = Math.max(0, entry.active - 1);
+          if (entry.active === 0 && entry.timestamps.length === 0) {
+            this.#ephemeralTagQuota.delete(ephemeralKey);
+          }
+        }
+      }
+    }
+  }
+
+  #pruneEphemeralTagQuota(monthCutoff: number): void {
+    const MAX_ENTRIES = 4_096;
+    if (this.#ephemeralTagQuota.size < MAX_ENTRIES) return;
+    for (const [key, entry] of this.#ephemeralTagQuota) {
+      entry.timestamps = entry.timestamps.filter((ts) => ts >= monthCutoff);
+      if (entry.active === 0 && entry.timestamps.length === 0) {
+        this.#ephemeralTagQuota.delete(key);
+      }
+    }
+    for (const [key, entry] of this.#ephemeralTagQuota) {
+      if (this.#ephemeralTagQuota.size < MAX_ENTRIES) break;
+      if (entry.active === 0) {
+        this.#ephemeralTagQuota.delete(key);
+      }
     }
   }
 

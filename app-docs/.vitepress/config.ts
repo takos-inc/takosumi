@@ -239,7 +239,7 @@ const config: UserConfig = {
         },
         editLink: {
           pattern:
-            "https://github.com/tako0614/takosumi/edit/main/app-docs/:path",
+            "https://github.com/takos-inc/takosumi/edit/main/app-docs/:path",
           text: "GitHub でこのページを編集",
         },
       },
@@ -270,7 +270,7 @@ const config: UserConfig = {
         },
         editLink: {
           pattern:
-            "https://github.com/tako0614/takosumi/edit/main/app-docs/:path",
+            "https://github.com/takos-inc/takosumi/edit/main/app-docs/:path",
           text: "Edit this page on GitHub",
         },
       },
@@ -280,7 +280,7 @@ const config: UserConfig = {
     // Same mark as app.takosumi.com and the landing (website/public/tako.png).
     logo: "/tako.png",
     socialLinks: [
-      { icon: "github", link: "https://github.com/tako0614/takosumi" },
+      { icon: "github", link: "https://github.com/takos-inc/takosumi" },
     ],
     search: {
       provider: "local",

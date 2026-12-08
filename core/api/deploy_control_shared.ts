@@ -39,6 +39,7 @@ import type { BackupsService } from "../domains/backups/mod.ts";
 import type { LegacyOutputInterfaceMigrationService } from "../domains/interfaces/legacy_output_migration.ts";
 import {
   OpenTofuControllerError,
+  RunQuotaExceededError,
   type OpenTofuControllerErrorCode,
 } from "../domains/deploy-control/errors.ts";
 import type { OpenTofuController } from "../domains/deploy-control/mod.ts";
@@ -836,6 +837,22 @@ export async function runHandler(
   try {
     return await fn();
   } catch (err) {
+    if (err instanceof RunQuotaExceededError) {
+      if (err.retryAfterSeconds !== undefined) {
+        c.header("retry-after", String(err.retryAfterSeconds));
+      }
+      return c.json(
+        {
+          error: {
+            code: err.quotaCode,
+            message: err.message,
+            requestId: resolveRequestId(c),
+            ...(err.details !== undefined ? { details: err.details } : {}),
+          },
+        },
+        429,
+      );
+    }
     const controllerCode = controllerErrorCode(err);
     if (controllerCode) {
       const publicError = publicControllerError(err);

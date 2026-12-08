@@ -71,7 +71,18 @@ import {
   type CapsuleSourceFile,
 } from "./capsule_compatibility.ts";
 import { evaluateSourceUrl } from "./url-policy.ts";
-import { effectiveProviderPolicy } from "../deploy-control/provider_policy.ts";
+import {
+  applyOperatorProviderPolicyCeiling,
+  effectiveProviderPolicy,
+  intersectAllowedProvidersWithCeiling,
+  type OperatorProviderPolicyCeiling,
+} from "../deploy-control/provider_policy.ts";
+import {
+  assertAutoSyncAllowed,
+  enforceFreeTierResourceQuota,
+  enforceWorkspaceRunQuota,
+  type OperatorRunQuotaConfig,
+} from "../deploy-control/run_quota.ts";
 import {
   sourceArchiveCustodyPrefixes,
   type ArtifactOwnerRoot,
@@ -122,6 +133,7 @@ interface CapsuleSourceFileReadOptions {
   readonly modulePath?: string;
   readonly runId?: string;
   readonly requireProviderMirror?: true;
+  readonly allowedProviders?: readonly string[];
 }
 
 /**
@@ -192,6 +204,8 @@ export interface SourcesServiceDependencies {
   readonly now?: () => Date;
   /** Per-source webhook secret generator. Defaults to a random URL-safe token. */
   readonly newHookSecret?: () => string;
+  readonly operatorProviderPolicy?: OperatorProviderPolicyCeiling;
+  readonly runQuota?: OperatorRunQuotaConfig;
 }
 
 export class SourcesService {
@@ -210,6 +224,8 @@ export class SourcesService {
   readonly #newId: (prefix: string) => string;
   readonly #now: () => Date;
   readonly #newHookSecret: () => string;
+  readonly #operatorProviderPolicy?: OperatorProviderPolicyCeiling;
+  readonly #runQuota?: OperatorRunQuotaConfig;
 
   constructor(deps: SourcesServiceDependencies) {
     this.#store = deps.store;
@@ -226,6 +242,8 @@ export class SourcesService {
     this.#newId = deps.newId ?? defaultId;
     this.#now = deps.now ?? (() => new Date());
     this.#newHookSecret = deps.newHookSecret ?? defaultHookSecret;
+    this.#operatorProviderPolicy = deps.operatorProviderPolicy;
+    this.#runQuota = deps.runQuota;
   }
 
   /**
@@ -267,6 +285,16 @@ export class SourcesService {
         request.workspaceId,
       );
     }
+
+    if (request.autoSync === true) {
+      assertAutoSyncAllowed(this.#runQuota);
+    }
+    await enforceFreeTierResourceQuota(
+      this.#store,
+      "sources",
+      { workspaceId: request.workspaceId },
+      this.#runQuota,
+    );
 
     const id = this.#newId("src");
     const hookSecret = this.#newHookSecret();
@@ -325,6 +353,17 @@ export class SourcesService {
     };
     const existing = await this.#store.getSource(request.id);
     if (existing) return adopt(existing);
+    await enforceFreeTierResourceQuota(
+      this.#store,
+      "sources",
+      {
+        workspaceId: request.workspaceId,
+        ...(request.installingAccountId
+          ? { ownerAccountId: request.installingAccountId }
+          : {}),
+      },
+      this.#runQuota,
+    );
     const authority = expectedWorkspaceManagementAuthority ??
       await this.#captureWorkspaceManagementAuthority(request.workspaceId);
     if (request.authConnectionId !== undefined) {
@@ -428,9 +467,20 @@ export class SourcesService {
       }
     }
     if (patch.status !== undefined) {
+      if (stored.status === "disabled" && patch.status === "active") {
+        await enforceFreeTierResourceQuota(
+          this.#store,
+          "sources",
+          { workspaceId: stored.workspaceId },
+          this.#runQuota,
+        );
+      }
       (next as { status: StoredSource["status"] }).status = patch.status;
     }
     if (patch.autoSync !== undefined) {
+      if (patch.autoSync === true) {
+        assertAutoSyncAllowed(this.#runQuota);
+      }
       (next as { autoSync: boolean }).autoSync = patch.autoSync === true;
     }
     (next as { updatedAt: string }).updatedAt = this.#now().toISOString();
@@ -884,6 +934,7 @@ export class SourcesService {
 
   /** Least recently attempted eligible Sources, with never-synced Sources first. */
   async listAutoSyncSourcesDue(limit: number): Promise<readonly Source[]> {
+    if (this.#runQuota?.disableAutoSync === true) return [];
     return (await this.#store.listAutoSyncSourcesDue(limit)).map(toPublicSource);
   }
 
@@ -1133,6 +1184,12 @@ export class SourcesService {
       throw workspaceManagementAdmissionError ??
         workspaceManagementAdmissionConflictError();
     }
+    await enforceWorkspaceRunQuota(
+      this.#store,
+      stored.workspaceId,
+      this.#runQuota,
+      this.#now().getTime(),
+    );
     const runId = coordinator?.runId ?? this.#newId("ssr");
     const snapshotId = coordinator?.snapshotId ?? this.#newId("snap");
     const ownerCapsule = stored.ownerCapsuleId
@@ -1335,6 +1392,12 @@ export class SourcesService {
     const recovered = await recover();
     if (recovered) return recovered;
     if (!input.authority) throw workspaceManagementAdmissionConflictError();
+    await enforceWorkspaceRunQuota(
+      this.#store,
+      workspaceId,
+      this.#runQuota,
+      this.#now().getTime(),
+    );
 
     const nowIso = this.#now().toISOString();
     const runningRun: Run = {
@@ -1375,6 +1438,9 @@ export class SourcesService {
           ...(input.modulePath ? { modulePath: input.modulePath } : {}),
           ...(input.policy?.providerInstallation?.requireMirror === true
             ? { requireProviderMirror: true }
+            : {}),
+          ...(input.policy?.allowedProviders !== undefined
+            ? { allowedProviders: input.policy.allowedProviders }
             : {}),
         },
         async (files) =>
@@ -1570,7 +1636,10 @@ export class SourcesService {
       this.#store.getInstallConfig(capsule.installConfigId),
     ]);
     return {
-      policy: effectiveProviderPolicy(workspace?.policy, config?.policy),
+      policy: applyOperatorProviderPolicyCeiling(
+        effectiveProviderPolicy(workspace?.policy, config?.policy),
+        this.#operatorProviderPolicy,
+      ),
       ...(config?.modulePath ? { modulePath: config.modulePath } : {}),
     };
   }
@@ -1608,9 +1677,15 @@ export class SourcesService {
   }> {
     if (!installConfigId) {
       const workspace = await this.#store.getWorkspace(workspaceId);
-      return workspace?.policy?.providerInstallation?.requireMirror === true
-        ? { policy: { providerInstallation: { requireMirror: true } } }
-        : {};
+      const basePolicy =
+        workspace?.policy?.providerInstallation?.requireMirror === true
+          ? { providerInstallation: { requireMirror: true } }
+          : undefined;
+      const effective = applyOperatorProviderPolicyCeiling(
+        basePolicy,
+        this.#operatorProviderPolicy,
+      );
+      return effective ? { policy: effective } : {};
     }
     const config = await this.#store.getInstallConfig(installConfigId);
     if (!config) {
@@ -1630,7 +1705,10 @@ export class SourcesService {
     }
     const workspace = await this.#store.getWorkspace(workspaceId);
     return {
-      policy: effectiveProviderPolicy(workspace?.policy, config.policy),
+      policy: applyOperatorProviderPolicyCeiling(
+        effectiveProviderPolicy(workspace?.policy, config.policy),
+        this.#operatorProviderPolicy,
+      ),
       ...(config.modulePath ? { modulePath: config.modulePath } : {}),
     };
   }
@@ -1669,16 +1747,30 @@ export class SourcesService {
     // archive. `sourceSnapshot.path` identifies the captured subtree but is not
     // another coordinate prefix to strip from the execution path.
     const modulePath = normalizeRelativeModulePath(options?.modulePath);
-    const requireProviderMirror = options?.requireProviderMirror === true;
+    const requireProviderMirror =
+      options?.requireProviderMirror === true ||
+      this.#operatorProviderPolicy?.requireMirror === true;
+    const allowedProviders = intersectAllowedProvidersWithCeiling(
+      this.#operatorProviderPolicy?.allowedProviders,
+      options?.allowedProviders,
+    );
     const normalizedOptions =
-      modulePath || options?.runId || requireProviderMirror
+      modulePath ||
+      options?.runId ||
+      requireProviderMirror ||
+      allowedProviders !== undefined
         ? {
             ...(modulePath ? { modulePath } : {}),
             ...(options?.runId ? { runId: options.runId } : {}),
-            ...(requireProviderMirror ? { requireProviderMirror: true as const } : {}),
+            ...(requireProviderMirror
+              ? { requireProviderMirror: true as const }
+              : {}),
+            ...(allowedProviders !== undefined ? { allowedProviders } : {}),
           }
         : undefined;
-    const key = `${sourceSnapshot.id}\0${modulePath ?? ""}\0${requireProviderMirror}`;
+    const allowedKey =
+      allowedProviders !== undefined ? allowedProviders.join(",") : "*";
+    const key = `${sourceSnapshot.id}\0${modulePath ?? ""}\0${requireProviderMirror}\0${allowedKey}`;
     const existing = this.#sourceFilesCache.get(key);
     if (existing) return existing;
     const pending = this.#readCapsuleSourceFiles(

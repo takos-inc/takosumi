@@ -221,6 +221,54 @@ export class OpenTofuRunnerInfrastructureError extends Error {
 export const RUNNER_INFRASTRUCTURE_REQUEUED_REASON =
   "runner_infrastructure_requeued";
 
+export type RunQuotaErrorCode =
+  | "run_quota_concurrency_exceeded"
+  | "run_quota_daily_exceeded"
+  | "run_quota_monthly_exceeded"
+  | "free_quota_capsules_exceeded"
+  | "free_quota_sources_exceeded"
+  | "free_quota_connections_exceeded";
+
+export const AUTO_SYNC_DISABLED_REASON = "auto_sync_disabled";
+
+/**
+ * Operator-configured Run or free-tier resource quota refusal.
+ *
+ * Extends {@link OpenTofuControllerError} with `code = "resource_exhausted"`
+ * so internal error contracts stay intact while HTTP surfaces intercept this
+ * subclass and return HTTP `429` with `error.code = quotaCode` and optional
+ * `Retry-After`.
+ */
+export class RunQuotaExceededError extends OpenTofuControllerError {
+  readonly quotaCode: RunQuotaErrorCode;
+  readonly retryAfterSeconds?: number;
+
+  constructor(
+    quotaCode: RunQuotaErrorCode,
+    message: string,
+    details: {
+      readonly limit: number;
+      readonly current: number;
+      readonly window?: "concurrent" | "day" | "month";
+      readonly resource?: "capsules" | "sources" | "connections";
+      readonly retryAfterSeconds?: number;
+    },
+  ) {
+    super("resource_exhausted", message, {
+      reason: quotaCode,
+      limit: details.limit,
+      current: details.current,
+      ...(details.window ? { window: details.window } : {}),
+      ...(details.resource ? { resource: details.resource } : {}),
+    });
+    this.name = "RunQuotaExceededError";
+    this.quotaCode = quotaCode;
+    if (details.retryAfterSeconds !== undefined) {
+      this.retryAfterSeconds = details.retryAfterSeconds;
+    }
+  }
+}
+
 /**
  * Reads the open machine-reason contract shared by controller and runner
  * errors. Human-readable messages are intentionally never inspected here.

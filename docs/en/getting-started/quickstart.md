@@ -24,7 +24,7 @@ To check only the API, without the dashboard or runner, follow
 ## 1. Get the repository
 
 ```bash
-git clone --branch v2.0.0 --single-branch https://github.com/tako0614/takosumi.git
+git clone --branch v2.0.0 --single-branch https://github.com/takos-inc/takosumi.git
 cd takosumi
 bun install
 ```
@@ -103,7 +103,7 @@ provider for local testing and does not require a real account.
 While signed in, open:
 
 ```text
-https://app.takosumi.test/install?git=https://github.com/tako0614/takosumi.git&ref=v2.0.0&path=examples/opentofu-basic
+https://app.takosumi.test/install?git=https://github.com/takos-inc/takosumi.git&ref=v2.0.0&path=examples/opentofu-basic
 ```
 
 From an empty Home, **Try a sample** opens the same page. The images below show an earlier dashboard layout.
@@ -112,8 +112,8 @@ The first page shows the app name. **Source and version** shows where the module
 Opening the link does not create anything. Press **Review settings** to pin the ref to a
 commit and check the module.
 
-[![The first page. The service name takosumi is filled in, with the source github.com/tako0614/takosumi / version main / examples/opentofu-basic, the three steps that follow, and the Add button](/getting-started/quickstart-add-en.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-en.png){.light-only}
-[![The first page. The service name takosumi is filled in, with the source github.com/tako0614/takosumi / version main / examples/opentofu-basic, the three steps that follow, and the Add button](/getting-started/quickstart-add-en-dark.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-en-dark.png){.dark-only}
+[![The first page. The service name takosumi is filled in, with the source github.com/takos-inc/takosumi / version main / examples/opentofu-basic, the three steps that follow, and the Add button](/getting-started/quickstart-add-en.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-en.png){.light-only}
+[![The first page. The service name takosumi is filled in, with the source github.com/takos-inc/takosumi / version main / examples/opentofu-basic, the three steps that follow, and the Add button](/getting-started/quickstart-add-en-dark.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-en-dark.png){.dark-only}
 
 The example needs no connection and declares two inputs, **Name** and
 **Example public URL**. Both are optional and there is no connection to choose.

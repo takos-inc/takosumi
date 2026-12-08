@@ -40,5 +40,13 @@ terraform {
       source  = "registry.terraform.io/tako0614/takoform"
       version = "= 4.0.0"
     }
+    edge = {
+      source  = "registry.opentofu.org/takos-inc/edge"
+      version = "= 1.0.0"
+    }
+    takoform-v1 = {
+      source  = "registry.opentofu.org/takos-inc/takoform"
+      version = "= 1.0.0"
+    }
   }
 }

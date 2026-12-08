@@ -56,9 +56,9 @@ output "example_label" {
   connection (Connection), as environment variables or files
   ([Credentials](../concepts/credentials.md)).
 - Working examples are
-  [`examples/opentofu-basic`](https://github.com/tako0614/takosumi/tree/main/examples/opentofu-basic)
+  [`examples/opentofu-basic`](https://github.com/takos-inc/takosumi/tree/main/examples/opentofu-basic)
   (no provider) and
-  [`examples/opentofu-null-provider`](https://github.com/tako0614/takosumi/tree/main/examples/opentofu-null-provider)
+  [`examples/opentofu-null-provider`](https://github.com/takos-inc/takosumi/tree/main/examples/opentofu-null-provider)
   (the smallest example with one provider).
 
 ## What stops a module from being added

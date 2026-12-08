@@ -28,12 +28,18 @@ import {
   OpenTofuControllerError,
   requireNonEmptyString,
 } from "./errors.ts";
+import {
+  enforceFreeTierResourceQuota,
+  type OperatorRunQuotaConfig,
+  type RunQuotaStoreReader,
+} from "./run_quota.ts";
 
 /** Connection reads only; writes and credential tests remain Vault operations. */
 type ConnectionReadStore = Pick<
   ProviderConnectionStore,
   "listConnectionsPage" | "listOperatorConnections" | "getConnection"
->;
+> &
+  Pick<RunQuotaStoreReader, "countFreeTierResources">;
 
 /**
  * Collaborator owning the Connection lifecycle. When `vault` is absent the
@@ -44,10 +50,35 @@ type ConnectionReadStore = Pick<
 export class ConnectionManagement {
   readonly #store: ConnectionReadStore;
   readonly #vault?: ConnectionVault;
+  readonly #runQuota?: OperatorRunQuotaConfig;
 
-  constructor(store: ConnectionReadStore, vault?: ConnectionVault) {
+  constructor(
+    store: ConnectionReadStore,
+    vault?: ConnectionVault,
+    runQuota?: OperatorRunQuotaConfig,
+  ) {
     this.#store = store;
     this.#vault = vault;
+    this.#runQuota = runQuota;
+  }
+
+  async assertCanCreateConnection(scope: {
+    readonly scope?: CreateConnectionRequest["scope"];
+    readonly workspaceId?: string;
+    readonly ownerAccountId?: string;
+  }): Promise<void> {
+    if (scope.scope === "operator") return;
+    await enforceFreeTierResourceQuota(
+      this.#store,
+      "connections",
+      {
+        ...(scope.workspaceId ? { workspaceId: scope.workspaceId } : {}),
+        ...(scope.ownerAccountId
+          ? { ownerAccountId: scope.ownerAccountId }
+          : {}),
+      },
+      this.#runQuota,
+    );
   }
 
   async createConnection(
@@ -56,6 +87,13 @@ export class ConnectionManagement {
     actorAccountId: string | null,
   ): Promise<ConnectionResponse> {
     const vault = this.#requireVault();
+    await this.assertCanCreateConnection({
+      ...(request.scope ? { scope: request.scope } : {}),
+      ...(request.workspaceId ? { workspaceId: request.workspaceId } : {}),
+      ...(request.ownerAccountId || actorAccountId
+        ? { ownerAccountId: request.ownerAccountId ?? actorAccountId! }
+        : {}),
+    });
     try {
       const connection = await vault.register(
         request,

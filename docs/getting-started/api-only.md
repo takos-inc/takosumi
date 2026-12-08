@@ -5,7 +5,7 @@
 消えます。dashboard と runner は起動しません。
 
 ```bash
-git clone https://github.com/tako0614/takosumi.git
+git clone https://github.com/takos-inc/takosumi.git
 cd takosumi
 bun install
 

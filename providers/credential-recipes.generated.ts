@@ -1420,6 +1420,106 @@ export const REFERENCE_CREDENTIAL_RECIPES: readonly CredentialRecipe[] = [
     }
   },
   {
+    "id": "takoform-v1",
+    "displayName": "Takoform v1",
+    "secretPartition": "provider-credentials",
+    "terraformSource": [
+      "registry.opentofu.org/takos-inc/edge",
+      "registry.terraform.io/takos-inc/edge",
+      "takos-inc/edge",
+      "registry.opentofu.org/takos-inc/takoform",
+      "registry.terraform.io/takos-inc/takoform",
+      "takos-inc/takoform"
+    ],
+    "envNames": [
+      "TAKOFORM_ENDPOINT",
+      "TAKOFORM_TOKEN",
+      "TAKOFORM_ALLOWANCE_ID"
+    ],
+    "requiredEnvGroups": [
+      [
+        "TAKOFORM_ENDPOINT",
+        "TAKOFORM_TOKEN"
+      ]
+    ],
+    "authModes": {
+      "token": {
+        "env": {
+          "TAKOFORM_ENDPOINT": {
+            "from": "value",
+            "name": "endpoint"
+          },
+          "TAKOFORM_TOKEN": {
+            "from": "secret",
+            "name": "token"
+          },
+          "TAKOFORM_ALLOWANCE_ID": {
+            "from": "value",
+            "name": "allowance_id"
+          }
+        },
+        "inputHints": {
+          "TAKOFORM_ENDPOINT": {
+            "label": {
+              "en": "Host URL",
+              "ja": "Host URL"
+            },
+            "placeholder": "https://host.example",
+            "required": true
+          },
+          "TAKOFORM_TOKEN": {
+            "label": {
+              "en": "Bearer token",
+              "ja": "Bearer トークン"
+            },
+            "required": true
+          },
+          "TAKOFORM_ALLOWANCE_ID": {
+            "label": {
+              "en": "Settlement Allowance ID (optional)",
+              "ja": "Settlement Allowance ID（任意）"
+            },
+            "required": false
+          }
+        },
+        "presentation": {
+          "showInConnectionSetup": true,
+          "displayName": {
+            "en": "API token",
+            "ja": "API トークン"
+          },
+          "description": {
+            "en": "Connect to a Takoform v1 Host using its HTTPS origin URL and Bearer token. Add an optional Settlement Allowance ID for paid Offerings.",
+            "ja": "Takoform v1 Host の HTTPS URL と Bearer トークンで接続します。有料 Offering を使う場合は必要に応じて Settlement Allowance ID を入力します。"
+          }
+        }
+      },
+      "direct_login": {
+        "env": {
+          "TAKOFORM_ENDPOINT": {
+            "from": "value",
+            "name": "endpoint"
+          },
+          "TAKOFORM_TOKEN": {
+            "from": "secret",
+            "name": "token"
+          },
+          "TAKOFORM_ALLOWANCE_ID": {
+            "from": "value",
+            "name": "allowance_id"
+          }
+        },
+        "presentation": {
+          "showInConnectionSetup": false,
+          "displayName": {
+            "en": "Direct Login",
+            "ja": "ダイレクトログイン"
+          }
+        }
+      }
+    }
+  },
+  {
     "id": "takoform",
     "displayName": "Takoform Service Form host",
     "secretPartition": "provider-credentials",
@@ -1461,7 +1561,7 @@ export const REFERENCE_CREDENTIAL_RECIPES: readonly CredentialRecipe[] = [
           "minimumProviderVersion": "4.0.0"
         },
         "presentation": {
-          "showInConnectionSetup": true,
+          "showInConnectionSetup": false,
           "displayName": {
             "en": "Host API v1",
             "ja": "Host API v1"
@@ -1486,7 +1586,7 @@ export const REFERENCE_CREDENTIAL_RECIPES: readonly CredentialRecipe[] = [
           }
         },
         "presentation": {
-          "showInConnectionSetup": true,
+          "showInConnectionSetup": false,
           "displayName": {
             "en": "Host API v2 (Provider 5)",
             "ja": "Host API v2（Provider 5）"
@@ -1615,6 +1715,21 @@ export type ReferenceProviderRenewableEnvCapability = Readonly<{
 }>;
 
 export const REFERENCE_PROVIDER_RENEWABLE_ENV_CAPABILITIES: readonly ReferenceProviderRenewableEnvCapability[] = [
+  {
+    "terraformSource": [
+      "registry.opentofu.org/takos-inc/edge",
+      "registry.terraform.io/takos-inc/edge",
+      "takos-inc/edge",
+      "registry.opentofu.org/takos-inc/takoform",
+      "registry.terraform.io/takos-inc/takoform",
+      "takos-inc/takoform"
+    ],
+    "renewableEnv": {
+      "sourceEnvName": "TAKOFORM_TOKEN",
+      "fileEnvName": "TAKOFORM_TOKEN_FILE",
+      "minimumProviderVersion": "1.0.0"
+    }
+  },
   {
     "terraformSource": [
       "registry.terraform.io/tako0614/takoform",

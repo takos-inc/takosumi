@@ -412,7 +412,7 @@ well-known, health/metrics, and operator-only `/internal/v1` remain separate
 protocol and authority surfaces.
 
 The authoritative session-route inventory is
-`accounts/service/src/control-route-inventory.ts`; it currently contains 118
+`accounts/service/src/control-route-inventory.ts`; it currently contains 120
 public route descriptors, listed below. Accounts compositions include the same routes in `/openapi.json` and publish their count as `x-takos-public-session-endpoint-count`. Core-only processes omit the unmounted Accounts routes. The descriptions follow the inventory's summaries,
 lightly edited for readers.
 
@@ -1056,6 +1056,8 @@ change again instead of the Source's default ref.
 | POST | `/api/v1/connections/{connectionId}/revoke` | Revoke a Connection |
 | POST | `/api/v1/connections/oauth/{helperId}/start` | Start an installed credential OAuth helper |
 | GET | `/api/v1/connections/oauth/{helperId}/callback` | Complete an installed credential OAuth helper |
+| POST | `/api/v1/connections/takoform-v1/login/start` | Start a Takoform v1 Direct Login session for a public HTTPS Host |
+| POST | `/api/v1/connections/takoform-v1/login/poll` | Poll a Takoform v1 Direct Login session and register the verified Connection |
 | GET | `/api/v1/provider-connections` | List the caller's own and release-owned bindable ProviderConnections; `capsuleId=&projection=release-owned` for one app; `workspaceId=` is the legacy list: only the caller's own connections recording that Workspace plus bindable operator connections (never other members' connections) |
 | GET | `/api/v1/credential-recipes` | List optional guided Credential Recipes |
 

@@ -1,0 +1,63 @@
+id: takoform-v1
+display_name: Takoform v1
+secret_partition: provider-credentials
+terraform_source:
+  - registry.opentofu.org/takos-inc/edge
+  - registry.terraform.io/takos-inc/edge
+  - takos-inc/edge
+  - registry.opentofu.org/takos-inc/takoform
+  - registry.terraform.io/takos-inc/takoform
+  - takos-inc/takoform
+env_names:
+  - TAKOFORM_ENDPOINT
+  - TAKOFORM_TOKEN
+  - TAKOFORM_ALLOWANCE_ID
+required_env_groups:
+  - [TAKOFORM_ENDPOINT, TAKOFORM_TOKEN]
+renewable_env_capability:
+  source_env_name: TAKOFORM_TOKEN
+  file_env_name: TAKOFORM_TOKEN_FILE
+  minimum_provider_version: 1.0.0
+auth_modes:
+  token:
+    presentation:
+      show_in_connection_setup: true
+      display_name: { en: API token, ja: API トークン }
+      description:
+        en: Connect to a Takoform v1 Host using its HTTPS origin URL and Bearer token. Add an optional Settlement Allowance ID for paid Offerings.
+        ja: Takoform v1 Host の HTTPS URL と Bearer トークンで接続します。有料 Offering を使う場合は必要に応じて Settlement Allowance ID を入力します。
+    input_hints:
+      TAKOFORM_ENDPOINT:
+        label: { en: Host URL, ja: Host URL }
+        placeholder: https://host.example
+        required: true
+      TAKOFORM_TOKEN:
+        label: { en: Bearer token, ja: Bearer トークン }
+        required: true
+      TAKOFORM_ALLOWANCE_ID:
+        label: { en: Settlement Allowance ID (optional), ja: Settlement Allowance ID（任意） }
+        required: false
+    env:
+      TAKOFORM_ENDPOINT:
+        from: value
+        name: endpoint
+      TAKOFORM_TOKEN:
+        from: secret
+        name: token
+      TAKOFORM_ALLOWANCE_ID:
+        from: value
+        name: allowance_id
+  direct_login:
+    presentation:
+      show_in_connection_setup: false
+      display_name: { en: Direct Login, ja: ダイレクトログイン }
+    env:
+      TAKOFORM_ENDPOINT:
+        from: value
+        name: endpoint
+      TAKOFORM_TOKEN:
+        from: secret
+        name: token
+      TAKOFORM_ALLOWANCE_ID:
+        from: value
+        name: allowance_id

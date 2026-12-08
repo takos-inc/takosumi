@@ -55,9 +55,9 @@ output "example_label" {
   `secret_key`、`client_secret`、`password` という名前の属性は、変数から渡す場合も
   止められます。ほかの名前は調べられませんが、同じく書かないでください。認証情報は、実行の
   ときに接続（Connection）から環境変数かファイルで渡ります（[認証情報](../concepts/credentials.md)）。
-- 動く例は [`examples/opentofu-basic`](https://github.com/tako0614/takosumi/tree/main/examples/opentofu-basic)
+- 動く例は [`examples/opentofu-basic`](https://github.com/takos-inc/takosumi/tree/main/examples/opentofu-basic)
   （provider なし）と
-  [`examples/opentofu-null-provider`](https://github.com/tako0614/takosumi/tree/main/examples/opentofu-null-provider)
+  [`examples/opentofu-null-provider`](https://github.com/takos-inc/takosumi/tree/main/examples/opentofu-null-provider)
   （provider を 1 つ使う最小の例）です。
 
 ## 追加できなくなるもの

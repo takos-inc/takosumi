@@ -48,6 +48,22 @@ test("runner provider mirror caches the pinned Takoform provider from its publis
   expect(config).not.toContain("registry.opentofu.org/tako0614/takoform");
 });
 
+test("runner provider mirror caches the pinned Takoform v1 providers from registry.opentofu.org", async () => {
+  const config = await readFile(MIRROR_PROVIDERS, "utf8");
+
+  expect(config).toContain('source  = "registry.opentofu.org/takos-inc/edge"');
+  expect(config).toContain('source  = "registry.opentofu.org/takos-inc/takoform"');
+  expect(config).toContain('version = "= 1.0.0"');
+  const localNames = Array.from(
+    config.matchAll(/^\s{4}([^\s=]+)\s*=\s*\{/gmu),
+    (match) => match[1]!,
+  );
+  expect(localNames.length).toBeGreaterThan(0);
+  for (const name of localNames) {
+    expect(name).toMatch(/^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/u);
+  }
+});
+
 test("runner image may curate a cache without making its providers runtime defaults", async () => {
   const mirror = await readFile(MIRROR_PROVIDERS, "utf8");
   const tofuRc = await readFile(TOFU_RC, "utf8");
@@ -59,6 +75,8 @@ test("runner image may curate a cache without making its providers runtime defau
     "registry.opentofu.org/hashicorp/http",
     "registry.opentofu.org/hashicorp/random",
     "registry.opentofu.org/hashicorp/tls",
+    "registry.opentofu.org/takos-inc/edge",
+    "registry.opentofu.org/takos-inc/takoform",
     "registry.terraform.io/tako0614/takoform",
   ]);
   for (const provider of providers) {

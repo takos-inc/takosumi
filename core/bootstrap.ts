@@ -13,6 +13,10 @@ import type {
   DeployControlPrincipal,
 } from "./api/deploy_control_shared.ts";
 import {
+  createTakoformV1DirectLoginServiceFromEnv,
+  type TakoformV1DirectLoginService,
+} from "./api/takoform_v1_direct_login.ts";
+import {
   createConsoleApiRequestLogger,
   parseApiLogLevel,
 } from "./api/request_correlation.ts";
@@ -49,6 +53,15 @@ import {
   type ReleaseActivator,
   type RecordMeteredUsageInput,
 } from "./domains/deploy-control/mod.ts";
+import {
+  operatorProviderPolicyCeilingFromEnv,
+  type OperatorProviderPolicyCeiling,
+} from "./domains/deploy-control/provider_policy.ts";
+import {
+  runQuotaConfigFromEnv,
+  type OperatorRunQuotaConfig,
+  type RunQuotaUsageSummary,
+} from "./domains/deploy-control/run_quota.ts";
 import type {
   BillingEnforcement,
   BillingExtensionFactory,
@@ -411,6 +424,11 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
    */
   readonly connectionOAuthHelpers?: ConnectionOAuthHelpers;
   /**
+   * Optional override for the vendor-neutral Takoform v1 Direct Login service.
+   * When omitted, bootstrap derives it from `runtimeEnv` + installed `credentialRecipes`.
+   */
+  readonly takoformV1DirectLogin?: TakoformV1DirectLoginService;
+  /**
    * Complete service-installed Credential Recipe catalog. Omitted means no
    * recipes are installed. Reference recipes are an explicit host-composition
    * choice and arbitrary provider recipes require no Core contract change.
@@ -651,6 +669,10 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
   readonly billingExtensionFactory?: BillingExtensionFactory;
   /** Operator-only invariant: Workspace showback settings cannot bypass this port. */
   readonly billingEnforcementRequired?: boolean;
+  /** Optional override for deployment-wide provider allowlist & mirror-only ceiling. */
+  readonly operatorProviderPolicy?: OperatorProviderPolicyCeiling;
+  /** Optional override for operator-configured free-tier Run quotas & resource caps. */
+  readonly runQuota?: OperatorRunQuotaConfig;
   /**
    * Internal compatibility seam for accounts-plane / CLI in-process callers.
    * Internet-facing platform hosts must leave this false so legacy `/v1/*`
@@ -779,6 +801,10 @@ export interface TakosumiOperations {
     readonly usageEvents: readonly UsageEvent[];
     readonly nextCursor?: string;
   }>;
+  getRunQuotaStatus(scope: {
+    readonly workspaceId?: string;
+    readonly accountId?: string;
+  }): Promise<RunQuotaUsageSummary | undefined>;
   getCapsuleUsageSummary(capsuleId: string): Promise<CapsuleUsageSummary>;
   recordMeteredUsage(
     workspaceId: string,
@@ -798,7 +824,10 @@ export interface TakosumiOperations {
     id: string,
     options?: { readonly modulePath?: string },
   ): Promise<readonly { readonly path: string; readonly text: string }[]>;
-  resolveStableSourceTag(url: string): Promise<{
+  resolveStableSourceTag(
+    url: string,
+    scope?: { readonly accountId?: string; readonly workspaceId?: string },
+  ): Promise<{
     readonly tag: string;
     readonly commit: string;
   }>;
@@ -949,6 +978,15 @@ export interface TakosumiOperations {
   /** Reads a ProviderConnection projection by id (no secret values). */
   getConnection(connectionId: string): Promise<ProviderConnection>;
   /**
+   * Pre-flight check for operator connection resource caps (`TAKOSUMI_FREE_MAX_CONNECTIONS`)
+   * before initiating or completing remote credential flows.
+   */
+  assertCanCreateConnection?(scope: {
+    readonly scope?: CreateConnectionRequest["scope"];
+    readonly workspaceId?: string;
+    readonly ownerAccountId?: string;
+  }): Promise<void>;
+  /**
    * Registers a Provider ProviderConnection backing record (§9). The dashboard sends
    * an explicit provider source and Credential Recipe; `values` are write-only
    * and the response is the public projection (no secret values).
@@ -1006,6 +1044,8 @@ export interface TakosumiOperations {
       }
     >
   >;
+  /** Vendor-neutral Takoform v1 Direct Login service when enabled by host config. */
+  readonly takoformV1DirectLogin?: TakoformV1DirectLoginService;
   /**
    * Queue-consumer entry point. The Workers `queue()` consumer calls this for
    * each dispatched run message (plan/apply); it loads the run, applies the
@@ -1314,11 +1354,17 @@ export async function createTakosumiService(
   // producer schedules the host dispatcher with `action: "source_sync"`; node/local
   // compositions fall back to the controller's inline dispatcher once the
   // controller is constructed.
+  const operatorProviderPolicy =
+    options.operatorProviderPolicy ??
+    operatorProviderPolicyCeilingFromEnv(runtimeEnv);
+  const runQuota = options.runQuota ?? runQuotaConfigFromEnv(runtimeEnv);
   const sourcesService = new SourcesService({
     appOwnership: appOwnershipStore,
     store: sharedOpenTofuStore,
     plans: gitInstallPlanStore,
     enqueueSourceSync,
+    ...(operatorProviderPolicy ? { operatorProviderPolicy } : {}),
+    ...(runQuota ? { runQuota } : {}),
     ...(options.opentofuRunner?.deleteRetiredSourceArchives
       ? { deleteRetiredSourceArchives: (input) =>
           options.opentofuRunner!.deleteRetiredSourceArchives!(input) }
@@ -1342,6 +1388,9 @@ export async function createTakosumiService(
                 : {}),
               ...(fileOptions?.requireProviderMirror
                 ? { requireProviderMirror: true }
+                : {}),
+              ...(fileOptions?.allowedProviders !== undefined
+                ? { allowedProviders: [...fileOptions.allowedProviders] }
                 : {}),
             }),
         }
@@ -1388,10 +1437,13 @@ export async function createTakosumiService(
     validateUninstallRequesterAt: options.validateUninstallRequesterAt,
     appOwnership: appOwnershipStore,
     retireOwnedSource: (sourceId, reason) => sourcesService.retireOwnedSource(sourceId, reason),
+    ...(runQuota ? { runQuota } : {}),
   });
   opentofuController = new OpenTofuController({
     appOwnership: appOwnershipStore,
     store: sharedOpenTofuStore,
+    ...(operatorProviderPolicy ? { operatorProviderPolicy } : {}),
+    ...(runQuota ? { runQuota } : {}),
     validateUninstallRequester: options.validateUninstallRequester,
     ...(options.privateRunFiles
       ? {
@@ -1488,6 +1540,7 @@ export async function createTakosumiService(
     ...(options.serviceDataBackupRunner
       ? { serviceDataRunner: options.serviceDataBackupRunner }
       : {}),
+    ...(runQuota ? { runQuota } : {}),
   });
   const interfaceStores =
     options.interfaceStores ??
@@ -1704,6 +1757,12 @@ export async function createTakosumiService(
     durable: interfaceStores.persistence === "durable",
   });
   const connectionOAuthHelpers = options.connectionOAuthHelpers;
+  const takoformV1DirectLogin =
+    options.takoformV1DirectLogin ??
+    createTakoformV1DirectLoginServiceFromEnv({
+      env: runtimeEnv,
+      credentialRecipes,
+    });
   const app = await createApiApp({
     role,
     publicSessionControlEndpoints: options.publicSessionControlEndpoints,
@@ -1908,6 +1967,8 @@ export async function createTakosumiService(
       opentofuController.getWorkspaceBilling(workspaceId),
     listWorkspaceUsage: (workspaceId, params) =>
       opentofuController.listWorkspaceUsage(workspaceId, params),
+    getRunQuotaStatus: (scope) =>
+      opentofuController.getRunQuotaStatus(scope),
     getCapsuleUsageSummary: (capsuleId) =>
       opentofuController.getCapsuleUsageSummary(capsuleId),
     recordMeteredUsage: (workspaceId, input) =>
@@ -1918,8 +1979,8 @@ export async function createTakosumiService(
     getSourceSnapshot: (id) => sourcesService.getSourceSnapshot(id),
     readSourceSnapshotFiles: (id, fileOptions) =>
       opentofuController.readSourceSnapshotFiles(id, fileOptions),
-    resolveStableSourceTag: (url) =>
-      opentofuController.resolveStableSourceTag(url),
+    resolveStableSourceTag: (url, scope) =>
+      opentofuController.resolveStableSourceTag(url, scope),
     listRunnerProfiles: () => opentofuController.listRunnerProfiles(),
     createPlanRun: (request) => opentofuController.createPlanRun(request),
     createCapsulePlan: (capsuleId, options) =>
@@ -2043,6 +2104,8 @@ export async function createTakosumiService(
     listOperatorConnections: () => opentofuController.listOperatorConnections(),
     getConnection: (connectionId) =>
       opentofuController.getConnection(connectionId),
+    assertCanCreateConnection: (scope) =>
+      opentofuController.assertCanCreateConnection(scope),
     createConnection: (
       request,
       expectedWorkspaceManagementAuthority,
@@ -2151,6 +2214,7 @@ export async function createTakosumiService(
           ),
         }
       : {}),
+    ...(takoformV1DirectLogin ? { takoformV1DirectLogin } : {}),
     dispatchQueuedRun: (dispatch, control) =>
       opentofuController.dispatchQueuedRun(dispatch, control),
     createSource: (request, expectedWorkspaceManagementAuthority) =>

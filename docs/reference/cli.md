@@ -239,7 +239,7 @@ CLI はこのリポジトリの `cli/` にあり、Bun で直接動かします�
 配布はまだないので、チェックアウトで依存を入れてから `takosumi` を呼べるようにします。
 
 ```bash
-git clone https://github.com/tako0614/takosumi.git
+git clone https://github.com/takos-inc/takosumi.git
 cd takosumi
 bun install
 alias takosumi="bun $PWD/cli/src/main.ts"

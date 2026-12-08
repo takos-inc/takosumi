@@ -10,7 +10,7 @@
 
 ## Bun と PostgreSQL
 
-[配布構成の README](https://github.com/tako0614/takosumi/blob/main/deploy/node-postgres/README.md)に従って、変更対象の migration と
+[配布構成の README](https://github.com/takos-inc/takosumi/blob/main/deploy/node-postgres/README.md)に従って、変更対象の migration と
 互換性を確認し、直前に backup を取得します。default Docker Compose project で運用している場合は、
 `deploy/node-postgres` で実行し、起動時と同じ default project と自動読込 override を維持します。
 独自の `-p` / `-f` を使って起動した環境では、同じ引数をすべての operation に渡してください。
@@ -81,8 +81,8 @@ curl -fsS http://localhost:26401/healthz
 
 Accounts D1 と control D1 の schema は別の owner surface です。デプロイ前にそれぞれの
 plan、backup evidence、適用手順を確認します。control D1 は
-[Control D1 schema predeploy](https://github.com/tako0614/takosumi/blob/main/docs/operations/control-d1-schema-predeploy.md)、Worker は
-[platform worker deploy](https://github.com/tako0614/takosumi/blob/main/docs/operations/platform-worker-deploy.md)を参照してください。
+[Control D1 schema predeploy](https://github.com/takos-inc/takosumi/blob/main/docs/operations/control-d1-schema-predeploy.md)、Worker は
+[platform worker deploy](https://github.com/takos-inc/takosumi/blob/main/docs/operations/platform-worker-deploy.md)を参照してください。
 リクエストによる schema bootstrap を既存環境の更新手順として扱いません。
 
 Accounts D1 は、新しく構築するときと同じ `takosumi accounts migrate-d1` の backup-status、
@@ -92,7 +92,7 @@ Worker ごとに受け付ける Accounts D1 の版が決まっているため、
 デプロイしてから v4 を適用し、その後で v4 以降だけを受け付ける Worker に替える、という決まった
 順序があります。apply は v4 を適用する直前に、既存の OIDC client の記録を 100 行ずつ補います。
 v4 を適用した後は、v3 だけを受け付ける Worker には戻せません。この順序と注意は
-[online DB migrations](https://github.com/tako0614/takosumi/blob/main/docs/operations/online-db-migrations.md)
+[online DB migrations](https://github.com/takos-inc/takosumi/blob/main/docs/operations/online-db-migrations.md)
 に従ってください。
 
 ## 廃止したテーブルに行が残っているとき

@@ -331,7 +331,12 @@ export async function handleWorkspaces(
           400,
         );
       }
-      return json(await operations.resolveStableSourceTag(url));
+      return json(
+        await operations.resolveStableSourceTag(url, {
+          workspaceId,
+          accountId: ctx.session.subject,
+        }),
+      );
     }
     if (leaf === "installed-apps" && segments.length === 3) {
       return await handleWorkspaceInstalledApps(ctx, workspaceId, method);
@@ -475,9 +480,16 @@ export async function handleWorkspaces(
       const lists = workspaceListReads(operations, ctx.session);
       if (lists instanceof Response) return lists;
       const listed = await lists.usage(workspaceId, page.params);
+      const runQuota = operations.getRunQuotaStatus
+        ? await operations.getRunQuotaStatus({
+            workspaceId,
+            accountId: ctx.session.subject,
+          })
+        : undefined;
       return json({
         usageEvents: listed.usageEvents,
         ...(listed.nextCursor !== undefined ? { nextCursor: listed.nextCursor } : {}),
+        ...(runQuota ? { runQuota } : {}),
       });
     }
   }

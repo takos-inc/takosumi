@@ -65,6 +65,7 @@ export function credentialRecipePresentationText(
 export function providerSetupOptionsFromCredentialRecipes(
   recipes: readonly CredentialRecipe[],
   locale: string,
+  options?: { readonly includeHidden?: boolean },
 ): readonly ProviderConnectionSetupOption[] {
   return recipes.flatMap((recipe) => {
     if (
@@ -84,7 +85,13 @@ export function providerSetupOptionsFromCredentialRecipes(
     return Object.entries(recipe.authModes).flatMap(
       ([authMode, definition]) => {
         const presentation = definition.presentation;
-        if (presentation?.showInConnectionSetup !== true) return [];
+        if (!presentation) return [];
+        if (
+          options?.includeHidden !== true &&
+          presentation.showInConnectionSetup !== true
+        ) {
+          return [];
+        }
 
         const fields: ProviderCredentialField[] = Object.entries(definition.env ?? {}).flatMap(
           ([envName, material]) => {

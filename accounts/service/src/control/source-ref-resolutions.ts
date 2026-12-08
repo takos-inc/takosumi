@@ -16,5 +16,9 @@ export async function handleSourceRefResolutions(
   if (!url || [...ctx.url.searchParams.keys()].some((key) => key !== "url")) {
     return errorJson("invalid_request", "url is required", 400, ctx.request);
   }
-  return json(await ctx.operations.resolveStableSourceTag(url));
+  return json(
+    await ctx.operations.resolveStableSourceTag(url, {
+      accountId: ctx.session.subject,
+    }),
+  );
 }

@@ -315,7 +315,7 @@ test("the explicit v2 Worker auth mode uses a direct Host bearer and a v2 target
   const mode = recipe?.authModes["host-v2-worker-token"];
   expect(mode).toEqual({
     env: { TAKOFORM_TOKEN: { from: "secret", name: "token" } },
-    presentation: expect.objectContaining({ showInConnectionSetup: true }),
+    presentation: expect.objectContaining({ showInConnectionSetup: false }),
     runtimeInputs: {
       contract: "takosumi.provider-runtime-inputs/v2",
       nonceArgument: "runtime_input_nonce",
@@ -327,6 +327,47 @@ test("the explicit v2 Worker auth mode uses a direct Host bearer and a v2 target
   expect(isProviderRuntimeInputs(mode?.runtimeInputs)).toBe(true);
   expect(providerVersionMeetsRuntimeInputFloor("4.1.0", "5.0.0")).toBe(false);
   expect(providerVersionMeetsRuntimeInputFloor("5.0.0", "5.0.0")).toBe(true);
+});
+
+test("Takoform v1 recipe covers both takos-inc/edge and takos-inc/takoform with token and direct_login", () => {
+  const sourceRecipe = RECIPES_BY_ID.get("takoform-v1");
+  expect(sourceRecipe).toBeDefined();
+  const recipe = REFERENCE_INSTALLED_CREDENTIAL_RECIPES.find(
+    (item) => item.id === "takoform-v1",
+  );
+  expect(recipe).toBeDefined();
+  expect(recipe?.terraformSource).toEqual([
+    "registry.opentofu.org/takos-inc/edge",
+    "registry.terraform.io/takos-inc/edge",
+    "takos-inc/edge",
+    "registry.opentofu.org/takos-inc/takoform",
+    "registry.terraform.io/takos-inc/takoform",
+    "takos-inc/takoform",
+  ]);
+  expect(recipe?.authModes.token?.env).toEqual({
+    TAKOFORM_ENDPOINT: { from: "value", name: "endpoint" },
+    TAKOFORM_TOKEN: { from: "secret", name: "token" },
+    TAKOFORM_ALLOWANCE_ID: { from: "value", name: "allowance_id" },
+  });
+  expect(recipe?.authModes.token?.inputHints?.TAKOFORM_ALLOWANCE_ID?.required).toBe(false);
+  expect(recipe?.authModes.token?.presentation?.showInConnectionSetup).toBe(true);
+  expect(recipe?.authModes.direct_login?.env).toEqual({
+    TAKOFORM_ENDPOINT: { from: "value", name: "endpoint" },
+    TAKOFORM_TOKEN: { from: "secret", name: "token" },
+    TAKOFORM_ALLOWANCE_ID: { from: "value", name: "allowance_id" },
+  });
+  expect(recipe?.authModes.direct_login?.presentation?.showInConnectionSetup).toBe(false);
+  const capabilityEntries =
+    REFERENCE_PROVIDER_RENEWABLE_ENV_CAPABILITIES.filter((entry) =>
+      entry.terraformSource.includes("registry.opentofu.org/takos-inc/edge") &&
+      entry.terraformSource.includes("registry.opentofu.org/takos-inc/takoform"),
+    );
+  expect(capabilityEntries).toHaveLength(1);
+  expect(capabilityEntries[0]?.renewableEnv).toEqual({
+    sourceEnvName: "TAKOFORM_TOKEN",
+    fileEnvName: "TAKOFORM_TOKEN_FILE",
+    minimumProviderVersion: "1.0.0",
+  });
 });
 
 test.each([

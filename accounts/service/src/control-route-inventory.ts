@@ -614,6 +614,18 @@ export const PUBLIC_SESSION_CONTROL_ENDPOINTS: readonly PublicSessionControlEndp
       auth: "account-session",
     },
     {
+      method: "POST",
+      path: "/api/v1/connections/takoform-v1/login/start",
+      summary: "Start a Takoform v1 Direct Login session for a public HTTPS Host",
+      auth: "account-session",
+    },
+    {
+      method: "POST",
+      path: "/api/v1/connections/takoform-v1/login/poll",
+      summary: "Poll a Takoform v1 Direct Login session and register the verified Connection",
+      auth: "account-session",
+    },
+    {
       method: "GET",
       path: "/api/v1/provider-connections",
       summary: "List the caller's own and release-owned bindable ProviderConnections, or one app's release-owned projection",

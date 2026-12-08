@@ -9,7 +9,9 @@ export default function Footer() {
           <a href="#apps">アプリを選ぶ</a>
           <a href="https://app.takosumi.com/new">Git URL から追加</a>
           <a href="/docs/">ドキュメント</a>
-          <a href="https://github.com/tako0614/takosumi">GitHub</a>
+          <a href="/privacy">プライバシーポリシー</a>
+          <a href="/terms">利用規約</a>
+          <a href="https://github.com/takos-inc/takosumi">GitHub</a>
         </nav>
         <small>© Takosumi contributors · AGPL-3.0</small>
       </div>

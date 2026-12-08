@@ -2,9 +2,9 @@
 
 Takosumi can use any TCS 2.0-compatible Store as a Capsule discovery surface.
 The Store project, not Takosumi, owns the TCS wire contract. Consult the
-[TCS 2.0 specification](https://github.com/tako0614/takosumi-store/blob/main/docs/SPEC-v2.md)
+[TCS 2.0 specification](https://github.com/takos-inc/takosumi-store/blob/main/docs/SPEC-v2.md)
 for canonical fields, routes, pagination, and error envelopes, and the
-[Takosumi Store reference implementation](https://github.com/tako0614/takosumi-store)
+[Takosumi Store reference implementation](https://github.com/takos-inc/takosumi-store)
 for a working server. This page defines only Takosumi's integration boundary.
 
 ## Install handoff

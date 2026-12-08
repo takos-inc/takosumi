@@ -1,6 +1,7 @@
 import { createSignal } from "solid-js";
 import { normalizePublicStoreEndpoint } from "takosumi-contract";
 import type {
+  TakosumiOperatorLegalInfo,
   TakosumiProductCapabilities,
   TakosumiWellKnownDocument,
 } from "takosumi-contract";
@@ -82,6 +83,10 @@ export async function loadTakosumiRuntimeCapabilities(
 
 export function hasPlatformExtensionCapability(token: string): boolean {
   return runtimeCapabilities()?.extensions.includes(token) === true;
+}
+
+export function runtimeOperatorLegal(): TakosumiOperatorLegalInfo | undefined {
+  return runtimeCapabilities()?.legal;
 }
 
 export function dashboardProductName(): "Takos" | "Takosumi" {

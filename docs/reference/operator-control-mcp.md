@@ -38,7 +38,7 @@ host が `TAKOSUMI_INSTALL_CONFIG_COMPOSITION` を独自の runtime object で�
 dashboard の **サービスを追加**（`/new`）で次を指定します。
 
 ```text
-Git URL:     https://github.com/tako0614/takosumi.git
+Git URL:     https://github.com/takos-inc/takosumi.git
 modulePath:  opentofu-modules/operator-control-mcp
 variables:
   takosumi_origin = https://<takosumi-origin>

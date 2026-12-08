@@ -368,7 +368,7 @@ export default defineConfig({
           copyright: "© Takosumi contributors",
         },
         editLink: {
-          pattern: "https://github.com/tako0614/takosumi/edit/main/docs/:path",
+          pattern: "https://github.com/takos-inc/takosumi/edit/main/docs/:path",
           text: "GitHub でこのページを編集",
         },
       },
@@ -399,7 +399,7 @@ export default defineConfig({
           copyright: "© Takosumi contributors",
         },
         editLink: {
-          pattern: "https://github.com/tako0614/takosumi/edit/main/docs/:path",
+          pattern: "https://github.com/takos-inc/takosumi/edit/main/docs/:path",
           text: "Edit this page on GitHub",
         },
       },
@@ -409,7 +409,7 @@ export default defineConfig({
     // Same mark as app.takosumi.com and the landing (website/public/tako.png).
     logo: "/tako.png",
     socialLinks: [
-      { icon: "github", link: "https://github.com/tako0614/takosumi" },
+      { icon: "github", link: "https://github.com/takos-inc/takosumi" },
     ],
     search: {
       provider: "local",

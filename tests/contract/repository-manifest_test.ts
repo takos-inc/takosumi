@@ -1010,3 +1010,62 @@ test("v2.6 admits ownerSubject variables only through the explicit version", () 
     expect(parseRepositoryManifestText(JSON.stringify({ ...document, apiVersion })).ok).toBe(false);
   }
 });
+
+test("v2.6 admits output-backed identity.oidc (originOutput) without redirectUri variable", () => {
+  const document = {
+    apiVersion: "takosumi.com/v2.6",
+    kind: "Repository",
+    install: {
+      modules: {
+        ".": {
+          inputs: [],
+          requires: [
+            {
+              kind: "identity.oidc",
+              callbackPath: "/api/auth/callback/takos",
+              scopes: ["openid", "profile", "email"],
+              originOutput: "launch_url",
+              deliver: {
+                variables: {
+                  issuerUrl: "takosumi_accounts_issuer_url",
+                  clientId: "takosumi_accounts_client_id",
+                  ownerSubject: "takosumi_accounts_owner_sub",
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+  const ajv = new Ajv2020({ strict: false });
+  ajv.addSchema(repositoryManifestV2_1Schema);
+  const validate = ajv.compile(repositoryManifestV2_6Schema);
+  expect(validate(document)).toBe(true);
+  const parsed = parseRepositoryManifestText(JSON.stringify(document));
+  expect(parsed.ok).toBe(true);
+
+  // Earlier versions reject originOutput.
+  expect(
+    parseRepositoryManifestText(
+      JSON.stringify({ ...document, apiVersion: "takosumi.com/v2.5" }),
+    ).ok,
+  ).toBe(false);
+
+  // Combining originOutput with redirectUri variable is rejected.
+  const withRedirectUri = structuredClone(document);
+  Object.assign(
+    withRedirectUri.install.modules["."].requires[0]!.deliver.variables,
+    { redirectUri: "takosumi_accounts_redirect_uri" },
+  );
+  expect(parseRepositoryManifestText(JSON.stringify(withRedirectUri)).ok).toBe(
+    false,
+  );
+
+  // Secret-shaped originOutput name is rejected.
+  const secretOutput = structuredClone(document);
+  secretOutput.install.modules["."].requires[0]!.originOutput = "api_token";
+  expect(parseRepositoryManifestText(JSON.stringify(secretOutput)).ok).toBe(
+    false,
+  );
+});

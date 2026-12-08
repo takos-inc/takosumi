@@ -473,6 +473,11 @@ export type InstallConfigInstallProjection =
       };
       /** Explicit application callback path; Takosumi never assumes one. */
       readonly callbackPath: string;
+      /**
+       * Optional OpenTofu root output name supplying the app's public HTTPS
+       * origin after Apply commits (`takosumi.com/v2.6` output-backed OIDC).
+       */
+      readonly originOutput?: string;
       readonly scopes?: readonly string[];
     }
   | {
@@ -1050,7 +1055,7 @@ export const INSTALL_CONFIG_PATCH_V1_KIND =
 /** Mutable presentation excludes compiler-owned pairwise subject delivery. */
 type InstallConfigPatchProjection =
   | Exclude<InstallConfigInstallProjection, { readonly kind: "oidc_client" }>
-  | (Omit<Extract<InstallConfigInstallProjection, { readonly kind: "oidc_client" }>, "variables"> & {
+  | (Omit<Extract<InstallConfigInstallProjection, { readonly kind: "oidc_client" }>, "variables" | "originOutput"> & {
       readonly variables: Omit<Extract<InstallConfigInstallProjection, { readonly kind: "oidc_client" }>["variables"], "ownerSubject">;
     });
 

@@ -23,6 +23,7 @@ export interface OidcClientProjection {
   readonly clientIdVariable?: string;
   readonly redirectUriVariable?: string;
   readonly ownerSubjectVariable?: string;
+  readonly originOutput?: string;
   readonly callbackPath: string;
   readonly scopes?: readonly string[];
 }
@@ -91,6 +92,9 @@ export function installExperienceOidcClient(
       redirectUriVariable: projection.variables.redirectUri,
       ...(projection.variables.ownerSubject !== undefined
         ? { ownerSubjectVariable: projection.variables.ownerSubject }
+        : {}),
+      ...(projection.originOutput !== undefined
+        ? { originOutput: projection.originOutput }
         : {}),
       callbackPath: projection.callbackPath,
       scopes: projection.scopes,

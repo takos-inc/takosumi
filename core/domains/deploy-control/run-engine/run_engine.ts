@@ -205,6 +205,8 @@ import {
 } from "../projection.ts";
 import { planRunAwaitsApproval, projectApplyRun, projectPlanRun, projectSourceSyncRun } from "../projection_run.ts";
 import {
+  applyOperatorAllowedProvidersToProfile,
+  applyOperatorProviderPolicyCeiling,
   canonicalProviderAddress,
   compactLayeredPolicy,
   effectiveProviderPolicy,
@@ -214,9 +216,15 @@ import {
   evaluateProviderLockfilePolicy,
   requiredProvidersFromCompatibilityReport,
   withDefaultProviderSupplyChainPolicy,
+  type OperatorProviderPolicyCeiling,
   type ProviderInstallationPolicyResult,
   type ProviderLockfilePolicyResult,
 } from "../provider_policy.ts";
+import {
+  clampRunDeadline,
+  enforceWorkspaceRunQuota,
+  type OperatorRunQuotaConfig,
+} from "../run_quota.ts";
 import {
   APPLY_BILLING_CAPTURE_COMPLETED_EVENT,
   APPLY_BILLING_CAPTURE_PENDING_EVENT,
@@ -1875,6 +1883,7 @@ type RunEngineStore = Pick<
   | "beginRestoreRun"
   | "commitRestoredState"
   | "commitRunState"
+  | "countWorkspaceRunQuotaUsage"
   | "deletePlanRunInputs"
   | "getApplyRun"
   | "getBackupRecord"
@@ -1970,6 +1979,8 @@ export interface RunEngineDependencies {
   readonly sourceLifecycle: SourceLifecycleService;
   readonly capsules: CapsuleQuery;
   readonly runSerialized: RunSerialized;
+  readonly operatorProviderPolicy?: OperatorProviderPolicyCeiling;
+  readonly runQuota?: OperatorRunQuotaConfig;
 }
 
 interface PreparedApplyReceiptDispatch {
@@ -2029,6 +2040,8 @@ export class RunEngine {
   readonly #sourceLifecycle: SourceLifecycleService;
   readonly #capsules: CapsuleQuery;
   readonly #runSerialized: RunSerialized;
+  readonly #operatorProviderPolicy?: OperatorProviderPolicyCeiling;
+  readonly #runQuota?: OperatorRunQuotaConfig;
   #connectionsService?: ConnectionsService;
   #terminalObserver?: (run: PlanRun | ApplyRun) => Promise<void>;
   #postApplyLeaseReleasedObserver?: (
@@ -2098,6 +2111,8 @@ export class RunEngine {
     this.#sourceLifecycle = deps.sourceLifecycle;
     this.#capsules = deps.capsules;
     this.#runSerialized = deps.runSerialized;
+    this.#operatorProviderPolicy = deps.operatorProviderPolicy;
+    this.#runQuota = deps.runQuota;
   }
 
   setTerminalObserver(
@@ -2928,6 +2943,19 @@ export class RunEngine {
       const latestCapsule = await this.#requireCapsule(capsule.id);
       assertCapsulePlanStateAuthority(latestCapsule, outerAuthority);
     }
+    if (candidate.status === "queued") {
+      const existingPlan = internal.planRunId
+        ? await this.#store.getPlanRun(internal.planRunId)
+        : undefined;
+      if (!existingPlan) {
+        await enforceWorkspaceRunQuota(
+          this.#store,
+          workspaceId,
+          this.#runQuota,
+          this.#now(),
+        );
+      }
+    }
     const prepared = await this.#persistOrAdoptPlanRun({
       run: candidate,
       inputs: storedPlanRunInputs,
@@ -3158,9 +3186,12 @@ export class RunEngine {
       input.installConfig.runnerId ?? this.#defaultRunnerProfileId,
     );
     const workspace = await this.#store.getWorkspace(input.capsule.workspaceId);
-    const policy = effectiveProviderPolicy(
-      workspace?.policy,
-      input.installConfig.policy,
+    const policy = applyOperatorProviderPolicyCeiling(
+      effectiveProviderPolicy(
+        workspace?.policy,
+        input.installConfig.policy,
+      ),
+      this.#operatorProviderPolicy,
     );
     const compatibilityPolicy = evaluateCompatibilityReportAgainstPolicy(
       input.compatibilityReport,
@@ -4903,6 +4934,12 @@ export class RunEngine {
     // fence before any asynchronous guard/preflight or lifecycle checkpoint;
     // beginApplyRun rechecks this exact authority atomically before inserting
     // the ApplyRun row.
+    await enforceWorkspaceRunQuota(
+      this.#store,
+      planRun.workspaceId,
+      this.#runQuota,
+      this.#now(),
+    );
     const expectedWorkspaceManagementAuthority =
       await this.#captureWorkspaceManagementAuthority(
         planRun.workspaceId,
@@ -5122,20 +5159,28 @@ export class RunEngine {
       return;
     }
     if (dispatch.action === "source_sync") {
-      await this.runQueuedSourceSync(dispatch.runId);
+      await this.runQueuedSourceSync(dispatch.runId, control);
       return;
     }
     if (dispatch.action === "restore") {
-      await this.runQueuedRestore(dispatch.runId);
+      await this.runQueuedRestore(dispatch.runId, control);
       return;
     }
     await this.runQueuedApply(dispatch.runId, control);
   }
 
-  async runQueuedRestore(runId: string): Promise<Run | undefined> {
+  async runQueuedRestore(
+    runId: string,
+    control: RunDispatchControl = {},
+  ): Promise<Run | undefined> {
     const run = await this.#store.getBackupRun(runId);
     if (!run || run.type !== "restore") return undefined;
     if (!this.#shouldProcessRun(run.status, run.heartbeatAt)) return run;
+    const deadlineAt = clampRunDeadline(
+      control.deadlineAt,
+      this.#now(),
+      this.#runQuota?.maxDurationMs,
+    );
     let leaseTarget: {
       readonly capsuleId: string;
       readonly environment: string;
@@ -5149,7 +5194,7 @@ export class RunEngine {
     const runWork = (handle?: LeaseHandle) =>
       this.#runSerialized(
         `restore:${leaseTarget.capsuleId}:${leaseTarget.environment}`,
-        () => this.#executeRestore(run, handle),
+        () => this.#executeRestore(run, handle, deadlineAt),
       );
     if (this.#capsuleCoordination) {
       return await withCapsuleLease(
@@ -5207,7 +5252,11 @@ export class RunEngine {
     return { capsuleId: capsule.id, environment };
   }
 
-  async #executeRestore(run: Run, lease?: LeaseHandle): Promise<Run> {
+  async #executeRestore(
+    run: Run,
+    lease?: LeaseHandle,
+    deadlineAt?: number,
+  ): Promise<Run> {
     const current = await this.#store.getBackupRun(run.id);
     if (!current || current.type !== "restore") return run;
     if (!this.#shouldProcessRun(current.status, current.heartbeatAt)) {
@@ -5236,7 +5285,12 @@ export class RunEngine {
         claim.leaseToken,
         lease,
         (signal) =>
-          this.#completeRestoreRun(claim.run, claim.leaseToken, signal),
+          this.#completeRestoreRun(
+            claim.run,
+            claim.leaseToken,
+            signal,
+            deadlineAt,
+          ),
       );
     } catch (error) {
       await this.#failRestoreRun(claim.run, claim.leaseToken, error);
@@ -5248,6 +5302,7 @@ export class RunEngine {
     run: Run,
     leaseToken: string,
     signal: AbortSignal,
+    deadlineAt?: number,
   ): Promise<Run> {
     signal.throwIfAborted();
     if (!run.backupId || run.restoreStateGeneration === undefined) {
@@ -5386,7 +5441,12 @@ export class RunEngine {
         stateScope,
         sourceState,
       },
-      { signal, sourceAuthority, runLease: { runId: run.id, leaseToken } },
+      {
+        signal,
+        sourceAuthority,
+        runLease: { runId: run.id, leaseToken },
+        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+      },
     );
     signal.throwIfAborted();
     assertRestoreRunnerResult(
@@ -5403,7 +5463,12 @@ export class RunEngine {
             sourceState,
             serviceData: backup.serviceData!,
           },
-          { signal, sourceAuthority, runLease: { runId: run.id, leaseToken } },
+          {
+            signal,
+            sourceAuthority,
+            runLease: { runId: run.id, leaseToken },
+            ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+          },
         )
       : undefined;
     signal.throwIfAborted();
@@ -5498,8 +5563,18 @@ export class RunEngine {
    * {@link SourceLifecycleService}; kept on the controller surface so the queue
    * consumer and the inline dispatcher keep calling it unchanged.
    */
-  async runQueuedSourceSync(runId: string): Promise<SourceSyncRun | undefined> {
-    return await this.#sourceLifecycle.runQueuedSourceSync(runId);
+  async runQueuedSourceSync(
+    runId: string,
+    control: RunDispatchControl = {},
+  ): Promise<SourceSyncRun | undefined> {
+    const deadlineAt = clampRunDeadline(
+      control.deadlineAt,
+      this.#now(),
+      this.#runQuota?.maxDurationMs,
+    );
+    return await this.#sourceLifecycle.runQueuedSourceSync(runId, {
+      ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+    });
   }
 
   /**
@@ -5574,6 +5649,14 @@ export class RunEngine {
     runId: string,
     control: RunDispatchControl = {},
   ): Promise<PlanRun | undefined> {
+    const clampedDeadlineAt = clampRunDeadline(
+      control.deadlineAt,
+      this.#now(),
+      this.#runQuota?.maxDurationMs,
+    );
+    if (clampedDeadlineAt !== control.deadlineAt) {
+      control = { ...control, deadlineAt: clampedDeadlineAt };
+    }
     const preClaimStartedAt = performance.now();
     let planRun = await this.#store.getPlanRun(runId);
     if (!planRun) {
@@ -5701,6 +5784,14 @@ export class RunEngine {
     runId: string,
     control: RunDispatchControl = {},
   ): Promise<ApplyRunResponse> {
+    const clampedDeadlineAt = clampRunDeadline(
+      control.deadlineAt,
+      this.#now(),
+      this.#runQuota?.maxDurationMs,
+    );
+    if (clampedDeadlineAt !== control.deadlineAt) {
+      control = { ...control, deadlineAt: clampedDeadlineAt };
+    }
     const receiptCommand = control.committedApplyReceipt;
     const probeCommand = control.committedApplyReceiptProbe;
     const probe = probeCommand === undefined ? undefined : readCommittedApplyReceiptProbeCommand(probeCommand, runId);
@@ -6646,6 +6737,12 @@ export class RunEngine {
         `state generation ${request.stateGeneration} is not available for restore`,
       );
     }
+    await enforceWorkspaceRunQuota(
+      this.#store,
+      capsule.workspaceId,
+      this.#runQuota,
+      this.#now(),
+    );
     const now = new Date(this.#now()).toISOString();
     const run: Run = {
       id: this.#newId("restore"),
@@ -9127,9 +9224,19 @@ export class RunEngine {
   */
   async #policyForPlanRun(planRun: PlanRun): Promise<PolicyConfig | undefined> {
     const capsuleId = planRun.capsuleContext?.capsuleId ?? planRun.capsuleId;
-    if (!capsuleId) return undefined;
+    if (!capsuleId) {
+      return applyOperatorProviderPolicyCeiling(
+        undefined,
+        this.#operatorProviderPolicy,
+      );
+    }
     const capsule = await this.#store.getCapsule(capsuleId);
-    if (!capsule) return undefined;
+    if (!capsule) {
+      return applyOperatorProviderPolicyCeiling(
+        undefined,
+        this.#operatorProviderPolicy,
+      );
+    }
     const profile = await this.#store.getRunnerProfile(planRun.runnerProfileId);
     return await this.#policyForCapsule(capsule, profile);
   }
@@ -9142,11 +9249,21 @@ export class RunEngine {
       this.#store.getWorkspace(capsule.workspaceId),
       this.#store.getInstallConfig(capsule.installConfigId),
     ]);
+    const effectiveProfile = runnerProfile
+      ? applyOperatorAllowedProvidersToProfile(
+          runnerProfile,
+          this.#operatorProviderPolicy,
+        )
+      : undefined;
     return withDefaultProviderSupplyChainPolicy(
-      effectiveProviderPolicy(workspace?.policy, installConfig?.policy),
+      applyOperatorProviderPolicyCeiling(
+        effectiveProviderPolicy(workspace?.policy, installConfig?.policy),
+        this.#operatorProviderPolicy,
+      ),
       {
         providerInstallationRequireMirror:
-          defaultProviderMirrorRequiredForProfile(runnerProfile),
+          this.#operatorProviderPolicy?.requireMirror === true ||
+          defaultProviderMirrorRequiredForProfile(effectiveProfile),
       },
     );
   }
@@ -9734,6 +9851,15 @@ export class RunEngine {
         };
       }
       ledgerCommitted = true;
+      if (completed.status === "succeeded" && output) {
+        await this.#syncModuleVariableMaterializationAfterApply({
+          planRun,
+          applyRun: completed,
+          capsule: patched ?? capsule,
+          output,
+          inputs,
+        });
+      }
       const receiptFinishedAt = Date.parse(executionEvidence.committedAt);
       return await this.#completeApplyRun({
         completed,
@@ -12248,6 +12374,71 @@ export class RunEngine {
     }
   }
 
+  async #syncModuleVariableMaterializationAfterApply(input: {
+    readonly planRun: PlanRun;
+    readonly applyRun: ApplyRun;
+    readonly capsule: Capsule;
+    readonly output: Output;
+    readonly inputs: PlanRunInputs | undefined;
+  }): Promise<void> {
+    const expectedDigest =
+      input.inputs?.moduleVariableMaterializationDigest;
+    if (!expectedDigest) return;
+    const syncAfterApply = this.#moduleVariableMaterializer?.syncAfterApply;
+    if (!syncAfterApply) return;
+    try {
+      if (
+        !input.planRun.capsuleId ||
+        !MODULE_VARIABLE_MATERIALIZATION_DIGEST.test(expectedDigest) ||
+        !input.inputs
+      ) {
+        throw new TypeError("post-apply sync authority is invalid");
+      }
+      const capsule = await this.#requireCapsule(input.planRun.capsuleId);
+      const installConfig = await this.#store.getInstallConfig(
+        capsule.installConfigId,
+      );
+      if (!installConfig) {
+        throw new TypeError("InstallConfig is missing");
+      }
+      const profile = accountsOidcModuleVariableProfile(installConfig);
+      if (!profile || profile.originSource !== "output") return;
+      const resolvedProviderBindings =
+        (await this.#resolveRunProviderBindings(input.planRun)) ?? [];
+      const outputs: Record<string, JsonValue> = {
+        ...input.output.workspaceOutputs,
+        ...input.output.publicOutputs,
+      };
+      await syncAfterApply.call(this.#moduleVariableMaterializer, {
+        expectedDigest,
+        plannedVariables: moduleVariableMaterializerPlannedVariables(
+          installConfig,
+          input.inputs.variables,
+        ),
+        capsuleExecutionAuthorityEpoch:
+          input.planRun.capsuleExecutionAuthorityEpoch ?? 1,
+        capsule,
+        installConfig,
+        resolvedProviderBindings,
+        variables: moduleVariableMaterializerInputVariables(
+          installConfig,
+          input.inputs.variables,
+        ),
+        outputs,
+      });
+    } catch (error) {
+      // Provider apply and atomic Output/State commit are already authoritative;
+      // surface failure via structured telemetry without rewriting the committed
+      // provider state or skipping post-commit billing/activity finalization.
+      log.warn("deploy_control.module_variable_post_apply_sync_failed", {
+        planRunId: input.planRun.id,
+        applyRunId: input.applyRun.id,
+        capsuleId: input.planRun.capsuleId,
+        message: errorMessage(error),
+      });
+    }
+  }
+
   async #retireModuleVariableMaterializationAfterDestroy(input: {
     readonly planRun: PlanRun;
     readonly applyRun: ApplyRun;
@@ -12389,7 +12580,12 @@ export class RunEngine {
   async #requireRunnerProfile(id: string): Promise<RunnerProfile> {
     requireNonEmptyString(id, "runnerProfileId");
     const configuredProfile = this.#runnerProfilesById.get(id);
-    if (configuredProfile) return configuredProfile;
+    if (configuredProfile) {
+      return applyOperatorAllowedProvidersToProfile(
+        configuredProfile,
+        this.#operatorProviderPolicy,
+      );
+    }
     const profile = await this.#store.getRunnerProfile(id);
     if (!profile) {
       throw new OpenTofuControllerError(
@@ -12397,7 +12593,10 @@ export class RunEngine {
         `runner profile ${id} not found`,
       );
     }
-    return profile;
+    return applyOperatorAllowedProvidersToProfile(
+      profile,
+      this.#operatorProviderPolicy,
+    );
   }
 
   async #requirePlanRun(id: string): Promise<PlanRun> {
@@ -12655,13 +12854,20 @@ function requireValidModuleVariableProfile(installConfig: InstallConfig): {
   if (!profile) {
     throw moduleVariableMaterializationError("declaration is missing");
   }
-  const sourceNames = [profile.publicUrlVariable];
+  const sourceNames =
+    profile.originSource === "variable" ? [profile.publicUrlVariable] : [];
   const targetNames = [
-    profile.accountsUrlVariable,
+    ...(profile.accountsUrlVariable !== undefined
+      ? [profile.accountsUrlVariable]
+      : []),
     profile.issuerUrlVariable,
     profile.clientIdVariable,
-    profile.redirectUriVariable,
-    ...(profile.ownerSubjectVariable !== undefined ? [profile.ownerSubjectVariable] : []),
+    ...(profile.originSource === "variable"
+      ? [profile.redirectUriVariable]
+      : []),
+    ...(profile.ownerSubjectVariable !== undefined
+      ? [profile.ownerSubjectVariable]
+      : []),
   ];
   const additionalInputNames: readonly string[] = [];
   const publicNames = [...sourceNames, ...targetNames, ...additionalInputNames];
@@ -12727,12 +12933,10 @@ function requireValidModuleVariableMaterialization(
     isBoundedNonSecretString(
       result.variables[profile.clientIdVariable],
     ) &&
-    isBoundedNonSecretString(
-      result.variables[profile.accountsUrlVariable],
-    ) &&
-    isBoundedNonSecretString(
-      result.variables[profile.redirectUriVariable],
-    ) &&
+    (profile.accountsUrlVariable === undefined ||
+      isBoundedNonSecretString(result.variables[profile.accountsUrlVariable])) &&
+    (profile.originSource === "output" ||
+      isBoundedNonSecretString(result.variables[profile.redirectUriVariable])) &&
     (profile.ownerSubjectVariable === undefined ||
       isBoundedNonSecretString(result.variables[profile.ownerSubjectVariable]));
   if (!valid) {

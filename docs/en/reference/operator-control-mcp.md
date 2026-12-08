@@ -40,7 +40,7 @@ object, add `OPERATOR_CONTROL_MCP_INSTALL_CONFIG` to that array as well.
 In **Add service** (`/new`) on the dashboard, enter:
 
 ```text
-Git URL:     https://github.com/tako0614/takosumi.git
+Git URL:     https://github.com/takos-inc/takosumi.git
 modulePath:  opentofu-modules/operator-control-mcp
 variables:
   takosumi_origin = https://<takosumi-origin>

@@ -1,7 +1,8 @@
 /**
- * Adopted launch pricing. Shared login and billing are awaiting activation;
- * the authenticated service determines current availability. Takoserver owns
- * the shared price revision and one Organization wallet for both products.
+ * Free-tier-only launch pricing copy. `app.takosumi.com` launches with free
+ * Run quotas and no credit card requirement; Takoserver provides personal-org
+ * monthly $1.50 free credit via `takoform.com/v1` (`takos-inc/edge` 1.0.0 and
+ * `takos-inc/takoform` 1.0.0). Paid plans are planned for a later release.
  * Internal allowance, payment-provider IDs, cost estimates, and readiness
  * evidence stay in operator-private state.
  */
@@ -41,26 +42,22 @@ export const PRICING_PLANS: readonly PricingPlan[] = [
   },
   {
     id: "platform",
-    name: "Takosumi Hosted（ローンチ予定）",
-    price: "Free / 月額 $10・$50",
+    name: "Takosumi Hosted（無料枠ローンチ）",
+    price: "Free（$0 / カード不要）",
     priceNote:
-      "Free は $1.50/月分。有料プランは $10 で $20、$50 で $100 の利用枠。税別 USD。",
+      "app.takosumi.com は無料 Run クォータで公開中。Takoserver 個人組織の毎月 $1.50 無料クレジットと組み合わせて始められます。有料プランは後日提供予定です。",
     features: [
-      { label: "Free はカード不要。有料プランに Free の利用枠は加算しません" },
+      { label: "Free はカード不要。app.takosumi.com の無料 Run クォータ範囲で利用できます" },
       {
         label:
-          "Takoserver と共通の Organization 残高を利用し、Workspace 別に利用量を確認します",
+          "Takoserver（takoform.com/v1）の個人組織に毎月 $1.50/月分の無料クレジットを付与（takos-inc/edge 1.0.0・takos-inc/takoform 1.0.0 対応）",
       },
       {
         label:
-          "従量料金は供給側の Cloudflare 単価の3倍。top-up は支払額と同額です",
+          "上限到達時は停止が初期値。意図せず有料プランへ切り替わることはありません",
       },
-      {
-        label:
-          "80%・95%で警告し、上限到達時は停止が初期値。有料継続は明示的に選びます",
-      },
-      { label: "共通ログインと課金の切り替え・staging 検証は進行中です" },
+      { label: "有料プランと追加残高の提供は後日案内します" },
     ],
-    cta: { label: "ローンチ料金を見る", href: "https://app.takosumi.com/docs/pricing" },
+    cta: { label: "無料枠の詳細を見る", href: "https://app.takosumi.com/docs/pricing" },
   },
 ];

@@ -502,11 +502,13 @@ export interface OpenTofuCapsuleSourceFilesJob {
   readonly sourceSnapshot: SourceSnapshot;
   readonly modulePath?: string;
   readonly requireProviderMirror?: true;
+  readonly allowedProviders?: readonly string[];
 }
 
 export interface OpenTofuStableSourceTagResolutionJob {
   readonly runId: string;
   readonly url: string;
+  readonly deadlineAt?: number;
 }
 
 export interface OpenTofuStableSourceTagResolutionResult {

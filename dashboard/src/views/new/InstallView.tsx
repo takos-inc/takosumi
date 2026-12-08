@@ -28,7 +28,7 @@ import { buildNewQuery } from "../store/store-link.ts";
 import { formatDateTime, locale, setDocumentTitle, t } from "../../i18n/index.ts";
 import { ControlApiError, getCapsuleApp, getGitInstallPlan, isImmutableSourceRevision, listConnections, listInstalledApps } from "../../lib/control-api.ts";
 import { capsuleNameFromUrl, GIT_INSTALL_ENTRY, hasInstallPrefillParams, isSafeHttpsGitUrl, parseInstallPrefill } from "../../lib/install-link.ts";
-import { installReturnPathFromPrefill, providerConnectionsHrefForInstallReturn, STANDALONE_EXAMPLE_INSTALL } from "../../lib/install-return-context.ts";
+import { installReturnPathFromPrefill, PROVIDER_CONNECTIONS_PATH, providerConnectionsHrefForInstallReturn } from "../../lib/install-return-context.ts";
 import {
   appendAppHandoff,
   appHandoffFromSearch,
@@ -524,7 +524,7 @@ function StorePage(props: {
   );
 }
 
-// The same provider-free example as the standalone quickstart.
+// Direct Git URL install entry.
 function GitInstallPage(props: { readonly principalId: string; readonly accountId: string }) {
   const navigate = useNavigate();
   const [gitUrl, setGitUrl] = useInstallHistoryDraft(
@@ -563,11 +563,9 @@ function GitInstallPage(props: { readonly principalId: string; readonly accountI
         </FormField>
         <Button type="submit">{t("installStore.continue")}</Button>
       </form>
-      <Show when={STANDALONE_EXAMPLE_INSTALL}>
-        {(href) => <p class="iv-muted iv-git-example">
-          <a href={href()}>{t("installStore.tryExample")}</a>
-        </p>}
-      </Show>
+      <p class="iv-muted iv-git-example">
+        <a href={PROVIDER_CONNECTIONS_PATH}>{t("installStore.connectFirst")}</a>
+      </p>
     </div>
   );
 }
@@ -948,8 +946,12 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     </div>
   );
 
+  const listingInDevelopment = () =>
+    fromStore() && listed()?.badges?.includes("in_development") === true;
+
   const canStartInstall = () => !sourceMismatch() && Boolean(gitUrl()) &&
     installedApps.state === "ready" && !(store() !== undefined && listing.loading) &&
+    !listingInDevelopment() &&
     (!choosingStoreConfiguration() || canChooseStoreConfiguration());
 
   const install = () => {
@@ -1187,6 +1189,9 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
             <AppFace name={title()} iconUrl={listed()?.iconUrl} class="iv-app-icon" monogramFrameClass="iv-app-monogram" />
             <div class="iv-app-intro">
               <h1 id="iv-app-title">{title() || t("app.pageTitle")}</h1>
+              <Show when={listingInDevelopment()}>
+                <p class="iv-app-badge" data-testid="install-in-development">{t("installStore.inDevelopment")}</p>
+              </Show>
               <Show when={publisher()}>{(name) => <span class="iv-app-publisher">{name()}</span>}</Show>
               <Show when={fromStore()}><StoreRating rating={listed()?.rating} locale={locale()} showEmpty /></Show>
             </div>

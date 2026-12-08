@@ -95,22 +95,58 @@ test("service-installed CredentialRecipe presentation becomes the complete guide
   ]);
 });
 
-test("Host API v2 separates the token from settings in the installed recipe", () => {
-  const options = providerSetupOptionsFromCredentialRecipes(
+test("legacy takoform is hidden from setup while takoform-v1 is shown for edge and takoform", () => {
+  const legacyOptions = providerSetupOptionsFromCredentialRecipes(
     REFERENCE_CREDENTIAL_RECIPES.filter(({ id }) => id === "takoform"),
     "ja",
   );
-  expect(options.map(({ credentialRecipe }) => credentialRecipe.authMode)).toEqual([
+  expect(legacyOptions).toEqual([]);
+
+  const v1Options = providerSetupOptionsFromCredentialRecipes(
+    REFERENCE_CREDENTIAL_RECIPES.filter(({ id }) => id === "takoform-v1"),
+    "ja",
+  );
+  expect(v1Options.map(({ credentialRecipe }) => credentialRecipe.authMode)).toEqual([
     "token",
-    "host-v2-worker-token",
   ]);
-  expect(options[1]?.providerSource).toBe("registry.terraform.io/tako0614/takoform");
-  expect(options[0]?.fields.map(({ name, destination }) => [name, destination])).toEqual([
-    ["TAKOFORM_TOKEN", "env"],
-    ["TAKOFORM_ENDPOINT", "env"],
-    ["TAKOFORM_SPACE", "env"],
+  expect(v1Options[0]?.providerSource).toBe("registry.opentofu.org/takos-inc/edge");
+  expect(v1Options[0]?.providerAliases).toContain("registry.opentofu.org/takos-inc/takoform");
+  expect(v1Options[0]?.fields.map(({ name, destination, required, secret }) => [
+    name,
+    destination,
+    required,
+    secret,
+  ])).toEqual([
+    ["TAKOFORM_ENDPOINT", "env", true, false],
+    ["TAKOFORM_TOKEN", "env", true, true],
+    ["TAKOFORM_ALLOWANCE_ID", "env", false, false],
   ]);
-  expect(options[1]?.fields).toEqual([
+});
+
+test("providerConfig input hints separate settings from env tokens in setup forms", () => {
+  const legacyRecipe = REFERENCE_CREDENTIAL_RECIPES.find(({ id }) => id === "takoform");
+  expect(legacyRecipe).toBeDefined();
+  const hostV2Mode = legacyRecipe!.authModes["host-v2-worker-token"]!;
+  const options = providerSetupOptionsFromCredentialRecipes(
+    [
+      {
+        ...legacyRecipe!,
+        authModes: {
+          "host-v2-worker-token": {
+            ...hostV2Mode,
+            presentation: {
+              ...hostV2Mode.presentation,
+              showInConnectionSetup: true,
+            },
+          },
+        },
+      },
+    ],
+    "ja",
+  );
+  expect(options).toHaveLength(1);
+  expect(options[0]?.providerSource).toBe("registry.terraform.io/tako0614/takoform");
+  expect(options[0]?.fields).toEqual([
     { name: "TAKOFORM_TOKEN", destination: "env", label: "Token", required: true, secret: true },
     { name: "endpoint", destination: "providerConfig", label: "Hostの接続先URL", required: true, secret: false },
     { name: "host_api_root", destination: "providerConfig", label: "Host APIのルートURL", required: true, secret: false },

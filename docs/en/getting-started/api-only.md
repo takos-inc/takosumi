@@ -5,7 +5,7 @@ and Git. Without a database setting such as `DATABASE_URL`, data stays in memory
 and is lost on restart. The dashboard and runner do not start.
 
 ```bash
-git clone https://github.com/tako0614/takosumi.git
+git clone https://github.com/takos-inc/takosumi.git
 cd takosumi
 bun install
 

@@ -22,7 +22,7 @@ dashboard や runner なしで API だけ確認する場合は、[API だけ動�
 ## 1. リポジトリを取得する
 
 ```bash
-git clone --branch v2.0.0 --single-branch https://github.com/tako0614/takosumi.git
+git clone --branch v2.0.0 --single-branch https://github.com/takos-inc/takosumi.git
 cd takosumi
 bun install
 ```
@@ -99,7 +99,7 @@ curl https://app.takosumi.test/.well-known/openid-configuration
 サインインしたまま、次の URL を開きます。
 
 ```text
-https://app.takosumi.test/install?git=https://github.com/tako0614/takosumi.git&ref=v2.0.0&path=examples/opentofu-basic
+https://app.takosumi.test/install?git=https://github.com/takos-inc/takosumi.git&ref=v2.0.0&path=examples/opentofu-basic
 ```
 
 空のホームからは **サンプルを試す** でも同じ画面を開けます。以下の画像は以前のダッシュボードです。
@@ -108,8 +108,8 @@ https://app.takosumi.test/install?git=https://github.com/tako0614/takosumi.git&r
 リンクを開いただけでは何も作成されません。**設定を確認** を押すと、Takosumi は ref を commit に
 固定し、module を調べます。
 
-[![最初の画面。サービス名「takosumi」が入力され、取得元 github.com/tako0614/takosumi / バージョン main / examples/opentofu-basic と、このあとの 3 つの手順、「追加」ボタンがある](/getting-started/quickstart-add.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add.png){.light-only}
-[![最初の画面。サービス名「takosumi」が入力され、取得元 github.com/tako0614/takosumi / バージョン main / examples/opentofu-basic と、このあとの 3 つの手順、「追加」ボタンがある](/getting-started/quickstart-add-dark.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-dark.png){.dark-only}
+[![最初の画面。サービス名「takosumi」が入力され、取得元 github.com/takos-inc/takosumi / バージョン main / examples/opentofu-basic と、このあとの 3 つの手順、「追加」ボタンがある](/getting-started/quickstart-add.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add.png){.light-only}
+[![最初の画面。サービス名「takosumi」が入力され、取得元 github.com/takos-inc/takosumi / バージョン main / examples/opentofu-basic と、このあとの 3 つの手順、「追加」ボタンがある](/getting-started/quickstart-add-dark.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-dark.png){.dark-only}
 
 このサンプルは接続を必要とせず、入力項目 **名前** と **公開URLの例** を持つため、次の
 設定画面に接続の選択はありません。2 つとも省略でき、既定値を使う場合はそのまま変更内容が準備されます。

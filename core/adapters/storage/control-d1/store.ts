@@ -10,6 +10,11 @@ import {
   type RevokeConnectionIfUnchangedInput,
 } from "../../../domains/connections/store.ts";
 import type { StoredSecretBlob } from "../../../shared/sealed-material.ts";
+import type {
+  FreeTierResourceCounts,
+  RunQuotaCountWindow,
+  RunQuotaUsageCounts,
+} from "../../../domains/deploy-control/run_quota.ts";
 import {
   projectRunTransitionHeartbeat,
   runTransitionHeartbeatColumns,
@@ -1731,6 +1736,25 @@ function d1RunCreatedAtMillisOrder(): SQL {
   return sql`
     CASE
       WHEN ${schema.runs.createdAt} <> '' AND ${schema.runs.createdAt} NOT GLOB '*[^0-9]*'
+        THEN CAST(${schema.runs.createdAt} AS INTEGER)
+      ELSE (
+        CAST(strftime('%s', ${schema.runs.createdAt}) AS INTEGER) * 1000
+        + CAST(substr(strftime('%f', ${schema.runs.createdAt}), 4, 3) AS INTEGER)
+      )
+    END
+  `;
+}
+
+/**
+ * D1-safe run creation timestamp normalization without `GLOB` or `LIKE`.
+ * Numeric epoch-ms strings have neither `T` nor `-`; ISO-8601 strings do.
+ */
+function d1QuotaRunCreatedAtMillis(): SQL {
+  return sql`
+    CASE
+      WHEN ${schema.runs.createdAt} <> ''
+        AND instr(${schema.runs.createdAt}, 'T') = 0
+        AND instr(${schema.runs.createdAt}, '-') = 0
         THEN CAST(${schema.runs.createdAt} AS INTEGER)
       ELSE (
         CAST(strftime('%s', ${schema.runs.createdAt}) AS INTEGER) * 1000
@@ -10293,6 +10317,199 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       .orderBy(asc(latestAttemptAt), asc(schema.sources.createdAt), asc(schema.sources.id))
       .limit(Math.floor(limit));
     return rows.map(({ recordJson }) => parseD1JsonColumn(recordJson) as StoredSource);
+  }
+
+  async #resolveQuotaOwnerId(
+    workspaceId: string | undefined,
+    ownerAccountId: string | undefined,
+  ): Promise<string | undefined> {
+    if (ownerAccountId?.trim()) return ownerAccountId.trim();
+    if (!workspaceId) return undefined;
+    const workspace = await this.getWorkspace(workspaceId);
+    return workspace?.ownerUserId;
+  }
+
+  async countWorkspaceRunQuotaUsage(
+    workspaceId: string,
+    windows: RunQuotaCountWindow,
+  ): Promise<RunQuotaUsageCounts> {
+    const ownerId = await this.#resolveQuotaOwnerId(workspaceId, undefined);
+    const createdAtMs = d1QuotaRunCreatedAtMillis();
+    const scopeWhere = ownerId
+      ? sql`${schema.runs.workspaceId} in (select id from ${schema.workspaces} where ${schema.workspaces.ownerUserId} = ${ownerId})`
+      : eq(schema.runs.workspaceId, workspaceId);
+    const [row] = await this.#orm
+      .select({
+        active: sql<number>`coalesce(sum(case when ${schema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)`,
+        lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} then 1 else 0 end), 0)`,
+        lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} then 1 else 0 end), 0)`,
+      })
+      .from(schema.runs)
+      .where(scopeWhere);
+    return {
+      active: Number(row?.active ?? 0),
+      lastDay: Number(row?.lastDay ?? 0),
+      lastMonth: Number(row?.lastMonth ?? 0),
+    };
+  }
+
+  async countAccountRunQuotaUsage(
+    accountId: string,
+    windows: RunQuotaCountWindow,
+  ): Promise<RunQuotaUsageCounts> {
+    const createdAtMs = d1QuotaRunCreatedAtMillis();
+    const [row] = await this.#orm
+      .select({
+        active: sql<number>`coalesce(sum(case when ${schema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)`,
+        lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} then 1 else 0 end), 0)`,
+        lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} then 1 else 0 end), 0)`,
+      })
+      .from(schema.runs)
+      .where(
+        sql`${schema.runs.workspaceId} in (select id from ${schema.workspaces} where ${schema.workspaces.ownerUserId} = ${accountId})`,
+      );
+    return {
+      active: Number(row?.active ?? 0),
+      lastDay: Number(row?.lastDay ?? 0),
+      lastMonth: Number(row?.lastMonth ?? 0),
+    };
+  }
+
+  async countFreeTierResources(input: {
+    readonly workspaceId?: string;
+    readonly ownerAccountId?: string;
+  }): Promise<FreeTierResourceCounts> {
+    const explicitOwner = input.ownerAccountId?.trim() || undefined;
+    const ownerId = await this.#resolveQuotaOwnerId(
+      input.workspaceId,
+      explicitOwner,
+    );
+    const workspaceId = input.workspaceId;
+    if (!ownerId && !workspaceId) {
+      return { capsules: 0, sources: 0, connections: 0 };
+    }
+    const [hasCapsuleOwner, hasConnectionOwner] = await Promise.all([
+      this.#v77Column("capsules", "owner_account_id"),
+      this.#v77Column("connections", "owner_account_id"),
+    ]);
+    // Include an explicit workspaceId branch only when the caller passed BOTH
+    // workspaceId and explicit ownerAccountId (since workspaceId may belong to
+    // another workspace owner). When ownerId was resolved from workspaceId,
+    // `space_id in (select id from workspaces where owner_user_id = ?)` already
+    // covers workspaceId via `workspaces_owner_type_created_idx` + `*_space_idx`.
+    const includeDistinctWorkspace = Boolean(workspaceId && explicitOwner);
+
+    const capsuleBranches: string[] = [];
+    const capsuleBindings: unknown[] = [];
+    if (ownerId) {
+      capsuleBranches.push(
+        hasCapsuleOwner
+          ? "select id from capsules where status <> 'destroyed' and space_id in (select id from workspaces where owner_user_id = ?) and (owner_account_id is null or owner_account_id = ?)"
+          : "select id from capsules where status <> 'destroyed' and space_id in (select id from workspaces where owner_user_id = ?)",
+      );
+      capsuleBindings.push(ownerId);
+      if (hasCapsuleOwner) {
+        capsuleBindings.push(ownerId);
+        // Indexed transfer lookup avoids a full-table scan on unindexed
+        // `capsules.owner_account_id` while still counting accepted transfers.
+        capsuleBranches.push(
+          "select c.id from capsule_ownership_transfers t join capsules c on c.id = t.capsule_id where t.to_account_id = ? and t.state = 'accepted' and c.owner_account_id = ? and c.status <> 'destroyed'",
+        );
+        capsuleBindings.push(ownerId, ownerId);
+      }
+      if (includeDistinctWorkspace) {
+        capsuleBranches.push(
+          hasCapsuleOwner
+            ? "select id from capsules where status <> 'destroyed' and space_id = ? and (owner_account_id is null or owner_account_id = ?)"
+            : "select id from capsules where status <> 'destroyed' and space_id = ?",
+        );
+        capsuleBindings.push(workspaceId);
+        if (hasCapsuleOwner) capsuleBindings.push(ownerId);
+      }
+    } else {
+      capsuleBranches.push(
+        "select id from capsules where status <> 'destroyed' and space_id = ?",
+      );
+      capsuleBindings.push(workspaceId);
+    }
+    const capsuleSql =
+      capsuleBranches.length === 1
+        ? capsuleBranches[0]!.replace(/^select id from /u, "select count(*) as count from ")
+        : `select count(*) as count from (${capsuleBranches.join(" union ")})`;
+
+    const sourceBranches: string[] = [];
+    const sourceBindings: unknown[] = [];
+    if (ownerId) {
+      sourceBranches.push(
+        "select id from sources where status <> 'disabled' and json_extract(record_json, '$.retiringAt') is null and space_id in (select id from workspaces where owner_user_id = ?)",
+      );
+      sourceBindings.push(ownerId);
+      if (includeDistinctWorkspace) {
+        sourceBranches.push(
+          "select id from sources where status <> 'disabled' and json_extract(record_json, '$.retiringAt') is null and space_id = ?",
+        );
+        sourceBindings.push(workspaceId);
+      }
+    } else {
+      sourceBranches.push(
+        "select id from sources where status <> 'disabled' and json_extract(record_json, '$.retiringAt') is null and space_id = ?",
+      );
+      sourceBindings.push(workspaceId);
+    }
+    const sourceSql =
+      sourceBranches.length === 1
+        ? sourceBranches[0]!.replace(/^select id from /u, "select count(*) as count from ")
+        : `select count(*) as count from (${sourceBranches.join(" union ")})`;
+
+    const connectionBranches: string[] = [];
+    const connectionBindings: unknown[] = [];
+    if (ownerId) {
+      if (hasConnectionOwner) {
+        connectionBranches.push(
+          "select id from connections where status <> 'revoked' and coalesce(json_extract(connection_json, '$.scope'), '') <> 'operator' and owner_account_id = ?",
+        );
+        connectionBindings.push(ownerId);
+      }
+      connectionBranches.push(
+        "select id from connections where status <> 'revoked' and coalesce(json_extract(connection_json, '$.scope'), '') <> 'operator' and space_id in (select id from workspaces where owner_user_id = ?)",
+      );
+      connectionBindings.push(ownerId);
+      if (includeDistinctWorkspace) {
+        connectionBranches.push(
+          "select id from connections where status <> 'revoked' and coalesce(json_extract(connection_json, '$.scope'), '') <> 'operator' and space_id = ?",
+        );
+        connectionBindings.push(workspaceId);
+      }
+    } else {
+      connectionBranches.push(
+        "select id from connections where status <> 'revoked' and coalesce(json_extract(connection_json, '$.scope'), '') <> 'operator' and space_id = ?",
+      );
+      connectionBindings.push(workspaceId);
+    }
+    const connectionSql =
+      connectionBranches.length === 1
+        ? connectionBranches[0]!.replace(/^select id from /u, "select count(*) as count from ")
+        : `select count(*) as count from (${connectionBranches.join(" union ")})`;
+
+    const [capsuleRow, sourceRow, connectionRow] = await Promise.all([
+      this.db
+        .prepare(capsuleSql)
+        .bind(...capsuleBindings)
+        .first<{ count: number }>(),
+      this.db
+        .prepare(sourceSql)
+        .bind(...sourceBindings)
+        .first<{ count: number }>(),
+      this.db
+        .prepare(connectionSql)
+        .bind(...connectionBindings)
+        .first<{ count: number }>(),
+    ]);
+    return {
+      capsules: Number(capsuleRow?.count ?? 0),
+      sources: Number(sourceRow?.count ?? 0),
+      connections: Number(connectionRow?.count ?? 0),
+    };
   }
 
   async listSourcesPage(

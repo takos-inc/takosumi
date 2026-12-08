@@ -23,6 +23,7 @@ export type {
   TakosumiAdapterCapabilities,
   TakosumiIdentityCapabilities,
   TakosumiOperatorCapabilities,
+  TakosumiOperatorLegalInfo,
   TakosumiProductCapabilities,
   TakosumiResourceCapabilities,
   TakosumiWellKnownDocument,

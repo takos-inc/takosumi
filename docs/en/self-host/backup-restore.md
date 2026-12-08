@@ -158,6 +158,6 @@ destroy after the deadline. Custom runner compositions must explicitly supply a
 objects are recorded as export failures, and, as [Scheduled deletion](../concepts/scheduled-uninstall.md)
 describes, a failed export does not stop the deletion. Preserve the volume and keys separately.
 
-For Cloudflare, use the [disaster recovery](https://github.com/tako0614/takosumi/blob/main/docs/operations/disaster-recovery.md) and
-[backup/restore drills](https://github.com/tako0614/takosumi/blob/main/docs/operations/backup-restore-drills.md) runbooks. Keep secret values and raw backups
+For Cloudflare, use the [disaster recovery](https://github.com/takos-inc/takosumi/blob/main/docs/operations/disaster-recovery.md) and
+[backup/restore drills](https://github.com/takos-inc/takosumi/blob/main/docs/operations/backup-restore-drills.md) runbooks. Keep secret values and raw backups
 out of public repositories, PRs, and logs.

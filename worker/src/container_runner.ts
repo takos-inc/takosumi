@@ -53,6 +53,12 @@ import {
   APP_SOURCE_ARCHIVE_ROOTS_CAPABILITY,
   cachedRunnerCapabilityProbe,
 } from "../../core/shared/app_source_archive_roots.ts";
+import { resolvePublicHttpsStableSemverTag } from "../../core/shared/git_semver_tags.ts";
+import {
+  clampRunDeadline,
+  RUN_QUOTA_MAX_DURATION_MS_ENV,
+  runQuotaConfigFromEnv,
+} from "../../core/domains/deploy-control/run_quota.ts";
 import {
   RUN_DEADLINE_AT_HEADER,
   RUN_DEADLINE_EXCEEDED_REASON,
@@ -144,6 +150,8 @@ export class CloudflareContainerOpenTofuRunner
       readonly observability?: WorkerMetricSink;
       /** Bound on the capability probe (default 5 s); a timeout reads as "not accepted". */
       readonly capabilityProbeTimeoutMs?: number;
+      /** Optional fetch override for direct public Git Smart HTTP tag discovery tests. */
+      readonly fetchImpl?: typeof fetch;
     } = {},
   ) {
     this.#appSourceArchiveRoots = cachedRunnerCapabilityProbe(() => this.#probeAppSourceArchiveRoots());
@@ -834,6 +842,13 @@ export class CloudflareContainerOpenTofuRunner
   async readCapsuleSourceFiles(
     job: OpenTofuCapsuleSourceFilesJob,
   ): Promise<readonly OpenTofuCapsuleSourceFile[]> {
+    const maxDurationMs = quotaMaxDurationMs(this.env);
+    const baseTimeoutMs = compatibilityCheckTimeoutMs(this.env);
+    const timeoutMs =
+      maxDurationMs !== undefined
+        ? Math.min(baseTimeoutMs, maxDurationMs)
+        : baseTimeoutMs;
+    const deadlineAt = clampRunDeadline(undefined, Date.now(), maxDurationMs);
     // Older images refuse an unknown action before any init can run.
     const result = await this.#runContainer(
       job.requireProviderMirror
@@ -848,9 +863,13 @@ export class CloudflareContainerOpenTofuRunner
         source: {
           ...(job.modulePath ? { modulePath: job.modulePath } : {}),
         },
+        ...(job.allowedProviders !== undefined
+          ? { allowedProviders: [...job.allowedProviders] }
+          : {}),
       },
       {
-        timeoutMs: compatibilityCheckTimeoutMs(this.env),
+        timeoutMs,
+        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
       },
     );
     const files = result.files;
@@ -875,16 +894,19 @@ export class CloudflareContainerOpenTofuRunner
   async resolveStableSourceTag(
     job: OpenTofuStableSourceTagResolutionJob,
   ): Promise<OpenTofuStableSourceTagResolutionResult> {
-    const result = await this.#runContainer("stable_semver_tag", job.runId, {
-      action: "stable_semver_tag",
+    const maxDurationMs = quotaMaxDurationMs(this.env);
+    const nowMs = Date.now();
+    const deadlineAt = clampRunDeadline(job.deadlineAt, nowMs, maxDurationMs);
+    const timeoutMs =
+      deadlineAt !== undefined ? Math.max(1, deadlineAt - nowMs) : maxDurationMs;
+    // Resolve public HTTPS Git SemVer tags directly via Git Smart HTTP
+    // (`info/refs?service=git-upload-pack`) in the Worker instead of spawning
+    // an OpenTofu Runner container, eliminating container-spawn exhaustion DoS.
+    return await resolvePublicHttpsStableSemverTag({
       url: job.url,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
     });
-    const tag = stringFromRecord(result, "tag");
-    const commit = stringFromRecord(result, "commit");
-    if (!tag || !commit) {
-      throw new Error("stable_semver_tag returned an incomplete result");
-    }
-    return { tag, commit };
   }
 
   async run(
@@ -899,22 +921,32 @@ export class CloudflareContainerOpenTofuRunner
           "custom_command backup requires a SourceSnapshot archive to restore into the runner",
       };
     }
-    const result = await this.#runContainer("backup", runId, {
-      backup: {
-        mode: input.mode,
-        outputPath: input.outputPath,
-        ...(input.adapterId ? { adapterId: input.adapterId } : {}),
-        ...(input.command ? { command: input.command } : {}),
+    const maxDurationMs = quotaMaxDurationMs(this.env);
+    const deadlineAt = clampRunDeadline(undefined, Date.now(), maxDurationMs);
+    const result = await this.#runContainer(
+      "backup",
+      runId,
+      {
+        backup: {
+          mode: input.mode,
+          outputPath: input.outputPath,
+          ...(input.adapterId ? { adapterId: input.adapterId } : {}),
+          ...(input.command ? { command: input.command } : {}),
+        },
+        ...(input.sourceSnapshot
+          ? {
+              sourceArchive: {
+                ref: input.sourceSnapshot.archiveRef,
+                digest: input.sourceSnapshot.archiveDigest,
+              },
+            }
+          : {}),
       },
-      ...(input.sourceSnapshot
-        ? {
-            sourceArchive: {
-              ref: input.sourceSnapshot.archiveRef,
-              digest: input.sourceSnapshot.archiveDigest,
-            },
-          }
-        : {}),
-    });
+      {
+        ...(maxDurationMs !== undefined ? { timeoutMs: maxDurationMs } : {}),
+        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+      },
+    );
     const status = stringFromRecord(result, "status");
     if (status === "succeeded" || status === "exported") {
       const artifact = artifactPointerFromContainerResult(result);
@@ -983,8 +1015,21 @@ export class CloudflareContainerOpenTofuRunner
       options.runnerObjectName ?? runId,
     );
     const workerAdapterRpcStartedAt = monotonicNow();
-    const timeoutMs = positiveTimeoutMs(options.timeoutMs);
-    const deadlineAtHeader = runDeadlineAtHeaderValue(options.deadlineAt);
+    const maxDurationMs = quotaMaxDurationMs(this.env);
+    const nowMs = Date.now();
+    const effectiveDeadlineAt = clampRunDeadline(
+      options.deadlineAt,
+      nowMs,
+      maxDurationMs,
+    );
+    const requestedTimeoutMs = positiveTimeoutMs(options.timeoutMs);
+    const timeoutMs =
+      maxDurationMs !== undefined
+        ? requestedTimeoutMs !== undefined
+          ? Math.min(requestedTimeoutMs, maxDurationMs)
+          : maxDurationMs
+        : requestedTimeoutMs;
+    const deadlineAtHeader = runDeadlineAtHeaderValue(effectiveDeadlineAt);
     const controller =
       timeoutMs || options.signal ? new AbortController() : undefined;
     const abortFromCaller = (): void => {
@@ -1360,6 +1405,14 @@ function compatibilityCheckTimeoutMs(env: CloudflareWorkerEnv): number {
     positiveTimeoutMs(env.TAKOSUMI_COMPATIBILITY_CHECK_TIMEOUT_MS) ??
     DEFAULT_COMPATIBILITY_CHECK_TIMEOUT_MS
   );
+}
+
+function quotaMaxDurationMs(env: CloudflareWorkerEnv): number | undefined {
+  const raw = env[RUN_QUOTA_MAX_DURATION_MS_ENV];
+  return typeof raw === "string"
+    ? runQuotaConfigFromEnv({ [RUN_QUOTA_MAX_DURATION_MS_ENV]: raw })
+        ?.maxDurationMs
+    : undefined;
 }
 
 function positiveTimeoutMs(value: unknown): number | undefined {

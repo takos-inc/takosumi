@@ -21,12 +21,23 @@ export interface RegisterCapsulePublicOidcClientInput {
   readonly clientId: string;
   readonly activationDigest: string;
   readonly pairwiseSubjectSecret: string;
+  /**
+   * Permitted only for post-Apply output-backed OIDC (`originOutput`) where
+   * the Capsule's public origin is determined from committed Apply outputs.
+   * Pre-Apply endpoint-backed registrations remain immutable once registered.
+   */
+  readonly allowRedirectUriUpdate?: boolean;
   readonly clock: () => Date;
 }
 
 export type ValidateCapsulePublicOidcClientRegistrationInput = Omit<
   RegisterCapsulePublicOidcClientInput,
   "clock"
+>;
+
+export type DeriveCapsulePublicOidcOwnerSubjectInput = Pick<
+  RegisterCapsulePublicOidcClientInput,
+  "capsule" | "installingPrincipalId" | "clientId" | "pairwiseSubjectSecret"
 >;
 
 export type DeriveCapsulePublicOidcClientIdentityInput = Pick<
@@ -50,16 +61,27 @@ export interface CapsulePublicOidcClientRegistrationValidation {
   readonly existing?: OidcClientRecord;
 }
 
-/** Pure deterministic identity derivation shared by Plan and Apply. */
-export async function deriveCapsulePublicOidcClientIdentity(
-  input: DeriveCapsulePublicOidcClientIdentityInput,
-): Promise<CapsulePublicOidcClientIdentity> {
-  const redirectUri = new URL(input.callbackPath, `${input.publicOrigin}/`).href;
-  const ownerSubject = await derivePairwiseSubject({
+/** Pure deterministic pairwise owner subject shared by Plan, Apply, and output sync. */
+export async function deriveCapsulePublicOidcOwnerSubject(
+  input: DeriveCapsulePublicOidcOwnerSubjectInput,
+): Promise<TakosumiSubject> {
+  return await derivePairwiseSubject({
     secret: input.pairwiseSubjectSecret,
     takosumiSubject: input.installingPrincipalId,
     clientId: `${input.capsule.name}:${input.capsule.id}:${input.clientId}`,
   });
+}
+
+/** Pure deterministic identity derivation shared by Plan and Apply. */
+export async function deriveCapsulePublicOidcClientIdentity(
+  input: DeriveCapsulePublicOidcClientIdentityInput,
+): Promise<CapsulePublicOidcClientIdentity> {
+  const redirectUrl = new URL(input.callbackPath, `${input.publicOrigin}/`);
+  if (redirectUrl.origin !== input.publicOrigin) {
+    throw new TypeError("Accounts OIDC redirect URI drifted off public origin");
+  }
+  const redirectUri = redirectUrl.href;
+  const ownerSubject = await deriveCapsulePublicOidcOwnerSubject(input);
   return { clientId: input.clientId, ownerSubject, redirectUri };
 }
 
@@ -121,12 +143,22 @@ export async function registerCapsulePublicOidcClient(
     throw new TypeError("OIDC client activation authority is invalid");
   }
   if (existing) {
-    if (existing.activationDigest === input.activationDigest) {
+    const unchanged =
+      existing.activationDigest === input.activationDigest &&
+      sameStrings(existing.redirectUris, [identity.redirectUri]) &&
+      sameStrings(existing.allowedScopes, input.scopes);
+    if (unchanged) {
       return identity;
     }
     await input.accounts.saveOidcClient({
       ...existing,
       activationDigest: input.activationDigest,
+      ...(input.allowRedirectUriUpdate
+        ? {
+            redirectUris: [identity.redirectUri],
+            allowedScopes: input.scopes,
+          }
+        : {}),
       updatedAt: Math.max(existing.updatedAt, now),
     });
     return identity;
@@ -158,8 +190,9 @@ function samePublicClient(
     current.capsuleId === input.capsule.id &&
     current.namespacePath === "identity.oidc" &&
     current.issuerUrl === input.issuer &&
-    sameStrings(current.redirectUris, [identity.redirectUri]) &&
-    sameStrings(current.allowedScopes, input.scopes) &&
+    (input.allowRedirectUriUpdate === true ||
+      (sameStrings(current.redirectUris, [identity.redirectUri]) &&
+        sameStrings(current.allowedScopes, input.scopes))) &&
     current.subjectMode === "pairwise" &&
     current.tokenEndpointAuthMethod === "none" &&
     current.clientSecretHash === undefined

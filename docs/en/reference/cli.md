@@ -235,7 +235,7 @@ distributed through a package manager, so install the dependencies in a checkout
 make `takosumi` callable from there.
 
 ```bash
-git clone https://github.com/tako0614/takosumi.git
+git clone https://github.com/takos-inc/takosumi.git
 cd takosumi
 bun install
 alias takosumi="bun $PWD/cli/src/main.ts"
