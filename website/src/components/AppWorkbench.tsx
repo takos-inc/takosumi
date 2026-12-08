@@ -5,7 +5,7 @@ import { CAPTURES } from "~/content/captures";
 type AppId = (typeof FEATURED_APPS)[number]["id"];
 
 export default function AppWorkbench() {
-  const [selected, setSelected] = createSignal<AppId>("takos");
+  const [selected, setSelected] = createSignal<AppId>("yurucommu");
   const current = () => FEATURED_APPS.find((app) => app.id === selected()) ?? FEATURED_APPS[0];
   const capture = () => CAPTURES[selected()];
 

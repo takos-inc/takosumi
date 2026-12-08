@@ -133,13 +133,23 @@ function AppShelfItem(props: { app: FeaturedApp }) {
       <p class="app-prerequisite">{props.app.prerequisite}</p>
 
       <div class="app-foot">
-        <a
-          class="button button-primary app-install-btn"
-          href={props.app.install}
-          aria-label={props.app.name + " の追加画面を開く"}
-        >
-          追加画面を開く <Arrow />
-        </a>
+        {props.app.hostedReady ? (
+          <a
+            class="button button-primary app-install-btn"
+            href={props.app.install}
+            aria-label={props.app.name + " の追加画面を開く"}
+          >
+            追加画面を開く <Arrow />
+          </a>
+        ) : (
+          <a
+            class="button button-secondary app-install-btn"
+            href={moduleUrl}
+            aria-label={props.app.name + " のセルフホスト構成を見る"}
+          >
+            セルフホスト構成を見る <Arrow />
+          </a>
+        )}
         <div class="app-links">
           <a href={moduleUrl}>
             公開元（{repoName}@{refLabel}） <Arrow />
@@ -219,12 +229,14 @@ export default function Home() {
             <div class="section-heading-copy">
               <h2 id="apps-title">公開リポジトリから選ぶ</h2>
               <p>
-                固定リビジョンの OpenTofu 定義から追加します。別の OSS も Git URL
-                を指定して同じ手順で追加できます。
+                公式ホスティング（app.takosumi.com）の無料枠では{" "}
+                <code>takos-inc/edge 1.0.0</code> 対応の Edge Counter（スターター）や
+                Yurucommu をすぐ試せます。セルフホストでは他の OpenTofu 定義も Git URL
+                から同じ手順で追加できます。
               </p>
             </div>
-            <a class="text-link" href="https://app.takosumi.com/new">
-              自分の Git URL を指定 <Arrow />
+            <a class="text-link" href="https://store.takosumi.com/">
+              ストアで無料枠対応アプリを見る <Arrow />
             </a>
           </div>
 

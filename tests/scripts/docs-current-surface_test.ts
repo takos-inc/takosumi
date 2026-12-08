@@ -355,7 +355,7 @@ test("source docs keep current source-module and modulePath vocabulary", async (
 });
 
 test("website starts with app selection and keeps Git installation an explicit handoff", async () => {
-  assert.deepEqual(FEATURED_APPS.map((app) => app.id), ["takos", "yurucommu", "office"]);
+  assert.deepEqual(FEATURED_APPS.map((app) => app.id), ["yurucommu", "takos", "office"]);
   const expected = new Map([
     ["takos", ["https://github.com/takos-inc/takos.git", "deploy/opentofu/cloudflare"]],
     ["yurucommu", ["https://github.com/takos-inc/yurucommu.git", "deploy/takoform-edge-v1"]],
@@ -372,8 +372,11 @@ test("website starts with app selection and keeps Git installation an explicit h
     );
     assert.ok(url.searchParams.get("ref"), `missing pinned ref for ${app.id}`);
     if (app.id === "yurucommu") {
+      assert.equal(app.hostedReady, true);
       assert.equal(url.searchParams.get("ref"), "ec07c241435491417064dda2f6a3321a38c1ec10");
       assert.match(app.prerequisite, /Takoform v1.*takos-inc\/edge 1\.0\.0.*takos-inc\/takoform 1\.0\.0/u);
+    } else {
+      assert.equal(app.hostedReady, false);
     }
     assert.equal(url.searchParams.get("name"), app.name === "Takos" ? "takos" : app.name);
   }
