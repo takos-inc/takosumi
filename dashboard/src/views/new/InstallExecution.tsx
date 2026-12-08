@@ -127,8 +127,6 @@ interface Props {
   readonly statusMount?: HTMLElement;
   /** Only a verified active Apply Run may collapse the saved settings. */
   readonly onInstallApplyActive?: (active: boolean) => void;
-  /** A Store listing can be revisited through its retained attempt receipt. */
-  readonly leaveHref?: string;
   readonly onRestart?: () => Promise<void>;
   readonly restartLabel?: string;
   /** Discards a never-applied attempt; omitted where the app is already installed. */
@@ -143,6 +141,8 @@ interface Props {
    */
   readonly showPolicyReasons?: boolean;
   readonly installTarget?: JSX.Element;
+  /** Facts tied to the exact reviewed Run. */
+  readonly reviewContext?: (run: Run) => JSX.Element;
   /**
    * The reviewed Plan no longer matches what the person chose (they changed
    * something and the install is being prepared again): the apply click is
@@ -1039,9 +1039,6 @@ export default function InstallExecution(props: Props) {
                 <div>
                   <strong>{current().status === "succeeded" ? t("installStore.finalizing") : t(copy().applying)}</strong>
                   <span>{isInstall() ? t("installStore.installAcceptedHint") : current().status === "succeeded" ? t("installStore.finalizingHint") : t(copy().applyingHint)}</span>
-                  <Show when={isInstall() && props.leaveHref}>
-                    {(href) => <Button variant="ghost" href={href()}>{t("installStore.back")}</Button>}
-                  </Show>
                 </div>
               </div>)}
             </Show>
@@ -1053,6 +1050,10 @@ export default function InstallExecution(props: Props) {
             }}>
               <Show when={isInstall() && isReviewRun(current().type)}>
                 {props.installTarget}
+              </Show>
+              <Show when={props.reviewContext && isReviewRun(current().type) &&
+                (reviewedPlanRunId() || current().status === "waiting_approval")}>
+                {props.reviewContext?.(current())}
               </Show>
               <Show when={reviewedPlanRunId()}>
                 <section classList={{ "iv-cost-fact": isInstall(), "iv-sheet-block": !isInstall() }} data-testid="install-plan-cost" aria-labelledby="iv-cost-title">

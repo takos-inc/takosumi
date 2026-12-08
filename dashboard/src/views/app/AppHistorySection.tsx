@@ -48,6 +48,7 @@ export default function AppHistorySection(props: {
   readonly moreBusy: boolean;
   readonly moreError?: string;
   readonly onMore: () => void;
+  readonly onOpenRun: (runId: string, event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
 }): JSX.Element {
   return (
     <AppSection id="history" title={t("app.history.title")} testId="app-history">
@@ -104,6 +105,8 @@ export default function AppHistorySection(props: {
                     <a
                       class="ap-history-link"
                       href={`/runs/${encodeURIComponent(event.runId)}?from=app-history`}
+                      data-app-history-run={event.runId}
+                      onClick={(click) => props.onOpenRun(event.runId, click)}
                       aria-label={t("app.history.detailsAria", { event: t(KIND_LABEL[event.kind]) })}
                     >
                       {t("app.history.details")}

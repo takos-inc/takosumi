@@ -507,6 +507,7 @@ export const en: Record<keyof typeof ja, string> = {
   "apps.doneManaging": "Done",
   "apps.manage": "Manage",
   "apps.manageAria": "Manage {name}",
+  "apps.settingsAria": "Settings for {name}",
   "apps.shared": "Shared app",
   "apps.search": "Search your apps",
   "apps.clearSearch": "Clear search",
@@ -656,6 +657,7 @@ export const en: Record<keyof typeof ja, string> = {
   "app.version.previousUnnamed": "Earlier version",
   "app.version.appliedLabel": "Applied",
   "app.version.rollback": "Go back to this version",
+  "app.version.rollbackTarget": "Version to restore",
   "app.version.previousMore": "Show {n} more",
   "app.version.pinTitle": "Choose a version",
   "app.version.pinLabel": "Tag, branch, or commit",
@@ -1169,6 +1171,7 @@ export const en: Record<keyof typeof ja, string> = {
   // --- connections -------------------------------------------------------------
   "conn.operatorProvided": "Provided by the operator",
   "conn.apps.label": "Used by",
+  "conn.list.error": "Couldn't load your connections.",
   "conn.apps.loading": "Checking…",
   "conn.apps.none": "No app uses it yet",
   "conn.apps.unknown": "Couldn't check which apps use it",

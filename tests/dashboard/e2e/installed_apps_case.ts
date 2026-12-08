@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { INSTALLED_APP_PROJECTION, installedAppSourceUrl, type InstalledAppSummary } from "../../../contract/installed-apps.ts";
 import { normalizeInstallConfigSourcePath } from "../../../contract/install-configs.ts";
+import { normalizeInstallConfigSourceUrl } from "../../../contract/install-configs.ts";
+import { storeInstallReceiptKey } from "../../../dashboard/src/views/new/install-start-receipt.ts";
 import { createInstallAttemptFixture, PORTABLE_SOURCE_COMMIT } from "./fixture-data.ts";
 import type { DashboardE2EMode } from "./traffic-policy.ts";
 
@@ -125,6 +127,38 @@ async function capture(page: Page, name: string) {
 export function registerInstalledAppsCases(mode: DashboardE2EMode) {
   test.describe("Store installed apps", () => {
     test.skip(mode !== "portable", "deterministic installed app identity fixture; not production evidence");
+
+    test("a completed installed projection supersedes a retained Store attempt locator", async ({ page }) => {
+      const installed = app("cap_repository_office", "office-personal");
+      const f = await fixture(page, [installed]);
+      const receiptKey = storeInstallReceiptKey(
+        ["sub_portable_e2e", "sub_portable_e2e", "ws_alpha"],
+        { base: "https://store.example.test", listingId: listing.id },
+        { url: normalizeInstallConfigSourceUrl(repository), modulePath, ref: "" },
+      );
+      await page.addInitScript((key) => {
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{
+          attemptId: "gip_0000000000000000", workspaceId: "ws_alpha", requestDigest: "sha256:fixture",
+        }]));
+      }, receiptKey);
+      let projected = false;
+      await page.route(isInstalledProjection, (route) => route.fulfill({ json: {
+        projection: INSTALLED_APP_PROJECTION, complete: true,
+        installedApps: projected ? [{ ...installed, installedFrom: {
+          url: installedAppSourceUrl(installed.installedFrom.url),
+          path: normalizeInstallConfigSourcePath(installed.installedFrom.path),
+        } }] : [],
+      } }));
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      await expect(card.getByRole("button", { name: "状況を見る: 共有オフィス" })).toBeVisible();
+      projected = true;
+      await page.reload();
+      await expect(card.getByRole("button", { name: "管理: 共有オフィス" })).toBeVisible();
+      await expect(card.getByRole("button", { name: "状況を見る: 共有オフィス" })).toHaveCount(0);
+      expect(f.mutations).toEqual([]);
+    });
 
     for (const detail of ["repointed", "removed"] as const) {
       test(`keeps the shared Git source and installed destination when Store detail is ${detail}`, async ({ page }) => {
@@ -268,7 +302,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await expect(page.getByRole("button", { name: "もう1つ設定する", exact: true })).toBeEnabled();
       await expect(page.getByText(hint, { exact: true })).toBeVisible();
       expect(h.mutations).toEqual([]);
-      await installed.getByRole("link", { name: "開く: 共有オフィス", exact: true }).click();
+      await installed.getByRole("link", { name: "アプリを管理: 共有オフィス", exact: true }).click();
       await expect(page).toHaveURL(/\/apps\/cap_repository_office$/u);
       expect(h.mutations).toEqual([]);
 
@@ -295,9 +329,9 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
       const existing = page.getByTestId("install-existing-apps");
       await expect(existing.getByText("2件インストール済み", { exact: true })).toBeVisible();
-      await expect(existing.getByRole("link", { name: "開く: office-personal", exact: true })).toHaveAttribute("href", "/apps/cap_repository_office");
+      await expect(existing.getByRole("link", { name: "アプリを管理: office-personal", exact: true })).toHaveAttribute("href", "/apps/cap_repository_office");
       await expect(existing.getByRole("link", { name: "バージョンを管理: office-personal", exact: true })).toHaveAttribute("href", "/apps/cap_repository_office#version");
-      await expect(existing.getByRole("link", { name: "開く: office-team", exact: true })).toHaveAttribute("href", "/apps/cap_imported_state");
+      await expect(existing.getByRole("link", { name: "アプリを管理: office-team", exact: true })).toHaveAttribute("href", "/apps/cap_imported_state");
       const update = existing.getByRole("link", { name: "更新: office-team", exact: true });
       await expect(update).toHaveAttribute("href", "/apps/cap_imported_state#version");
       await capture(page, "new-installed-two");
@@ -332,7 +366,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
       await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
       const installed = page.getByTestId("install-existing-apps");
-      await expect(installed.getByRole("link", { name: "開く: 共有オフィス", exact: true })).toHaveAttribute("href", "/apps/cap_repository_office");
+      await expect(installed.getByRole("link", { name: "アプリを管理: 共有オフィス", exact: true })).toHaveAttribute("href", "/apps/cap_repository_office");
       await expect(page.getByText("インストール済みのアプリを確認できませんでした。", { exact: true })).toBeVisible();
       expect(h.reads).toContain("/api/v1/workspaces/ws_alpha/installed-apps");
       expect(h.errors).toEqual([]);

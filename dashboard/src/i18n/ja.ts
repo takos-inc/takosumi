@@ -520,6 +520,7 @@ export const ja = {
   "apps.doneManaging": "完了",
   "apps.manage": "管理",
   "apps.manageAria": "{name} を管理",
+  "apps.settingsAria": "{name} の設定",
   "apps.shared": "共有アプリ",
   "apps.search": "アプリを検索",
   "apps.clearSearch": "検索をクリア",
@@ -669,6 +670,7 @@ export const ja = {
   "app.version.previousUnnamed": "以前のバージョン",
   "app.version.appliedLabel": "適用:",
   "app.version.rollback": "このバージョンに戻す",
+  "app.version.rollbackTarget": "戻すバージョン",
   "app.version.previousMore": "ほか {n} 件を表示",
   "app.version.pinTitle": "バージョンを指定",
   "app.version.pinLabel": "tag・branch・commit",
@@ -1180,6 +1182,7 @@ export const ja = {
   // --- connections -------------------------------------------------------------
   "conn.operatorProvided": "運営者が用意した接続",
   "conn.apps.label": "使っているアプリ",
+  "conn.list.error": "接続を読み込めませんでした。",
   "conn.apps.loading": "確認中…",
   "conn.apps.none": "まだどのアプリも使っていません",
   "conn.apps.unknown": "使っているアプリを確認できませんでした",

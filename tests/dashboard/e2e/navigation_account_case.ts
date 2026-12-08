@@ -535,9 +535,11 @@ export function registerNavigationAccountCases(mode: string): void {
       const operator = page.locator(".conn-details").filter({ hasText: OPERATOR.displayName });
       await expect(direct.locator("summary")).toBeVisible();
       await expect(direct.getByRole("button", { name: "削除" })).toHaveCount(0);
+      expect(fixture.reads.some((path) => path.includes("/provider-bindings"))).toBe(false);
       await direct.locator("summary").press("Enter");
       await operator.locator("summary").click();
       await expect(direct.locator(".conn-apps")).toBeVisible();
+      expect(fixture.reads.some((path) => path.includes("/provider-bindings"))).toBe(true);
       await expect(direct.locator(".conn-apps")).toContainText("使っているアプリ");
       await expect(direct.getByRole("link", { name: PORTABLE_EXPECTATIONS.appName })).toHaveAttribute(
         "href",

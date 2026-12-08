@@ -27,6 +27,10 @@ export function buildNewQuery(listing: TcsListing): string {
   ) {
     params.set("path", listing.source.path);
   }
-  params.set("name", listing.suggestedName.slice(0, 96));
+  // A third-party catalog may omit this presentation hint. The installer can
+  // derive its own name from the repository without losing the safe locator.
+  if (typeof listing.suggestedName === "string" && listing.suggestedName.trim()) {
+    params.set("name", listing.suggestedName.slice(0, 96));
+  }
   return params.toString();
 }

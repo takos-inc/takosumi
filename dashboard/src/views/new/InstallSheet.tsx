@@ -421,7 +421,6 @@ function PlanReview(props: {
           }>
           <InstallExecution
             showPolicyReasons
-            leaveHref={props.fromStore ? "/new" : undefined}
             statusMount={props.statusMount}
             onInstallApplyActive={props.onApplyActive}
             installTarget={<Show when={committedTarget()}>{(target) => (

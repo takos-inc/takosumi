@@ -198,6 +198,8 @@ export interface StoreBrowserProps {
   readonly installedAppsLoading?: boolean;
   readonly installedAppsComplete?: boolean;
   readonly hasStoreReceipt?: (listing: TcsListing) => boolean;
+  /** Opens a retained attempt only after the host verifies its exact authority. */
+  readonly onCheckAttempt?: (listing: TcsListing) => void;
   /** Hosts with their own persistent detail view can skip this component's drawer. */
   readonly onSelectListing?: (listing: TcsListing) => void;
   readonly showSourceControls?: boolean;
@@ -481,18 +483,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       return <span class="tcs-card-state" role="status">{s("checking", props.locale)}</span>;
     }
     if (!listing.source.path || props.installedAppsComplete !== true) return detailsButton(listing);
-    if (props.hasStoreReceipt?.(listing)) {
-      return (
-        <button
-          type="button"
-          class="tcs-btn tcs-install tcs-get"
-          aria-label={s("checkAttemptAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
-          onClick={() => selectListing(listing)}
-        >
-          {s("checkAttempt", props.locale)}
-        </button>
-      );
-    }
     if (matches.length > 0) {
       return (
         <button
@@ -502,6 +492,18 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           onClick={() => selectListing(listing)}
         >
           {s("manage", props.locale)}
+        </button>
+      );
+    }
+    if (props.hasStoreReceipt?.(listing)) {
+      return (
+        <button
+          type="button"
+          class="tcs-btn tcs-install tcs-get"
+          aria-label={s("checkAttemptAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
+          onClick={() => props.onCheckAttempt ? props.onCheckAttempt(listing) : selectListing(listing)}
+        >
+          {s("checkAttempt", props.locale)}
         </button>
       );
     }
@@ -553,8 +555,8 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           <For each={installed()}>{(app) => {
             const label = () => pick(app.displayName ?? listing.name, props.locale);
             return (
-              <a class="tcs-btn tcs-primary" href={appPageHref(app.capsuleId)} aria-label={`${s("open", props.locale)}: ${label()}`}>
-                {s("open", props.locale)}<Show when={installed().length > 1}> · {label()}</Show>
+              <a class="tcs-btn tcs-primary" href={appPageHref(app.capsuleId)} aria-label={`${s("manage", props.locale)}: ${label()}`}>
+                {s("manage", props.locale)}<Show when={installed().length > 1}> · {label()}</Show>
               </a>
             );
           }}</For>

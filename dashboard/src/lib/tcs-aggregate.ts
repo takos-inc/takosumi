@@ -15,6 +15,7 @@ import {
 import type { TcsServer } from "./tcs-servers.ts";
 
 export type TcsLocale = "ja" | "en";
+const DEFAULT_PAGE_LIMIT = 24;
 
 export interface AggregatedTcsListing extends TcsListing {
   readonly seenOn: string[];
@@ -53,7 +54,7 @@ export function initTcsState(
     servers,
     sort: opts.sort,
     locale: opts.locale,
-    limitPerServer: opts.limitPerServer ?? 24,
+    limitPerServer: opts.limitPerServer ?? DEFAULT_PAGE_LIMIT,
     cursors: {},
     items: [],
     status: servers.map((s) => ({
@@ -189,7 +190,39 @@ interface PageResult {
   readonly error?: string;
 }
 
+const EARLY_CATALOG_WINDOW_MS = 10_000;
+let earlyCatalog: {
+  readonly base: string;
+  readonly expires: number;
+  readonly page: Promise<PageResult>;
+} | undefined;
+
+/** Only public discovery data, matching the Store's default first-page query. */
+export function prefetchDefaultTcsPage(base: string): void {
+  if (!base || (earlyCatalog?.base === base && earlyCatalog.expires > Date.now())) return;
+  const server = { base, isDefault: true };
+  const state = initTcsState([server], { sort: "updated", locale: "en" });
+  earlyCatalog = {
+    base,
+    expires: Date.now() + EARLY_CATALOG_WINDOW_MS,
+    page: fetchPage(state, server, 8_000),
+  };
+}
+
 async function readPage(state: TcsAggregateState, server: TcsServer, timeoutMs: number): Promise<PageResult> {
+  const early = earlyCatalog;
+  if (early && server.isDefault && early.base === server.base && state.sort === "updated" &&
+      state.limitPerServer === DEFAULT_PAGE_LIMIT && state.cursors[server.base] === undefined) {
+    earlyCatalog = undefined;
+    if (early.expires > Date.now()) {
+      const page = await early.page;
+      if (page.ok) return page;
+    }
+  }
+  return fetchPage(state, server, timeoutMs);
+}
+
+async function fetchPage(state: TcsAggregateState, server: TcsServer, timeoutMs: number): Promise<PageResult> {
   const cursor = state.cursors[server.base];
   const query: TcsPageQuery = {
     sort: state.sort,

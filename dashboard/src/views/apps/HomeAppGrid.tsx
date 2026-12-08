@@ -7,6 +7,7 @@ type Position = () => JSX.CSSProperties;
 export default function HomeAppGrid(props: {
   readonly apps: readonly HomeApp[];
   readonly labelId: string;
+  readonly restoreId?: string;
   readonly render: (app: HomeApp, position: Position) => JSX.Element;
   readonly onVisible: (apps: readonly HomeApp[]) => void;
   readonly onNearEnd: () => void;
@@ -21,7 +22,7 @@ export default function HomeAppGrid(props: {
   const positions = createMemo(() => new Map(props.apps.map((app, index) => [app.id, index])));
   const rendered = createMemo(() => {
     const shown = visible();
-    const id = focusedId();
+    const id = focusedId() ?? props.restoreId;
     const focusedIndex = id === undefined ? undefined : positions().get(id);
     const focused = focusedIndex === undefined ? undefined : props.apps[focusedIndex];
     return focused && !shown.includes(focused)

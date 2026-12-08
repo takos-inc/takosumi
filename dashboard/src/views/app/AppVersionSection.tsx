@@ -23,10 +23,13 @@ export default function AppVersionSection(props: {
   /** The server could not read part of the version facts. */
   readonly versionIncomplete: boolean;
   readonly currentStateVersion?: PublicStateVersion;
+  readonly currentStateVersionId?: string;
   readonly stateVersions: readonly PublicStateVersion[];
   readonly stateVersionsLoading: boolean;
   readonly stateVersionsFailed: boolean;
   readonly onRetryStateVersions: () => void;
+  readonly onPreviousOpen: (open: boolean) => void;
+  readonly onShownVersions: (ids: readonly string[]) => void;
   /** Version applied by each StateVersion, where it is known. */
   readonly versionLabels: ReadonlyMap<string, string>;
   readonly revisionReady: boolean;
@@ -60,11 +63,12 @@ export default function AppVersionSection(props: {
   // Previous applied versions, newest first. The current one is not offered.
   const previous = createMemo(() =>
     [...props.stateVersions]
-      .filter((version) => version.id !== props.currentStateVersion?.id)
+      .filter((version) => version.id !== props.currentStateVersionId)
       .sort((a, b) => b.generation - a.generation),
   );
   const shownPrevious = () =>
     showAllPrevious() ? previous() : previous().slice(0, PREVIOUS_VERSIONS_SHOWN);
+  createEffect(() => props.onShownVersions(shownPrevious().map((version) => version.id)));
   const review = props.review;
   createEffect(() => {
     if (props.autoUpdateError) setAutoUpdateOpen(true);
@@ -182,7 +186,7 @@ export default function AppVersionSection(props: {
         </Show>
       </details>
 
-      <details class="ap-subsection ap-version-disclosure">
+      <details class="ap-subsection ap-version-disclosure" onToggle={(event) => props.onPreviousOpen(event.currentTarget.open)}>
         <summary><strong>{t("app.version.previousTitle")}</strong></summary>
         <Show
           when={!props.stateVersionsLoading || props.stateVersions.length > 0}

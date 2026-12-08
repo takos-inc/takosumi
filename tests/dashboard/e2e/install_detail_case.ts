@@ -1228,7 +1228,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         }
         if (matchesListing) {
           await expect(provenance).toContainText("Store connection hint Cloudflare");
-          await expect(existing.getByRole("link", { name: /^Open:/ })).toHaveAttribute("href", `/apps/${installedId}`);
+          await expect(existing.getByRole("link", { name: /^Manage app:/ })).toHaveAttribute("href", `/apps/${installedId}`);
         } else {
           await expect(provenance).not.toContainText("Store connection hint");
           await expect(existing).toHaveCount(0);
@@ -1280,7 +1280,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(`/new?${new URLSearchParams({ tcsBase: store, tcsListing: id, git, path: defaultModule, ref: sourceCommit })}`);
       const configuration = page.locator("#install-source-configuration");
       const existingApp = page.getByTestId("install-existing-apps");
-      await expect(existingApp.getByRole("link", { name: /^Open:/ })).toHaveAttribute("href", `/apps/${existingId}`);
+      await expect(existingApp.getByRole("link", { name: /^Manage app:/ })).toHaveAttribute("href", `/apps/${existingId}`);
       await expandDetails(page, "install-source-fields");
       await expect(configuration).toHaveValue("store");
       await configuration.selectOption("choose");
@@ -2887,6 +2887,18 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const f = await detailFixture(page, base, true, false, "not_applicable", {
         modules: [{ path: module, providers: ["cloudflare/cloudflare"] }],
       });
+      await page.addInitScript((value) => {
+        localStorage.setItem("tcs.stores", JSON.stringify([value]));
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+      }, store);
+      await page.route(`${store}/tcs/v2/listings?**`, (route) => route.fulfill({ json: { items: [{
+        id: "tako/service", source: { git, path: module },
+        suggestedName: "store-service", name: { en: "Store service" }, createdAt: now, updatedAt: now,
+      }] } }));
+      await page.route((url) => url.pathname === "/api/v1/apps" &&
+        url.searchParams.get("projection") === "installed", (route) => route.fulfill({
+        json: { projection: "installed", installedApps: [], complete: true },
+      }));
       for (const id of ["tako/service", "other/service"]) {
         const detail = `${store}/tcs/v2/listings/${id}`;
         await page.route(`${detail}/reviews**`, (route) => route.fulfill({ json: { items: [] } }));
@@ -2902,6 +2914,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(await openInstallSheet(page)).toHaveAttribute("data-install-state", "connections");
       const attemptId = new URL(page.url()).searchParams.get("installPlan");
       const mutations = [...f.mutations];
+
+      await page.goto("/new");
+      await page.getByRole("button", { name: "Check status: Store service", exact: true }).click();
+      await expect(page).toHaveURL((url) => url.searchParams.get("installPlan") === attemptId);
+      expect(f.mutations).toEqual(mutations);
 
       await page.goto(href("other/service"));
       await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
@@ -2925,6 +2942,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(installSheet(page)).toHaveAttribute("data-install-state", "connections");
       const secondId = new URL(page.url()).searchParams.get("installPlan");
       expect(secondId).not.toBe(attemptId);
+
+      await page.goto("/new");
+      await page.getByRole("button", { name: "Check status: Store service", exact: true }).click();
+      const storeChoices = page.getByTestId("store-attempt-choices").getByRole("link");
+      await expect(storeChoices).toHaveCount(2);
+      expect(await storeChoices.evaluateAll((links) => links.map((link) =>
+        new URL((link as HTMLAnchorElement).href).searchParams.get("installPlan")))).toEqual([secondId, attemptId]);
+      expect(new URL(page.url()).searchParams.has("installPlan")).toBe(false);
+      expect(f.mutations.filter((entry) => entry === attemptPost)).toHaveLength(2);
 
       const choices = page.getByRole("link", { name: /^Resume installation/u });
       const resumeIds = () => choices.evaluateAll((links) => links.map((link) =>

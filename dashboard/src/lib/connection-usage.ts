@@ -16,6 +16,11 @@ import {
 } from "./control-api.ts";
 import type { AccessibleApp } from "./control-api.ts";
 
+export interface ConnectionUsageReadOptions {
+  readonly signal?: AbortSignal;
+  readonly isCurrent?: () => boolean;
+}
+
 export interface ConnectionAppRef {
   readonly capsuleId: string;
   readonly name: string;
@@ -34,9 +39,15 @@ export const CONNECTION_USAGE_CONCURRENCY = 4;
 export const CONNECTION_USAGE_APP_LIMIT = 200;
 
 type Deps = {
-  readonly listAccessibleApps?: typeof listAccessibleApps;
+  readonly listAccessibleApps?: (
+    signal?: AbortSignal,
+    owner?: { readonly cache?: "no-store"; readonly isCurrent?: () => boolean },
+  ) => ReturnType<typeof listAccessibleApps>;
   readonly listCapsules: (workspaceId: string) => Promise<readonly Capsule[]>;
-  readonly getBindingSet: typeof getCapsuleProviderBindingSet;
+  readonly getBindingSet: (
+    capsuleId: string,
+    options?: Pick<ConnectionUsageReadOptions, "signal" | "isCurrent"> & { readonly cache?: "no-store" },
+  ) => ReturnType<typeof getCapsuleProviderBindingSet>;
 };
 
 const DEFAULT_DEPS: Deps = {
@@ -53,10 +64,21 @@ function appName(capsule: Capsule): string {
 export async function loadConnectionUsage(
   workspaceId?: string,
   deps: Deps = DEFAULT_DEPS,
+  options: ConnectionUsageReadOptions = {},
 ): Promise<ConnectionUsage> {
+  const requestOptions = {
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.isCurrent ? { isCurrent: options.isCurrent } : {}),
+  };
+  if (options.isCurrent && !options.isCurrent()) {
+    return { appsByConnection: new Map(), incomplete: true };
+  }
   const accessibleApps = deps.listAccessibleApps
-    ? await deps.listAccessibleApps()
+    ? await deps.listAccessibleApps(options.signal, { cache: "no-store", ...requestOptions })
     : undefined;
+  if (options.isCurrent && !options.isCurrent()) {
+    return { appsByConnection: new Map(), incomplete: true };
+  }
   let capsules: readonly Capsule[];
   let ownerApps: readonly ConnectionAppRef[];
   if (accessibleApps === undefined) {
@@ -85,7 +107,8 @@ export async function loadConnectionUsage(
     while (next < inspected.length) {
       const app = inspected[next++]!;
       try {
-        const set = await deps.getBindingSet(app.capsuleId);
+        const set = await deps.getBindingSet(app.capsuleId, { cache: "no-store", ...requestOptions });
+        if (options.isCurrent && !options.isCurrent()) return;
         const seen = new Set<string>();
         for (const binding of set?.bindings ?? []) {
           if (!binding.connectionId || seen.has(binding.connectionId)) continue;

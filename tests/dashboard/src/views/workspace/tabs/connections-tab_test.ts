@@ -174,18 +174,21 @@ describe("ConnectionsTab create-form wiring", () => {
 });
 
 describe("接続 shows which apps use each connection", () => {
-  test("usage is read from app bindings outside the install review only", () => {
-    expect(source).toContain("if (props.embedded) return null;");
+  test("usage reads wait for an opened disclosure or a removal confirmation", () => {
     expect(source).toContain("loadConnectionUsage(");
-    expect(source).toContain("(source) => loadConnectionUsage(");
-    expect(source).toContain("props.embedded || usage.loading || usage.error");
+    expect(source).toContain('if (event.currentTarget.open && !props.embedded) void loadUsage();');
+    expect(source).toContain("await loadUsage(true);");
+    expect(source).toContain("if (known.incomplete) return undefined;");
+    expect(source).toContain("usageScope() === scope");
+    expect(source).toContain("isCurrent,");
+    expect(source).not.toContain("createResource(\n    () => {\n      if (props.embedded) return null;");
     expect(source).toContain('t("conn.apps.label")');
     expect(source).toContain('t("conn.apps.none")');
     expect(source).toContain('t("conn.apps.unknown")');
     // Each app links to its page.
     expect(source).toContain("href={appPageHref(app.capsuleId)}");
     // An incomplete read never claims "no app uses this".
-    expect(source).toContain("if (known.incomplete) return undefined;");
+    expect(source).toContain("fresh = false");
   });
 
   test("removal names the affected apps and what is kept", () => {
