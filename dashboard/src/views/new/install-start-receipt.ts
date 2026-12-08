@@ -79,8 +79,8 @@ export function readStoreInstallReceipts(key: string): readonly StoreInstallRece
 export function retainStoreInstallReceipt(key: string, receipt: StoreInstallReceipt, indexKey?: string): void {
   try {
     const saved = readStoreInstallReceipts(key);
-    if (saved.length < STORE_INSTALL_RECEIPT_LIMIT && !saved.some(({ attemptId }) => attemptId === receipt.attemptId)) {
-      window.localStorage.setItem(key, JSON.stringify([receipt, ...saved]));
+    if (!saved.some(({ attemptId }) => attemptId === receipt.attemptId)) {
+      window.localStorage.setItem(key, JSON.stringify([receipt, ...saved].slice(0, STORE_INSTALL_RECEIPT_LIMIT)));
     }
     if (indexKey) {
       const keys = readStoreInstallReceiptKeys(indexKey).filter((entry) => entry !== key);

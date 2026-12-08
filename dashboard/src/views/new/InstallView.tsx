@@ -431,7 +431,7 @@ function StorePage(props: {
     }
     if (!isCurrent()) return;
     if (!uncertain && choices.size === 1) {
-      navigate([...choices.values()][0]!.href);
+      navigate([...choices][0]![1].href);
     } else if (choices.size > 0) {
       setReceiptChoices([...choices.values()]);
       setReceiptReadFailed(uncertain);
