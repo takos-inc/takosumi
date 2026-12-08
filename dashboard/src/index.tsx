@@ -10,7 +10,7 @@ import {
 } from "@solidjs/router";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
 import { initializeTakosumiRuntimeCapabilities } from "./lib/runtime-capabilities.ts";
-import { initializeI18n } from "./i18n/index.ts";
+import { initializeI18n, t } from "./i18n/index.ts";
 import { installHandoffTarget } from "./lib/app-handoff.ts";
 import { parseInstallPrefill } from "./lib/install-link.ts";
 import { resolveLegacyAppUrl } from "./lib/app-links.ts";
@@ -310,10 +310,19 @@ function App() {
 function mountDashboard(): void {
   const root = document.getElementById("root");
   if (!root) throw new Error("dashboard mount target #root not found");
-  // The document shell owns the static boot status until capability discovery
-  // completes. Solid inserts rendered nodes before an existing first child, so
-  // clear that fallback before mounting or it remains visible below the SPA.
-  root.replaceChildren();
+  const boot = document.getElementById("dashboard-boot-loading");
+  if (boot) {
+    const message = t("common.loading");
+    if (boot.textContent?.trim() !== message) boot.textContent = message;
+    // Lazy routes and the first session probe may leave the mount empty. Keep
+    // the original status until the first page or recovery screen is inserted.
+    const observer = new MutationObserver(() => {
+      if (!root.firstElementChild) return;
+      boot.remove();
+      observer.disconnect();
+    });
+    observer.observe(root, { childList: true });
+  }
   render(
     () => (
       <ErrorBoundary>
@@ -337,6 +346,7 @@ function showI18nRecovery(): void {
   retry.textContent = "再読み込み / Reload";
   retry.addEventListener("click", () => window.location.reload());
   main.append(heading, message, retry);
+  document.getElementById("dashboard-boot-loading")?.remove();
   root.replaceChildren(main);
 }
 

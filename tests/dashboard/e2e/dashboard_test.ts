@@ -1553,6 +1553,40 @@ test.describe("Takosumi dashboard browser surface", () => {
     expect(appReads).toBe(1);
   });
 
+  test("Home keeps one startup indicator from discovery through the initial session", async ({ page }) => {
+    test.skip(mode !== "portable", "uses the isolated startup fixture");
+    const discovery = Promise.withResolvers<void>();
+    const session = Promise.withResolvers<void>();
+    await page.route("**/api/v1/capabilities", async (route) => {
+      await discovery.promise;
+      await route.continue();
+    });
+    await page.route("**/api/v1/dashboard/bootstrap?**", async (route) => {
+      await session.promise;
+      await route.continue();
+    });
+    const sessionRequest = page.waitForRequest((request) =>
+      new URL(request.url()).pathname === "/api/v1/dashboard/bootstrap"
+    );
+    const boot = page.locator("#dashboard-boot-loading");
+    try {
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect(boot).toBeVisible();
+      await boot.evaluate((element) => element.setAttribute("data-fixture-original", "true"));
+      discovery.resolve();
+      await sessionRequest;
+      await expect(boot).toHaveAttribute("data-fixture-original", "true");
+      await expect(boot).toBeVisible();
+      await expect(page.locator(".auth-loading")).toHaveCount(0);
+      await expect(page.getByRole("navigation")).toHaveCount(0);
+    } finally {
+      discovery.resolve();
+      session.resolve();
+    }
+    await expect(page.getByTestId("home-app").first()).toBeVisible();
+    await expect(boot).toHaveCount(0);
+  });
+
   test("Home uses the legacy app projection only when /api/v1/apps returns 404", async ({ page }) => {
     test.skip(mode !== "portable", "legacy route compatibility is exercised only against the local fixture");
     const errors = pageErrors(page);
@@ -1673,6 +1707,40 @@ test.describe("Takosumi dashboard browser surface", () => {
     }
     await assertNoPageErrors(errors);
     traffic.assertNoFailures();
+  });
+
+  test("a launcher touch hold opens Settings without launching on release", async ({ page, context }) => {
+    test.skip(mode !== "portable", "uses the isolated touch launcher fixture");
+    const appUrl = "https://apps.example.test/beta-office";
+    await context.route(appUrl, (route) => route.fulfill({ body: "Beta Office" }));
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    const tile = page.getByTestId("home-app").filter({ hasText: "Beta Office" });
+    const launch = tile.locator(".av-tile");
+    await expect(launch).toHaveAttribute("href", appUrl);
+    const cdp = await context.newCDPSession(page);
+    try {
+      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+      const box = await launch.boundingBox();
+      if (!box) throw new Error("Launcher tile has no touch target");
+      const point = { x: box.x + box.width / 2, y: box.y + 24 };
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await expect(tile.getByRole("menuitem")).toHaveAttribute("href", "/apps/cap_beta_office#settings");
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect(tile.getByRole("menuitem")).toBeVisible();
+      await expect(page).toHaveURL(/\/$/u);
+      expect(context.pages()).toEqual([page]);
+      await page.keyboard.press("Escape");
+      await expect(launch).toBeFocused();
+      const popup = context.waitForEvent("page");
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      const opened = await popup;
+      await expect(opened).toHaveURL(appUrl);
+      await opened.close();
+    } finally {
+      await cdp.detach();
+    }
   });
 
   test("embedded Store failure leaves direct Git install usable", async ({ page }) => {

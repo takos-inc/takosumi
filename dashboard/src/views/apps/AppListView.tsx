@@ -11,7 +11,7 @@ import {
   Switch,
 } from "solid-js";
 import { useIsRouting, useLocation, useSearchParams } from "@solidjs/router";
-import { Inbox, Plus, Search, Settings, X } from "lucide-solid";
+import { Inbox, Plus, Search, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
 import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
 import Page from "../account/components/auth/Page.tsx";
@@ -92,7 +92,7 @@ function Inner() {
       const tile = library?.querySelector(selector);
       const active = document.activeElement;
       if (active === document.body || active === library?.closest("main")) {
-        tile?.querySelector<HTMLElement>(target.action === "settings" ? ".av-tile-settings" : ".av-tile")
+        tile?.querySelector<HTMLElement>(".av-tile")
           ?.focus({ preventScroll: true });
       }
       setHandledRestore(state);
@@ -268,6 +268,85 @@ function HomeAppTile(props: {
   const pageHref = () => appPageHref(props.app.id);
   const anchor = createMemo(() => { const open = route(); return open && openRouteAnchor(open); });
   const manageMode = () => props.managing();
+  const [contextMenuOpen, setContextMenuOpen] = createSignal(false);
+  const [contextMenuPosition, setContextMenuPosition] = createSignal({ left: 8, top: 8 });
+  const contextMenuId = createUniqueId();
+  let tileWrap: HTMLSpanElement | undefined;
+  let tileLink: HTMLAnchorElement | undefined;
+  let contextMenuItem: HTMLAnchorElement | undefined;
+  let longPressTimer: ReturnType<typeof setTimeout> | undefined;
+  let pressOrigin: { readonly pointerId: number; readonly x: number; readonly y: number } | undefined;
+  let suppressNextClick = false;
+
+  const clearClickSuppression = () => {
+    suppressNextClick = false;
+  };
+
+  const clearLongPress = () => {
+    if (longPressTimer !== undefined) clearTimeout(longPressTimer);
+    longPressTimer = undefined;
+    pressOrigin = undefined;
+  };
+  const openContextMenu = () => {
+    if (manageMode()) return;
+    const rect = tileLink?.getBoundingClientRect();
+    if (rect) {
+      const menuWidth = 176;
+      const menuHeight = 56;
+      const margin = 8;
+      const left = Math.max(margin, Math.min(rect.left + rect.width / 2 - menuWidth / 2, window.innerWidth - menuWidth - margin));
+      const bottomTabs = document.querySelector<HTMLElement>(".mobile-tabs");
+      const tabsTop = bottomTabs && getComputedStyle(bottomTabs).display !== "none"
+        ? bottomTabs.getBoundingClientRect().top
+        : window.innerHeight;
+      const below = rect.bottom + 4;
+      const top = below + menuHeight <= Math.min(window.innerHeight - margin, tabsTop - margin)
+        ? below
+        : Math.max(margin, rect.top - menuHeight - 4);
+      setContextMenuPosition({ left, top });
+    }
+    setContextMenuOpen(true);
+    queueMicrotask(() => contextMenuItem?.focus({ preventScroll: true }));
+  };
+  const closeContextMenu = (restoreFocus = false) => {
+    setContextMenuOpen(false);
+    if (restoreFocus) requestAnimationFrame(() => tileLink?.focus({ preventScroll: true }));
+  };
+  const beginTouchLongPress = (event: PointerEvent) => {
+    // A fresh deliberate press always belongs to this interaction. It must not
+    // inherit the brief guard for a previous long-press click.
+    clearClickSuppression();
+    if (manageMode() || event.pointerType !== "touch") return;
+    clearLongPress();
+    pressOrigin = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+    longPressTimer = setTimeout(() => {
+      longPressTimer = undefined;
+      if (!pressOrigin || manageMode()) return;
+      suppressNextClick = true;
+      openContextMenu();
+    }, 500);
+  };
+
+  createEffect(() => {
+    if (!contextMenuOpen()) return;
+    const closeOutside = (event: Event) => {
+      if (!tileWrap?.contains(event.target as Node)) closeContextMenu();
+    };
+    const closeOnLayoutChange = () => closeContextMenu(true);
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    window.addEventListener("scroll", closeOnLayoutChange, true);
+    window.addEventListener("resize", closeOnLayoutChange);
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("focusin", closeOutside);
+      window.removeEventListener("scroll", closeOnLayoutChange, true);
+      window.removeEventListener("resize", closeOnLayoutChange);
+    });
+  });
+  onCleanup(() => {
+    clearLongPress();
+  });
 
   return (
     <li
@@ -278,9 +357,21 @@ function HomeAppTile(props: {
       data-home-mode={manageMode() ? "manage" : "launch"}
       data-capsule-id={props.app.id}
     >
-      <span class="av-tile-wrap">
+      <span class="av-tile-wrap" ref={tileWrap} onKeyDown={(event) => {
+        if (contextMenuOpen() && event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeContextMenu(true);
+          return;
+        }
+        if (event.target === tileLink && (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) {
+          event.preventDefault();
+          openContextMenu();
+        }
+      }}>
         <a
           class="av-tile"
+          ref={tileLink}
           classList={{ "av-tile-waiting": homeAppWaiting(props.app) }}
           href={manageMode() ? pageHref() : anchor()?.href ?? pageHref()}
           target={manageMode() ? undefined : anchor()?.target}
@@ -288,8 +379,35 @@ function HomeAppTile(props: {
           data-open-route={manageMode() ? undefined : route()?.kind}
           aria-label={manageMode() ? t("apps.manageAria", { name: name() }) : route() ? openRouteAria(route()!, name()) : name()}
           aria-describedby={describedBy()}
+          aria-haspopup={manageMode() ? undefined : "menu"}
+          aria-controls={contextMenuOpen() && !manageMode() ? contextMenuId : undefined}
+          aria-expanded={contextMenuOpen() && !manageMode()}
           title={name()}
+          onPointerDown={beginTouchLongPress}
+          onPointerMove={(event) => {
+            if (!pressOrigin || event.pointerId !== pressOrigin.pointerId) return;
+            if (Math.abs(event.clientX - pressOrigin.x) > 10 || Math.abs(event.clientY - pressOrigin.y) > 10) clearLongPress();
+          }}
+          onPointerUp={(event) => {
+            if (!pressOrigin || event.pointerId !== pressOrigin.pointerId) return;
+            if (longPressTimer !== undefined) clearTimeout(longPressTimer);
+            longPressTimer = undefined;
+            pressOrigin = undefined;
+          }}
+          onPointerCancel={clearLongPress}
+          onContextMenu={(event) => {
+            if (manageMode()) return;
+            event.preventDefault();
+            if ((event as PointerEvent).pointerType === "touch") suppressNextClick = true;
+            openContextMenu();
+          }}
           onClick={(event) => {
+            if (suppressNextClick && event.detail !== 0) {
+              clearClickSuppression();
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
             if (manageMode() || !anchor()) props.onNavigate(event, "tile");
           }}
         >
@@ -320,12 +438,22 @@ function HomeAppTile(props: {
             </Show>
           </span>
         </a>
-        <Show when={!manageMode()}>
-          <a class="av-tile-settings" href={appPageHref(props.app.id, "settings")}
-            aria-label={t("apps.settingsAria", { name: name() })}
-            onClick={(event) => props.onNavigate(event, "settings")}>
-            <Settings size={16} aria-hidden="true" />
-          </a>
+        <Show when={contextMenuOpen() && !manageMode()}>
+          <div id={contextMenuId} class="av-tile-context-menu" role="menu" aria-label={t("apps.settingsAria", { name: name() })} style={{ left: `${contextMenuPosition().left}px`, top: `${contextMenuPosition().top}px` }}>
+            <a
+              ref={contextMenuItem}
+              role="menuitem"
+              class="av-tile-context-action"
+              href={appPageHref(props.app.id, "settings")}
+              aria-label={t("apps.settingsAria", { name: name() })}
+              onClick={(event) => {
+                props.onNavigate(event, "settings");
+                closeContextMenu();
+              }}
+            >
+              {t("app.settings.title")}
+            </a>
+          </div>
         </Show>
       </span>
     </li>

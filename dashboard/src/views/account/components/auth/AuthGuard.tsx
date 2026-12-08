@@ -39,11 +39,9 @@ type AuthState = Exclude<SessionState["kind"], "loading"> | "loading";
 
 /**
  * Wraps an account screen that requires a signed-in account-plane session.
- * While the session is being read on mount we render a small spinner (NOT
- * redirect, NOT render children) so the cookie roundtrip has a chance to
- * resolve. Only after the /api/v1/account/session/me probe resolves with `null`
- * do we redirect to /sign-in with the intended return path preserved in
- * `?return=`.
+ * The document's startup indicator covers the first session read. If there
+ * is no document indicator, show the local fallback. Only redirect when the
+ * session read confirms the visitor is signed out.
  *
  * Ported from takosumi dashboard-ui/src/components/auth/AuthGuard.tsx. Gates
  * on the account-plane cookie session, which is distinct from the takos
@@ -206,7 +204,8 @@ export default function AuthGuard(props: Props) {
   return (
     <Switch>
       <Match when={state() === "loading"}>
-        {withRecoveryLayout(loading())}
+        {typeof document !== "undefined" && document.getElementById("dashboard-boot-loading")
+          ? null : withRecoveryLayout(loading())}
       </Match>
       <Match when={state() === "maintenance" || state() === "error"}>
         {(() => {
