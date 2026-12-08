@@ -2288,6 +2288,31 @@ export async function listSourceSnapshots(
   );
 }
 
+/** Read only as far as needed to name the snapshots already pinned by Runs. */
+export async function findSourceSnapshotsByIds(
+  sourceId: string,
+  ids: readonly string[],
+  scope: ControlReadScope = {},
+): Promise<readonly SourceSnapshot[]> {
+  const remaining = new Set(ids);
+  const found: SourceSnapshot[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < 8 && remaining.size > 0; page += 1) {
+    const body = await controlFetch<{
+      readonly nextCursor?: string;
+      readonly snapshots?: readonly SourceSnapshot[];
+    }>(`${BASE}/sources/${encodeURIComponent(sourceId)}/snapshots${query({ cursor })}`, { ...scope, cache: "no-store" });
+    for (const snapshot of body.snapshots ?? []) {
+      if (snapshot.sourceId === sourceId && remaining.delete(snapshot.id)) found.push(snapshot);
+    }
+    if (!body.nextCursor || seenCursors.has(body.nextCursor)) break;
+    cursor = body.nextCursor;
+    seenCursors.add(cursor);
+  }
+  return found;
+}
+
 /**
  * Resolves one Snapshot identity by paging until the page that contains it.
  *
@@ -3431,7 +3456,7 @@ export async function listAccessibleAppsPage(
   let body;
   try {
     // Keep typed searches and scoped reads out of the account-wide cache.
-    body = search || owner.isCurrent
+    body = search || owner.cache === "no-store" || owner.isCurrent
       ? await withControlDeadline("Apps read", { signal, ...owner }, (scope) =>
         controlFetch<{ nextCursor?: string } & Record<string, unknown>>(path, { ...scope, reuseRecentSharedAuthProbe: true }),
       )
@@ -3448,7 +3473,7 @@ export async function listAccessibleAppsPage(
   if (!isRecord(body) || !Array.isArray(body.apps) || !body.apps.every(isHomeAppSummary) ||
     (body.nextCursor !== undefined && (typeof body.nextCursor !== "string" || !body.nextCursor)) ||
     (body.appliedQuery !== undefined && body.appliedQuery !== search)) {
-    if (!owner.isCurrent) appsPageCache.delete(path);
+    if (!owner.isCurrent && owner.cache !== "no-store") appsPageCache.delete(path);
     throw new ControlApiError(502, "invalid_apps_response", "Apps returned an invalid response.");
   }
   return { apps: body.apps as readonly AccessibleApp[], nextCursor: body.nextCursor || undefined,
@@ -3456,8 +3481,27 @@ export async function listAccessibleAppsPage(
 }
 
 /** One account app read is shared by role, provider and OAuth consumers. */
-export async function listAccessibleApps(signal?: AbortSignal): Promise<readonly AccessibleApp[] | undefined> {
+export async function listAccessibleApps(
+  signal?: AbortSignal,
+  owner: Pick<RequestOpts, "cache" | "isCurrent"> = {},
+): Promise<readonly AccessibleApp[] | undefined> {
   throwIfAborted(signal);
+  if (owner.cache === "no-store" || owner.isCurrent) {
+    const apps: AccessibleApp[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    for (let pageIndex = 0; pageIndex < 100; pageIndex += 1) {
+      const page = await listAccessibleAppsPage(cursor, signal, "", owner);
+      if (!page) return undefined;
+      for (const app of page.apps) apps.push(app);
+      cursor = page.nextCursor;
+      if (!cursor) return apps;
+      if (seenCursors.has(cursor)) break;
+      seenCursors.add(cursor);
+    }
+    // Removal can describe unknown impact, but never from a partial list.
+    throw new ControlApiError(502, "invalid_apps_response", "Apps pagination did not finish.");
+  }
   expireAccessibleAppsData();
   if (!accessibleAppsCache) {
     const request = fetchAllPages<AccessibleApp>(`${BASE}/apps`, (body) => {

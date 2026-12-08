@@ -31,7 +31,7 @@ import {
   removeTcsServer,
 } from "../../lib/tcs-servers.ts";
 import type { TcsListing, TcsSort } from "../../lib/tcs-client.ts";
-import { ChevronRight, Search, SlidersHorizontal, X } from "lucide-solid";
+import { Search, SlidersHorizontal, X } from "lucide-solid";
 import { openModalDialog } from "../../lib/modal-dialog.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import AppFace from "../../components/AppFace.tsx";
@@ -116,6 +116,15 @@ const STR = {
   installed: { ja: "インストール済み", en: "Installed" },
   installedCount: { ja: "{count}件インストール済み", en: "{count} installed" },
   open: { ja: "開く", en: "Open" },
+  get: { ja: "入手", en: "Get" },
+  getAria: { ja: "入手: {name}", en: "Get {name}" },
+  details: { ja: "詳細を見る", en: "View details" },
+  detailsAria: { ja: "詳細を見る: {name}", en: "View details: {name}" },
+  manage: { ja: "管理", en: "Manage" },
+  manageAria: { ja: "管理: {name}", en: "Manage: {name}" },
+  checking: { ja: "確認中…", en: "Checking…" },
+  checkAttempt: { ja: "状況を見る", en: "Check status" },
+  checkAttemptAria: { ja: "状況を見る: {name}", en: "Check status: {name}" },
   installAnother: { ja: "もう1つ入れる", en: "Install another" },
   installAnotherHint: {
     ja: "別のアプリとして新しくインストールします。データや設定は共有されません。",
@@ -188,6 +197,9 @@ export interface StoreBrowserProps {
   readonly installedApps?: readonly InstalledAppSummary[];
   readonly installedAppsLoading?: boolean;
   readonly installedAppsComplete?: boolean;
+  readonly hasStoreReceipt?: (listing: TcsListing) => boolean;
+  /** Opens a retained attempt only after the host verifies its exact authority. */
+  readonly onCheckAttempt?: (listing: TcsListing) => void;
   /** Hosts with their own persistent detail view can skip this component's drawer. */
   readonly onSelectListing?: (listing: TcsListing) => void;
   readonly showSourceControls?: boolean;
@@ -440,9 +452,64 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     ? s("installed", props.locale)
     : s("installedCount", props.locale).replace("{count}", String(count));
 
-  // App-store posture: the grid repeats one quiet action per card, and the
-  // filled accent button is reserved for the detail drawer where a single
-  // listing has the user's attention.
+  // Keep the Store entry action compact and distinct from the later Install
+  // confirmation. Hosts without a persistent detail route retain the richer
+  // installed/resume handling below.
+  const getButton = (listing: TcsListing) => (
+    <button
+      type="button"
+      class="tcs-btn tcs-install tcs-get"
+      aria-label={s("getAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
+      onClick={() => props.onConfigure(listing)}
+    >
+      {s("get", props.locale)}
+    </button>
+  );
+
+  const detailsButton = (listing: AggregatedTcsListing) => (
+    <button
+      type="button"
+      class="tcs-btn tcs-install tcs-get"
+      aria-label={s("detailsAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
+      onClick={() => selectListing(listing)}
+    >
+      {s("details", props.locale)}
+    </button>
+  );
+
+  const storeCardAction = (listing: AggregatedTcsListing) => {
+    const matches = installedFor(listing);
+    if (props.installedAppsLoading) {
+      return <span class="tcs-card-state" role="status">{s("checking", props.locale)}</span>;
+    }
+    if (!listing.source.path || props.installedAppsComplete !== true) return detailsButton(listing);
+    if (matches.length > 0) {
+      return (
+        <button
+          type="button"
+          class="tcs-btn tcs-install tcs-get"
+          aria-label={s("manageAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
+          onClick={() => selectListing(listing)}
+        >
+          {s("manage", props.locale)}
+        </button>
+      );
+    }
+    if (props.hasStoreReceipt?.(listing)) {
+      return (
+        <button
+          type="button"
+          class="tcs-btn tcs-install tcs-get"
+          aria-label={s("checkAttemptAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
+          onClick={() => props.onCheckAttempt ? props.onCheckAttempt(listing) : selectListing(listing)}
+        >
+          {s("checkAttempt", props.locale)}
+        </button>
+      );
+    }
+    return getButton(listing);
+  };
+
   const installButton = (listing: TcsListing, prominent = false) => {
     const installed = () => installedFor(listing);
     return (
@@ -488,8 +555,8 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           <For each={installed()}>{(app) => {
             const label = () => pick(app.displayName ?? listing.name, props.locale);
             return (
-              <a class="tcs-btn tcs-primary" href={appPageHref(app.capsuleId)} aria-label={`${s("open", props.locale)}: ${label()}`}>
-                {s("open", props.locale)}<Show when={installed().length > 1}> · {label()}</Show>
+              <a class="tcs-btn tcs-primary" href={appPageHref(app.capsuleId)} aria-label={`${s("manage", props.locale)}: ${label()}`}>
+                {s("manage", props.locale)}<Show when={installed().length > 1}> · {label()}</Show>
               </a>
             );
           }}</For>
@@ -821,8 +888,10 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                       {(publisher) => <p class="tcs-card-by">{publisher()}</p>}
                     </Show>
                   </div>
-                  <Show when={props.onSelectListing}>
-                    <ChevronRight class="tcs-card-chevron" size={18} aria-hidden="true" />
+                  <Show when={Boolean(props.onSelectListing)}>
+                    <div class="tcs-card-actions">
+                      {storeCardAction(listing)}
+                    </div>
                   </Show>
                 </div>
                 <Show when={pick(listing.description, props.locale)}>

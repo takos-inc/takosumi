@@ -99,9 +99,9 @@ describe("Notifications", () => {
     expect(notificationsSource).toContain("activityEventHref");
     expect(activityCopySource).toContain('t("notif.event.recorded")');
     expect(notificationsSource).not.toContain("title: event.action");
-    // The empty feed returns to the launcher.
-    expect(notificationsSource).toContain('t("app.backHome")');
-    expect(notificationsSource).toContain('href="/"');
+    // An empty feed has no Home action; the shell navigation remains available.
+    expect(notificationsSource).not.toContain('t("app.backHome")');
+    expect(notificationsSource).not.toContain('href="/"');
     expect(en["notif.event.recorded"]).toBe("Recorded activity");
     expect(ja["notif.event.recorded"]).toBe("記録された操作");
     const base = {

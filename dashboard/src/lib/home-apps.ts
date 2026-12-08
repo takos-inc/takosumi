@@ -117,17 +117,17 @@ async function readScreen(app: HomeApp, signal: AbortSignal): Promise<ScreenRead
 
 
 /** Owns collection paging, search and the old-server launch adapter. No DOM or account mutations. */
-export function createHomeLibrary() {
+export function createHomeLibrary(initialQuery = "") {
   const SCREEN_READS_IN_FLIGHT = 4;
   const [extra, setExtra] = createSignal<{
     readonly pages: readonly (readonly HomeApp[])[];
     readonly nextCursor?: string;
   }>();
-  const [query, setQueryValue] = createSignal("");
+  const [query, setQueryValue] = createSignal(initialQuery);
   const [acceptedPage, setAcceptedPage] = createSignal<HomePage>();
   const [browsePage, setBrowsePage] = createSignal<HomePage>();
   const term = createMemo(() => query().trim().toLowerCase());
-  const [serverQuery, setServerQuery] = createSignal("");
+  const [serverQuery, setServerQuery] = createSignal(initialQuery.trim().toLowerCase());
   const [requestRevision, setRequestRevision] = createSignal(0);
   const [visible, setVisible] = createSignal<readonly HomeApp[]>([]);
   const [moreFailed, setMoreFailed] = createSignal(false);

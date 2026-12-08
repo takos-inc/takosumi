@@ -62,6 +62,7 @@ import { readableProviderSourceLabel } from "../../../lib/provider-labels.ts";
 import { providerConnectionDisplayName } from "../../../lib/provider-connections.ts";
 import {
   type ConnectionAppRef,
+  type ConnectionUsage,
   loadConnectionUsage,
 } from "../../../lib/connection-usage.ts";
 import { formatDate, formatDateTime, locale, t } from "../../../i18n/index.ts";
@@ -159,22 +160,57 @@ export default function ConnectionsTab(props: {
   // Personal ownership is authoritative. The selected legacy workspace is
   // only a fallback if the new /apps endpoint is missing.
   // Which owner apps use each connection. Not read inside the install review.
-  const [usage, { refetch: refetchUsage }] = createResource(
-    () => {
-      if (props.embedded) return null;
-      const id = connectionListWorkspaceId();
-      return id ? `legacy:${id}` : PERSONAL_CONNECTION_USAGE_SOURCE;
-    },
-    (source) => loadConnectionUsage(
-      source === PERSONAL_CONNECTION_USAGE_SOURCE ? undefined : source.slice("legacy:".length),
-    ),
-  );
+  const usageScope = () => {
+    if (props.embedded) return null;
+    const id = connectionListWorkspaceId();
+    return id ? `legacy:${id}` : PERSONAL_CONNECTION_USAGE_SOURCE;
+  };
+  interface UsageSnapshot {
+    readonly scope: string;
+    readonly sessionIsCurrent: () => boolean;
+    readonly loading: boolean;
+    readonly result?: ConnectionUsage;
+    readonly error?: unknown;
+  }
+  const [usageSnapshot, setUsageSnapshot] = createSignal<UsageSnapshot>();
+  let usageRequest: { readonly scope: string; readonly promise: Promise<void> } | undefined;
+  const currentUsageSnapshot = () => {
+    const snapshot = usageSnapshot();
+    if (snapshot?.scope === usageScope() && snapshot.sessionIsCurrent()) return snapshot;
+  };
+  const usageLoading = () => currentUsageSnapshot()?.loading ?? false;
+  const currentUsage = () => currentUsageSnapshot()?.result;
+  const loadUsage = (fresh = false): Promise<void> => {
+    const scope = usageScope();
+    if (!scope) return Promise.resolve();
+    if (usageRequest?.scope === scope) return usageRequest.promise;
+    const current = currentUsageSnapshot();
+    if (!fresh && current?.result) return Promise.resolve();
+    const sessionIsCurrent = currentSessionCheck();
+    const isCurrent = () => !disposed && sessionIsCurrent() && usageScope() === scope;
+    setUsageSnapshot({ scope, sessionIsCurrent: isCurrent, loading: true });
+    const workspace = scope === PERSONAL_CONNECTION_USAGE_SOURCE
+      ? undefined
+      : scope.slice("legacy:".length);
+    const promise = loadConnectionUsage(workspace, undefined, {
+      signal: requests.signal,
+      isCurrent,
+    }).then((result) => {
+      if (isCurrent()) setUsageSnapshot({ scope, sessionIsCurrent: isCurrent, loading: false, result });
+    }).catch((error: unknown) => {
+      if (isCurrent()) setUsageSnapshot({ scope, sessionIsCurrent: isCurrent, loading: false, error });
+    }).finally(() => {
+      if (usageRequest?.promise === promise) usageRequest = undefined;
+    });
+    usageRequest = { scope, promise };
+    return promise;
+  };
   /** Apps using the connection; `undefined` while unknown. */
   const appsUsing = (
     connectionId: string,
   ): readonly ConnectionAppRef[] | undefined => {
-    if (props.embedded || usage.loading || usage.error) return undefined;
-    const known = usage.latest;
+    if (props.embedded || usageLoading() || currentUsageSnapshot()?.error) return undefined;
+    const known = currentUsage();
     if (!known) return undefined;
     // Removal confirmation must not present a partial list as complete.
     if (known.incomplete) return undefined;
@@ -440,7 +476,7 @@ export default function ConnectionsTab(props: {
       await refetchProviderConnections(isCurrent);
       if (!isCurrent()) return;
       props.onChanged?.();
-      if (!props.embedded) void refetchUsage();
+      if (!props.embedded) void loadUsage(true);
     } catch (error) {
       if (isCurrent()) throw error;
     } finally {
@@ -477,6 +513,10 @@ export default function ConnectionsTab(props: {
     const displayedList = currentConnectionList();
     if (!displayedList?.connections.includes(connection)) return;
     const isCurrent = () => !disposed && displayedList.sessionIsCurrent() && displayedList.scope === connectionListScope();
+    // Always refresh before removal confirmation. If part of the read fails,
+    // appsUsing() remains unknown and the dialog explains that limitation.
+    await loadUsage(true);
+    if (!isCurrent()) return;
     // Same name fallback as the list row: never a raw conn_… id, and an
     // empty-string displayName must not slip through `??` and render 「」.
     const name =
@@ -508,7 +548,7 @@ export default function ConnectionsTab(props: {
       <div class="conn-apps">
         <span class="conn-apps-label">{t("conn.apps.label")}</span>
         <Switch>
-          <Match when={usage.loading && !usage.latest}>
+          <Match when={usageLoading()}>
             <span class="muted">{t("conn.apps.loading")}</span>
           </Match>
           <Match when={appsUsing(connection.id)}>
@@ -538,8 +578,8 @@ export default function ConnectionsTab(props: {
               size="sm"
               type="button"
               icon={<RefreshCw size={14} />}
-              busy={usage.loading}
-              onClick={() => void refetchUsage()}
+              busy={usageLoading()}
+              onClick={() => void loadUsage(true)}
             >
               {t("common.retry")}
             </Button>
@@ -565,7 +605,9 @@ export default function ConnectionsTab(props: {
               const displayName = () => providerConnectionDisplayName(connection()) || provider();
               return (
                 <li class="tg-settings-list-item">
-                  <details class="conn-details">
+                  <details class="conn-details" onToggle={(event) => {
+                    if (event.currentTarget.open && !props.embedded) void loadUsage();
+                  }}>
                     <summary class="tg-settings-row tg-settings-link">
                       <span class="tg-settings-symbol"><Plug size={17} aria-hidden="true" /></span>
                       <span class="tg-settings-row-text">
@@ -811,7 +853,7 @@ export default function ConnectionsTab(props: {
           return (
             <Toast tone="error">
               <span class="wc-inline-feedback">
-                <span>{friendly.message}</span>
+                <span>{t("conn.list.error")}</span>
                 <Show when={friendly.detail}>
                   {(detail) => (
                     <details class="wc-conn-test-detail">

@@ -28,6 +28,27 @@ interface StoreInstallReceipt {
 }
 
 const STORE_INSTALL_RECEIPT_LIMIT = 4;
+const STORE_INSTALL_KEY_RE = /^takosumi\.store-install:[a-f0-9]{64}$/u;
+
+/** An exact listing/source locator for attempts made with any explicit ref. */
+export function storeInstallReceiptIndexKey(
+  scope: InstallReceiptScope,
+  listing: { readonly base: string; readonly listingId: string },
+  source: { readonly url: string; readonly modulePath: string },
+): string {
+  return receiptKey([scope, listing.base, listing.listingId, source.url, source.modulePath], "store-install-index");
+}
+
+export function readStoreInstallReceiptKeys(indexKey: string): readonly string[] {
+  try {
+    const values: unknown = JSON.parse(window.localStorage.getItem(indexKey) ?? "[]");
+    if (!Array.isArray(values)) return [];
+    return values.slice(0, STORE_INSTALL_RECEIPT_LIMIT).filter((key): key is string =>
+      typeof key === "string" && STORE_INSTALL_KEY_RE.test(key));
+  } catch {
+    return [];
+  }
+}
 
 /** Key locators by exact Store selection without persisting Git details or inputs. */
 export function storeInstallReceiptKey(
@@ -55,18 +76,22 @@ export function readStoreInstallReceipts(key: string): readonly StoreInstallRece
   }
 }
 
-export function retainStoreInstallReceipt(key: string, receipt: StoreInstallReceipt): void {
+export function retainStoreInstallReceipt(key: string, receipt: StoreInstallReceipt, indexKey?: string): void {
   try {
     const saved = readStoreInstallReceipts(key);
-    if (saved.length < STORE_INSTALL_RECEIPT_LIMIT && !saved.some(({ attemptId }) => attemptId === receipt.attemptId)) {
-      window.localStorage.setItem(key, JSON.stringify([receipt, ...saved]));
+    if (!saved.some(({ attemptId }) => attemptId === receipt.attemptId)) {
+      window.localStorage.setItem(key, JSON.stringify([receipt, ...saved].slice(0, STORE_INSTALL_RECEIPT_LIMIT)));
+    }
+    if (indexKey) {
+      const keys = readStoreInstallReceiptKeys(indexKey).filter((entry) => entry !== key);
+      window.localStorage.setItem(indexKey, JSON.stringify([key, ...keys].slice(0, STORE_INSTALL_RECEIPT_LIMIT)));
     }
   } catch {
     // The URL still records the attempt id.
   }
 }
 
-export function releaseStoreInstallReceipt(key: string, receipt: StoreInstallReceipt): void {
+export function releaseStoreInstallReceipt(key: string, receipt: StoreInstallReceipt, indexKey?: string): void {
   try {
     const saved = readStoreInstallReceipts(key);
     const retained = saved.filter(({ attemptId, workspaceId, requestDigest }) =>
@@ -74,6 +99,11 @@ export function releaseStoreInstallReceipt(key: string, receipt: StoreInstallRec
     if (retained.length === saved.length) return;
     if (retained.length === 0) window.localStorage.removeItem(key);
     else window.localStorage.setItem(key, JSON.stringify(retained));
+    if (indexKey && retained.length === 0) {
+      const keys = readStoreInstallReceiptKeys(indexKey).filter((entry) => entry !== key);
+      if (keys.length === 0) window.localStorage.removeItem(indexKey);
+      else window.localStorage.setItem(indexKey, JSON.stringify(keys));
+    }
   } catch {
     // The next read will still refuse a terminal attempt.
   }

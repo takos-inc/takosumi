@@ -136,6 +136,7 @@ import CostSummary from "../../components/run/CostSummary.tsx";
 import PlanResourceList from "../../components/run/PlanResourceList.tsx";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
 import { appPageHref } from "../../lib/app-links.ts";
+import { forgetAppHistoryReturn, historyReturnKey, readAppHistoryReturn } from "../app/app-history-return.ts";
 import { runGroupReturnHref } from "../../lib/run-group-links.ts";
 import AppPhoneSection from "../app/AppPhoneSection.tsx";
 import { fetchFailedMessage } from "../../lib/error-copy.ts";
@@ -585,6 +586,20 @@ function Inner(props: { readonly session: SessionRecord }) {
     (r) => r.id === runId(),
     (error) => !isRunReadUnavailable(error),
   );
+  createEffect(() => {
+    if (isRunReadUnavailable(run.error)) forgetAppHistoryReturn(routeLocation.state, runId());
+  });
+  const returnToHistory = (event: MouseEvent, appId: string) => {
+    if (!fromAppHistory() || event.defaultPrevented || event.button !== 0 || event.ctrlKey ||
+      event.metaKey || event.altKey || event.shiftKey) return;
+    const state = routeLocation.state;
+    const key = historyReturnKey(state);
+    const origin = readAppHistoryReturn(state);
+    if (!key || !origin || origin.runId !== runLatest()?.id ||
+      origin.appId !== appId || runLatest()?.capsuleId !== appId) return;
+    event.preventDefault();
+    navigate(appReturnHref(appId), { state: { takosumiAppHistory: key }, scroll: false });
+  };
   const groupReturnPath = () => runGroupReturnHref(runLatest(), routeLocation.search);
   const [logs, { refetch: refetchLogs }] = createResource<
     { scope: ReturnType<typeof readScope>; logs: RunLogs },
@@ -1751,6 +1766,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                     <Button
                       variant="ghost"
                       href={appReturnHref(id())}
+                      onClick={(event) => returnToHistory(event, id())}
                     >
                       {appReturnLabel()}
                     </Button>
@@ -2041,6 +2057,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                               completedRunLaunchUrl() ? "secondary" : "primary"
                             }
                             href={appReturnHref(id())}
+                            onClick={(event) => returnToHistory(event, id())}
                           >
                             {appReturnLabel()}
                           </Button>

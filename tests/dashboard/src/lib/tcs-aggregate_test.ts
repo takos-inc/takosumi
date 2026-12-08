@@ -9,6 +9,7 @@ import {
   filterTcsItems,
   loadMoreTcs,
   mergeTcsListingBatches,
+  prefetchDefaultTcsPage,
   sortTcsItems,
   type AggregatedTcsListing,
 } from "../../../../dashboard/src/lib/tcs-aggregate.ts";
@@ -76,6 +77,37 @@ function json(body: unknown, status = 200): Response {
 const SHARED = { url: "https://github.com/o/shared.git" };
 
 describe("tcs aggregate", () => {
+  test("reuses the public prefetch once for the matching default catalog page", async () => {
+    const requests: { url: string; credentials?: RequestCredentials }[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ url: String(input), credentials: init?.credentials });
+      return json({ items: [W("welcome")], nextCursor: "second" });
+    }) as typeof fetch;
+    const [server] = SERVERS;
+    prefetchDefaultTcsPage(server!.base);
+    expect(requests).toEqual([
+      { url: "https://a.test/tcs/v2/listings?sort=updated&limit=24", credentials: "omit" },
+    ]);
+    const initial = initTcsState([server!], { sort: "updated", locale: "ja" });
+    const first = await loadMoreTcs(initial);
+    expect(first.items.map((item) => item.id)).toEqual(["welcome"]);
+    expect(requests).toHaveLength(1);
+    await loadMoreTcs(first);
+    expect(requests.at(-1)?.url).toEndWith("&cursor=second");
+    await loadMoreTcs(initial);
+    expect(requests).toHaveLength(3);
+  });
+
+  test("tries the normal catalog read when speculative prefetch fails", async () => {
+    let calls = 0;
+    stub(() => ++calls === 1 ? json({}, 503) : json({ items: [W("recovered")] }));
+    const [server] = SERVERS;
+    prefetchDefaultTcsPage(server!.base);
+    const result = await loadMoreTcs(initTcsState([server!], { sort: "updated", locale: "ja" }));
+    expect(result.items.map((item) => item.id)).toEqual(["recovered"]);
+    expect(calls).toBe(2);
+  });
+
   test("merges + de-dups shared Capsules with seenOn", async () => {
     stub((url) =>
       url.host === "a.test"

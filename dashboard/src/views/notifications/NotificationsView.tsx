@@ -212,11 +212,6 @@ export default function NotificationsView() {
                       <EmptyState
                         icon={<Bell />}
                         title={t("notif.empty.title")}
-                        action={
-                          <Button variant="secondary" href="/">
-                            {t("app.backHome")}
-                          </Button>
-                        }
                       />
                     }
                   >

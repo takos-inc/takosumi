@@ -348,11 +348,25 @@ if (window.location.pathname === "/") {
   void AppListView.preload().catch(() => {});
 }
 
+const runtimeReady = initializeTakosumiRuntimeCapabilities().catch(() => {});
+if (window.location.pathname === "/new" && !window.location.search) {
+  void ShellLayout.preload().catch(() => {});
+  // The catalog is public. Give it a head start on the signed-in shell, and let
+  // the mounted Store reuse its response before it reads account-specific state.
+  void Promise.all([
+    runtimeReady,
+    import("./lib/tcs-aggregate.ts"),
+    import("./lib/tcs-servers.ts"),
+  ]).then(([, catalog, stores]) =>
+    catalog.prefetchDefaultTcsPage(stores.normalizeBase(stores.defaultStoreUrl())),
+  ).catch(() => {});
+}
+
 // Server capabilities are composition truth for the first route too. Mounting
 // before discovery completes can permanently select an OSS fallback inside an
 // untracked list item even after the capability signal updates.
 void Promise.all([
-  initializeTakosumiRuntimeCapabilities().catch(() => {}),
+  runtimeReady,
   initializeI18n(),
 ]).then(([, i18nReady]) => {
   if (i18nReady) mountDashboard();

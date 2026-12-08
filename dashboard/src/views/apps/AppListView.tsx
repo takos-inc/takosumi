@@ -1,15 +1,17 @@
 import {
   createMemo,
+  createEffect,
   createSignal,
   createUniqueId,
   For,
   type JSX,
   Match,
+  onCleanup,
   Show,
   Switch,
 } from "solid-js";
-import { useSearchParams } from "@solidjs/router";
-import { Inbox, Plus, Search, X } from "lucide-solid";
+import { useIsRouting, useLocation, useSearchParams } from "@solidjs/router";
+import { Inbox, Plus, Search, Settings, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
 import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
 import Page from "../account/components/auth/Page.tsx";
@@ -25,8 +27,34 @@ import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
 import { STANDALONE_EXAMPLE_INSTALL } from "../../lib/install-return-context.ts";
 import { isImeComposing } from "../../lib/ime.ts";
+import { currentWorkspaceId } from "../../lib/workspace-state.ts";
+import { currentSessionCheck } from "../account/lib/session.ts";
 
 type MarkKind = "alert" | "info" | "warn" | "quiet";
+type HomeFocus = {
+  readonly capsuleId: string;
+  readonly action: "tile" | "settings";
+  readonly query: string;
+};
+const HOME_RETURN_FOCUS = "takosumiHomeReturnFocus";
+let homeNavigation = 0;
+let savedHomeFocus: (HomeFocus & { key: number; isCurrent: () => boolean }) | undefined;
+
+function homeFocus(state: unknown): HomeFocus | undefined {
+  if (!state || typeof state !== "object" || !(HOME_RETURN_FOCUS in state)) return;
+  const saved = savedHomeFocus;
+  return saved && state[HOME_RETURN_FOCUS] === saved.key && saved.isCurrent() ? saved : undefined;
+}
+
+function rememberHomeFocus(event: MouseEvent, focus: HomeFocus) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const key = ++homeNavigation;
+  const sameSession = currentSessionCheck();
+  const workspaceId = currentWorkspaceId();
+  savedHomeFocus = { ...focus, key, isCurrent: () => sameSession() && workspaceId === currentWorkspaceId() };
+  window.history.replaceState({ ...window.history.state, [HOME_RETURN_FOCUS]: key }, "");
+}
+
 const STATE_MARK: Readonly<Partial<Record<AppState, { readonly label: MessageKey; readonly kind: MarkKind }>>> = {
   needs_attention: { label: "apps.state.needsAttention", kind: "alert" },
   update_available: { label: "apps.state.updateAvailable", kind: "info" },
@@ -40,10 +68,37 @@ export default function AppListView() {
 }
 
 function Inner() {
+  const location = useLocation();
   const { home, firstPage, cursor, apps, names, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
-    searching, searchComplete } = createHomeLibrary();
+    searching, searchComplete } = createHomeLibrary(homeFocus(location.state)?.query);
   const [searchParams, setSearchParams] = useSearchParams<{ manage?: string }>();
+  const routing = useIsRouting();
+  const [handledRestore, setHandledRestore] = createSignal<unknown>();
+  const restoreFocus = createMemo(() => {
+    const state = location.state;
+    return !routing() && location.pathname === "/" && state !== handledRestore()
+      ? homeFocus(state)
+      : undefined;
+  });
+  let library: HTMLDivElement | undefined;
+  createEffect(() => {
+    const target = restoreFocus();
+    if (!target || !matches().some((app) => app.id === target.capsuleId)) return;
+    const state = location.state;
+    // Wait for the router's main-area focus and the virtual grid to settle.
+    const frame = requestAnimationFrame(() => {
+      const selector = `[data-capsule-id="${CSS.escape(target.capsuleId)}"]`;
+      const tile = library?.querySelector(selector);
+      const active = document.activeElement;
+      if (active === document.body || active === library?.closest("main")) {
+        tile?.querySelector<HTMLElement>(target.action === "settings" ? ".av-tile-settings" : ".av-tile")
+          ?.focus({ preventScroll: true });
+      }
+      setHandledRestore(state);
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
+  });
   const managing = createMemo(() => searchParams.manage === "1");
   const titleId = createUniqueId();
   const transferSectionId = createUniqueId();
@@ -58,7 +113,7 @@ function Inner() {
 
   return (
     <>
-      <div data-testid="home-apps">
+      <div data-testid="home-apps" ref={library}>
         <Show when={showSearch() || (home.loading && !firstPage()) || home.error}>
           <div class="av-section-head">
             <h1 id={titleId}>{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>
@@ -162,9 +217,12 @@ function Inner() {
               </Show>
               <HomeAppGrid
                 apps={matches()} labelId={titleId}
+                restoreId={restoreFocus()?.capsuleId}
                 onVisible={setVisible}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
-                render={(app, position) => <HomeAppTile managing={managing} position={position} name={names().get(app.id) ?? app.name} app={{ ...app, ...screens().get(app.id)?.detail }} />}
+                render={(app, position) => <HomeAppTile managing={managing} position={position} name={names().get(app.id) ?? app.name}
+                  app={{ ...app, ...screens().get(app.id)?.detail }}
+                  onNavigate={(event, action) => rememberHomeFocus(event, { capsuleId: app.id, query: query(), action })} />}
               />
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
             </Show>
@@ -187,7 +245,13 @@ function kindClass(kind: string | undefined): string {
     : "av-tile-k-default";
 }
 
-function HomeAppTile(props: { readonly name: string; readonly app: HomeApp; readonly managing: () => boolean; readonly position: () => JSX.CSSProperties }) {
+function HomeAppTile(props: {
+  readonly name: string;
+  readonly app: HomeApp;
+  readonly managing: () => boolean;
+  readonly position: () => JSX.CSSProperties;
+  readonly onNavigate: (event: MouseEvent, action: HomeFocus["action"]) => void;
+}) {
   const name = () => props.name;
   const icon = createMemo(() => {
     const surface = props.app.surfaces[0];
@@ -225,6 +289,9 @@ function HomeAppTile(props: { readonly name: string; readonly app: HomeApp; read
           aria-label={manageMode() ? t("apps.manageAria", { name: name() }) : route() ? openRouteAria(route()!, name()) : name()}
           aria-describedby={describedBy()}
           title={name()}
+          onClick={(event) => {
+            if (manageMode() || !anchor()) props.onNavigate(event, "tile");
+          }}
         >
           <span class="av-tile-face">
             <AppFace
@@ -253,6 +320,13 @@ function HomeAppTile(props: { readonly name: string; readonly app: HomeApp; read
             </Show>
           </span>
         </a>
+        <Show when={!manageMode()}>
+          <a class="av-tile-settings" href={appPageHref(props.app.id, "settings")}
+            aria-label={t("apps.settingsAria", { name: name() })}
+            onClick={(event) => props.onNavigate(event, "settings")}>
+            <Settings size={16} aria-hidden="true" />
+          </a>
+        </Show>
       </span>
     </li>
   );
