@@ -5527,6 +5527,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           return route.fulfill({ json: { apps: apps.map((app) => app.capsuleId === ids[4] && chatDeployed
             ? { ...app, applied: true, state: "installed", primaryAction: "view_resources", screens: [] } : app) } });
         }
+        if (url.pathname === `/api/v1/capsules/${ids[0]}/provider-bindings`) {
+          return route.fulfill({ json: { providerBindingSet: null } });
+        }
         const appId = ids.find((id) => url.pathname === `/api/v1/capsules/${id}/app`);
         if (appId) {
           const row = apps[ids.indexOf(appId)]!;
@@ -5559,7 +5562,18 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       // Only the app with an authorized screen opens outside the dashboard.
       const office = tile(PORTABLE_EXPECTATIONS.appName);
       await expect(office.getByRole("link", { name: `Open ${PORTABLE_EXPECTATIONS.appName} in a new tab` })).toHaveAttribute("href", PORTABLE_EXPECTATIONS.appUrl);
-      await expect(office.getByRole("link", { name: `Settings for ${PORTABLE_EXPECTATIONS.appName}` })).toHaveAttribute("href", "/apps/cap_repository_office#settings");
+      const officeLaunch = office.getByRole("link", { name: `Open ${PORTABLE_EXPECTATIONS.appName} in a new tab` });
+      await expect(office.getByRole("link", { name: `Settings for ${PORTABLE_EXPECTATIONS.appName}` })).toHaveCount(0);
+      await office.locator(".av-tile").click({ button: "right" });
+      const officeMenu = office.getByRole("menu");
+      const officeSettings = officeMenu.getByRole("menuitem", { name: `Settings for ${PORTABLE_EXPECTATIONS.appName}`, exact: true });
+      await expect(officeSettings).toHaveAttribute("href", "/apps/cap_repository_office#settings");
+      const officeSettingsBox = await officeSettings.boundingBox();
+      expect(officeSettingsBox!.height).toBeGreaterThanOrEqual(44);
+      await officeSettings.click();
+      await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "settings");
+      await page.goBack();
+      await expect(officeLaunch).toBeFocused();
       await expect(office).toHaveAttribute("data-home-mode", "launch");
       await expect(office.locator(".av-tile-icon")).toHaveCSS("opacity", "1");
       // Every other tile opens the app page; the state is its description.
@@ -5616,6 +5630,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         test.use({ hasTouch: input === "touch", viewport: { width: 375, height: 812 } });
         test("keeps Manage on the same Home history entry until Done", async ({ page }) => {
           await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+          await page.route("**/api/v1/capsules/cap_beta_office/provider-bindings", (route) =>
+            route.fulfill({ json: { providerBindingSet: null } }));
           const writes: string[] = [];
           page.on("request", (request) => {
             const path = new URL(request.url()).pathname;
@@ -5631,20 +5647,30 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await expect(tiles).toHaveCount(PORTABLE_APPS.length);
           const launch = shared.getByRole("link", { name: "Open Beta Office in a new tab", exact: true });
           await expect(launch).toHaveAttribute("href", "https://apps.example.test/beta-office");
-          const settings = shared.getByRole("link", { name: "Settings for Beta Office", exact: true });
-          await expect(settings).toHaveAttribute("href", "/apps/cap_beta_office#settings");
-          const settingsBox = await settings.boundingBox();
-          expect(settingsBox!.height).toBeGreaterThanOrEqual(44);
-          expect(settingsBox!.width).toBeGreaterThanOrEqual(44);
+          await expect(shared.getByRole("link", { name: "Settings for Beta Office", exact: true })).toHaveCount(0);
           const homeSearch = page.getByRole("searchbox", { name: "Search your apps" });
           await homeSearch.fill("Beta");
-          await activate(settings);
-          await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "settings");
-          await page.goBack();
-          await expect(homeSearch).toHaveValue("Beta");
-          await expect(settings).toBeFocused();
+          if (input === "keyboard") {
+            await launch.focus();
+            await launch.press("Shift+F10");
+            await launch.press("ContextMenu");
+            const settings = shared.getByRole("menuitem", { name: "Settings for Beta Office", exact: true });
+            await expect(settings).toHaveAttribute("href", "/apps/cap_beta_office#settings");
+            const settingsBox = await settings.boundingBox();
+            expect(settingsBox!.height).toBeGreaterThanOrEqual(44);
+            expect(settingsBox!.x).toBeGreaterThanOrEqual(0);
+            expect(settingsBox!.x + settingsBox!.width).toBeLessThanOrEqual(375);
+            await page.keyboard.press("Escape");
+            await expect(launch).toBeFocused();
+            await launch.press("ContextMenu");
+            await settings.click();
+            await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "settings");
+            await page.goBack();
+            await expect(homeSearch).toHaveValue("Beta");
+            await expect(launch).toBeFocused();
+          }
           await homeSearch.fill("Beta Office");
-          await expect(settings).toBeVisible();
+          await expect(launch).toBeVisible();
           await expect(homeSearch).toBeFocused();
           await homeSearch.fill("");
           await expect(launch).toHaveAttribute("href", "https://apps.example.test/beta-office");
@@ -5797,6 +5823,17 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
               return bounds.left >= item.left - 1 && bounds.right <= item.right + 1;
             });
         }), shortNameFits)).toBe(true);
+        const grid = page.locator(".av-home-grid");
+        const columns = await grid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(" ").length);
+        const edgeTile = tiles.nth(Math.min(columns - 1, (await tiles.count()) - 1));
+        await edgeTile.locator(".av-tile").click({ button: "right" });
+        const edgeMenu = edgeTile.getByRole("menu");
+        const menuBox = await edgeMenu.boundingBox();
+        expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+        expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(size.width);
+        if (size.width <= 640) expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(size.height - 72);
+        await page.keyboard.press("Escape");
+        await expect(edgeTile.locator(".av-tile")).toBeFocused();
         await expectNoHorizontalOverflow(page, "long Home names");
       }
     });

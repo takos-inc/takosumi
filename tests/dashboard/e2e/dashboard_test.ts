@@ -1709,6 +1709,40 @@ test.describe("Takosumi dashboard browser surface", () => {
     traffic.assertNoFailures();
   });
 
+  test("a launcher touch hold opens Settings without launching on release", async ({ page, context }) => {
+    test.skip(mode !== "portable", "uses the isolated touch launcher fixture");
+    const appUrl = "https://apps.example.test/beta-office";
+    await context.route(appUrl, (route) => route.fulfill({ body: "Beta Office" }));
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    const tile = page.getByTestId("home-app").filter({ hasText: "Beta Office" });
+    const launch = tile.locator(".av-tile");
+    await expect(launch).toHaveAttribute("href", appUrl);
+    const cdp = await context.newCDPSession(page);
+    try {
+      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+      const box = await launch.boundingBox();
+      if (!box) throw new Error("Launcher tile has no touch target");
+      const point = { x: box.x + box.width / 2, y: box.y + 24 };
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await expect(tile.getByRole("menuitem")).toHaveAttribute("href", "/apps/cap_beta_office#settings");
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect(tile.getByRole("menuitem")).toBeVisible();
+      await expect(page).toHaveURL(/\/$/u);
+      expect(context.pages()).toEqual([page]);
+      await page.keyboard.press("Escape");
+      await expect(launch).toBeFocused();
+      const popup = context.waitForEvent("page");
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      const opened = await popup;
+      await expect(opened).toHaveURL(appUrl);
+      await opened.close();
+    } finally {
+      await cdp.detach();
+    }
+  });
+
   test("embedded Store failure leaves direct Git install usable", async ({ page }) => {
     test.skip(mode !== "portable", "Store outage is mocked only in portable mode");
     const mutations: string[] = [];
