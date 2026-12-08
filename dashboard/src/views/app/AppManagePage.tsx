@@ -40,6 +40,7 @@ import {
   type Resource,
   type ResourceActions,
 } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { useIsRouting, useLocation, useNavigate } from "@solidjs/router";
 import type { DestroyProviderConnectionReplacement } from "takosumi-contract";
 import {
@@ -114,6 +115,7 @@ import {
   appInstalledRef,
   appVersionChangeBusy,
   appRunHistory,
+  type AppHistoryEvent,
   type AppOlderHistory,
   appStateSentence,
   appViewIncomplete,
@@ -719,6 +721,8 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
   };
   let restoredEntry: string | undefined;
   let restoredFocus: string | undefined;
+  let historyFocusFrame = 0;
+  onCleanup(() => cancelAnimationFrame(historyFocusFrame));
   createEffect(() => {
     if (activeSection() !== "history" || isRouting()) return;
     const state = location.state;
@@ -733,19 +737,19 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     const restored = mergeAppHistoryPages(first.page, older);
     if (!restored.runs.some((run) => run.id === saved.runId)) return;
     restoredFocus = key;
-    const stillAuthorized = () => first.ownerIsCurrent() && historyOwner() === owner;
+    const stillAuthorized = () => first.ownerIsCurrent() && first.epoch === historyReadEpoch() && historyOwner() === owner;
     if (older && restored !== first.page) setOlderRuns({ ...older, ownerIsCurrent: stillAuthorized });
     // Wait for the authorized rows to render, then restore the row relative
     // to the viewport even if new events were added above it.
-    const frame = requestAnimationFrame(() => {
-      if (!ownsPage() || !stillAuthorized() || activeSection() !== "history") return;
+    cancelAnimationFrame(historyFocusFrame);
+    historyFocusFrame = requestAnimationFrame(() => {
+      if (!ownsPage() || !stillAuthorized() || activeSection() !== "history" || historyReturnKey(location.state) !== key) return;
       const links = document.querySelectorAll<HTMLAnchorElement>("#history [data-app-history-run]");
       const link = [...links].find((candidate) => candidate.dataset.appHistoryRun === saved.runId);
       if (!link) return;
       link.focus({ preventScroll: true });
       window.scrollBy({ top: link.getBoundingClientRect().top - saved.viewTop, behavior: "instant" });
     });
-    onCleanup(() => cancelAnimationFrame(frame));
   });
   createEffect(on(historyFirstValue, () => {
     // A superseded page must not keep the new cursor busy.
@@ -865,6 +869,10 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
         : {}),
     });
   });
+  // Supporting version reads can rename a row after it was focused. Keep
+  // its DOM node for the same Run while updating the text and status.
+  const [historyRows, setHistoryRows] = createStore<{ events: readonly AppHistoryEvent[] }>({ events: [] });
+  createEffect(() => setHistoryRows("events", reconcile(history(), { key: "key" })));
 
   createEffect(() => {
     const inst = capsule();
@@ -2608,7 +2616,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
 
               <Show when={sectionVisited("history")}>
               <AppHistorySection
-                events={history()}
+                events={historyRows.events}
                 loading={historyFirst.loading && !historyFirstValue()}
                 failed={historyFailed()}
                 refreshFailed={historyRefreshFailed()}

@@ -2255,7 +2255,9 @@ test.describe("Takosumi dashboard browser surface", () => {
     await gotoDashboardDocument(page, "/notifications");
     await expect(page.getByRole("button", { name: /再試行|Retry/u })).toBeVisible();
     await page.getByRole("button", { name: /再試行|Retry/u }).click();
-    await expect(page.getByRole("main").getByRole("link", { name: /^(Back to Home|ホームへ)$/u })).toBeVisible();
+    await expect(page).toHaveURL(/\/notifications$/u);
+    await expect(page.locator(".sidebar-nav").getByRole("link", { name: /^(Home|ホーム)$/u })).toBeVisible();
+    await expect(page.getByRole("main").getByRole("heading", { name: /^(No notifications yet|まだ通知はありません)$/u })).toBeVisible();
     await assertNoPageErrors(errors);
   });
 
@@ -2269,13 +2271,18 @@ test.describe("Takosumi dashboard browser surface", () => {
     await page.goto("/activity", { waitUntil: "domcontentloaded" });
     await expect(page).toHaveURL(/\/$/u);
 
-    // An empty notification feed offers the next step, not just a sentence.
+    // The canonical empty state is concise; shell navigation remains the way
+    // back to Home, without a duplicate page-level Home action.
     await gotoDashboardDocument(page, "/notifications");
-    await expect(
-      page.getByRole("main").getByRole("link", { name: /^(Back to Home|ホームへ)$/u }),
-    ).toBeVisible();
+    const main = page.getByRole("main");
+    await expect(main.locator(".tg-empty")).toBeVisible();
+    await expect(main.getByRole("heading", { name: /^(No notifications yet|まだ通知はありません)$/u })).toBeVisible();
+    await expect(main.locator(".tg-empty-action")).toHaveCount(0);
+    await expect(main.getByRole("link", { name: /^(Back to Home|ホームへ)$/u })).toHaveCount(0);
+    const homeLink = page.locator(".sidebar-nav").getByRole("link", { name: /^(Home|ホーム)$/u });
+    await expect(homeLink).toBeVisible();
 
-    await page.getByRole("main").getByRole("link", { name: /^(Back to Home|ホームへ)$/u }).click();
+    await homeLink.click();
     await expect(page).toHaveURL(/\/$/u);
     // The app list is the Home authority; verify both owned and shared cards.
     const home = page.getByTestId("home-apps");

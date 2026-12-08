@@ -443,8 +443,11 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const writes: string[] = [];
         const denied = via === "browser Back after a refusal";
         const changed = via === "browser Back after the first page changes";
+        const holdVersionNames = via === "Run link";
         const newRun = lifecycleRun("run_history_new", "apply", "succeeded", "2026-11-24T00:00:00Z");
         let refuseFirst = false;
+        let returning = false;
+        let pendingVersions: Route | undefined;
         let firstPages = 0;
         await page.route("**/api/v1/**", (route) => {
           const request = route.request();
@@ -452,6 +455,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           if (request.method() !== "GET") writes.push(request.method());
           if (url.pathname === olderRunPath) return route.fulfill({ json: { run: older } });
           if (url.pathname === `${olderRunPath}/logs`) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+          if (holdVersionNames && returning && url.pathname === `/api/v1/capsules/${CAPSULE_ID}/state-versions`) {
+            pendingVersions = route;
+            return;
+          }
           if (url.pathname !== path || !url.searchParams.has("limit")) return route.fallback();
           const cursor = url.searchParams.get("cursor");
           cursors.push(cursor);
@@ -477,6 +484,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const backLink = page.getByRole("link", { name: "Back to app history", exact: true });
         await expect(backLink).toBeVisible();
         refuseFirst = denied;
+        returning = true;
         if (via === "Run link") await backLink.click();
         else await page.goBack();
         await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#history$`, "u"));
@@ -496,6 +504,15 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await expect(oldLink).toBeFocused();
           await expect.poll(() => oldLink.evaluate((link, before) => Math.abs(link.getBoundingClientRect().top - before), oldPosition))
             .toBeLessThanOrEqual(2);
+          if (holdVersionNames) {
+            await expect.poll(() => Boolean(pendingVersions)).toBe(true);
+            await pendingVersions!.fulfill({ json: { stateVersions: [{
+              id: "sv_history_return_older", workspaceId: "ws_alpha", capsuleId: CAPSULE_ID,
+              environment: "production", generation: 1, createdByRunId: older.id, createdAt: older.createdAt,
+            }] } });
+            await expect(oldLink.locator("xpath=..")).toHaveAttribute("data-history-kind", "install");
+            await expect(oldLink).toBeFocused();
+          }
         }
         expect(cursors).toEqual([null, "older-cursor-1", null, ...(denied ? [null] : [])]);
         expect(writes).toEqual([]);
@@ -1951,6 +1968,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           return route.fulfill({ json: runPage(runs()) });
         }
         if (path === `/api/v1/capsules/${CAPSULE_ID}/state-versions`) return route.fulfill({ json: { stateVersions: stateVersions() } });
+        const stateVersion = stateVersions().find(({ id }) => path === `/api/v1/state-versions/${id}`);
+        if (stateVersion) return route.fulfill({ json: { stateVersion } });
         if (path === `/api/v1/capsules/${CAPSULE_ID}/current-resource-inventory`) {
           return route.fulfill({ json: { inventory: {
             kind: "takosumi.capsule-current-resource-inventory@v1", capsuleId: CAPSULE_ID, workspaceId: "ws_alpha",
@@ -3087,6 +3106,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         planResources: [{ address: "cloudflare_workers_script.app", type: "cloudflare_workers_script", actions: ["update"] }],
       });
       const runs = new Map<string, unknown>();
+      const stateVersion = (app: AppId) => ({
+        id: `sv_${app}`, workspaceId: "ws_alpha", capsuleId: app, environment: "production",
+        generation: 1, createdByRunId: `run_install_${app}`, createdAt: now,
+      });
 
       await page.route("**/api/v1/**", async (route) => {
         const request = route.request();
@@ -3105,11 +3128,13 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           })) } });
         }
         const app = (Object.keys(apps) as AppId[]).find((id) => path.startsWith(`/api/v1/capsules/${id}`));
+        const versionApp = (Object.keys(apps) as AppId[]).find((id) => path === `/api/v1/state-versions/sv_${id}`);
+        if (versionApp) return route.fulfill({ json: { stateVersion: stateVersion(versionApp) } });
         if (app) {
           const rest = path.slice(`/api/v1/capsules/${app}`.length);
           if (rest === "") return route.fulfill({ json: { capsule: capsule(app), installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD } } });
           if (rest === "/members") return route.fulfill({ json: { owner: { accountId: "sub_portable_e2e", displayName: "Portable E2E", email: "portable-e2e@example.test" }, members: [] } });
-          if (rest === "/state-versions") return route.fulfill({ json: { stateVersions: [{ id: `sv_${app}`, workspaceId: "ws_alpha", capsuleId: app, environment: "production", generation: 1, createdByRunId: `run_install_${app}`, createdAt: now }] } });
+          if (rest === "/state-versions") return route.fulfill({ json: { stateVersions: [stateVersion(app)] } });
           if (rest === "/app") {
             return route.fulfill({ json: { app: appView(app, apps[app].name, {
               // Neither app has a screen: the primary action shows what it created.
@@ -3695,6 +3720,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       let revisionReviewSaved = false;
       let viewUnavailable = false;
       const uninstallReservationId = "uninstall_states_e";
+      const stateVersion = {
+        id: "sv_states_e", workspaceId: "ws_alpha", capsuleId: ID, environment: "production",
+        generation: 1, createdByRunId: "run_old_00", createdAt: now,
+      };
       const capsule = () => ({
         id: ID, workspaceId: "ws_alpha", name: NAME, slug: "state-echo", sourceId: "src_states_e", installConfigId: "cfg_states_e",
         environment: "production",
@@ -4155,7 +4184,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           return route.fulfill({ json: { capsule: capsule() } });
         }
         if (path === `${base}/state-versions`) {
-          return route.fulfill({ json: { stateVersions: scene === "installing" || scene === "uninstalled" ? [] : [{ id: "sv_states_e", workspaceId: "ws_alpha", capsuleId: ID, environment: "production", generation: 1, createdByRunId: "run_old_00", createdAt: now }] } });
+          return route.fulfill({ json: { stateVersions: scene === "installing" || scene === "uninstalled" ? [] : [stateVersion] } });
+        }
+        if (path === `/api/v1/state-versions/${stateVersion.id}` && capsule().currentStateVersionId === stateVersion.id) {
+          return route.fulfill({ json: { stateVersion } });
         }
         if (path === `${base}/provider-bindings` && scene === "uninstall_stale_review") {
           return route.fulfill({ json: { providerBindingSet: {
