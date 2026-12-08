@@ -5564,10 +5564,17 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(office.getByRole("link", { name: `Open ${PORTABLE_EXPECTATIONS.appName} in a new tab` })).toHaveAttribute("href", PORTABLE_EXPECTATIONS.appUrl);
       const officeLaunch = office.getByRole("link", { name: `Open ${PORTABLE_EXPECTATIONS.appName} in a new tab` });
       await expect(office.getByRole("link", { name: `Settings for ${PORTABLE_EXPECTATIONS.appName}` })).toHaveCount(0);
-      await office.locator(".av-tile").click({ button: "right" });
+      const icon = await office.locator(".av-tile-icon").boundingBox();
+      const pointer = { x: icon!.x + 12, y: icon!.y + 16 };
+      await page.mouse.click(pointer.x, pointer.y, { button: "right" });
       const officeMenu = office.getByRole("menu");
       const officeSettings = officeMenu.getByRole("menuitem", { name: `Settings for ${PORTABLE_EXPECTATIONS.appName}`, exact: true });
       await expect(officeSettings).toHaveAttribute("href", "/apps/cap_repository_office#settings");
+      const menuBox = await officeMenu.boundingBox();
+      expect(menuBox!.x - pointer.x).toBeGreaterThanOrEqual(0);
+      expect(menuBox!.x - pointer.x).toBeLessThanOrEqual(8);
+      expect(menuBox!.y - pointer.y).toBeGreaterThanOrEqual(0);
+      expect(menuBox!.y - pointer.y).toBeLessThanOrEqual(8);
       const officeSettingsBox = await officeSettings.boundingBox();
       expect(officeSettingsBox!.height).toBeGreaterThanOrEqual(44);
       await officeSettings.click();
@@ -5826,11 +5833,18 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const grid = page.locator(".av-home-grid");
         const columns = await grid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(" ").length);
         const edgeTile = tiles.nth(Math.min(columns - 1, (await tiles.count()) - 1));
-        await edgeTile.locator(".av-tile").click({ button: "right" });
+        const edgeLink = edgeTile.locator(".av-tile");
+        const edgeBox = await edgeLink.boundingBox();
+        const edgePointer = { x: edgeBox!.x + edgeBox!.width - 4, y: edgeBox!.y + 24 };
+        await page.mouse.click(edgePointer.x, edgePointer.y, { button: "right" });
         const edgeMenu = edgeTile.getByRole("menu");
+        await expect(edgeMenu).toBeVisible();
         const menuBox = await edgeMenu.boundingBox();
         expect(menuBox!.x).toBeGreaterThanOrEqual(0);
         expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(size.width);
+        if (edgePointer.x + menuBox!.width + 14 > size.width) {
+          expect(menuBox!.x + menuBox!.width).toBeLessThan(edgePointer.x);
+        }
         if (size.width <= 640) expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(size.height - 72);
         await page.keyboard.press("Escape");
         await expect(edgeTile.locator(".av-tile")).toBeFocused();
