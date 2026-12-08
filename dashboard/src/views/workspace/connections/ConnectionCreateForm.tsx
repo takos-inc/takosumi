@@ -139,14 +139,22 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   const restrictedProviderSource = () =>
     props.restrictToInitialProvider ? props.initialProviderSource : undefined;
   const providerOptions = createMemo(() => {
+    const recipes = installedCredentialRecipes();
     const options = providerSetupOptionsFromCredentialRecipes(
-      installedCredentialRecipes(),
+      recipes,
       locale(),
     );
     const restricted = restrictedProviderSource();
-    return restricted
-      ? options.filter((option) => setupOptionMatchesSource(option, restricted))
-      : options;
+    if (!restricted) return options;
+    const matched = options.filter((option) =>
+      setupOptionMatchesSource(option, restricted),
+    );
+    if (matched.length > 0) return matched;
+    // Legacy providers hidden from the generic "Add connection" dropdown still
+    // expose their guided auth modes when an install explicitly requires them.
+    return providerSetupOptionsFromCredentialRecipes(recipes, locale(), {
+      includeHidden: true,
+    }).filter((option) => setupOptionMatchesSource(option, restricted));
   });
 
   // ----- register form state -----------------------------------------------
