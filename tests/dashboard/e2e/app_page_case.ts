@@ -5527,9 +5527,6 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           return route.fulfill({ json: { apps: apps.map((app) => app.capsuleId === ids[4] && chatDeployed
             ? { ...app, applied: true, state: "installed", primaryAction: "view_resources", screens: [] } : app) } });
         }
-        if (url.pathname === `/api/v1/capsules/${ids[0]}/provider-bindings`) {
-          return route.fulfill({ json: { providerBindingSet: null } });
-        }
         const appId = ids.find((id) => url.pathname === `/api/v1/capsules/${id}/app`);
         if (appId) {
           const row = apps[ids.indexOf(appId)]!;
@@ -5569,7 +5566,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.mouse.click(pointer.x, pointer.y, { button: "right" });
       const officeMenu = office.getByRole("menu");
       const officeSettings = officeMenu.getByRole("menuitem", { name: `Settings for ${PORTABLE_EXPECTATIONS.appName}`, exact: true });
-      await expect(officeSettings).toHaveAttribute("href", "/apps/cap_repository_office#settings");
+      await expect(officeSettings).toHaveAttribute("href", "/apps/cap_repository_office");
       const menuBox = await officeMenu.boundingBox();
       expect(menuBox!.x - pointer.x).toBeGreaterThanOrEqual(0);
       expect(menuBox!.x - pointer.x).toBeLessThanOrEqual(8);
@@ -5578,7 +5575,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const officeSettingsBox = await officeSettings.boundingBox();
       expect(officeSettingsBox!.height).toBeGreaterThanOrEqual(44);
       await officeSettings.click();
-      await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "settings");
+      await expect(page).toHaveURL((url) => url.pathname === "/apps/cap_repository_office" && !url.search && !url.hash);
+      await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
+      await expect(appOverviewRow(page, "settings")).toBeVisible();
       await page.goBack();
       await expect(officeLaunch).toBeFocused();
       await expect(office).toHaveAttribute("data-home-mode", "launch");
@@ -5637,8 +5636,6 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         test.use({ hasTouch: input === "touch", viewport: { width: 375, height: 812 } });
         test("keeps Manage on the same Home history entry until Done", async ({ page }) => {
           await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
-          await page.route("**/api/v1/capsules/cap_beta_office/provider-bindings", (route) =>
-            route.fulfill({ json: { providerBindingSet: null } }));
           const writes: string[] = [];
           page.on("request", (request) => {
             const path = new URL(request.url()).pathname;
@@ -5661,7 +5658,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             await launch.focus();
             await page.keyboard.press("Shift+F10");
             const settings = shared.getByRole("menuitem", { name: "Settings for Beta Office", exact: true });
-            await expect(settings).toHaveAttribute("href", "/apps/cap_beta_office#settings");
+            await expect(settings).toHaveAttribute("href", "/apps/cap_beta_office");
             const settingsBox = await settings.boundingBox();
             expect(settingsBox!.height).toBeGreaterThanOrEqual(44);
             expect(settingsBox!.x).toBeGreaterThanOrEqual(0);
@@ -5671,7 +5668,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             await page.keyboard.press("ContextMenu");
             await expect(settings).toBeFocused();
             await page.keyboard.press("Enter");
-            await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "settings");
+            await expect(page).toHaveURL((url) => url.pathname === "/apps/cap_beta_office" && !url.search && !url.hash);
+            await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
             await page.goBack();
             await expect(homeSearch).toHaveValue("Beta");
             await expect(launch).toBeFocused();

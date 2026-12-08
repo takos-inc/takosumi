@@ -33,7 +33,6 @@ import { currentSessionCheck } from "../account/lib/session.ts";
 type MarkKind = "alert" | "info" | "warn" | "quiet";
 type HomeFocus = {
   readonly capsuleId: string;
-  readonly action: "tile" | "settings";
   readonly query: string;
 };
 const HOME_RETURN_FOCUS = "takosumiHomeReturnFocus";
@@ -222,7 +221,7 @@ function Inner() {
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
                 render={(app, position) => <HomeAppTile managing={managing} position={position} name={names().get(app.id) ?? app.name}
                   app={{ ...app, ...screens().get(app.id)?.detail }}
-                  onNavigate={(event, action) => rememberHomeFocus(event, { capsuleId: app.id, query: query(), action })} />}
+                  onNavigate={(event) => rememberHomeFocus(event, { capsuleId: app.id, query: query() })} />}
               />
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
             </Show>
@@ -250,7 +249,7 @@ function HomeAppTile(props: {
   readonly app: HomeApp;
   readonly managing: () => boolean;
   readonly position: () => JSX.CSSProperties;
-  readonly onNavigate: (event: MouseEvent, action: HomeFocus["action"]) => void;
+  readonly onNavigate: (event: MouseEvent) => void;
 }) {
   const name = () => props.name;
   const icon = createMemo(() => {
@@ -422,7 +421,7 @@ function HomeAppTile(props: {
               event.stopPropagation();
               return;
             }
-            if (manageMode() || !anchor()) props.onNavigate(event, "tile");
+            if (manageMode() || !anchor()) props.onNavigate(event);
           }}
         >
           <span class="av-tile-face" ref={tileFace}>
@@ -469,10 +468,10 @@ function HomeAppTile(props: {
               ref={contextMenuItem}
               role="menuitem"
               class="av-tile-context-action"
-              href={appPageHref(props.app.id, "settings")}
+              href={pageHref()}
               aria-label={t("apps.settingsAria", { name: name() })}
               onClick={(event) => {
-                props.onNavigate(event, "settings");
+                props.onNavigate(event);
                 closeContextMenu();
               }}
             >

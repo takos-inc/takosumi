@@ -1725,7 +1725,7 @@ test.describe("Takosumi dashboard browser surface", () => {
       if (!box) throw new Error("Launcher tile has no touch target");
       const point = { x: box.x + box.width / 2, y: box.y + 24 };
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
-      await expect(tile.getByRole("menuitem")).toHaveAttribute("href", "/apps/cap_beta_office#settings");
+      await expect(tile.getByRole("menuitem")).toHaveAttribute("href", "/apps/cap_beta_office");
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await expect(tile.getByRole("menuitem")).toBeVisible();
       await expect(page).toHaveURL(/\/$/u);
