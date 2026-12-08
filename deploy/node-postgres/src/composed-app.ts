@@ -58,6 +58,7 @@ import {
   createTakosumiProductCapabilities,
   createTakosumiWellKnownDocument,
   type CreateTakosumiDiscoveryOptions,
+  normalizeOperatorLegalInfoFromEnv,
   normalizePublicStoreEndpoint,
 } from "takosumi-contract/capabilities";
 import { Hono } from "hono";
@@ -740,6 +741,9 @@ function createDeferredModuleVariableMaterializer(): {
   return {
     client: {
       materialize: async (input) => await requireMaterializer().materialize(input),
+      syncAfterApply: async (input) => {
+        await requireMaterializer().syncAfterApply?.(input);
+      },
       retire: async (input) => await requireMaterializer().retire(input),
     },
     initialize(next) {
@@ -837,8 +841,10 @@ function productDiscoveryOptions(
   runtimeEnv: Readonly<Record<string, string | undefined>>,
 ): CreateTakosumiDiscoveryOptions {
   const storeEndpoint = normalizePublicStoreEndpoint(runtimeEnv.TAKOSUMI_TCS_STORE_URL);
+  const legal = overrides?.legal ?? normalizeOperatorLegalInfoFromEnv(runtimeEnv);
   return {
     ...(overrides ?? {}),
+    ...(legal ? { legal } : {}),
     endpoints: {
       ...overrides?.endpoints,
       ...(storeEndpoint ? { "takosumi.tcs-store.v1": storeEndpoint } : {}),

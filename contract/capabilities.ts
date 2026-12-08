@@ -38,12 +38,20 @@ export interface TakosumiWellKnownEndpoints {
   readonly extensions?: Readonly<Record<string, string>>;
 }
 
+export interface TakosumiOperatorLegalInfo {
+  readonly operatorName?: string;
+  readonly supportEmail?: string;
+  readonly supportUrl?: string;
+}
+
 export interface TakosumiProductCapabilities {
   readonly apiVersion: typeof TAKOSUMI_API_VERSION;
   readonly resources: TakosumiResourceCapabilities;
   readonly adapters: TakosumiAdapterCapabilities;
   readonly identity: TakosumiIdentityCapabilities;
   readonly operator: TakosumiOperatorCapabilities;
+  /** Optional operator-configured legal/support contact metadata (omitted when unset). */
+  readonly legal?: TakosumiOperatorLegalInfo;
   /** Versioned Takosumi extensions; these are not OpenTofu standards. */
   readonly extensions: readonly string[];
 }
@@ -122,8 +130,50 @@ export interface CreateTakosumiDiscoveryOptions {
   readonly operator?: Partial<TakosumiOperatorCapabilities>;
   readonly endpoints?: Readonly<Record<string, string>>;
   readonly interfacesEnabled?: boolean;
+  readonly legal?: TakosumiOperatorLegalInfo;
   /** Open, versioned product/extension capability tokens. */
   readonly extensions?: readonly string[];
+}
+
+export function normalizeOperatorLegalInfoFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): TakosumiOperatorLegalInfo | undefined {
+  const operatorName = normalizeLegalText(env.TAKOSUMI_OPERATOR_NAME, 120);
+  const supportEmail = normalizeSupportEmail(env.TAKOSUMI_SUPPORT_EMAIL);
+  const supportUrl = normalizeSupportUrl(env.TAKOSUMI_SUPPORT_URL);
+  if (!operatorName && !supportEmail && !supportUrl) return undefined;
+  return {
+    ...(operatorName ? { operatorName } : {}),
+    ...(supportEmail ? { supportEmail } : {}),
+    ...(supportUrl ? { supportUrl } : {}),
+  };
+}
+
+function normalizeLegalText(value: unknown, maxLen: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLen || /[\u0000-\u001f\u007f]/u.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function normalizeSupportEmail(value: unknown): string | undefined {
+  const text = normalizeLegalText(value, 254);
+  if (!text) return undefined;
+  return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/u.test(text) ? text : undefined;
+}
+
+function normalizeSupportUrl(value: unknown): string | undefined {
+  const text = normalizeLegalText(value, 512);
+  if (!text) return undefined;
+  try {
+    const url = new URL(text);
+    if (url.protocol !== "https:" || url.username || url.password) return undefined;
+    return url.toString();
+  } catch {
+    return undefined;
+  }
 }
 
 /** Public store discovery must never advertise URL credentials or tokens. */
@@ -227,6 +277,13 @@ export function createTakosumiProductCapabilities(
     audit_evidence: false,
     ...(options.operator ?? {}),
   };
+  const legal = options.legal
+    ? normalizeOperatorLegalInfoFromEnv({
+        TAKOSUMI_OPERATOR_NAME: options.legal.operatorName,
+        TAKOSUMI_SUPPORT_EMAIL: options.legal.supportEmail,
+        TAKOSUMI_SUPPORT_URL: options.legal.supportUrl,
+      })
+    : undefined;
   return {
     apiVersion: TAKOSUMI_API_VERSION,
     resources: mergeResourceCapabilities(options.resources),
@@ -241,6 +298,7 @@ export function createTakosumiProductCapabilities(
       ...(options.identity ?? {}),
     },
     operator,
+    ...(legal ? { legal } : {}),
     extensions: Object.freeze([
       ...new Set([
         ...(options.extensions ?? []).filter(

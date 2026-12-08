@@ -231,6 +231,38 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
    * layout.
    */
   readonly TAKOSUMI_APP_SOURCE_ARCHIVE_ROOTS?: string;
+  /**
+   * Optional JSON array of operator-curated Takoform v1 Host presets exposed to
+   * the Direct Login UI (`[{ id, label, labels?, endpoint, defaultAllowanceLimit? }]`).
+   */
+  readonly TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS?: string;
+  /** Dedicated AES-GCM/HKDF state secret for Takoform v1 Direct Login flows. */
+  readonly TAKOSUMI_TAKOFORM_V1_LOGIN_STATE_SECRET?: string;
+  /**
+   * Optional comma/whitespace-separated provider allowlist ceiling enforced
+   * across compatibility checks, policy evaluation, and Runner execution.
+   * Unset keeps OSS self-host unrestricted.
+   */
+  readonly TAKOSUMI_ALLOWED_PROVIDERS?: string;
+  /**
+   * Set to `1` (or `true`) to require mirror-only provider installation in the
+   * Runner across all plans, applies, destroys, and compatibility checks.
+   */
+  readonly TAKOSUMI_PROVIDER_MIRROR_ONLY?: string;
+  /** Optional operator-configured free-tier container Run quotas (unset = unlimited). */
+  readonly TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT?: string;
+  readonly TAKOSUMI_RUN_QUOTA_MAX_PER_DAY?: string;
+  readonly TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH?: string;
+  readonly TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS?: string;
+  /** Optional free-tier abuse guard caps (unset = disabled/unlimited). */
+  readonly TAKOSUMI_FREE_DISABLE_AUTO_SYNC?: string;
+  readonly TAKOSUMI_FREE_MAX_CAPSULES?: string;
+  readonly TAKOSUMI_FREE_MAX_SOURCES?: string;
+  readonly TAKOSUMI_FREE_MAX_CONNECTIONS?: string;
+  /** Optional operator legal/support metadata advertised via `/api/v1/capabilities`. */
+  readonly TAKOSUMI_OPERATOR_NAME?: string;
+  readonly TAKOSUMI_SUPPORT_EMAIL?: string;
+  readonly TAKOSUMI_SUPPORT_URL?: string;
 }
 
 /**

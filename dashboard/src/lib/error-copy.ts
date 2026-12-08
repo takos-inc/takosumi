@@ -151,6 +151,13 @@ const REASON_MESSAGES: Readonly<Record<string, MessageKey>> = {
   capsule_plan_creation_timeout: "controlError.runnerUnavailable",
   slot_limit_reached: "controlError.slotLimitReached",
   owner_slot_limit_reached: "controlError.slotLimitReached",
+  run_quota_concurrency_exceeded: "controlError.runQuotaConcurrency",
+  run_quota_daily_exceeded: "controlError.runQuotaDaily",
+  run_quota_monthly_exceeded: "controlError.runQuotaMonthly",
+  free_quota_capsules_exceeded: "controlError.freeQuotaCapsules",
+  free_quota_sources_exceeded: "controlError.freeQuotaSources",
+  free_quota_connections_exceeded: "controlError.freeQuotaConnections",
+  auto_sync_disabled: "controlError.autoSyncDisabled",
   capsule_not_found: "controlError.capsuleNotFound",
   install_config_not_found: "controlError.configNotFound",
   // A second version change while one is still being prepared (409).
@@ -175,6 +182,12 @@ const CODE_MESSAGES: Readonly<Record<string, MessageKey>> = {
   source_sync_failed: "runError.sourceSyncFailed",
   install_plan_failed: "controlError.planFailed",
   revision_plan_failed: "controlError.planFailed",
+  run_quota_concurrency_exceeded: "controlError.runQuotaConcurrency",
+  run_quota_daily_exceeded: "controlError.runQuotaDaily",
+  run_quota_monthly_exceeded: "controlError.runQuotaMonthly",
+  free_quota_capsules_exceeded: "controlError.freeQuotaCapsules",
+  free_quota_sources_exceeded: "controlError.freeQuotaSources",
+  free_quota_connections_exceeded: "controlError.freeQuotaConnections",
 };
 
 function mappedControlApiMessage(

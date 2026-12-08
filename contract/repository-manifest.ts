@@ -186,6 +186,12 @@ interface RepositoryIdentityOidcRequirement {
   readonly kind: "identity.oidc";
   readonly callbackPath: string;
   readonly scopes?: readonly string[];
+  /**
+   * Optional OpenTofu root output name supplying the app's public HTTPS origin
+   * after Apply (e.g. `"launch_url"`). Admitted only in `takosumi.com/v2.6`
+   * with `deliver.variables` (without `redirectUri`).
+   */
+  readonly originOutput?: string;
 }
 
 type RepositoryNonOidcRuntimeRequirement =
@@ -1309,6 +1315,7 @@ function parseRequirement(
         "callbackPath",
         "scopes",
         "deliver",
+        ...(allowOwnerSubjectVariables ? ["originOutput"] : []),
       ]);
       if (keys) return `${prefix}.${keys}`;
       const deliver = parseOidcDelivery(
@@ -1324,9 +1331,24 @@ function parseRequirement(
       }
       const scopes = parseScopes(value.scopes, prefix);
       if (typeof scopes === "string") return scopes;
+      let originOutput: string | undefined;
+      if (value.originOutput !== undefined) {
+        const parsedOutput = variableName(value.originOutput);
+        if (!parsedOutput || isSecretKey(parsedOutput)) {
+          return `${prefix}.originOutput must be a valid non-secret OpenTofu output name`;
+        }
+        if (!("variables" in deliver) || !deliver.variables) {
+          return `${prefix}.originOutput requires deliver.variables`;
+        }
+        if (deliver.variables.redirectUri !== undefined) {
+          return `${prefix}.deliver.variables.redirectUri cannot be combined with originOutput`;
+        }
+        originOutput = parsedOutput;
+      }
       return {
         kind: "identity.oidc",
         callbackPath,
+        ...(originOutput ? { originOutput } : {}),
         ...(scopes ? { scopes } : {}),
         deliver,
       };

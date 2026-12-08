@@ -110,7 +110,8 @@ export const en: Record<keyof typeof ja, string> = {
   "installStore.title": "Store",
   "installStore.browseTitle": "Find apps",
   "installStore.fromGit": "Install from Git",
-  "installStore.tryExample": "Try a sample that needs no cloud connection",
+  "installStore.connectFirst": "Set up a connection first",
+  "installStore.inDevelopment": "In development",
   "installStore.back": "Back to Store",
   "installStore.provenance": "Source and version",
   "installStore.provenanceSourcePath": "Source path",
@@ -517,7 +518,7 @@ export const en: Record<keyof typeof ja, string> = {
   "apps.start.aria": "First app",
   "apps.start.titleEmpty": "No apps yet",
   "apps.start.optionStore": "Find apps",
-  "apps.start.optionExample": "Try a sample",
+  "apps.start.optionConnect": "Connect a host",
   "apps.moreFailed": "Couldn't load more apps.",
   "apps.listIncomplete": "Some launch links couldn't be loaded.",
 
@@ -998,6 +999,20 @@ export const en: Record<keyof typeof ja, string> = {
     "The changes couldn't be prepared for review. Check the app's history, then try again.",
   "controlError.slotLimitReached":
     "You've reached your limit. Uninstall an app you no longer need, or contact your operator.",
+  "controlError.runQuotaConcurrency":
+    "Concurrent run limit reached. Wait for the active run to finish and try again.",
+  "controlError.runQuotaDaily":
+    "Daily run limit reached (rolling 24-hour window). Please try again later.",
+  "controlError.runQuotaMonthly":
+    "Monthly run limit reached (rolling 30-day window). Please try again later.",
+  "controlError.freeQuotaCapsules":
+    "App limit reached. Remove an existing app before installing another.",
+  "controlError.freeQuotaSources":
+    "Source limit reached. Remove an existing source before creating another.",
+  "controlError.freeQuotaConnections":
+    "Connection limit reached. Remove an existing connection before creating another.",
+  "controlError.autoSyncDisabled":
+    "Automatic polling is disabled on this host. Check for updates manually.",
   "controlError.capsuleNotFound":
     "That app couldn't be found. It may have been uninstalled.",
   "controlError.configNotFound":
@@ -1208,6 +1223,19 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.oauth.error.oauthFailed":
     "Authentication with the provider failed. Please wait a moment and try again.",
   "conn.oauth.errorCode": "Error code: {code}",
+  "conn.directLogin.presetsTitle": "Quick connect",
+  "conn.directLogin.connectPreset": "Connect to {label}",
+  "conn.directLogin.customEndpointLabel": "Custom Host URL",
+  "conn.directLogin.customEndpointPlaceholder": "https://api.example.com",
+  "conn.directLogin.startCustom": "Connect with Direct Login",
+  "conn.directLogin.endpointRequired": "Enter a Host URL starting with https://.",
+  "conn.directLogin.waiting":
+    "Approve access in the opened window. Connection completes automatically once approved.",
+  "conn.directLogin.userCodeLabel": "Verification code",
+  "conn.directLogin.openVerification": "Open approval window",
+  "conn.directLogin.denied": "Connection was denied. Please try again.",
+  "conn.directLogin.expired": "The login request expired. Please try again.",
+  "conn.directLogin.manual": "Enter an API token manually",
   "conn.return.title": "Back to installing “{name}”",
   "conn.return.cta": "Back to install",
   "conn.saved.message": "Saved {name}.",
@@ -1472,6 +1500,14 @@ export const en: Record<keyof typeof ja, string> = {
   "billing.usage.kind.operation": "App operation",
   "billing.usage.kind.compute": "Compute",
   "billing.usage.kind.storage": "Storage",
+  "billing.quota.title": "Run quota usage",
+  "billing.quota.active": "Active runs",
+  "billing.quota.today": "Last 24 hours",
+  "billing.quota.month": "Last 30 days",
+  "billing.quota.apps": "Apps",
+  "billing.quota.connections": "Connections",
+  "billing.quota.sources": "Sources",
+  "billing.quota.ratio": "{used} / {limit}",
   "billing.commercial.description":
     "Prepaid credits fund Takosumi usage and do not expire.",
   "billing.commercial.loadError":

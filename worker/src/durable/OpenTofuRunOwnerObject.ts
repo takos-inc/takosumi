@@ -4,6 +4,11 @@ import {
   isRunnerInfrastructureRequeueError,
   OpenTofuControllerError,
 } from "../../../core/domains/deploy-control/errors.ts";
+import {
+  clampRunDeadline,
+  RUN_QUOTA_MAX_DURATION_MS_ENV,
+  runQuotaConfigFromEnv,
+} from "../../../core/domains/deploy-control/run_quota.ts";
 import { CapsuleLeaseBusyError } from "../../../core/domains/deploy-control/capsule_lease.ts";
 import {
   PollSchedule,
@@ -283,7 +288,15 @@ export class OpenTofuRunOwnerObject {
       return Response.json(await this.#debugState());
     }
     if (url.pathname === "/drain" && request.method === "POST") {
-      await this.#dispatchDueRun({ drainControllerRetry: true });
+      const deadlineAt = clampRunDeadline(
+        undefined,
+        this.#now(),
+        this.#maxDurationMs(),
+      );
+      await this.#dispatchDueRun({
+        drainControllerRetry: true,
+        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+      });
       return Response.json(await this.#debugState());
     }
     if (request.method !== "POST") {
@@ -312,9 +325,23 @@ export class OpenTofuRunOwnerObject {
     }
   }
 
+  #maxDurationMs(): number | undefined {
+    const rawMaxDuration = this.env[RUN_QUOTA_MAX_DURATION_MS_ENV];
+    return typeof rawMaxDuration === "string"
+      ? runQuotaConfigFromEnv({
+          [RUN_QUOTA_MAX_DURATION_MS_ENV]: rawMaxDuration,
+        })?.maxDurationMs
+      : undefined;
+  }
+
   async alarm(): Promise<void> {
     // Measured once per invocation, from the alarm start.
-    const deadlineAt = this.#now() + RUN_OWNER_DISPATCH_BUDGET_MS;
+    const nowMs = this.#now();
+    const deadlineAt = clampRunDeadline(
+      nowMs + RUN_OWNER_DISPATCH_BUDGET_MS,
+      nowMs,
+      this.#maxDurationMs(),
+    )!;
     try {
       await this.#dispatchDueRun({ drainControllerRetry: true, deadlineAt });
     } catch {

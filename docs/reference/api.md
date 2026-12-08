@@ -366,7 +366,7 @@ Takosumi の公開 JSON API はすべて `/api/v1` の下にあります。旧 `
 health/metrics、operator-only `/internal/v1` はそれぞれ独立した protocol/authority です。
 
 正本 (正とする情報) は `accounts/service/src/control-route-inventory.ts` で、公開されているのは
-次の 118 件です。 Accountsを組み込んだ構成は同じ一覧を `/openapi.json` に含め、`x-takos-public-session-endpoint-count` に件数を示します。Coreだけのプロセスには未mountのAccounts routeを載せません。
+次の 120 件です。 Accountsを組み込んだ構成は同じ一覧を `/openapi.json` に含め、`x-takos-public-session-endpoint-count` に件数を示します。Coreだけのプロセスには未mountのAccounts routeを載せません。
 
 ### アプリの所有と個人の接続・使用量
 
@@ -1240,6 +1240,8 @@ Apply が新しい InstallConfig を認可することはありません。
 | POST     | `/api/v1/connections/{connectionId}/revoke`     | Connection を失効させる                            |
 | POST     | `/api/v1/connections/oauth/{helperId}/start`    | OAuth 補助を開始する                               |
 | GET      | `/api/v1/connections/oauth/{helperId}/callback` | OAuth 補助を完了する                               |
+| POST     | `/api/v1/connections/takoform-v1/login/start`   | Takoform v1 Direct Login を開始する                |
+| POST     | `/api/v1/connections/takoform-v1/login/poll`    | Takoform v1 Direct Login の承認確認と接続登録を行う |
 | GET      | `/api/v1/provider-connections`                  | 本人とreleaseが持つbindableな ProviderConnection を一覧する。`capsuleId=&projection=release-owned` は1アプリ分。`workspaceId=` は旧互換の一覧で、そのWorkspaceを記録した本人の接続とoperatorのbindable接続だけ (Workspaceのメンバーでも他人の接続は見えない) |
 | GET      | `/api/v1/credential-recipes`                    | Credential Recipe を一覧する                       |
 

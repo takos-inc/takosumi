@@ -9,7 +9,7 @@ an additive change alone does not establish that compatibility.
 
 ## Bun and PostgreSQL
 
-Follow the [distribution README](https://github.com/tako0614/takosumi/blob/main/deploy/node-postgres/README.md). Review the pending
+Follow the [distribution README](https://github.com/takos-inc/takosumi/blob/main/deploy/node-postgres/README.md). Review the pending
 migrations and compatibility, then take a backup immediately before the update. For the
 default Compose project, run from `deploy/node-postgres` and keep its default project and
 automatically loaded override. If the deployment started with custom `-p` or `-f` arguments,
@@ -84,8 +84,8 @@ these checks pass.
 
 Accounts D1 and control D1 have separate schema owners. Review their plans, backup evidence,
 and application sequence before publishing. Use the
-[Control D1 schema predeploy](https://github.com/tako0614/takosumi/blob/main/docs/operations/control-d1-schema-predeploy.md) and
-[platform worker deploy](https://github.com/tako0614/takosumi/blob/main/docs/operations/platform-worker-deploy.md) runbooks.
+[Control D1 schema predeploy](https://github.com/takos-inc/takosumi/blob/main/docs/operations/control-d1-schema-predeploy.md) and
+[platform worker deploy](https://github.com/takos-inc/takosumi/blob/main/docs/operations/platform-worker-deploy.md) runbooks.
 Request-time schema bootstrap is not an upgrade procedure for an existing deployment.
 
 Upgrade the Accounts D1 with the same `takosumi accounts migrate-d1` sequence as a new
@@ -96,7 +96,7 @@ depends on the version. Upgrading from a v3 Accounts D1 has a fixed order: deplo
 bridge Worker, apply v4, then switch to a Worker that accepts only v4 and later. Just
 before it applies v4, `apply` backfills the existing OIDC client records in chunks of
 100. After v4, you cannot go back to a Worker that accepts only v3. Follow
-[online DB migrations](https://github.com/tako0614/takosumi/blob/main/docs/operations/online-db-migrations.md)
+[online DB migrations](https://github.com/takos-inc/takosumi/blob/main/docs/operations/online-db-migrations.md)
 for this order and its caveats.
 
 ## When retired tables still have rows

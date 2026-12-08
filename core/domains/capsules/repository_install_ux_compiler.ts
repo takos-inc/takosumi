@@ -1055,24 +1055,44 @@ function validateRequirement(
     const targetVariables = Object.values(targets);
     const requestedScopes = requirement.scopes ?? [];
     if (deliversToVariables(requirement.deliver)) {
-      const ownerSubjectRequested = targetNames.includes("ownerSubject");
-      if (
-        (ownerSubjectRequested && apiVersion !== TAKOSUMI_REPOSITORY_MANIFEST_API_VERSION_V2_6) ||
-        !sameStrings(targetNames, [
-          "accountsUrl",
-          "clientId",
-          "issuerUrl",
-          ...(ownerSubjectRequested ? ["ownerSubject"] : []),
-          "redirectUri",
-        ]) ||
-        new Set(targetVariables).size !== targetVariables.length
-      ) {
-        return invalid(
-          "repository_install_ux_requirement_target_invalid",
-          "An identity.oidc requirement must deliver accountsUrl, issuerUrl, clientId, and redirectUri to module variables; only v2.6 may also deliver ownerSubject.",
-        );
+      if (requirement.originOutput !== undefined) {
+        const accountsUrlRequested = targetNames.includes("accountsUrl");
+        if (
+          apiVersion !== TAKOSUMI_REPOSITORY_MANIFEST_API_VERSION_V2_6 ||
+          !sameStrings(targetNames, [
+            ...(accountsUrlRequested ? ["accountsUrl"] : []),
+            "clientId",
+            "issuerUrl",
+            "ownerSubject",
+          ]) ||
+          new Set(targetVariables).size !== targetVariables.length
+        ) {
+          return invalid(
+            "repository_install_ux_requirement_target_invalid",
+            "An output-backed identity.oidc requirement requires takosumi.com/v2.6 and must deliver issuerUrl, clientId, and ownerSubject (plus optional accountsUrl, without redirectUri) to distinct module variables.",
+          );
+        }
+      } else {
+        const ownerSubjectRequested = targetNames.includes("ownerSubject");
+        if (
+          (ownerSubjectRequested && apiVersion !== TAKOSUMI_REPOSITORY_MANIFEST_API_VERSION_V2_6) ||
+          !sameStrings(targetNames, [
+            "accountsUrl",
+            "clientId",
+            "issuerUrl",
+            ...(ownerSubjectRequested ? ["ownerSubject"] : []),
+            "redirectUri",
+          ]) ||
+          new Set(targetVariables).size !== targetVariables.length
+        ) {
+          return invalid(
+            "repository_install_ux_requirement_target_invalid",
+            "An identity.oidc requirement must deliver accountsUrl, issuerUrl, clientId, and redirectUri to module variables; only v2.6 may also deliver ownerSubject.",
+          );
+        }
       }
     } else if (
+      requirement.originOutput !== undefined ||
       (apiVersion !== TAKOSUMI_REPOSITORY_MANIFEST_API_VERSION_V2_4 &&
         apiVersion !== TAKOSUMI_REPOSITORY_MANIFEST_API_VERSION_V2_5 &&
         apiVersion !== TAKOSUMI_REPOSITORY_MANIFEST_API_VERSION_V2_6) ||
@@ -1226,6 +1246,17 @@ function validateOidcEndpointPair(
       return invalid(
         "repository_install_ux_requirement_target_invalid",
         "An identity.oidc capability request may contain only one binding-delivered identity.oidc requirement.",
+      );
+    }
+    return undefined;
+  }
+  // Output-backed OIDC (`originOutput`) receives its public HTTPS origin from
+  // the committed Apply output rather than a pre-Apply `http.endpoint` variable.
+  if (oidcRequirements[0]!.originOutput !== undefined) {
+    if (oidcRequirements.length !== 1) {
+      return invalid(
+        "repository_install_ux_requirement_target_invalid",
+        "An identity.oidc capability request may contain only one output-backed identity.oidc requirement.",
       );
     }
     return undefined;
@@ -1391,6 +1422,9 @@ function compileVariableProjections(
         kind: "oidc_client",
         variables: { ...variables },
         callbackPath: requirement.callbackPath,
+        ...(requirement.originOutput !== undefined
+          ? { originOutput: requirement.originOutput }
+          : {}),
         ...(requirement.scopes ? { scopes: [...requirement.scopes] } : {}),
       });
       continue;

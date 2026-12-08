@@ -30,7 +30,7 @@
     "repository public presentation text and Interface JSON contain no known secret-like or host-authority material",
     "interface.consume selectors resolve to exactly one Workspace-owned Resolved Interface and never carry an Interface id, endpoint, provider name, or credential",
     "sourceBuild has 1-8 argv commands and 1-16 safe non-dot relative outputs; commands carry no env or credential fields",
-    "binding-delivered identity.oidc uses exactly issuerUrl, clientId, ownerSubject, and redirectUri slots; variable delivery uses exactly issuerUrl, accountsUrl, clientId, and redirectUri, or explicitly adds ownerSubject as a fifth slot; only the Accounts materializer derives that subject for the current installing Principal and exact client",
+    "binding-delivered identity.oidc uses exactly issuerUrl, clientId, ownerSubject, and redirectUri slots; variable delivery uses either (a) endpoint-backed issuerUrl, accountsUrl, clientId, and redirectUri (optionally adding ownerSubject), or (b) output-backed originOutput with issuerUrl, clientId, and ownerSubject (optionally adding accountsUrl, without redirectUri); only the Accounts materializer derives ownerSubject for the current installing Principal and exact client, and output-backed redirectUri is registered after Apply commits the validated HTTPS output",
     "workspace_id and capsule_id input sources are explicitly re-admitted by v2.6; future versions must deliberately re-admit them",
     "context inputs must name actual scanner-declared root string variables and cannot be editable, feature-owned or runtime delivery targets",
     "context mappings are persisted in the exact derived InstallConfig and values are materialized from current authenticated Capsule context, never repository or user identity values",
@@ -171,6 +171,12 @@
               "minLength": 1,
               "maxLength": 512,
               "pattern": "^/(?!/)(?!.*[?#\\\\])(?!.*/\\.\\.?(?:/|$)).*$"
+            },
+            "originOutput": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
             },
             "scopes": {
               "type": "array",

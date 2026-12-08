@@ -188,6 +188,33 @@ export async function handleConnections(
     );
   }
 
+  // /api/v1/connections/takoform-v1/login/start
+  // /api/v1/connections/takoform-v1/login/poll
+  if (
+    segments.length === 4 &&
+    segments[0] === "connections" &&
+    segments[1] === "takoform-v1" &&
+    segments[2] === "login" &&
+    (segments[3] === "start" || segments[3] === "poll")
+  ) {
+    if (method !== "POST") return methodNotAllowed("POST");
+    if (segments[3] === "start") {
+      return await startTakoformV1DirectLogin(
+        request,
+        operations,
+        store,
+        ctx.session,
+        () => ctx.legacyWorkspace?.mark(legacyWorkspaceBodyUse(method, segments)),
+      );
+    }
+    return await pollTakoformV1DirectLogin(
+      request,
+      operations,
+      store,
+      ctx.session,
+    );
+  }
+
   // /api/v1/connections/oauth/:helperId/start — credential OAuth helper
   // (present only when the operator wired the upstream client). The cookie-
   // authenticated `start` embeds the authenticated subject into the signed
@@ -972,6 +999,203 @@ function connectionOAuthUnavailable(): Response {
     "feature_unavailable",
     "The requested credential OAuth helper is not installed on this deployment.",
     501,
+  );
+}
+
+async function startTakoformV1DirectLogin(
+  request: Request,
+  operations: ControlPlaneOperations,
+  store: AccountsStore,
+  session: ControlSession,
+  markWorkspaceBody?: () => void,
+): Promise<Response> {
+  if (!operations.takoformV1DirectLogin) {
+    return errorJson(
+      "feature_unavailable",
+      "Takoform v1 Direct Login is not enabled on this deployment.",
+      501,
+    );
+  }
+  const body = await readJsonObject(request);
+  if (!body) return errorJson("invalid_request", "invalid request", 400);
+  const personal = body.workspaceId === undefined;
+  if (!personal) markWorkspaceBody?.();
+  if (session.appIds !== undefined || (personal && session.workspaceId !== undefined)) {
+    return errorJson("app_access_denied", "An account credential is required.", 403);
+  }
+  const workspaceId = stringValue(body.workspaceId);
+  if (!personal && !workspaceId) {
+    return errorJson("invalid_request", "workspaceId is required", 400);
+  }
+  if (!personal) {
+    const auth = await requireWorkspaceAccess({
+      operations,
+      store,
+      workspaceId: workspaceId!,
+      session,
+    });
+    if (!auth.ok) return auth.response;
+    if ((await operations.workspaces.getWorkspace(workspaceId!)).ownerUserId !== session.subject) {
+      return errorJson("app_owner_only", "Only the connection owner can create this connection.", 403);
+    }
+  }
+  const presetId = stringValue(body.presetId);
+  const endpoint = stringValue(body.endpoint);
+  const provider = stringValue(body.provider);
+  const displayName = stringValue(body.displayName);
+  const allowanceLimit = stringValue(body.allowanceLimit);
+  if (!presetId && !endpoint) {
+    return errorJson("invalid_request", "presetId or endpoint is required", 400);
+  }
+  await operations.assertCanCreateConnection?.({
+    scope: personal ? "personal" : "workspace",
+    ownerAccountId: session.subject,
+    ...(workspaceId ? { workspaceId } : {}),
+  });
+  const started = await operations.takoformV1DirectLogin.start({
+    subject: session.subject,
+    scope: personal ? "personal" : "workspace",
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(presetId ? { presetId } : {}),
+    ...(endpoint ? { endpoint } : {}),
+    ...(provider ? { provider } : {}),
+    ...(displayName ? { displayName } : {}),
+    ...(allowanceLimit ? { allowanceLimit } : {}),
+  });
+  return json(started, 200, { "cache-control": "no-store" });
+}
+
+async function pollTakoformV1DirectLogin(
+  request: Request,
+  operations: ControlPlaneOperations,
+  store: AccountsStore,
+  session: ControlSession,
+): Promise<Response> {
+  if (!operations.takoformV1DirectLogin) {
+    return errorJson(
+      "feature_unavailable",
+      "Takoform v1 Direct Login is not enabled on this deployment.",
+      501,
+    );
+  }
+  if (session.appIds !== undefined) {
+    return errorJson("app_access_denied", "An account credential is required.", 403);
+  }
+  const body = await readJsonObject(request);
+  const state = body ? stringValue(body.state) : undefined;
+  if (!state) {
+    return errorJson("invalid_request", "state is required", 400);
+  }
+  const stateMeta = await operations.takoformV1DirectLogin.inspectState({
+    subject: session.subject,
+    state,
+  });
+  if (stateMeta.consumed) {
+    return errorJson(
+      "conflict",
+      "This Direct Login session has already been used.",
+      409,
+    );
+  }
+  const workspaceId = stateMeta.workspaceId;
+  if (stateMeta.scope === "workspace" && !workspaceId) {
+    return errorJson("invalid_request", "Invalid Direct Login state.", 400);
+  }
+  if ((stateMeta.scope === "personal" || !workspaceId) && session.workspaceId !== undefined) {
+    return errorJson("app_access_denied", "An account credential is required.", 403);
+  }
+  let authority: WorkspaceManagementAuthority | undefined;
+  if (workspaceId) {
+    authority = await operations.workspaces.captureManagementAuthority(workspaceId);
+    const auth = await requireWorkspaceAccess({
+      operations,
+      store,
+      workspaceId,
+      session,
+    });
+    if (!auth.ok) return auth.response;
+    if ((await operations.workspaces.getWorkspace(workspaceId)).ownerUserId !== session.subject) {
+      return errorJson("app_owner_only", "Only the connection owner can create this connection.", 403);
+    }
+  }
+  await operations.assertCanCreateConnection?.({
+    scope: stateMeta.scope,
+    ownerAccountId: session.subject,
+    ...(workspaceId ? { workspaceId } : {}),
+  });
+  const result = await operations.takoformV1DirectLogin.poll({
+    subject: session.subject,
+    state,
+  });
+  if (result.status !== "approved") {
+    return json(result, 200, { "cache-control": "no-store" });
+  }
+  if (store.createConnectionOAuthAttempt) {
+    const nowMs = Date.now();
+    const nonceDigest = await stableJsonDigest([
+      "takoform-v1-direct-login:completed",
+      result.nonce,
+    ]);
+    const attemptId = await connectionOAuthAttemptId(
+      "takoform-v1-direct-login:completed",
+      nonceDigest,
+    );
+    const browserBindingHash = await stableJsonDigest([
+      "takoform-v1-direct-login-subject",
+      session.subject,
+    ]);
+    const claimed = await store.createConnectionOAuthAttempt({
+      purpose: connectionOAuthAttemptPurpose,
+      id: attemptId,
+      helperId: "takoform-v1-direct-login:completed",
+      stateDigest: nonceDigest,
+      browserBindingHash,
+      subject: session.subject as TakosumiSubject,
+      scope: stateMeta.scope,
+      createdAt: nowMs,
+      expiresAt: nowMs + 600_000,
+    });
+    if (!claimed) {
+      return errorJson(
+        "conflict",
+        "This Direct Login session has already been used.",
+        409,
+      );
+    }
+  }
+  const created = await operations.createConnection(
+    {
+      ...result.request,
+      scope: workspaceId ? "workspace" : "personal",
+      ownerAccountId: session.subject,
+      ...(workspaceId ? { workspaceId } : {}),
+    },
+    authority,
+    session.subject,
+  );
+  let connection = created.connection;
+  try {
+    const tested = await operations.testConnection(
+      created.connection.id,
+      authority,
+      session.subject,
+    );
+    try {
+      connection = await operations.getConnection(created.connection.id);
+    } catch {
+      connection = { ...created.connection, status: tested.status };
+    }
+  } catch {
+    // Keep the saved connection projection if verification transiently fails.
+  }
+  return json(
+    {
+      status: "approved",
+      connection: publicProviderConnection(connection),
+      ...(result.allowanceId ? { allowanceId: result.allowanceId } : {}),
+    },
+    200,
+    { "cache-control": "no-store" },
   );
 }
 

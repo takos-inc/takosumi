@@ -60,10 +60,31 @@ export type CapsuleModuleVariableRetirementInput = Omit<
   readonly plannedVariables: Readonly<Record<string, JsonValue>>;
 };
 
+/**
+ * Exact reviewed authority plus committed non-sensitive Apply outputs supplied
+ * immediately after Core's atomic Apply commit. Used by output-backed
+ * `identity.oidc` (`originOutput`) to register/update the Capsule's public
+ * PKCE OIDC client `redirectUri` from the committed public HTTPS output.
+ */
+export type CapsuleModuleVariablePostApplyInput = Omit<
+  CapsuleModuleVariableMaterializerInput,
+  "phase" | "expectedDigest" | "plannedVariables"
+> & {
+  readonly expectedDigest: string;
+  readonly plannedVariables: Readonly<Record<string, JsonValue>>;
+  readonly outputs: Readonly<Record<string, JsonValue>>;
+};
+
 export interface CapsuleModuleVariableMaterializer {
   materialize(
     input: CapsuleModuleVariableMaterializerInput,
   ): Promise<CapsuleModuleVariableMaterialization | undefined>;
+  /**
+   * Optional post-Apply registration/update hook invoked after Core commits
+   * the Apply run's outputs. Must validate outputs fail-closed and never trust
+   * unreviewed values.
+   */
+  syncAfterApply?(input: CapsuleModuleVariablePostApplyInput): Promise<void>;
   /**
    * Best-effort terminal cleanup invoked after Core's durable destroy commit.
    * Hosts must re-read current authority and revoke only their exact DB-owned

@@ -357,9 +357,9 @@ test("source docs keep current source-module and modulePath vocabulary", async (
 test("website starts with app selection and keeps Git installation an explicit handoff", async () => {
   assert.deepEqual(FEATURED_APPS.map((app) => app.id), ["takos", "yurucommu", "office"]);
   const expected = new Map([
-    ["takos", ["https://github.com/tako0614/takos.git", "deploy/opentofu/cloudflare"]],
-    ["yurucommu", ["https://github.com/tako0614/yurucommu.git", "deploy/takoform"]],
-    ["office", ["https://github.com/tako0614/takos-office.git", "."]],
+    ["takos", ["https://github.com/takos-inc/takos.git", "deploy/opentofu/cloudflare"]],
+    ["yurucommu", ["https://github.com/takos-inc/yurucommu.git", "deploy/takoform-edge-v1"]],
+    ["office", ["https://github.com/takos-inc/takos-office.git", "."]],
   ]);
   for (const app of FEATURED_APPS) {
     const url = new URL(app.install);
@@ -372,8 +372,8 @@ test("website starts with app selection and keeps Git installation an explicit h
     );
     assert.ok(url.searchParams.get("ref"), `missing pinned ref for ${app.id}`);
     if (app.id === "yurucommu") {
-      assert.equal(url.searchParams.get("ref"), "999d8f093838d00b1e5c71b250a18e3ecafa7126");
-      assert.match(app.prerequisite, /v2\.5\.2.*Host API v1.*Provider 4\.1\.0/u);
+      assert.equal(url.searchParams.get("ref"), "ec07c241435491417064dda2f6a3321a38c1ec10");
+      assert.match(app.prerequisite, /Takoform v1.*takos-inc\/edge 1\.0\.0.*takos-inc\/takoform 1\.0\.0/u);
     }
     assert.equal(url.searchParams.get("name"), app.name === "Takos" ? "takos" : app.name);
   }
@@ -767,18 +767,16 @@ test("hosted Takosumi publishes the reviewed SLA and support boundary", async ()
   }
 });
 
-test("public launch pricing stays pending activation and separate from OSS quota policy", async () => {
+test("public launch pricing stays free-tier-only and separate from OSS quota policy", async () => {
   const pricing = [
     await readText(new URL("website/src/content/pricing.ts", ROOT)),
     await readText(new URL("website/src/components/Pricing.tsx", ROOT)),
     await readText(new URL("website/src/styles/global.css", ROOT)),
   ].join("\n");
-  assert.match(pricing, /ローンチ予定/);
+  assert.match(pricing, /無料枠ローンチ/);
   assert.match(pricing, /Free はカード不要/);
   assert.match(pricing, /\$1\.50\/月分/);
-  assert.match(pricing, /\$10 で \$20/);
-  assert.match(pricing, /\$50 で \$100/);
-  assert.match(pricing, /共通ログインと課金の切り替え[\s\S]{0,60}検証/);
+  assert.match(pricing, /有料プラン.*後日/);
   assert.match(pricing, /上限到達時は停止が初期値/);
   assert.doesNotMatch(pricing, /月額固定費なし|\$0\.25/);
   assert.doesNotMatch(pricing, /Lite\s*\/\s*Plus\s*\/\s*Pro/);

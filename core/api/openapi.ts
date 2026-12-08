@@ -2258,6 +2258,12 @@ export function capsuleAndInstallConfigSchemas(): Record<
                     minLength: 1,
                     pattern: "^/",
                   },
+                  originOutput: {
+                    type: "string",
+                    minLength: 1,
+                    maxLength: 128,
+                    pattern: "^[A-Za-z_][A-Za-z0-9_]*$",
+                  },
                   scopes: { type: "array", items: { type: "string" } },
                 },
                 additionalProperties: false,

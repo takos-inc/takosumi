@@ -24,6 +24,12 @@ export {
 import type { StoredSecretBlob } from "../../shared/sealed-material.ts";
 export type { StoredSecretBlob, StoredSecretBlobKind } from "../../shared/sealed-material.ts";
 import {
+  parseRunCreatedAtMs,
+  type FreeTierResourceCounts,
+  type RunQuotaCountWindow,
+  type RunQuotaUsageCounts,
+} from "./run_quota.ts";
+import {
   MemoryWorkspaceFinancialSource, workspaceFinancialPage, type WorkspaceFinancialSourceStore, type WorkspaceFinancialEnrollmentCandidate,
   type WorkspaceFinancialRegistration, type WorkspaceFinancialMaterializationInput,
   type WorkspaceFinancialReceipt, type WorkspaceFinancialEnrollmentOriginalQuery,
@@ -3900,6 +3906,21 @@ export interface OpenTofuControlStore
   listSources(workspaceId?: string): Promise<readonly StoredSource[]>;
   /** Fair scheduler batch: least recently attempted active autoSync sources first. */
   listAutoSyncSourcesDue(limit: number): Promise<readonly StoredSource[]>;
+  /** Bounded Run quota counts across the Workspace owner's Workspaces (or the single Workspace). */
+  countWorkspaceRunQuotaUsage?(
+    workspaceId: string,
+    windows: RunQuotaCountWindow,
+  ): Promise<RunQuotaUsageCounts>;
+  /** Bounded Run quota counts across every Workspace owned by `accountId`. */
+  countAccountRunQuotaUsage?(
+    accountId: string,
+    windows: RunQuotaCountWindow,
+  ): Promise<RunQuotaUsageCounts>;
+  /** Bounded active Capsule, Source, and Connection counts for free-tier caps. */
+  countFreeTierResources?(input: {
+    readonly workspaceId?: string;
+    readonly ownerAccountId?: string;
+  }): Promise<FreeTierResourceCounts>;
   /** Keyset-paged Source listing for a Workspace (spec §30 source list route). */
   listSourcesPage(
     workspaceId: string,
@@ -8071,6 +8092,102 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
           a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
       })
       .slice(0, Math.floor(limit));
+  }
+
+  #ownedWorkspaceIds(
+    workspaceId: string | undefined,
+    ownerAccountId: string | undefined,
+  ): { readonly workspaceIds: ReadonlySet<string>; readonly ownerId: string | undefined } {
+    const resolvedOwner =
+      ownerAccountId?.trim() ||
+      (workspaceId ? this.#workspaces.get(workspaceId)?.ownerUserId : undefined);
+    const workspaceIds = new Set<string>();
+    if (workspaceId) workspaceIds.add(workspaceId);
+    if (resolvedOwner) {
+      for (const workspace of this.#workspaces.values()) {
+        if (workspace.ownerUserId === resolvedOwner) {
+          workspaceIds.add(workspace.id);
+        }
+      }
+    }
+    return { workspaceIds, ownerId: resolvedOwner };
+  }
+
+  #countRunsForWorkspaceSet(
+    workspaceIds: ReadonlySet<string>,
+    windows: RunQuotaCountWindow,
+  ): RunQuotaUsageCounts {
+    let active = 0;
+    let lastDay = 0;
+    let lastMonth = 0;
+    for (const record of this.#runs.values()) {
+      if (!workspaceIds.has(record.workspaceId)) continue;
+      if (record.status === "queued" || record.status === "running") {
+        active += 1;
+      }
+      const createdAtMs = parseRunCreatedAtMs(record.createdAt);
+      if (createdAtMs >= windows.daySinceMs) lastDay += 1;
+      if (createdAtMs >= windows.monthSinceMs) lastMonth += 1;
+    }
+    return { active, lastDay, lastMonth };
+  }
+
+  async countWorkspaceRunQuotaUsage(
+    workspaceId: string,
+    windows: RunQuotaCountWindow,
+  ): Promise<RunQuotaUsageCounts> {
+    const { workspaceIds } = this.#ownedWorkspaceIds(workspaceId, undefined);
+    return this.#countRunsForWorkspaceSet(workspaceIds, windows);
+  }
+
+  async countAccountRunQuotaUsage(
+    accountId: string,
+    windows: RunQuotaCountWindow,
+  ): Promise<RunQuotaUsageCounts> {
+    const { workspaceIds } = this.#ownedWorkspaceIds(undefined, accountId);
+    return this.#countRunsForWorkspaceSet(workspaceIds, windows);
+  }
+
+  async countFreeTierResources(input: {
+    readonly workspaceId?: string;
+    readonly ownerAccountId?: string;
+  }): Promise<FreeTierResourceCounts> {
+    const { workspaceIds, ownerId } = this.#ownedWorkspaceIds(
+      input.workspaceId,
+      input.ownerAccountId,
+    );
+    let capsules = 0;
+    for (const capsule of this.#capsules.values()) {
+      if (capsule.status === "destroyed") continue;
+      const capsuleOwner = this.#capsuleOwnership.get(capsule.id)?.ownerAccountId;
+      if (
+        workspaceIds.has(capsule.workspaceId) ||
+        (ownerId !== undefined && capsuleOwner === ownerId)
+      ) {
+        capsules += 1;
+      }
+    }
+    let sources = 0;
+    for (const source of this.#sources.values()) {
+      if (source.status === "disabled" || source.retiringAt) continue;
+      if (workspaceIds.has(source.workspaceId)) {
+        sources += 1;
+      }
+    }
+    let connections = 0;
+    for (const connection of this.#connections.values()) {
+      if (connection.status === "revoked" || connection.scope === "operator") {
+        continue;
+      }
+      if (
+        (ownerId !== undefined && connection.ownerAccountId === ownerId) ||
+        (connection.workspaceId !== undefined &&
+          workspaceIds.has(connection.workspaceId))
+      ) {
+        connections += 1;
+      }
+    }
+    return { capsules, sources, connections };
   }
 
   async listSourcesPage(

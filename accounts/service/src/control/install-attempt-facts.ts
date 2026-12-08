@@ -222,9 +222,13 @@ export function attemptInputFacts(input: {
   let repositoryAccountsOidcPublicUrlVariable: string | undefined;
   if (input.repositoryManifest) {
     try {
-      repositoryAccountsOidcPublicUrlVariable = accountsOidcModuleVariableProfile(
+      const oidcProfile = accountsOidcModuleVariableProfile(
         input.installConfig,
-      )?.publicUrlVariable;
+      );
+      repositoryAccountsOidcPublicUrlVariable =
+        oidcProfile?.originSource === "variable"
+          ? oidcProfile.publicUrlVariable
+          : undefined;
     } catch {
       return {
         ok: false,

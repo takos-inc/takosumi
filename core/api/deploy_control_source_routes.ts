@@ -451,7 +451,10 @@ export function mountDeployControlSourceRoutes(
           c,
           "stableSourceTagResolution",
         );
-        return c.json(await controller.resolveStableSourceTag(body.url), 200);
+        return c.json(
+          await controller.resolveStableSourceTag(body.url, { workspaceId }),
+          200,
+        );
       });
     },
   );

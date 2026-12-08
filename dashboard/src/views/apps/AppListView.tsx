@@ -25,7 +25,7 @@ import { Button, Input, Toast } from "../../components/ui/index.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
-import { STANDALONE_EXAMPLE_INSTALL } from "../../lib/install-return-context.ts";
+import { PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
@@ -505,9 +505,7 @@ function AppStartPanel() {
       </div>
       <div class="av-start-actions">
         <a href="/new" class="av-start-action"><span>{t("apps.start.optionStore")}</span></a>
-        <Show when={STANDALONE_EXAMPLE_INSTALL}>
-          {(href) => <a href={href()} class="av-start-secondary">{t("apps.start.optionExample")}</a>}
-        </Show>
+        <a href={PROVIDER_CONNECTIONS_PATH} class="av-start-secondary">{t("apps.start.optionConnect")}</a>
       </div>
     </section>
   );

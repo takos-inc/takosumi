@@ -8,7 +8,7 @@
  * controller composes them with run-execution ceremony in `mod.ts`.
  */
 
-import type { PolicyConfig } from "@takosumi/internal/deploy-control-api";
+import type { PolicyConfig, RunnerProfile } from "@takosumi/internal/deploy-control-api";
 import type { CapsuleCompatibilityReport } from "takosumi-contract/capsules";
 import type {
   ConnectionScopeKind,
@@ -42,6 +42,141 @@ type AllowedCredentialRecipes = readonly AllowedCredentialRecipe[];
  * prefixed with the default registry host; an already-qualified address (3+
  * segments) is returned unchanged.
  */
+export const TAKOSUMI_ALLOWED_PROVIDERS_ENV = "TAKOSUMI_ALLOWED_PROVIDERS";
+export const TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV =
+  "TAKOSUMI_PROVIDER_MIRROR_ONLY";
+
+/**
+ * Operator-configured deployment-wide provider ceiling.
+ *
+ * Unset in OSS/self-host deployments (unrestricted default). When configured
+ * on an open-signup deployment, narrows every Workspace/InstallConfig/Runner
+ * policy before compatibility evaluation, planning, and Runner execution so
+ * unapproved third-party provider binaries can never be executed or fetched.
+ */
+export interface OperatorProviderPolicyCeiling {
+  readonly allowedProviders?: readonly string[];
+  readonly requireMirror?: boolean;
+}
+
+const PROVIDER_TOKEN_RE =
+  /^(?:[a-z0-9][a-z0-9.-]*\/)?[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9_-]*$/iu;
+
+export function operatorProviderPolicyCeilingFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): OperatorProviderPolicyCeiling | undefined {
+  const rawAllowed = env[TAKOSUMI_ALLOWED_PROVIDERS_ENV];
+  let allowedProviders: readonly string[] | undefined;
+  if (rawAllowed !== undefined && rawAllowed.trim() !== "") {
+    const tokens = rawAllowed
+      .split(/[,\s]+/u)
+      .map((token) => token.trim())
+      .filter((token) => token.length > 0);
+    if (tokens.length === 0) {
+      throw new TypeError(
+        `${TAKOSUMI_ALLOWED_PROVIDERS_ENV} must list at least one provider source`,
+      );
+    }
+    const normalized: string[] = [];
+    for (const token of tokens) {
+      if (token === "*") {
+        normalized.push("*");
+        continue;
+      }
+      if (!PROVIDER_TOKEN_RE.test(token)) {
+        throw new TypeError(
+          `${TAKOSUMI_ALLOWED_PROVIDERS_ENV} contains invalid provider source: ${token}`,
+        );
+      }
+      normalized.push(canonicalProviderAddress(token));
+    }
+    allowedProviders = Array.from(new Set(normalized)).sort();
+  }
+
+  const rawMirrorOnly = env[TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV];
+  let requireMirror: boolean | undefined;
+  if (rawMirrorOnly !== undefined && rawMirrorOnly.trim() !== "") {
+    const normalized = rawMirrorOnly.trim().toLowerCase();
+    if (normalized === "1" || normalized === "true") {
+      requireMirror = true;
+    } else if (normalized === "0" || normalized === "false") {
+      requireMirror = false;
+    } else {
+      throw new TypeError(
+        `${TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV} must be 1, 0, true, or false`,
+      );
+    }
+  }
+
+  if (allowedProviders === undefined && requireMirror !== true) {
+    return undefined;
+  }
+  return {
+    ...(allowedProviders !== undefined ? { allowedProviders } : {}),
+    ...(requireMirror === true ? { requireMirror: true } : {}),
+  };
+}
+
+/**
+ * Intersects a provider allowlist against an operator ceiling while handling
+ * wildcards (`"*"`) and canonical provider addresses (`namespace/type` vs
+ * `registry.opentofu.org/namespace/type`).
+ */
+export function intersectAllowedProvidersWithCeiling(
+  ceiling: readonly string[] | undefined,
+  local: readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (ceiling === undefined || ceiling.includes("*")) return local;
+  if (local === undefined || local.includes("*")) return [...ceiling];
+  return Array.from(
+    new Set(
+      local
+        .filter((entry) => {
+          const canonical = canonicalProviderAddress(entry);
+          return ceiling.some((allowed) => providerMatches(canonical, allowed));
+        })
+        .map(canonicalProviderAddress),
+    ),
+  ).sort();
+}
+
+export function applyOperatorProviderPolicyCeiling(
+  policy: PolicyConfig | undefined,
+  ceiling: OperatorProviderPolicyCeiling | undefined,
+): PolicyConfig | undefined {
+  if (!ceiling) return policy;
+  const allowedProviders = intersectAllowedProvidersWithCeiling(
+    ceiling.allowedProviders,
+    policy?.allowedProviders,
+  );
+  const providerInstallation =
+    ceiling.requireMirror === true
+      ? { requireMirror: true }
+      : policy?.providerInstallation;
+  return {
+    ...(policy ?? {}),
+    ...(allowedProviders !== undefined ? { allowedProviders } : {}),
+    ...(providerInstallation !== undefined ? { providerInstallation } : {}),
+  };
+}
+
+export function applyOperatorAllowedProvidersToProfile(
+  profile: RunnerProfile,
+  ceiling: OperatorProviderPolicyCeiling | undefined,
+): RunnerProfile {
+  if (!ceiling?.allowedProviders || ceiling.allowedProviders.includes("*")) {
+    return profile;
+  }
+  const allowedProviders = intersectAllowedProvidersWithCeiling(
+    ceiling.allowedProviders,
+    profile.allowedProviders,
+  );
+  return {
+    ...profile,
+    allowedProviders: allowedProviders ?? [],
+  };
+}
+
 export function canonicalProviderAddress(rule: string): string {
   return canonicalProviderSource(rule);
 }

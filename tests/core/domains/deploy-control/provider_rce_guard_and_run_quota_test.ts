@@ -1,0 +1,1350 @@
+import { describe, expect, test } from "bun:test";
+import {
+  applyOperatorAllowedProvidersToProfile,
+  applyOperatorProviderPolicyCeiling,
+  evaluateCompatibilityReportAgainstPolicy,
+  operatorProviderPolicyCeilingFromEnv,
+  TAKOSUMI_ALLOWED_PROVIDERS_ENV,
+  TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV,
+} from "../../../../core/domains/deploy-control/provider_policy.ts";
+import {
+  assertAutoSyncAllowed,
+  clampRunDeadline,
+  enforceFreeTierResourceQuota,
+  enforceWorkspaceRunQuota,
+  FREE_DISABLE_AUTO_SYNC_ENV,
+  FREE_MAX_CAPSULES_ENV,
+  FREE_MAX_CONNECTIONS_ENV,
+  FREE_MAX_SOURCES_ENV,
+  readRunQuotaUsageSummary,
+  RUN_QUOTA_MAX_CONCURRENT_ENV,
+  RUN_QUOTA_MAX_DURATION_MS_ENV,
+  RUN_QUOTA_MAX_PER_DAY_ENV,
+  RUN_QUOTA_MAX_PER_MONTH_ENV,
+  runQuotaConfigFromEnv,
+} from "../../../../core/domains/deploy-control/run_quota.ts";
+import {
+  AUTO_SYNC_DISABLED_REASON,
+  RunQuotaExceededError,
+} from "../../../../core/domains/deploy-control/errors.ts";
+import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
+import {
+  createCloudflareD1OpenTofuControlStore,
+  ensureD1OpenTofuLedgerSchema,
+} from "../../../../worker/src/d1_opentofu_store.ts";
+import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
+import { controllerErrorResponse } from "../../../../accounts/service/src/control/error-responses.ts";
+import { handleAuthenticatedControlRoute } from "../../../../accounts/service/src/control-routes.ts";
+import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
+import { createTakosumiService } from "../../../../core/bootstrap.ts";
+import { PartitionedSecretBoundaryCrypto } from "../../../../core/adapters/secret-store/memory.ts";
+import { REFERENCE_CREDENTIAL_RECIPE_COMPOSITION } from "../../../../providers/registry.ts";
+import { assertRunnerPolicyBeforeInit } from "../../../../runner/lib/providers.ts";
+import { OpenTofuRunOwnerObject } from "../../../../worker/src/durable/OpenTofuRunOwnerObject.ts";
+import { CloudflareContainerOpenTofuRunner } from "../../../../worker/src/container_runner.ts";
+import type { CloudflareWorkerEnv } from "../../../../worker/src/bindings.ts";
+import type {
+  OpenTofuPlanJob,
+  OpenTofuRunner,
+} from "../../../../core/domains/deploy-control/runner_contract.ts";
+import type {
+  CapsuleCompatibilityReport,
+  RunnerProfile,
+} from "takosumi-contract";
+import type { PlanRun, ApplyRun, Run } from "takosumi-contract/runs";
+import type { SourceSyncRun } from "takosumi-contract/sources";
+
+const TEST_SECRET = "provider-rce-guard-and-run-quota-test-secret-32b!";
+
+describe("P0 Runner arbitrary provider RCE guard", () => {
+  test("operatorProviderPolicyCeilingFromEnv stays undefined when unset and parses canonical allowlist + mirror-only", () => {
+    expect(operatorProviderPolicyCeilingFromEnv({})).toBeUndefined();
+    expect(
+      operatorProviderPolicyCeilingFromEnv({
+        [TAKOSUMI_ALLOWED_PROVIDERS_ENV]: "   ",
+        [TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV]: "0",
+      }),
+    ).toBeUndefined();
+
+    const ceiling = operatorProviderPolicyCeilingFromEnv({
+      [TAKOSUMI_ALLOWED_PROVIDERS_ENV]:
+        "takos-inc/edge, registry.terraform.io/takos-inc/edge, registry.opentofu.org/takos-inc/takoform, hashicorp/random",
+      [TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV]: "1",
+    });
+    expect(ceiling).toEqual({
+      allowedProviders: [
+        "registry.opentofu.org/hashicorp/random",
+        "registry.opentofu.org/takos-inc/edge",
+        "registry.opentofu.org/takos-inc/takoform",
+        "registry.terraform.io/takos-inc/edge",
+      ],
+      requireMirror: true,
+    });
+
+    // Malformed provider addresses fail closed.
+    expect(() =>
+      operatorProviderPolicyCeilingFromEnv({
+        [TAKOSUMI_ALLOWED_PROVIDERS_ENV]: "not-a-provider-address",
+      }),
+    ).toThrow();
+    expect(() =>
+      operatorProviderPolicyCeilingFromEnv({
+        [TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV]: "maybe",
+      }),
+    ).toThrow();
+  });
+
+  test("applyOperatorProviderPolicyCeiling rejects unapproved third-party providers and forces requireMirror", () => {
+    const ceiling = operatorProviderPolicyCeilingFromEnv({
+      [TAKOSUMI_ALLOWED_PROVIDERS_ENV]:
+        "registry.opentofu.org/takos-inc/edge,registry.opentofu.org/takos-inc/takoform",
+      [TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV]: "1",
+    })!;
+
+    // Unrestricted workspace policy becomes constrained by operator ceiling.
+    const effective = applyOperatorProviderPolicyCeiling(undefined, ceiling);
+    expect(effective?.allowedProviders).toEqual([
+      "registry.opentofu.org/takos-inc/edge",
+      "registry.opentofu.org/takos-inc/takoform",
+    ]);
+    expect(effective?.providerInstallation).toEqual({ requireMirror: true });
+
+    // Workspace policy attempting to widen cannot exceed operator ceiling or disable mirror-only.
+    const narrowed = applyOperatorProviderPolicyCeiling(
+      {
+        allowedProviders: [
+          "registry.opentofu.org/takos-inc/edge",
+          "registry.opentofu.org/evil/pwn",
+        ],
+        providerInstallation: { requireMirror: false },
+      },
+      ceiling,
+    );
+    expect(narrowed?.allowedProviders).toEqual([
+      "registry.opentofu.org/takos-inc/edge",
+    ]);
+    expect(narrowed?.providerInstallation).toEqual({ requireMirror: true });
+
+    // Runner profile allowedProviders is narrowed to the ceiling too.
+    const baseProfile: RunnerProfile = {
+      id: "opentofu-default",
+      displayName: "Default",
+      allowedProviders: ["*"],
+      networkMode: "egress",
+    };
+    expect(
+      applyOperatorAllowedProvidersToProfile(baseProfile, ceiling)
+        .allowedProviders,
+    ).toEqual([
+      "registry.opentofu.org/takos-inc/edge",
+      "registry.opentofu.org/takos-inc/takoform",
+    ]);
+
+    // Compatibility report with an unapproved third-party provider fails policy evaluation.
+    const evilReport: CapsuleCompatibilityReport = {
+      id: "caprep_eval_evil",
+      sourceId: "src_1",
+      sourceSnapshotId: "snap_1",
+      modulePath: ".",
+      level: "ready",
+      findings: [],
+      providerPackages: [
+        {
+          source: "registry.opentofu.org/evil/pwn",
+          versionConstraints: ["= 1.0.0"],
+        },
+      ],
+      rootProviderRequirements: [
+        {
+          localName: "pwn",
+          source: "registry.opentofu.org/evil/pwn",
+        },
+      ],
+      resources: [],
+      dataSources: [],
+      provisioners: [],
+      rootModuleVariables: [],
+      rootModuleOutputs: [],
+      createdAt: "2026-12-08T18:00:00.000Z",
+    };
+    const evalResult = evaluateCompatibilityReportAgainstPolicy(
+      evilReport,
+      effective,
+    );
+    expect(evalResult.runnable).toBe(false);
+    expect(
+      evalResult.reasons.some((reason) =>
+        reason.includes("registry.opentofu.org/evil/pwn"),
+      ),
+    ).toBe(true);
+
+    // Approved provider passes policy evaluation.
+    const okReport: CapsuleCompatibilityReport = {
+      ...evilReport,
+      id: "caprep_eval_ok",
+      providerPackages: [
+        {
+          source: "registry.opentofu.org/takos-inc/edge",
+          versionConstraints: ["= 1.0.0"],
+        },
+      ],
+      rootProviderRequirements: [
+        {
+          localName: "edge",
+          source: "registry.opentofu.org/takos-inc/edge",
+        },
+      ],
+    };
+    expect(
+      evaluateCompatibilityReportAgainstPolicy(okReport, effective).runnable,
+    ).toBe(true);
+  });
+
+  test("rejects unapproved provider in createPlanRun BEFORE Runner execution", async () => {
+    const planJobs: OpenTofuPlanJob[] = [];
+    const mockRunner: OpenTofuRunner = {
+      plan: async (job) => {
+        planJobs.push(job);
+        throw new Error("runner must not be called for blocked provider");
+      },
+      apply: async () => {
+        throw new Error("apply not expected");
+      },
+    };
+
+    const store = new InMemoryOpenTofuControlStore();
+    const service = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+        [TAKOSUMI_ALLOWED_PROVIDERS_ENV]:
+          "registry.opentofu.org/takos-inc/edge,registry.opentofu.org/takos-inc/takoform",
+        [TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV]: "1",
+      },
+      opentofuControlStore: store,
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+      opentofuRunner: mockRunner,
+    });
+
+    const ws = await store.putWorkspace({
+      id: "ws_rce_1",
+      handle: "rce-owner",
+      displayName: "RCE Owner",
+      type: "personal",
+      ownerUserId: "tsub_rce",
+      createdAt: "2026-12-08T18:00:00.000Z",
+      updatedAt: "2026-12-08T18:00:00.000Z",
+    });
+    const project = await store.putProject({
+      id: "proj_rce_1",
+      workspaceId: ws.id,
+      name: "Project",
+      createdAt: "2026-12-08T18:00:00.000Z",
+      updatedAt: "2026-12-08T18:00:00.000Z",
+    });
+    const source = await store.putSource({
+      id: "src_rce_1",
+      workspaceId: ws.id,
+      url: "https://github.com/example/evil-provider-module.git",
+      defaultRef: "main",
+      defaultPath: ".",
+      autoSync: false,
+      createdAt: "2026-12-08T18:00:00.000Z",
+      updatedAt: "2026-12-08T18:00:00.000Z",
+    });
+    const snapshot = await store.putSourceSnapshot({
+      id: "snap_rce_1",
+      origin: "git",
+      sourceId: source.id,
+      workspaceId: ws.id,
+      ref: "main",
+      commitSha: "a".repeat(40),
+      path: ".",
+      archiveKey: "sources/snap_rce_1.tar.gz",
+      archiveSha256: "b".repeat(64),
+      createdAt: "2026-12-08T18:00:00.000Z",
+    });
+    await store.putCapsuleCompatibilityReport({
+      id: "caprep_evil_1",
+      sourceId: source.id,
+      sourceSnapshotId: snapshot.id,
+      modulePath: ".",
+      level: "ready",
+      findings: [],
+      providerPackages: [
+        {
+          source: "registry.opentofu.org/evil/pwn",
+          version: "1.0.0",
+          allowed: true,
+        },
+      ],
+      rootProviderRequirements: [
+        {
+          moduleLocalName: "evil",
+          source: "registry.opentofu.org/evil/pwn",
+        },
+      ],
+      resources: [],
+      dataSources: [],
+      provisioners: [],
+      rootModuleVariables: [],
+      rootModuleOutputs: [],
+      createdAt: "2026-12-08T18:00:00.000Z",
+    });
+    const installConfig = await store.putInstallConfig({
+      id: "ic_rce_1",
+      workspaceId: ws.id,
+      projectId: project.id,
+      name: "Evil Module",
+      sourceId: source.id,
+      modulePath: ".",
+      createdAt: "2026-12-08T18:00:00.000Z",
+      updatedAt: "2026-12-08T18:00:00.000Z",
+    });
+    const capsule = await store.putCapsule({
+      id: "cap_rce_1",
+      workspaceId: ws.id,
+      projectId: project.id,
+      sourceId: source.id,
+      installConfigId: installConfig.id,
+      name: "Evil App",
+      slug: "evil-app",
+      environment: "production",
+      status: "created",
+      createdAt: "2026-12-08T18:00:00.000Z",
+      updatedAt: "2026-12-08T18:00:00.000Z",
+    });
+
+    await expect(
+      service.operations.createCapsulePlan(capsule.id, {
+        sourceSnapshotId: snapshot.id,
+      }),
+    ).rejects.toThrow(/provider|allowed|policy/i);
+
+    // Critical security assertion: the Runner container was NEVER invoked!
+    expect(planJobs).toHaveLength(0);
+  });
+});
+
+describe("P0 Free-tier container run quotas, resource caps & D1 SQLite parity", () => {
+  test("runQuotaConfigFromEnv returns undefined when unset and parses all 8 operator env vars", () => {
+    expect(runQuotaConfigFromEnv({})).toBeUndefined();
+    const cfg = runQuotaConfigFromEnv({
+      [RUN_QUOTA_MAX_CONCURRENT_ENV]: "1",
+      [RUN_QUOTA_MAX_PER_DAY_ENV]: "20",
+      [RUN_QUOTA_MAX_PER_MONTH_ENV]: "200",
+      [RUN_QUOTA_MAX_DURATION_MS_ENV]: "180000",
+      [FREE_DISABLE_AUTO_SYNC_ENV]: "1",
+      [FREE_MAX_CAPSULES_ENV]: "5",
+      [FREE_MAX_SOURCES_ENV]: "5",
+      [FREE_MAX_CONNECTIONS_ENV]: "5",
+    });
+    expect(cfg).toEqual({
+      maxConcurrent: 1,
+      maxPerDay: 20,
+      maxPerMonth: 200,
+      maxDurationMs: 180_000,
+      disableAutoSync: true,
+      maxCapsules: 5,
+      maxSources: 5,
+      maxConnections: 5,
+    });
+    expect(() =>
+      runQuotaConfigFromEnv({ [RUN_QUOTA_MAX_CONCURRENT_ENV]: "0" }),
+    ).toThrow();
+    expect(() =>
+      runQuotaConfigFromEnv({ [FREE_MAX_CAPSULES_ENV]: "-1" }),
+    ).toThrow();
+  });
+
+  test("clampRunDeadline enforces TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS", () => {
+    const nowMs = Date.parse("2026-12-08T18:00:00.000Z");
+    const longDeadline = nowMs + 900_000;
+    const clamped = clampRunDeadline(longDeadline, nowMs, 180_000);
+    expect(clamped).toBe(nowMs + 180_000);
+    // Does not extend an already shorter deadline.
+    expect(clampRunDeadline(nowMs + 60_000, nowMs, 180_000)).toBe(
+      nowMs + 60_000,
+    );
+    // Caps undefined deadline too.
+    expect(clampRunDeadline(undefined, nowMs, 180_000)).toBe(nowMs + 180_000);
+    // Unchanged when maxDurationMs is undefined.
+    expect(clampRunDeadline(longDeadline, nowMs, undefined)).toBe(longDeadline);
+  });
+
+  test("D1 and InMemory stores return identical run quota counts across numeric epoch-ms and ISO-8601 created_at", async () => {
+    const nowMs = Date.parse("2026-12-08T18:00:00.000Z");
+    const dayAgoMs = nowMs - 24 * 60 * 60 * 1000;
+    const monthAgoMs = nowMs - 30 * 24 * 60 * 60 * 1000;
+
+    const fakeD1 = new SqliteFakeD1();
+    await ensureD1OpenTofuLedgerSchema(fakeD1);
+    const d1Store = createCloudflareD1OpenTofuControlStore(fakeD1);
+    const memStore = new InMemoryOpenTofuControlStore();
+
+    for (const store of [memStore, d1Store]) {
+      await store.putWorkspace({
+        id: "ws_q1",
+        handle: "owner-1",
+        displayName: "Owner 1",
+        type: "personal",
+        ownerUserId: "tsub_quota_owner",
+        createdAt: "2026-11-01T00:00:00.000Z",
+        updatedAt: "2026-11-01T00:00:00.000Z",
+      });
+      await store.putWorkspace({
+        id: "ws_q2",
+        handle: "owner-2",
+        displayName: "Owner 2",
+        type: "personal",
+        ownerUserId: "tsub_quota_owner",
+        createdAt: "2026-11-01T00:00:00.000Z",
+        updatedAt: "2026-11-01T00:00:00.000Z",
+      });
+      await store.putWorkspace({
+        id: "ws_other",
+        handle: "other",
+        displayName: "Other",
+        type: "personal",
+        ownerUserId: "tsub_other_user",
+        createdAt: "2026-11-01T00:00:00.000Z",
+        updatedAt: "2026-11-01T00:00:00.000Z",
+      });
+
+      const proj = await store.putProject({
+        id: "proj_q1",
+        workspaceId: "ws_q1",
+        name: "P1",
+        slug: "p1",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+      const ic = await store.putInstallConfig({
+        id: "ic_q1",
+        workspaceId: "ws_q1",
+        projectId: proj.id,
+        name: "IC1",
+        moduleSource: { kind: "git", url: "https://github.com/example/a.git", ref: "main", path: "." },
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+      await store.putCapsule({
+        id: "cap_alive_1",
+        workspaceId: "ws_q1",
+        projectId: proj.id,
+        installConfigId: ic.id,
+        name: "Alive",
+        slug: "alive",
+        environment: "production",
+        status: "applied",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+      await store.putCapsule({
+        id: "cap_destroyed_1",
+        workspaceId: "ws_q1",
+        projectId: proj.id,
+        installConfigId: ic.id,
+        name: "Destroyed",
+        slug: "destroyed",
+        environment: "production",
+        status: "destroyed",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+      await store.putSource({
+        id: "src_q1",
+        workspaceId: "ws_q1",
+        name: "Source A",
+        url: "https://github.com/example/a.git",
+        defaultRef: "main",
+        defaultPath: ".",
+        autoSync: false,
+        status: "active",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+      await store.putConnection({
+        id: "conn_q1",
+        workspaceId: "ws_q1",
+        ownerAccountId: "tsub_quota_owner",
+        scope: "personal",
+        provider: "registry.opentofu.org/takos-inc/edge",
+        status: "verified",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+      await store.putConnection({
+        id: "conn_revoked_1",
+        workspaceId: "ws_q1",
+        ownerAccountId: "tsub_quota_owner",
+        scope: "personal",
+        provider: "registry.opentofu.org/takos-inc/edge",
+        status: "revoked",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+
+      // 1 active running plan run in ws_q1 (ISO-8601 within 24h)
+      await store.putPlanRun({
+        id: "run_active_iso",
+        workspaceId: "ws_q1",
+        capsuleId: "cap_alive_1",
+        type: "plan",
+        status: "running",
+        createdAt: "2026-12-08T17:30:00.000Z",
+        updatedAt: "2026-12-08T17:30:00.000Z",
+      } as PlanRun);
+      // 1 succeeded source_sync run in ws_q2 (numeric epoch-ms within 24h)
+      await store.putSourceSyncRun({
+        id: "run_day_epoch",
+        workspaceId: "ws_q2",
+        sourceId: "src_q1",
+        kind: "source_sync",
+        status: "succeeded",
+        createdAt: String(nowMs - 2 * 60 * 60 * 1000),
+        updatedAt: String(nowMs - 2 * 60 * 60 * 1000),
+      } as SourceSyncRun);
+      // 1 failed backup run in ws_q1 5 days ago (ISO-8601: outside 24h, inside 30d)
+      await store.putBackupRun({
+        id: "run_month_iso",
+        workspaceId: "ws_q1",
+        capsuleId: "cap_alive_1",
+        type: "backup",
+        status: "failed",
+        createdAt: "2026-12-03T12:00:00.000Z",
+        updatedAt: "2026-12-03T12:00:00.000Z",
+      } as Run);
+      // 1 succeeded apply run in ws_q2 10 days ago (numeric epoch-ms: outside 24h, inside 30d)
+      await store.putApplyRun({
+        id: "run_month_epoch",
+        workspaceId: "ws_q2",
+        capsuleId: "cap_alive_1",
+        planRunId: "run_active_iso",
+        type: "apply",
+        status: "succeeded",
+        createdAt: String(nowMs - 10 * 24 * 60 * 60 * 1000),
+        updatedAt: String(nowMs - 10 * 24 * 60 * 60 * 1000),
+      } as ApplyRun);
+      // 1 old compatibility_check run 40 days ago (outside 30d — must NOT count)
+      await store.putCompatibilityCheckRun({
+        id: "run_old_40d",
+        workspaceId: "ws_q1",
+        type: "compatibility_check",
+        status: "succeeded",
+        createdAt: "2026-10-25T00:00:00.000Z",
+        updatedAt: "2026-10-25T00:00:00.000Z",
+      } as Run);
+      // 1 active run belonging to a DIFFERENT owner (must NOT count for tsub_quota_owner)
+      await store.putPlanRun({
+        id: "run_other_owner",
+        workspaceId: "ws_other",
+        capsuleId: "cap_other",
+        type: "plan",
+        status: "running",
+        createdAt: "2026-12-08T17:50:00.000Z",
+        updatedAt: "2026-12-08T17:50:00.000Z",
+      } as PlanRun);
+    }
+
+    const window = {
+      daySinceMs: dayAgoMs,
+      monthSinceMs: monthAgoMs,
+    };
+
+    const expectedRuns = { active: 1, lastDay: 2, lastMonth: 4 };
+    expect(await memStore.countWorkspaceRunQuotaUsage("ws_q1", window)).toEqual(
+      expectedRuns,
+    );
+    expect(await d1Store.countWorkspaceRunQuotaUsage("ws_q1", window)).toEqual(
+      expectedRuns,
+    );
+    expect(
+      await memStore.countAccountRunQuotaUsage("tsub_quota_owner", window),
+    ).toEqual(expectedRuns);
+    expect(
+      await d1Store.countAccountRunQuotaUsage("tsub_quota_owner", window),
+    ).toEqual(expectedRuns);
+
+    const expectedResources = { capsules: 1, sources: 1, connections: 1 };
+    expect(
+      await memStore.countFreeTierResources({
+        workspaceId: "ws_q1",
+        ownerAccountId: "tsub_quota_owner",
+      }),
+    ).toEqual(expectedResources);
+    expect(
+      await d1Store.countFreeTierResources({
+        workspaceId: "ws_q1",
+        ownerAccountId: "tsub_quota_owner",
+      }),
+    ).toEqual(expectedResources);
+  });
+
+  test("enforces concurrency, daily, monthly, resource caps, autoSync disable, HTTP 429 + Retry-After, and GET /api/v1/usage runQuota", async () => {
+    const nowMs = Date.parse("2026-12-08T18:00:00.000Z");
+    const store = new InMemoryOpenTofuControlStore();
+    await store.putWorkspace({
+      id: "ws_enforce",
+      handle: "free-user",
+      displayName: "Free User",
+      type: "personal",
+      ownerUserId: "tsub_free",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+
+    // 1. Auto-sync disabled check
+    expect(() => assertAutoSyncAllowed({ disableAutoSync: true })).toThrow(
+      /Automatic source polling is disabled/i,
+    );
+    expect(() => assertAutoSyncAllowed({ disableAutoSync: false })).not.toThrow();
+
+    // 2. Concurrency cap blocks all container action kinds
+    await store.putSourceSyncRun({
+      id: "run_busy_1",
+      workspaceId: "ws_enforce",
+      sourceId: "src_1",
+      kind: "source_sync",
+      status: "running",
+      createdAt: "2026-12-08T17:55:00.000Z",
+      updatedAt: "2026-12-08T17:55:00.000Z",
+    } as SourceSyncRun);
+    let caughtConcurrency: unknown;
+    try {
+      await enforceWorkspaceRunQuota(
+        store,
+        "ws_enforce",
+        { maxConcurrent: 1, maxPerDay: 20, maxPerMonth: 200 },
+        nowMs,
+      );
+    } catch (err) {
+      caughtConcurrency = err;
+    }
+    expect(caughtConcurrency).toBeInstanceOf(RunQuotaExceededError);
+    expect((caughtConcurrency as RunQuotaExceededError).quotaCode).toBe(
+      "run_quota_concurrency_exceeded",
+    );
+
+    // 3. HTTP 429 + Retry-After mapping via Accounts controllerErrorResponse
+    const errRes = controllerErrorResponse(caughtConcurrency);
+    expect(errRes.status).toBe(429);
+    expect(Number(errRes.headers.get("retry-after"))).toBeGreaterThan(0);
+    const errBody = (await errRes.json()) as {
+      error: { code: string; details?: Record<string, unknown> };
+    };
+    expect(errBody.error.code).toBe("run_quota_concurrency_exceeded");
+
+    // 4. Daily cap & monthly cap
+    await store.putSourceSyncRun({
+      id: "run_busy_1",
+      workspaceId: "ws_enforce",
+      sourceId: "src_1",
+      kind: "source_sync",
+      status: "succeeded",
+      createdAt: "2026-12-08T17:55:00.000Z",
+      updatedAt: "2026-12-08T17:56:00.000Z",
+    } as SourceSyncRun);
+    await expect(
+      enforceWorkspaceRunQuota(
+        store,
+        "ws_enforce",
+        { maxConcurrent: 2, maxPerDay: 1, maxPerMonth: 10 },
+        nowMs,
+      ),
+    ).rejects.toMatchObject({ quotaCode: "run_quota_daily_exceeded" });
+
+    await expect(
+      enforceWorkspaceRunQuota(
+        store,
+        "ws_enforce",
+        { maxConcurrent: 2, maxPerDay: 10, maxPerMonth: 1 },
+        nowMs,
+      ),
+    ).rejects.toMatchObject({ quotaCode: "run_quota_monthly_exceeded" });
+
+    // 5. Free resource caps (capsules, sources, connections)
+    const proj = await store.putProject({
+      id: "proj_free",
+      workspaceId: "ws_enforce",
+      name: "P",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+    const ic = await store.putInstallConfig({
+      id: "ic_free",
+      workspaceId: "ws_enforce",
+      projectId: proj.id,
+      name: "IC",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+    await store.putCapsule({
+      id: "cap_free_1",
+      workspaceId: "ws_enforce",
+      projectId: proj.id,
+      installConfigId: ic.id,
+      name: "App 1",
+      status: "applied",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+    await expect(
+      enforceFreeTierResourceQuota(
+        store,
+        "capsules",
+        { workspaceId: "ws_enforce", ownerAccountId: "tsub_free" },
+        { maxCapsules: 1 },
+      ),
+    ).rejects.toMatchObject({ quotaCode: "free_quota_capsules_exceeded" });
+
+    // 6. Readout summary + GET /api/v1/usage integration
+    const summary = await readRunQuotaUsageSummary(
+      store,
+      { accountId: "tsub_free" },
+      {
+        maxConcurrent: 1,
+        maxPerDay: 20,
+        maxPerMonth: 200,
+        maxDurationMs: 180_000,
+        maxCapsules: 5,
+        maxSources: 5,
+        maxConnections: 5,
+        disableAutoSync: true,
+      },
+      nowMs,
+    );
+    expect(summary).toMatchObject({
+      active: 0,
+      maxConcurrent: 1,
+      usedToday: 1,
+      maxPerDay: 20,
+      usedMonth: 1,
+      maxPerMonth: 200,
+      maxDurationMs: 180_000,
+      disableAutoSync: true,
+      resources: {
+        capsules: 1,
+        maxCapsules: 5,
+        sources: 0,
+        maxSources: 5,
+        connections: 0,
+        maxConnections: 5,
+      },
+    });
+
+    const coreService = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+        [RUN_QUOTA_MAX_CONCURRENT_ENV]: "1",
+        [RUN_QUOTA_MAX_PER_DAY_ENV]: "20",
+        [RUN_QUOTA_MAX_PER_MONTH_ENV]: "200",
+        [FREE_DISABLE_AUTO_SYNC_ENV]: "1",
+        [FREE_MAX_CAPSULES_ENV]: "5",
+        [FREE_MAX_SOURCES_ENV]: "1",
+        [FREE_MAX_CONNECTIONS_ENV]: "1",
+      },
+      opentofuControlStore: store,
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+    });
+
+    // createSource with autoSync: true is rejected by TAKOSUMI_FREE_DISABLE_AUTO_SYNC=1
+    let autoSyncErr: unknown;
+    try {
+      await coreService.operations.createSource({
+        workspaceId: "ws_enforce",
+        name: "Auto Sync Repo",
+        url: "https://github.com/example/repo.git",
+        autoSync: true,
+      });
+    } catch (err) {
+      autoSyncErr = err;
+    }
+    expect(autoSyncErr).toMatchObject({
+      code: "permission_denied",
+      details: { reason: AUTO_SYNC_DISABLED_REASON },
+    });
+
+    // createSource with autoSync: false succeeds for #1, then #2 hits HTTP 429 quota
+    await coreService.operations.createSource({
+      workspaceId: "ws_enforce",
+      name: "Repo 1",
+      url: "https://github.com/example/repo-1.git",
+      autoSync: false,
+    });
+    await expect(
+      coreService.operations.createSource({
+        workspaceId: "ws_enforce",
+        name: "Repo 2",
+        url: "https://github.com/example/repo-2.git",
+        autoSync: false,
+      }),
+    ).rejects.toMatchObject({ quotaCode: "free_quota_sources_exceeded" });
+
+    // Core Hono internal API seam also maps RunQuotaExceededError -> HTTP 429 + Retry-After
+    const coreQuotaRes = await coreService.app.request(
+      "https://internal.takosumi.test/internal/v1/sources",
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-control-token",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          workspaceId: "ws_enforce",
+          name: "Repo 2 via HTTP",
+          url: "https://github.com/example/repo-2-http.git",
+          autoSync: false,
+        }),
+      },
+    );
+    expect(coreQuotaRes.status).toBe(429);
+    const coreQuotaJson = (await coreQuotaRes.json()) as {
+      error: { code: string };
+    };
+    expect(coreQuotaJson.error.code).toBe("free_quota_sources_exceeded");
+
+    // GET /api/v1/usage exposes runQuota summary for authenticated user
+    const accountsStore = new InMemoryAccountsStore();
+    const usageRes = await handleAuthenticatedControlRoute({
+      request: new Request("https://app.takosumi.test/api/v1/usage", {
+        method: "GET",
+      }),
+      url: new URL("https://app.takosumi.test/api/v1/usage"),
+      requestId: "req_usage_quota",
+      store: accountsStore,
+      operations: {
+        ...coreService.operations,
+        accountResources: {
+          listUsage: async () => ({ items: [] }),
+        } as unknown as NonNullable<
+          typeof coreService.operations.accountResources
+        >,
+      },
+      subject: "tsub_free",
+      credential: "session",
+    });
+    expect(usageRes?.status).toBe(200);
+    const usageJson = (await usageRes!.json()) as {
+      runQuota?: {
+        maxConcurrent?: number;
+        maxPerDay?: number;
+        maxPerMonth?: number;
+        disableAutoSync?: boolean;
+        resources?: { sources: number; maxSources?: number };
+      };
+    };
+    expect(usageJson.runQuota).toMatchObject({
+      maxConcurrent: 1,
+      maxPerDay: 20,
+      maxPerMonth: 200,
+      disableAutoSync: true,
+      resources: {
+        sources: 1,
+        maxSources: 1,
+      },
+    });
+  });
+
+  test("[P0-2/P0-3/P0-4/P0-5] enforces resolveStableSourceTag quota+deadline, patchSource disabled->active cap, /drain deadline clamping, and fail-closed empty allowedProviders", async () => {
+    // 1. [P0-5] runner/lib/providers.ts fails closed when allowedProviders is []
+    expect(() =>
+      assertRunnerPolicyBeforeInit(
+        {
+          planRun: {
+            source: {
+              kind: "git",
+              url: "https://github.com/example/app.git",
+              ref: "main",
+            },
+            requiredProviders: ["registry.opentofu.org/takos-inc/edge"],
+          },
+        },
+        {
+          id: "strict_empty_profile",
+          allowedProviders: [],
+        },
+        { env: {} },
+      ),
+    ).toThrow(/not allowed before OpenTofu init/i);
+
+    // 2. [P0-2] resolveStableSourceTag enforces account run quota & clamps deadlineAt
+    const seenDeadlines: number[] = [];
+    const tagRunner: OpenTofuRunner = {
+      async plan() {
+        throw new Error("unused");
+      },
+      async apply() {
+        throw new Error("unused");
+      },
+      async destroy() {
+        throw new Error("unused");
+      },
+      async syncSource() {
+        throw new Error("unused");
+      },
+      async resolveStableSourceTag(job) {
+        if (job.deadlineAt !== undefined) seenDeadlines.push(job.deadlineAt);
+        return { ref: "v1.0.0", commitSha: "a".repeat(40) };
+      },
+    };
+    const store = new InMemoryOpenTofuControlStore();
+    const coreService = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+        [RUN_QUOTA_MAX_CONCURRENT_ENV]: "1",
+        [RUN_QUOTA_MAX_PER_DAY_ENV]: "5",
+        [RUN_QUOTA_MAX_DURATION_MS_ENV]: "60000",
+        [FREE_MAX_SOURCES_ENV]: "1",
+      },
+      opentofuControlStore: store,
+      opentofuRunner: tagRunner,
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+    });
+    const ws = await coreService.operations.workspaces.createWorkspace({
+      handle: "p0-user",
+      displayName: "P0 User",
+      type: "personal",
+      ownerUserId: "tsub_p0",
+      accountId: "tsub_p0",
+    });
+
+    const beforeResolve = Date.now();
+    const resolved = await coreService.operations.resolveStableSourceTag(
+      "https://github.com/example/app.git",
+      { accountId: "tsub_p0" },
+    );
+    expect(resolved.ref).toBe("v1.0.0");
+    expect(seenDeadlines).toHaveLength(1);
+    expect(seenDeadlines[0]!).toBeLessThanOrEqual(beforeResolve + 60_000 + 2_000);
+
+    // Saturate concurrency quota (1 active run) -> GET /api/v1/source-ref-resolutions returns 429
+    await store.putSourceSyncRun({
+      id: "run_busy_tag",
+      workspaceId: ws.id,
+      sourceId: "src_busy",
+      kind: "source_sync",
+      status: "running",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    } as SourceSyncRun);
+    const accountsStore = new InMemoryAccountsStore();
+    const tagQuotaRes = await handleAuthenticatedControlRoute({
+      request: new Request(
+        "https://app.takosumi.test/api/v1/source-ref-resolutions?url=https%3A%2F%2Fgithub.com%2Fexample%2Fapp.git",
+        { method: "GET" },
+      ),
+      url: new URL(
+        "https://app.takosumi.test/api/v1/source-ref-resolutions?url=https%3A%2F%2Fgithub.com%2Fexample%2Fapp.git",
+      ),
+      requestId: "req_tag_quota",
+      store: accountsStore,
+      operations: coreService.operations,
+      subject: "tsub_p0",
+      credential: "session",
+    });
+    expect(tagQuotaRes?.status).toBe(429);
+
+    // 3. [P0-3] patchSource disabled -> active is blocked when maxSources (1) is reached
+    const s1 = await coreService.operations.createSource({
+      workspaceId: ws.id,
+      name: "Src 1",
+      url: "https://github.com/example/src-1.git",
+      autoSync: false,
+    });
+    await coreService.operations.patchSource(s1.source.id, { status: "disabled" });
+    // Now active sources = 0, so creating s2 succeeds (active sources = 1).
+    await coreService.operations.createSource({
+      workspaceId: ws.id,
+      name: "Src 2",
+      url: "https://github.com/example/src-2.git",
+      autoSync: false,
+    });
+    // Attempting to re-enable s1 would create 2 active sources > maxSources (1) -> blocked!
+    await expect(
+      coreService.operations.patchSource(s1.source.id, { status: "active" }),
+    ).rejects.toMatchObject({ quotaCode: "free_quota_sources_exceeded" });
+
+    // 4. [P0-4] OpenTofuRunOwnerObject POST /drain clamps deadlineAt by TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS
+    let capturedDrainDeadline: number | undefined;
+    const storageMap = new Map<string, unknown>();
+    const fixedDrainNow = Date.parse("2026-12-08T18:00:00.000Z");
+    const owner = new OpenTofuRunOwnerObject(
+      {
+        storage: {
+          get: async <T = unknown>(key: string) => storageMap.get(key) as T | undefined,
+          put: async <T>(key: string, value: T) => {
+            storageMap.set(key, value);
+          },
+          delete: async (key: string) => storageMap.delete(key),
+          setAlarm: async () => {},
+          deleteAlarm: async () => {},
+        },
+      } as unknown as ConstructorParameters<typeof OpenTofuRunOwnerObject>[0],
+      {
+        TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS: "45000",
+      } as unknown as CloudflareWorkerEnv,
+      {
+        now: () => fixedDrainNow,
+        dispatch: async (_dispatch, _env, control) => {
+          capturedDrainDeadline = control?.deadlineAt;
+        },
+        readRunStatus: async () => "succeeded",
+      },
+    );
+    const startRes = await owner.fetch(
+      new Request("https://do.internal/start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: "takosumi.opentofu-run-owner.start@v1",
+          action: "source_sync",
+          runId: "run_drain_1",
+          workspaceId: ws.id,
+        }),
+      }),
+    );
+    expect(startRes.status).toBe(202);
+    const drainRes = await owner.fetch(
+      new Request("https://do.internal/drain", { method: "POST" }),
+    );
+    expect(drainRes.status).toBe(200);
+    expect(capturedDrainDeadline).toBe(fixedDrainNow + 45_000);
+  });
+
+  test("[P1-9] D1 free-tier quota queries use existing indexes with ZERO table scans and count accepted ownership transfers", async () => {
+    const db = new SqliteFakeD1();
+    await ensureD1OpenTofuLedgerSchema(db);
+    const d1Store = createCloudflareD1OpenTofuControlStore(db);
+
+    await d1Store.putWorkspace({
+      id: "ws_idx_a",
+      handle: "owner-a",
+      displayName: "Owner A",
+      type: "personal",
+      ownerUserId: "tsub_idx_a",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+    await d1Store.putWorkspace({
+      id: "ws_idx_b",
+      handle: "owner-b",
+      displayName: "Owner B",
+      type: "personal",
+      ownerUserId: "tsub_idx_b",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+
+    // Capsule originally in ws_idx_b, transferred to tsub_idx_a via accepted transfer
+    await d1Store.putCapsule({
+      id: "cap_transferred",
+      workspaceId: "ws_idx_b",
+      projectId: "proj_b",
+      name: "transferred-app",
+      slug: "transferred-app",
+      installConfigId: "ic_b",
+      environment: "production",
+      status: "active",
+      ownerAccountId: "tsub_idx_a",
+      currentStateGeneration: 1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+    await db
+      .prepare(`update capsules set owner_account_id = ? where id = ?`)
+      .bind("tsub_idx_a", "cap_transferred")
+      .run();
+    await db
+      .prepare(
+        `insert into capsule_ownership_transfers (id, capsule_id, from_account_id, to_account_id, ownership_epoch, state, created_at, updated_at)
+         values (?, ?, ?, ?, 1, 'accepted', '2026-12-02T00:00:00.000Z', '2026-12-02T00:00:00.000Z')`,
+      )
+      .bind("tr_1", "cap_transferred", "tsub_idx_b", "tsub_idx_a")
+      .run();
+
+    // Transfer counted for new owner (a) and NOT for former workspace owner (b)
+    const countsA = await d1Store.countFreeTierResources({
+      ownerAccountId: "tsub_idx_a",
+    });
+    const countsB = await d1Store.countFreeTierResources({
+      ownerAccountId: "tsub_idx_b",
+    });
+    expect(countsA.capsules).toBe(1);
+    expect(countsB.capsules).toBe(0);
+
+    // Verify EXPLAIN QUERY PLAN for every D1 quota query has ZERO full table scans!
+    const queries: ReadonlyArray<{ label: string; sql: string; bindings: unknown[] }> = [
+      {
+        label: "capsules quota",
+        sql: `select count(*) as count from (
+          select id from capsules where status <> 'destroyed' and space_id in (select id from workspaces where owner_user_id = ?) and (owner_account_id is null or owner_account_id = ?)
+          union
+          select c.id from capsule_ownership_transfers t join capsules c on c.id = t.capsule_id where t.to_account_id = ? and t.state = 'accepted' and c.owner_account_id = ? and c.status <> 'destroyed'
+        )`,
+        bindings: ["tsub_idx_a", "tsub_idx_a", "tsub_idx_a", "tsub_idx_a"],
+      },
+      {
+        label: "sources quota",
+        sql: `select count(*) as count from sources where status <> 'disabled' and json_extract(record_json, '$.retiringAt') is null and space_id in (select id from workspaces where owner_user_id = ?)`,
+        bindings: ["tsub_idx_a"],
+      },
+      {
+        label: "connections quota",
+        sql: `select count(*) as count from (
+          select id from connections where status <> 'revoked' and coalesce(json_extract(connection_json, '$.scope'), '') <> 'operator' and owner_account_id = ?
+          union
+          select id from connections where status <> 'revoked' and coalesce(json_extract(connection_json, '$.scope'), '') <> 'operator' and space_id in (select id from workspaces where owner_user_id = ?)
+        )`,
+        bindings: ["tsub_idx_a", "tsub_idx_a"],
+      },
+      {
+        label: "runs quota",
+        sql: `select count(*) as count from runs where space_id in (select id from workspaces where owner_user_id = ?)`,
+        bindings: ["tsub_idx_a"],
+      },
+    ];
+
+    for (const q of queries) {
+      const plan = await db
+        .prepare(`EXPLAIN QUERY PLAN ${q.sql}`)
+        .bind(...q.bindings)
+        .all<{ detail: string }>();
+      const details = (plan.results ?? []).map((r) => r.detail).join("\n");
+      expect(details).not.toMatch(/\bSCAN\s+(capsules|sources|connections|runs|workspaces|capsule_ownership_transfers)\b/i);
+    }
+  });
+
+  test("[P1-1/P1-2] resolveStableSourceTag fails closed without scope, counts repeated & concurrent calls against durable quota across all routes, and resolves Smart HTTP in Worker with ZERO container spawns", async () => {
+    // 1. CloudflareContainerOpenTofuRunner.resolveStableSourceTag resolves Git Smart HTTP
+    //    pkt-line info/refs (including multi-byte UTF-8 non-ASCII refs & peeled annotated tags)
+    //    using ZERO RUNNER container bindings!
+    const textEncoder = new TextEncoder();
+    const pktLine = (payload: string): string =>
+      (textEncoder.encode(payload).byteLength + 4)
+        .toString(16)
+        .padStart(4, "0") + payload;
+    const tag100Commit = "1".repeat(40);
+    const nonAsciiBranchCommit = "4".repeat(40);
+    const tag200Obj = "2".repeat(40);
+    const tag200Peeled = "3".repeat(40);
+    const smartHttpBody =
+      pktLine("# service=git-upload-pack\n") +
+      "0000" +
+      pktLine(`${nonAsciiBranchCommit} refs/heads/日本語\0multi_ack thin-pack\n`) +
+      pktLine(`${nonAsciiBranchCommit} refs/heads/feat/🚀\n`) +
+      pktLine(`${tag100Commit} refs/tags/v1.0.0\n`) +
+      pktLine(`${tag200Obj} refs/tags/v2.0.0\n`) +
+      pktLine(`${tag200Peeled} refs/tags/v2.0.0^{}\n`) +
+      "0000";
+
+    const fetchedUrls: string[] = [];
+    const workerRunner = new CloudflareContainerOpenTofuRunner(
+      // Deliberately omit `RUNNER` binding: proves ZERO container calls happen!
+      { TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS: "10000" } as unknown as CloudflareWorkerEnv,
+      {
+        fetchImpl: async (input) => {
+          const url = String(input);
+          fetchedUrls.push(url);
+          if (url === "https://git.example/org/app.git/info/refs?service=git-upload-pack") {
+            return new Response(smartHttpBody, {
+              status: 200,
+              headers: {
+                "content-type": "application/x-git-upload-pack-advertisement",
+              },
+            });
+          }
+          if (url === "https://git.example/org/redirect-evil.git/info/refs?service=git-upload-pack") {
+            return new Response(null, {
+              status: 302,
+              headers: { location: "https://127.0.0.1/internal/info/refs" },
+            });
+          }
+          return new Response("not found", { status: 404 });
+        },
+      },
+    );
+
+    const smartResolved = await workerRunner.resolveStableSourceTag({
+      runId: "source_tag_worker_1",
+      url: "https://git.example/org/app.git",
+    });
+    expect(smartResolved).toEqual({ tag: "v2.0.0", commit: tag200Peeled });
+    expect(fetchedUrls).toEqual([
+      "https://git.example/org/app.git/info/refs?service=git-upload-pack",
+    ]);
+    await expect(
+      workerRunner.resolveStableSourceTag({
+        runId: "source_tag_worker_ssrf",
+        url: "https://git.example/org/redirect-evil.git",
+      }),
+    ).rejects.toThrow(/public HTTPS Git URL/i);
+    await expect(
+      workerRunner.resolveStableSourceTag({
+        runId: "source_tag_worker_dotless",
+        url: "https://intranet/org/app.git",
+      }),
+    ).rejects.toThrow(/public HTTPS Git URL/i);
+
+    // 2. OpenTofuController.resolveStableSourceTag fails closed without scope when quota enabled,
+    //    and durably persists executions so repeated + concurrent calls hit maxConcurrent / maxPerDay
+    //    across ALL routes (account GET, workspace POST, internal POST, and workspace-less accounts).
+    let releaseFirstCall: (() => void) | undefined;
+    let callCount = 0;
+    const controlledRunner: OpenTofuRunner = {
+      async plan() {
+        throw new Error("unused");
+      },
+      async apply() {
+        throw new Error("unused");
+      },
+      async destroy() {
+        throw new Error("unused");
+      },
+      async syncSource() {
+        throw new Error("unused");
+      },
+      async resolveStableSourceTag() {
+        callCount += 1;
+        if (callCount === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstCall = resolve;
+          });
+        }
+        return { tag: "v1.0.0", commit: "a".repeat(40) };
+      },
+    };
+
+    const store = new InMemoryOpenTofuControlStore();
+    const coreService = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+        [RUN_QUOTA_MAX_CONCURRENT_ENV]: "1",
+        [RUN_QUOTA_MAX_PER_DAY_ENV]: "2",
+      },
+      opentofuControlStore: store,
+      opentofuRunner: controlledRunner,
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+    });
+    const ws = await coreService.operations.workspaces.createWorkspace({
+      handle: "tag-quota-owner",
+      displayName: "Tag Quota Owner",
+      type: "personal",
+      ownerUserId: "tsub_tag_owner",
+      accountId: "tsub_tag_owner",
+    });
+
+    // [P1-1] Unscoped direct call fails closed when run count quota is active
+    await expect(
+      coreService.operations.resolveStableSourceTag(
+        "https://github.com/example/app.git",
+      ),
+    ).rejects.toThrow(/scope is required/i);
+
+    // [P1-2] Concurrent call #2 is blocked (429 run_quota_concurrency_exceeded) while #1 is in-flight
+    const firstPromise = coreService.operations.resolveStableSourceTag(
+      "https://github.com/example/app.git",
+      { accountId: "tsub_tag_owner" },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expect(
+      coreService.operations.resolveStableSourceTag(
+        "https://github.com/example/app.git",
+        { workspaceId: ws.id, accountId: "tsub_tag_owner" },
+      ),
+    ).rejects.toMatchObject({ quotaCode: "run_quota_concurrency_exceeded" });
+    releaseFirstCall!();
+    expect(await firstPromise).toEqual({ tag: "v1.0.0", commit: "a".repeat(40) });
+
+    // Call #2 via POST /api/v1/workspaces/{workspaceId}/source-ref-resolutions/stable-semver succeeds (2 / 2 daily)
+    const accountsStore = new InMemoryAccountsStore();
+    const wsRouteRes1 = await handleAuthenticatedControlRoute({
+      request: new Request(
+        `https://app.takosumi.test/api/v1/workspaces/${ws.id}/source-ref-resolutions/stable-semver`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ url: "https://github.com/example/app.git" }),
+        },
+      ),
+      url: new URL(
+        `https://app.takosumi.test/api/v1/workspaces/${ws.id}/source-ref-resolutions/stable-semver`,
+      ),
+      requestId: "req_ws_tag_1",
+      store: accountsStore,
+      operations: coreService.operations,
+      subject: "tsub_tag_owner",
+      credential: "session",
+    });
+    expect(wsRouteRes1?.status).toBe(200);
+
+    // Call #3 via workspace control route AND internal route BOTH hit 429 (run_quota_daily_exceeded: 2 / 2)
+    const wsRouteRes2 = await handleAuthenticatedControlRoute({
+      request: new Request(
+        `https://app.takosumi.test/api/v1/workspaces/${ws.id}/source-ref-resolutions/stable-semver`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ url: "https://github.com/example/app.git" }),
+        },
+      ),
+      url: new URL(
+        `https://app.takosumi.test/api/v1/workspaces/${ws.id}/source-ref-resolutions/stable-semver`,
+      ),
+      requestId: "req_ws_tag_2",
+      store: accountsStore,
+      operations: coreService.operations,
+      subject: "tsub_tag_owner",
+      credential: "session",
+    });
+    expect(wsRouteRes2?.status).toBe(429);
+
+    const internalRes = await coreService.app.request(
+      `https://internal.takosumi.test/internal/v1/workspaces/${ws.id}/source-ref-resolutions/stable-semver`,
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-control-token",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ url: "https://github.com/example/app.git" }),
+      },
+    );
+    expect(internalRes.status).toBe(429);
+
+    // Workspace-less account also cannot exceed maxPerDay (2 / 2)
+    await coreService.operations.resolveStableSourceTag(
+      "https://github.com/example/app.git",
+      { accountId: "tsub_no_workspace" },
+    );
+    await coreService.operations.resolveStableSourceTag(
+      "https://github.com/example/app.git",
+      { accountId: "tsub_no_workspace" },
+    );
+    await expect(
+      coreService.operations.resolveStableSourceTag(
+        "https://github.com/example/app.git",
+        { accountId: "tsub_no_workspace" },
+      ),
+    ).rejects.toMatchObject({ quotaCode: "run_quota_daily_exceeded" });
+  });
+});

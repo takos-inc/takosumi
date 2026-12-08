@@ -320,9 +320,29 @@ export interface UsageEvent {
   readonly createdAt: string;
 }
 
+export interface RunQuotaUsageSummary {
+  readonly active: number;
+  readonly maxConcurrent?: number;
+  readonly usedToday: number;
+  readonly maxPerDay?: number;
+  readonly usedMonth: number;
+  readonly maxPerMonth?: number;
+  readonly maxDurationMs?: number;
+  readonly disableAutoSync?: boolean;
+  readonly resources?: {
+    readonly capsules: number;
+    readonly maxCapsules?: number;
+    readonly sources: number;
+    readonly maxSources?: number;
+    readonly connections: number;
+    readonly maxConnections?: number;
+  };
+}
+
 export interface UsageEventsPage {
   readonly usageEvents: readonly UsageEvent[];
   readonly nextCursor?: string;
+  readonly runQuota?: RunQuotaUsageSummary;
 }
 
 export interface WorkspaceBilling {
@@ -826,6 +846,7 @@ export async function listWorkspaceUsagePage(
     ...(typeof body.nextCursor === "string" && body.nextCursor !== ""
       ? { nextCursor: body.nextCursor }
       : {}),
+    ...(body.runQuota ? { runQuota: body.runQuota } : {}),
   };
 }
 
@@ -3286,15 +3307,90 @@ export interface ConnectionOAuthSetup {
   readonly setupFields?: readonly { readonly key: string; readonly envName: string }[];
 }
 
+export interface TakoformV1PresetHost {
+  readonly id: string;
+  readonly label: string;
+  readonly labels?: Readonly<Record<string, string>>;
+  readonly endpoint: string;
+  readonly defaultAllowanceLimit?: string;
+  readonly defaultAllowanceWindow?: "utc-month" | "standing";
+}
+
+export interface TakoformV1DirectLoginCatalog {
+  readonly enabled: boolean;
+  readonly recipeId: string;
+  readonly authMode: string;
+  readonly providerSources: readonly string[];
+  readonly presets: readonly TakoformV1PresetHost[];
+}
+
+export interface TakoformV1DirectLoginStartResponse {
+  readonly state: string;
+  readonly userCode: string;
+  readonly verificationUrl: string;
+  readonly expiresAt: string;
+  readonly pollIntervalSeconds: number;
+  readonly hostName?: string;
+}
+
+export type TakoformV1DirectLoginPollResponse =
+  | { readonly status: "pending" }
+  | { readonly status: "denied" }
+  | { readonly status: "expired" }
+  | {
+      readonly status: "approved";
+      readonly connection: ProviderConnection;
+      readonly allowanceId?: string;
+    };
+
 export async function connectionSetupCatalog(): Promise<{
   readonly recipes: readonly CredentialRecipe[];
   readonly oauthHelpers: readonly ConnectionOAuthSetup[];
+  readonly takoformV1DirectLogin?: TakoformV1DirectLoginCatalog;
 }> {
   const body = await controlFetch<{
     recipes?: readonly CredentialRecipe[];
     oauthHelpers?: readonly ConnectionOAuthSetup[];
+    takoformV1DirectLogin?: TakoformV1DirectLoginCatalog;
   }>(`${BASE}/credential-recipes`);
-  return { recipes: body.recipes ?? [], oauthHelpers: body.oauthHelpers ?? [] };
+  return {
+    recipes: body.recipes ?? [],
+    oauthHelpers: body.oauthHelpers ?? [],
+    ...(body.takoformV1DirectLogin
+      ? { takoformV1DirectLogin: body.takoformV1DirectLogin }
+      : {}),
+  };
+}
+
+export async function startTakoformV1DirectLogin(input: {
+  readonly workspaceId?: string;
+  readonly presetId?: string;
+  readonly endpoint?: string;
+  readonly provider?: string;
+  readonly displayName?: string;
+  readonly allowanceLimit?: string;
+}): Promise<TakoformV1DirectLoginStartResponse> {
+  return await controlFetch<TakoformV1DirectLoginStartResponse>(
+    `${BASE}/connections/takoform-v1/login/start`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function pollTakoformV1DirectLogin(
+  state: string,
+  signal?: AbortSignal,
+): Promise<TakoformV1DirectLoginPollResponse> {
+  return await controlFetch<TakoformV1DirectLoginPollResponse>(
+    `${BASE}/connections/takoform-v1/login/poll`,
+    {
+      method: "POST",
+      body: JSON.stringify({ state }),
+      signal,
+    },
+  );
 }
 
 // ===========================================================================
@@ -3702,7 +3798,11 @@ export async function listPersonalUsagePage(workspaceId?: string, options: { rea
   // Kept as a positional compatibility argument for existing views only.
   void workspaceId;
   const body = await controlFetch<UsageEventsPage>(`${BASE}/usage${query({ cursor: options.cursor, limit: options.limit })}`, { signal: options.signal });
-  return { usageEvents: body.usageEvents ?? [], ...(body.nextCursor ? { nextCursor: body.nextCursor } : {}) };
+  return {
+    usageEvents: body.usageEvents ?? [],
+    ...(body.nextCursor ? { nextCursor: body.nextCursor } : {}),
+    ...(body.runQuota ? { runQuota: body.runQuota } : {}),
+  };
 }
 
 /** The app-authorized label projection never carries credential/owner metadata. */

@@ -1,0 +1,130 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { ControlApiError } from "../../../../../../dashboard/src/lib/control-api-error.ts";
+import { friendlyError } from "../../../../../../dashboard/src/lib/error-copy.ts";
+import { setLocale, t } from "../../../../../../dashboard/src/i18n/index.ts";
+
+const dashboardRoot = resolve(
+  import.meta.dir,
+  "../../../../../../dashboard/src",
+);
+
+function readDashboard(path: string): string {
+  return readFileSync(resolve(dashboardRoot, path), "utf8");
+}
+
+describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch polish", () => {
+  test("friendlyError maps all 6 free-tier quota error codes and auto_sync_disabled in JA and EN", () => {
+    const quotaCodes = [
+      "run_quota_concurrency_exceeded",
+      "run_quota_daily_exceeded",
+      "run_quota_monthly_exceeded",
+      "free_quota_capsules_exceeded",
+      "free_quota_sources_exceeded",
+      "free_quota_connections_exceeded",
+    ] as const;
+
+    for (const loc of ["ja", "en"] as const) {
+      setLocale(loc);
+      for (const code of quotaCodes) {
+        const result = friendlyError(new ControlApiError(429, code, "raw"), t);
+        expect(result.message).toBeTruthy();
+        expect(result.message).not.toBe("raw");
+        expect(result.message).not.toContain(code);
+      }
+      const autoSyncResult = friendlyError(
+        new ControlApiError(403, "permission_denied", "raw", {
+          error: { details: { reason: "auto_sync_disabled" } },
+        }),
+        t,
+      );
+      expect(autoSyncResult.message).toBeTruthy();
+      expect(autoSyncResult.message).not.toBe("raw");
+      expect(autoSyncResult.message).not.toContain("auto_sync_disabled");
+    }
+    setLocale("ja");
+  });
+
+  test("ConnectionCreateForm wires vendor-neutral Takoform v1 Direct Login with HTTPS popup hardening", () => {
+    const form = readDashboard(
+      "views/workspace/connections/ConnectionCreateForm.tsx",
+    );
+    expect(form).toContain("startTakoformV1DirectLogin");
+    expect(form).toContain("pollTakoformV1DirectLogin");
+    expect(form).toContain("directLoginCatalog");
+    expect(form).toContain("directLoginPending");
+    expect(form).toContain("verificationUrl");
+    expect(form).toContain("parseHttpsVerificationUrl");
+    expect(form).toContain("popup.opener = null");
+    expect(form).toContain("popup.location.replace(verifiedUrl)");
+    expect(form).toContain('.replace(/\\/+$/u, "")');
+    expect(form).toContain("userCode");
+    expect(form).toContain("conn.directLogin.openVerification");
+    expect(form).toContain("conn.directLogin.manual");
+    expect(form).not.toContain("api.takoserver.com");
+    expect(form).not.toContain("takoserver.com");
+  });
+
+  test("BillingTab renders free-tier Run quota usage readout only when limits exist", () => {
+    const billingTab = readDashboard("views/workspace/tabs/BillingTab.tsx");
+    expect(billingTab).toContain('data-testid="run-quota-summary"');
+    expect(billingTab).toContain("const hasAny =");
+    expect(billingTab).toContain("runQuota");
+    expect(billingTab).toContain("billing.quota.title");
+    expect(billingTab).toContain("billing.quota.today");
+    expect(billingTab).toContain("billing.quota.month");
+    expect(billingTab).toContain("billing.quota.active");
+  });
+
+  test("StoreBrowser and InstallView gate in_development listings while keeping source link", () => {
+    const storeBrowser = readDashboard("views/store/StoreBrowser.tsx");
+    const storeBrowserCss = readDashboard("views/store/StoreBrowser.css");
+    const installView = readDashboard("views/new/InstallView.tsx");
+    expect(storeBrowser).toContain('listing.badges?.includes("in_development")');
+    expect(storeBrowser).toContain('inDevelopment: { ja: "開発中", en: "In development" }');
+    expect(storeBrowser).toContain('data-testid="tcs-in-development"');
+    expect(storeBrowser).toContain('class="tcs-status-pill"');
+    expect(storeBrowser).toContain("disabled={disabled}");
+    expect(storeBrowser).toContain("disabled={disabled()}");
+    expect(storeBrowser).toContain('s("openRepo", props.locale)');
+    expect(storeBrowserCss).toContain(".tcs-status-pill");
+    expect(installView).toContain("listingInDevelopment");
+    expect(installView).toContain('badges?.includes("in_development")');
+    expect(installView).toContain('data-testid="install-in-development"');
+  });
+
+  test("stale tako0614/takosumi sample is removed and LegalView stays operator-neutral with dynamic operator metadata", () => {
+    const returnCtx = readDashboard("lib/install-return-context.ts");
+    const appList = readDashboard("views/apps/AppListView.tsx");
+    const installView = readDashboard("views/new/InstallView.tsx");
+    const legalView = readDashboard("views/legal/LegalView.tsx");
+    const ja = readDashboard("i18n/ja.ts");
+    const en = readDashboard("i18n/en.ts");
+
+    expect(returnCtx).not.toContain("STANDALONE_EXAMPLE_INSTALL");
+    expect(returnCtx).not.toContain("tako0614/takosumi");
+    expect(appList).not.toContain("STANDALONE_EXAMPLE_INSTALL");
+    expect(appList).toContain("PROVIDER_CONNECTIONS_PATH");
+    expect(appList).toContain('t("apps.start.optionConnect")');
+    expect(installView).not.toContain("STANDALONE_EXAMPLE_INSTALL");
+    expect(installView).toContain("PROVIDER_CONNECTIONS_PATH");
+    expect(installView).toContain('t("installStore.connectFirst")');
+
+    // OSS LegalView must stay operator-neutral (no hardcoded Takos Inc. / support@takos.jp)
+    // and read optional operator legal info from runtime capabilities.
+    expect(legalView).toContain("legal-section");
+    expect(legalView).toContain("runtimeOperatorLegal");
+    expect(legalView).not.toContain("Takos Inc.");
+    expect(legalView).not.toContain("support@takos.jp");
+    expect(legalView).toContain("Google");
+    expect(legalView).toContain("encrypted at rest");
+    expect(legalView).toContain("OSS Takosumi does not process payments");
+
+    // Rolling 24h / 30d quota error copy (not fixed calendar reset wording).
+    expect(ja).toContain("直近24時間");
+    expect(ja).toContain("直近30日間");
+    expect(en).toContain("rolling 24-hour");
+    expect(en).toContain("rolling 30-day");
+  });
+});

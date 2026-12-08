@@ -12,7 +12,14 @@ export async function handleUsage(ctx: ControlDispatchContext, segments: readonl
   if (!ctx.operations.accountResources) return controlPlaneUnavailable();
   try {
     const result = await ctx.operations.accountResources.listUsage(ctx.session.subject, page.params);
-    return json({ usageEvents: result.items, ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}) });
+    const runQuota = ctx.operations.getRunQuotaStatus
+      ? await ctx.operations.getRunQuotaStatus({ accountId: ctx.session.subject })
+      : undefined;
+    return json({
+      usageEvents: result.items,
+      ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
+      ...(runQuota ? { runQuota } : {}),
+    });
   } catch (error) {
     // Additive route remains closed until the v77 physical payer column exists.
     if (error instanceof Error && /(?:no such column|column .* does not exist).*payer_account_id|payer_account_id.*does not exist/iu.test(error.message)) return controlPlaneUnavailable();

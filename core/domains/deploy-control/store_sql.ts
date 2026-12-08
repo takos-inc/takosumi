@@ -10,6 +10,11 @@ import {
   type RevokeConnectionIfUnchangedInput,
 } from "../connections/store.ts";
 import type { StoredSecretBlob } from "../../shared/sealed-material.ts";
+import type {
+  FreeTierResourceCounts,
+  RunQuotaCountWindow,
+  RunQuotaUsageCounts,
+} from "./run_quota.ts";
 import {
   projectRunTransitionHeartbeat,
   runTransitionHeartbeatColumns,
@@ -10372,6 +10377,125 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
       )
       .limit(Math.floor(limit));
     return rows.map(({ sourceJson }) => parseJson(sourceJson) as StoredSource);
+  }
+
+  async #resolveQuotaOwnerId(
+    workspaceId: string | undefined,
+    ownerAccountId: string | undefined,
+  ): Promise<string | undefined> {
+    if (ownerAccountId?.trim()) return ownerAccountId.trim();
+    if (!workspaceId) return undefined;
+    const workspace = await this.getWorkspace(workspaceId);
+    return workspace?.ownerUserId;
+  }
+
+  async countWorkspaceRunQuotaUsage(
+    workspaceId: string,
+    windows: RunQuotaCountWindow,
+  ): Promise<RunQuotaUsageCounts> {
+    const ownerId = await this.#resolveQuotaOwnerId(workspaceId, undefined);
+    const createdAtMs = pgRunCreatedAtMillisOrder();
+    const scopeWhere = ownerId
+      ? sql`(${pgSchema.runs.workspaceId} = ${workspaceId} or ${pgSchema.runs.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${ownerId}))`
+      : eq(pgSchema.runs.workspaceId, workspaceId);
+    const [row] = await this.#db
+      .select({
+        active: sql<number>`coalesce(sum(case when ${pgSchema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)::int`,
+        lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} then 1 else 0 end), 0)::int`,
+        lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} then 1 else 0 end), 0)::int`,
+      })
+      .from(pgSchema.runs)
+      .where(scopeWhere);
+    return {
+      active: Number(row?.active ?? 0),
+      lastDay: Number(row?.lastDay ?? 0),
+      lastMonth: Number(row?.lastMonth ?? 0),
+    };
+  }
+
+  async countAccountRunQuotaUsage(
+    accountId: string,
+    windows: RunQuotaCountWindow,
+  ): Promise<RunQuotaUsageCounts> {
+    const createdAtMs = pgRunCreatedAtMillisOrder();
+    const [row] = await this.#db
+      .select({
+        active: sql<number>`coalesce(sum(case when ${pgSchema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)::int`,
+        lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} then 1 else 0 end), 0)::int`,
+        lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} then 1 else 0 end), 0)::int`,
+      })
+      .from(pgSchema.runs)
+      .where(
+        sql`${pgSchema.runs.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${accountId})`,
+      );
+    return {
+      active: Number(row?.active ?? 0),
+      lastDay: Number(row?.lastDay ?? 0),
+      lastMonth: Number(row?.lastMonth ?? 0),
+    };
+  }
+
+  async countFreeTierResources(input: {
+    readonly workspaceId?: string;
+    readonly ownerAccountId?: string;
+  }): Promise<FreeTierResourceCounts> {
+    const ownerId = await this.#resolveQuotaOwnerId(
+      input.workspaceId,
+      input.ownerAccountId,
+    );
+    const workspaceId = input.workspaceId;
+    if (!ownerId && !workspaceId) {
+      return { capsules: 0, sources: 0, connections: 0 };
+    }
+    const capsuleScope =
+      ownerId && workspaceId
+        ? sql`(${pgSchema.capsules.ownerAccountId} = ${ownerId} or ${pgSchema.capsules.workspaceId} = ${workspaceId} or ${pgSchema.capsules.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${ownerId}))`
+        : ownerId
+          ? sql`(${pgSchema.capsules.ownerAccountId} = ${ownerId} or ${pgSchema.capsules.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${ownerId}))`
+          : eq(pgSchema.capsules.workspaceId, workspaceId!);
+    const sourceScope =
+      ownerId && workspaceId
+        ? sql`(${pgSchema.sources.workspaceId} = ${workspaceId} or ${pgSchema.sources.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${ownerId}))`
+        : ownerId
+          ? sql`${pgSchema.sources.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${ownerId})`
+          : eq(pgSchema.sources.workspaceId, workspaceId!);
+    const connectionScope =
+      ownerId && workspaceId
+        ? sql`(${pgSchema.connections.ownerAccountId} = ${ownerId} or ${pgSchema.connections.workspaceId} = ${workspaceId} or ${pgSchema.connections.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${ownerId}))`
+        : ownerId
+          ? sql`(${pgSchema.connections.ownerAccountId} = ${ownerId} or ${pgSchema.connections.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${ownerId}))`
+          : eq(pgSchema.connections.workspaceId, workspaceId!);
+    const [[capsuleRow], [sourceRow], [connectionRow]] = await Promise.all([
+      this.#db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(pgSchema.capsules)
+        .where(and(sql`${pgSchema.capsules.status} <> 'destroyed'`, capsuleScope)),
+      this.#db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(pgSchema.sources)
+        .where(
+          and(
+            sql`${pgSchema.sources.status} <> 'disabled'`,
+            sql`${pgSchema.sources.sourceJson} ->> 'retiringAt' is null`,
+            sourceScope,
+          ),
+        ),
+      this.#db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(pgSchema.connections)
+        .where(
+          and(
+            sql`${pgSchema.connections.status} <> 'revoked'`,
+            sql`coalesce(${pgSchema.connections.connectionJson} ->> 'scope', '') <> 'operator'`,
+            connectionScope,
+          ),
+        ),
+    ]);
+    return {
+      capsules: Number(capsuleRow?.count ?? 0),
+      sources: Number(sourceRow?.count ?? 0),
+      connections: Number(connectionRow?.count ?? 0),
+    };
   }
 
   async listSourcesPage(

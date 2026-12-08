@@ -10,11 +10,17 @@ import type {
   CapsuleModuleVariableMaterializer,
 } from "../../core/domains/deploy-control/module_variable_materializer.ts";
 import {
+  assertHostNotBlocked,
+  BlockedHostError,
+} from "../../contract/reference/host-blocklist.ts";
+import {
   accountsOidcModuleVariableProfile,
+  type RepositoryAccountsOidcEndpointBackedProfile,
   type RepositoryAccountsOidcModuleVariableProfile,
 } from "../../contract/reviewed-install-oidc-projection.ts";
 import {
   deriveCapsulePublicOidcClientIdentity,
+  deriveCapsulePublicOidcOwnerSubject,
   derivePublicOidcClientId,
   registerCapsulePublicOidcClient,
   validateCapsulePublicOidcClientRegistration,
@@ -103,7 +109,6 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
     }
     const exact = exactRepositoryProfile(resolvedProfile, currentConfig);
     assertExactMaterializerInputVariables(call.variables, exact);
-    const publicOrigin = exactPublicOrigin(call.variables, exact);
     const installingPrincipalId = currentCapsule.installingPrincipalId;
     if (
       typeof installingPrincipalId !== "string" ||
@@ -121,8 +126,11 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
       grant.issuerUrlVariable !== exact.issuerUrlVariable ||
       grant.accountsUrlVariable !== exact.accountsUrlVariable ||
       grant.clientIdVariable !== exact.clientIdVariable ||
-      grant.redirectUriVariable !== exact.redirectUriVariable ||
-      grant.ownerSubjectVariable !== exact.ownerSubjectVariable
+      grant.redirectUriVariable !==
+        (exact.originSource === "variable" ? exact.redirectUriVariable : undefined) ||
+      grant.ownerSubjectVariable !== exact.ownerSubjectVariable ||
+      grant.originOutput !==
+        (exact.originSource === "output" ? exact.originOutput : undefined)
     ) {
       invalid("Accounts OIDC module-variable grant is not exact");
     }
@@ -147,6 +155,82 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
         currentCapsule.id,
       ],
     );
+    if (exact.originSource === "output") {
+      const ownerSubject = await deriveCapsulePublicOidcOwnerSubject({
+        capsule: currentCapsule,
+        installingPrincipalId: installingPrincipalId as TakosumiSubject,
+        clientId,
+        pairwiseSubjectSecret,
+      });
+      const digest = await stableJsonDigest({
+        contract: exact.source,
+        originSource: "output",
+        originOutput: exact.originOutput,
+        workspaceId: currentCapsule.workspaceId,
+        capsuleId: currentCapsule.id,
+        capsuleName: currentCapsule.name,
+        capsuleExecutionAuthorityEpoch,
+        installConfigId: currentConfig.id,
+        installConfigUpdatedAt: currentConfig.updatedAt,
+        installingPrincipalId,
+        profile: exact,
+        issuer,
+        clientId,
+        ownerSubject,
+        callbackPath,
+        scopes,
+        sourceSnapshotId: currentConfig.internal!.sourceSnapshotId,
+        repositoryInstallUxDigest: currentConfig.internal!.repositoryInstallUxDigest,
+      });
+      if (call.expectedDigest !== undefined && call.expectedDigest !== digest) {
+        invalid(
+          "Accounts OIDC module-variable materialization changed since Plan",
+        );
+      }
+      const variables = {
+        ...(exact.accountsUrlVariable !== undefined
+          ? { [exact.accountsUrlVariable]: issuer }
+          : {}),
+        [exact.issuerUrlVariable]: issuer,
+        [exact.clientIdVariable]: clientId,
+        [exact.ownerSubjectVariable]: ownerSubject,
+      };
+      if (call.phase !== "plan") {
+        assertExactPlannedVariables(call.plannedVariables, variables);
+      }
+      // Validate read-only client/capsule collision invariants before Apply.
+      // Registration itself happens in `syncAfterApply` once Apply commits the
+      // public HTTPS origin named by `exact.originOutput`.
+      const [existingForCapsule, existingForClient] = await Promise.all([
+        input.accounts.findOidcClientForCapsule(currentCapsule.id),
+        input.accounts.findOidcClient(clientId),
+      ]);
+      if (existingForCapsule && existingForCapsule.clientId !== clientId) {
+        invalid("Capsule is already bound to another OIDC client");
+      }
+      if (existingForClient && existingForClient.capsuleId !== currentCapsule.id) {
+        invalid("OIDC client is already bound to another Capsule");
+      }
+      if (Boolean(existingForCapsule) !== Boolean(existingForClient)) {
+        invalid("current Accounts OIDC client indexes drifted");
+      }
+      if (
+        existingForClient &&
+        (existingForClient.namespacePath !== "identity.oidc" ||
+          existingForClient.issuerUrl !== issuer ||
+          existingForClient.subjectMode !== "pairwise" ||
+          existingForClient.tokenEndpointAuthMethod !== "none" ||
+          existingForClient.clientSecretHash !== undefined)
+      ) {
+        invalid("current Accounts OIDC client metadata drift is not allowed");
+      }
+      return {
+        digest,
+        variables,
+      } satisfies CapsuleModuleVariableMaterialization;
+    }
+
+    const publicOrigin = exactPublicOrigin(call.variables, exact);
     const derived = await deriveCapsulePublicOidcClientIdentity({
       capsule: currentCapsule,
       installingPrincipalId: installingPrincipalId as TakosumiSubject,
@@ -229,6 +313,87 @@ export function createTakosumiAccountsOidcModuleVariableMaterializer(input: {
 
   return {
     materialize,
+    async syncAfterApply(call) {
+      if (call.capsule.status !== "active") {
+        invalid("Accounts OIDC post-Apply sync requires an active Capsule");
+      }
+      const current = await materialize({ ...call, phase: "apply_check" });
+      const currentCapsule = await input.control.getCapsule(call.capsule.id);
+      if (!sameCapsuleAuthority(currentCapsule, call.capsule)) {
+        invalid("Accounts OIDC module-variable Capsule is not current");
+      }
+      const currentConfig = await input.control.getInstallConfig(
+        currentCapsule.installConfigId,
+      );
+      if (!currentConfig) {
+        invalid("Accounts OIDC module-variable InstallConfig is not current");
+      }
+      const resolvedProfile = accountsOidcModuleVariableProfile(currentConfig);
+      if (!current || !resolvedProfile) {
+        invalid("Accounts OIDC post-Apply sync authority is missing");
+      }
+      if (resolvedProfile.originSource !== "output") {
+        return;
+      }
+      const exact = exactRepositoryProfile(resolvedProfile, currentConfig);
+      if (exact.originSource !== "output") return;
+      const rawOrigin = call.outputs[exact.originOutput];
+      if (typeof rawOrigin !== "string" || rawOrigin.trim().length === 0) {
+        invalid(
+          `Accounts OIDC origin output ${exact.originOutput} is missing or invalid`,
+        );
+      }
+      const publicOrigin = exactPublicOutputHttpsOrigin(rawOrigin);
+      const installingPrincipalId = currentCapsule.installingPrincipalId;
+      if (
+        typeof installingPrincipalId !== "string" ||
+        !SUBJECT.test(installingPrincipalId)
+      ) {
+        invalid("Accounts OIDC module-variable installing Principal is missing");
+      }
+      const clientId = current.variables[exact.clientIdVariable];
+      const issuer = current.variables[exact.issuerUrlVariable];
+      const ownerSubject = current.variables[exact.ownerSubjectVariable];
+      if (
+        typeof clientId !== "string" ||
+        clientId.length === 0 ||
+        typeof issuer !== "string" ||
+        issuer.length === 0 ||
+        typeof ownerSubject !== "string" ||
+        ownerSubject.length === 0
+      ) {
+        invalid("Accounts OIDC post-Apply sync identity is invalid");
+      }
+      const capsuleExecutionAuthorityEpoch = exactExecutionAuthorityEpoch(
+        call.capsuleExecutionAuthorityEpoch,
+      );
+      const activationDigest = await oidcClientActivationDigest({
+        scopeRef: capsuleScopeRef(currentCapsule),
+        capsuleId: currentCapsule.id,
+        executionAuthorityEpoch: capsuleExecutionAuthorityEpoch,
+        installConfig: currentConfig,
+      });
+      const registered = await registerCapsulePublicOidcClient({
+        accounts: input.accounts,
+        capsule: currentCapsule,
+        installingPrincipalId: installingPrincipalId as TakosumiSubject,
+        issuer,
+        publicOrigin,
+        callbackPath: exact.callbackPath,
+        scopes: exact.scopes,
+        clientId,
+        activationDigest,
+        pairwiseSubjectSecret,
+        allowRedirectUriUpdate: true,
+        clock,
+      });
+      if (
+        registered.clientId !== clientId ||
+        registered.ownerSubject !== ownerSubject
+      ) {
+        invalid("Accounts OIDC registration differs from the reviewed Plan");
+      }
+    },
     async retire(call) {
       if (call.capsule.status !== "destroyed") {
         invalid(
@@ -317,7 +482,7 @@ function exactRepositoryProfile(
 
 function exactPublicOrigin(
   variables: Readonly<Record<string, unknown>>,
-  profile: ExactAccountsOidcModuleVariableProfile,
+  profile: RepositoryAccountsOidcEndpointBackedProfile,
 ): string {
   const reviewed = variables[profile.publicUrlVariable];
   if (typeof reviewed !== "string" || reviewed.length === 0) {
@@ -331,11 +496,44 @@ function assertExactMaterializerInputVariables(
   profile: ExactAccountsOidcModuleVariableProfile,
 ): void {
   const names = Object.keys(variables);
+  if (profile.originSource === "output") {
+    if (names.length !== 0) {
+      invalid(
+        "Accounts OIDC output-backed materializer accepts no pre-Apply URL input",
+      );
+    }
+    return;
+  }
   if (names.length !== 1 || names[0] !== profile.publicUrlVariable) {
     invalid(
       "Accounts OIDC materializer requires only the reviewed public URL input",
     );
   }
+}
+
+function exactPublicOutputHttpsOrigin(value: string): string {
+  const trimmed = value.trim().replace(/\/$/u, "");
+  const origin = exactHttpsOrigin(trimmed);
+  const host = new URL(origin).hostname.toLowerCase();
+  if (
+    !host.includes(".") ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".home.arpa")
+  ) {
+    invalid("Accounts OIDC origin output must be a public HTTPS host");
+  }
+  try {
+    assertHostNotBlocked(host, "Accounts OIDC origin output");
+  } catch (error) {
+    if (error instanceof BlockedHostError) {
+      invalid("Accounts OIDC origin output must be a public HTTPS host");
+    }
+    throw error;
+  }
+  return origin;
 }
 
 function exactHttpsOrigin(value: string): string {
@@ -364,10 +562,12 @@ function exactCallbackPath(value: string): string {
   if (
     !value.startsWith("/") ||
     value.startsWith("//") ||
+    value.includes("\\") ||
     value.includes("?") ||
     value.includes("#") ||
     value.length > 512 ||
-    /[\u0000-\u001f\u007f]/u.test(value)
+    /[\u0000-\u001f\u007f]/u.test(value) ||
+    value.split("/").some((segment) => segment === "." || segment === "..")
   ) {
     invalid("Accounts OIDC callback path is invalid");
   }

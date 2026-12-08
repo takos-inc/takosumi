@@ -141,6 +141,7 @@ import {
 import {
   createTakosumiProductCapabilities,
   createTakosumiWellKnownDocument,
+  normalizeOperatorLegalInfoFromEnv,
 } from "takosumi-contract/capabilities";
 import {
   API_V1_PREFIX,
@@ -1266,10 +1267,16 @@ function platformDiscoveryOptions(
   const storeEndpoint = normalizePublicStoreEndpoint(env.TAKOSUMI_TCS_STORE_URL);
   const sharedDashboardSession = sharedDashboardSessionEnabled(origin, env);
   const oidcIssuer = env.TAKOSUMI_ACCOUNTS_ISSUER?.trim() || undefined;
+  const legal = normalizeOperatorLegalInfoFromEnv({
+    TAKOSUMI_OPERATOR_NAME: env.TAKOSUMI_OPERATOR_NAME,
+    TAKOSUMI_SUPPORT_EMAIL: env.TAKOSUMI_SUPPORT_EMAIL,
+    TAKOSUMI_SUPPORT_URL: env.TAKOSUMI_SUPPORT_URL,
+  });
   return {
     origin,
     ...(oidcIssuer ? { oidcIssuer } : {}),
     ...(mobileOidcClientId ? { mobileOidcClientId } : {}),
+    ...(legal ? { legal } : {}),
     identity: {
       external_oidc_login: accountsExternalLoginConfigured(env),
     },
@@ -5415,6 +5422,8 @@ export function scheduledSourcePollBatch(env: DeployControlEnv): number {
 }
 
 async function runScheduledSourcePoll(env: DeployControlEnv): Promise<void> {
+  const disableAutoSync = env.TAKOSUMI_FREE_DISABLE_AUTO_SYNC?.trim().toLowerCase();
+  if (disableAutoSync === "1" || disableAutoSync === "true") return;
   const operations = await deployControlSeam(env).operations();
   await pollAutoSyncSources(operations, scheduledSourcePollBatch(env));
 }

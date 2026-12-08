@@ -1,49 +1,43 @@
 # Takosumi Hosted pricing
 
-Takosumi Hosted と Takoserver のローンチ料金は税別 USD です。Free と月額プランの
-利用枠を、同じ Organization の残高から両製品で利用する方針です。
+`app.takosumi.com`（Takosumi Hosted）は**無料枠ローンチ**として提供しています。
+クレジットカードの登録は不要で、`app.takosumi.com` の無料 Run クォータと、
+Takoserver（`takoform.com/v1`）個人組織の毎月 `$1.50` 無料クレジットを組み合わせて
+利用できます。
 
-> **提供状態:** 以下は採用済みのローンチ料金です。共通ログイン、Workspace、課金の
-> 切り替えと staging 検証は進行中です。このページだけで利用可能とは判断せず、
-> 認証済みの料金表示と提供状態を確認してください。Container の価格 revision も
-> 有効化前であり、既存の利用に新単価を遡って適用しません。
+> **提供状態:** 現在は無料枠（Free）のみ提供中です。有料プラン、追加残高（top-up）、
+> 従量課金（on-demand）は後日提供予定であり、ローンチ時点ではクレジットカード等の
+> 決済情報を登録する必要はありません。上限到達時は実行が停止され、意図せず有料プランへ
+> 切り替わることはありません。
 
-## Plans and top-ups
+## Launch availability（無料枠）
 
-| プラン | 月額料金 | 毎月の利用枠 | カード |
-| --- | ---: | ---: | --- |
-| Free | `$0` | `$1.50` | 不要 |
-| `$10` plan | `$10` | `$20` | 必要 |
-| `$50` plan | `$50` | `$100` | 必要 |
+| プラン | 月額料金 | 利用枠・上限 | カード | 提供状態 |
+| --- | ---: | --- | --- | --- |
+| Free | `$0` | `app.takosumi.com` 無料 Run クォータ ＋ Takoserver 個人組織 `$1.50/月` 無料クレジット | 不要 | 提供中 |
+| 有料プラン | 後日案内 | 拡張クォータ・有料残高・top-up | 必要（開始後） | 後日提供予定 |
 
-利用枠は毎月リセットします。有料プランに Free の `$1.50` を加算しません。
-top-up は支払額と同額の残高を追加し、プランの利用枠を倍増する倍率は適用しません。
-有料プラン、top-up、on-demand の利用時に支払い方法を登録します。
+- `app.takosumi.com` では無料枠の公平利用のため、同時実行数・直近24時間・直近30日間の Run 上限、実行時間上限、およびアプリ／取得元／接続の無料枠上限を設定しています。現在の使用状況はダッシュボードの **アカウント → 利用状況** で確認できます。
+- Takoserver（`takoform.com/v1`）は個人組織に毎月 `$1.50` 相当の期限付き無料クレジットを付与します（翌月 UTC 1 日 00:00 に失効・リセット）。対応 OpenTofu / Terraform Provider は `takos-inc/edge` `1.0.0` および `takos-inc/takoform` `1.0.0` です。
 
 ## Account, Workspace and balance
 
-ローンチでは `auth.takos.jp` の共通アカウントで両製品へログインし、最初のログインで
-personal Workspace を用意します。チーム、請求、環境を分ける追加 Workspace も
-共通の Workspace と membership を使います。メールアドレスの一致だけで、他の
-Workspace の権限を得ることはありません。
+`app.takosumi.com` のアカウントでサインインし、Takoserver 等の Takoform v1 Host へは
+ダッシュボードの Direct Login からカード不要で接続できます。チームや環境を分ける
+Workspace や将来の有料プラン連携は、同一のアカウント・Organization モデルで段階的に
+提供します。メールアドレスの一致だけで他の Workspace の権限を得ることはありません。
 
-各 Workspace に紐づく Organization が支払い先を決めます。同じ Organization の
-Takosumi Hosted と Takoserver は一つの wallet を使い、製品ごとの二重残高を持ちません。
-利用量には発生元の Workspace と Resource を記録し、Workspace 別の内訳を表示します。
-Workspace を切り替えても、同じ Organization に属する残高や利用枠は増えません。
+## Usage prices（将来の有料プラン・従量課金方針）
 
-## Usage prices
-
-Cloudflare-backed の利用料金は、Takoserver が供給する versioned price revision の
-Cloudflare 従量単価の **3 倍**です。公開原価が変わっても、ブラウザがその場で料金を
-再計算することはありません。適用する revision、meter、単位、単価は認証済みの
-料金表示で確認してください。新しい revision は有効化後の利用に適用します。
+将来の有料プランおよび従量課金では、Cloudflare-backed の利用料金は Takoserver が供給する
+versioned price revision の Cloudflare 従量単価の **3 倍**とする方針です。公開原価が
+変わっても、ブラウザがその場で料金を再計算することはありません。
 
 供給側の料金定義は
-[Takoserver shared hosted pricing](https://github.com/tako0614/takoserver/blob/main/config/shared-hosted-pricing.json)
+[Takoserver shared hosted pricing](https://github.com/takos-inc/takoserver/blob/main/config/shared-hosted-pricing.json)
 が所有します。Takosumi Hosted はこの料金とプランの snapshot を表示し、別の価格表や
-商用 ledger を作りません。供給側の free tier は、上記の Free 利用枠とは別です。
-価格のない meter や未提供のサービスを、このページから有効とは扱いません。
+商用 ledger を作りません。価格のない meter や未提供の有料プランを、このページから
+有効とは扱いません。
 
 ### Container launch rates
 

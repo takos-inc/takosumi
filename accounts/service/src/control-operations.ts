@@ -134,6 +134,8 @@ import type {
   CapsuleInterfaceMaterializationRetryReceipt,
   RetryCapsuleInterfaceMaterializationFailureInput,
 } from "../../../core/domains/interfaces/materialization_intent_failures.ts";
+import type { TakoformV1DirectLoginService } from "../../../core/api/takoform_v1_direct_login.ts";
+import type { RunQuotaUsageSummary } from "../../../core/domains/deploy-control/run_quota.ts";
 
 interface CapsuleListPageParams extends PageParams {
   readonly includeDestroyed?: boolean;
@@ -562,6 +564,7 @@ export interface ControlPlaneOperations {
   ): Promise<readonly { readonly path: string; readonly text: string }[]>;
   resolveStableSourceTag(
     url: string,
+    scope?: { readonly accountId?: string; readonly workspaceId?: string },
   ): Promise<StableSourceTagResolutionResponse>;
   // --- Billing (§28) ---
   getWorkspaceBilling(workspaceId: string): Promise<{
@@ -577,6 +580,10 @@ export interface ControlPlaneOperations {
     readonly usageEvents: readonly UsageEvent[];
     readonly nextCursor?: string;
   }>;
+  getRunQuotaStatus?(scope: {
+    readonly workspaceId?: string;
+    readonly accountId?: string;
+  }): Promise<RunQuotaUsageSummary | undefined>;
   // --- Connections (§9) ---
   readonly connections: {
     listProviderConnections(
@@ -597,6 +604,11 @@ export interface ControlPlaneOperations {
   ): Promise<ListConnectionsResponse>;
   listOperatorConnections(): Promise<ListConnectionsResponse>;
   getConnection(connectionId: string): Promise<ProviderConnection>;
+  assertCanCreateConnection?(scope: {
+    readonly scope?: CreateConnectionRequest["scope"];
+    readonly workspaceId?: string;
+    readonly ownerAccountId?: string;
+  }): Promise<void>;
   /**
    * Registers a Workspace-owned Provider Connection (§9). The control
    * surface only ever builds Workspace-scoped requests here (guided-token / OAuth /
@@ -680,6 +692,8 @@ export interface ControlPlaneOperations {
       }
     >
   >;
+  /** Vendor-neutral Takoform v1 Direct Login helper when enabled by host config. */
+  readonly takoformV1DirectLogin?: TakoformV1DirectLoginService;
   // --- Runs (§6.8 / §19 / §23) ---
   listRuns(
     workspaceId: string,

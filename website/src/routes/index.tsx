@@ -316,14 +316,14 @@ export default function Home() {
             <div class="start-column">
               <h3>公式ホスティング</h3>
               <p>
-                正式提供前（Pre-GA）です。Takosumi 本体を運用せずに試したい場合に使えます。
+                カード不要の無料枠（app.takosumi.com 無料 Run クォータ＋Takoserver 個人組織の毎月 $1.50 無料クレジット）で公開中です。有料プランは後日提供予定です。
               </p>
               <div class="start-actions">
                 <a class="button button-secondary" href="https://app.takosumi.com/">
                   公式ホスティングを開く <Arrow />
                 </a>
                 <a class="text-link" href="https://app.takosumi.com/docs/pricing">
-                  料金 <Arrow />
+                  無料枠・料金 <Arrow />
                 </a>
                 <a class="text-link" href="https://app.takosumi.com/docs/">
                   ドキュメント <Arrow />
@@ -338,9 +338,9 @@ export default function Home() {
                 <dt>Takosumi</dt>
                 <dd>
                   OSS 現行{" "}
-                  <a href="https://github.com/tako0614/takosumi/releases">v2.0.0</a>（
+                  <a href="https://github.com/takos-inc/takosumi/releases">v2.0.0</a>（
                   <a href="/docs/">OSS ドキュメント</a>）／ 公式ホスティング{" "}
-                  <a href="https://app.takosumi.com/">app.takosumi.com</a>（Pre-GA、
+                  <a href="https://app.takosumi.com/">app.takosumi.com</a>（無料枠ローンチ、
                   <a href="https://app.takosumi.com/docs/">Hosted ドキュメント</a>）／
                   アプリ一覧 <a href="https://store.takosumi.com/">store.takosumi.com</a>
                 </dd>
@@ -348,20 +348,20 @@ export default function Home() {
               <div>
                 <dt>Takoform / Takoserver</dt>
                 <dd>
-                  <a href="https://takoserver.com/">Takoserver</a>（Host API v2
-                  プレリリース候補 <code>2.0.0-rc.1</code> → <code>2.0.0</code>）・
-                  <a href="https://takoform.com/use/">Takoform Using v2（curl）</a>・
-                  <a href="https://edge.forms.takoform.com/v2/use-host/">
-                    Edge Forms ガイド
-                  </a>
+                  <a href="https://takoserver.com/">Takoserver</a>（<code>takoform.com/v1</code>
+                  ・個人組織へ毎月 <code>$1.50</code> 無料クレジット、カード不要）・
+                  <a href="https://takoform.com/">Takoform v1 仕様</a>・
+                  OpenTofu / Terraform Provider <code>takos-inc/edge</code>{" "}
+                  <code>1.0.0</code>・<code>takos-inc/takoform</code>{" "}
+                  <code>1.0.0</code>
                 </dd>
               </div>
               <div>
-                <dt>配布・受入状況</dt>
+                <dt>無料枠と有料プラン</dt>
                 <dd>
-                  OpenTofu / Terraform 向け Takoform Provider 5 は未配布（Registry
-                  の現行配布は Host API v1 専用 <code>4.1.0</code> まで）。Takosumi・
-                  Takoserver・Yurucommu の連携実機受入は未完了です。
+                  <code>app.takosumi.com</code> は無料 Run クォータで運用しており、
+                  <code>takos-inc/edge</code> <code>1.0.0</code>・
+                  <code>takos-inc/takoform</code> <code>1.0.0</code> を使ったアプリ追加をカード不要で試せます。有料プランは後日提供予定です。
                 </dd>
               </div>
             </dl>
@@ -386,14 +386,16 @@ export default function Home() {
             <a href="https://store.takosumi.com/">
               ストア <Arrow />
             </a>
-            <a href="https://app.takosumi.com/docs/pricing">料金</a>
+            <a href="https://app.takosumi.com/docs/pricing">無料枠・料金</a>
             <a href="https://takoserver.com/">
               Takoserver <Arrow />
             </a>
             <a href="https://takoform.com/">
               Takoform <Arrow />
             </a>
-            <a href="https://github.com/tako0614/takosumi">
+            <a href="/privacy">プライバシーポリシー</a>
+            <a href="/terms">利用規約</a>
+            <a href="https://github.com/takos-inc/takosumi">
               GitHub <Arrow />
             </a>
           </nav>

@@ -1,55 +1,43 @@
 # Takosumi Hosted pricing
 
-The adopted launch prices for Takosumi Hosted and Takoserver are in
-tax-exclusive USD. Both products use the monthly allowance and balance of the
-same Organization.
+`app.takosumi.com` (Takosumi Hosted) launches on a **free-tier-only** basis.
+No credit card is required: you can run apps within the `app.takosumi.com` free
+Run quotas together with Takoserver's (`takoform.com/v1`) monthly `$1.50`
+personal-organization free credit.
 
-> **Availability:** These are adopted launch prices. Shared login, Workspace
-> and billing activation and staging verification are in progress. This page
-> does not establish availability; check the authenticated price and service
-> display. The Container price revision is also awaiting activation. New rates
-> do not reprice past usage.
+> **Availability:** Only the Free tier is active at launch. Paid plans,
+> top-ups, and on-demand billing are planned for a later release, and no
+> payment method is collected at launch. Reaching a quota stops execution by
+> default and never upgrades you to a paid plan automatically.
 
-## Plans and top-ups
+## Launch availability (Free tier)
 
-| Plan | Monthly price | Monthly usage allowance | Card |
-| --- | ---: | ---: | --- |
-| Free | `$0` | `$1.50` | Not required |
-| `$10` plan | `$10` | `$20` | Required |
-| `$50` plan | `$50` | `$100` | Required |
+| Plan | Monthly price | Included allowance / quotas | Card | Status |
+| --- | ---: | --- | --- | --- |
+| Free | `$0` | `app.takosumi.com` free Run quotas + Takoserver personal-org `$1.50/month` free credit | Not required | Available |
+| Paid plans | TBA | Expanded quotas, paid balance, and top-ups | Required (once launched) | Coming later |
 
-Allowances reset monthly. The Free `$1.50` does not stack with a paid plan.
-Top-ups add their face value to the balance; the paid plan's doubled allowance
-does not multiply a top-up. A payment method is required for paid plans,
-top-ups and on-demand usage.
+- To keep the free tier fair on `app.takosumi.com`, operator-configured limits apply to concurrent Runs, rolling 24-hour and 30-day Runs, per-Run duration, and free-tier app/source/connection counts. Check your current usage in the dashboard under **Account → Usage**.
+- Takoserver (`takoform.com/v1`) grants personal organizations an expiring `$1.50/month` free credit (resetting on the 1st of each UTC month). Supported OpenTofu / Terraform providers are `takos-inc/edge` `1.0.0` and `takos-inc/takoform` `1.0.0`.
 
 ## Account, Workspace and balance
 
-At launch, both products will use one account at `auth.takos.jp`. The first
-login will create a personal Workspace. Additional team, billing and
-environment Workspaces use the same Workspace and membership authority.
-Matching email addresses alone never grant access to another Workspace.
+Sign in on `app.takosumi.com` and connect Takoserver or another Takoform v1 Host
+via Direct Login without a credit card. Matching email addresses alone never
+grant access to another Workspace. Shared Organization wallets and paid plans
+will roll out in a subsequent release.
 
-Each Workspace's Organization binding selects the paying Organization.
-Takosumi Hosted and Takoserver use one wallet for that Organization rather
-than separate product balances. Usage records the source Workspace and
-Resource and is shown with a per-Workspace breakdown. Switching between
-Workspaces in the same Organization does not create another balance or
-allowance.
+## Usage prices (planned paid tiers)
 
-## Usage prices
+For upcoming paid tiers and metered usage, Cloudflare-backed usage is planned
+at **three times** the Cloudflare usage rate in the versioned price revision
+supplied by Takoserver. A change to a public supplier price does not make the
+browser recalculate a charge.
 
-Cloudflare-backed usage is charged at **three times** the Cloudflare usage
-rate in the versioned price revision supplied by Takoserver. A change to a
-public supplier price does not make the browser recalculate a charge. Check
-the authenticated price display for the applicable revision, meter, unit and
-rate. A new revision applies to usage after activation.
-
-[Takoserver shared hosted pricing](https://github.com/tako0614/takoserver/blob/main/config/shared-hosted-pricing.json)
-owns the supplied price definitions. Takosumi Hosted displays the supplied
-price and plan snapshots instead of creating another price authority or
-commercial ledger. Supplier free tiers are separate from the Free allowance
-above. An unpriced meter or unreleased service is not enabled by this page.
+[Takoserver shared hosted pricing](https://github.com/takos-inc/takoserver/blob/main/config/shared-hosted-pricing.json)
+owns the supplied price definitions. Takosumi Hosted displays supplied price
+and plan snapshots instead of creating another price authority or commercial
+ledger. Unpriced meters and upcoming paid plans are not enabled by this page.
 
 ### Container launch rates
 

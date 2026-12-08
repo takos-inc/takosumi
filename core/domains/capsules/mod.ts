@@ -36,6 +36,10 @@ import {
   OpenTofuControllerError,
   requireNonEmptyString,
 } from "../deploy-control/errors.ts";
+import {
+  enforceFreeTierResourceQuota,
+  type OperatorRunQuotaConfig,
+} from "../deploy-control/run_quota.ts";
 import { validateResourceMigrationDeclaration } from "../deploy-control/resource_migrations.ts";
 import type {
   CapsuleInstallConfigRebindInput,
@@ -287,6 +291,7 @@ export interface CapsulesServiceDependencies {
   readonly appOwnership?: Pick<AppOwnershipStore, "getOwnership">;
   /** Best-effort post-commit cleanup for the Capsule's owned Source. */
   readonly retireOwnedSource?: (sourceId: string, reason: string) => Promise<unknown>;
+  readonly runQuota?: OperatorRunQuotaConfig;
 }
 
 interface PreparedCapsuleLifecycle {
@@ -309,6 +314,7 @@ export class CapsulesService {
   readonly #validateUninstallRequesterAt?: UninstallRequesterAtValidator;
   readonly #appOwnership?: Pick<AppOwnershipStore, "getOwnership">;
   readonly #retireOwnedSource?: (sourceId: string, reason: string) => Promise<unknown>;
+  readonly #runQuota?: OperatorRunQuotaConfig;
   #capsuleLifecycleAdmission?: CapsuleLifecycleAdmission;
   #uninstallCancellationCleanup?: (planRunId: string) => Promise<void>;
 
@@ -326,6 +332,7 @@ export class CapsulesService {
     this.#validateUninstallRequesterAt = deps.validateUninstallRequesterAt;
     this.#appOwnership = deps.appOwnership;
     this.#retireOwnedSource = deps.retireOwnedSource;
+    this.#runQuota = deps.runQuota;
     // Fail at composition, not at the first uninstall request.
     uninstallGraceMs(this.#uninstallGraceDays);
   }
@@ -551,6 +558,20 @@ export class CapsulesService {
       },
       capsule,
     );
+    if (this.#runQuota?.maxCapsules !== undefined) {
+      const existingCapsule = await this.#store.getCapsule(capsule.id);
+      if (!existingCapsule) {
+        await enforceFreeTierResourceQuota(
+          this.#store,
+          "capsules",
+          {
+            workspaceId: request.workspaceId,
+            ownerAccountId: request.ownerAccountId ?? workspace.ownerUserId,
+          },
+          this.#runQuota,
+        );
+      }
+    }
     let result: CapsuleInitialAuthorityResult;
     try {
       result = await this.#store.createCapsuleInitialAuthority({

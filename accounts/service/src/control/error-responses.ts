@@ -3,6 +3,7 @@ import {
   type DeployControlErrorCode,
 } from "@takosumi/internal/deploy-control-api";
 import { WorkspaceManagementAdmissionConflictError } from "../../../../core/domains/workspaces/management_admission.ts";
+import { RunQuotaExceededError } from "../../../../core/domains/deploy-control/errors.ts";
 import { errorJson, isRecord, RequestBodyReadError } from "../http-helpers.ts";
 import { consoleErrorRedacted } from "../redacted-log.ts";
 
@@ -15,6 +16,18 @@ import { consoleErrorRedacted } from "../redacted-log.ts";
 export function controllerErrorResponse(error: unknown): Response {
   if (error instanceof RequestBodyReadError) {
     return errorJson(error.code, error.message, error.status);
+  }
+  if (error instanceof RunQuotaExceededError) {
+    return errorJson(
+      error.quotaCode,
+      error.message,
+      429,
+      undefined,
+      error.retryAfterSeconds !== undefined
+        ? { "retry-after": String(error.retryAfterSeconds) }
+        : {},
+      error.details,
+    );
   }
   if (error instanceof WorkspaceManagementAdmissionConflictError) {
     return errorJson(

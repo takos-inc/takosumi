@@ -409,14 +409,14 @@ export function assertRunnerPolicyBeforeInit(
   const requiredProviders = (
     options.requiredProviders ?? parseRequiredProviders(request)
   ).filter((provider) => !isOpenTofuBuiltinProviderSource(provider));
-  const allowedProviders = stringArray(
-    recordField(runnerProfile, "allowedProviders"),
-  );
+  const rawAllowedProviders = recordField(runnerProfile, "allowedProviders");
+  const hasAllowedProviders = rawAllowedProviders !== undefined;
+  const allowedProviders = stringArray(rawAllowedProviders);
   const deniedProviders = stringArray(
     recordField(runnerProfile, "deniedProviders"),
   );
   if (
-    (allowedProviders.length > 0 || deniedProviders.length > 0) &&
+    (hasAllowedProviders || deniedProviders.length > 0) &&
     options.providerScanComplete === false
   ) {
     // An incomplete scan looks exactly like a clean one, so enforcing the
@@ -427,7 +427,7 @@ export function assertRunnerPolicyBeforeInit(
     );
   }
   if (
-    allowedProviders.length > 0 &&
+    hasAllowedProviders &&
     requiredProviders.length === 0 &&
     options.allowProviderFreeGeneratedRoot !== true
   ) {
@@ -440,7 +440,7 @@ export function assertRunnerPolicyBeforeInit(
       throw new Error(`provider ${provider} is denied before OpenTofu init`);
     }
     if (
-      allowedProviders.length > 0 &&
+      hasAllowedProviders &&
       !allowedProviders.some(
         (allowed) => allowed === "*" || providerMatches(provider, allowed),
       )

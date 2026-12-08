@@ -38,6 +38,10 @@ import {
   CONTROL_BACKUP_CONTENT_TYPE,
   type ListBackupsResponse,
 } from "takosumi-contract/backups";
+import {
+  enforceWorkspaceRunQuota,
+  type OperatorRunQuotaConfig,
+} from "../deploy-control/run_quota.ts";
 import type { ActivityEvent } from "takosumi-contract/activity";
 import type { PageParams } from "takosumi-contract/pagination";
 import type {
@@ -193,6 +197,7 @@ export interface BackupsServiceDependencies {
   readonly now?: () => Date;
   /** Activity (latest N) cap included in the bundle (spec binding: 500). */
   readonly activityLimit?: number;
+  readonly runQuota?: OperatorRunQuotaConfig;
 }
 
 /** The default Activity tail captured in a control bundle (newest N). */
@@ -208,6 +213,7 @@ export class BackupsService {
   readonly #newId: (prefix: string) => string;
   readonly #now: () => Date;
   readonly #activityLimit: number;
+  readonly #runQuota?: OperatorRunQuotaConfig;
 
   constructor(deps: BackupsServiceDependencies) {
     this.#store = deps.store;
@@ -219,6 +225,7 @@ export class BackupsService {
     this.#newId = deps.newId ?? defaultId;
     this.#now = deps.now ?? (() => new Date());
     this.#activityLimit = deps.activityLimit ?? CONTROL_BACKUP_ACTIVITY_LIMIT;
+    this.#runQuota = deps.runQuota;
   }
 
   /** Whether a usable artifact store is wired (drives the route 501 vs 201). */
@@ -327,6 +334,12 @@ export class BackupsService {
     if (!workspace) {
       throw new OpenTofuControllerError("not_found", "workspace not found");
     }
+    await enforceWorkspaceRunQuota(
+      this.#store,
+      workspaceId,
+      this.#runQuota,
+      this.#now().getTime(),
+    );
 
     const createdAt = this.#now().toISOString();
     const backupId = this.#newId("bkp");

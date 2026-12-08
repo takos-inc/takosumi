@@ -40,9 +40,13 @@ import {
 import { ActionError, createAction } from "../../account/lib/action.tsx";
 import {
   type ProviderConnection,
+  type TakoformV1DirectLoginStartResponse,
+  type TakoformV1PresetHost,
   createConnection,
   appOwnershipAvailable,
   connectionSetupCatalog,
+  pollTakoformV1DirectLogin,
+  startTakoformV1DirectLogin,
 } from "../../../lib/control-api.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { friendlyError } from "../../../lib/error-copy.ts";
@@ -197,8 +201,23 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     fields().some((candidate) =>
       candidate.destination === "env" && candidate.name === field.envName && !candidate.secret
     ));
+  const directLoginCatalog = createMemo(() => {
+    if (credentialRecipes.error) return undefined;
+    const catalog = credentialRecipes.latest?.takoformV1DirectLogin;
+    const option = setupOption();
+    if (!catalog?.enabled || !option) return undefined;
+    return option.credentialRecipe.id === catalog.recipeId ? catalog : undefined;
+  });
   const [oauthBusy, setOauthBusy] = createSignal(false);
   const [oauthFailure, setOauthFailure] = createSignal(false);
+  const [directLoginBusy, setDirectLoginBusy] = createSignal(false);
+  const [directLoginEndpoint, setDirectLoginEndpoint] = createSignal("");
+  const [directLoginPending, setDirectLoginPending] = createSignal<
+    TakoformV1DirectLoginStartResponse | undefined
+  >(undefined);
+  const [directLoginError, setDirectLoginError] = createSignal<
+    string | undefined
+  >(undefined);
   const [manualCredentials, setManualCredentials] = createSignal(false);
   let formContainerRef: HTMLDivElement | undefined;
   let wasOpen = props.open !== false;
@@ -215,19 +234,36 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   });
   let oauthController: AbortController | undefined;
   let oauthPopup: Window | null = null;
+  let directLoginController: AbortController | undefined;
+  let directLoginPopup: Window | null = null;
   const cancelOAuth = () => {
     oauthController?.abort(); oauthController = undefined;
     oauthPopup?.close(); oauthPopup = null;
     setOauthBusy(false);
   };
-  onCleanup(cancelOAuth);
+  const cancelDirectLogin = () => {
+    directLoginController?.abort();
+    directLoginController = undefined;
+    directLoginPopup?.close();
+    directLoginPopup = null;
+    setDirectLoginBusy(false);
+    setDirectLoginPending(undefined);
+  };
+  onCleanup(() => {
+    cancelOAuth();
+    cancelDirectLogin();
+  });
   let oauthWorkspace = workspaceId();
   let oauthProvider = provider();
   createEffect(() => {
     const current = workspaceId();
     const selected = provider();
     if (current !== oauthWorkspace || selected !== oauthProvider) {
-      cancelOAuth(); setOauthFailure(false); setManualCredentials(false);
+      cancelOAuth();
+      cancelDirectLogin();
+      setOauthFailure(false);
+      setDirectLoginError(undefined);
+      setManualCredentials(false);
       oauthWorkspace = current; oauthProvider = selected;
     }
   });
@@ -279,6 +315,146 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) setOauthFailure(true);
     } finally {
       if (oauthController === controller) cancelOAuth();
+    }
+  };
+
+  const presetLabel = (preset: TakoformV1PresetHost): string => {
+    const currentLocale = locale();
+    const baseLocale = currentLocale.split("-")[0] ?? currentLocale;
+    return (
+      preset.labels?.[currentLocale] ??
+      preset.labels?.[baseLocale] ??
+      preset.label
+    );
+  };
+
+  const waitForPollDelay = (
+    ms: number,
+    signal: AbortSignal,
+  ): Promise<boolean> =>
+    new Promise((resolve) => {
+      if (signal.aborted) {
+        resolve(false);
+        return;
+      }
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(true);
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+
+  const parseHttpsVerificationUrl = (raw: string): string | undefined => {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+        return undefined;
+      }
+      return parsed.toString();
+    } catch {
+      return undefined;
+    }
+  };
+
+  const startDirectLogin = async (options: {
+    readonly preset?: TakoformV1PresetHost;
+  }) => {
+    const catalog = directLoginCatalog();
+    const option = setupOption();
+    if (!catalog || !option || directLoginBusy() || !scopeReady()) return;
+    const customEndpoint = directLoginEndpoint().trim().replace(/\/+$/u, "");
+    if (!options.preset && !/^https:\/\/[^\s/]+$/iu.test(customEndpoint)) {
+      setDirectLoginError(t("conn.directLogin.endpointRequired"));
+      return;
+    }
+    cancelDirectLogin();
+    const controller = new AbortController();
+    directLoginController = controller;
+    const targetWorkspace = workspaceId();
+    // Open popup synchronously inside the user gesture; if blocked, fallback link remains shown.
+    const popup = window.open(
+      "about:blank",
+      "_blank",
+      "popup,width=600,height=760",
+    );
+    directLoginPopup = popup;
+    setDirectLoginBusy(true);
+    setDirectLoginError(undefined);
+    try {
+      const started = await startTakoformV1DirectLogin({
+        ...(targetWorkspace ? { workspaceId: targetWorkspace } : {}),
+        ...(options.preset
+          ? { presetId: options.preset.id }
+          : { endpoint: customEndpoint }),
+        provider: restrictedProviderSource() ?? option.providerSource,
+        ...(displayName().trim()
+          ? { displayName: displayName().trim() }
+          : {}),
+      });
+      if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) {
+        return;
+      }
+      const verifiedUrl = parseHttpsVerificationUrl(started.verificationUrl);
+      if (!verifiedUrl) {
+        setDirectLoginError(t("conn.directLogin.endpointRequired"));
+        return;
+      }
+      setDirectLoginPending({ ...started, verificationUrl: verifiedUrl });
+      if (popup && !popup.closed) {
+        try {
+          popup.opener = null;
+          popup.location.replace(verifiedUrl);
+        } catch {
+          // Cross-origin or blocked popup: user can use the explicit fallback link.
+        }
+      }
+      const intervalMs = Math.max(1_000, started.pollIntervalSeconds * 1_000);
+      const expiresAtMs = Date.parse(started.expiresAt);
+      while (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+        if (Number.isFinite(expiresAtMs) && Date.now() >= expiresAtMs) {
+          setDirectLoginError(t("conn.directLogin.expired"));
+          return;
+        }
+        const keepGoing = await waitForPollDelay(intervalMs, controller.signal);
+        if (!keepGoing || disposed || workspaceId() !== targetWorkspace) return;
+        const polled = await pollTakoformV1DirectLogin(
+          started.state,
+          controller.signal,
+        );
+        if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) {
+          return;
+        }
+        if (polled.status === "pending") continue;
+        if (polled.status === "denied") {
+          setDirectLoginError(t("conn.directLogin.denied"));
+          return;
+        }
+        if (polled.status === "expired") {
+          setDirectLoginError(t("conn.directLogin.expired"));
+          return;
+        }
+        setDirectLoginEndpoint("");
+        directLoginPopup?.close();
+        directLoginPopup = null;
+        await connectionSaved(
+          polled.connection,
+          false,
+          polled.connection.workspaceId,
+        );
+        return;
+      }
+    } catch (error) {
+      if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+        setDirectLoginError(friendlyError(error, t).message);
+      }
+    } finally {
+      if (directLoginController === controller) {
+        cancelDirectLogin();
+      }
     }
   };
 
@@ -482,10 +658,119 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
             <Button type="button" variant="ghost" onClick={() => setManualCredentials((value) => !value)} aria-expanded={manualCredentials()}>{t("conn.oauth.manual")}</Button>
           </Show>
 
+          <Show when={!isGenericEnvProvider() && directLoginCatalog()}>
+            {(catalog) => (
+              <div class="wc-guided" data-testid="takoform-v1-direct-login">
+                <Show when={catalog().presets.length > 0}>
+                  <div class="wc-form-actions" aria-label={t("conn.directLogin.presetsTitle")}>
+                    <For each={catalog().presets}>
+                      {(preset) => (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          busy={directLoginBusy()}
+                          disabled={!scopeReady() || directLoginBusy()}
+                          onClick={() => void startDirectLogin({ preset })}
+                        >
+                          {t("conn.directLogin.connectPreset", {
+                            label: presetLabel(preset),
+                          })}
+                        </Button>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+
+                <form
+                  class="wc-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void startDirectLogin({});
+                  }}
+                >
+                  <FormField label={t("conn.directLogin.customEndpointLabel")}>
+                    <Input
+                      id="connection-direct-login-endpoint"
+                      name="directLoginEndpoint"
+                      type="url"
+                      value={directLoginEndpoint()}
+                      onInput={(event) => {
+                        setDirectLoginEndpoint(event.currentTarget.value);
+                        setDirectLoginError(undefined);
+                      }}
+                      placeholder={t("conn.directLogin.customEndpointPlaceholder")}
+                      autocomplete="off"
+                      spellcheck={false}
+                      disabled={directLoginBusy()}
+                    />
+                  </FormField>
+                  <div class="wc-form-actions">
+                    <Button
+                      type="submit"
+                      variant={catalog().presets.length > 0 ? "secondary" : "primary"}
+                      busy={directLoginBusy()}
+                      disabled={!scopeReady() || directLoginBusy()}
+                    >
+                      {t("conn.directLogin.startCustom")}
+                    </Button>
+                    <Show when={directLoginBusy()}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        onClick={cancelDirectLogin}
+                      >
+                        {t("common.cancel")}
+                      </Button>
+                    </Show>
+                  </div>
+                </form>
+
+                <Show when={directLoginPending()}>
+                  {(pending) => (
+                    <div class="wc-direct-login-pending" role="status">
+                      <p>{t("conn.directLogin.waiting")}</p>
+                      <p>
+                        <span>{t("conn.directLogin.userCodeLabel")}: </span>
+                        <strong data-testid="direct-login-user-code">{pending().userCode}</strong>
+                      </p>
+                      <Show when={parseHttpsVerificationUrl(pending().verificationUrl)}>
+                        {(safeHref) => (
+                          <div class="wc-form-actions">
+                            <Button
+                              variant="secondary"
+                              href={safeHref()}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {t("conn.directLogin.openVerification")}
+                            </Button>
+                          </div>
+                        )}
+                      </Show>
+                    </div>
+                  )}
+                </Show>
+
+                <Show when={directLoginError()}>
+                  {(message) => <Toast tone="error">{message()}</Toast>}
+                </Show>
+
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setManualCredentials((value) => !value)}
+                  aria-expanded={manualCredentials()}
+                >
+                  {t("conn.directLogin.manual")}
+                </Button>
+              </div>
+            )}
+          </Show>
+
           <Show
             when={isGenericEnvProvider()}
             fallback={
-              <div hidden={Boolean(oauthHelper()) && !manualCredentials()}>
+              <div hidden={(Boolean(oauthHelper()) || Boolean(directLoginCatalog())) && !manualCredentials()}>
                 <Show when={!props.settingsAppearance || !setupGuide() ? setupOption()?.description : undefined}>
                   {(description) => <p class="muted">{description()}</p>}
                 </Show>

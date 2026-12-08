@@ -168,7 +168,10 @@ export class SourceLifecycleService {
    * dispatch to the runner, and on success record the SourceSnapshot + update the
    * Source's `lastSeenCommit`. Never logs credential material.
    */
-  async runQueuedSourceSync(runId: string): Promise<SourceSyncRun | undefined> {
+  async runQueuedSourceSync(
+    runId: string,
+    control: { readonly deadlineAt?: number } = {},
+  ): Promise<SourceSyncRun | undefined> {
     const run = await this.#store.getSourceSyncRun(runId);
     if (!run) {
       throw new OpenTofuControllerError(
@@ -263,7 +266,12 @@ export class SourceLifecycleService {
                 }
               : {}),
             ...(credentials ? { credentials } : {}),
-          }, { runLease: { runId: running.id, leaseToken } }),
+          }, {
+            runLease: { runId: running.id, leaseToken },
+            ...(control.deadlineAt !== undefined
+              ? { deadlineAt: control.deadlineAt }
+              : {}),
+          }),
       );
       settled = await this.#succeedSourceSyncRun(
         running,

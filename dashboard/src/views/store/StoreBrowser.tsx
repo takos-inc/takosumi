@@ -118,6 +118,7 @@ const STR = {
   open: { ja: "開く", en: "Open" },
   get: { ja: "入手", en: "Get" },
   getAria: { ja: "入手: {name}", en: "Get {name}" },
+  inDevelopment: { ja: "開発中", en: "In development" },
   details: { ja: "詳細を見る", en: "View details" },
   detailsAria: { ja: "詳細を見る: {name}", en: "View details: {name}" },
   manage: { ja: "管理", en: "Manage" },
@@ -452,19 +453,28 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     ? s("installed", props.locale)
     : s("installedCount", props.locale).replace("{count}", String(count));
 
+  const isInDevelopment = (listing: TcsListing): boolean =>
+    listing.badges?.includes("in_development") === true;
+
   // Keep the Store entry action compact and distinct from the later Install
   // confirmation. Hosts without a persistent detail route retain the richer
   // installed/resume handling below.
-  const getButton = (listing: TcsListing) => (
-    <button
-      type="button"
-      class="tcs-btn tcs-install tcs-get"
-      aria-label={s("getAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
-      onClick={() => props.onConfigure(listing)}
-    >
-      {s("get", props.locale)}
-    </button>
-  );
+  const getButton = (listing: TcsListing) => {
+    const disabled = isInDevelopment(listing);
+    return (
+      <button
+        type="button"
+        class="tcs-btn tcs-install tcs-get"
+        disabled={disabled}
+        aria-label={s("getAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
+        onClick={() => {
+          if (!disabled) props.onConfigure(listing);
+        }}
+      >
+        {s("get", props.locale)}
+      </button>
+    );
+  };
 
   const detailsButton = (listing: AggregatedTcsListing) => (
     <button
@@ -512,6 +522,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   const installButton = (listing: TcsListing, prominent = false) => {
     const installed = () => installedFor(listing);
+    const disabled = () => isInDevelopment(listing);
     return (
       <Show when={props.installedAppsLoading} fallback={
       <Show when={installed().length > 0} fallback={
@@ -519,6 +530,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         <button
           type="button"
           class={prominent ? "tcs-btn tcs-primary" : "tcs-btn tcs-install"}
+          disabled={disabled()}
           // Every card repeats the same visible verb; the accessible name
           // carries the listing so the buttons are distinguishable. Install
           // opens the host's flow; applying still requires its explicit review.
@@ -526,7 +538,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             "{name}",
             pick(listing.name, props.locale),
           )}
-          onClick={() => props.onConfigure(listing)}
+          onClick={() => {
+            if (!disabled()) props.onConfigure(listing);
+          }}
         >
           {s("install", props.locale)}
         </button>
@@ -537,8 +551,11 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             <button
               type="button"
               class={prominent ? "tcs-btn tcs-primary" : "tcs-btn tcs-install"}
+              disabled={disabled()}
               aria-label={s("installAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
-              onClick={() => props.onConfigure(listing)}
+              onClick={() => {
+                if (!disabled()) props.onConfigure(listing);
+              }}
             >
               {s("install", props.locale)}
             </button>
@@ -560,7 +577,15 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
               </a>
             );
           }}</For>
-          <button type="button" class="tcs-btn" aria-label={`${s("installAnother", props.locale)}: ${pick(listing.name, props.locale)}`} onClick={() => props.onConfigure(listing)}>
+          <button
+            type="button"
+            class="tcs-btn"
+            disabled={disabled()}
+            aria-label={`${s("installAnother", props.locale)}: ${pick(listing.name, props.locale)}`}
+            onClick={() => {
+              if (!disabled()) props.onConfigure(listing);
+            }}
+          >
             {s("installAnother", props.locale)}
           </button>
           <p class="tcs-installed-hint">{s("installAnotherHint", props.locale)}</p>
@@ -887,6 +912,11 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                     <Show when={publisherLabel(listing)}>
                       {(publisher) => <p class="tcs-card-by">{publisher()}</p>}
                     </Show>
+                    <Show when={isInDevelopment(listing)}>
+                      <span class="tcs-status-pill" data-testid="tcs-in-development">
+                        {s("inDevelopment", props.locale)}
+                      </span>
+                    </Show>
                   </div>
                   <Show when={Boolean(props.onSelectListing)}>
                     <div class="tcs-card-actions">
@@ -961,6 +991,11 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                     {listingIcon(listing(), props.locale)}
                     <div>
                       <h2>{pick(listing().name, props.locale)}</h2>
+                      <Show when={isInDevelopment(listing())}>
+                        <span class="tcs-status-pill" data-testid="tcs-in-development">
+                          {s("inDevelopment", props.locale)}
+                        </span>
+                      </Show>
                     </div>
                   </div>
                   <button

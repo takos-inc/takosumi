@@ -152,6 +152,9 @@ export async function handleCredentialRecipes(
             ...(helper.setupFields ? { setupFields: helper.setupFields } : {}),
           }] : [];
       }),
+      ...(operations.takoformV1DirectLogin
+        ? { takoformV1DirectLogin: operations.takoformV1DirectLogin.descriptor() }
+        : {}),
     });
   }
   return undefined;

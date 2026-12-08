@@ -12,10 +12,13 @@ import {
   digestFileIfExists,
   isRecord,
   pathExists,
+  providerMatches,
   recordField,
   resolveModulePath,
+  stringArray,
   stringField,
 } from "./util.ts";
+import { isOpenTofuBuiltinProviderSource } from "../../contract/provider-env-rules.ts";
 import { RunnerPhaseTimer, withPhaseTimings } from "./timing.ts";
 import { runOpenTofuCommand, commandFailurePayload } from "./exec.ts";
 import { redactRunnerOutput } from "./redaction.ts";
@@ -70,6 +73,22 @@ async function runCompatibilityCheckInPhase(
       diagnostic?.message ??
         "compatibility provider scan did not complete before credential-free init",
     );
+  }
+  const rawAllowedProviders = recordField(request, "allowedProviders");
+  if (rawAllowedProviders !== undefined) {
+    const allowedProviders = stringArray(rawAllowedProviders);
+    for (const provider of preInitProviderScan.providers) {
+      if (isOpenTofuBuiltinProviderSource(provider)) continue;
+      if (
+        !allowedProviders.some(
+          (allowed) => allowed === "*" || providerMatches(provider, allowed),
+        )
+      ) {
+        throw new Error(
+          `provider ${provider} is not allowed before OpenTofu compatibility init`,
+        );
+      }
+    }
   }
   const timer = new RunnerPhaseTimer();
   const providerInit = await prepareStrictProviderMirrorInit(

@@ -18,7 +18,7 @@ renewable_env_capability:
 auth_modes:
   token:
     presentation:
-      show_in_connection_setup: true
+      show_in_connection_setup: false
       display_name: { en: Host API v1, ja: Host API v1 }
     runtime_inputs:
       contract: takosumi.provider-runtime-inputs/v1
@@ -40,7 +40,7 @@ auth_modes:
         name: space
   host-v2-worker-token:
     presentation:
-      show_in_connection_setup: true
+      show_in_connection_setup: false
       display_name: { en: Host API v2 (Provider 5), ja: Host API v2（Provider 5） }
       description:
         en: Use the endpoint, Space and intent store assigned by your operator for this Host. Use a token issued for the same Host and Space.

@@ -120,7 +120,8 @@ export const ja = {
   "installStore.title": "ストア",
   "installStore.browseTitle": "アプリを探す",
   "installStore.fromGit": "Gitからインストール",
-  "installStore.tryExample": "クラウド接続なしでサンプルを試す",
+  "installStore.connectFirst": "接続を先に設定する",
+  "installStore.inDevelopment": "開発中",
   "installStore.back": "ストアに戻る",
   "installStore.provenance": "取得元とバージョン",
   "installStore.provenanceSourcePath": "ソースパス",
@@ -530,7 +531,7 @@ export const ja = {
   "apps.start.aria": "最初のアプリ",
   "apps.start.titleEmpty": "アプリがありません",
   "apps.start.optionStore": "アプリを探す",
-  "apps.start.optionExample": "サンプルを試す",
+  "apps.start.optionConnect": "接続を設定する",
   "apps.moreFailed": "続きのアプリを読み込めませんでした。",
   "apps.listIncomplete": "一部のアプリの起動情報を読み込めませんでした。",
 
@@ -1012,6 +1013,20 @@ export const ja = {
     "変更内容を準備できませんでした。アプリの履歴で状況を確認してから、もう一度お試しください。",
   "controlError.slotLimitReached":
     "利用できる枠の上限に達しました。不要なアプリをアンインストールするか、運営者にお問い合わせください。",
+  "controlError.runQuotaConcurrency":
+    "同時実行の上限に達しています。現在進行中の処理が完了してからもう一度お試しください。",
+  "controlError.runQuotaDaily":
+    "直近24時間の実行回数上限に達しています。時間をおいてもう一度お試しください。",
+  "controlError.runQuotaMonthly":
+    "直近30日間の実行回数上限に達しています。時間をおいてもう一度お試しください。",
+  "controlError.freeQuotaCapsules":
+    "作成できるアプリ数の上限に達しています。不要なアプリを削除してからもう一度お試しください。",
+  "controlError.freeQuotaSources":
+    "登録できるソース数の上限に達しています。不要なソースを削除してからもう一度お試しください。",
+  "controlError.freeQuotaConnections":
+    "登録できる接続数の上限に達しています。不要な接続を削除してからもう一度お試しください。",
+  "controlError.autoSyncDisabled":
+    "この環境では自動同期が無効になっています。手動で更新を確認してください。",
   "controlError.capsuleNotFound":
     "対象のアプリが見つかりません。アンインストールされた可能性があります。",
   "controlError.configNotFound":
@@ -1214,6 +1229,19 @@ export const ja = {
   "conn.oauth.error.oauthFailed":
     "プロバイダーとの認証に失敗しました。時間をおいてもう一度お試しください。",
   "conn.oauth.errorCode": "エラーコード: {code}",
+  "conn.directLogin.presetsTitle": "クイック接続",
+  "conn.directLogin.connectPreset": "{label} に接続",
+  "conn.directLogin.customEndpointLabel": "カスタム Host URL",
+  "conn.directLogin.customEndpointPlaceholder": "https://api.example.com",
+  "conn.directLogin.startCustom": "ダイレクトログインで接続",
+  "conn.directLogin.endpointRequired": "https:// で始まる Host URL を入力してください。",
+  "conn.directLogin.waiting":
+    "開いた承認画面で接続を許可してください。承認されると自動で完了します。",
+  "conn.directLogin.userCodeLabel": "確認コード",
+  "conn.directLogin.openVerification": "承認画面を開く",
+  "conn.directLogin.denied": "接続が拒否されました。もう一度お試しください。",
+  "conn.directLogin.expired": "認証の有効期限が切れました。もう一度お試しください。",
+  "conn.directLogin.manual": "API トークンを手動で入力する",
   "conn.return.title": "「{name}」のインストールに戻る",
   "conn.return.cta": "インストールに戻る",
   "conn.saved.message": "{name} を保存しました。",
@@ -1462,6 +1490,14 @@ export const ja = {
   "billing.usage.kind.operation": "アプリの操作",
   "billing.usage.kind.compute": "コンピュート",
   "billing.usage.kind.storage": "ストレージ",
+  "billing.quota.title": "実行上限の利用状況",
+  "billing.quota.active": "同時実行",
+  "billing.quota.today": "過去24時間",
+  "billing.quota.month": "過去30日間",
+  "billing.quota.apps": "アプリ",
+  "billing.quota.connections": "接続",
+  "billing.quota.sources": "ソース",
+  "billing.quota.ratio": "{used} / {limit}",
   "billing.commercial.description":
     "プリペイドクレジットはTakosumiの使用量に充当され、有効期限はありません。",
   "billing.commercial.loadError":

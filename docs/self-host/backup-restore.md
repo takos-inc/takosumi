@@ -157,6 +157,6 @@ API で export でき、期限後の finalizer も destroy 前に export を試�
 接続します。読み取り口や state object が無い場合は export 失敗として記録されますが、
 [削除の予約](../concepts/scheduled-uninstall.md)のとおり、書き出しに失敗しても削除は止まりません。volume と鍵は別に保全します。
 
-Cloudflare 構成は [災害復旧](https://github.com/tako0614/takosumi/blob/main/docs/operations/disaster-recovery.md) と
-[backup/restore 演習](https://github.com/tako0614/takosumi/blob/main/docs/operations/backup-restore-drills.md)を参照してください。
+Cloudflare 構成は [災害復旧](https://github.com/takos-inc/takosumi/blob/main/docs/operations/disaster-recovery.md) と
+[backup/restore 演習](https://github.com/takos-inc/takosumi/blob/main/docs/operations/backup-restore-drills.md)を参照してください。
 秘密値と raw backup は public repository、PR、運用ログに保存しません。
