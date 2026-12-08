@@ -269,10 +269,12 @@ function HomeAppTile(props: {
   const anchor = createMemo(() => { const open = route(); return open && openRouteAnchor(open); });
   const manageMode = () => props.managing();
   const [contextMenuOpen, setContextMenuOpen] = createSignal(false);
-  const [contextMenuPosition, setContextMenuPosition] = createSignal({ left: 8, top: 8 });
+  const [contextMenuPosition, setContextMenuPosition] = createSignal<{ left: number; top: number }>();
   const contextMenuId = createUniqueId();
   let tileWrap: HTMLSpanElement | undefined;
   let tileLink: HTMLAnchorElement | undefined;
+  let tileFace: HTMLSpanElement | undefined;
+  let contextMenu: HTMLDivElement | undefined;
   let contextMenuItem: HTMLAnchorElement | undefined;
   let longPressTimer: ReturnType<typeof setTimeout> | undefined;
   let pressOrigin: { readonly pointerId: number; readonly x: number; readonly y: number } | undefined;
@@ -287,26 +289,32 @@ function HomeAppTile(props: {
     longPressTimer = undefined;
     pressOrigin = undefined;
   };
-  const openContextMenu = () => {
+  const openContextMenu = (pointer?: { x: number; y: number }) => {
     if (manageMode()) return;
-    const rect = tileLink?.getBoundingClientRect();
-    if (rect) {
-      const menuWidth = 176;
-      const menuHeight = 56;
+    setContextMenuPosition(undefined);
+    setContextMenuOpen(true);
+    queueMicrotask(() => {
+      if (!contextMenuOpen() || !contextMenu?.isConnected || !tileFace) return;
+      const icon = tileFace.getBoundingClientRect();
+      const { width, height } = contextMenu.getBoundingClientRect();
       const margin = 8;
-      const left = Math.max(margin, Math.min(rect.left + rect.width / 2 - menuWidth / 2, window.innerWidth - menuWidth - margin));
+      const gap = 6;
+      const right = window.innerWidth - margin;
       const bottomTabs = document.querySelector<HTMLElement>(".mobile-tabs");
       const tabsTop = bottomTabs && getComputedStyle(bottomTabs).display !== "none"
         ? bottomTabs.getBoundingClientRect().top
         : window.innerHeight;
-      const below = rect.bottom + 4;
-      const top = below + menuHeight <= Math.min(window.innerHeight - margin, tabsTop - margin)
-        ? below
-        : Math.max(margin, rect.top - menuHeight - 4);
-      setContextMenuPosition({ left, top });
-    }
-    setContextMenuOpen(true);
-    queueMicrotask(() => contextMenuItem?.focus({ preventScroll: true }));
+      const bottom = Math.min(window.innerHeight, tabsTop) - margin;
+      const preferredLeft = pointer ? pointer.x + gap : icon.left + (icon.width - width) / 2;
+      const left = pointer && preferredLeft + width > right ? pointer.x - width - gap : preferredLeft;
+      const below = (pointer?.y ?? icon.bottom) + gap;
+      const top = below + height <= bottom ? below : (pointer?.y ?? icon.top) - height - gap;
+      setContextMenuPosition({
+        left: Math.max(margin, Math.min(left, right - width)),
+        top: Math.max(margin, Math.min(top, bottom - height)),
+      });
+      contextMenuItem?.focus({ preventScroll: true });
+    });
   };
   const closeContextMenu = (restoreFocus = false) => {
     setContextMenuOpen(false);
@@ -398,8 +406,14 @@ function HomeAppTile(props: {
           onContextMenu={(event) => {
             if (manageMode()) return;
             event.preventDefault();
-            if ((event as PointerEvent).pointerType === "touch") suppressNextClick = true;
-            openContextMenu();
+            const pointerType = (event as PointerEvent).pointerType;
+            if (pointerType === "touch") {
+              suppressNextClick = true;
+              openContextMenu();
+              return;
+            }
+            const hasPointer = pointerType === "mouse" || pointerType === "pen" || event.button === 2 || event.ctrlKey;
+            openContextMenu(hasPointer ? { x: event.clientX, y: event.clientY } : undefined);
           }}
           onClick={(event) => {
             if (suppressNextClick && event.detail !== 0) {
@@ -411,7 +425,7 @@ function HomeAppTile(props: {
             if (manageMode() || !anchor()) props.onNavigate(event, "tile");
           }}
         >
-          <span class="av-tile-face">
+          <span class="av-tile-face" ref={tileFace}>
             <AppFace
               class="av-tile-icon"
               imageFrameClass="av-tile-icon-image"
@@ -439,7 +453,18 @@ function HomeAppTile(props: {
           </span>
         </a>
         <Show when={contextMenuOpen() && !manageMode()}>
-          <div id={contextMenuId} class="av-tile-context-menu" role="menu" aria-label={t("apps.settingsAria", { name: name() })} style={{ left: `${contextMenuPosition().left}px`, top: `${contextMenuPosition().top}px` }}>
+          <div
+            ref={contextMenu}
+            id={contextMenuId}
+            class="av-tile-context-menu"
+            role="menu"
+            aria-label={t("apps.settingsAria", { name: name() })}
+            style={{
+              left: `${contextMenuPosition()?.left ?? 0}px`,
+              top: `${contextMenuPosition()?.top ?? 0}px`,
+              visibility: contextMenuPosition() ? undefined : "hidden",
+            }}
+          >
             <a
               ref={contextMenuItem}
               role="menuitem"
