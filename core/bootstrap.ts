@@ -805,6 +805,8 @@ export interface TakosumiOperations {
     readonly workspaceId?: string;
     readonly accountId?: string;
   }): Promise<RunQuotaUsageSummary | undefined>;
+  /** True when operator policy disables `sourceBuild` execution (`TAKOSUMI_DISABLE_SOURCE_BUILD`). */
+  readonly sourceBuildDisabled: boolean;
   getCapsuleUsageSummary(capsuleId: string): Promise<CapsuleUsageSummary>;
   recordMeteredUsage(
     workspaceId: string,
@@ -1969,6 +1971,7 @@ export async function createTakosumiService(
       opentofuController.listWorkspaceUsage(workspaceId, params),
     getRunQuotaStatus: (scope) =>
       opentofuController.getRunQuotaStatus(scope),
+    sourceBuildDisabled: runQuota?.disableSourceBuild === true,
     getCapsuleUsageSummary: (capsuleId) =>
       opentofuController.getCapsuleUsageSummary(capsuleId),
     recordMeteredUsage: (workspaceId, input) =>

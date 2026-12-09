@@ -584,6 +584,8 @@ export interface ControlPlaneOperations {
     readonly workspaceId?: string;
     readonly accountId?: string;
   }): Promise<RunQuotaUsageSummary | undefined>;
+  /** True when operator policy disables `sourceBuild` execution (`TAKOSUMI_DISABLE_SOURCE_BUILD`). */
+  readonly sourceBuildDisabled?: boolean;
   // --- Connections (§9) ---
   readonly connections: {
     listProviderConnections(

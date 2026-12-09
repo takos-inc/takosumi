@@ -56,9 +56,14 @@ import {
 import { resolvePublicHttpsStableSemverTag } from "../../core/shared/git_semver_tags.ts";
 import {
   clampRunDeadline,
+  DISABLE_SOURCE_BUILD_ENV,
   RUN_QUOTA_MAX_DURATION_MS_ENV,
   runQuotaConfigFromEnv,
 } from "../../core/domains/deploy-control/run_quota.ts";
+import {
+  OpenTofuControllerError,
+  SOURCE_BUILD_DISABLED_REASON,
+} from "../../core/domains/deploy-control/errors.ts";
 import {
   RUN_DEADLINE_AT_HEADER,
   RUN_DEADLINE_EXCEEDED_REASON,
@@ -1013,6 +1018,16 @@ export class CloudflareContainerOpenTofuRunner
     if (options.signal?.aborted) {
       throw abortReason(options.signal);
     }
+    if (
+      sourceBuildDisabled(this.env) &&
+      requestCarriesSourceBuild(request)
+    ) {
+      throw new OpenTofuControllerError(
+        "permission_denied",
+        "Repository sourceBuild execution is disabled on this deployment.",
+        { reason: SOURCE_BUILD_DISABLED_REASON },
+      );
+    }
     const id = this.env.RUNNER.idFromName(
       options.runnerObjectName ?? runId,
     );
@@ -1415,6 +1430,29 @@ function quotaMaxDurationMs(env: CloudflareWorkerEnv): number | undefined {
     ? runQuotaConfigFromEnv({ [RUN_QUOTA_MAX_DURATION_MS_ENV]: raw })
         ?.maxDurationMs
     : undefined;
+}
+
+function sourceBuildDisabled(env: CloudflareWorkerEnv): boolean {
+  const raw = env[DISABLE_SOURCE_BUILD_ENV];
+  return typeof raw === "string"
+    ? runQuotaConfigFromEnv({ [DISABLE_SOURCE_BUILD_ENV]: raw })
+        ?.disableSourceBuild === true
+    : false;
+}
+
+function requestCarriesSourceBuild(request: unknown): boolean {
+  if (!request || typeof request !== "object" || Array.isArray(request)) {
+    return false;
+  }
+  const payload = request as Record<string, unknown>;
+  if (payload.sourceBuild !== undefined) return true;
+  const release = payload.release;
+  return (
+    release !== null &&
+    typeof release === "object" &&
+    !Array.isArray(release) &&
+    (release as Record<string, unknown>).sourceBuild !== undefined
+  );
 }
 
 function positiveTimeoutMs(value: unknown): number | undefined {

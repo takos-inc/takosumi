@@ -221,6 +221,7 @@ import {
   type ProviderLockfilePolicyResult,
 } from "../provider_policy.ts";
 import {
+  assertSourceBuildAllowed,
   clampRunDeadline,
   enforceWorkspaceRunQuota,
   type OperatorRunQuotaConfig,
@@ -2809,6 +2810,7 @@ export class RunEngine {
       genericRootDispatch?.workspaceOutputAllowlist;
     const outputAllowlist = genericRootDispatch?.outputAllowlist;
     const sourceBuild = genericRootDispatch?.sourceBuild;
+    if (sourceBuild) assertSourceBuildAllowed(this.#runQuota);
     const stateAdoption = genericRootDispatch?.stateAdoption;
     const priorState = genericRootDispatch?.priorState;
     const moduleVariableMaterializationDigest =
@@ -2953,6 +2955,7 @@ export class RunEngine {
           workspaceId,
           this.#runQuota,
           this.#now(),
+          operation === "destroy" ? { concurrentOnly: true } : undefined,
         );
       }
     }
@@ -4939,6 +4942,7 @@ export class RunEngine {
       planRun.workspaceId,
       this.#runQuota,
       this.#now(),
+      planRun.operation === "destroy" ? { concurrentOnly: true } : undefined,
     );
     const expectedWorkspaceManagementAuthority =
       await this.#captureWorkspaceManagementAuthority(
@@ -5003,6 +5007,7 @@ export class RunEngine {
     // digest/generation guards. Runs without a recorded snapshot are unaffected.
     await this.#verification.revalidateSourceSnapshot(planRun);
     const planInputs = await requirePreparedPlanRunInputs(this.#store, planRun);
+    if (planInputs?.sourceBuild) assertSourceBuildAllowed(this.#runQuota);
     await this.#revalidateModuleVariableMaterialization(
       planRun,
       planInputs,
@@ -8633,6 +8638,7 @@ export class RunEngine {
         signal: AbortSignal,
         privateRunFiles: readonly PrivateRunFileDispatch[] | undefined,
       ) => {
+        if (dispatch.sourceBuild) assertSourceBuildAllowed(this.#runQuota);
         const job = {
           planRun: effectiveRunning,
           runnerProfile: profile,
@@ -9790,6 +9796,7 @@ export class RunEngine {
           now,
         });
         // Required post-apply actions precede the atomic visibility commit.
+        if (dispatch.sourceBuild) assertSourceBuildAllowed(this.#runQuota);
         const lifecycleOutcome = await this.#withRunRenewal(
           "apply",
           runningWithEnv,
@@ -10469,6 +10476,7 @@ export class RunEngine {
     const { envDispatch, persistGeneration, providerInstallationPolicy, executionEvidenceCommit, executionEvidenceAuthority } = context;
     const rawOutputRef = envDispatch.rawOutputRef!;
     const privateRunFiles = input.privateRunFiles;
+    if (dispatch.sourceBuild) assertSourceBuildAllowed(this.#runQuota);
     input.onDispatch();
     const runner = this.#runnerForProfile(profile);
     const result = await runner.apply(
@@ -11799,6 +11807,7 @@ export class RunEngine {
         lease,
         async (signal) => {
           await this.#requireLiveScheduledUninstallAuthorization(planRun, running);
+          if (dispatch.sourceBuild) assertSourceBuildAllowed(this.#runQuota);
           return await this.#activateReleaseBeforeDestroy({
             planRun,
             applyRun: running,
@@ -11920,6 +11929,7 @@ export class RunEngine {
             assertHeldLease,
             async (credentialSignal) => {
               await this.#requireLiveScheduledUninstallAuthorization(planRun, effectiveRunning);
+              if (dispatch.sourceBuild) assertSourceBuildAllowed(this.#runQuota);
               runnerDispatched = true;
               if (uncertainDispatch) uncertainDispatch.destroyRunnerInvoked = true;
               return destroyFn.call(

@@ -1076,6 +1076,19 @@ async function ensureSettlementAllowance(input: {
   };
 
   try {
+    let cachedTargetPeriodEndMs: number | undefined;
+    const getTargetPeriodEndMs = async (): Promise<number> => {
+      if (cachedTargetPeriodEndMs === undefined) {
+        cachedTargetPeriodEndMs = await resolveTargetPeriodEndMs(
+          baseUrl,
+          authHeaders,
+          nowMs,
+          fetchImpl,
+        );
+      }
+      return cachedTargetPeriodEndMs;
+    };
+
     // Takoform v1 `/allowances` strictly validates query parameter names
     // (`limit`, `cursor`, `status`, `clientReference`); filter method/asset client-side.
     const listRes = await safeJsonFetch(
@@ -1084,10 +1097,28 @@ async function ensureSettlementAllowance(input: {
       fetchImpl,
     );
     if (listRes.ok && isRecord(listRes.json) && Array.isArray(listRes.json.items)) {
+      const targetPeriodEndMs =
+        allowanceWindow === "utc-month" &&
+        listRes.json.items.some(
+          (item) =>
+            isRecord(item) &&
+            item.status === "active" &&
+            item.method === settlementMethod.method &&
+            item.asset === settlementMethod.asset &&
+            typeof item.windowSeconds === "number" &&
+            item.windowSeconds > 0,
+        )
+          ? await getTargetPeriodEndMs()
+          : undefined;
       const existing = pickReusableAllowance(
         listRes.json.items,
         settlementMethod,
         nowMs,
+        {
+          allowanceWindow,
+          requestedLimit: limit,
+          targetPeriodEndMs,
+        },
       );
       if (existing) return existing;
     }
@@ -1120,12 +1151,11 @@ async function ensureSettlementAllowance(input: {
     // Expiring free-tier credits reject standing allowances (`windowSeconds: null`)
     // with HTTP 402. Fall back to a finite window bounded by the current billing
     // period end (or next UTC month start).
-    const windowSeconds = await resolveFiniteAllowanceWindowSeconds(
-      baseUrl,
-      authHeaders,
+    const periodEndMs = await getTargetPeriodEndMs();
+    const windowSeconds = finiteAllowanceWindowSeconds(
+      periodEndMs,
       settlementMethod.maxWindowSeconds,
       nowMs,
-      fetchImpl,
     );
     if (windowSeconds === undefined) return undefined;
 
@@ -1159,7 +1189,19 @@ function pickReusableAllowance(
   items: readonly unknown[],
   settlementMethod: SelectedSettlementMethod,
   nowMs: number,
+  options: {
+    readonly allowanceWindow?: TakoformV1AllowanceWindow;
+    readonly requestedLimit?: string;
+    readonly targetPeriodEndMs?: number;
+  } = {},
 ): string | undefined {
+  const finiteOnly = options.allowanceWindow === "utc-month";
+  const requestedLimitNum =
+    typeof options.requestedLimit === "string"
+      ? Number(options.requestedLimit)
+      : Number.NaN;
+  const maxPeriodEndMs =
+    options.targetPeriodEndMs ?? nextUtcMonthStartMs(nowMs);
   let standingMatch: string | undefined;
   let finiteMatch: string | undefined;
   for (const item of items) {
@@ -1180,8 +1222,10 @@ function pickReusableAllowance(
           ? Number(item.maxAmount)
           : 0;
     if (!Number.isFinite(available) || available <= 0) continue;
-    if (item.windowSeconds === null || item.windowSeconds === undefined) {
-      standingMatch ??= id;
+    const isStanding =
+      item.windowSeconds === null || item.windowSeconds === undefined;
+    if (isStanding) {
+      if (!finiteOnly) standingMatch ??= id;
       continue;
     }
     const expiresAtMs =
@@ -1189,13 +1233,28 @@ function pickReusableAllowance(
         ? Date.parse(item.windowExpiresAt)
         : Number.NaN;
     if (
-      Number.isFinite(expiresAtMs) &&
-      expiresAtMs > nowMs + EXISTING_ALLOWANCE_MIN_REMAINING_MS
+      !Number.isFinite(expiresAtMs) ||
+      expiresAtMs <= nowMs + EXISTING_ALLOWANCE_MIN_REMAINING_MS
     ) {
-      finiteMatch ??= id;
+      continue;
     }
+    if (finiteOnly) {
+      if (expiresAtMs > maxPeriodEndMs) continue;
+      const itemMaxAmount =
+        typeof item.maxAmount === "string" ? Number(item.maxAmount) : Number.NaN;
+      if (
+        !Number.isFinite(itemMaxAmount) ||
+        itemMaxAmount <= 0 ||
+        (Number.isFinite(requestedLimitNum) &&
+          requestedLimitNum > 0 &&
+          itemMaxAmount > requestedLimitNum)
+      ) {
+        continue;
+      }
+    }
+    finiteMatch ??= id;
   }
-  return standingMatch ?? finiteMatch;
+  return finiteOnly ? finiteMatch : standingMatch ?? finiteMatch;
 }
 
 function extractAllowanceId(response: {
@@ -1207,14 +1266,24 @@ function extractAllowanceId(response: {
   return typeof id === "string" && id.trim() !== "" ? id.trim() : undefined;
 }
 
-async function resolveFiniteAllowanceWindowSeconds(
+function nextUtcMonthStartMs(nowMs: number): number {
+  const nowDate = new Date(nowMs);
+  return Date.UTC(
+    nowDate.getUTCFullYear(),
+    nowDate.getUTCMonth() + 1,
+    1,
+    0,
+    0,
+    0,
+  );
+}
+
+async function resolveTargetPeriodEndMs(
   baseUrl: string,
   authHeaders: Readonly<Record<string, string>>,
-  maxWindowSeconds: number | null,
   nowMs: number,
   fetchImpl: typeof fetch,
-): Promise<number | undefined> {
-  let periodEndMs: number | undefined;
+): Promise<number> {
   try {
     const summaryRes = await safeJsonFetch(
       `${baseUrl}/billing/summary`,
@@ -1228,23 +1297,20 @@ async function resolveFiniteAllowanceWindowSeconds(
     ) {
       const parsed = Date.parse(summaryRes.json.periodEnd);
       if (Number.isFinite(parsed) && parsed > nowMs) {
-        periodEndMs = parsed;
+        return parsed;
       }
     }
   } catch {
     // Fall back to next UTC month boundary.
   }
-  if (periodEndMs === undefined) {
-    const nowDate = new Date(nowMs);
-    periodEndMs = Date.UTC(
-      nowDate.getUTCFullYear(),
-      nowDate.getUTCMonth() + 1,
-      1,
-      0,
-      0,
-      0,
-    );
-  }
+  return nextUtcMonthStartMs(nowMs);
+}
+
+function finiteAllowanceWindowSeconds(
+  periodEndMs: number,
+  maxWindowSeconds: number | null,
+  nowMs: number,
+): number | undefined {
   const remainingSeconds = Math.floor((periodEndMs - nowMs) / 1000);
   const rawSeconds = remainingSeconds - 60;
   if (rawSeconds < MIN_ALLOWANCE_WINDOW_SECONDS) return undefined;

@@ -1471,4 +1471,99 @@ describe("repository-owned Interface InstallConfig adoption", () => {
       },
     });
   });
+
+  test("rejects repo-proposed sourceBuild when disableSourceBuild or operations.sourceBuildDisabled is enabled", async () => {
+    const sourceBuild = {
+      commands: [{ argv: ["bun", "scripts/build.ts"] }],
+      outputs: ["deploy/app/.generated/worker.js"],
+    } as const;
+    const document = {
+      apiVersion: "takosumi.com/v2.3",
+      kind: "Repository",
+      install: {
+        modules: {
+          "deploy/app": { inputs: [], sourceBuild },
+        },
+      },
+    } satisfies RepositoryManifestDocument;
+    const snap = snapshotWithManifest(
+      {
+        status: "present",
+        digest: MANIFEST_DIGEST,
+        document,
+      },
+      repositoryModules(["deploy/app"]),
+    );
+
+    // Explicit flag rejects repo-proposed sourceBuild
+    const blockedByFlag = await adopt(baseConfig({ modulePath: "deploy/app" }), {
+      sourceSnapshot: snap,
+      modulePath: "deploy/app",
+      compatibilityReport: reportForModule("deploy/app"),
+      disableSourceBuild: true,
+    });
+    expect(blockedByFlag).toEqual({
+      status: "invalid",
+      diagnostic: {
+        code: "repository_source_build_disabled",
+        message:
+          "Repository sourceBuild execution is disabled by operator policy on this deployment.",
+      },
+    });
+
+    // Operator policy via operations.sourceBuildDisabled also rejects repo-proposed sourceBuild
+    const blockedByOperations = await adopt(
+      baseConfig({ modulePath: "deploy/app" }),
+      {
+        operations: {
+          sourceBuildDisabled: true,
+        } as ControlPlaneOperations,
+        sourceSnapshot: snap,
+        modulePath: "deploy/app",
+        compatibilityReport: reportForModule("deploy/app"),
+      },
+    );
+    expect(blockedByOperations).toEqual({
+      status: "invalid",
+      diagnostic: {
+        code: "repository_source_build_disabled",
+        message:
+          "Repository sourceBuild execution is disabled by operator policy on this deployment.",
+      },
+    });
+
+    // Default (unset) keeps OSS self-hosted behavior intact
+    const allowedDefault = await adopt(baseConfig({ modulePath: "deploy/app" }), {
+      sourceSnapshot: snap,
+      modulePath: "deploy/app",
+      compatibilityReport: reportForModule("deploy/app"),
+    });
+    expect(allowedDefault.status).toBe("accepted");
+    if (allowedDefault.status === "accepted") {
+      expect(allowedDefault.sourceBuild).toEqual(sourceBuild);
+    }
+
+    // Repos WITHOUT sourceBuild still succeed when sourceBuild is disabled
+    const noBuildDoc = {
+      apiVersion: "takosumi.com/v2.3",
+      kind: "Repository",
+      install: {
+        modules: {
+          "deploy/app": { inputs: [] },
+        },
+      },
+    } satisfies RepositoryManifestDocument;
+    const allowedNoBuild = await adopt(baseConfig({ modulePath: "deploy/app" }), {
+      operations: {
+        sourceBuildDisabled: true,
+      } as ControlPlaneOperations,
+      sourceSnapshot: snapshotWithManifest(
+        { status: "present", digest: MANIFEST_DIGEST, document: noBuildDoc },
+        repositoryModules(["deploy/app"]),
+      ),
+      modulePath: "deploy/app",
+      compatibilityReport: reportForModule("deploy/app"),
+    });
+    expect(allowedNoBuild.status).toBe("accepted");
+  });
 });

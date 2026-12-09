@@ -13,6 +13,7 @@ import {
   AUTO_SYNC_DISABLED_REASON,
   OpenTofuControllerError,
   RunQuotaExceededError,
+  SOURCE_BUILD_DISABLED_REASON,
 } from "./errors.ts";
 
 export const RUN_QUOTA_MAX_CONCURRENT_ENV = "TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT";
@@ -22,6 +23,7 @@ export const RUN_QUOTA_MAX_DURATION_MS_ENV =
   "TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS";
 export const RUN_QUOTA_EFFECTIVE_AT_ENV = "TAKOSUMI_RUN_QUOTA_EFFECTIVE_AT";
 export const FREE_DISABLE_AUTO_SYNC_ENV = "TAKOSUMI_FREE_DISABLE_AUTO_SYNC";
+export const DISABLE_SOURCE_BUILD_ENV = "TAKOSUMI_DISABLE_SOURCE_BUILD";
 export const FREE_MAX_CAPSULES_ENV = "TAKOSUMI_FREE_MAX_CAPSULES";
 export const FREE_MAX_SOURCES_ENV = "TAKOSUMI_FREE_MAX_SOURCES";
 export const FREE_MAX_CONNECTIONS_ENV = "TAKOSUMI_FREE_MAX_CONNECTIONS";
@@ -36,6 +38,7 @@ export interface OperatorRunQuotaConfig {
   readonly maxDurationMs?: number;
   readonly effectiveAtMs?: number;
   readonly disableAutoSync?: boolean;
+  readonly disableSourceBuild?: boolean;
   readonly maxCapsules?: number;
   readonly maxSources?: number;
   readonly maxConnections?: number;
@@ -124,6 +127,10 @@ export function runQuotaConfigFromEnv(
     env[FREE_DISABLE_AUTO_SYNC_ENV],
     FREE_DISABLE_AUTO_SYNC_ENV,
   );
+  const disableSourceBuild = parseOptionalBooleanFlag(
+    env[DISABLE_SOURCE_BUILD_ENV],
+    DISABLE_SOURCE_BUILD_ENV,
+  );
   const maxCapsules = parseOptionalPositiveInt(
     env[FREE_MAX_CAPSULES_ENV],
     FREE_MAX_CAPSULES_ENV,
@@ -143,6 +150,7 @@ export function runQuotaConfigFromEnv(
     ...(maxDurationMs !== undefined ? { maxDurationMs } : {}),
     ...(effectiveAtMs !== undefined ? { effectiveAtMs } : {}),
     ...(disableAutoSync === true ? { disableAutoSync: true } : {}),
+    ...(disableSourceBuild === true ? { disableSourceBuild: true } : {}),
     ...(maxCapsules !== undefined ? { maxCapsules } : {}),
     ...(maxSources !== undefined ? { maxSources } : {}),
     ...(maxConnections !== undefined ? { maxConnections } : {}),
@@ -197,19 +205,30 @@ export function runQuotaCountWindow(
   };
 }
 
+export interface EnforceRunQuotaOptions {
+  /**
+   * When true, enforce only `maxConcurrent` and bypass rolling daily/monthly
+   * limits (`maxPerDay` / `maxPerMonth`), so users who exhausted their run cap
+   * can still tear down (`destroy`) existing resources cleanly.
+   */
+  readonly concurrentOnly?: boolean;
+}
+
 export async function enforceWorkspaceRunQuota(
   store: RunQuotaStoreReader,
   workspaceId: string,
   config: OperatorRunQuotaConfig | undefined,
   nowMs = Date.now(),
+  options?: EnforceRunQuotaOptions,
 ): Promise<void> {
   if (!hasRunCountQuota(config)) return;
+  if (options?.concurrentOnly && config?.maxConcurrent === undefined) return;
   if (!store.countWorkspaceRunQuotaUsage) return;
   const counts = await store.countWorkspaceRunQuotaUsage(
     workspaceId,
     runQuotaCountWindow(nowMs, config),
   );
-  assertRunQuotaCountsWithinLimit(counts, config!);
+  assertRunQuotaCountsWithinLimit(counts, config!, options);
 }
 
 export async function enforceAccountRunQuota(
@@ -217,19 +236,22 @@ export async function enforceAccountRunQuota(
   accountId: string,
   config: OperatorRunQuotaConfig | undefined,
   nowMs = Date.now(),
+  options?: EnforceRunQuotaOptions,
 ): Promise<void> {
   if (!hasRunCountQuota(config)) return;
+  if (options?.concurrentOnly && config?.maxConcurrent === undefined) return;
   if (!store.countAccountRunQuotaUsage) return;
   const counts = await store.countAccountRunQuotaUsage(
     accountId,
     runQuotaCountWindow(nowMs, config),
   );
-  assertRunQuotaCountsWithinLimit(counts, config!);
+  assertRunQuotaCountsWithinLimit(counts, config!, options);
 }
 
 export function assertRunQuotaCountsWithinLimit(
   counts: RunQuotaUsageCounts,
   config: OperatorRunQuotaConfig,
+  options?: EnforceRunQuotaOptions,
 ): void {
   if (
     config.maxConcurrent !== undefined &&
@@ -246,6 +268,7 @@ export function assertRunQuotaCountsWithinLimit(
       },
     );
   }
+  if (options?.concurrentOnly) return;
   if (config.maxPerDay !== undefined && counts.lastDay >= config.maxPerDay) {
     throw new RunQuotaExceededError(
       "run_quota_daily_exceeded",
@@ -319,6 +342,18 @@ export function assertAutoSyncAllowed(
       "permission_denied",
       "Automatic source polling is disabled on this deployment.",
       { reason: AUTO_SYNC_DISABLED_REASON },
+    );
+  }
+}
+
+export function assertSourceBuildAllowed(
+  config: OperatorRunQuotaConfig | undefined,
+): void {
+  if (config?.disableSourceBuild === true) {
+    throw new OpenTofuControllerError(
+      "permission_denied",
+      "Repository sourceBuild execution is disabled on this deployment.",
+      { reason: SOURCE_BUILD_DISABLED_REASON },
     );
   }
 }

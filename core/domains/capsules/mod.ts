@@ -37,6 +37,7 @@ import {
   requireNonEmptyString,
 } from "../deploy-control/errors.ts";
 import {
+  assertSourceBuildAllowed,
   enforceFreeTierResourceQuota,
   type OperatorRunQuotaConfig,
 } from "../deploy-control/run_quota.ts";
@@ -500,7 +501,10 @@ export class CapsulesService {
         );
       }
     }
-    if (config.sourceBuild) validateSourceBuild(config.sourceBuild);
+    if (config.sourceBuild) {
+      assertSourceBuildAllowed(this.#runQuota);
+      validateSourceBuild(config.sourceBuild);
+    }
     validateLifecycleActions(config);
     materializeInstallContextVariables(config.installContextVariableMapping, {
       workspaceId: request.workspaceId,
@@ -1373,7 +1377,10 @@ export class CapsulesService {
     if (config.sourceSelector) {
       validateInstallConfigSourceSelector(config.sourceSelector);
     }
-    if (config.sourceBuild) validateSourceBuild(config.sourceBuild);
+    if (config.sourceBuild) {
+      assertSourceBuildAllowed(this.#runQuota);
+      validateSourceBuild(config.sourceBuild);
+    }
     validateLifecycleActions(config);
     materializeInstallContextVariables(config.installContextVariableMapping, {
       workspaceId: "workspace-validation",
@@ -1416,7 +1423,10 @@ export class CapsulesService {
     if (config.sourceSelector) {
       validateInstallConfigSourceSelector(config.sourceSelector);
     }
-    if (config.sourceBuild) validateSourceBuild(config.sourceBuild);
+    if (config.sourceBuild) {
+      assertSourceBuildAllowed(this.#runQuota);
+      validateSourceBuild(config.sourceBuild);
+    }
     validateLifecycleActions(config);
     materializeInstallContextVariables(config.installContextVariableMapping, {
       workspaceId: "workspace-validation",
@@ -1596,7 +1606,10 @@ export class CapsulesService {
     if (replacement.sourceSelector) {
       validateInstallConfigSourceSelector(replacement.sourceSelector);
     }
-    if (replacement.sourceBuild) validateSourceBuild(replacement.sourceBuild);
+    if (replacement.sourceBuild) {
+      assertSourceBuildAllowed(this.#runQuota);
+      validateSourceBuild(replacement.sourceBuild);
+    }
     validateLifecycleActions(replacement);
     materializeInstallContextVariables(
       replacement.installContextVariableMapping,

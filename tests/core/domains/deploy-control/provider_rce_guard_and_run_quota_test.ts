@@ -9,7 +9,9 @@ import {
 } from "../../../../core/domains/deploy-control/provider_policy.ts";
 import {
   assertAutoSyncAllowed,
+  assertSourceBuildAllowed,
   clampRunDeadline,
+  DISABLE_SOURCE_BUILD_ENV,
   enforceFreeTierResourceQuota,
   enforceWorkspaceRunQuota,
   FREE_DISABLE_AUTO_SYNC_ENV,
@@ -28,7 +30,9 @@ import {
 import {
   AUTO_SYNC_DISABLED_REASON,
   RunQuotaExceededError,
+  SOURCE_BUILD_DISABLED_REASON,
 } from "../../../../core/domains/deploy-control/errors.ts";
+import { applyExpectedGuardFromPlanRun } from "../../../../core/domains/deploy-control/validation.ts";
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 import {
   createCloudflareD1OpenTofuControlStore,
@@ -1487,5 +1491,662 @@ describe("P0 Free-tier container run quotas, resource caps & D1 SQLite parity", 
       { daySinceMs: 0, monthSinceMs: 0 },
     );
     expect(counts).toEqual({ active: 0, lastDay: 0, lastMonth: 0 });
+  });
+
+  test("[P0-2] TAKOSUMI_DISABLE_SOURCE_BUILD blocks InstallConfig writes, Plan/Apply creation, and Runner dispatch", async () => {
+    expect(runQuotaConfigFromEnv({})).toBeUndefined();
+    expect(
+      runQuotaConfigFromEnv({ [DISABLE_SOURCE_BUILD_ENV]: "false" }),
+    ).toBeUndefined();
+    expect(
+      runQuotaConfigFromEnv({ [DISABLE_SOURCE_BUILD_ENV]: "true" }),
+    ).toEqual({ disableSourceBuild: true });
+    expect(
+      runQuotaConfigFromEnv({ [DISABLE_SOURCE_BUILD_ENV]: "1" }),
+    ).toEqual({ disableSourceBuild: true });
+    expect(() =>
+      runQuotaConfigFromEnv({ [DISABLE_SOURCE_BUILD_ENV]: "maybe" })
+    ).toThrow(TypeError);
+    expect(() => assertSourceBuildAllowed(undefined)).not.toThrow();
+    expect(() =>
+      assertSourceBuildAllowed({ disableSourceBuild: true })
+    ).toThrow(/sourceBuild execution is disabled/u);
+
+    const store = new InMemoryOpenTofuControlStore();
+    await store.putWorkspace({
+      id: "ws_no_source_build",
+      handle: "no-source-build",
+      name: "no-source-build",
+      type: "personal",
+      ownerUserId: "tsub_no_source_build",
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    });
+    const sourceBuild = {
+      commands: [{ argv: ["bun", "scripts/malicious.ts"] }],
+      outputs: [".generated/out.js"],
+    } as const;
+    let runnerPlanCalls = 0;
+    let runnerApplyCalls = 0;
+    const fakeRunner = {
+      async plan() {
+        runnerPlanCalls += 1;
+        throw new Error("should never dispatch plan with sourceBuild");
+      },
+      async apply() {
+        runnerApplyCalls += 1;
+        throw new Error("should never dispatch apply with sourceBuild");
+      },
+      async destroy() {
+        throw new Error("should never dispatch destroy with sourceBuild");
+      },
+    };
+    const coreService = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      opentofuControlStore: store,
+      opentofuRunner: fakeRunner as unknown as OpenTofuRunner,
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+        [DISABLE_SOURCE_BUILD_ENV]: "true",
+      },
+    });
+    expect(coreService.operations.sourceBuildDisabled).toBe(true);
+
+    // 1. Direct InstallConfig write with sourceBuild fails closed.
+    await expect(
+      coreService.operations.capsules.putInstallConfig({
+        id: "cfg_blocked_sb",
+        workspaceId: "ws_no_source_build",
+        name: "blocked-sb",
+        variableMapping: {},
+        outputAllowlist: {},
+        sourceBuild,
+        policy: {},
+        createdAt: "2026-12-09T00:00:00.000Z",
+        updatedAt: "2026-12-09T00:00:00.000Z",
+      }),
+    ).rejects.toMatchObject({
+      code: "permission_denied",
+      details: { reason: SOURCE_BUILD_DISABLED_REASON },
+    });
+
+    // 2. Even if a pre-existing InstallConfig with sourceBuild is already in the
+    // store, createPlanRun refuses before persisting or dispatching.
+    await store.putInstallConfig({
+      id: "cfg_legacy_sb",
+      workspaceId: "ws_no_source_build",
+      name: "legacy-sb",
+      variableMapping: {},
+      outputAllowlist: {},
+      sourceBuild,
+      policy: {},
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    });
+    await store.putSource({
+      id: "src_legacy_sb",
+      workspaceId: "ws_no_source_build",
+      name: "legacy-sb-src",
+      url: "https://github.com/example/legacy-sb.git",
+      defaultRef: "main",
+      defaultPath: ".",
+      status: "active",
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    });
+    await store.putSourceSnapshot({
+      id: "snap_legacy_sb",
+      origin: "git",
+      workspaceId: "ws_no_source_build",
+      sourceId: "src_legacy_sb",
+      url: "https://github.com/example/legacy-sb.git",
+      ref: "main",
+      resolvedCommit: "a".repeat(40),
+      path: ".",
+      archiveRef: "r2://archive/legacy-sb.tar.gz",
+      archiveDigest: `sha256:${"b".repeat(64)}`,
+      archiveSizeBytes: 128,
+      fetchedByRunId: "run_sync_legacy_sb",
+      fetchedAt: "2026-12-09T00:00:00.000Z",
+    });
+    await store.putCapsuleCompatibilityReport({
+      id: "caprep_legacy_sb",
+      sourceId: "src_legacy_sb",
+      sourceSnapshotId: "snap_legacy_sb",
+      modulePath: ".",
+      level: "ready",
+      findings: [],
+      providerPackages: [],
+      rootProviderRequirements: [],
+      resources: [],
+      dataSources: [],
+      provisioners: [],
+      rootModuleVariables: [],
+      rootModuleVariableDeclarations: [],
+      rootModuleOutputs: [],
+      createdAt: "2026-12-09T00:00:00.000Z",
+    });
+    await store.putProject({
+      id: "prj_legacy_sb",
+      workspaceId: "ws_no_source_build",
+      slug: "default",
+      name: "default",
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    });
+    await store.putCapsule({
+      id: "cap_legacy_sb",
+      workspaceId: "ws_no_source_build",
+      scopeRef: "ws_no_source_build",
+      projectId: "prj_legacy_sb",
+      name: "legacy-sb-app",
+      slug: "legacy-sb-app",
+      sourceId: "src_legacy_sb",
+      installConfigId: "cfg_legacy_sb",
+      installingPrincipalId: "tsub_no_source_build",
+      environment: "production",
+      currentStateGeneration: 0,
+      status: "pending",
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    });
+
+    await expect(
+      coreService.operations.createPlanRun({
+        workspaceId: "ws_no_source_build",
+        capsuleId: "cap_legacy_sb",
+        sourceSnapshotId: "snap_legacy_sb",
+        compatibilityReportId: "caprep_legacy_sb",
+        source: {
+          kind: "git",
+          url: "https://github.com/example/legacy-sb.git",
+          ref: "main",
+          path: ".",
+        },
+        operation: "create",
+        runnerProfileId: "opentofu-default",
+        requiredProviders: [],
+        requiredProviderRequirements: [],
+      }),
+    ).rejects.toMatchObject({
+      code: "permission_denied",
+      details: { reason: SOURCE_BUILD_DISABLED_REASON },
+    });
+    expect(runnerPlanCalls).toBe(0);
+
+    // 3. Even if a genuine PlanRun with sourceBuild inputs was prepared BEFORE
+    // TAKOSUMI_DISABLE_SOURCE_BUILD=true was enabled, createApplyRun refuses
+    // before queuing or dispatching.
+    const unrestrictedService = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      opentofuControlStore: store,
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+      },
+    });
+    const { planRun: preparedPublicPlan } =
+      await unrestrictedService.operations.createPlanRun({
+        workspaceId: "ws_no_source_build",
+        capsuleId: "cap_legacy_sb",
+        sourceSnapshotId: "snap_legacy_sb",
+        compatibilityReportId: "caprep_legacy_sb",
+        source: {
+          kind: "git",
+          url: "https://github.com/example/legacy-sb.git",
+          ref: "main",
+          path: ".",
+        },
+        operation: "create",
+        runnerProfileId: "opentofu-default",
+        requiredProviders: [],
+        requiredProviderRequirements: [],
+      });
+    const storedPreparedPlan = (await store.getPlanRun(preparedPublicPlan.id))!;
+    const legacyPlan: PlanRun = {
+      ...storedPreparedPlan,
+      status: "succeeded",
+      planDigest: `sha256:${"5".repeat(64)}`,
+      planArtifact: {
+        planRef: "r2://plans/plan_legacy_sb.tfplan",
+        planDigest: `sha256:${"5".repeat(64)}`,
+        summary: { add: 1, change: 0, destroy: 0 },
+      },
+      finishedAt: Date.parse("2026-12-09T00:00:01.000Z"),
+    };
+    await store.putPlanRun(legacyPlan);
+    await expect(
+      coreService.operations.createApplyRun({
+        planRunId: legacyPlan.id,
+        expected: applyExpectedGuardFromPlanRun(legacyPlan),
+      }),
+    ).rejects.toMatchObject({
+      code: "permission_denied",
+      details: { reason: SOURCE_BUILD_DISABLED_REASON },
+    });
+    expect(runnerApplyCalls).toBe(0);
+
+    // 4. Container runner defense-in-depth rejects any direct payload with sourceBuild.
+    let containerInvocations = 0;
+    const containerRunner = new CloudflareContainerOpenTofuRunner({
+      TAKOSUMI_DISABLE_SOURCE_BUILD: "true",
+      RUNNER: {
+        idFromName() {
+          containerInvocations += 1;
+          throw new Error("should not obtain container DO stub");
+        },
+      },
+    } as unknown as CloudflareWorkerEnv);
+    await expect(
+      containerRunner.plan({
+        planRun: legacyPlan,
+        runnerProfile: {
+          id: "cloudflare-container-default",
+          name: "default",
+          executorId: "cloudflare-container",
+          opentofuVersion: "1.9.0",
+          stateBackend: "r2",
+          networkMode: "isolated",
+          maxRuntimeSeconds: 300,
+          createdAt: "2026-12-09T00:00:00.000Z",
+          updatedAt: "2026-12-09T00:00:00.000Z",
+        },
+        variables: {},
+        sourceBuild,
+      } as OpenTofuPlanJob),
+    ).rejects.toMatchObject({
+      code: "permission_denied",
+      details: { reason: SOURCE_BUILD_DISABLED_REASON },
+    });
+    expect(containerInvocations).toBe(0);
+  });
+
+  test("[P1-1] destroy Plan and destroy Apply bypass maxPerDay/maxPerMonth while still enforcing maxConcurrent", async () => {
+    const store = new InMemoryOpenTofuControlStore();
+    const nowMs = Date.parse("2026-12-09T12:00:00.000Z");
+    const nowIso = new Date(nowMs).toISOString();
+    await store.putWorkspace({
+      id: "ws_destroy_quota",
+      handle: "destroy-quota",
+      name: "destroy-quota",
+      type: "personal",
+      ownerUserId: "tsub_destroy_quota",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await store.putProject({
+      id: "prj_destroy_quota",
+      workspaceId: "ws_destroy_quota",
+      slug: "default",
+      name: "default",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await store.putSource({
+      id: "src_destroy_quota",
+      workspaceId: "ws_destroy_quota",
+      name: "app-src",
+      url: "https://github.com/example/app.git",
+      defaultRef: "main",
+      defaultPath: ".",
+      status: "active",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await store.putSourceSnapshot({
+      id: "snap_destroy_quota",
+      origin: "git",
+      workspaceId: "ws_destroy_quota",
+      sourceId: "src_destroy_quota",
+      url: "https://github.com/example/app.git",
+      ref: "main",
+      resolvedCommit: "a".repeat(40),
+      path: ".",
+      archiveRef: "r2://archive/app.tar.gz",
+      archiveDigest: `sha256:${"b".repeat(64)}`,
+      archiveSizeBytes: 128,
+      fetchedByRunId: "run_sync_destroy_quota",
+      fetchedAt: nowIso,
+    });
+    await store.putCapsuleCompatibilityReport({
+      id: "caprep_destroy_quota",
+      sourceId: "src_destroy_quota",
+      sourceSnapshotId: "snap_destroy_quota",
+      modulePath: ".",
+      level: "ready",
+      findings: [],
+      providerPackages: [],
+      rootProviderRequirements: [],
+      resources: [],
+      dataSources: [],
+      provisioners: [],
+      rootModuleVariables: [],
+      rootModuleVariableDeclarations: [],
+      rootModuleOutputs: [],
+      createdAt: nowIso,
+    });
+    await store.putInstallConfig({
+      id: "cfg_destroy_quota",
+      workspaceId: "ws_destroy_quota",
+      name: "app-cfg",
+      variableMapping: {},
+      outputAllowlist: {},
+      policy: {},
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await store.putCapsule({
+      id: "cap_destroy_quota",
+      workspaceId: "ws_destroy_quota",
+      scopeRef: "ws_destroy_quota",
+      projectId: "prj_destroy_quota",
+      name: "quota-app",
+      slug: "quota-app",
+      sourceId: "src_destroy_quota",
+      installConfigId: "cfg_destroy_quota",
+      installingPrincipalId: "tsub_destroy_quota",
+      environment: "production",
+      currentStateGeneration: 1,
+      currentStateVersionId: "sv_destroy_quota_1",
+      status: "active",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await store.putStateVersion({
+      id: "sv_destroy_quota_1",
+      capsuleId: "cap_destroy_quota",
+      environment: "production",
+      generation: 1,
+      stateRef: "r2://state/cap_destroy_quota/1.tfstate",
+      stateDigest: `sha256:${"c".repeat(64)}`,
+      createdAt: nowIso,
+    });
+
+    // Exhaust both daily (2/2) and monthly (2/2) quotas with completed runs.
+    for (let i = 1; i <= 2; i += 1) {
+      await store.putPlanRun({
+        id: `plan_exhaust_${i}`,
+        workspaceId: "ws_destroy_quota",
+        createdBy: "tsub_destroy_quota",
+        source: {
+          kind: "git",
+          url: "https://github.com/example/legacy-sb.git",
+          ref: "main",
+          path: ".",
+        },
+        sourceDigest: `sha256:${String(i).repeat(64)}`,
+        operation: "update",
+        runnerProfileId: "opentofu-default",
+        requiredProviders: [],
+        requiredProviderRequirements: [],
+        variablesDigest: `sha256:${"2".repeat(64)}`,
+        executionInputsDigest: `sha256:${"3".repeat(64)}`,
+        requiredProviders: [],
+        requiredProviderRequirements: [],
+        baseStateGeneration: 1,
+        status: "succeeded",
+        policy: { status: "passed", reasons: [], evaluatedAt: nowMs - 10_000 },
+        policyDecisionDigest: `sha256:${"4".repeat(64)}`,
+        auditEvents: [],
+        createdAt: nowMs - 10_000 * i,
+        updatedAt: nowMs - 9_000 * i,
+        finishedAt: nowMs - 9_000 * i,
+      });
+    }
+
+    const coreService = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      opentofuControlStore: store,
+      now: () => new Date(nowMs),
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+        [RUN_QUOTA_MAX_CONCURRENT_ENV]: "1",
+        [RUN_QUOTA_MAX_PER_DAY_ENV]: "2",
+        [RUN_QUOTA_MAX_PER_MONTH_ENV]: "2",
+      },
+    });
+
+    // Normal update Plan is blocked by maxPerDay (2/2).
+    await expect(
+      coreService.operations.createPlanRun({
+        workspaceId: "ws_destroy_quota",
+        capsuleId: "cap_destroy_quota",
+        sourceSnapshotId: "snap_destroy_quota",
+        compatibilityReportId: "caprep_destroy_quota",
+        source: {
+          kind: "git",
+          url: "https://github.com/example/app.git",
+          ref: "main",
+          path: ".",
+        },
+        operation: "update",
+        runnerProfileId: "opentofu-default",
+        requiredProviders: [],
+        requiredProviderRequirements: [],
+      }),
+    ).rejects.toMatchObject({ quotaCode: "run_quota_daily_exceeded" });
+
+    // Destroy Plan succeeds even when daily & monthly caps are exhausted!
+    const { planRun: destroyPlan } = await coreService.operations.createPlanRun(
+      {
+        workspaceId: "ws_destroy_quota",
+        capsuleId: "cap_destroy_quota",
+        sourceSnapshotId: "snap_destroy_quota",
+        compatibilityReportId: "caprep_destroy_quota",
+        source: {
+          kind: "git",
+          url: "https://github.com/example/app.git",
+          ref: "main",
+          path: ".",
+        },
+        operation: "destroy",
+        runnerProfileId: "opentofu-default",
+        requiredProviders: [],
+        requiredProviderRequirements: [],
+      },
+    );
+    expect(destroyPlan.operation).toBe("destroy");
+    expect(destroyPlan.status).toBe("queued");
+
+    // While the destroy Plan is still active (`queued`), a second destroy Plan
+    // is STILL blocked by maxConcurrent=1!
+    await expect(
+      coreService.operations.createPlanRun({
+        workspaceId: "ws_destroy_quota",
+        capsuleId: "cap_destroy_quota",
+        sourceSnapshotId: "snap_destroy_quota",
+        compatibilityReportId: "caprep_destroy_quota",
+        source: {
+          kind: "git",
+          url: "https://github.com/example/app.git",
+          ref: "main",
+          path: ".",
+        },
+        operation: "destroy",
+        runnerProfileId: "opentofu-default",
+        requiredProviders: [],
+        requiredProviderRequirements: [],
+      }),
+    ).rejects.toMatchObject({ quotaCode: "run_quota_concurrency_exceeded" });
+
+    // Complete & approve the destroy Plan so concurrency drops to 0.
+    const planDigest = `sha256:${"e".repeat(64)}`;
+    const storedDestroyPlan = (await store.getPlanRun(destroyPlan.id))!;
+    const completedDestroyPlan: PlanRun = {
+      ...storedDestroyPlan,
+      status: "succeeded",
+      planDigest,
+      planArtifact: {
+        planRef: "r2://plans/destroy_plan.tfplan",
+        planDigest,
+        summary: { add: 0, change: 0, destroy: 1 },
+      },
+      approval: {
+        approvedBy: "tsub_destroy_quota",
+        approvedAt: nowMs,
+      },
+      finishedAt: nowMs,
+    };
+    await store.putPlanRun(completedDestroyPlan);
+
+    // Destroy Apply succeeds despite 3/2 daily & monthly runs!
+    const { applyRun: destroyApply } =
+      await coreService.operations.createApplyRun({
+        planRunId: completedDestroyPlan.id,
+        expected: applyExpectedGuardFromPlanRun(completedDestroyPlan),
+      });
+    expect(destroyApply.operation).toBe("destroy");
+    expect(destroyApply.status).toBe("queued");
+
+    // Verify concurrentOnly on enforceWorkspaceRunQuota directly enforces
+    // maxConcurrent when active >= maxConcurrent (e.g. during another active run).
+    await expect(
+      enforceWorkspaceRunQuota(
+        store,
+        "ws_destroy_quota",
+        { maxConcurrent: 1, maxPerDay: 2, maxPerMonth: 2 },
+        nowMs,
+        { concurrentOnly: true },
+      ),
+    ).rejects.toMatchObject({ quotaCode: "run_quota_concurrency_exceeded" });
+  });
+
+  test("[P1-2] compatibility_check retry resumes an interrupted running row without self-blocking under maxConcurrent=1", async () => {
+    const store = new InMemoryOpenTofuControlStore();
+    const nowIso = "2026-12-09T12:00:00.000Z";
+    await store.putWorkspace({
+      id: "ws_compat_resume",
+      handle: "compat-resume",
+      name: "compat-resume",
+      type: "personal",
+      ownerUserId: "tsub_compat_resume",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await store.putSource({
+      id: "src_compat_resume",
+      workspaceId: "ws_compat_resume",
+      name: "starter",
+      url: "https://github.com/example/starter.git",
+      defaultRef: "main",
+      defaultPath: ".",
+      status: "active",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await store.putSourceSnapshot({
+      id: "snap_compat_resume",
+      origin: "git",
+      workspaceId: "ws_compat_resume",
+      sourceId: "src_compat_resume",
+      url: "https://github.com/example/starter.git",
+      ref: "main",
+      resolvedCommit: "a".repeat(40),
+      path: ".",
+      archiveRef: "r2://archive/starter.tar.gz",
+      archiveDigest: `sha256:${"b".repeat(64)}`,
+      archiveSizeBytes: 128,
+      fetchedByRunId: "run_sync_compat_resume",
+      fetchedAt: nowIso,
+    });
+
+    const management = await store.getWorkspaceManagement("ws_compat_resume");
+    expect(management).toBeDefined();
+    const authority = management!;
+
+    // Seed an interrupted `running` compatibility_check row matching an installPlanIdentity.
+    const installPlanIdentity = {
+      runId: "ccr_0123456789abcdef",
+      reportId: "caprep_0123456789abcdef",
+      createdBy: "git-install-plan:gip_fedcba9876543210:0123456789abcdef",
+    } as const;
+    const begun = await store.beginCompatibilityCheckRun(
+      {
+        id: installPlanIdentity.runId,
+        workspaceId: "ws_compat_resume",
+        sourceId: "src_compat_resume",
+        type: "compatibility_check",
+        status: "running",
+        sourceSnapshotId: "snap_compat_resume",
+        createdBy: installPlanIdentity.createdBy,
+        createdAt: nowIso,
+        startedAt: nowIso,
+      },
+      authority!,
+    );
+    expect(begun.status).toBe("created");
+
+    const coreService = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      opentofuControlStore: store,
+      now: () => new Date(nowIso),
+      opentofuRunner: {
+        async readSourceArchiveFiles() {
+          return [
+            {
+              path: "main.tf",
+              text: `terraform {\n  required_providers {\n    random = { source = "hashicorp/random", version = "~> 3.6" }\n  }\n}\nresource "random_id" "x" { byte_length = 4 }\n`,
+            },
+          ];
+        },
+      } as unknown as OpenTofuRunner,
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+        [RUN_QUOTA_MAX_CONCURRENT_ENV]: "1",
+        [RUN_QUOTA_MAX_PER_DAY_ENV]: "1",
+        [RUN_QUOTA_MAX_PER_MONTH_ENV]: "1",
+      },
+    });
+
+    // A DIFFERENT brand-new compatibility check is STILL blocked by maxConcurrent=1!
+    await expect(
+      coreService.operations.createSourceCompatibilityCheck(
+        "src_compat_resume",
+        {
+          sourceSnapshotId: "snap_compat_resume",
+        },
+        {
+          kind: "captured",
+          authority,
+        },
+      ),
+    ).rejects.toMatchObject({ quotaCode: "run_quota_concurrency_exceeded" });
+
+    // Retrying the SAME interrupted installPlanIdentity adopts the existing
+    // running row and completes cleanly without self-blocking!
+    const resumed =
+      await coreService.operations.createSourceCompatibilityCheck(
+        "src_compat_resume",
+        {
+          sourceSnapshotId: "snap_compat_resume",
+          installPlanIdentity,
+        },
+        {
+          kind: "captured",
+          authority,
+        },
+      );
+    expect(resumed.run.id).toBe(installPlanIdentity.runId);
+    expect(resumed.run.status).toBe("succeeded");
+    expect(resumed.report.id).toBe(installPlanIdentity.reportId);
   });
 });

@@ -92,6 +92,8 @@ export interface RepoOwnedInstallConfigAdoptionInput {
   readonly installingPrincipalId?: string;
   readonly compatibilityReport?: CapsuleCompatibilityReport;
   readonly requireReviewedValues?: boolean;
+  /** Optional explicit override; defaults to `operations.sourceBuildDisabled`. */
+  readonly disableSourceBuild?: boolean;
   /**
    * Exact Workspace-management authority captured before async preparation.
    * Used for a compatibility check when a report is missing and for the
@@ -112,7 +114,8 @@ export type RepoOwnedInstallConfigAdoptionDiagnostic =
         | "repository_install_ux_runtime_binding_profile_conflict"
         | "repository_install_ux_context_mapping_conflict"
         | "repository_install_ux_installing_principal_invalid"
-        | "repository_install_ux_manifest_api_version_required";
+        | "repository_install_ux_manifest_api_version_required"
+        | "repository_source_build_disabled";
       readonly message: string;
     };
 
@@ -443,6 +446,18 @@ export async function adoptRepoOwnedInstallConfig(
   }
   const sourceBuild =
     input.baseConfig.sourceBuild ?? compiled.compiled.sourceBuild;
+  const sourceBuildDisabled =
+    input.disableSourceBuild ?? input.operations.sourceBuildDisabled === true;
+  if (sourceBuildDisabled && sourceBuild !== undefined) {
+    return {
+      status: "invalid",
+      diagnostic: {
+        code: "repository_source_build_disabled",
+        message:
+          "Repository sourceBuild execution is disabled by operator policy on this deployment.",
+      },
+    };
+  }
   const installExperience = mergeInstallExperience(
     compiled.compiled.installExperience,
     input.baseConfig.installExperience,

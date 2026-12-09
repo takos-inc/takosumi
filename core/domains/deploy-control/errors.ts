@@ -230,6 +230,7 @@ export type RunQuotaErrorCode =
   | "free_quota_connections_exceeded";
 
 export const AUTO_SYNC_DISABLED_REASON = "auto_sync_disabled";
+export const SOURCE_BUILD_DISABLED_REASON = "source_build_disabled";
 
 /**
  * Operator-configured Run or free-tier resource quota refusal.

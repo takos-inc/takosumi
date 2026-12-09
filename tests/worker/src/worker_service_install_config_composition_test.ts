@@ -37,6 +37,10 @@ test("worker service overlays explicit host sources onto the generic default", a
     requiredProviders: [
       "registry.example.com/acme/provider",
       "registry.opentofu.org/cloudflare/cloudflare",
+      "registry.opentofu.org/takos-inc/edge",
+      "registry.opentofu.org/takos-inc/takoform",
+      "registry.terraform.io/takos-inc/edge",
+      "registry.terraform.io/takos-inc/takoform",
     ],
   });
 });
@@ -122,6 +126,10 @@ test("worker service unions reference and platform broker sources without provid
   expect(configs[0]?.policy.providerCredentials?.requiredProviders).toEqual([
     "registry.example.com/acme/provider",
     "registry.opentofu.org/cloudflare/cloudflare",
+    "registry.opentofu.org/takos-inc/edge",
+    "registry.opentofu.org/takos-inc/takoform",
+    "registry.terraform.io/takos-inc/edge",
+    "registry.terraform.io/takos-inc/takoform",
   ]);
   expect(
     configs[0]?.policy.providerCredentials?.requiredProviders,
