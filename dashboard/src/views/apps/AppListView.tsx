@@ -3,7 +3,6 @@ import {
   createEffect,
   createSignal,
   createUniqueId,
-  For,
   type JSX,
   Match,
   onCleanup,
@@ -13,6 +12,7 @@ import {
 import { useIsRouting, useLocation, useSearchParams } from "@solidjs/router";
 import { Inbox, Plus, Search, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
+import HomeLauncherSkeleton from "./HomeLauncherSkeleton.tsx";
 import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
 import Page from "../account/components/auth/Page.tsx";
 import IncomingOwnershipTransfers from "./IncomingOwnershipTransfers.tsx";
@@ -99,6 +99,13 @@ function Inner() {
     onCleanup(() => cancelAnimationFrame(frame));
   });
   const managing = createMemo(() => searchParams.manage === "1");
+  const loadingFirstPage = () => {
+    if (!home.loading || firstPage()) return false;
+    // During a route transition, keep the previous screen in the shell until
+    // Home has a result. In-place search and recovery still own their UI.
+    if (routing() && !term()) home();
+    return true;
+  };
   const titleId = createUniqueId();
   const transferSectionId = createUniqueId();
   const [pendingTransfer, setPendingTransfer] = createSignal(false);
@@ -182,7 +189,7 @@ function Inner() {
           </div>
         </Show>
         <Switch>
-          <Match when={home.loading && !firstPage()}><LauncherSkeleton /></Match>
+          <Match when={loadingFirstPage()}><HomeLauncherSkeleton /></Match>
           <Match when={home.error}>
             <Toast tone="error">
               {t("common.fetchFailedGeneric")}
@@ -481,19 +488,6 @@ function HomeAppTile(props: {
         </Show>
       </span>
     </li>
-  );
-}
-
-function LauncherSkeleton() {
-  return (
-    <>
-      <span class="sr-only" role="status">{t("common.loading")}</span>
-      <ul class="av-launcher" aria-hidden="true">
-        <For each={[0, 1, 2, 3, 4, 5]}>
-          {() => <li><span class="av-tile"><span class="tg-skel av-tile-skel" /><span class="tg-skel av-tile-name-skel" /></span></li>}
-        </For>
-      </ul>
-    </>
   );
 }
 

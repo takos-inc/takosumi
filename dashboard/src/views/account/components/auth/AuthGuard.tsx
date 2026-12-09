@@ -33,6 +33,7 @@ interface Props {
   /** True when already mounted inside AppShell's `<main>` landmark. */
   insideMain?: boolean;
   revalidateHomeOnReturn?: () => boolean;
+  homeVerificationFallback?: JSX.Element;
 }
 
 type AuthState = Exclude<SessionState["kind"], "loading"> | "loading";
@@ -257,7 +258,7 @@ export default function AuthGuard(props: Props) {
               );
               if (!props.revalidateHomeOnReturn) return props.children(current);
               return (
-                <Show when={!checkingHomeSession()} fallback={loading()}>
+                <Show when={!checkingHomeSession()} fallback={props.homeVerificationFallback ?? loading()}>
                   {props.children(current)}
                 </Show>
               );

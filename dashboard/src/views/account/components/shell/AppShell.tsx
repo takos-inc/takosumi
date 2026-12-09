@@ -45,7 +45,7 @@ export default function AppShell(props: Props) {
   // signal here, SolidRouter keeps the PREVIOUS page on screen during that load
   // while the URL and the path-derived header title already flip, so a slow
   // load looks frozen ("only the title changed to 追加, the store is still
-  // there"). The progress bar + stale fade below make the transition visible.
+  // there"). The progress bar makes the transition visible.
   const isRouting = useIsRouting();
   let mainRef: HTMLElement | undefined;
   // On SPA navigation, move focus to the content well so keyboard/AT users
