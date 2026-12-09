@@ -28,13 +28,14 @@ Takosumi App が提供するのは、その画面を表示する場所と、そ�
 | 読み取り | 必須の応答と意味 |
 | --- | --- |
 | `GET /.well-known/takosumi` | ログイン前に 200 JSON を返します。`product` は `takosumi`、`api_versions` は `takosumi.dev/v1alpha1` を含み、`apiBaseUrl` と `endpoints.api` はどちらも選択したオリジンの `/api/v1` を指します。 |
-| `GET /api/v1/capabilities` と `GET /openapi.json` | discovery の `endpoints.capabilities` と `endpoints.openapi` が指す公開文書です。前者の `apiVersion` は上記バージョンで、`adapters` と `extensions` は提供中の機能を表します。後者はその接続先が提供する API を記述します。 |
-| `GET /api/v1/apps` | ログインした本人の権限で読めるアプリを `apps` 配列で返します。空でも正常です。`nextCursor` があれば続きがあります。ホームは一覧に含まれる認可済みの画面から直接開けます。 |
+| `GET /api/v1/capabilities` | discovery の `endpoints.capabilities` が指す公開文書です。`apiVersion` は上記バージョンで、`adapters` と `extensions` は提供中の機能を表します。 |
+| `GET /api/v1/apps` | 本人が所有者またはメンバーであるアプリを `apps` 配列で返します。空でも正常です。各項目には `capsuleId`、`state`、`primaryAction` と、認可済みの `screens`（`interfaceId` と `url`）が入ります。`incomplete` は取得できなかった補助情報を示します。`nextCursor` があれば続きがあります。 |
 | `GET /api/v1/capsules/{capsuleId}/app` | 詳細は `app.state`、`app.primaryAction`、`app.screens` を返します。特定の画面を開き直すときは、現在の応答の `screens[].interfaceId` と `url` を使います。一致する画面が消えたら保存済み URL では起動しません。 |
 
 公開の discovery は接続先の識別に使います。本人のアプリを読む際は、その接続先が本人を認証し、リクエストごとに認可します。
 別の接続先や公式サイトのセッションへの切替で失敗を補いません。ログインの画面と経路は接続先が決めます。
-Hosted 固有のセッション API、Store、Runner、ネイティブ用の `oidcClientId` は、このブラウザとしての互換条件には含めません。
+Hosted 固有のセッション API、Store、Runner、ネイティブ用の `oidcClientId` は任意です。
+discovery の `endpoints.openapi` は運用者用の API 文書を指し、App はこの文書へのアクセスを要求しません。
 通常のページ表示にこれらの API の一括照会は不要です。応答全体と任意機能は [API リファレンス](./api.md#エンドポイントの探索)に従います。
 
 ## 必須の動作

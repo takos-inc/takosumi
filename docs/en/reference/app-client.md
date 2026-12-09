@@ -28,13 +28,14 @@ The following HTTP contract lets a site serve as a Takosumi App connection.
 | Read | Required response and meaning |
 | --- | --- |
 | `GET /.well-known/takosumi` | Before sign-in, return HTTP 200 and JSON with `product` set to `takosumi` and `takosumi.dev/v1alpha1` in `api_versions`. Both `apiBaseUrl` and `endpoints.api` point to `/api/v1` on the selected origin. |
-| `GET /api/v1/capabilities` and `GET /openapi.json` | Publish the documents identified by discovery’s `endpoints.capabilities` and `endpoints.openapi`. The former has the above `apiVersion` and advertises available features in `adapters` and `extensions`. The latter describes the API served by this site. |
-| `GET /api/v1/apps` | Return the signed-in person’s authorized apps in the `apps` array. An empty array is valid. A `nextCursor` indicates another page. Home can open an authorized screen directly from the list response. |
+| `GET /api/v1/capabilities` | Publish the document identified by discovery’s `endpoints.capabilities`. It has the above `apiVersion` and advertises available features in `adapters` and `extensions`. |
+| `GET /api/v1/apps` | Return apps the signed-in person owns or belongs to in the `apps` array. An empty array is valid. Each app includes `capsuleId`, `state`, `primaryAction`, and the authorized `screens` with `interfaceId` and `url`. Use `incomplete` to mark unavailable supplemental data. A `nextCursor` indicates another page. |
 | `GET /api/v1/capsules/{capsuleId}/app` | Return `app.state`, `app.primaryAction`, and `app.screens`. To reopen a specific screen, use its `screens[].interfaceId` and `url` from the current response. If the matching screen is gone, do not launch a saved URL. |
 
 Public discovery identifies the site. For personal app reads, the site authenticates the person and authorizes each request.
 Never switch to an official or other site's session to recover from failure. The selected site owns the sign-in UI and routes.
 Hosted-specific session APIs, the Store, a Runner, and a native `oidcClientId` are optional for this browsing experience.
+Discovery’s `endpoints.openapi` points to the operator's API document. The App does not require access to that document.
 Rendering an ordinary web page does not require polling all these APIs. See the [API reference](./api.md#discovery) for the full response schemas and optional features.
 
 ## Required behavior

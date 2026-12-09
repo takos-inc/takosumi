@@ -81,8 +81,10 @@ Takosumi App の接続先を実装する場合は、[必要な読み取り API �
 ```http
 GET /.well-known/takosumi
 GET /api/v1/capabilities
-GET /openapi.json
 ```
+
+discovery の `endpoints.openapi` は運用者用の `GET /openapi.json` を指します。
+取得には、配備で設定した API inventory 用の Bearer token が必要です。
 
 CLI、dashboard、Takoform client とその他の API client は、edition 名ではなく
 capability を参照します。
