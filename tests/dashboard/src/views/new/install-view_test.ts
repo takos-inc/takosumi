@@ -67,27 +67,18 @@ describe("attempt-driven install page", () => {
     expect(controller).not.toContain("ensureWorkspace");
   });
 
-  test("the Store Get action arms only the clicked exact listing and waits for its SPA history commit", () => {
+  test("opening a Store app is read-only and clears legacy localStorage ghost receipts", () => {
     const store = between(view, "function StorePage(", "// --- One app, not installed yet");
-    expect(store).toContain("const prepare = (listing: TcsListing)");
-    expect(store).toContain("const modulePath = listing.source.path;");
-    expect(store).toContain("if (!base || !listing.id || !modulePath)");
-    expect(store).toContain("pendingStorePreparation = {");
-    expect(store).toContain("navigate(target);");
-    expect(store).toContain("hasStoreReceipt");
-    expect(store).toContain("readStoreInstallReceipts(key).length > 0");
-    const quickPreparation = between(view, "// A Store card click can enter ordinary review preparation directly", "const readCompletionScreen = async");
-    expect(quickPreparation).toContain("route !== intent.route");
-    expect(quickPreparation).toContain("browserOwnsInstallHistoryEntry(location)");
-    expect(quickPreparation).toContain("historyCommitWaited");
-    expect(quickPreparation).toContain("props.principalId !== intent.principalId");
-    expect(quickPreparation).toContain("props.accountId !== intent.accountId");
-    expect(quickPreparation).toContain("workspaceId !== intent.workspaceId");
-    expect(quickPreparation).toContain("!intent.sessionIsCurrent()");
-    expect(quickPreparation).toContain("details.verifiedModulePath !== intent.modulePath");
-    expect(quickPreparation).toContain("installed.complete !== true");
-    expect(quickPreparation).toContain("readStoreInstallReceipts(selection.key).length > 0");
-    expect(quickPreparation).toContain("clearIntent();\n    install();");
+    expect(store).toContain("clearLegacyStoreInstallReceipts()");
+    expect(store).toContain("onConfigure={choose}");
+    expect(store).toContain("onSelectListing={choose}");
+    expect(store).not.toContain("pendingStorePreparation");
+    expect(store).not.toContain("hasStoreReceipt");
+    expect(store).not.toContain("store-attempt-choices");
+    expect(view).not.toContain("pendingStorePreparation");
+    expect(view).not.toContain("retainStoreInstallReceipt");
+    expect(view).not.toContain("readStoreInstallReceipts");
+    expect(view).toContain("clearLegacyStoreInstallReceipts()");
   });
 
   test("nothing applies from the page: the review's explicit click is the only apply", () => {
@@ -260,11 +251,12 @@ describe("attempt-driven install page", () => {
     expect(view).toContain("navigate(target);");
   });
 
-  test("the candidate offers settings or a verified resume before the final install", () => {
+  test("the candidate offers one clear setup CTA without localStorage resume detours", () => {
     const candidate = between(view, '<Match when={stage() === "candidate" || stage() === "starting"}>', "</Match>");
     expect(candidate).toContain('t("installStore.prepare")');
     expect(candidate).toContain('t("installStore.prepareAnother")');
-    expect(candidate).toContain('<For each={resumableAttempts()}');
+    expect(candidate).not.toContain("resumableAttempts");
+    expect(candidate).not.toContain('t("installStore.resumeAttempt")');
     expect(candidate).not.toContain('t("installStore.install")');
     expect(candidate).toContain('label={t("installStore.sourceRef")}');
     expect(view).toContain('data-testid="install-provenance"');
@@ -273,6 +265,49 @@ describe("attempt-driven install page", () => {
     expect(view).toContain("if (!canStartInstall() || attempt.mutating() || verifyingInstalled()) return;");
     expect(candidate).toContain("disabled={!canStartInstall() || verifyingInstalled()}");
     expect(view).toContain('readyOrUndefined(connections)');
+  });
+
+  test("clearLegacyStoreInstallReceipts removes legacy store-install keys while keeping other storage intact", async () => {
+    const { clearLegacyStoreInstallReceipts } = await import(
+      "../../../../../dashboard/src/views/new/install-start-receipt.ts"
+    );
+    const map = new Map<string, string>([
+      [`takosumi.store-install:${"a".repeat(64)}`, "[]"],
+      [`takosumi.store-install-index:${"b".repeat(64)}`, "[]"],
+      ["takosumi.currentWorkspaceId", "ws_alpha"],
+      ["tcs.stores", "[\"https://store.example.test\"]"],
+    ]);
+    const storage = {
+      get length() { return map.size; },
+      key(index: number) { return [...map.keys()][index] ?? null; },
+      getItem(k: string) { return map.get(k) ?? null; },
+      setItem(k: string, v: string) { map.set(k, v); },
+      removeItem(k: string) { map.delete(k); },
+      clear() { map.clear(); },
+    } as Storage;
+
+    clearLegacyStoreInstallReceipts(storage);
+    expect([...map.keys()]).toEqual(["takosumi.currentWorkspaceId", "tcs.stores"]);
+  });
+
+  test("modern CSS stratum consolidation removes side-stripes, raw ad-hoc hex, card bounce, and preserves tabular numerals", () => {
+    const baseCss = read("dashboard/src/styles/base.css");
+    const appPageCss = read("dashboard/src/views/app/app-page.css");
+    const storeCss = read("dashboard/src/views/store/StoreBrowser.css");
+    const installCss = read("dashboard/src/views/new/install-view.css");
+    const waveBCss = read("dashboard/src/styles/wave-b.css");
+    const shellCss = read("dashboard/src/styles/shell.css");
+
+    expect(baseCss).toContain("overflow-x: clip;");
+    expect(baseCss).toContain("font-style: normal;");
+    expect(appPageCss).not.toContain("border-left-width: 4px");
+    expect(appPageCss).not.toContain("var(--tg-bg-soft)");
+    expect(storeCss).not.toContain("#f4c152");
+    expect(storeCss).not.toContain("translateY(-2px)");
+    expect(waveBCss).not.toContain("radial-gradient(");
+    expect(installCss).toContain("font-variant-numeric: tabular-nums");
+    expect(appPageCss).toContain("font-variant-numeric: tabular-nums");
+    expect(shellCss).toContain("font-variant-numeric: tabular-nums");
   });
 
   test("loads optional Git source credentials only after opening their disclosure", () => {

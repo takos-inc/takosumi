@@ -124,8 +124,6 @@ const STR = {
   manage: { ja: "管理", en: "Manage" },
   manageAria: { ja: "管理: {name}", en: "Manage: {name}" },
   checking: { ja: "確認中…", en: "Checking…" },
-  checkAttempt: { ja: "状況を見る", en: "Check status" },
-  checkAttemptAria: { ja: "状況を見る: {name}", en: "Check status: {name}" },
   installAnother: { ja: "もう1つ入れる", en: "Install another" },
   installAnotherHint: {
     ja: "別のアプリとして新しくインストールします。データや設定は共有されません。",
@@ -198,9 +196,6 @@ export interface StoreBrowserProps {
   readonly installedApps?: readonly InstalledAppSummary[];
   readonly installedAppsLoading?: boolean;
   readonly installedAppsComplete?: boolean;
-  readonly hasStoreReceipt?: (listing: TcsListing) => boolean;
-  /** Opens a retained attempt only after the host verifies its exact authority. */
-  readonly onCheckAttempt?: (listing: TcsListing) => void;
   /** Hosts with their own persistent detail view can skip this component's drawer. */
   readonly onSelectListing?: (listing: TcsListing) => void;
   readonly showSourceControls?: boolean;
@@ -502,18 +497,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           onClick={() => selectListing(listing)}
         >
           {s("manage", props.locale)}
-        </button>
-      );
-    }
-    if (props.hasStoreReceipt?.(listing)) {
-      return (
-        <button
-          type="button"
-          class="tcs-btn tcs-install tcs-get"
-          aria-label={s("checkAttemptAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
-          onClick={() => props.onCheckAttempt ? props.onCheckAttempt(listing) : selectListing(listing)}
-        >
-          {s("checkAttempt", props.locale)}
         </button>
       );
     }

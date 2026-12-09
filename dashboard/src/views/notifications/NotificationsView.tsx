@@ -21,6 +21,7 @@ import {
   attentionEvents,
   type FeedEntry,
   isNotificationAcknowledged,
+  liveAttentionBadgeCount,
   notificationFeed,
   readAcknowledgedAt,
   refreshNotificationFeed,
@@ -212,10 +213,35 @@ export default function NotificationsView() {
                   <Show
                     when={list().length > 0}
                     fallback={
-                      <EmptyState
-                        icon={<Bell />}
-                        title={t("notif.empty.title")}
-                      />
+                      <Show
+                        when={(liveAttentionBadgeCount() ?? 0) > 0}
+                        fallback={
+                          <EmptyState
+                            icon={<Bell />}
+                            title={t("notif.empty.title")}
+                          />
+                        }
+                      >
+                        <section
+                          class="wc-notif-live-fallback"
+                          data-testid="notif-live-attention-fallback"
+                        >
+                          <p class="wc-notif-summary">
+                            <AlertTriangle aria-hidden="true" />
+                            {t("notif.liveAttention.title", {
+                              n: liveAttentionBadgeCount() ?? 0,
+                            })}
+                          </p>
+                          <p class="wc-notif-live-body">
+                            {t("notif.liveAttention.body")}
+                          </p>
+                          <div>
+                            <Button href="/" variant="secondary">
+                              {t("notif.liveAttention.cta")}
+                            </Button>
+                          </div>
+                        </section>
+                      </Show>
                     }
                   >
                     <div class="wc-stack-sm">

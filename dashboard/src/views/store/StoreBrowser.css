@@ -10,7 +10,7 @@
   --c-accent: var(--tg-accent-emphasis, var(--tg-accent, #5b8cff));
   --c-accent2: var(--tg-info, #2563eb);
   --c-accent-fg: var(--tg-accent-fg, #ffffff);
-  --c-official: #f4c152;
+  --c-official: var(--tg-official, var(--tg-warn));
   --c-err: var(--tg-danger, #c82323);
   --c-ok: var(--tg-success, #3fb950);
   color: var(--c-fg);
@@ -247,20 +247,18 @@
   background: var(--c-panel);
   border: 1px solid var(--c-border);
   border-radius: var(--tg-r-lg, 14px);
-  padding: var(--tg-s-3, 12px);
+  padding: var(--tg-s-4, 16px);
   display: flex;
   flex-direction: column;
   gap: var(--tg-s-3, 12px);
   min-height: 204px;
   transition:
-    transform 0.14s ease,
-    box-shadow 0.14s ease,
-    border-color 0.14s ease;
+    background-color var(--tg-dur, 140ms) var(--tg-ease, ease),
+    border-color var(--tg-dur, 140ms) var(--tg-ease, ease);
 }
 .tcs-card:hover {
-  transform: translateY(-2px);
   border-color: var(--tg-line-strong, var(--c-border));
-  box-shadow: var(--tg-shadow-card-hover, 0 10px 24px rgba(16, 24, 40, 0.1));
+  background: var(--c-panel2);
 }
 .tcs-card-top {
   display: grid;
@@ -313,6 +311,8 @@
 .tcs-card-title {
   margin: 0 0 var(--tg-s-1, 4px);
   font-size: var(--tg-fs-base, 1rem);
+  font-weight: 640;
+  letter-spacing: -0.015em;
   overflow-wrap: anywhere;
 }
 .tcs-card-open {
@@ -364,12 +364,18 @@
   min-height: 44px;
 }
 .tcs-page-list .tcs-btn.tcs-install {
+  border-radius: var(--tg-r-full, 999px);
+  padding-inline: var(--tg-s-4, 16px);
   background: var(--c-panel2);
   border-color: var(--c-border);
   color: var(--c-fg);
+  white-space: nowrap;
+  transition:
+    background-color var(--tg-dur, 140ms) var(--tg-ease, ease),
+    border-color var(--tg-dur, 140ms) var(--tg-ease, ease);
 }
 .tcs-page-list .tcs-btn.tcs-install:hover:not(:disabled) {
-  background: var(--tg-accent-soft, var(--c-panel2));
+  background: var(--tg-bg-hi, var(--c-panel2));
   border-color: var(--tg-line-strong, var(--c-border));
 }
 .tcs-card-actions .tcs-btn {

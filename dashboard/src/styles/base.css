@@ -34,7 +34,19 @@ body {
 a {
   color: inherit;
   text-decoration: none;
-  transition: color 120ms ease;
+  transition: color var(--tg-dur) var(--tg-ease);
+}
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-style: normal;
+  text-wrap: balance;
+}
+time {
+  font-variant-numeric: tabular-nums;
 }
 a:hover {
   /* Text-red variant: raw --tg-accent measured 4.44:1 (white) / 4.15:1 (bg) in
@@ -127,7 +139,7 @@ main {
   border-radius: var(--tg-r-md);
   font-size: var(--tg-fs-sm);
   font-weight: 600;
-  transition: top 120ms ease;
+  transition: top var(--tg-dur) var(--tg-ease);
 }
 .skip-link:focus,
 .skip-link:focus-visible {
