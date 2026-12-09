@@ -550,7 +550,11 @@ export class RunCredentialBroker {
         );
       }
       const env = { ...bundle.env, ...recipeResponse.env };
-      const manifest = credentialManifest(mintable, recipeResponse.files);
+      const manifest = credentialManifest(
+        mintable,
+        recipeResponse.files,
+        recipeBundle.updatedConnectionEnvNames,
+      );
       const renewable = options.releaseCommand
         ? []
         : mintable.flatMap((entry) => {
@@ -885,6 +889,7 @@ function credentialManifest(
     readonly mode: number;
     readonly envName?: string;
   }[] = [],
+  updatedConnectionEnvNames?: ReadonlyMap<string, readonly string[]>,
 ): RunCredentialRecipeManifest {
   return {
     bindings: resolved
@@ -896,7 +901,11 @@ function credentialManifest(
         connectionId: entry.connection.id,
         recipeId: entry.connection.credentialRecipe?.id ?? "legacy",
         authMode: entry.connection.credentialRecipe?.authMode ?? "legacy",
-        envNames: [...(entry.destroyCredentialDelivery?.envNames ?? entry.connection.envNames)].sort(),
+        envNames: [
+          ...(entry.destroyCredentialDelivery?.envNames ??
+            updatedConnectionEnvNames?.get(entry.connection.id) ??
+            entry.connection.envNames),
+        ].sort(),
         // The rotating path is supplied by the runner, not minted as a Vault
         // file. Admit its env name in the dispatch manifest only.
         fileEnvNames: [

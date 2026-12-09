@@ -588,6 +588,8 @@ export interface ControlPlaneOperations {
   readonly autoSyncDisabled?: boolean;
   /** True when operator policy disables `sourceBuild` execution (`TAKOSUMI_DISABLE_SOURCE_BUILD`). */
   readonly sourceBuildDisabled?: boolean;
+  /** Operator provider allowlist ceiling (`TAKOSUMI_ALLOWED_PROVIDERS`); omitted when unrestricted. */
+  readonly allowedProviders?: readonly string[];
   // --- Connections (§9) ---
   readonly connections: {
     listProviderConnections(

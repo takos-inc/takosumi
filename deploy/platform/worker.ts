@@ -1279,6 +1279,7 @@ function platformDiscoveryOptions(
     ...(legal ? { legal } : {}),
     identity: {
       external_oidc_login: accountsExternalLoginConfigured(env),
+      shared_auth_session: sharedAuthConfigured(env),
     },
     operator,
     extensions: [

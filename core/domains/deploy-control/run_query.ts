@@ -90,9 +90,22 @@ type RunQueryStore = Pick<OpenTofuControlStore,
 /** Read-only unified Run projections over the run ledger. */
 export class RunQueryService {
   readonly #store: RunQueryStore;
+  readonly #readLiveRunProgress?: (
+    runId: string,
+    runnerProfileId?: string,
+  ) => Promise<readonly string[]>;
 
-  constructor(store: RunQueryStore) {
+  constructor(
+    store: RunQueryStore,
+    options?: {
+      readonly readLiveRunProgress?: (
+        runId: string,
+        runnerProfileId?: string,
+      ) => Promise<readonly string[]>;
+    },
+  ) {
     this.#store = store;
+    this.#readLiveRunProgress = options?.readLiveRunProgress;
   }
 
   /**
@@ -280,6 +293,28 @@ export class RunQueryService {
    */
   async getRunLogs(id: string): Promise<RunLogsResponse> {
     const record = await this.#requireRunRecordWithLogs(id);
+    let diagnostics = record.diagnostics;
+    if (
+      record.status === "running" &&
+      this.#readLiveRunProgress &&
+      !diagnostics.some((item) => item.code === "runner_progress_log")
+    ) {
+      const liveLines = await this.#readLiveRunProgress(
+        id,
+        record.runnerProfileId,
+      ).catch(() => []);
+      if (liveLines.length > 0) {
+        diagnostics = [
+          ...diagnostics,
+          {
+            severity: "info",
+            code: "runner_progress_log",
+            message: "OpenTofu execution progress",
+            detail: liveLines.join("\n"),
+          },
+        ];
+      }
+    }
     const mints = await this.#store.listCredentialMintEventsForRun(id);
     const credentialMints: RunCredentialMintEvidence[] = [];
     for (const mint of mints) {
@@ -298,7 +333,7 @@ export class RunQueryService {
         });
       }
     }
-    return { diagnostics: record.diagnostics, auditEvents: record.auditEvents, credentialMints };
+    return { diagnostics, auditEvents: record.auditEvents, credentialMints };
   }
 
   /**
@@ -345,6 +380,8 @@ export class RunQueryService {
    */
   async #requireRunRecordWithLogs(id: string): Promise<{
     readonly workspaceId: string;
+    readonly status?: string;
+    readonly runnerProfileId?: string;
     readonly diagnostics: readonly RunDiagnostic[];
     readonly auditEvents: readonly DeployControlAuditEvent[];
   }> {
@@ -355,6 +392,10 @@ export class RunQueryService {
       case "apply":
         return {
           workspaceId,
+          status: run.row.status,
+          ...(run.row.runnerProfileId
+            ? { runnerProfileId: run.row.runnerProfileId }
+            : {}),
           diagnostics: run.row.diagnostics ?? [],
           auditEvents: run.row.auditEvents,
         };

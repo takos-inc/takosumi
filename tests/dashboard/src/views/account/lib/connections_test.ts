@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 
-import { providerSetupOptionsFromCredentialRecipes } from "../../../../../../dashboard/src/views/account/lib/connections.ts";
+import {
+  filterProviderSetupOptionsByAllowedProviders,
+  providerSetupOptionsFromCredentialRecipes,
+} from "../../../../../../dashboard/src/views/account/lib/connections.ts";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../../../../providers/credential-recipes.generated.ts";
 
 test("service-installed CredentialRecipe presentation becomes the complete guided form", () => {
@@ -185,4 +188,29 @@ test("recipes without explicit setup presentation are not UI options or executio
       "en",
     ),
   ).toEqual([]);
+});
+
+test("filterProviderSetupOptionsByAllowedProviders keeps only permitted providers when TAKOSUMI_ALLOWED_PROVIDERS is set and preserves all when unrestricted", () => {
+  const allOptions = providerSetupOptionsFromCredentialRecipes(
+    REFERENCE_CREDENTIAL_RECIPES,
+    "ja",
+  );
+  expect(allOptions.length).toBeGreaterThan(2);
+
+  // Unrestricted (OSS self-host / BYOC) keeps every setup option.
+  expect(filterProviderSetupOptionsByAllowedProviders(allOptions, undefined)).toEqual(
+    allOptions,
+  );
+  expect(filterProviderSetupOptionsByAllowedProviders(allOptions, ["*"])).toEqual(
+    allOptions,
+  );
+
+  // Restricted free-tier allowlist exposes only Takoform v1 (no dead-end AWS/Cloudflare/Hetzner choices).
+  const filtered = filterProviderSetupOptionsByAllowedProviders(allOptions, [
+    "registry.opentofu.org/takos-inc/edge",
+    "registry.opentofu.org/takos-inc/takoform",
+    "registry.opentofu.org/hashicorp/random",
+  ]);
+  expect(filtered.map((option) => option.id)).toEqual(["recipe:takoform-v1:token"]);
+  expect(filtered[0]?.label).toBe("Takoform v1 — API トークン");
 });

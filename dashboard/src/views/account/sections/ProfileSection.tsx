@@ -23,9 +23,11 @@ import {
   platformContributionsForSlot,
 } from "../../../lib/platform-contributions.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
+import { listPersonalUsagePage } from "../../../lib/control-api.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
+import { runQuotaDisplayRows } from "../lib/run-quota.ts";
 
 const THEME_LABEL_KEY: Record<ThemePreference, MessageKey> = {
   system: "theme.system",
@@ -62,6 +64,19 @@ export default function ProfileSection(props: {
     () => sharedAccount && props.session.subject,
     readSharedAccountProfile,
   );
+  const [accountQuota] = createResource(
+    () => props.session.subject,
+    async () => {
+      try {
+        const page = await listPersonalUsagePage(undefined, { limit: 1 });
+        return page.runQuota;
+      } catch {
+        // Usage/quota is optional on self-host deployments without free-tier limits.
+        return undefined;
+      }
+    },
+  );
+  const quotaRows = () => runQuotaDisplayRows(readyOrUndefined(accountQuota));
   const profile = () => sharedAccount ? sharedProfile() : props.session;
   const accountPages = () =>
     platformContributionsForSlot(readyOrUndefined(contributions), "navigation.manage");
@@ -129,6 +144,30 @@ export default function ProfileSection(props: {
 
       <SignInMethodsCard />
       {props.children}
+
+      <Show when={quotaRows().length > 0}>
+        <section
+          class="tg-settings-section"
+          aria-labelledby="account-quota-heading"
+          data-testid="account-run-quota-summary"
+        >
+          <h2 id="account-quota-heading" class="tg-settings-heading">
+            {t("billing.quota.title")}
+          </h2>
+          <dl class="tg-settings-group tg-settings-values">
+            <For each={quotaRows()}>
+              {(row) => (
+                <div class="tg-settings-row" data-quota-metric={row.key}>
+                  <dt class="tg-settings-label">{t(row.labelKey)}</dt>
+                  <dd class="tg-settings-value">
+                    {t("billing.quota.ratio", { used: row.used, limit: row.limit })}
+                  </dd>
+                </div>
+              )}
+            </For>
+          </dl>
+        </section>
+      </Show>
 
       <section class="tg-settings-section" aria-labelledby="account-preferences-heading">
         <h2 id="account-preferences-heading" class="tg-settings-heading">{t("account.preferences.title")}</h2>

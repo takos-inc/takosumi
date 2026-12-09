@@ -883,6 +883,17 @@ function Inner(props: { readonly session: SessionRecord }) {
     refetchLogs,
   });
 
+  // Stream live OpenTofu progress lines while the Run is actively executing,
+  // even when SSE holds the status channel open without status transitions.
+  createEffect(() => {
+    const current = runLatest();
+    if (!current || current.status !== "running" || !pageVisible()) return;
+    const timer = setInterval(() => {
+      if (!logs.loading) void refetchLogs();
+    }, 3_000);
+    onCleanup(() => clearInterval(timer));
+  });
+
   createEffect(() => {
     const current = runLatest();
     if (
@@ -2336,7 +2347,10 @@ function Inner(props: { readonly session: SessionRecord }) {
                         >
                           <p class="wa-error">{t("run.diagnostics.failed")}</p>
                         </Show>
-                        <details class="wb-disclosure">
+                        <details
+                          class="wb-disclosure"
+                          open={r().status === "running" || r().status === "failed"}
+                        >
                           <summary>
                             {t("run.diagnostics.logs")}{" "}
                             <Badge tone="muted">

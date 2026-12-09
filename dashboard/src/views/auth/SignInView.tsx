@@ -32,7 +32,10 @@ import {
   themePreference,
   type ThemePreference,
 } from "../../lib/theme.ts";
-import { dashboardProductName } from "../../lib/runtime-capabilities.ts";
+import {
+  dashboardProductName,
+  isSharedAuthSessionExplicitlyAbsent,
+} from "../../lib/runtime-capabilities.ts";
 import type { MessageKey } from "../../i18n/index.ts";
 import { rpc } from "../account/lib/api.ts";
 import { refreshSession } from "../account/lib/session.ts";
@@ -90,7 +93,9 @@ export function SignInPanel() {
     setProviders([]);
     setSharedAuth(false);
     setPassword(undefined);
-    void probeInitialSharedAuthSession()
+    void probeInitialSharedAuthSession(undefined, {
+      capabilityDeclaredAbsent: isSharedAuthSessionExplicitlyAbsent(),
+    })
       .then(async ({ route }) => {
         if (check !== providerCheck) return;
         if (route === "present") {

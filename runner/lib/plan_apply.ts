@@ -30,6 +30,13 @@ import {
   pathExists,
 } from "./util.ts";
 import { redactRunnerOutput } from "./redaction.ts";
+import {
+  beginRunLiveProgress,
+  finishRunLiveProgress,
+  getRunLiveProgressLines,
+  recordRunLiveProgressLine,
+  recordRunLiveProgressPhase,
+} from "./live_progress.ts";
 import { RunnerPhaseTimer, withPhaseTimings } from "./timing.ts";
 import {
   readOpenTofuPlanJson,
@@ -378,6 +385,27 @@ export async function initPlanAndBuildResponse(
   options: PlanResponseOptionsWithSuccessfulTiming,
   timer = new RunnerPhaseTimer(),
 ): Promise<JsonRecord> {
+  beginRunLiveProgress(runId);
+  try {
+    return await initPlanAndBuildResponseInner(
+      runId,
+      workspace,
+      moduleDir,
+      options,
+      timer,
+    );
+  } finally {
+    finishRunLiveProgress(runId);
+  }
+}
+
+async function initPlanAndBuildResponseInner(
+  runId: string,
+  workspace: RunWorkspace,
+  moduleDir: string,
+  options: PlanResponseOptionsWithSuccessfulTiming,
+  timer = new RunnerPhaseTimer(),
+): Promise<JsonRecord> {
   const { operation } = options;
   if (options.refreshOnly && operation === "destroy") {
     throw new Error("refreshOnly cannot be combined with destroy");
@@ -390,16 +418,24 @@ export async function initPlanAndBuildResponse(
   );
   const commandContext =
     strictMirrorInit?.commandContext ?? options.commandContext;
+  const onProgressLine = (_stream: "stdout" | "stderr", line: string) =>
+    recordRunLiveProgressLine(runId, line, commandContext.redactionValues);
+  const attachProgress = (payload: JsonRecord): JsonRecord => {
+    const progressLines = getRunLiveProgressLines(runId);
+    return progressLines.length > 0 ? { ...payload, progressLines } : payload;
+  };
   const tfDataDir = commandContext.env.TF_DATA_DIR?.trim() || ".terraform";
   const [priorStatePresent, terraformDataDirPresent] = await Promise.all([
     pathExists(join(moduleDir, "terraform.tfstate")),
     pathExists(resolve(moduleDir, tfDataDir)),
   ]);
+  recordRunLiveProgressPhase(runId, "Initializing OpenTofu providers...");
   const init = await timer.measure("tofu_init", () =>
     withProviderPluginCacheInitLock(strictMirrorInit, () =>
       runOpenTofuCommand(["tofu", "init", "-input=false", "-no-color"], {
         cwd: moduleDir,
         context: commandContext,
+        onLine: onProgressLine,
       }),
       options.providerScan,
       priorStatePresent,
@@ -407,12 +443,14 @@ export async function initPlanAndBuildResponse(
     ),
   );
   if (init.exitCode !== 0) {
-    return withPhaseTimings(
-      mergeBuildLog(
-        commandFailurePayload(runId, "plan", init, commandContext, "init"),
-        options.buildLog,
+    return attachProgress(
+      withPhaseTimings(
+        mergeBuildLog(
+          commandFailurePayload(runId, "plan", init, commandContext, "init"),
+          options.buildLog,
+        ),
+        timer,
       ),
-      timer,
     );
   }
   const postInitProviderScan =
@@ -441,6 +479,12 @@ export async function initPlanAndBuildResponse(
       workspace.root,
     );
     try {
+      recordRunLiveProgressPhase(
+        runId,
+        operation === "destroy"
+          ? "Running OpenTofu destroy plan..."
+          : "Running OpenTofu plan...",
+      );
       const result = await timer.measure("tofu_plan", () =>
         runOpenTofuCommand(
           [
@@ -461,6 +505,7 @@ export async function initPlanAndBuildResponse(
             cwd: moduleDir,
             context: commandContext,
             onSpawn: variableFile.onSpawn,
+            onLine: onProgressLine,
           },
         ),
       );
@@ -471,12 +516,14 @@ export async function initPlanAndBuildResponse(
     }
   };
   const planFailure = (result: Awaited<ReturnType<typeof runOpenTofuCommand>>) =>
-    withPhaseTimings(
-      mergeBuildLog(
-        commandFailurePayload(runId, "plan", result, commandContext, "plan"),
-        options.buildLog,
+    attachProgress(
+      withPhaseTimings(
+        mergeBuildLog(
+          commandFailurePayload(runId, "plan", result, commandContext, "plan"),
+          options.buildLog,
+        ),
+        timer,
       ),
-      timer,
     );
 
   const plan = await runPlanPhase();
@@ -590,6 +637,9 @@ export async function initPlanAndBuildResponse(
           }
         : { providerLockArtifact: null }),
       ...(options.extra ?? {}),
+      ...(getRunLiveProgressLines(runId).length > 0
+        ? { progressLines: getRunLiveProgressLines(runId) }
+        : {}),
       stdout: redactRunnerOutput(
         [options.buildLog, init.stdout, plan.stdout].filter(Boolean).join("\n"),
         commandContext.redactionValues,
@@ -693,6 +743,7 @@ export async function runReviewedPlanApply(
     workspace,
     runId,
   );
+  beginRunLiveProgress(runId);
   try {
     const { providerScan, requiredProviders } = await measureProviderScanPolicy(
       timer,
@@ -711,12 +762,15 @@ export async function runReviewedPlanApply(
     );
     const applyContext =
       strictMirrorInit?.commandContext ?? preparedCredentials.context;
+    const onProgressLine = (_stream: "stdout" | "stderr", line: string) =>
+      recordRunLiveProgressLine(runId, line, applyContext.redactionValues);
 
     const tfDataDir = applyContext.env.TF_DATA_DIR?.trim() || ".terraform";
     const [priorStatePresent, terraformDataDirPresent] = await Promise.all([
       pathExists(join(moduleDir, "terraform.tfstate")),
       pathExists(resolve(moduleDir, tfDataDir)),
     ]);
+    recordRunLiveProgressPhase(runId, "Initializing OpenTofu providers...");
     const init = await timer.measure("tofu_init", () =>
       withProviderPluginCacheInitLock(strictMirrorInit, () =>
         runOpenTofuCommand(
@@ -730,6 +784,7 @@ export async function runReviewedPlanApply(
           {
             cwd: moduleDir,
             context: applyContext,
+            onLine: onProgressLine,
           },
         ),
         providerScan,
@@ -738,8 +793,12 @@ export async function runReviewedPlanApply(
       ),
     );
     if (init.exitCode !== 0) {
+      const progressLines = getRunLiveProgressLines(runId);
       return withPhaseTimings(
-        commandFailurePayload(runId, action, init, applyContext, "init"),
+        {
+          ...commandFailurePayload(runId, action, init, applyContext, "init"),
+          ...(progressLines.length > 0 ? { progressLines } : {}),
+        },
         timer,
       );
     }
@@ -776,6 +835,12 @@ export async function runReviewedPlanApply(
     );
     let result: Awaited<ReturnType<typeof runOpenTofuCommand>>;
     try {
+      recordRunLiveProgressPhase(
+        runId,
+        action === "destroy"
+          ? "Running OpenTofu destroy..."
+          : "Running OpenTofu apply...",
+      );
       result = await timer.measure("tofu_apply", () =>
         runOpenTofuCommand(
           [
@@ -790,6 +855,7 @@ export async function runReviewedPlanApply(
             cwd: moduleDir,
             context: applyContext,
             onSpawn: runtimeInputVariableFile.onSpawn,
+            onLine: onProgressLine,
           },
         ),
       );
@@ -799,10 +865,12 @@ export async function runReviewedPlanApply(
     }
     const outputs =
       action === "apply" && result.exitCode === 0
-        ? await timer.measure("tofu_output", () =>
-            readOpenTofuOutputsIn(moduleDir, applyContext),
-          )
+        ? await timer.measure("tofu_output", () => {
+            recordRunLiveProgressPhase(runId, "Reading OpenTofu outputs...");
+            return readOpenTofuOutputsIn(moduleDir, applyContext);
+          })
         : undefined;
+    const progressLines = getRunLiveProgressLines(runId);
     return withPhaseTimings(
       {
         runId,
@@ -811,6 +879,7 @@ export async function runReviewedPlanApply(
         exitCode: result.exitCode,
         providerInstallation,
         ...(outputs ? { outputs } : {}),
+        ...(progressLines.length > 0 ? { progressLines } : {}),
         stdout: redactRunnerOutput(
           [init.stdout, result.stdout].filter(Boolean).join("\n"),
           applyContext.redactionValues,
@@ -844,6 +913,7 @@ export async function runReviewedPlanApply(
       timer,
     );
   } finally {
+    finishRunLiveProgress(runId);
     await preparedCredentials.cleanup();
   }
 }

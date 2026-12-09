@@ -3347,17 +3347,22 @@ export async function connectionSetupCatalog(): Promise<{
   readonly recipes: readonly CredentialRecipe[];
   readonly oauthHelpers: readonly ConnectionOAuthSetup[];
   readonly takoformV1DirectLogin?: TakoformV1DirectLoginCatalog;
+  readonly allowedProviders?: readonly string[];
 }> {
   const body = await controlFetch<{
     recipes?: readonly CredentialRecipe[];
     oauthHelpers?: readonly ConnectionOAuthSetup[];
     takoformV1DirectLogin?: TakoformV1DirectLoginCatalog;
+    allowedProviders?: readonly string[];
   }>(`${BASE}/credential-recipes`);
   return {
     recipes: body.recipes ?? [],
     oauthHelpers: body.oauthHelpers ?? [],
     ...(body.takoformV1DirectLogin
       ? { takoformV1DirectLogin: body.takoformV1DirectLogin }
+      : {}),
+    ...(Array.isArray(body.allowedProviders)
+      ? { allowedProviders: body.allowedProviders }
       : {}),
   };
 }

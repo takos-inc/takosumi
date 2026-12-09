@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { ControlApiError } from "../../../../../../dashboard/src/lib/control-api-error.ts";
 import { friendlyError } from "../../../../../../dashboard/src/lib/error-copy.ts";
 import { setLocale, t } from "../../../../../../dashboard/src/i18n/index.ts";
+import { runQuotaDisplayRows } from "../../../../../../dashboard/src/views/account/lib/run-quota.ts";
 
 const dashboardRoot = resolve(
   import.meta.dir,
@@ -79,13 +80,36 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
 
   test("BillingTab renders free-tier Run quota usage readout only when limits exist", () => {
     const billingTab = readDashboard("views/workspace/tabs/BillingTab.tsx");
+    const quotaHelper = readDashboard("views/account/lib/run-quota.ts");
     expect(billingTab).toContain('data-testid="run-quota-summary"');
-    expect(billingTab).toContain("const hasAny =");
+    expect(billingTab).toContain("runQuotaDisplayRows(runQuota()).length > 0");
     expect(billingTab).toContain("runQuota");
     expect(billingTab).toContain("billing.quota.title");
-    expect(billingTab).toContain("billing.quota.today");
-    expect(billingTab).toContain("billing.quota.month");
-    expect(billingTab).toContain("billing.quota.active");
+    expect(quotaHelper).toContain("billing.quota.today");
+    expect(quotaHelper).toContain("billing.quota.month");
+    expect(quotaHelper).toContain("billing.quota.active");
+    expect(runQuotaDisplayRows(undefined)).toEqual([]);
+    expect(
+      runQuotaDisplayRows({ active: 0, usedToday: 0, usedMonth: 0 }),
+    ).toEqual([]);
+    expect(
+      runQuotaDisplayRows({
+        active: 1,
+        maxConcurrent: 2,
+        usedToday: 3,
+        maxPerDay: 20,
+        usedMonth: 7,
+        maxPerMonth: 150,
+        resources: {
+          capsules: 2,
+          maxCapsules: 5,
+          connections: 1,
+          maxConnections: 5,
+          sources: 2,
+          maxSources: 10,
+        },
+      }).map((row) => row.key),
+    ).toEqual(["today", "month", "active", "apps", "connections", "sources"]);
   });
 
   test("StoreBrowser and InstallView gate in_development listings while keeping source link", () => {

@@ -4,7 +4,7 @@
  * All of this is display-only: it reads whatever shape the backend recorded
  * and degrades to "nothing detected" rather than guessing.
  */
-import type { Run, RunAuditEvent } from "./control-api.ts";
+import type { Run, RunAuditEvent, RunDiagnostic, RunLogs } from "./control-api.ts";
 
 export type AuditEventRecord = RunAuditEvent & {
   readonly inputs?: unknown;
@@ -232,4 +232,66 @@ function auditEventDetail(event: AuditEventRecord): Record<string, unknown> {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+const INTERNAL_TIMING_DIAGNOSTIC_CODES = new Set([
+  "core_plan_elapsed_timings",
+  "runner_elapsed_timings",
+]);
+
+function isInternalTimingDiagnostic(diagnostic: RunDiagnostic): boolean {
+  return (
+    (diagnostic.code !== undefined &&
+      INTERNAL_TIMING_DIAGNOSTIC_CODES.has(diagnostic.code)) ||
+    diagnostic.message === "runner phase timings recorded"
+  );
+}
+
+function formatAuditEventLine(event: RunAuditEvent): string | undefined {
+  const type = typeof event.type === "string" ? event.type.trim() : "";
+  const message = typeof event.message === "string" ? event.message.trim() : "";
+  if (!type && !message) return undefined;
+  const atMs =
+    typeof event.at === "number" && Number.isFinite(event.at) && event.at > 0
+      ? event.at
+      : undefined;
+  const stamp = atMs ? new Date(atMs).toISOString().slice(11, 19) : undefined;
+  const body = message && type ? `${type}: ${message}` : (message || type);
+  return stamp ? `[${stamp} UTC] ${body}` : body;
+}
+
+/**
+ * Formats Run logs for the inline execution log pane (`InstallExecution`).
+ * Prefers live/persisted OpenTofu progress lines (`runner_progress_log`) plus
+ * warnings/errors, and falls back to timestamped run lifecycle audit events
+ * while the container is starting so active runs show live progress instead of
+ * an empty placeholder.
+ */
+export function formatRunLogDisplay(logs: Pick<RunLogs, "diagnostics" | "auditEvents">): string {
+  const diagnostics = logs.diagnostics ?? [];
+  const sections: string[] = [];
+  let hasProgressLog = false;
+
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.code === "runner_progress_log" && diagnostic.detail?.trim()) {
+      hasProgressLog = true;
+      sections.push(diagnostic.detail.trim());
+    }
+  }
+
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.code === "runner_progress_log") continue;
+    if (hasProgressLog && isInternalTimingDiagnostic(diagnostic)) continue;
+    const text = `[${diagnostic.severity}] ${diagnostic.message}${diagnostic.detail ? `\n${diagnostic.detail}` : ""}`;
+    sections.push(text);
+  }
+
+  if (sections.length > 0) {
+    return sections.join("\n");
+  }
+
+  const auditLines = (logs.auditEvents ?? [])
+    .map(formatAuditEventLine)
+    .filter((line): line is string => Boolean(line));
+  return auditLines.join("\n");
 }

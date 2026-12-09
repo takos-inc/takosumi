@@ -8,6 +8,7 @@ import type { RunCredentialRefreshUpdate, RunRequest } from "./types.ts";
 import { savedPlanStateMetadata, SAVED_PLAN_PREFLIGHT_MAX_BYTES } from "./saved_plan_state_metadata.ts";
 import { readJsonObject, parseAction } from "./util.ts";
 import { redactRunnerOutput } from "./redaction.ts";
+import { getRunLiveProgressLines } from "./live_progress.ts";
 import {
   MAX_PRIVATE_RUN_FILE_DESCRIPTOR_BYTES,
   PRIVATE_RUN_FILE_REFRESH_CAPABILITY,
@@ -309,6 +310,20 @@ async function handleRunnerRequestBody(
     const planMetadataMatch = /^\/runs\/([^/]+)\/plan-state-metadata$/.exec(
       url.pathname,
     );
+    const progressMatch = /^\/runs\/([^/]+)\/progress$/.exec(url.pathname);
+    if (progressMatch) {
+      if (request.method !== "GET") {
+        return Response.json(
+          { error: "method not allowed" },
+          { status: 405, headers: { allow: "GET" } },
+        );
+      }
+      const runId = decodeURIComponent(progressMatch[1]!);
+      return Response.json({
+        runId,
+        lines: getRunLiveProgressLines(runId),
+      });
+    }
     if (planMetadataMatch) {
       if (request.method !== "POST") {
         return Response.json({ error: "method not allowed" }, {

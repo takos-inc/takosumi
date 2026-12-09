@@ -132,6 +132,219 @@ export interface TakoformV1DirectLoginService {
   ): Promise<TakoformV1DirectLoginPollResult>;
 }
 
+export type TakoformV1Fetch = (
+  input: string,
+  init?: RequestInit,
+) => Promise<Response>;
+
+export interface RefreshTakoformV1ConnectionAllowanceInput {
+  readonly env: Readonly<Record<string, string>>;
+  readonly presets?: readonly TakoformV1PresetHost[];
+  readonly endpointEnvName: string;
+  readonly tokenEnvName: string;
+  readonly allowanceEnvName: string;
+  /**
+   * When false (default), connections that do not already carry an allowance
+   * env value are left untouched so manual API-token connections never open
+   * unexpected Allowances or mutate pinned `connection.envNames`.
+   * Set true only for Direct Login connections.
+   */
+  readonly allowCreateWhenMissing?: boolean;
+  readonly fetchImpl?: TakoformV1Fetch;
+  readonly now?: () => number;
+  readonly nonce?: string;
+}
+
+export interface RefreshTakoformV1ConnectionAllowanceResult {
+  readonly env: Readonly<Record<string, string>>;
+  readonly refreshed: boolean;
+  readonly allowanceId?: string;
+  readonly reason:
+    | "unchanged"
+    | "refreshed"
+    | "missing_config"
+    | "no_settlement_method"
+    | "unreachable";
+}
+
+/**
+ * Checks whether a Takoform v1 connection's settlement allowance env var is still
+ * active with sufficient remaining lifetime (>= 5 minutes) and positive
+ * available balance. When missing (and `allowCreateWhenMissing` is true),
+ * expired, expiring soon, closing, closed, or exhausted (e.g., UTC month
+ * rollover), reuses an active current-period Allowance or opens a fresh one
+ * matching the preset/previous allowance policy.
+ *
+ * Fails soft on transient network / Host errors so OpenTofu can surface the
+ * real Host failure rather than breaking credential decryption.
+ */
+export async function refreshTakoformV1ConnectionAllowanceIfNeeded(
+  input: RefreshTakoformV1ConnectionAllowanceInput,
+): Promise<RefreshTakoformV1ConnectionAllowanceResult> {
+  const { endpointEnvName, tokenEnvName, allowanceEnvName } = input;
+  const rawEndpoint = input.env[endpointEnvName]?.trim();
+  const token = input.env[tokenEnvName]?.trim();
+  const currentAllowanceId = input.env[allowanceEnvName]?.trim() || undefined;
+  if (!rawEndpoint || !token) {
+    return { env: input.env, refreshed: false, reason: "missing_config" };
+  }
+  if (!currentAllowanceId && !input.allowCreateWhenMissing) {
+    return { env: input.env, refreshed: false, reason: "unchanged" };
+  }
+  let origin: string;
+  try {
+    origin = validateTakoformV1Origin(rawEndpoint);
+  } catch {
+    return {
+      env: input.env,
+      refreshed: false,
+      ...(currentAllowanceId ? { allowanceId: currentAllowanceId } : {}),
+      reason: "missing_config",
+    };
+  }
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const nowMs = (input.now ?? (() => Date.now()))();
+  let discovery: {
+    readonly baseUrl: string;
+    readonly hostName?: string;
+    readonly settlementMethod?: SelectedSettlementMethod;
+  };
+  try {
+    discovery = await fetchDiscovery(origin, fetchImpl, {
+      requireLogin: false,
+    });
+  } catch {
+    return {
+      env: input.env,
+      refreshed: false,
+      ...(currentAllowanceId ? { allowanceId: currentAllowanceId } : {}),
+      reason: "unreachable",
+    };
+  }
+  if (!discovery.settlementMethod) {
+    return {
+      env: input.env,
+      refreshed: false,
+      ...(currentAllowanceId ? { allowanceId: currentAllowanceId } : {}),
+      reason: "no_settlement_method",
+    };
+  }
+  const preset = input.presets?.find((candidate) => candidate.endpoint === origin);
+  let previousMaxAmount: string | undefined;
+  if (currentAllowanceId && isValidLoginId(currentAllowanceId)) {
+    let checkRes: {
+      readonly ok: boolean;
+      readonly status: number;
+      readonly json: unknown;
+    };
+    try {
+      checkRes = await safeJsonFetch(
+        `${discovery.baseUrl}/allowances/${encodeURIComponent(currentAllowanceId)}`,
+        {
+          method: "GET",
+          headers: {
+            accept: "application/json",
+            authorization: `Bearer ${token}`,
+          },
+        },
+        fetchImpl,
+      );
+    } catch {
+      return {
+        env: input.env,
+        refreshed: false,
+        allowanceId: currentAllowanceId,
+        reason: "unreachable",
+      };
+    }
+    if (checkRes.status >= 500 || checkRes.status === 401 || checkRes.status === 403) {
+      return {
+        env: input.env,
+        refreshed: false,
+        allowanceId: currentAllowanceId,
+        reason: "unreachable",
+      };
+    }
+    if (checkRes.ok && isRecord(checkRes.json)) {
+      if (isCurrentAllowanceUsable(checkRes.json, nowMs)) {
+        return {
+          env: input.env,
+          refreshed: false,
+          allowanceId: currentAllowanceId,
+          reason: "unchanged",
+        };
+      }
+      if (
+        typeof checkRes.json.maxAmount === "string" &&
+        isPositiveDecimalAmount(checkRes.json.maxAmount.trim())
+      ) {
+        previousMaxAmount = checkRes.json.maxAmount.trim();
+      }
+    }
+  }
+
+  const limit =
+    preset?.defaultAllowanceLimit ??
+    previousMaxAmount ??
+    DEFAULT_ALLOWANCE_LIMIT;
+  const freshAllowanceId = await ensureSettlementAllowance({
+    baseUrl: discovery.baseUrl,
+    token,
+    nonce: input.nonce ?? crypto.randomUUID(),
+    settlementMethod: discovery.settlementMethod,
+    limit,
+    ...(preset?.defaultAllowanceWindow
+      ? { allowanceWindow: preset.defaultAllowanceWindow }
+      : {}),
+    nowMs,
+    fetchImpl,
+  });
+  if (!freshAllowanceId) {
+    return {
+      env: input.env,
+      refreshed: false,
+      ...(currentAllowanceId ? { allowanceId: currentAllowanceId } : {}),
+      reason: "unreachable",
+    };
+  }
+  if (freshAllowanceId === currentAllowanceId) {
+    return {
+      env: input.env,
+      refreshed: false,
+      allowanceId: currentAllowanceId,
+      reason: "unchanged",
+    };
+  }
+  return {
+    env: { ...input.env, [allowanceEnvName]: freshAllowanceId },
+    refreshed: true,
+    allowanceId: freshAllowanceId,
+    reason: "refreshed",
+  };
+}
+
+function isCurrentAllowanceUsable(
+  allowance: Record<string, unknown>,
+  nowMs: number,
+): boolean {
+  if (allowance.status !== "active") return false;
+  const available =
+    typeof allowance.availableAmount === "string"
+      ? parseScaledDecimalAmount(allowance.availableAmount)
+      : parseScaledDecimalAmount(allowance.maxAmount);
+  if (available === undefined || available <= 0n) return false;
+  const hasFiniteWindow =
+    (allowance.windowSeconds !== null && allowance.windowSeconds !== undefined) ||
+    typeof allowance.windowExpiresAt === "string";
+  if (!hasFiniteWindow) return true;
+  if (typeof allowance.windowExpiresAt !== "string") return false;
+  const expiresAtMs = Date.parse(allowance.windowExpiresAt);
+  return (
+    Number.isFinite(expiresAtMs) &&
+    expiresAtMs > nowMs + EXISTING_ALLOWANCE_MIN_REMAINING_MS
+  );
+}
+
 interface RecipeEnvMapping {
   readonly recipe: CredentialRecipe;
   readonly providerSources: readonly string[];
@@ -398,14 +611,14 @@ export interface CreateTakoformV1DirectLoginServiceOptions {
   readonly stateSecret: string;
   readonly credentialRecipes: readonly CredentialRecipe[];
   readonly presets?: readonly TakoformV1PresetHost[];
-  readonly fetchImpl?: typeof fetch;
+  readonly fetchImpl?: TakoformV1Fetch;
   readonly now?: () => number;
 }
 
 export function createTakoformV1DirectLoginServiceFromEnv(input: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly credentialRecipes: readonly CredentialRecipe[];
-  readonly fetchImpl?: typeof fetch;
+  readonly fetchImpl?: TakoformV1Fetch;
   readonly now?: () => number;
 }): TakoformV1DirectLoginService | undefined {
   const presets = parseTakoformV1PresetHosts(
@@ -752,6 +965,37 @@ export function createTakoformV1DirectLoginService(
   };
 }
 
+export function resolveTakoformV1EnvNamesForRecipe(
+  recipe: CredentialRecipe | undefined,
+  authMode: string,
+):
+  | {
+      readonly endpointEnvName: string;
+      readonly tokenEnvName: string;
+      readonly allowanceEnvName: string;
+    }
+  | undefined {
+  if (!recipe || recipe.id !== TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID) {
+    return undefined;
+  }
+  const mode = recipe.authModes[authMode];
+  if (!mode?.env) return undefined;
+  let endpointEnvName: string | undefined;
+  let tokenEnvName: string | undefined;
+  let allowanceEnvName: string | undefined;
+  for (const [envName, material] of Object.entries(mode.env)) {
+    if (material.from === "value" && material.name === "endpoint") {
+      endpointEnvName = envName;
+    } else if (material.from === "secret" && material.name === "token") {
+      tokenEnvName = envName;
+    } else if (material.from === "value" && material.name === "allowance_id") {
+      allowanceEnvName = envName;
+    }
+  }
+  if (!endpointEnvName || !tokenEnvName || !allowanceEnvName) return undefined;
+  return { endpointEnvName, tokenEnvName, allowanceEnvName };
+}
+
 function resolveRecipeEnvMapping(
   recipes: readonly CredentialRecipe[],
 ): RecipeEnvMapping | undefined {
@@ -808,12 +1052,14 @@ function resolveProviderSource(
 
 async function fetchDiscovery(
   origin: string,
-  fetchImpl: typeof fetch,
+  fetchImpl: TakoformV1Fetch,
+  options: { readonly requireLogin?: boolean } = {},
 ): Promise<{
   readonly baseUrl: string;
   readonly hostName?: string;
   readonly settlementMethod?: SelectedSettlementMethod;
 }> {
+  const requireLogin = options.requireLogin !== false;
   const response = await safeJsonFetch(
     `${origin}/.well-known/takoform`,
     {
@@ -835,7 +1081,7 @@ async function fetchDiscovery(
       "Host does not advertise takoform.com/v1 discovery.",
     );
   }
-  if (doc.login !== true) {
+  if (requireLogin && doc.login !== true) {
     throw new OpenTofuControllerError(
       "failed_precondition",
       "Host does not support Direct Login.",
@@ -912,7 +1158,7 @@ function selectAutonomousSettlementMethod(
 async function startHostLogin(
   origin: string,
   baseUrl: string,
-  fetchImpl: typeof fetch,
+  fetchImpl: TakoformV1Fetch,
 ): Promise<{
   readonly loginId: string;
   readonly userCode: string;
@@ -1058,7 +1304,7 @@ async function ensureSettlementAllowance(input: {
   readonly limit: string;
   readonly allowanceWindow?: TakoformV1AllowanceWindow;
   readonly nowMs: number;
-  readonly fetchImpl: typeof fetch;
+  readonly fetchImpl: TakoformV1Fetch;
 }): Promise<string | undefined> {
   const {
     baseUrl,
@@ -1196,10 +1442,7 @@ function pickReusableAllowance(
   } = {},
 ): string | undefined {
   const finiteOnly = options.allowanceWindow === "utc-month";
-  const requestedLimitNum =
-    typeof options.requestedLimit === "string"
-      ? Number(options.requestedLimit)
-      : Number.NaN;
+  const requestedLimitScaled = parseScaledDecimalAmount(options.requestedLimit);
   const maxPeriodEndMs =
     options.targetPeriodEndMs ?? nextUtcMonthStartMs(nowMs);
   let standingMatch: string | undefined;
@@ -1217,11 +1460,9 @@ function pickReusableAllowance(
     }
     const available =
       typeof item.availableAmount === "string"
-        ? Number(item.availableAmount)
-        : typeof item.maxAmount === "string"
-          ? Number(item.maxAmount)
-          : 0;
-    if (!Number.isFinite(available) || available <= 0) continue;
+        ? parseScaledDecimalAmount(item.availableAmount)
+        : parseScaledDecimalAmount(item.maxAmount);
+    if (available === undefined || available <= 0n) continue;
     const isStanding =
       item.windowSeconds === null || item.windowSeconds === undefined;
     if (isStanding) {
@@ -1240,14 +1481,13 @@ function pickReusableAllowance(
     }
     if (finiteOnly) {
       if (expiresAtMs > maxPeriodEndMs) continue;
-      const itemMaxAmount =
-        typeof item.maxAmount === "string" ? Number(item.maxAmount) : Number.NaN;
+      const itemMaxAmount = parseScaledDecimalAmount(item.maxAmount);
       if (
-        !Number.isFinite(itemMaxAmount) ||
-        itemMaxAmount <= 0 ||
-        (Number.isFinite(requestedLimitNum) &&
-          requestedLimitNum > 0 &&
-          itemMaxAmount > requestedLimitNum)
+        itemMaxAmount === undefined ||
+        itemMaxAmount <= 0n ||
+        (requestedLimitScaled !== undefined &&
+          requestedLimitScaled > 0n &&
+          itemMaxAmount > requestedLimitScaled)
       ) {
         continue;
       }
@@ -1282,7 +1522,7 @@ async function resolveTargetPeriodEndMs(
   baseUrl: string,
   authHeaders: Readonly<Record<string, string>>,
   nowMs: number,
-  fetchImpl: typeof fetch,
+  fetchImpl: TakoformV1Fetch,
 ): Promise<number> {
   try {
     const summaryRes = await safeJsonFetch(
@@ -1322,7 +1562,7 @@ function finiteAllowanceWindowSeconds(
 async function safeJsonFetch(
   url: string,
   init: RequestInit,
-  fetchImpl: typeof fetch,
+  fetchImpl: TakoformV1Fetch,
 ): Promise<{
   readonly ok: boolean;
   readonly status: number;
@@ -1533,10 +1773,25 @@ function isSealedLoginState(value: unknown): value is SealedLoginState {
   );
 }
 
+const DECIMAL_AMOUNT_SCALE = 8;
+const DECIMAL_AMOUNT_SCALE_FACTOR = 100_000_000n;
+
+function parseScaledDecimalAmount(value: unknown): bigint | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  const match = ALLOWANCE_LIMIT_RE.exec(trimmed);
+  if (!match) return undefined;
+  const whole = match[1]!;
+  const frac = (match[2] ? match[2].slice(1) : "").padEnd(
+    DECIMAL_AMOUNT_SCALE,
+    "0",
+  );
+  return BigInt(whole) * DECIMAL_AMOUNT_SCALE_FACTOR + BigInt(frac);
+}
+
 function isPositiveDecimalAmount(value: string): boolean {
-  if (!ALLOWANCE_LIMIT_RE.test(value)) return false;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0;
+  const scaled = parseScaledDecimalAmount(value);
+  return scaled !== undefined && scaled > 0n;
 }
 
 function normalizeAllowanceLimit(value: unknown, label: string): string {
