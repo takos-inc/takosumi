@@ -121,6 +121,13 @@ export class PostgresAccountsStore implements AccountsStore {
   pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> { return this.#hosted.pruneConnectionOAuthAttempts(input); }
   createConnectionOAuthAttempt(record: ConnectionOAuthAttemptRecord): Promise<boolean> { return this.#hosted.createConnectionOAuthAttempt(record); }
   consumeConnectionOAuthAttempt(id: string, browserBindingHash: string, now: number): Promise<ConnectionOAuthAttemptRecord | undefined> { return this.#hosted.consumeConnectionOAuthAttempt(id, browserBindingHash, now); }
+  getDismissedCapsulePlan(capsuleId: string) { return this.#hosted.getDismissedCapsulePlan(capsuleId); }
+  saveDismissedCapsulePlan(record: import("./identity-state.ts").DismissedCapsulePlanRecord) { return this.#hosted.saveDismissedCapsulePlan(record); }
+  getNotificationAcknowledgedAt(subject: string) { return this.#hosted.getNotificationAcknowledgedAt(subject); }
+  saveNotificationAcknowledgedAt(subject: string, acknowledgedAt: string) { return this.#hosted.saveNotificationAcknowledgedAt(subject, acknowledgedAt); }
+  createConnectionReconnectIntent(record: import("./identity-state.ts").ConnectionReconnectIntentRecord) { return this.#hosted.createConnectionReconnectIntent(record); }
+  findConnectionReconnectIntent(id: string) { return this.#hosted.findConnectionReconnectIntent(id); }
+  consumeConnectionReconnectIntent(id: string, actorAccountId: string, now: number) { return this.#hosted.consumeConnectionReconnectIntent(id, actorAccountId, now); }
   saveUpstreamLoginTransaction(record: UpstreamLoginTransactionRecord): Promise<void> { return this.#hosted.saveUpstreamLoginTransaction(record); }
   consumeUpstreamLoginTransaction(id: string, browserBindingHash: string, now: number): Promise<UpstreamLoginTransactionRecord | undefined> { return this.#hosted.consumeUpstreamLoginTransaction(id, browserBindingHash, now); }
   saveHostedOidcGrant(record: HostedOidcGrantRecord): Promise<void> { return this.#hosted.saveHostedOidcGrant(record); }

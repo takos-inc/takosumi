@@ -3260,6 +3260,7 @@ export async function startConnectionOAuth(input: {
   readonly workspaceId?: string;
   readonly displayName?: string;
   readonly scopeHints?: ConnectionScopeHints;
+  readonly reconnectConnectionId?: string;
 }): Promise<ConnectionOAuthStart> {
   const personal = await appOwnershipAvailable();
   const legacyId = personal ? undefined : await legacyWorkspaceFor404(input.workspaceId);
@@ -3270,6 +3271,7 @@ export async function startConnectionOAuth(input: {
         ...(workspaceId ? { workspaceId } : {}),
         ...(input.scopeHints ? { scopeHints: input.scopeHints } : {}),
         ...(input.displayName ? { displayName: input.displayName } : {}),
+        ...(input.reconnectConnectionId ? { reconnectConnectionId: input.reconnectConnectionId } : {}),
       },
     });
     return { ...started, ...(workspaceId ? { legacyWorkspaceId: workspaceId } : {}) };
@@ -3374,6 +3376,7 @@ export async function startTakoformV1DirectLogin(input: {
   readonly provider?: string;
   readonly displayName?: string;
   readonly allowanceLimit?: string;
+  readonly reconnectConnectionId?: string;
 }): Promise<TakoformV1DirectLoginStartResponse> {
   return await controlFetch<TakoformV1DirectLoginStartResponse>(
     `${BASE}/connections/takoform-v1/login/start`,
@@ -3382,6 +3385,30 @@ export async function startTakoformV1DirectLogin(input: {
       body: input,
     },
   );
+}
+
+/** Dismiss a warning-level failed read-only plan on a healthy running app. */
+export async function dismissCapsulePlan(
+  capsuleId: string,
+  runId?: string,
+): Promise<{ readonly dismissed: true; readonly capsuleId: string; readonly runId: string; readonly dismissedAt: string }> {
+  return await controlFetch(
+    `${BASE}/capsules/${encodeURIComponent(capsuleId)}/dismiss-plan`,
+    {
+      method: "POST",
+      body: runId ? { runId } : {},
+    },
+  );
+}
+
+/** Persist the signed-in account's notification acknowledgement watermark on the server. */
+export async function acknowledgeNotificationsOnServer(
+  acknowledgedAt?: string,
+): Promise<{ readonly acknowledgedAt: string }> {
+  return await controlFetch(`${BASE}/dashboard/notifications/acknowledge`, {
+    method: "POST",
+    body: acknowledgedAt ? { acknowledgedAt } : {},
+  });
 }
 
 export async function pollTakoformV1DirectLogin(

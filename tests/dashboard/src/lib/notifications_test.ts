@@ -4,8 +4,15 @@ import {
   acknowledgeNotifications,
   attentionCount,
   attentionEvents,
+  clearNotificationFeeds,
   type FeedEntry,
+  isNotificationAcknowledged,
+  liveAttentionBadgeCount,
+  readAcknowledgedAt,
   refreshWorkspaceNotificationFeed,
+  setNotificationSubject,
+  syncLiveNeedsAttentionAppsCount,
+  syncServerNotificationAcknowledgedAt,
   workspaceNotificationFeed,
 } from "../../../../dashboard/src/lib/notifications.ts";
 import type { ActivityEvent } from "../../../../dashboard/src/lib/control-api.ts";
@@ -14,6 +21,7 @@ const realFetch = globalThis.fetch;
 
 afterEach(() => {
   globalThis.fetch = realFetch;
+  clearNotificationFeeds();
 });
 
 function entry(
@@ -161,7 +169,7 @@ describe("attention settles with later Activity of the same app", () => {
     expect(openIds(feed)).toEqual(["plan_again"]);
   });
 
-  test("an apply does not settle a failed removal, a revoked connection or another app's failure", () => {
+  test("an apply does not settle a failed removal, an externally revoked bound connection, or another app's failure", () => {
     const feed: readonly FeedEntry[] = [
       appEvent("applied", "run.applied", "cap_a", "2026-10-29T03:00:00.000Z"),
       appEvent("destroy_plan", "run.failed", "cap_a", "2026-10-29T02:00:00.000Z", { phase: "plan", operation: "destroy" }),
@@ -170,15 +178,117 @@ describe("attention settles with later Activity of the same app", () => {
       appEvent("other_app", "run.failed", "cap_b", "2026-10-29T00:30:00.000Z", { phase: "apply" }),
       // The same app id in another Workspace is never mixed in.
       appEvent("other_ws", "run.failed", "cap_a", "2026-10-29T00:20:00.000Z", { phase: "apply" }, "workspace_b"),
+      // Unused connection revocation (no bound app) is suppressed as a false alert.
       {
         event: {
-          id: "revoked", workspaceId: "workspace_a", action: "connection.revoked", targetType: "connection",
+          id: "revoked_unused", workspaceId: "workspace_a", action: "connection.revoked", targetType: "connection",
           targetId: "pc_1", metadata: { provider: "cloudflare" }, createdAt: "2026-10-29T00:10:00.000Z",
         },
         workspaceHandle: "workspace_a",
       },
+      // Self-revoked bound connection by the current user is suppressed.
+      {
+        event: {
+          id: "revoked_self", workspaceId: "workspace_a", action: "connection.revoked", targetType: "connection",
+          targetId: "pc_2", actorId: "user_self", metadata: { provider: "cloudflare", capsuleId: "cap_a" },
+          createdAt: "2026-10-29T00:11:00.000Z",
+        },
+        workspaceHandle: "workspace_a",
+      },
+      // Bound connection revoked by someone else (or provider) stays open.
+      {
+        event: {
+          id: "revoked_external", workspaceId: "workspace_a", action: "connection.revoked", targetType: "connection",
+          targetId: "pc_3", actorId: "user_other", metadata: { provider: "cloudflare", capsuleId: "cap_a" },
+          createdAt: "2026-10-29T00:12:00.000Z",
+        },
+        workspaceHandle: "workspace_a",
+      },
     ];
-    expect(openIds(feed)).toEqual(["destroy_plan", "destroy_apply", "blocked", "other_app", "other_ws", "revoked"]);
+    expect(
+      feed
+        .filter((item) => attentionEvents(feed, { currentSubject: "user_self" }).has(item.event))
+        .map((item) => item.event.id),
+    ).toEqual(["destroy_plan", "destroy_apply", "blocked", "other_app", "other_ws", "revoked_external"]);
+  });
+
+  test("new settling events clear matching failures without hiding unrelated or newer failures", () => {
+    const feed: readonly FeedEntry[] = [
+      // 1. interface_materialization.completed settles earlier dead-lettered screen
+      appEvent("mat_ok", "interface_materialization.completed", "cap_a", "2026-10-29T05:00:00.000Z"),
+      appEvent("mat_dead", "interface_materialization.dead_lettered", "cap_a", "2026-10-29T04:00:00.000Z"),
+      // 2. capsule.drift_cleared settles earlier drift alerts
+      appEvent("drift_clear", "capsule.drift_cleared", "cap_b", "2026-10-29T05:00:00.000Z"),
+      appEvent("drift_1", "capsule.drift_detected", "cap_b", "2026-10-29T04:00:00.000Z"),
+      appEvent("drift_2", "resource.drift_detected", "cap_b", "2026-10-29T03:00:00.000Z"),
+      // 3. run.plan_succeeded settles earlier update plan failure (not apply failure!)
+      appEvent("plan_ok", "run.plan_succeeded", "cap_c", "2026-10-29T05:00:00.000Z"),
+      appEvent("plan_fail", "run.failed", "cap_c", "2026-10-29T04:00:00.000Z", { phase: "plan", operation: "update" }),
+      appEvent("apply_fail", "run.failed", "cap_c", "2026-10-29T03:00:00.000Z", { phase: "apply", operation: "update" }),
+      // 4. run.plan_dismissed settles earlier plan & destroy_plan failures (not apply/destroy_apply!)
+      appEvent("plan_dismissed", "run.plan_dismissed", "cap_d", "2026-10-29T05:00:00.000Z"),
+      appEvent("d_plan_fail", "run.failed", "cap_d", "2026-10-29T04:00:00.000Z", { phase: "plan", operation: "destroy" }),
+      appEvent("d_destroy_apply_fail", "run.failed", "cap_d", "2026-10-29T03:00:00.000Z", { phase: "destroy_apply", operation: "destroy" }),
+      // 5. restore.succeeded settles earlier failed apply & drift
+      appEvent("restore_ok", "restore.succeeded", "cap_e", "2026-10-29T05:00:00.000Z"),
+      appEvent("e_apply_fail", "run.failed", "cap_e", "2026-10-29T04:00:00.000Z", { phase: "apply", operation: "update" }),
+      appEvent("e_drift", "capsule.drift_detected", "cap_e", "2026-10-29T03:00:00.000Z"),
+      // 6. capsule.uninstall_cancelled settles earlier uninstall_blocked AND destroy_plan/destroy_apply failures
+      appEvent("u_cancelled", "capsule.uninstall_cancelled", "cap_f", "2026-10-29T05:00:00.000Z"),
+      appEvent("u_blocked", "capsule.uninstall_blocked", "cap_f", "2026-10-29T04:00:00.000Z"),
+      appEvent("u_destroy_plan", "run.failed", "cap_f", "2026-10-29T03:00:00.000Z", { phase: "plan", operation: "destroy" }),
+      appEvent("u_destroy_apply", "run.failed", "cap_f", "2026-10-29T02:00:00.000Z", { phase: "destroy_apply", operation: "destroy" }),
+    ];
+    expect(openIds(feed)).toEqual(["apply_fail", "d_destroy_apply_fail"]);
+  });
+
+  test("acknowledgement watermark is subject-scoped, syncs monotonically with server, and marks rows acknowledged", () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => store.set(key, value),
+        removeItem: (key: string) => store.delete(key),
+      },
+    });
+    const sent: string[] = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.body) sent.push(String(init.body));
+      return new Response(JSON.stringify({ acknowledgedAt: "2026-10-29T06:00:00.000Z" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const ev = appEvent("fail_1", "run.failed", "cap_a", "2026-10-29T04:00:00.000Z", { phase: "apply" });
+      setNotificationSubject("user_alice");
+      expect(isNotificationAcknowledged(ev, readAcknowledgedAt())).toBe(false);
+
+      acknowledgeNotifications([ev]);
+      expect(isNotificationAcknowledged(ev, readAcknowledgedAt())).toBe(true);
+      expect(store.has("takosumi.notifications.acknowledgedAt:user_alice")).toBe(true);
+      expect(sent.length).toBe(1);
+
+      // Switching to another account isolates the acknowledgement watermark.
+      setNotificationSubject("user_bob");
+      expect(readAcknowledgedAt()).toBe(0);
+      expect(isNotificationAcknowledged(ev, readAcknowledgedAt())).toBe(false);
+
+      // Server watermark advances monotonically and syncs into Bob's subject-scoped storage.
+      syncServerNotificationAcknowledgedAt("2026-10-29T05:00:00.000Z");
+      expect(isNotificationAcknowledged(ev, readAcknowledgedAt())).toBe(true);
+      expect(store.get("takosumi.notifications.acknowledgedAt:user_bob")).toBe("2026-10-29T05:00:00.000Z");
+
+      // Live attention count updates immediately without waiting for Activity feed.
+      syncLiveNeedsAttentionAppsCount(2);
+      expect(liveAttentionBadgeCount()).toBe(2);
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
   });
 
   test("cancelling a stopped uninstall settles the earlier stop, not a later one", () => {

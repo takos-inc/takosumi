@@ -46,6 +46,7 @@ import type { SqlClient } from "./adapters/storage/sql.ts";
 import type { ArtifactReferenceAllocator } from "./adapters/storage/artifact-references.ts";
 import { currentRuntime } from "./shared/runtime/index.ts";
 import { createRoleReadinessProbes } from "./bootstrap/readiness.ts";
+import { mapVaultError } from "./domains/deploy-control/errors.ts";
 import {
   type EnqueueRun,
   OpenTofuControllerError,
@@ -1008,6 +1009,16 @@ export interface TakosumiOperations {
    * and the response is the public projection (no secret values).
    */
   createConnection(
+    request: CreateConnectionRequest,
+    expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
+    actorAccountId: string | null,
+  ): Promise<ConnectionResponse>;
+  /**
+   * Atomically replaces the sealed credentials of an existing non-operator
+   * ProviderConnection in place under Vault CAS, preserving its Connection ID.
+   */
+  reconnectConnection?(
+    connectionId: string,
     request: CreateConnectionRequest,
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null,
@@ -2167,6 +2178,30 @@ export async function createTakosumiService(
         expectedWorkspaceManagementAuthority,
         actorAccountId,
       ),
+    reconnectConnection: async (
+      connectionId,
+      request,
+      expectedWorkspaceManagementAuthority,
+      actorAccountId,
+    ) => {
+      if (!opentofuConnectionVault?.reconnect) {
+        throw new OpenTofuControllerError(
+          "not_implemented",
+          "Connection in-place reconnect is not available on this host.",
+        );
+      }
+      try {
+        const connection = await opentofuConnectionVault.reconnect(
+          connectionId,
+          request,
+          expectedWorkspaceManagementAuthority,
+          actorAccountId,
+        );
+        return { connection };
+      } catch (error) {
+        throw mapVaultError(error);
+      }
+    },
     testConnection: (
       connectionId,
       expectedWorkspaceManagementAuthority,

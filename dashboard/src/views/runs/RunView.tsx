@@ -1620,12 +1620,21 @@ function Inner(props: { readonly session: SessionRecord }) {
               sub: accessSummary.sub,
             };
           }
+          const inst = capsuleLatest();
+          const healthyRunning =
+            Boolean(inst?.currentStateVersionId) &&
+            inst?.status !== "error" &&
+            inst?.status !== "uninstalled" &&
+            inst?.status !== "destroyed";
+          const failureHint = runFailureHint(r.errorCode);
           return {
             kind: "error",
             text: t("run.summary.failed", {
               operation: operationLabel(r.type),
             }),
-            sub: runFailureHint(r.errorCode),
+            sub: healthyRunning
+              ? `${t("app.problem.healthyStillRunning")} ${failureHint}`
+              : failureHint,
           };
         default:
           return {

@@ -43,6 +43,12 @@ export interface AttentionActions {
   readonly openReview: (runId: string, runType: RunType) => void;
   /** Continues a revision coordinator that stopped moving. */
   readonly continueRevision: (revisionPlanId: string) => void;
+  /** Dismisses a warning-level failed read-only plan on a healthy running app. */
+  readonly dismissPlan?: (runId?: string) => void;
+  /** Discards an unapplied draft inside `install_incomplete`. */
+  readonly discardDraft?: () => void;
+  /** Starts an update plan to reconcile detected cloud drift. */
+  readonly reviewDrift?: () => void;
 }
 
 const CONNECTION_STATUS: Readonly<Record<string, MessageKey>> = {
@@ -50,6 +56,7 @@ const CONNECTION_STATUS: Readonly<Record<string, MessageKey>> = {
   revoked: "app.problem.connectionRevoked",
   expired: "app.problem.connectionExpired",
   error: "app.problem.connectionError",
+  pending: "app.problem.connectionPending",
 };
 
 /** The action a problem card offers for its own problem. */
@@ -110,6 +117,8 @@ export default function AppAttentionSection(props: {
   /** Which action is starting right now, for its busy spinner. */
   readonly startingAction?: CapsuleAppAction | "continue_revision";
   readonly canUninstall?: boolean;
+  readonly canFixConnection?: boolean;
+  readonly dismissBusy?: boolean;
   readonly uninstallBusy: boolean;
   readonly screenRetryBusy: boolean;
   readonly error?: string;
@@ -250,6 +259,7 @@ export default function AppAttentionSection(props: {
           </Button>
         );
       case "fix_connection":
+        if (props.canFixConnection === false) return null;
         return (
           <Button variant="secondary" type="button" onClick={() => props.actions.fixConnection()}>
             {t("app.action.fixConnection")}
@@ -395,7 +405,16 @@ export default function AppAttentionSection(props: {
               return (
                 <Show when={problem()}>
                   {(problem) => (
-              <article class={problem().severity === "info" ? "ap-problem ap-problem-info" : "ap-problem"} data-problem={problem().code}>
+              <article
+                class={
+                  problem().severity === "info"
+                    ? "ap-problem ap-problem-info"
+                    : problem().severity === "warning"
+                      ? "ap-problem ap-problem-warn"
+                      : "ap-problem"
+                }
+                data-problem={problem().code}
+              >
                 <Switch>
                   <Match when={problem().code === "interface_link_unavailable"}>
                     <strong>{t("app.problem.interfaceLinkUnavailable")}</strong>
@@ -409,6 +428,21 @@ export default function AppAttentionSection(props: {
                   <Match when={problem().code === "interface_link_approval_pending"}>
                     <strong>{t("app.problem.interfaceLinkApprovalPending", { name: requesterName(problem()) })}</strong>
                   </Match>
+                  <Match when={problem().code === "drift_detected"}>
+                    <strong>{t("app.problem.driftDetected")}</strong>
+                    <p>{t("app.problem.driftDetectedHint")}</p>
+                    <Show when={problem().driftSummary}>
+                      {(summary) => (
+                        <p class="ap-detail" data-testid="drift-summary">
+                          {t("app.problem.driftDetectedSummary", {
+                            add: summary().add,
+                            change: summary().change,
+                            destroy: summary().destroy,
+                          })}
+                        </p>
+                      )}
+                    </Show>
+                  </Match>
                   <Match when={problem().code === "connection_unavailable"}>
                     <strong>{t("app.problem.connection")}</strong>
                     <p>
@@ -417,9 +451,19 @@ export default function AppAttentionSection(props: {
                         status: t(CONNECTION_STATUS[problem().connectionStatus ?? ""] ?? "app.problem.connectionError"),
                       })}
                     </p>
+                    <Show when={props.canFixConnection === false}>
+                      <p class="ap-detail" data-testid="connection-owner-only">
+                        {t("app.problem.connectionOwnerOnly")}
+                      </p>
+                    </Show>
                   </Match>
                   <Match when={problem().code === "policy_blocked"}>
                     <strong>{t("app.problem.policyBlocked")}</strong>
+                    <Show when={problem().dismissible}>
+                      <p class="ap-notice" data-testid="healthy-app-reassurance">
+                        {t("app.problem.healthyStillRunning")}
+                      </p>
+                    </Show>
                     <p>{t("app.problem.policyBlockedHint")}</p>
                     <Show when={problem().runId}>
                       {(runId) => (
@@ -429,6 +473,11 @@ export default function AppAttentionSection(props: {
                   </Match>
                   <Match when={problem().code === "run_failed"}>
                     <strong>{t(failedRunTitle(problem()))}</strong>
+                    <Show when={problem().dismissible}>
+                      <p class="ap-notice" data-testid="healthy-app-reassurance">
+                        {t("app.problem.healthyStillRunning")}
+                      </p>
+                    </Show>
                     <p>{runFailureHint(problem().errorCode)}</p>
                     {serverSaid(problem().errorCode)}
                   </Match>
@@ -453,6 +502,47 @@ export default function AppAttentionSection(props: {
                 </Switch>
                 <div class="ap-row-actions">
                   {actionButton(problem())}
+                  <Show when={problem().code === "drift_detected" && props.actions.reviewDrift}>
+                    <Button
+                      variant="secondary"
+                      type="button"
+                      disabled={props.busy}
+                      onClick={() => props.actions.reviewDrift?.()}
+                    >
+                      {t("app.problem.driftCheckReview")}
+                    </Button>
+                  </Show>
+                  <Show when={problem().dismissible && props.actions.dismissPlan}>
+                    <Button
+                      variant="ghost"
+                      type="button"
+                      busy={props.dismissBusy}
+                      disabled={props.busy || props.dismissBusy}
+                      onClick={() => props.actions.dismissPlan?.(problem().runId)}
+                    >
+                      {props.dismissBusy
+                        ? t("app.problem.dismissingPlan")
+                        : t("app.problem.dismissPlan")}
+                    </Button>
+                  </Show>
+                  <Show
+                    when={
+                      problem().code === "install_incomplete" &&
+                      props.canUninstall !== false &&
+                      app().uninstall.mode === "discard" &&
+                      props.actions.discardDraft
+                    }
+                  >
+                    <Button
+                      variant="ghost"
+                      type="button"
+                      busy={props.uninstallBusy}
+                      disabled={props.busy || props.uninstallBusy}
+                      onClick={() => props.actions.discardDraft?.()}
+                    >
+                      {t("app.problem.discardDraft")}
+                    </Button>
+                  </Show>
                   <Show when={problem().runId}>{(runId) => detailsLink(runId())}</Show>
                 </div>
               </article>

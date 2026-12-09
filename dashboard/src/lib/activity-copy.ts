@@ -166,6 +166,41 @@ export function describeActivityEvent(
         detail: t("notif.event.driftDetail"),
       };
     }
+    case "capsule.drift_cleared": {
+      return {
+        title: name
+          ? t("notif.event.driftClearedNamed", { name })
+          : t("notif.event.driftCleared"),
+      };
+    }
+    case "run.plan_succeeded": {
+      return {
+        title: name
+          ? t("notif.event.planSucceededNamed", { name })
+          : t("notif.event.planSucceeded"),
+      };
+    }
+    case "run.plan_dismissed": {
+      return {
+        title: name
+          ? t("notif.event.planDismissedNamed", { name })
+          : t("notif.event.planDismissed"),
+      };
+    }
+    case "restore.succeeded": {
+      return {
+        title: name
+          ? t("notif.event.restoreSucceededNamed", { name })
+          : t("notif.event.restoreSucceeded"),
+      };
+    }
+    case "interface_materialization.completed": {
+      return {
+        title: name
+          ? t("notif.event.interfaceCompletedNamed", { name })
+          : t("notif.event.interfaceCompleted"),
+      };
+    }
     case "capsule.stale": {
       const producer = metaString(m, "producerCapsuleName");
       // A source ref change belongs to this service's own Git source, not a

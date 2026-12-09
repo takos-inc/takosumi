@@ -61,6 +61,7 @@ import {
   advanceGitInstallPlan,
   advanceGitRevisionPlan,
   deleteCapsule,
+  dismissCapsulePlan,
   extractRunId,
   findSourceSnapshotsByIds,
   getCapsule,
@@ -92,6 +93,7 @@ import {
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
+import { refreshNotificationFeed } from "../../lib/notifications.ts";
 import { createLastGoodValue, readyOrUndefined } from "../../lib/resource-read.ts";
 import {
   releaseObservedRevisionPlanAttempt,
@@ -1667,8 +1669,33 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
       if (ownsScreen()) setScreenRetryBusy(false);
     }
   };
+  const [dismissBusy, setDismissBusy] = createSignal(false);
+  const dismissPlan = async (runId?: string) => {
+    const forApp = capsuleId();
+    if (!forApp || appRole() === undefined || dismissBusy()) return;
+    setDismissBusy(true);
+    setSectionError(undefined);
+    try {
+      await dismissCapsulePlan(forApp, runId);
+      clearCaches();
+      await Promise.resolve(refetchApp()).catch(() => {});
+      void refreshNotificationFeed({ force: true }).catch(() => {});
+    } catch (cause) {
+      setSectionError({ section: "attention", message: friendlyError(cause, t).message });
+    } finally {
+      setDismissBusy(false);
+    }
+  };
+  const reviewDrift = () =>
+    void startReview(
+      "attention",
+      "apply",
+      async () => extractRunId(await planCapsule(capsuleId())),
+      { action: "retry" },
+    );
   const fixConnection = () => {
     if (managed() && !app()?.uninstall.scheduled) openSection("connections");
+    else if (app()?.uninstall.scheduled) navigate(uninstallConnectionsHref(capsuleId()));
     else navigate("/connections");
   };
 
@@ -2376,6 +2403,8 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
 
               <AppAttentionSection
                 canUninstall={isOwner()}
+                canFixConnection={isOwner()}
+                dismissBusy={dismissBusy()}
                 app={view()}
                 uninstallScope={uninstallScope()}
                 displayName={displayName()}
@@ -2403,6 +2432,9 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                   reviewUninstallWithConnection,
                   openReview: openRunReview,
                   continueRevision,
+                  dismissPlan: (runId) => void dismissPlan(runId),
+                  discardDraft: () => void uninstall(),
+                  reviewDrift,
                 }}
               />
 

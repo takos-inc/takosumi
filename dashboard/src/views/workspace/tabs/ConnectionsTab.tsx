@@ -51,13 +51,18 @@ import {
   type InstallReturnContext,
 } from "../../../lib/install-return-context.ts";
 import {
+  type ConnectionOAuthSetup,
   type ProviderConnection,
+  type TakoformV1DirectLoginStartResponse,
   connectionSetupCatalog,
   appOwnershipAvailable,
   listProviderConnections,
+  pollTakoformV1DirectLogin,
   revokeConnection,
+  startTakoformV1DirectLogin,
   testConnection,
 } from "../../../lib/control-api.ts";
+import { connectProviderWithPopup } from "../../../lib/connection-oauth-popup.ts";
 import { readableProviderSourceLabel } from "../../../lib/provider-labels.ts";
 import { providerConnectionDisplayName } from "../../../lib/provider-connections.ts";
 import {
@@ -80,6 +85,16 @@ import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 
 const INSTALL_RETURN_STORAGE_KEY = "takosumi.dashboard.installReturn";
 const PERSONAL_CONNECTION_USAGE_SOURCE = "personal";
+const EXPIRING_SOON_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+function expiringSoonDays(connection: ProviderConnection): number | undefined {
+  if (connection.status !== "verified" || !connection.expiresAt) return undefined;
+  const remainingMs = Date.parse(connection.expiresAt) - Date.now();
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0 || remainingMs > EXPIRING_SOON_WINDOW_MS) {
+    return undefined;
+  }
+  return Math.floor(remainingMs / (24 * 60 * 60 * 1000));
+}
 
 interface ConnectionListScope {
   readonly workspaceId?: string;
@@ -544,6 +559,155 @@ export default function ConnectionsTab(props: {
   const removable = (connection: ProviderConnection) =>
     connection.scope !== "operator";
 
+  const oauthReconnectHelper = (
+    connection: ProviderConnection,
+  ): ConnectionOAuthSetup | undefined => {
+    if (connection.scope === "operator" || connection.status === "revoked") return undefined;
+    const helpers = credentialRecipes.error ? [] : (credentialRecipes.latest?.oauthHelpers ?? []);
+    const recipe = connection.credentialRecipe;
+    if (!recipe) return undefined;
+    return helpers.find(
+      (helper) =>
+        helper.credentialRecipe.id === recipe.id &&
+        helper.credentialRecipe.authMode === recipe.authMode,
+    );
+  };
+
+  const directLoginReconnectConfig = (connection: ProviderConnection) => {
+    if (connection.scope === "operator" || connection.status === "revoked") return undefined;
+    const catalog = credentialRecipes.error ? undefined : credentialRecipes.latest?.takoformV1DirectLogin;
+    const recipe = connection.credentialRecipe;
+    if (!catalog?.enabled || !recipe || recipe.id !== catalog.recipeId || recipe.authMode !== "direct_login") {
+      return undefined;
+    }
+    const rawEndpoint = connection.scopeHints?.providerConfig?.endpoint;
+    const endpoint = typeof rawEndpoint === "string" && rawEndpoint.trim() ? rawEndpoint.trim() : undefined;
+    const matchingPreset = endpoint
+      ? catalog.presets.find((preset) => preset.endpoint === endpoint)
+      : catalog.presets[0];
+    if (!endpoint && !matchingPreset) return undefined;
+    return {
+      ...(matchingPreset ? { presetId: matchingPreset.id } : {}),
+      ...(endpoint ? { endpoint } : {}),
+    };
+  };
+
+  const canReconnect = (connection: ProviderConnection): boolean => {
+    const needsReconnect =
+      connection.status === "expired" ||
+      connection.status === "error" ||
+      connection.status === "pending" ||
+      expiringSoonDays(connection) !== undefined;
+    if (!needsReconnect) return false;
+    return Boolean(oauthReconnectHelper(connection) || directLoginReconnectConfig(connection));
+  };
+
+  const [reconnectingId, setReconnectingId] = createSignal<string | undefined>(undefined);
+  const [reconnectNotice, setReconnectNotice] = createSignal<string | undefined>(undefined);
+  const [reconnectErrors, setReconnectErrors] = createSignal<Record<string, string | undefined>>({});
+  const [reconnectDirectLogin, setReconnectDirectLogin] = createSignal<{
+    readonly connectionId: string;
+    readonly started: TakoformV1DirectLoginStartResponse;
+  } | undefined>(undefined);
+  let reconnectController: AbortController | undefined;
+  onCleanup(() => reconnectController?.abort());
+
+  const cancelReconnect = () => {
+    reconnectController?.abort();
+    reconnectController = undefined;
+    setReconnectingId(undefined);
+    setReconnectDirectLogin(undefined);
+  };
+
+  const runReconnect = async (connection: ProviderConnection) => {
+    if (reconnectingId()) return;
+    const helper = oauthReconnectHelper(connection);
+    const directLogin = directLoginReconnectConfig(connection);
+    if (!helper && !directLogin) return;
+    const sessionIsCurrent = currentSessionCheck();
+    const isCurrent = () => !disposed && sessionIsCurrent();
+    const controller = new AbortController();
+    reconnectController = controller;
+    setReconnectingId(connection.id);
+    setReconnectNotice(undefined);
+    setReconnectDirectLogin(undefined);
+    setReconnectErrors((prev) => ({ ...prev, [connection.id]: undefined }));
+    const name = providerConnectionDisplayName(connection) || providerLabel(connection);
+    try {
+      if (helper) {
+        const popup = window.open("about:blank", "_blank", "popup,width=640,height=760");
+        if (!popup) throw new Error(t("conn.oauth.retryHint"));
+        await connectProviderWithPopup({
+          helper,
+          workspaceId: connection.workspaceId,
+          reconnectConnectionId: connection.id,
+          signal: controller.signal,
+          popup,
+        });
+      } else if (directLogin) {
+        const popup = window.open("about:blank", "_blank", "popup,width=640,height=760");
+        const started = await startTakoformV1DirectLogin({
+          reconnectConnectionId: connection.id,
+          provider: connection.providerSource,
+          ...(connection.workspaceId ? { workspaceId: connection.workspaceId } : {}),
+          ...directLogin,
+        });
+        if (!isCurrent() || controller.signal.aborted) {
+          if (popup && !popup.closed) popup.close();
+          return;
+        }
+        setReconnectDirectLogin({ connectionId: connection.id, started });
+        if (popup && !popup.closed) {
+          try {
+            popup.opener = null;
+            popup.location.replace(started.verificationUrl);
+          } catch {
+            // Blocked/cross-origin popup: fallback link stays visible below.
+          }
+        }
+        const deadline = Math.min(
+          Date.now() + 10 * 60_000,
+          Date.parse(started.expiresAt) || Date.now() + 10 * 60_000,
+        );
+        const intervalMs = Math.max(1500, (started.pollIntervalSeconds ?? 2) * 1000);
+        while (Date.now() < deadline) {
+          if (controller.signal.aborted || !isCurrent()) return;
+          const polled = await pollTakoformV1DirectLogin(started.state, controller.signal);
+          if (polled.status === "approved") break;
+          if (polled.status === "denied" || polled.status === "expired") {
+            throw new Error(t("conn.oauth.failed"));
+          }
+          await new Promise<void>((resolve, reject) => {
+            const abort = () => { clearTimeout(timer); reject(controller.signal.reason); };
+            const timer = setTimeout(() => {
+              controller.signal.removeEventListener("abort", abort);
+              resolve();
+            }, intervalMs);
+            controller.signal.addEventListener("abort", abort, { once: true });
+          });
+        }
+      }
+      if (!isCurrent() || controller.signal.aborted) return;
+      await refreshConnections(isCurrent);
+      if (isCurrent()) {
+        setReconnectNotice(t("conn.reconnect.success", { name }));
+      }
+    } catch (error) {
+      if (!controller.signal.aborted && isCurrent()) {
+        setReconnectErrors((prev) => ({
+          ...prev,
+          [connection.id]: friendlyError(error, t).message,
+        }));
+      }
+    } finally {
+      if (reconnectController === controller) {
+        reconnectController = undefined;
+        setReconnectingId(undefined);
+        setReconnectDirectLogin(undefined);
+      }
+    }
+  };
+
   const usageLine = (connection: ProviderConnection) => (
     <Show when={!props.embedded}>
       <div class="conn-apps">
@@ -617,6 +781,13 @@ export default function ConnectionsTab(props: {
                           <span class="tg-settings-note">{provider()}</span>
                         </Show>
                       </span>
+                      <Show when={expiringSoonDays(connection()) !== undefined}>
+                        <Badge tone="warn" data-testid="conn-expiring-badge">
+                          {expiringSoonDays(connection()) === 0
+                            ? t("conn.expiringToday")
+                            : t("conn.expiringSoon", { days: expiringSoonDays(connection())! })}
+                        </Badge>
+                      </Show>
                       <Badge tone={providerConnectionTone(connection().status)}>
                         {providerConnectionStatusLabel(connection().status)}
                       </Badge>
@@ -638,7 +809,41 @@ export default function ConnectionsTab(props: {
                         </div>
                       </Show>
                       {usageLine(connection())}
+                      <Show when={reconnectDirectLogin()?.connectionId === id ? reconnectDirectLogin() : undefined}>
+                        {(pending) => (
+                          <Toast tone="neutral">
+                            <span>{t("conn.reconnect.directLoginPrompt")}</span>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              href={pending().started.verificationUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {t("conn.reconnect.cta")}
+                            </Button>
+                            <Button variant="ghost" size="sm" type="button" onClick={cancelReconnect}>
+                              {t("common.cancel")}
+                            </Button>
+                          </Toast>
+                        )}
+                      </Show>
                       <div class="tg-settings-actions">
+                        <Show when={canReconnect(connection())}>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            type="button"
+                            data-testid="conn-reconnect-btn"
+                            busy={reconnectingId() === id}
+                            disabled={Boolean(reconnectingId()) && reconnectingId() !== id}
+                            onClick={() => void runReconnect(connection())}
+                          >
+                            {reconnectingId() === id
+                              ? t("conn.reconnect.busy")
+                              : t("conn.reconnect.cta")}
+                          </Button>
+                        </Show>
                         <Button
                           variant="secondary"
                           size="sm"
@@ -664,6 +869,13 @@ export default function ConnectionsTab(props: {
                       </div>
                     </div>
                   </details>
+                  <Show when={reconnectErrors()[id]}>
+                    {(message) => (
+                      <div class="conn-row-feedback">
+                        <Toast tone="error">{message()}</Toast>
+                      </div>
+                    )}
+                  </Show>
                   <Show when={testError(id)}>
                     {(failure) => (
                       <div class="conn-row-feedback">
@@ -759,6 +971,14 @@ export default function ConnectionsTab(props: {
               </Show>
             </div>
           </div>
+        )}
+      </Show>
+
+      <Show when={reconnectNotice()}>
+        {(message) => (
+          <Toast tone="success" onDismiss={() => setReconnectNotice(undefined)}>
+            {message()}
+          </Toast>
         )}
       </Show>
 

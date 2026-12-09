@@ -57,6 +57,7 @@ import type {
   ProviderConnection,
 } from "takosumi-contract/connections";
 import { isWorkspaceBindableOperatorConnection } from "takosumi-contract/connections";
+import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { bearerAppAllows } from "../account-session.ts";
 import type {
   ProviderResolution,
@@ -773,6 +774,125 @@ async function resolveConnectionItemTarget(
   }
 }
 
+function isSourceGitConnection(connection: ProviderConnection): boolean {
+  return (
+    connection.kind === "source_git_https_token" ||
+    connection.kind === "source_git_ssh_key"
+  );
+}
+
+/**
+ * Strictly validates that `reconnectConnectionId` refers to an existing,
+ * non-operator, non-revoked provider Connection owned by `subject` in the
+ * expected workspace and provider before starting OR completing a reconnect.
+ */
+async function validateReconnectTarget(input: {
+  readonly operations: ControlPlaneOperations;
+  readonly subject: string;
+  readonly session?: ControlSession;
+  readonly reconnectConnectionId: string;
+  readonly expectedProviderSource?: string;
+  readonly expectedRecipeId?: string;
+  readonly expectedWorkspaceId?: string;
+}): Promise<
+  | { readonly ok: true; readonly connection: ProviderConnection }
+  | { readonly ok: false; readonly response: Response }
+> {
+  const { operations, subject, session, reconnectConnectionId } = input;
+  let target: ProviderConnection;
+  try {
+    target = await operations.getConnection(reconnectConnectionId);
+  } catch (error) {
+    if (controllerErrorCode(error) === "not_found") {
+      return { ok: false, response: errorJson("connection_not_found", "connection not found", 404) };
+    }
+    throw error;
+  }
+  if (target.scope === "operator") {
+    return {
+      ok: false,
+      response: errorJson(
+        "forbidden",
+        "Operator-scoped connections cannot be reconnected in place.",
+        403,
+      ),
+    };
+  }
+  const owner = await connectionOwnerAccountId(operations, target);
+  if (owner !== subject) {
+    return { ok: false, response: errorJson("connection_not_found", "connection not found", 404) };
+  }
+  if (target.scope === "personal") {
+    if (session?.workspaceId !== undefined) {
+      return { ok: false, response: errorJson("app_access_denied", "An account credential is required.", 403) };
+    }
+    if (input.expectedWorkspaceId !== undefined) {
+      return { ok: false, response: errorJson("connection_not_found", "connection not found", 404) };
+    }
+  } else {
+    if (!target.workspaceId) {
+      return { ok: false, response: errorJson("connection_not_found", "connection not found", 404) };
+    }
+    if (session && !bearerWorkspaceAllows(session, target.workspaceId)) {
+      return { ok: false, response: errorJson("connection_not_found", "connection not found", 404) };
+    }
+    if (
+      input.expectedWorkspaceId !== undefined &&
+      target.workspaceId !== input.expectedWorkspaceId
+    ) {
+      return { ok: false, response: errorJson("connection_not_found", "connection not found", 404) };
+    }
+  }
+  if (target.status === "revoked") {
+    return {
+      ok: false,
+      response: errorJson(
+        "failed_precondition",
+        "Revoked connections cannot be reconnected in place.",
+        409,
+      ),
+    };
+  }
+  if (isSourceGitConnection(target)) {
+    return {
+      ok: false,
+      response: errorJson(
+        "invalid_request",
+        "Git source connections cannot be reconnected through provider reconnect.",
+        400,
+      ),
+    };
+  }
+  if (
+    input.expectedProviderSource &&
+    !sameProviderSource(target.providerSource, input.expectedProviderSource)
+  ) {
+    return {
+      ok: false,
+      response: errorJson(
+        "invalid_request",
+        "The selected connection belongs to a different provider.",
+        400,
+      ),
+    };
+  }
+  if (
+    input.expectedRecipeId &&
+    target.credentialRecipe?.id &&
+    target.credentialRecipe.id !== input.expectedRecipeId
+  ) {
+    return {
+      ok: false,
+      response: errorJson(
+        "invalid_request",
+        "The selected connection uses a different credential recipe.",
+        400,
+      ),
+    };
+  }
+  return { ok: true, connection: target };
+}
+
 /**
  * Begins an optional provider-owned credential OAuth helper flow. Returns the
  * provider authorize URL the dashboard sends the user to. When the operator has
@@ -798,18 +918,42 @@ async function startConnectionOAuth(
   const body = (await readJsonObject(request)) ?? {};
   // Legacy-route telemetry: the request still named a Workspace.
   if (body.workspaceId !== undefined) markWorkspaceBody?.();
-  // The OAuth state never carries a Workspace (TASK-0118 P9.1-d), and the
-  // callback authorizes the signed subject and, for browser-bound helpers,
-  // the consumed server attempt: the minted connection
-  // is always the initiator's own. A legacy request that still names a
-  // Workspace asks for a Workspace-scoped connection (some credential recipes
-  // need one); the Workspace it names is not read, checked or recorded, and
-  // the callback fills the retained Workspace column with the initiator's own
-  // namespace, ensured here while the session is at hand. A Workspace-bound
-  // credential cannot start either kind.
   if (session.workspaceId !== undefined) return errorJson("app_access_denied", "An account credential is required.", 403);
-  const workspaceScoped = stringValue(body.workspaceId) !== undefined ||
-    stringValue(url.searchParams.get("workspaceId") ?? undefined) !== undefined;
+  const reconnectConnectionId = stringValue(body.reconnectConnectionId);
+  if (Object.hasOwn(body, "reconnectConnectionId") && !reconnectConnectionId) {
+    return errorJson("invalid_request", "reconnectConnectionId must be a non-empty string.", 400);
+  }
+  let reconnectTarget: ProviderConnection | undefined;
+  if (reconnectConnectionId) {
+    if (
+      typeof operations.reconnectConnection !== "function" ||
+      typeof store.createConnectionReconnectIntent !== "function" ||
+      typeof store.consumeConnectionReconnectIntent !== "function"
+    ) {
+      return errorJson(
+        "feature_unavailable",
+        "In-place connection reconnect is not available on this host.",
+        501,
+      );
+    }
+    const checked = await validateReconnectTarget({
+      operations,
+      subject: session.subject,
+      session,
+      reconnectConnectionId,
+      ...(helper.providerSource ? { expectedProviderSource: helper.providerSource } : {}),
+      ...(helper.credentialRecipe?.id ? { expectedRecipeId: helper.credentialRecipe.id } : {}),
+    });
+    if (!checked.ok) return checked.response;
+    reconnectTarget = checked.connection;
+    if (reconnectTarget.workspaceId) {
+      await operations.workspaces.captureManagementAuthority(reconnectTarget.workspaceId);
+    }
+  }
+  const workspaceScoped = reconnectTarget
+    ? reconnectTarget.scope === "workspace"
+    : stringValue(body.workspaceId) !== undefined ||
+      stringValue(url.searchParams.get("workspaceId") ?? undefined) !== undefined;
   if (workspaceScoped && !(await personalResourceNamespace(operations, store, session))) {
     return errorJson("feature_unavailable", "Connections are temporarily unavailable.", 503);
   }
@@ -824,6 +968,30 @@ async function startConnectionOAuth(
       ? { displayName: stringValue(body.displayName) }
       : {}),
   });
+  if (reconnectTarget) {
+    const stateDigest = await stableJsonDigest(started.state);
+    const createdAt = Date.now();
+    const parsedExpiry = Date.parse(started.expiresAt ?? "");
+    const expiresAt = Number.isFinite(parsedExpiry) && parsedExpiry > createdAt
+      ? parsedExpiry
+      : createdAt + 600_000;
+    const saved = await store.createConnectionReconnectIntent!({
+      id: stateDigest,
+      browserBindingHash: session.subject,
+      purpose: "connection_reconnect",
+      flow: "oauth",
+      helperId,
+      connectionId: reconnectTarget.id,
+      ...(reconnectTarget.workspaceId ? { workspaceId: reconnectTarget.workspaceId } : {}),
+      actorAccountId: session.subject,
+      providerSource: reconnectTarget.providerSource,
+      createdAt,
+      expiresAt,
+    }).catch(() => false);
+    if (!saved) {
+      return errorJson("feature_unavailable", "Connections are temporarily unavailable.", 503);
+    }
+  }
   const response = json(started);
   if (helper.browserBindingRequired) {
     const binding = await connectionOAuthBrowserAttempt(url, helperId, started.state);
@@ -950,6 +1118,67 @@ export async function completeConnectionOAuth(
   if (!await store.findAccount(subject as TakosumiSubject)) {
     return redirectToConnections(url, { error: "forbidden" });
   }
+  const stateDigest = await stableJsonDigest(state);
+  const reconnectIntent = await store.consumeConnectionReconnectIntent?.(
+    stateDigest,
+    subject,
+    Date.now(),
+  );
+  if (reconnectIntent) {
+    if (
+      reconnectIntent.flow !== "oauth" ||
+      reconnectIntent.helperId !== helperId ||
+      reconnectIntent.actorAccountId !== subject ||
+      typeof operations.reconnectConnection !== "function"
+    ) {
+      return redirectToConnections(url, { error: "oauth_failed" });
+    }
+    try {
+      const checked = await validateReconnectTarget({
+        operations,
+        subject,
+        reconnectConnectionId: reconnectIntent.connectionId,
+        expectedProviderSource: reconnectIntent.providerSource,
+        ...(reconnectIntent.workspaceId
+          ? { expectedWorkspaceId: reconnectIntent.workspaceId }
+          : {}),
+      });
+      if (
+        !checked.ok ||
+        !sameProviderSource(checked.connection.providerSource, createRequest.provider)
+      ) {
+        return redirectToConnections(url, { error: "oauth_failed" });
+      }
+      const target = checked.connection;
+      const authority = target.workspaceId
+        ? await operations.workspaces.captureManagementAuthority(target.workspaceId)
+        : undefined;
+      const updated = await operations.reconnectConnection(
+        target.id,
+        {
+          ...createRequest,
+          scope: target.scope,
+          ownerAccountId: subject,
+          ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
+        },
+        authority,
+        subject,
+      );
+      let connectionStatus: TestConnectionResponse["status"] | undefined;
+      try {
+        connectionStatus = (await operations.testConnection(updated.connection.id, authority, subject)).status;
+      } catch {
+        connectionStatus = "pending";
+      }
+      return redirectToConnections(url, {
+        connected: subject,
+        connectionId: updated.connection.id,
+        connectionStatus,
+      });
+    } catch {
+      return redirectToConnections(url, { error: "oauth_failed" });
+    }
+  }
   if (createRequest.scope === "workspace") {
     // A Workspace-scoped connection is still the initiator's own: its retained
     // Workspace column is the initiator's own namespace (ensured at start),
@@ -1018,40 +1247,83 @@ async function startTakoformV1DirectLogin(
   }
   const body = await readJsonObject(request);
   if (!body) return errorJson("invalid_request", "invalid request", 400);
-  const personal = body.workspaceId === undefined;
-  if (!personal) markWorkspaceBody?.();
-  if (session.appIds !== undefined || (personal && session.workspaceId !== undefined)) {
+  const reconnectConnectionId = stringValue(body.reconnectConnectionId);
+  if (Object.hasOwn(body, "reconnectConnectionId") && !reconnectConnectionId) {
+    return errorJson("invalid_request", "reconnectConnectionId must be a non-empty string.", 400);
+  }
+  const requestedWorkspaceId = stringValue(body.workspaceId);
+  const requestedPersonal = body.workspaceId === undefined;
+  if (!requestedPersonal) markWorkspaceBody?.();
+  if (session.appIds !== undefined) {
     return errorJson("app_access_denied", "An account credential is required.", 403);
   }
-  const workspaceId = stringValue(body.workspaceId);
-  if (!personal && !workspaceId) {
+  if (!requestedPersonal && !requestedWorkspaceId) {
     return errorJson("invalid_request", "workspaceId is required", 400);
   }
+  const presetId = stringValue(body.presetId);
+  let endpoint = stringValue(body.endpoint);
+  let provider = stringValue(body.provider);
+  const displayName = stringValue(body.displayName);
+  const allowanceLimit = stringValue(body.allowanceLimit);
+  let reconnectTarget: ProviderConnection | undefined;
+  if (reconnectConnectionId) {
+    if (
+      typeof operations.reconnectConnection !== "function" ||
+      typeof store.createConnectionReconnectIntent !== "function" ||
+      typeof store.consumeConnectionReconnectIntent !== "function"
+    ) {
+      return errorJson(
+        "feature_unavailable",
+        "In-place connection reconnect is not available on this host.",
+        501,
+      );
+    }
+    const checked = await validateReconnectTarget({
+      operations,
+      subject: session.subject,
+      session,
+      reconnectConnectionId,
+      ...(provider ? { expectedProviderSource: provider } : {}),
+      ...(requestedWorkspaceId ? { expectedWorkspaceId: requestedWorkspaceId } : {}),
+    });
+    if (!checked.ok) return checked.response;
+    reconnectTarget = checked.connection;
+    if (!provider) provider = reconnectTarget.providerSource;
+    if (!presetId && !endpoint) {
+      const hinted = reconnectTarget.scopeHints?.providerConfig?.endpoint;
+      if (typeof hinted === "string" && hinted.trim()) endpoint = hinted.trim();
+    }
+  }
+  const personal = reconnectTarget ? reconnectTarget.scope === "personal" : requestedPersonal;
+  const workspaceId = reconnectTarget ? reconnectTarget.workspaceId : requestedWorkspaceId;
+  if (personal && session.workspaceId !== undefined) {
+    return errorJson("app_access_denied", "An account credential is required.", 403);
+  }
   if (!personal) {
+    if (!workspaceId) {
+      return errorJson("invalid_request", "workspaceId is required", 400);
+    }
     const auth = await requireWorkspaceAccess({
       operations,
       store,
-      workspaceId: workspaceId!,
+      workspaceId,
       session,
     });
     if (!auth.ok) return auth.response;
-    if ((await operations.workspaces.getWorkspace(workspaceId!)).ownerUserId !== session.subject) {
+    if ((await operations.workspaces.getWorkspace(workspaceId)).ownerUserId !== session.subject) {
       return errorJson("app_owner_only", "Only the connection owner can create this connection.", 403);
     }
   }
-  const presetId = stringValue(body.presetId);
-  const endpoint = stringValue(body.endpoint);
-  const provider = stringValue(body.provider);
-  const displayName = stringValue(body.displayName);
-  const allowanceLimit = stringValue(body.allowanceLimit);
   if (!presetId && !endpoint) {
     return errorJson("invalid_request", "presetId or endpoint is required", 400);
   }
-  await operations.assertCanCreateConnection?.({
-    scope: personal ? "personal" : "workspace",
-    ownerAccountId: session.subject,
-    ...(workspaceId ? { workspaceId } : {}),
-  });
+  if (!reconnectTarget) {
+    await operations.assertCanCreateConnection?.({
+      scope: personal ? "personal" : "workspace",
+      ownerAccountId: session.subject,
+      ...(workspaceId ? { workspaceId } : {}),
+    });
+  }
   const started = await operations.takoformV1DirectLogin.start({
     subject: session.subject,
     scope: personal ? "personal" : "workspace",
@@ -1062,6 +1334,29 @@ async function startTakoformV1DirectLogin(
     ...(displayName ? { displayName } : {}),
     ...(allowanceLimit ? { allowanceLimit } : {}),
   });
+  if (reconnectTarget) {
+    const stateDigest = await stableJsonDigest(started.state);
+    const createdAt = Date.now();
+    const parsedExpiry = Date.parse(started.expiresAt);
+    const expiresAt = Number.isFinite(parsedExpiry) && parsedExpiry > createdAt
+      ? parsedExpiry
+      : createdAt + 600_000;
+    const saved = await store.createConnectionReconnectIntent!({
+      id: stateDigest,
+      browserBindingHash: session.subject,
+      purpose: "connection_reconnect",
+      flow: "takoform_v1",
+      connectionId: reconnectTarget.id,
+      ...(reconnectTarget.workspaceId ? { workspaceId: reconnectTarget.workspaceId } : {}),
+      actorAccountId: session.subject,
+      providerSource: reconnectTarget.providerSource,
+      createdAt,
+      expiresAt,
+    }).catch(() => false);
+    if (!saved) {
+      return errorJson("feature_unavailable", "Connections are temporarily unavailable.", 503);
+    }
+  }
   return json(started, 200, { "cache-control": "no-store" });
 }
 
@@ -1118,11 +1413,19 @@ async function pollTakoformV1DirectLogin(
       return errorJson("app_owner_only", "Only the connection owner can create this connection.", 403);
     }
   }
-  await operations.assertCanCreateConnection?.({
-    scope: stateMeta.scope,
-    ownerAccountId: session.subject,
-    ...(workspaceId ? { workspaceId } : {}),
-  });
+  const stateDigest = await stableJsonDigest(state);
+  const pendingReconnect = await store.findConnectionReconnectIntent?.(stateDigest);
+  const isReconnectFlow =
+    pendingReconnect !== undefined &&
+    pendingReconnect.flow === "takoform_v1" &&
+    pendingReconnect.actorAccountId === session.subject;
+  if (!isReconnectFlow) {
+    await operations.assertCanCreateConnection?.({
+      scope: stateMeta.scope,
+      ownerAccountId: session.subject,
+      ...(workspaceId ? { workspaceId } : {}),
+    });
+  }
   const result = await operations.takoformV1DirectLogin.poll({
     subject: session.subject,
     state,
@@ -1162,6 +1465,89 @@ async function pollTakoformV1DirectLogin(
         409,
       );
     }
+  }
+  if (isReconnectFlow) {
+    if (typeof operations.reconnectConnection !== "function") {
+      return errorJson(
+        "feature_unavailable",
+        "In-place connection reconnect is not available on this host.",
+        501,
+      );
+    }
+    const reconnectIntent = await store.consumeConnectionReconnectIntent?.(
+      stateDigest,
+      session.subject,
+      Date.now(),
+    );
+    if (
+      !reconnectIntent ||
+      reconnectIntent.flow !== "takoform_v1" ||
+      reconnectIntent.actorAccountId !== session.subject
+    ) {
+      return errorJson(
+        "conflict",
+        "This Direct Login reconnect session has expired or was already used.",
+        409,
+      );
+    }
+    const checked = await validateReconnectTarget({
+      operations,
+      subject: session.subject,
+      session,
+      reconnectConnectionId: reconnectIntent.connectionId,
+      expectedProviderSource: reconnectIntent.providerSource,
+      ...(reconnectIntent.workspaceId
+        ? { expectedWorkspaceId: reconnectIntent.workspaceId }
+        : {}),
+    });
+    if (!checked.ok) return checked.response;
+    if (!sameProviderSource(checked.connection.providerSource, result.request.provider)) {
+      return errorJson(
+        "invalid_request",
+        "The returned credential provider does not match the reconnected connection.",
+        400,
+      );
+    }
+    const target = checked.connection;
+    const targetAuthority = target.workspaceId
+      ? (authority ?? (await operations.workspaces.captureManagementAuthority(target.workspaceId)))
+      : undefined;
+    const updated = await operations.reconnectConnection(
+      target.id,
+      {
+        ...result.request,
+        scope: target.scope,
+        ownerAccountId: session.subject,
+        ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
+      },
+      targetAuthority,
+      session.subject,
+    );
+    let connection = updated.connection;
+    try {
+      const tested = await operations.testConnection(
+        updated.connection.id,
+        targetAuthority,
+        session.subject,
+      );
+      try {
+        connection = await operations.getConnection(updated.connection.id);
+      } catch {
+        connection = { ...updated.connection, status: tested.status };
+      }
+    } catch {
+      // Keep the saved connection projection if verification transiently fails.
+    }
+    return json(
+      {
+        status: "approved",
+        connection: publicProviderConnection(connection),
+        reconnected: true,
+        ...(result.allowanceId ? { allowanceId: result.allowanceId } : {}),
+      },
+      200,
+      { "cache-control": "no-store" },
+    );
   }
   const created = await operations.createConnection(
     {

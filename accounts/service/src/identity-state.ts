@@ -445,8 +445,42 @@ export interface FinancialSourceReceiptMutation {
   readonly receipt: FinancialSourceReceiptRecord;
 }
 
+export interface DismissedCapsulePlanRecord {
+  readonly capsuleId: string;
+  readonly runId: string;
+  readonly dismissedAt: string;
+  readonly actorAccountId: string;
+}
+
+export interface ConnectionReconnectIntentRecord {
+  /** SHA-256 hex digest of the OAuth / direct-login state token (never raw state). */
+  readonly id: string;
+  /** Bound atomically by `consume`; stores the initiating `actorAccountId`. */
+  readonly browserBindingHash: string;
+  readonly purpose: "connection_reconnect";
+  readonly flow: "oauth" | "takoform_v1";
+  readonly helperId?: string;
+  readonly connectionId: string;
+  readonly workspaceId?: string;
+  readonly actorAccountId: string;
+  readonly providerSource: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+}
+
 /** Optional ports keep ordinary self-host Accounts independent of hosted mode. */
 export interface HostedIdentityStore {
+  getDismissedCapsulePlan?(capsuleId: string): Promise<DismissedCapsulePlanRecord | undefined>;
+  saveDismissedCapsulePlan?(record: DismissedCapsulePlanRecord): Promise<void>;
+  getNotificationAcknowledgedAt?(subject: string): Promise<string | undefined>;
+  saveNotificationAcknowledgedAt?(subject: string, acknowledgedAt: string): Promise<string>;
+  createConnectionReconnectIntent?(record: ConnectionReconnectIntentRecord): Promise<boolean>;
+  findConnectionReconnectIntent?(id: string): Promise<ConnectionReconnectIntentRecord | undefined>;
+  consumeConnectionReconnectIntent?(
+    id: string,
+    actorAccountId: string,
+    now: number,
+  ): Promise<ConnectionReconnectIntentRecord | undefined>;
   /** Read the live grant and generation at one storage snapshot. A missing,
    * aliased or fenced account, or a revoked session/client, yields no result. */
   findHostedGrantAuthority?(

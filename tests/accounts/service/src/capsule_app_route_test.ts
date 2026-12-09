@@ -468,7 +468,7 @@ test("a failed newest lifecycle Run needs attention and names the Run to retry",
   expect(JSON.stringify(app)).not.toContain("boom");
 });
 
-test("a policy-denied plan asks for review and the Run list projects structured reasons", async () => {
+test("a policy-denied plan warns on a healthy running app, asks for review on an unapplied install, and the Run list projects structured reasons", async () => {
   const h = await fixture();
   await h.ledger.putPlanRun(
     planRun("plan_denied", Date.now() - 1_000, {
@@ -483,11 +483,12 @@ test("a policy-denied plan asks for review and the Run list projects structured 
       },
     }),
   );
+  // Healthy running app: policy-blocked read-only plan is a dismissible warning, not needs_attention.
   const app = await h.app();
   expect(app).toMatchObject({
-    state: "needs_attention",
-    primaryAction: "review",
-    problems: [{ code: "policy_blocked", runId: "plan_denied", runType: "plan" }],
+    state: "installed",
+    primaryAction: "view_resources",
+    problems: [{ code: "policy_blocked", severity: "warning", dismissible: true, runId: "plan_denied", runType: "plan" }],
   });
   const runs = (await (await h.request("/runs")).json()) as ListRunsResponse;
   expect(runs.runs[0]).toMatchObject({
@@ -497,6 +498,13 @@ test("a policy-denied plan asks for review and the Run list projects structured 
       { code: "provider_not_allowed", layer: "provider", provider: FIXTURE_CLOUDFLARE_PROVIDER },
       { code: "resource_type_not_allowed", layer: "resource", resourceType: "cloudflare_r2_bucket" },
     ],
+  });
+  // Unapplied initial install still needs attention + review.
+  await makeUnapplied(h, 0);
+  expect(await h.app()).toMatchObject({
+    state: "needs_attention",
+    primaryAction: "review",
+    problems: [{ code: "policy_blocked", severity: "error", runId: "plan_denied", runType: "plan" }],
   });
 });
 
@@ -590,10 +598,11 @@ test("a scheduled uninstall exposes an expired bound connection before any Destr
   await h.ledger.putConnection({ ...verified, expiresAt: new Date(now - 60_000).toISOString() });
   const expired = await h.app();
   expect(expired).toMatchObject({
-    state: "uninstall_scheduled",
+    state: "needs_attention",
+    primaryAction: "fix_connection",
     latestRun: { type: "apply", status: "succeeded" },
     problems: [
-      { code: "connection_unavailable", connectionId, provider, connectionStatus: "expired" },
+      { code: "connection_unavailable", severity: "error", connectionId, provider, connectionStatus: "expired" },
       { code: "uninstall_scheduled" },
     ],
     uninstall: { recoveryConnectionIds: [connectionId] },
@@ -1815,15 +1824,16 @@ async function makeUnapplied(h: Awaited<ReturnType<typeof fixture>>, updatedAgoM
   });
 }
 
-test("a first install whose attempt is still preparing is installing, and a stalled attempt is continued through it", async () => {
+test("a first install whose attempt is still preparing is installing, and an untouched stalled draft warns instead of needs_attention", async () => {
   const h = await fixture();
   await makeUnapplied(h, 2 * 60 * 60 * 1000);
-  // With no coordinator working on it, the person is asked to continue.
+  // With no coordinator working on it and zero apply/destroy/restore runs ever started,
+  // an untouched draft warns calmly instead of flagging needs_attention.
   expect(await h.app()).toMatchObject({
     applied: false,
-    state: "needs_attention",
+    state: "installing",
     primaryAction: "continue_install",
-    problems: [{ code: "install_incomplete" }],
+    problems: [{ code: "install_incomplete", severity: "warning" }],
     progress: { revisionPreparing: false },
   });
   expect((await h.app()).progress.installPlanId).toBeUndefined();
@@ -1855,14 +1865,14 @@ test("an attempt someone else started waits for them, and never stalls into a co
   });
 });
 
-test("an install attempt that stopped moving offers continue_install through that attempt", async () => {
+test("an install attempt that stopped moving offers continue_install through that attempt as warning when untouched", async () => {
   const h = await fixture();
   await makeUnapplied(h, 3 * 60 * 60 * 1000);
   await putInstallAttempt(h, { phase: "planning", updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() });
   expect(await h.app()).toMatchObject({
-    state: "needs_attention",
+    state: "installing",
     primaryAction: "continue_install",
-    problems: [{ code: "install_incomplete" }],
+    problems: [{ code: "install_incomplete", severity: "warning" }],
     progress: { revisionPreparing: false, installPlanId: "ip_app_route" },
   });
 });
@@ -2110,4 +2120,190 @@ test("a destroyed app renders after its Source has retired", async () => {
   expect(app.status).toBe("destroyed");
   expect(app.version.current).toBeUndefined();
   expect(app.version.updateAvailable).toBe(false);
+});
+
+test("POST /api/v1/capsules/:id/dismiss-plan dismisses failed read-only plans on healthy apps and rejects honesty red lines", async () => {
+  const h = await fixture();
+  const now = Date.now();
+  await h.ledger.putPlanRun(planRun("plan_fail_dismissable", now - 2_000, {
+    status: "failed",
+    diagnostics: [{ severity: "error", code: "plan_failed", message: "provider hiccup" }],
+  }));
+
+  const before = await h.app();
+  expect(before).toMatchObject({
+    state: "installed",
+    problems: [{ code: "run_failed", severity: "warning", dismissible: true, runId: "plan_fail_dismissable" }],
+  });
+
+  // Stranger is rejected.
+  const denied = await h.request("/dismiss-plan", h.stranger, "POST", { runId: "plan_fail_dismissable" });
+  expect(denied.status).toBe(403);
+
+  // Wrong runId is rejected with 409.
+  const stale = await h.request("/dismiss-plan", h.owner, "POST", { runId: "plan_other" });
+  expect(stale.status).toBe(409);
+
+  // Valid dismissal succeeds, clears the warning on GET /app, and records run.plan_dismissed activity.
+  const ok = await h.request("/dismiss-plan", h.owner, "POST", { runId: "plan_fail_dismissable" });
+  expect(ok.status).toBe(200);
+  expect(await ok.json()).toMatchObject({ dismissed: true, runId: "plan_fail_dismissable" });
+
+  const after = await h.app();
+  expect(after.state).toBe("installed");
+  expect(after.problems).toEqual([]);
+  const activity = await h.ledger.listActivityEvents(WORKSPACE, 20);
+  expect(activity.some((ev) => ev.action === "run.plan_dismissed" && ev.metadata?.runId === "plan_fail_dismissable")).toBe(true);
+
+  // Honesty red line 1: failed apply is NEVER dismissible.
+  await h.ledger.putApplyRun({
+    ...applyRun("apply_fail_redline", "plan_fail_dismissable", now - 1_000),
+    status: "failed",
+    diagnostics: [{ severity: "error", code: "apply_failed", message: "failed" }],
+  });
+  expect((await h.request("/dismiss-plan", h.owner, "POST", { runId: "apply_fail_redline" })).status).toBe(409);
+
+  // Honesty red line 2: runner_mutation_indeterminate is NEVER dismissible.
+  await h.ledger.putApplyRun({
+    ...applyRun("apply_indet", "plan_fail_dismissable", now - 500),
+    status: "failed",
+    diagnostics: [{ severity: "error", code: "runner_mutation_indeterminate", message: "unknown" }],
+  });
+  expect((await h.request("/dismiss-plan", h.owner, "POST")).status).toBe(409);
+
+  // Honesty red line 3: capsule.status === "error" with failed plan is NEVER dismissible.
+  await h.ledger.putPlanRun(planRun("plan_on_errored_capsule", now, {
+    status: "failed",
+    diagnostics: [{ severity: "error", code: "plan_failed", message: "boom" }],
+  }));
+  const cap = (await h.ledger.getCapsule(CAPSULE))!;
+  await h.ledger.putCapsule({ ...cap, status: "error" });
+  expect((await h.request("/dismiss-plan", h.owner, "POST", { runId: "plan_on_errored_capsule" })).status).toBe(409);
+});
+
+test("readConnectionIssues matches runtime binding resolution for operator, pre-backfill personal, pending, and post-transfer wrong-owner connections", async () => {
+  const provider = FIXTURE_CLOUDFLARE_PROVIDER;
+  const h = await fixture({ requiredProviders: [provider] });
+  const bindings = await h.ledger.getProviderBindingSetByCapsule(CAPSULE, h.seeded.capsule.environment);
+  const connectionId = bindings!.bindings[0]!.connectionId;
+  const nowIso = new Date().toISOString();
+
+  // 1a. Non-bindable operator connection (missing runIssuance) IS rejected as missing.
+  await h.ledger.putConnection({
+    id: connectionId,
+    scope: "operator",
+    provider,
+    providerSource: provider,
+    status: "verified",
+    materialization: "secret",
+    envNames: ["CLOUDFLARE_API_TOKEN"],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  } as never);
+  expect((await h.app()).problems).toMatchObject([
+    { code: "connection_unavailable", severity: "error", connectionId, connectionStatus: "missing" },
+  ]);
+
+  // 1b. Verified workspace-bindable DB operator connection does NOT trigger a false alarm.
+  await h.ledger.putConnection({
+    id: connectionId,
+    scope: "operator",
+    provider,
+    providerSource: provider,
+    status: "verified",
+    materialization: "secret",
+    envNames: [],
+    credentialRecipe: {
+      id: "recipe_operator_cf",
+      providerSource: provider,
+      version: "1",
+      runIssuance: {
+        context: "capsule-run.v1",
+        operatorConnection: "workspace-bindable",
+        storedMaterial: "none",
+        audience: "https://provider.example.test",
+        scopes: ["resources.manage"],
+      },
+    },
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  } as never);
+  expect((await h.app()).problems).toEqual([]);
+
+  // 2. Pending connection IS caught as connection_unavailable(pending).
+  await h.ledger.putConnection({
+    id: connectionId,
+    workspaceId: WORKSPACE,
+    scope: "workspace",
+    provider,
+    providerSource: provider,
+    status: "pending",
+    materialization: "secret",
+    envNames: ["CLOUDFLARE_API_TOKEN"],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  } as never);
+  expect(await h.app()).toMatchObject({
+    state: "needs_attention",
+    primaryAction: "fix_connection",
+    problems: [{ code: "connection_unavailable", severity: "error", connectionId, connectionStatus: "pending" }],
+  });
+
+  // 3. Pre-backfill personal connection owned by workspace owner (before appOwnership exists) does NOT false-alarm.
+  await h.ledger.putConnection({
+    id: connectionId,
+    workspaceId: WORKSPACE,
+    scope: "personal",
+    ownerAccountId: OWNER,
+    provider,
+    providerSource: provider,
+    status: "verified",
+    materialization: "secret",
+    envNames: ["CLOUDFLARE_API_TOKEN"],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  } as never);
+  expect((await h.app()).problems).toEqual([]);
+
+  // 4. After ownership transfer to another owner, old owner's personal connection IS caught as missing.
+  expect(await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: STRANGER, ownershipEpoch: 2,
+    managementState: "active", managementEpoch: 2, storageRoot: `apps/${CAPSULE}`,
+  })).toBe(true);
+  expect(await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: OWNER, status: "active", createdAt: nowIso, updatedAt: nowIso,
+  })).toBe(true);
+  expect(await h.app(h.stranger)).toMatchObject({
+    state: "needs_attention",
+    primaryAction: "fix_connection",
+    problems: [{ code: "connection_unavailable", severity: "error", connectionId, connectionStatus: "missing" }],
+  });
+});
+
+test("GET /app surfaces active drift_detected from drift_check runs and clears it on zero-change drift_check or newer apply", async () => {
+  const h = await fixture();
+  const now = Date.now();
+  await h.ledger.putPlanRun(planRun("plan_drift_1", now - 2_000, {
+    driftCheck: true,
+    status: "succeeded",
+    summary: { add: 0, change: 2, destroy: 1 },
+  }));
+
+  const drifted = await h.app();
+  expect(drifted.state).toBe("installed");
+  expect(drifted.problems).toContainEqual({
+    code: "drift_detected",
+    severity: "warning",
+    runId: "plan_drift_1",
+    runType: "drift_check",
+    driftSummary: { add: 0, change: 2, destroy: 1 },
+  });
+
+  // A subsequent zero-change drift_check clears drift_detected.
+  await h.ledger.putPlanRun(planRun("plan_drift_2", now - 1_000, {
+    driftCheck: true,
+    status: "succeeded",
+    summary: { add: 0, change: 0, destroy: 0 },
+  }));
+  expect((await h.app()).problems.map((p) => p.code)).not.toContain("drift_detected");
 });

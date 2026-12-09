@@ -28,6 +28,7 @@ import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
 import { PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
+import { syncLiveNeedsAttentionAppsCount } from "../../lib/notifications.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 
 type MarkKind = "alert" | "info" | "warn" | "quiet";
@@ -109,6 +110,11 @@ function Inner() {
   const titleId = createUniqueId();
   const transferSectionId = createUniqueId();
   const [pendingTransfer, setPendingTransfer] = createSignal(false);
+  createEffect(() => {
+    if (!firstPage() || cursor() || term()) return;
+    const count = apps().filter((app) => app.state === "needs_attention").length;
+    syncLiveNeedsAttentionAppsCount(count);
+  });
   const showSearch = createMemo((wasShown) => {
     if (term()) return true;
     if (home.loading || home.error) return wasShown;
@@ -271,7 +277,10 @@ function HomeAppTile(props: {
     const surface = homeAppOpens(props.app) ? props.app.surfaces[0] : undefined;
     return surface ? screenOpenRoute(props.app.id, surface) : undefined;
   });
-  const pageHref = () => appPageHref(props.app.id);
+  const pageHref = () =>
+    props.app.state === "needs_attention"
+      ? appPageHref(props.app.id, "attention")
+      : appPageHref(props.app.id);
   const anchor = createMemo(() => { const open = route(); return open && openRouteAnchor(open); });
   const manageMode = () => props.managing();
   const [contextMenuOpen, setContextMenuOpen] = createSignal(false);

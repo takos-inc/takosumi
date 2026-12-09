@@ -262,6 +262,17 @@ export interface ConnectionVault {
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null,
   ): Promise<ProviderConnection>;
+  /**
+   * Atomically replaces the sealed credentials and expiry of an existing
+   * non-operator, non-revoked provider Connection in place under Vault CAS so
+   * bound apps keep the exact same Connection ID with zero Plan/Apply churn.
+   */
+  reconnect?(
+    connectionId: string,
+    input: RegisterConnectionInput,
+    expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
+    actorAccountId: string | null,
+  ): Promise<ProviderConnection>;
   test(connectionId: string, expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null): Promise<TestConnectionResult>;
   revoke(id: string, expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
@@ -867,6 +878,359 @@ export class StaticSecretConnectionVault implements ConnectionVault {
     };
     await this.#persistRegistration(connection, blob, registrationAuthority, actorAuthority);
     return connection;
+  }
+
+  /**
+   * Replaces an existing non-operator provider Connection's sealed credentials
+   * and expiry in place using atomic `commitConnectionTestResult` CAS.
+   *
+   * Strictly preserves `id`, `workspaceId`, `ownerAccountId`, `provider`,
+   * `providerSource`, `secretPartition`, `kind`, `scope`, `materialization`,
+   * `displayName`, `createdAt`, and `credentialRecipe.id`. Rejects operator
+   * connections, revoked connections, git source connections, run-issued
+   * connections, wrong-owner callers, and mismatched providers/recipes.
+   */
+  async reconnect(
+    connectionId: string,
+    input: RegisterConnectionInput,
+    expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
+    actorAccountId: string | null,
+  ): Promise<ProviderConnection> {
+    requireNonEmpty(connectionId, "connectionId");
+    requireNonEmpty(input.provider, "provider");
+    if (actorAccountId !== null) requireNonEmpty(actorAccountId, "actorAccountId");
+    const originalAuthority = expectedWorkspaceManagementAuthority === undefined
+      ? undefined : structuredClone(expectedWorkspaceManagementAuthority);
+    if (this.#operatorProviderConnections.has(connectionId)) {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        "Operator-scoped connections cannot be reconnected in place",
+      );
+    }
+    const expectedConnection = structuredClone(await this.#requireConnection(connectionId));
+    if (expectedConnection.scope === "operator") {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        "Operator-scoped connections cannot be reconnected in place",
+      );
+    }
+    if (expectedConnection.status === "revoked") {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        `connection ${connectionId} is revoked and cannot be reconnected in place`,
+      );
+    }
+    if (isSourceGitKind(expectedConnection.kind)) {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        "Git source connections cannot be reconnected through provider reconnect",
+      );
+    }
+    if (
+      expectedConnection.materialization === "run-issued" ||
+      isCapsuleRunCredentialIssuance(expectedConnection.credentialRecipe?.runIssuance)
+    ) {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        "Run-issued connections cannot be reconnected in place",
+      );
+    }
+    if (!sameProviderSource(input.provider, expectedConnection.providerSource)) {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        "Reconnect provider does not match the existing Connection",
+      );
+    }
+    const requestedRecipe = input.credentialRecipe ?? (
+      expectedConnection.credentialRecipe
+        ? {
+            id: expectedConnection.credentialRecipe.id,
+            authMode: expectedConnection.credentialRecipe.authMode,
+            ...(expectedConnection.credentialRecipe.secretPartition
+              ? { secretPartition: expectedConnection.credentialRecipe.secretPartition }
+              : {}),
+          }
+        : undefined
+    );
+    if (!requestedRecipe) {
+      throw new ConnectionVaultError(
+        "invalid_argument",
+        "credentialRecipe is required to reconnect a Provider Connection",
+      );
+    }
+    if (
+      expectedConnection.credentialRecipe &&
+      requestedRecipe.id !== expectedConnection.credentialRecipe.id
+    ) {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        "Reconnect credential recipe does not match the existing Connection",
+      );
+    }
+    const recipeDefinition = this.#credentialRecipeResolver(requestedRecipe.id);
+    if (!recipeDefinition) {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        `credential recipe ${requestedRecipe.id} is not installed`,
+      );
+    }
+    const recipeMode = recipeDefinition.authModes[requestedRecipe.authMode];
+    if (!recipeMode) {
+      throw new ConnectionVaultError(
+        "invalid_argument",
+        `credential recipe ${requestedRecipe.id} has no auth mode ${requestedRecipe.authMode}`,
+      );
+    }
+    if (
+      recipeDefinition.terraformSource !== "*" &&
+      !recipeDefinition.terraformSource.some((source) =>
+        sameProviderSource(source, expectedConnection.providerSource),
+      )
+    ) {
+      throw new ConnectionVaultError(
+        "invalid_argument",
+        `credential recipe ${requestedRecipe.id} does not declare provider source ${expectedConnection.providerSource}`,
+      );
+    }
+    const runIssuance = resolvedRunIssuance(recipeMode.runIssuance);
+    if (runIssuance) {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        "Run-issued credential recipes cannot be reconnected in place",
+      );
+    }
+    const declaredEnvRegistration =
+      recipeDefinition.declaredEnv === true
+        ? validateDeclaredEnvInput(input)
+        : undefined;
+    if (!declaredEnvRegistration && input.files && input.files.length > 0) {
+      throw new ConnectionVaultError(
+        "invalid_argument",
+        "provider credential files require an installed declared-env recipe",
+      );
+    }
+    const values = declaredEnvRegistration?.values ?? input.values;
+    if (
+      values === null ||
+      typeof values !== "object" ||
+      Array.isArray(values)
+    ) {
+      throw new ConnectionVaultError(
+        "invalid_argument",
+        "values must be an object of { envName: value }",
+      );
+    }
+    const valueEnvNames = Object.keys(values);
+    const resolvedModeEnvNames = Object.keys(recipeMode.env ?? {}).filter(
+      (name) => name !== "*",
+    );
+    const envNames =
+      declaredEnvRegistration?.envNames ??
+      (recipeMode.preRun && resolvedModeEnvNames.length > 0
+        ? resolvedModeEnvNames
+        : valueEnvNames);
+    const fileEnvNames = recipeMode.preRun
+      ? Object.values(recipeMode.files ?? {}).flatMap((file) =>
+          file.envName ? [file.envName] : [],
+        )
+      : (declaredEnvRegistration?.fileEnvNames ?? []);
+    if (envNames.length === 0) {
+      throw new ConnectionVaultError(
+        "invalid_argument",
+        "values must supply at least one env name",
+      );
+    }
+    const allowed = new Set(
+      declaredEnvRegistration
+        ? declaredEnvRegistration.envNames
+        : (recipeDefinition.envNames ?? []),
+    );
+    for (const envName of valueEnvNames) {
+      if (!allowed.has(envName)) {
+        throw new ConnectionVaultError(
+          "invalid_argument",
+          `env name ${envName} is not allowed for provider ${expectedConnection.provider}`,
+        );
+      }
+      if (typeof values[envName] !== "string") {
+        throw new ConnectionVaultError(
+          "invalid_argument",
+          `value for ${envName} must be a string`,
+        );
+      }
+    }
+    if (
+      !declaredEnvRegistration &&
+      !requiredRecipeGroupsSatisfied(
+        recipeDefinition.requiredEnvGroups ?? [],
+        valueEnvNames,
+      )
+    ) {
+      throw new ConnectionVaultError(
+        "invalid_argument",
+        `provider ${expectedConnection.provider} requires one of these env-name groups`,
+        recipeDefinition.requiredEnvGroups ?? [],
+      );
+    }
+    const runtimeInputs = resolvedRuntimeInputs(recipeMode.runtimeInputs);
+    const credentialRecipe: NonNullable<ProviderConnection["credentialRecipe"]> = {
+      id: requestedRecipe.id,
+      authMode: requestedRecipe.authMode,
+      ...(requestedRecipe.secretPartition
+        ? { secretPartition: requestedRecipe.secretPartition }
+        : {}),
+      envNames: [...envNames].sort(),
+      fileEnvNames: [...fileEnvNames].sort(),
+      requiredEnvGroups: (recipeDefinition.requiredEnvGroups ?? []).map(
+        (group) => [...group],
+      ),
+      ...(recipeDefinition.declaredEnv === true ? { declaredEnv: true } : {}),
+      ...(recipeMode.preRun ? { preRunAction: recipeMode.preRun.type } : {}),
+      ...(runtimeInputs ? { runtimeInputs } : {}),
+    };
+    const secretPartition = secretPartitionForRegistration(credentialRecipe);
+    if (
+      expectedConnection.secretPartition &&
+      secretPartition !== expectedConnection.secretPartition
+    ) {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        "Reconnect secret partition does not match the existing Connection",
+      );
+    }
+    const normalizedScopeHints = input.scopeHints !== undefined
+      ? normalizeScope(
+          input.scopeHints,
+          expectedConnection.scope,
+          this.#allowedProviderConfigUrls,
+          sensitiveMaterialValuesForRecipe(
+            credentialRecipe,
+            {
+              env: values,
+              files: declaredEnvRegistration?.files ?? [],
+            },
+            this.#credentialRecipeResolver,
+            { includeUnknownEnvAsSensitive: false },
+          ),
+        )
+      : expectedConnection.scopeHints;
+
+    const authority = await this.#captureManagementAuthority(
+      expectedConnection.workspaceId,
+      originalAuthority,
+    );
+    const actorAuthority = expectedConnection.scope === "personal"
+      ? this.#requirePersonalActor(
+          actorAccountId,
+          ownerAccountIdForConnection(expectedConnection),
+        )
+      : await this.#captureConnectionActorAuthority(
+          expectedConnection.workspaceId,
+          actorAccountId,
+        );
+    if (
+      expectedConnection.scope === "workspace" &&
+      actorAccountId !== null &&
+      expectedConnection.ownerAccountId &&
+      expectedConnection.ownerAccountId !== actorAccountId
+    ) {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        "Only the Connection owner may reconnect it in place",
+      );
+    }
+    const expectedSecretBlob = structuredClone(
+      (await this.#store.getSecretBlob(connectionId)) ?? null,
+    );
+    if (!expectedSecretBlob) {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        "Existing Connection has no rotatable secret material",
+      );
+    }
+    if (
+      expectedSecretBlob.renewalLease &&
+      Date.parse(expectedSecretBlob.renewalLease.expiresAt) > this.#now().getTime()
+    ) {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        "Provider credentials are currently being renewed; retry shortly",
+      );
+    }
+    const now = this.#now();
+    const nowIso = now.toISOString();
+    const expiresAt = normalizeConnectionExpiresAt(input.expiresAt, now);
+    const sourceVersion = secretEnvelopeVersionForBlob(expectedSecretBlob);
+    const targetVersion = expectedConnection.ownerAccountId ? 3 : sourceVersion;
+    const targetPartition = secretPartitionForConnection(expectedConnection);
+    const targetAad = connectionEnvelopeAad(expectedConnection, targetVersion);
+    const targetOwnerAccountId =
+      targetVersion === 3 ? ownerAccountIdForConnection(expectedConnection) : undefined;
+    const secretMaterial = declaredEnvRegistration
+      ? { env: values, files: declaredEnvRegistration.files }
+      : values;
+    const sealed = await this.#crypto.seal(
+      JSON.stringify(secretMaterial),
+      targetPartition,
+      targetAad,
+    );
+    const replacementSecretBlob: StoredSecretBlob = {
+      ...makeStoredSecretBlob({
+        connectionId: expectedConnection.id,
+        ...(expectedConnection.workspaceId
+          ? { workspaceId: expectedConnection.workspaceId }
+          : {}),
+        ownerAccountId: targetOwnerAccountId,
+        provider: expectedConnection.provider,
+        sealed,
+        secretPartition: targetPartition,
+        createdAt: expectedSecretBlob.createdAt,
+        crypto: this.#crypto,
+        envelopeVersion: targetVersion,
+      }),
+      id: expectedSecretBlob.id,
+      rotatedAt: nowIso,
+    };
+    const {
+      verifiedAt: _oldVerifiedAt,
+      credentialVerification: _oldVerification,
+      expiresAt: _oldExpiresAt,
+      scopeHints: _oldScopeHints,
+      ...baseConnection
+    } = expectedConnection;
+    const replacement: ProviderConnection = {
+      ...baseConnection,
+      credentialRecipe,
+      status: "pending",
+      envNames: [...envNames].sort(),
+      ...(normalizedScopeHints ? { scopeHints: normalizedScopeHints } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
+      updatedAt:
+        Date.parse(expectedConnection.updatedAt) >= Date.parse(nowIso)
+          ? expectedConnection.updatedAt
+          : nowIso,
+    };
+    const replaced = await this.#store
+      .commitConnectionTestResult({
+        expectedConnection,
+        expectedSecretBlob,
+        replacement,
+        replacementSecretBlob,
+        expectedWorkspaceManagementAuthority: authority,
+        actorAuthority,
+      })
+      .catch((error: unknown) => {
+        throw connectionManagementAdmissionError(error);
+      });
+    if (!replaced) {
+      throw new ConnectionVaultError(
+        "failed_precondition",
+        "Connection changed concurrently during reconnect",
+        undefined,
+        "connection_reconnect_conflict",
+      );
+    }
+    return replacement;
   }
 
   /**

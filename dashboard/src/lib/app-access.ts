@@ -39,7 +39,11 @@ export function appPrimaryAllowed(role: AppRole | undefined, app: import("./cont
     (runMutationOutcomeUnknown(app.latestRun) || runMutationOutcomeUnknown(problem))) return false;
   if (role === "owner") return true;
   if (role === undefined) return ["none", "open", "view_resources", "reinstall"].includes(app.primaryAction);
-  if (app.primaryAction === "uninstall_now" || app.primaryAction === "cancel_uninstall") return false;
+  if (
+    app.primaryAction === "uninstall_now" ||
+    app.primaryAction === "cancel_uninstall" ||
+    app.primaryAction === "fix_connection"
+  ) return false;
   if (app.primaryAction === "retry" && (problem?.code === "uninstall_failed" || isAppRemovalRun(problem?.runType))) return false;
   if (app.primaryAction === "review" && isAppRemovalRun(app.progress.review?.runType ?? problem?.runType)) return false;
   return true;

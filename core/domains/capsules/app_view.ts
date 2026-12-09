@@ -27,7 +27,12 @@ import type {
   CapsuleUninstall,
 } from "takosumi-contract/capsules";
 import { CAPSULE_APP_PROBLEM_CODES } from "takosumi-contract/capsules";
-import type { RunPlanOrigin, RunPolicyStatus, RunType } from "takosumi-contract/runs";
+import type {
+  RunChangeSummary,
+  RunPlanOrigin,
+  RunPolicyStatus,
+  RunType,
+} from "takosumi-contract/runs";
 
 /** A never-applied app with no progress this long needs the person. */
 export const CAPSULE_APP_INSTALL_STALL_AFTER_MS = 30 * 60 * 1000;
@@ -38,18 +43,44 @@ export const CAPSULE_APP_LIFECYCLE_RUN_TYPES: readonly RunType[] = [
   "apply",
   "destroy_plan",
   "destroy_apply",
+  "restore",
 ];
+
+/**
+ * Honesty red lines: error codes that MUST NEVER be demoted to a warning or
+ * dismissed, even if attached to a plan-like Run.
+ */
+const NON_DISMISSIBLE_ERROR_CODES = new Set<string>([
+  "runner_mutation_indeterminate",
+  "apply_output_projection_failed",
+  "capsule_lifecycle_action_failed",
+]);
 
 export interface CapsuleAppLatestRun extends CapsuleAppRunSummary {
   readonly origin?: RunPlanOrigin;
   readonly planRunId?: string;
   readonly policyStatus?: RunPolicyStatus;
+  readonly summary?: RunChangeSummary;
 }
 
 export interface CapsuleAppConnectionIssue {
   readonly provider: string;
   readonly connectionId?: string;
   readonly status: CapsuleAppConnectionStatus;
+  /**
+   * False only when exact applied provenance shows this bound connection is NOT
+   * in `requiredConnectionIds`. Unused aliases warn without turning the app red.
+   */
+  readonly required?: boolean;
+}
+
+export interface CapsuleAppDriftDetected {
+  readonly runId: string;
+  readonly summary: {
+    readonly add: number;
+    readonly change: number;
+    readonly destroy: number;
+  };
 }
 
 type CapsuleFacts = Pick<
@@ -86,6 +117,15 @@ export interface CapsuleAppFacts {
   readonly screenCount?: number;
   /** Whether the cancel-uninstall command would admit a cancel now. */
   readonly uninstallCancellable: boolean;
+  /** Exact failed read-only plan Run ID explicitly dismissed by the app owner. */
+  readonly dismissedPlanRunId?: string;
+  /**
+   * True only for untouched unapplied drafts (`!applied && status === "pending"`
+   * with zero apply/destroy_apply/restore runs ever started and no runtimeSafety).
+   */
+  readonly untouchedDraft?: boolean;
+  /** Active drift observed by a drift_check Run newer than the last applied state. */
+  readonly driftDetected?: CapsuleAppDriftDetected;
   readonly now: number;
 }
 
@@ -97,7 +137,10 @@ export interface CapsuleAppStatus {
 
 const PROBLEM_ACTION: Readonly<
   Record<
-    Exclude<CapsuleAppProblemCode, "uninstall_scheduled" | "uninstall_blocked">,
+    Exclude<
+      CapsuleAppProblemCode,
+      "uninstall_scheduled" | "uninstall_blocked" | "drift_detected"
+    >,
     CapsuleAppAction
   >
 > = {
@@ -137,14 +180,28 @@ function isRemovalType(type: RunType): boolean {
   return type === "destroy_plan" || type === "destroy_apply";
 }
 
+function isZeroChangeSucceededPlan(run: CapsuleAppLatestRun): boolean {
+  if (run.type !== "plan" || run.status !== "succeeded") return false;
+  if (run.requiresApproval === true) return false;
+  if (run.policyStatus === "deny" || run.policyStatus === "warn") return false;
+  const summary = run.summary;
+  return summary !== undefined &&
+    summary.add === 0 &&
+    summary.change === 0 &&
+    summary.destroy === 0;
+}
+
 /** The newest lifecycle Run when it is a plan still waiting for review. */
 export function reviewablePlan(
-  run: CapsuleAppRunSummary | undefined,
-): CapsuleAppRunSummary | undefined {
-  return run && isPlanType(run.type) &&
-      (run.status === "succeeded" || run.status === "waiting_approval")
-    ? run
-    : undefined;
+  run: CapsuleAppLatestRun | undefined,
+  applied = false,
+): CapsuleAppLatestRun | undefined {
+  if (!run || !isPlanType(run.type)) return undefined;
+  if (run.status !== "succeeded" && run.status !== "waiting_approval") {
+    return undefined;
+  }
+  if (applied && isZeroChangeSucceededPlan(run)) return undefined;
+  return run;
 }
 
 /**
@@ -168,6 +225,39 @@ export function liveCapsuleUninstall(
     : undefined;
 }
 
+/**
+ * Honesty contract for failed read-only plans on a healthy applied app.
+ *
+ * Returns true ONLY when the app is applied, healthy (`status` is not `error`,
+ * `uninstalled`, `destroyed`, or `disabled`), not inside a live teardown, the
+ * Run is a failed read-only `plan` or `destroy_plan`, and its error code is not
+ * a mutation-indeterminate or post-apply honesty red line.
+ */
+export function isDismissibleReadOnlyPlanFailure(
+  capsule: Pick<
+    Capsule,
+    "status" | "currentStateVersionId" | "currentStateGeneration" | "uninstall"
+  >,
+  run: Pick<CapsuleAppLatestRun, "type" | "status" | "errorCode"> | undefined,
+): boolean {
+  if (!run || run.status !== "failed") return false;
+  if (!capsuleIsApplied(capsule)) return false;
+  if (
+    capsule.status === "error" ||
+    capsule.status === "uninstalled" ||
+    capsule.status === "destroyed" ||
+    capsule.status === "disabled"
+  ) {
+    return false;
+  }
+  if (liveCapsuleUninstall(capsule, run)) return false;
+  if (!isPlanType(run.type)) return false;
+  if (run.errorCode && NON_DISMISSIBLE_ERROR_CODES.has(run.errorCode)) {
+    return false;
+  }
+  return true;
+}
+
 function runProblem(run: CapsuleAppLatestRun): CapsuleAppProblem {
   const policyBlocked = isPlanType(run.type) &&
     (run.policyStatus === "deny" || run.errorCode === "policy_denied");
@@ -185,7 +275,7 @@ function connectionProblems(
 ): CapsuleAppProblem[] {
   return issues.map((issue) => ({
     code: "connection_unavailable",
-    severity: "error",
+    severity: issue.required === false ? "warning" : "error",
     provider: issue.provider,
     ...(issue.connectionId ? { connectionId: issue.connectionId } : {}),
     connectionStatus: issue.status,
@@ -251,6 +341,7 @@ function actionFor(
 ): CapsuleAppAction {
   const first = problems.find((problem) => problem.severity === "error");
   if (!first || first.code === "uninstall_scheduled" ||
+    first.code === "drift_detected" ||
     first.errorCode === "runner_mutation_indeterminate") return "none";
   if (first.code === "uninstall_blocked") {
     return uninstallCancellable ? "cancel_uninstall" : "uninstall_now";
@@ -273,7 +364,7 @@ function scheduledUninstallStatus(facts: CapsuleAppFacts): CapsuleAppStatus {
   if (runInFlight(latestRun) && latestRun && isRemovalType(latestRun.type)) {
     return status("uninstalling", "none");
   }
-  const review = reviewablePlan(latestRun);
+  const review = reviewablePlan(latestRun, true);
   const finalizerPlan = review !== undefined &&
     record?.destroyPlanRunId === review.id;
   // A teardown plan the person started ("uninstall now") waits for them.
@@ -281,6 +372,7 @@ function scheduledUninstallStatus(facts: CapsuleAppFacts): CapsuleAppStatus {
     return status("uninstalling", "review");
   }
   const connections = connectionProblems(facts.connectionIssues);
+  const requiredConnections = connections.filter((problem) => problem.severity === "error");
   // The finalizer records why it stopped in either phase; until someone acts
   // the resources keep running and billing.
   if (record?.blockedReason !== undefined) {
@@ -294,7 +386,7 @@ function scheduledUninstallStatus(facts: CapsuleAppFacts): CapsuleAppStatus {
     }];
     return status(
       "needs_attention",
-      facts.uninstallCancellable ? "cancel_uninstall" : connections.length ? "fix_connection" : "uninstall_now",
+      facts.uninstallCancellable ? "cancel_uninstall" : requiredConnections.length ? "fix_connection" : "uninstall_now",
       problems,
     );
   }
@@ -327,6 +419,13 @@ function scheduledUninstallStatus(facts: CapsuleAppFacts): CapsuleAppStatus {
       problems,
     );
   }
+  if (requiredConnections.length > 0) {
+    return status(
+      "needs_attention",
+      "fix_connection",
+      [...connections, { code: "uninstall_scheduled", severity: "warning" }],
+    );
+  }
   return status(
     "uninstall_scheduled",
     facts.uninstallCancellable ? "cancel_uninstall" : "none",
@@ -339,8 +438,9 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
   if (capsule.status === "destroyed") return status("uninstalled", "reinstall");
   if (capsule.status === "uninstalled") return scheduledUninstallStatus(facts);
 
+  const applied = capsuleIsApplied(capsule);
   const inFlight = runInFlight(latestRun);
-  const review = reviewablePlan(latestRun);
+  const review = reviewablePlan(latestRun, applied);
   const latestFailed = latestRun?.status === "failed" ? latestRun : undefined;
 
   // A teardown that reached the provider failed (`error` + `destroying`) and
@@ -372,14 +472,25 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
 
   if (capsule.status === "disabled") return status("stopped", "none");
 
-  const applied = capsuleIsApplied(capsule);
   const preparing = facts.revisionPreparing;
   const problems: CapsuleAppProblem[] = [
     ...connectionProblems(facts.connectionIssues),
     ...interfaceLinkProblems(facts.interfaceLinks),
     ...interfaceLinkRequestProblems(facts.interfaceLinkRequests),
   ];
-  if (latestFailed) problems.push(runProblem(latestFailed));
+  if (latestFailed) {
+    if (isDismissibleReadOnlyPlanFailure(capsule, latestFailed)) {
+      if (facts.dismissedPlanRunId !== latestFailed.id) {
+        problems.push({
+          ...runProblem(latestFailed),
+          severity: "warning",
+          dismissible: true,
+        });
+      }
+    } else {
+      problems.push(runProblem(latestFailed));
+    }
+  }
   if (capsule.status === "error" && !latestFailed) {
     problems.push({ code: "capsule_error", severity: "error" });
   }
@@ -390,13 +501,27 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
       screenFailure: facts.screenFailure,
     });
   }
+  if (applied && capsule.status !== "error" && facts.driftDetected) {
+    problems.push({
+      code: "drift_detected",
+      severity: "warning",
+      runId: facts.driftDetected.runId,
+      runType: "drift_check",
+      driftSummary: facts.driftDetected.summary,
+    });
+  }
   if (!applied && !inFlight && !preparing && !review && !latestFailed) {
     const updatedAt = Date.parse(capsule.updatedAt);
     if (
       Number.isFinite(updatedAt) &&
       facts.now - updatedAt >= CAPSULE_APP_INSTALL_STALL_AFTER_MS
     ) {
-      problems.push({ code: "install_incomplete", severity: "error" });
+      problems.push({
+        code: "install_incomplete",
+        severity: facts.untouchedDraft && capsule.status === "pending"
+          ? "warning"
+          : "error",
+      });
     }
   }
   const sorted = ordered(problems);
@@ -419,7 +544,10 @@ export function deriveCapsuleAppStatus(facts: CapsuleAppFacts): CapsuleAppStatus
       sorted,
     );
   }
-  if (!applied) return status("installing", review ? "review" : "none", sorted);
+  if (!applied) {
+    const incomplete = sorted.some((problem) => problem.code === "install_incomplete");
+    return status("installing", review ? "review" : incomplete ? "continue_install" : "none", sorted);
+  }
   // An unread screen list must not downgrade Open; `incomplete` says why.
   return status(
     "installed",

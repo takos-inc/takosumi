@@ -50,6 +50,18 @@ export const PUBLIC_SESSION_CONTROL_ENDPOINTS: readonly PublicSessionControlEndp
     },
     {
       method: "GET",
+      path: "/api/v1/dashboard/notifications/acknowledge",
+      summary: "Read the account notification acknowledgement watermark",
+      auth: "account-session",
+    },
+    {
+      method: "POST",
+      path: "/api/v1/dashboard/notifications/acknowledge",
+      summary: "Advance the account notification acknowledgement watermark",
+      auth: "account-session",
+    },
+    {
+      method: "GET",
       path: "/api/v1/dashboard/overview",
       summary: "Read the dashboard Workspace overview projection",
       auth: "account-session",
@@ -324,6 +336,12 @@ export const PUBLIC_SESSION_CONTROL_ENDPOINTS: readonly PublicSessionControlEndp
       method: "POST",
       path: "/api/v1/capsules/{capsuleId}/plan",
       summary: "Create a Capsule plan Run",
+      auth: "account-session",
+    },
+    {
+      method: "POST",
+      path: "/api/v1/capsules/{capsuleId}/dismiss-plan",
+      summary: "Dismiss a failed read-only plan warning on a healthy running app",
       auth: "account-session",
     },
     {

@@ -355,3 +355,85 @@ test("a fully scanned but unavailable legacy Source marks identity incomplete", 
   expect(body.installedApps).toEqual([]);
   expect(body.complete).toBe(false);
 });
+
+test("untouched unapplied drafts are excluded from Store installedApps while drafts with a started apply stay included", async () => {
+  const h = await fixture(true, "https://git.example.test/team/app.git");
+  const nowIso = new Date().toISOString();
+  // Seed an untouched pending draft (0 mutation runs) and a failed-apply unapplied draft (1 apply run).
+  for (const draftId of ["cap_untouched_draft", "cap_failed_apply_draft"] as const) {
+    const seeded = await seedCapsuleModel(h.ledger, {
+      workspaceId: "ws_installed", capsuleId: draftId, sourceId: `src_${draftId}`,
+      snapshotId: `snap_${draftId}`, installConfigId: `cfg_${draftId}`, name: draftId,
+      sourceUrl: "https://git.example.test/team/draft.git",
+      installConfig: { sourceSelector: { url: "https://git.example.test/team/draft.git", path: "." }, modulePath: "." },
+      requiredProviders: [],
+    });
+    await h.ledger.putCapsule({ ...seeded.capsule, status: "pending", currentStateGeneration: 0, currentStateVersionId: undefined });
+  }
+  const nowMs = Date.now();
+  await h.ledger.putPlanRun({
+    id: "plan_failed_draft",
+    workspaceId: "ws_installed",
+    capsuleId: "cap_failed_apply_draft",
+    source: { kind: "git", url: "https://git.example.test/team/draft.git", ref: "main", path: "." },
+    sourceDigest: "sha256:source",
+    operation: "update",
+    runnerProfileId: "opentofu-default",
+    variablesDigest: "sha256:variables",
+    requiredProviders: [],
+    status: "succeeded",
+    policy: { status: "passed", reasons: [], checkedAt: nowMs },
+    policyDecisionDigest: "sha256:policy",
+    capsuleContext: { workspaceId: "ws_installed", capsuleId: "cap_failed_apply_draft", environment: "production" },
+    auditEvents: [],
+    createdAt: nowMs - 2_000,
+    updatedAt: nowMs - 2_000,
+  } as never);
+  await h.ledger.putApplyRun({
+    id: "apply_failed_draft",
+    planRunId: "plan_failed_draft",
+    workspaceId: "ws_installed",
+    capsuleId: "cap_failed_apply_draft",
+    operation: "update",
+    runnerProfileId: "opentofu-default",
+    status: "failed",
+    expected: {
+      planRunId: "plan_failed_draft",
+      runnerProfileId: "opentofu-default",
+      sourceDigest: "sha256:source",
+      variablesDigest: "sha256:variables",
+      policyDecisionDigest: "sha256:policy",
+      planDigest: "sha256:plan",
+      planArtifactDigest: "sha256:artifact",
+    },
+    stateBackend: { kind: "managed", ref: "state" } as never,
+    stateLock: { status: "recorded", backendRef: "state" },
+    auditEvents: [],
+    createdAt: nowMs - 1_000,
+    updatedAt: nowMs - 1_000,
+  } as never);
+
+  // Workspace installed-apps route excludes cap_untouched_draft and keeps cap_failed_apply_draft.
+  const wsRes = await h.request("user_test");
+  expect(wsRes.status).toBe(200);
+  const wsBody = await wsRes.json() as ListInstalledAppsResponse;
+  expect(wsBody.complete).toBe(true);
+  const wsIds = wsBody.installedApps.map((app) => app.capsuleId);
+  expect(wsIds).not.toContain("cap_untouched_draft");
+  expect(wsIds).toContain("cap_failed_apply_draft");
+  expect(wsIds).toContain("cap_first");
+
+  // Account-level /api/v1/apps?projection=installed also excludes cap_untouched_draft and keeps cap_failed_apply_draft.
+  const accUrl = new URL("https://app.example.test/api/v1/apps?projection=installed");
+  const accRes = await handleControlRoute({
+    request: new Request(accUrl, { headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=sess_user_test` } }),
+    url: accUrl, store: h.accounts, operations: h.operations as never,
+  });
+  expect(accRes?.status).toBe(200);
+  const accBody = await accRes!.json() as InstalledAppPage;
+  expect(accBody.complete).toBe(true);
+  const accIds = accBody.installedApps.map((app) => app.capsuleId);
+  expect(accIds).not.toContain("cap_untouched_draft");
+  expect(accIds).toContain("cap_failed_apply_draft");
+  expect(accIds).toContain("cap_first");
+});

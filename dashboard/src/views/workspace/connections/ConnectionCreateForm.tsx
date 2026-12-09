@@ -626,6 +626,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     await connectionSaved(connection, true);
   });
 
+  const providerDisallowedByPolicy = () =>
+    !credentialRecipes.loading &&
+    !isGenericEnvProvider() &&
+    providerOptions().length === 0 &&
+    !genericEnvAvailable();
+
   return (
     <Show when={props.open ?? true}>
       <Card class={props.settingsAppearance ? "conn-create-settings" : undefined}>
@@ -649,6 +655,17 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
             </Show>
           }
         />
+        <Show
+          when={!providerDisallowedByPolicy()}
+          fallback={
+            <div class="wc-form" data-testid="connection-provider-disallowed">
+              <Toast tone="neutral">
+                <strong>{t("conn.policy.providerDisallowedTitle")}</strong>
+                <p>{t("conn.policy.providerDisallowedBody")}</p>
+              </Toast>
+            </div>
+          }
+        >
         <div class="wc-form" ref={formContainerRef}>
           <Show
             when={
@@ -1038,7 +1055,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
             </div>
           </Show>
 
-          <Show when={!isGenericEnvProvider() && !restrictedProviderSource()}>
+          <Show when={!isGenericEnvProvider() && !restrictedProviderSource() && genericEnvAvailable()}>
             {/* A cloud missing from the list connects by typing its keys. */}
             <div class="wc-form-actions">
               <Button
@@ -1052,6 +1069,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
             </div>
           </Show>
         </div>
+        </Show>
       </Card>
     </Show>
   );

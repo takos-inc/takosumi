@@ -73,3 +73,67 @@ test("OAuth popup accepts a personal result with a stale selector and follows an
     else Reflect.deleteProperty(globalThis, "BroadcastChannel");
   }
 });
+
+test("OAuth popup forwards reconnectConnectionId and resolves the existing reconnected connection in place", async () => {
+  const realFetch = globalThis.fetch;
+  const realTimeout = globalThis.setTimeout;
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const channelDescriptor = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+  let completion: ((event: { data: unknown }) => void) | undefined;
+  class Channel {
+    set onmessage(listener: (event: { data: unknown }) => void) { completion = listener; }
+    close() {}
+  }
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://dashboard.example.test" } } });
+  Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: Channel });
+  globalThis.setTimeout = ((callback: TimerHandler, _milliseconds?: number, ...args: unknown[]) => realTimeout(callback, 0, ...args)) as typeof setTimeout;
+  try {
+    resetAppOwnershipCache();
+    let seenReconnectId: string | undefined;
+    const existing = {
+      id: "conn_existing_1",
+      scope: "personal",
+      status: "verified",
+      credentialRecipe: { id: "recipe", authMode: "oauth" },
+    };
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/v1/apps") return Response.json({ apps: [] });
+      if (path === "/api/v1/connections") return Response.json({ connections: [existing] });
+      if (path.endsWith("/oauth/helper/start")) {
+        const body = JSON.parse(String(init?.body)) as { reconnectConnectionId?: string };
+        seenReconnectId = body.reconnectConnectionId;
+        return Response.json({ authorizationUrl: "https://provider.example.test/authorize", state: "flow_reconnect" });
+      }
+      throw new Error(`unexpected ${path}`);
+    }) as typeof fetch;
+    const popup = {
+      opener: {},
+      location: {
+        href: "https://provider.example.test/authorize",
+        replace: () => {
+          completion?.({
+            data: { kind: "connection-oauth", error: false, connectionId: existing.id, connectionStatus: "verified" },
+          });
+        },
+      },
+    };
+    const result = await connectProviderWithPopup({
+      helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
+      workspaceId: "ws_1",
+      reconnectConnectionId: existing.id,
+      signal: new AbortController().signal,
+      popup: popup as unknown as Window,
+    });
+    expect(seenReconnectId).toBe(existing.id);
+    expect(result.id).toBe(existing.id);
+  } finally {
+    resetAppOwnershipCache();
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realTimeout;
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (channelDescriptor) Object.defineProperty(globalThis, "BroadcastChannel", channelDescriptor);
+    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
+  }
+});
