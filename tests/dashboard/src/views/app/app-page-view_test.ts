@@ -53,7 +53,8 @@ describe("installed app page", () => {
     // Section fragments the URL may name exist on the page.
     expect(attention).toContain('id="attention"');
     expect(version).toContain('id="version"');
-    expect(settings).toContain('id={connectionPane() ? "connections" : "settings"}');
+    expect(page).toContain('const settingsPane = () => activeSection() === "connections" ? "connections" : "settings"');
+    expect(page).toContain('id={settingsPane()}');
     expect(linked).toContain('id="links"');
     expect(created).toContain('id="created"');
     expect(history).toContain('id="history"');
