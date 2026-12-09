@@ -84,6 +84,8 @@ not part of this API.
 
 ## Discovery
 
+For sites that connect to Takosumi App, see the [required read APIs and web home](./app-client.md#minimum-api-for-a-connected-site).
+
 Every Takosumi endpoint exposes discovery.
 
 ```http

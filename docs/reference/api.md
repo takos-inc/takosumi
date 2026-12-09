@@ -74,6 +74,8 @@ Cloudflare 固有の import/deploy compatibility profile は廃止済みです�
 
 ## エンドポイントの探索
 
+Takosumi App の接続先を実装する場合は、[必要な読み取り API と Web ホームの条件](./app-client.md#接続先が実装する最小-api)を参照してください。
+
 すべての Takosumi endpoint は、次の discovery endpoint を公開します。
 
 ```http
