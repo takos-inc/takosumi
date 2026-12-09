@@ -306,3 +306,4 @@ Takosumi 自身の識別子（Takosumi Mobile の bundle id・package・scheme�
 - [追加リンクを配る](./install-link.md)
 - [Repository manifest](../reference/repository-manifest.md)
 - [Interface](../concepts/interfaces.md)
+- [Takosumi App の互換条件](../reference/app-client.md)
