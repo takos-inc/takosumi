@@ -1709,13 +1709,17 @@ test.describe("Takosumi dashboard browser surface", () => {
     traffic.assertNoFailures();
   });
 
-  test("a launcher touch hold opens Settings without launching on release", async ({ page, context }) => {
+  test("a launcher touch hold leads through app settings and back without launching on release", async ({ page, context }) => {
     test.skip(mode !== "portable", "uses the isolated touch launcher fixture");
-    const appUrl = "https://apps.example.test/beta-office";
-    await context.route(appUrl, (route) => route.fulfill({ body: "Beta Office" }));
+    const appUrl = PORTABLE_EXPECTATIONS.appUrl;
+    const appPath = "/apps/cap_repository_office";
+    await context.route(appUrl, (route) => route.fulfill({ body: PORTABLE_EXPECTATIONS.appName }));
+    await page.route("**/api/v1/capsules/cap_repository_office/provider-bindings", (route) =>
+      route.fulfill({ json: { providerBindingSet: null } }));
+    await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto("/", { waitUntil: "domcontentloaded" });
-    const tile = page.getByTestId("home-app").filter({ hasText: "Beta Office" });
+    const tile = page.getByTestId("home-app").filter({ hasText: PORTABLE_EXPECTATIONS.appName });
     const launch = tile.locator(".av-tile");
     await expect(launch).toHaveAttribute("href", appUrl);
     const cdp = await context.newCDPSession(page);
@@ -1724,17 +1728,37 @@ test.describe("Takosumi dashboard browser surface", () => {
       const box = await launch.boundingBox();
       if (!box) throw new Error("Launcher tile has no touch target");
       const point = { x: box.x + box.width / 2, y: box.y + 24 };
+      const tap = async (target: { x: number; y: number }) => {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [target] });
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
+      const tapOn = async (target: Locator) => {
+        await target.scrollIntoViewIfNeeded();
+        const bounds = await target.boundingBox();
+        if (!bounds) throw new Error("Element has no touch target");
+        await tap({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
+      };
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
-      await expect(tile.getByRole("menuitem")).toHaveAttribute("href", "/apps/cap_beta_office");
+      const menu = tile.getByRole("menuitem");
+      await expect(menu).toHaveAttribute("href", appPath);
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await expect(tile.getByRole("menuitem")).toBeVisible();
+      await expect(menu).toBeVisible();
       await expect(page).toHaveURL(/\/$/u);
       expect(context.pages()).toEqual([page]);
-      await page.keyboard.press("Escape");
+
+      await tapOn(menu);
+      await expect(page).toHaveURL((url) => url.pathname === appPath && !url.hash);
+      const app = page.getByTestId("app-page");
+      await expect(app).toHaveAttribute("data-app-section", "overview");
+      await tapOn(app.locator('[data-app-section-link="settings"]'));
+      await expect(app).toHaveAttribute("data-app-section", "settings");
+      await page.goBack();
+      await expect(app).toHaveAttribute("data-app-section", "overview");
+      await page.goBack();
+      await expect(page).toHaveURL(/\/$/u);
       await expect(launch).toBeFocused();
       const popup = context.waitForEvent("page");
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await tapOn(launch);
       const opened = await popup;
       await expect(opened).toHaveURL(appUrl);
       await opened.close();

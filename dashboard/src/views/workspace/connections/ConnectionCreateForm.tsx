@@ -255,6 +255,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   let oauthPopup: Window | null = null;
   let directLoginController: AbortController | undefined;
   let directLoginPopup: Window | null = null;
+  let directLoginTrigger: HTMLElement | null = null;
   const cancelOAuth = () => {
     oauthController?.abort(); oauthController = undefined;
     oauthPopup?.close(); oauthPopup = null;
@@ -265,8 +266,14 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     directLoginController = undefined;
     directLoginPopup?.close();
     directLoginPopup = null;
+    directLoginTrigger = null;
     setDirectLoginBusy(false);
     setDirectLoginPending(undefined);
+  };
+  const cancelDirectLoginFromForm = () => {
+    const trigger = directLoginTrigger;
+    cancelDirectLogin();
+    trigger?.focus();
   };
   onCleanup(() => {
     cancelOAuth();
@@ -381,7 +388,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
 
   const startDirectLogin = async (options: {
     readonly preset?: TakoformV1PresetHost;
-  }) => {
+  }, trigger: HTMLElement | null) => {
     const catalog = directLoginCatalog();
     const option = setupOption();
     if (!catalog || !option || directLoginBusy() || !scopeReady()) return;
@@ -391,6 +398,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       return;
     }
     cancelDirectLogin();
+    directLoginTrigger = trigger;
     const controller = new AbortController();
     directLoginController = controller;
     const targetWorkspace = workspaceId();
@@ -689,7 +697,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                           variant="primary"
                           busy={directLoginBusy()}
                           disabled={!scopeReady() || directLoginBusy()}
-                          onClick={() => void startDirectLogin({ preset })}
+                          onClick={(event) => void startDirectLogin({ preset }, event.currentTarget)}
                         >
                           {t("conn.directLogin.connectPreset", {
                             label: presetLabel(preset),
@@ -704,7 +712,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                   class="wc-form"
                   onSubmit={(event) => {
                     event.preventDefault();
-                    void startDirectLogin({});
+                    void startDirectLogin({}, event.submitter);
                   }}
                 >
                   <FormField label={t("conn.directLogin.customEndpointLabel")}>
@@ -736,7 +744,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                       <Button
                         type="button"
                         variant="ghost"
-                        onClick={cancelDirectLogin}
+                        onClick={cancelDirectLoginFromForm}
                       >
                         {t("common.cancel")}
                       </Button>
