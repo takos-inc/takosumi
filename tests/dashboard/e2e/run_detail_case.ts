@@ -566,10 +566,15 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
             return route.fulfill({ status: 401, json: { error: "invalid_token" } });
           }
           if (pathname === firstPath || pathname === nextPath) {
+            const awaitingDeployApproval = read === "cost" && pathname === firstPath;
             return route.fulfill({ json: { run: {
               id: pathname === firstPath ? first : next, capsuleId: pathname === firstPath ? firstCapsule : replacementCapsule,
               workspaceId: "ws_alpha",
-              type: "plan", status: "failed", errorCode: "plan_failed", createdBy: "portable-e2e",
+              type: "plan",
+              ...(awaitingDeployApproval
+                ? { status: "succeeded", policyStatus: "pass" }
+                : { status: "failed", errorCode: "plan_failed" }),
+              createdBy: "portable-e2e",
               createdAt: "2026-11-25T00:00:00Z",
             } } });
           }
@@ -1777,9 +1782,8 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
     }
 
     for (const [scenario, title] of [
-      ["apply", "a completed shared Apply keeps authorized Open without redundant session reads"],
+      ["apply", "a completed shared Apply keeps authorized Open without redundant session or cost reads"],
       ["apply_screen_recovery", "a completed Apply reloads its screen after a stalled read and a 503"],
-      ["apply_cost_pending", "a completed Apply stays readable during a stalled cost read"],
       ["apply_without_open", "a completed shared Apply without Open offers one app return"],
       ["superseded_apply", "a historical Apply stops waiting for activation after a newer state"],
       ["removed_apply", "a historical Apply offers app management after removal"],
@@ -1804,9 +1808,9 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         const historical = scenario === "superseded_apply" || removed || unavailable;
         const screenRecovery = scenario === "apply_screen_recovery";
         const planCostRecovery = scenario === "plan_cost_recovery";
-        const costHeld = planCostRecovery || scenario === "apply_cost_pending";
+        const costHeld = planCostRecovery;
         const runType = waiting || reviewReadFailed || planCostRecovery ? "plan"
-          : historical || screenRecovery || scenario === "apply_without_open" || costHeld ? "apply" : scenario;
+          : historical || screenRecovery || scenario === "apply_without_open" ? "apply" : scenario;
         let capsuleUnavailable = unavailable;
         let reviewRead: "unavailable" | "wrong_workspace" | "current" = "unavailable";
         if (historical) await page.clock.install();
@@ -2057,6 +2061,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         }
         if (runType === "plan") {
           await expect(page.getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
+          await expect.poll(() => costReads).toBe(1);
           await expect(page.getByText("Listed Service", { exact: true })).toBeVisible();
           await expect(page.getByText(rawName, { exact: true })).toHaveCount(0);
           await expect(backToApp).toHaveAttribute("href", `/apps/${capsuleId}`);
@@ -2119,6 +2124,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           await expect(reload).toHaveCount(0);
           await expect(backToApp).toHaveCount(1);
           await expect(backToApp).toHaveAttribute("href", `/apps/${capsuleId}`);
+          expect(requests.filter(({ path }) => path === `/api/v1/runs/${runId}/cost`)).toEqual([]);
           await backToApp.click();
           await expect(page).toHaveURL((url) => url.pathname === `/apps/${capsuleId}`);
           expect(mutations).toEqual([]);
@@ -2165,13 +2171,14 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         expect(requests.filter(({ path }) => path === TAKOSUMI_SHARED_DASHBOARD_SESSION_PATH)).toHaveLength(1);
         expect(requests.filter(({ path }) => path === health), JSON.stringify(requests)).toHaveLength(0);
         const normalRunReads = [
-          `/api/v1/runs/${runId}`, `/api/v1/runs/${runId}/logs`, `/api/v1/runs/${runId}/cost`,
+          `/api/v1/runs/${runId}`, `/api/v1/runs/${runId}/logs`,
           `/api/v1/capsules/${capsuleId}`, `/api/v1/capsules/${capsuleId}/state-versions`,
           `/api/v1/capsules/${capsuleId}/activity`, "/api/v1/ui-surfaces",
         ];
         for (const path of normalRunReads) {
           expect(requests.filter((read) => read.path === path)).toEqual([{ path, guarded: true }]);
         }
+        expect(requests.filter(({ path }) => path === `/api/v1/runs/${runId}/cost`)).toEqual([]);
         expect(requests.filter(({ path }) => path.startsWith("/api/v1/capsule-configs/") || path === `/api/v1/capsules/${capsuleId}/app`)).toEqual([]);
         expect(requests.filter(({ path }) => path === `/api/v1/runs/${runId}/stream`)).toEqual([]);
         partial = false;

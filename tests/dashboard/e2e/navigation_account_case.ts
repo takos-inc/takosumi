@@ -523,9 +523,9 @@ export function registerNavigationAccountCases(mode: string): void {
       });
       try {
         await page.goto("/connections", { waitUntil: "domcontentloaded" });
-        const waiting = page.locator("main [data-route-pending]");
-        await expect(waiting.getByRole("heading", { name: "接続", level: 1 })).toBeVisible();
-        await expect(waiting.getByRole("status")).toHaveText("読み込み中…");
+        await expect(page.getByRole("main").getByRole("heading", { name: "接続", exact: true, level: 1 })).toBeVisible();
+        await expect(page.locator("main .tg-skel-card")).toHaveCount(2);
+        expect(fixture.mutations).toEqual([]);
       } finally {
         releaseConnections();
       }

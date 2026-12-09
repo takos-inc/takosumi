@@ -354,7 +354,11 @@ function showI18nRecovery(): void {
 // server's capabilities, and the shell still checks the session before mounting
 // private content. Other entry routes do not pay for Home's code.
 const entryPath = window.location.pathname;
-if (entryPath === "/" || entryPath === "/new") {
+// Only direct entries under ShellLayout can reuse the early session read.
+// Public auth pages and compatibility redirects keep their own startup flow.
+const signedInEntry = entryPath === "/" ||
+  /^\/(?:new|connections|notifications|account(?:\/[^/]+)?|(?:apps|runs|run-groups)\/[^/]+)\/?$/iu.test(entryPath);
+if (signedInEntry) {
   void ShellLayout.preload().catch(() => {});
 }
 if (entryPath === "/") {
@@ -362,7 +366,7 @@ if (entryPath === "/") {
 }
 
 const runtimeReady = initializeTakosumiRuntimeCapabilities().catch(() => {});
-if (entryPath === "/" || entryPath === "/new") {
+if (signedInEntry) {
   // Select the session route from discovery, then check it alongside the
   // dictionary and screen chunks. AuthGuard shares this read on mount.
   void Promise.all([runtimeReady, import("./views/account/lib/session.ts")])

@@ -628,13 +628,28 @@ function Inner(props: { readonly session: SessionRecord }) {
     const value = logsSnapshot();
     return value?.scope === readScope() ? value.logs : undefined;
   };
+  // Only a succeeded review can offer deploy. Give each eligible interval its
+  // own scope so a previous cost cannot be reused after the Run changes state.
+  const costScope = createMemo<{ run: ReturnType<typeof readScope>; type: Run["type"] } | undefined>((previous) => {
+    const current = runLatest();
+    if (!current || !isDeployApprovalCandidate(current)) return undefined;
+    const scope = readScope();
+    return previous?.run === scope && previous.type === current.type ? previous : { run: scope, type: current.type };
+  });
   // A failed cost read is unavailable and is never treated as free.
-  const [cost, { refetch: refetchCost }] = createResource(readScope, async (scope) => ({
-    scope, read: await readRunCost(() => getRunCostInfo(scope.id, readOptions(scope))),
-  }));
+  const [cost, { refetch: refetchCost }] = createResource(costScope, async (scope) => {
+    const options = readOptions(scope.run);
+    return {
+      scope,
+      read: await readRunCost(() => getRunCostInfo(scope.run.id, {
+        ...options, isCurrent: () => options.isCurrent() && costScope() === scope,
+      })),
+    };
+  });
   const costRead = () => {
     const value = readyOrUndefined(cost);
-    return value?.scope === readScope() ? value.read : undefined;
+    const scope = costScope();
+    return scope && value?.scope === scope ? value.read : undefined;
   };
   const costBlocked = () => {
     const read = costRead();

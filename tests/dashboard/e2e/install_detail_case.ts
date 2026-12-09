@@ -491,9 +491,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         });
       });
       await page.goto(sourceUrl, { waitUntil: "domcontentloaded" });
-      await expect(page.locator("html")).toHaveAttribute("data-install-git-connection-body-held", "true");
+      await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
+      expect(reads).toEqual([]);
       await expect(page.getByLabel("Git connection")).not.toBeVisible();
       await expandDetails(page, "install-private-source");
+      await expect.poll(() => reads.length).toBe(1);
+      await expect(page.locator("html")).toHaveAttribute("data-install-git-connection-body-held", "true");
+      await expect(page.getByLabel("Git connection")).not.toBeVisible();
       await page.clock.fastForward(30_100);
       await expect(page.getByRole("alert").getByText("Couldn't load Git connections.")).toBeVisible();
       const install = page.getByRole("button", { name: "Review settings", exact: true });
@@ -502,6 +506,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByRole("button", { name: "Retry", exact: true }).click();
       const select = page.getByLabel("Git connection");
       await expect(select.locator("option")).toHaveText(["Public repository", "Private Git fixture", "Another Git fixture"]);
+      await page.getByTestId("install-private-source").locator(":scope > summary").click();
+      await page.getByTestId("install-private-source").locator(":scope > summary").click();
+      expect(reads).toEqual(["GET", "GET"]);
       await select.selectOption(chosen.id);
       await expect(page.locator("html")).toHaveAttribute("data-install-git-fresh-read", "true");
       expect(reads).toEqual(["GET", "GET"]);
@@ -538,6 +545,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const workspace = page.locator(".topbar select.workspace-switcher");
       const choices = page.getByLabel("Git connection");
       await expect(workspace).toHaveValue("ws_alpha");
+      expect(reads).toEqual([]);
+      await expandDetails(page, "install-private-source");
       await expect.poll(() => reads).toEqual(["ws_alpha"]);
       await workspace.selectOption("ws_beta");
       await expandDetails(page, "install-private-source");
