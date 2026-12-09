@@ -91,9 +91,21 @@ function appliedRunSettles(event: ActivityEvent): boolean {
   }
 }
 
+const NON_DISMISSIBLE_PLAN_ERROR_CODES: ReadonlySet<string> = new Set([
+  "runner_mutation_indeterminate",
+  "apply_output_projection_failed",
+  "capsule_lifecycle_action_failed",
+]);
+
 /** Failures a later succeeded plan or explicit plan dismissal settles (read-only plan failures only). */
 function planEventSettles(event: ActivityEvent, allowDestroyPlan: boolean): boolean {
   const metadata = event.metadata ?? {};
+  if (
+    typeof metadata.errorCode === "string" &&
+    NON_DISMISSIBLE_PLAN_ERROR_CODES.has(metadata.errorCode)
+  ) {
+    return false;
+  }
   if (event.action === "capsule.auto_update_failed") return true;
   if (event.action !== "run.failed") return false;
   const phase = metadata.phase ?? metadata.runType;

@@ -62,7 +62,10 @@ import {
   startTakoformV1DirectLogin,
   testConnection,
 } from "../../../lib/control-api.ts";
-import { connectProviderWithPopup } from "../../../lib/connection-oauth-popup.ts";
+import {
+  connectProviderWithPopup,
+  parseHttpsVerificationUrl,
+} from "../../../lib/connection-oauth-popup.ts";
 import { readableProviderSourceLabel } from "../../../lib/provider-labels.ts";
 import { providerConnectionDisplayName } from "../../../lib/provider-connections.ts";
 import {
@@ -608,13 +611,30 @@ export default function ConnectionsTab(props: {
   const [reconnectDirectLogin, setReconnectDirectLogin] = createSignal<{
     readonly connectionId: string;
     readonly started: TakoformV1DirectLoginStartResponse;
+    readonly verificationUrl: string;
   } | undefined>(undefined);
   let reconnectController: AbortController | undefined;
-  onCleanup(() => reconnectController?.abort());
+  let reconnectPopup: Window | null = null;
+  const closeReconnectPopup = () => {
+    const popup = reconnectPopup;
+    reconnectPopup = null;
+    if (popup && !popup.closed) {
+      try {
+        popup.close();
+      } catch {
+        // Ignore cross-origin popup close restrictions.
+      }
+    }
+  };
+  onCleanup(() => {
+    reconnectController?.abort();
+    closeReconnectPopup();
+  });
 
   const cancelReconnect = () => {
     reconnectController?.abort();
     reconnectController = undefined;
+    closeReconnectPopup();
     setReconnectingId(undefined);
     setReconnectDirectLogin(undefined);
   };
@@ -633,10 +653,13 @@ export default function ConnectionsTab(props: {
     setReconnectDirectLogin(undefined);
     setReconnectErrors((prev) => ({ ...prev, [connection.id]: undefined }));
     const name = providerConnectionDisplayName(connection) || providerLabel(connection);
+    let openedPopup: Window | null = null;
     try {
       if (helper) {
         const popup = window.open("about:blank", "_blank", "popup,width=640,height=760");
         if (!popup) throw new Error(t("conn.oauth.retryHint"));
+        openedPopup = popup;
+        reconnectPopup = popup;
         await connectProviderWithPopup({
           helper,
           workspaceId: connection.workspaceId,
@@ -646,6 +669,8 @@ export default function ConnectionsTab(props: {
         });
       } else if (directLogin) {
         const popup = window.open("about:blank", "_blank", "popup,width=640,height=760");
+        openedPopup = popup;
+        reconnectPopup = popup;
         const started = await startTakoformV1DirectLogin({
           reconnectConnectionId: connection.id,
           provider: connection.providerSource,
@@ -653,14 +678,22 @@ export default function ConnectionsTab(props: {
           ...directLogin,
         });
         if (!isCurrent() || controller.signal.aborted) {
-          if (popup && !popup.closed) popup.close();
+          closeReconnectPopup();
           return;
         }
-        setReconnectDirectLogin({ connectionId: connection.id, started });
+        const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);
+        if (!safeVerificationUrl) {
+          throw new Error(t("conn.oauth.failed"));
+        }
+        setReconnectDirectLogin({
+          connectionId: connection.id,
+          started,
+          verificationUrl: safeVerificationUrl,
+        });
         if (popup && !popup.closed) {
           try {
             popup.opener = null;
-            popup.location.replace(started.verificationUrl);
+            popup.location.replace(safeVerificationUrl);
           } catch {
             // Blocked/cross-origin popup: fallback link stays visible below.
           }
@@ -670,10 +703,14 @@ export default function ConnectionsTab(props: {
           Date.parse(started.expiresAt) || Date.now() + 10 * 60_000,
         );
         const intervalMs = Math.max(1500, (started.pollIntervalSeconds ?? 2) * 1000);
+        let approved = false;
         while (Date.now() < deadline) {
           if (controller.signal.aborted || !isCurrent()) return;
           const polled = await pollTakoformV1DirectLogin(started.state, controller.signal);
-          if (polled.status === "approved") break;
+          if (polled.status === "approved") {
+            approved = true;
+            break;
+          }
           if (polled.status === "denied" || polled.status === "expired") {
             throw new Error(t("conn.oauth.failed"));
           }
@@ -685,6 +722,9 @@ export default function ConnectionsTab(props: {
             }, intervalMs);
             controller.signal.addEventListener("abort", abort, { once: true });
           });
+        }
+        if (!approved) {
+          throw new Error(t("conn.oauth.failed"));
         }
       }
       if (!isCurrent() || controller.signal.aborted) return;
@@ -700,6 +740,16 @@ export default function ConnectionsTab(props: {
         }));
       }
     } finally {
+      if (openedPopup && !openedPopup.closed) {
+        try {
+          openedPopup.close();
+        } catch {
+          // Ignore cross-origin popup close restrictions.
+        }
+      }
+      if (reconnectPopup === openedPopup) {
+        reconnectPopup = null;
+      }
       if (reconnectController === controller) {
         reconnectController = undefined;
         setReconnectingId(undefined);
@@ -816,7 +866,7 @@ export default function ConnectionsTab(props: {
                             <Button
                               variant="secondary"
                               size="sm"
-                              href={pending().started.verificationUrl}
+                              href={pending().verificationUrl}
                               target="_blank"
                               rel="noopener noreferrer"
                             >

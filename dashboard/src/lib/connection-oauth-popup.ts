@@ -6,6 +6,22 @@ import {
   type ProviderConnection,
 } from "./control-api.ts";
 
+/**
+ * Validates an external Direct Login verification URL strictly (`https:` only,
+ * no embedded credentials) before opening a popup or rendering a fallback link.
+ */
+export function parseHttpsVerificationUrl(raw: string): string | undefined {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      return undefined;
+    }
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 /** The install form stays mounted; credentials and draft values never enter storage. */
 export async function connectProviderWithPopup(input: {
   readonly helper: ConnectionOAuthSetup;

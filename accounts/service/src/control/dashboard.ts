@@ -125,7 +125,8 @@ async function handleNotificationAcknowledgement(
   if (body === null) {
     return errorJson("invalid_request", "Request body must be a JSON object.", 400);
   }
-  let targetIso = new Date().toISOString();
+  const nowMs = Date.now();
+  let targetIso = new Date(nowMs).toISOString();
   if (body && Object.hasOwn(body, "acknowledgedAt")) {
     const raw = stringValue(body.acknowledgedAt);
     const parsed = raw ? Date.parse(raw) : Number.NaN;
@@ -136,7 +137,16 @@ async function handleNotificationAcknowledgement(
         400,
       );
     }
-    targetIso = new Date(parsed).toISOString();
+    // Reject far-future timestamps (>60s clock skew) to prevent a permanent
+    // client/caller self-DoS that hides all future notifications forever.
+    if (parsed > nowMs + 60_000) {
+      return errorJson(
+        "invalid_request",
+        "acknowledgedAt cannot be in the future.",
+        400,
+      );
+    }
+    targetIso = new Date(Math.min(parsed, nowMs)).toISOString();
   }
   const acknowledgedAt = await store.saveNotificationAcknowledgedAt(
     session.subject,
@@ -452,6 +462,28 @@ interface DashboardBootstrapResponse {
   };
 }
 
+/** Keep every SQL `IN (...)` batch safely below Cloudflare D1's 100-parameter limit. */
+const D1_ID_CHUNK_SIZE = 40;
+/** Cap live attention fan-out per bootstrap so one request never blasts hundreds of D1 reads. */
+const DASHBOARD_LIVE_ATTENTION_APP_LIMIT = 40;
+
+async function getCapsulesByIdsChunked(
+  getCapsulesByIds: ControlPlaneOperations["capsules"]["getCapsulesByIds"],
+  ids: readonly string[],
+): Promise<readonly Capsule[]> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  if (unique.length <= D1_ID_CHUNK_SIZE) {
+    return await getCapsulesByIds(unique);
+  }
+  const results: Capsule[] = [];
+  for (let i = 0; i < unique.length; i += D1_ID_CHUNK_SIZE) {
+    const batch = await getCapsulesByIds(unique.slice(i, i + D1_ID_CHUNK_SIZE));
+    results.push(...batch);
+  }
+  return results;
+}
+
 async function readDashboardLiveAttention(
   ctx: ControlDispatchContext,
 ): Promise<{ readonly needsAttentionApps: number; readonly pendingApprovals: number } | undefined> {
@@ -468,14 +500,15 @@ async function readDashboardLiveAttention(
   return await optionalDashboardProjection(
     (async () => {
       const accessible = await operations.appAccess!.listAccessibleApps(session.subject, {
-        limit: 100,
+        limit: DASHBOARD_LIVE_ATTENTION_APP_LIMIT,
         ...(session.appIds !== undefined ? { appIds: session.appIds } : {}),
       });
       const ids = accessible.apps.map((entry) => entry.capsuleId);
       if (ids.length === 0) return { needsAttentionApps: 0, pendingApprovals: 0 };
-      const capsules = (await operations.capsules.getCapsulesByIds(ids)).filter(
-        (capsule) => capsule.status !== "destroyed",
-      );
+      const capsules = (await getCapsulesByIdsChunked(
+        operations.capsules.getCapsulesByIds.bind(operations.capsules),
+        ids,
+      )).filter((capsule) => capsule.status !== "destroyed");
       return await readCapsuleAppLiveAttentionCounts(ctx, capsules, Date.now());
     })(),
     undefined,
@@ -586,7 +619,10 @@ function readDashboardNotificationCapsules(
   return capsuleIds.length === 0 || remainingMs === 0
     ? undefined
     : optionalDashboardProjection(
-        operations.capsules.getCapsulesByIds(capsuleIds),
+        getCapsulesByIdsChunked(
+          operations.capsules.getCapsulesByIds.bind(operations.capsules),
+          capsuleIds,
+        ),
         [],
         remainingMs,
       );

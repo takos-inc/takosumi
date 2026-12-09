@@ -1672,7 +1672,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
   const [dismissBusy, setDismissBusy] = createSignal(false);
   const dismissPlan = async (runId?: string) => {
     const forApp = capsuleId();
-    if (!forApp || appRole() === undefined || dismissBusy()) return;
+    if (!forApp || !isOwner() || dismissBusy()) return;
     setDismissBusy(true);
     setSectionError(undefined);
     try {
@@ -2432,7 +2432,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                   reviewUninstallWithConnection,
                   openReview: openRunReview,
                   continueRevision,
-                  dismissPlan: (runId) => void dismissPlan(runId),
+                  ...(isOwner() ? { dismissPlan: (runId: string | undefined) => void dismissPlan(runId) } : {}),
                   discardDraft: () => void uninstall(),
                   reviewDrift,
                 }}

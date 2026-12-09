@@ -422,6 +422,20 @@ export async function handleCapsules(
     }
     if (leaf === "dismiss-plan" && segments.length === 3) {
       if (method !== "POST") return methodNotAllowed("POST");
+      if (ctx.session.credential === "oauth-access-token" || ctx.session.appIds !== undefined) {
+        return errorJson(
+          "app_access_denied",
+          "Dismissing a plan warning requires an account session or personal access token.",
+          403,
+        );
+      }
+      if (auth.authority === "app" && auth.access.role !== "owner") {
+        return errorJson(
+          "app_owner_only",
+          "Only the app owner can dismiss a failed plan warning.",
+          403,
+        );
+      }
       if (
         typeof operations.listCapsuleRunsPage !== "function" ||
         typeof store.saveDismissedCapsulePlan !== "function"

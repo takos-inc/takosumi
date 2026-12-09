@@ -242,6 +242,30 @@ describe("attention settles with later Activity of the same app", () => {
     expect(openIds(feed)).toEqual(["apply_fail", "d_destroy_apply_fail"]);
   });
 
+  test("[P1-3] run.plan_succeeded and run.plan_dismissed NEVER settle honesty red-line error codes", () => {
+    const feed: readonly FeedEntry[] = [
+      appEvent("plan_ok", "run.plan_succeeded", "cap_r", "2026-10-29T06:00:00.000Z"),
+      appEvent("plan_dismissed", "run.plan_dismissed", "cap_r", "2026-10-29T06:01:00.000Z"),
+      appEvent("red_indet", "run.failed", "cap_r", "2026-10-29T04:00:00.000Z", {
+        phase: "plan",
+        errorCode: "runner_mutation_indeterminate",
+      }),
+      appEvent("red_proj", "run.failed", "cap_r", "2026-10-29T04:01:00.000Z", {
+        phase: "plan",
+        errorCode: "apply_output_projection_failed",
+      }),
+      appEvent("red_life", "run.failed", "cap_r", "2026-10-29T04:02:00.000Z", {
+        phase: "plan",
+        errorCode: "capsule_lifecycle_action_failed",
+      }),
+      appEvent("normal_plan", "run.failed", "cap_r", "2026-10-29T04:03:00.000Z", {
+        phase: "plan",
+        errorCode: "plan_failed",
+      }),
+    ];
+    expect(openIds(feed)).toEqual(["red_indet", "red_proj", "red_life"]);
+  });
+
   test("acknowledgement watermark is subject-scoped, syncs monotonically with server, and marks rows acknowledged", () => {
     const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     const store = new Map<string, string>();

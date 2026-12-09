@@ -2140,6 +2140,63 @@ test("POST /api/v1/capsules/:id/dismiss-plan dismisses failed read-only plans on
   const denied = await h.request("/dismiss-plan", h.stranger, "POST", { runId: "plan_fail_dismissable" });
   expect(denied.status).toBe(403);
 
+  // [P1-3] Installed-app OAuth token AND app-scoped PAT are rejected with 403.
+  await h.accounts.saveAccessToken("app_oauth_dismiss_tok", {
+    clientId: "client_installed_app",
+    subject: "pairwise_installed_app",
+    takosumiSubject: OWNER,
+    scope: "capsules:write",
+    expiresAt: now + 60_000,
+  });
+  const appTokenRes = await h.request(
+    "/dismiss-plan",
+    "",
+    "POST",
+    { runId: "plan_fail_dismissable" },
+    "app_oauth_dismiss_tok",
+  );
+  expect(appTokenRes.status).toBe(403);
+  expect(await appTokenRes.json()).toMatchObject({ error: { code: "app_access_denied" } });
+
+  await h.accounts.savePersonalAccessToken("app_pat_dismiss_tok", {
+    tokenId: "pat_dismiss_scoped",
+    tokenPrefix: "pat_",
+    subject: OWNER,
+    name: "app-scoped",
+    scopes: ["read", "write"],
+    appIds: [CAPSULE],
+    createdAt: now,
+  });
+  const appPatRes = await h.request(
+    "/dismiss-plan",
+    "",
+    "POST",
+    { runId: "plan_fail_dismissable" },
+    "app_pat_dismiss_tok",
+  );
+  expect(appPatRes.status).toBe(403);
+  expect(await appPatRes.json()).toMatchObject({ error: { code: "app_access_denied" } });
+
+  // [P1-3] Non-owner app member is rejected with 403 (owner-only alignment with AppManagePage).
+  expect(await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE,
+    ownerAccountId: OWNER,
+    ownershipEpoch: 1,
+    managementState: "active",
+    managementEpoch: 1,
+    storageRoot: `apps/${CAPSULE}`,
+  })).toBe(true);
+  expect(await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE,
+    accountId: STRANGER,
+    status: "active",
+    createdAt: new Date(now).toISOString(),
+    updatedAt: new Date(now).toISOString(),
+  })).toBe(true);
+  const memberDenied = await h.request("/dismiss-plan", h.stranger, "POST", { runId: "plan_fail_dismissable" });
+  expect(memberDenied.status).toBe(403);
+  expect(await memberDenied.json()).toMatchObject({ error: { code: "app_owner_only" } });
+
   // Wrong runId is rejected with 409.
   const stale = await h.request("/dismiss-plan", h.owner, "POST", { runId: "plan_other" });
   expect(stale.status).toBe(409);

@@ -36,7 +36,16 @@ import type {
   UpstreamLoginTransactionRecord,
 } from "./identity-state.ts";
 import { upstreamIdentityKey } from "./identity-state.ts";
-import { connectionOAuthAttemptBucket, validConnectionOAuthAttempt, type ConnectionOAuthAttemptRecord, type ConnectionOAuthAttemptSweepInput, type ConnectionOAuthAttemptSweepResult } from "./connection-oauth-attempt.ts";
+import {
+  connectionOAuthAttemptBucket,
+  connectionReconnectIntentBucket,
+  connectionReconnectIntentPurpose,
+  RECONNECT_INTENT_TOMBSTONE_TTL_MS,
+  validConnectionOAuthAttempt,
+  type ConnectionOAuthAttemptRecord,
+  type ConnectionOAuthAttemptSweepInput,
+  type ConnectionOAuthAttemptSweepResult,
+} from "./connection-oauth-attempt.ts";
 import type { OwnerOperationContextEvidence, OwnerOperationReceiptEvidence } from "./owner-operation-contract.ts";
 import type { ReviewedRecoveryApprovalRecord, ReviewedRecoveryApprovalPointer, ReviewedRecoveryApprovalMutation } from "./reviewed-recovery-state.ts";
 import { ownerContextBucket, ownerReceiptBucket, ownerContextKey, ownerReceiptKey, reviewedApprovalBucket, reviewedApprovalCurrentBucket, reviewedApprovalRefBucket, reviewedApprovalRefKey, canonicalOwnerJson, digest, boundedText, validOwnerTarget, validOwnerContextEvidence, validOwnerReceiptEvidence, OwnerOperationEvidenceConflict, type OwnerOperationContextEvidenceLookup, type OwnerOperationReceiptEvidenceLookup } from "./owner-operation-evidence.ts";
@@ -44,6 +53,7 @@ import { validReviewedRecoveryMutation, validReviewedRecoveryRecord } from "./re
 
 export interface IdentityRecordRepository {
   pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult>;
+  pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult>;
   registerFinancialSourceRegistration(registration: import("./financial-source-contract.ts").FinancialSourceRegistration): Promise<boolean>;
   findFinancialSourceRegistration(registrationRef: string): Promise<import("./financial-source-contract.ts").FinancialSourceRegistration | undefined>;
   findFinancialSourceParent(scope: import("./identity-state.ts").FinancialSourceParentScope): Promise<import("./identity-state.ts").FinancialSourceParentHead | undefined>;
@@ -107,8 +117,15 @@ export class HostedIdentityRecords implements HostedIdentityStore {
     readonly repository: IdentityRecordRepository,
     readonly accounts: Pick<AccountsStore, "findAccount">,
   ) {}
-  pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
-    return this.repository.pruneConnectionOAuthAttempts(input);
+  async pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    const result = await this.repository.pruneConnectionOAuthAttempts(input);
+    // Keep expired/tombstoned reconnect intents bounded on the same scheduled sweep
+    // without disturbing OAuth attempt sweep counts or error semantics.
+    await this.repository.pruneConnectionReconnectIntents(input).catch(() => undefined);
+    return result;
+  }
+  pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    return this.repository.pruneConnectionReconnectIntents(input);
   }
   async createConnectionOAuthAttempt(record: ConnectionOAuthAttemptRecord): Promise<boolean> {
     if (!await validConnectionOAuthAttempt(record)) return false;
@@ -178,7 +195,7 @@ export class HostedIdentityRecords implements HostedIdentityStore {
   async createConnectionReconnectIntent(record: ConnectionReconnectIntentRecord): Promise<boolean> {
     if (
       !boundedText(record.id) ||
-      record.purpose !== "connection_reconnect" ||
+      record.purpose !== connectionReconnectIntentPurpose ||
       (record.flow !== "oauth" && record.flow !== "takoform_v1") ||
       !boundedText(record.connectionId) ||
       !boundedText(record.actorAccountId) ||
@@ -186,16 +203,17 @@ export class HostedIdentityRecords implements HostedIdentityStore {
       !boundedText(record.providerSource) ||
       !Number.isSafeInteger(record.createdAt) ||
       !Number.isSafeInteger(record.expiresAt) ||
-      record.expiresAt <= record.createdAt
+      record.expiresAt <= record.createdAt ||
+      record.consumedAt !== undefined
     ) {
       return false;
     }
-    return this.repository.create("connection_reconnect_intents_v1", record.id, structuredClone(record));
+    return this.repository.create(connectionReconnectIntentBucket, record.id, structuredClone(record));
   }
   async findConnectionReconnectIntent(id: string): Promise<ConnectionReconnectIntentRecord | undefined> {
     if (!boundedText(id)) return undefined;
-    const record = await this.repository.get<ConnectionReconnectIntentRecord>("connection_reconnect_intents_v1", id);
-    if (!record || record.id !== id || record.purpose !== "connection_reconnect") return undefined;
+    const record = await this.repository.get<ConnectionReconnectIntentRecord>(connectionReconnectIntentBucket, id);
+    if (!record || record.id !== id || record.purpose !== connectionReconnectIntentPurpose) return undefined;
     return structuredClone(record);
   }
   async consumeConnectionReconnectIntent(
@@ -207,7 +225,7 @@ export class HostedIdentityRecords implements HostedIdentityStore {
       return undefined;
     }
     const record = await this.repository.consume<ConnectionReconnectIntentRecord>(
-      "connection_reconnect_intents_v1",
+      connectionReconnectIntentBucket,
       id,
       actorAccountId,
       now,
@@ -215,14 +233,24 @@ export class HostedIdentityRecords implements HostedIdentityStore {
     if (
       !record ||
       record.id !== id ||
-      record.purpose !== "connection_reconnect" ||
+      record.purpose !== connectionReconnectIntentPurpose ||
       record.actorAccountId !== actorAccountId ||
       record.browserBindingHash !== actorAccountId ||
+      record.consumedAt !== undefined ||
       record.createdAt > now ||
       record.expiresAt <= now
     ) {
       return undefined;
     }
+    // Leave a short-lived consumed tombstone (non-matching browserBindingHash so
+    // repository.consume can never return it again) so any replay/poll fails closed
+    // instead of looking like an absent intent.
+    await this.repository.put(connectionReconnectIntentBucket, id, {
+      ...record,
+      browserBindingHash: "__consumed__",
+      consumedAt: now,
+      expiresAt: Math.max(record.expiresAt, now + RECONNECT_INTENT_TOMBSTONE_TTL_MS),
+    } satisfies ConnectionReconnectIntentRecord).catch(() => undefined);
     return structuredClone(record);
   }
   registerFinancialSourceRegistration(value: FinancialSourceRegistration) { return this.repository.registerFinancialSourceRegistration(value); }

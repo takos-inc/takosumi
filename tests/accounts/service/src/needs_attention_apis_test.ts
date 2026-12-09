@@ -1,5 +1,7 @@
 // takos-secret-scan: synthetic — local test fixtures, fake OAuth helpers, and synthetic tokens only.
 import { describe, expect, test } from "bun:test";
+import { readCapsuleAppLiveAttentionCounts } from "../../../../accounts/service/src/control/capsule-app.ts";
+import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
 import { handleAuthenticatedControlRoute, handleControlRoute } from "../../../../accounts/service/src/control-routes.ts";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
@@ -101,11 +103,45 @@ describe("Zero-migration D1 & InMemory notification acknowledgement + liveAttent
     })).toBe(false);
     // Wrong actor cannot consume it.
     expect(await store.consumeConnectionReconnectIntent("sha256:reconnect_intent_1", "shared_remote_bob", now + 1)).toBeUndefined();
-    // Correct actor consumes it once.
+    // Correct actor consumes it once and leaves a consumed tombstone.
     const consumed = await store.consumeConnectionReconnectIntent("sha256:reconnect_intent_1", remoteSubject, now + 1);
     expect(consumed?.connectionId).toBe("conn_1");
-    // Second consume (replay) returns undefined.
+    const tombstone = await store.findConnectionReconnectIntent("sha256:reconnect_intent_1");
+    expect(tombstone?.consumedAt).toBe(now + 1);
+    expect(tombstone?.browserBindingHash).toBe("__consumed__");
+    // Second consume (replay) returns undefined and keeps the tombstone intact.
     expect(await store.consumeConnectionReconnectIntent("sha256:reconnect_intent_1", remoteSubject, now + 2)).toBeUndefined();
+    expect((await store.findConnectionReconnectIntent("sha256:reconnect_intent_1"))?.consumedAt).toBe(now + 1);
+
+    // [P1-1] Expired & tombstoned reconnect intents are pruned by scheduled retention sweep while live intents remain.
+    await store.createConnectionReconnectIntent({
+      id: "sha256:reconnect_intent_live",
+      browserBindingHash: remoteSubject,
+      purpose: "connection_reconnect",
+      flow: "takoform_v1",
+      connectionId: "conn_2",
+      actorAccountId: remoteSubject,
+      providerSource: "registry.opentofu.org/takos-inc/takoform",
+      createdAt: now,
+      expiresAt: now + 4 * 60 * 60 * 1000,
+    });
+    await store.createConnectionReconnectIntent({
+      id: "sha256:reconnect_intent_expired",
+      browserBindingHash: remoteSubject,
+      purpose: "connection_reconnect",
+      flow: "oauth",
+      helperId: "cloudflare",
+      connectionId: "conn_3",
+      actorAccountId: remoteSubject,
+      providerSource: "registry.opentofu.org/cloudflare/cloudflare",
+      createdAt: now - 10_000,
+      expiresAt: now - 1,
+    });
+    // Running pruneConnectionOAuthAttempts also sweeps expired reconnect intents automatically!
+    await store.pruneConnectionOAuthAttempts({ now: now + 2 * 60 * 60 * 1000 });
+    expect(await store.findConnectionReconnectIntent("sha256:reconnect_intent_1")).toBeUndefined();
+    expect(await store.findConnectionReconnectIntent("sha256:reconnect_intent_expired")).toBeUndefined();
+    expect((await store.findConnectionReconnectIntent("sha256:reconnect_intent_live"))?.connectionId).toBe("conn_2");
   });
 
   test("GET/POST /api/v1/dashboard/notifications/acknowledge and bootstrap liveAttention work end-to-end and refuse scoped tokens", async () => {
@@ -183,6 +219,15 @@ describe("Zero-migration D1 & InMemory notification acknowledgement + liveAttent
       acknowledgedAt: "2026-12-09T11:00:00.000Z",
     });
     expect(await postOld!.json()).toEqual({ acknowledgedAt: "2026-12-09T12:00:00.000Z" });
+
+    // [P1-1] Far-future acknowledgedAt (e.g. 2099-01-01) is rejected with 400 and never poisons the watermark.
+    const postFuture = await call("/api/v1/dashboard/notifications/acknowledge", "sess_alice", "POST", {
+      acknowledgedAt: "2099-01-01T00:00:00.000Z",
+    });
+    expect(postFuture?.status).toBe(400);
+    expect(await (await call("/api/v1/dashboard/notifications/acknowledge", "sess_alice"))!.json()).toEqual({
+      acknowledgedAt: "2026-12-09T12:00:00.000Z",
+    });
 
     // Bob's watermark is completely isolated.
     const bobGet = await call("/api/v1/dashboard/notifications/acknowledge", "sess_bob");
@@ -572,5 +617,235 @@ describe("In-Place Connection Reconnect (OAuth helper + Takoform v1 Direct Login
       state: started.state,
     });
     expect(replayPoll!.status).toBe(409);
+
+    // [P0-2a] Even if a Direct Login reconnect intent was pruned/expired before poll AND
+    // the account has unlimited connection quota, the signed state prefix forces 409 conflict
+    // and NEVER falls through to createConnection!
+    const start2Res = await call("/api/v1/connections/takoform-v1/login/start", {
+      endpoint: HOST_ORIGIN,
+      reconnectConnectionId: targetId,
+    });
+    expect(start2Res!.status).toBe(200);
+    const started2 = await start2Res!.json() as { state: string };
+    await store.pruneConnectionReconnectIntents({ now: Date.now() + 2 * 60 * 60 * 1000 });
+    expect(await store.findConnectionReconnectIntent(await stableJsonDigest(started2.state))).toBeUndefined();
+    let directLoginCreateCalls = 0;
+    const unlimitedOps: ControlPlaneOperations = {
+      ...(operations as unknown as ControlPlaneOperations),
+      createConnection: async (...args) => {
+        directLoginCreateCalls += 1;
+        return await operations.createConnection(...args);
+      },
+    };
+    const poll2Url = new URL(`${ORIGIN}/api/v1/connections/takoform-v1/login/poll`);
+    const expiredPoll = await handleControlRoute({
+      request: new Request(poll2Url, {
+        method: "POST",
+        headers: {
+          cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=sess_owner`,
+          origin: ORIGIN,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ state: started2.state }),
+      }),
+      url: poll2Url,
+      store,
+      operations: unlimitedOps,
+    });
+    expect(expiredPoll!.status).toBe(409);
+    expect(directLoginCreateCalls).toBe(0);
+    expect(await operations.connections.listOwnedConnections!("user_owner")).toHaveLength(1);
+  });
+
+  test("[P0-2a & P1-3] expired/missing/consumed reconnect intents NEVER fall through to createConnection, spoofed prefix is rejected, and allowedProviders allows reconnecting pre-existing connections", async () => {
+    const ledger = new InMemoryOpenTofuControlStore();
+    const store = new InMemoryAccountsStore();
+    await makeAccountSession(store, "user_owner", "sess_owner");
+
+    let createCalls = 0;
+    const rawHelper = createConnectionOAuthHelpers({
+      stateSecret: "reconnect-fail-closed-state-secret-32b!",
+      descriptors: connectionOAuthDescriptorsFromEnv({
+        TAKOSUMI_CLOUDFLARE_OAUTH_CLIENT_ID: "cf-client",
+        TAKOSUMI_CLOUDFLARE_OAUTH_REDIRECT_URI: `${ORIGIN}/api/v1/connections/oauth/cloudflare/callback`,
+      }),
+    }, (async () =>
+      Response.json({
+        access_token: "SYNTHETIC_ACCESS_FAIL_CLOSED",
+        refresh_token: "SYNTHETIC_REFRESH_FAIL_CLOSED",
+        expires_in: 3600,
+      })) as typeof fetch);
+    // Simulate a helper without browser-binding cookie rejection so the reconnect
+    // intent & signed state fail-closed guards are exercised directly!
+    const helpers = {
+      cloudflare: {
+        ...rawHelper.cloudflare!,
+        browserBindingRequired: false,
+      },
+    };
+
+    const recipeById = new Map(REFERENCE_CREDENTIAL_RECIPES.map((r) => [r.id, r]));
+    const vault = new StaticSecretConnectionVault({
+      store: ledger,
+      crypto: new PartitionedSecretBoundaryCrypto({ globalPassphrase: "test-global-vault-passphrase-32bytes" }),
+      credentialRecipeResolver: (id) => recipeById.get(id),
+    });
+    const { operations } = await createTakosumiService({
+      authorizeInterfaceBearer: () => undefined,
+      role: "takosumi-api",
+      runtimeEnv: { TAKOSUMI_ENVIRONMENT: "test", TAKOSUMI_DEV_MODE: "1" },
+      opentofuControlStore: ledger,
+      opentofuConnectionVault: vault,
+      interfaceStores: createInMemoryInterfaceStores(),
+      connectionOAuthHelpers: helpers,
+    });
+
+    const initial = await operations.createConnection({
+      scope: "personal",
+      ownerAccountId: "user_owner",
+      provider: "registry.opentofu.org/cloudflare/cloudflare",
+      providerSource: "registry.opentofu.org/cloudflare/cloudflare",
+      displayName: "Legacy Cloudflare",
+      materialization: "env",
+      credentialRecipe: { id: "cloudflare", authMode: "oauth", secretPartition: "provider-credentials" },
+      values: { CLOUDFLARE_API_TOKEN: "SYNTHETIC_OLD_CF" },
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    } as never, undefined, "user_owner");
+    const targetId = initial.connection.id;
+    await ledger.putConnection({
+      ...(await ledger.getConnection(targetId))!,
+      status: "expired",
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+
+    // Restrict TAKOSUMI_ALLOWED_PROVIDERS to a different provider — in-place reconnect on
+    // an already-existing owned Cloudflare connection MUST still be permitted!
+    const restrictedOps: ControlPlaneOperations = {
+      ...(operations as unknown as ControlPlaneOperations),
+      allowedProviders: ["registry.opentofu.org/takos-inc/takoform"],
+      createConnection: async (...args) => {
+        createCalls += 1;
+        return await operations.createConnection(...args);
+      },
+      testConnection: async (id) => {
+        const current = await ledger.getConnection(id);
+        if (current) await ledger.putConnection({ ...current, status: "verified", updatedAt: new Date().toISOString() });
+        return { status: "verified" };
+      },
+    };
+
+    const dispatch = (path: string, init?: RequestInit) => {
+      const url = new URL(`${ORIGIN}${path}`);
+      return handleControlRoute({ request: new Request(url, init), url, store, operations: restrictedOps });
+    };
+
+    // 1. Spoofing the internal reconnect prefix on normal create is rejected with 400.
+    const spoofed = await dispatch("/api/v1/connections/oauth/cloudflare/start", {
+      method: "POST",
+      headers: {
+        cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=sess_owner`,
+        origin: ORIGIN,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ displayName: `__takosumi_reconnect_v1__:${targetId}` }),
+    });
+    expect(spoofed!.status).toBe(400);
+
+    // 2. Start reconnect on existing legacy Cloudflare connection even though allowedProviders excludes Cloudflare!
+    const startedRes = await dispatch("/api/v1/connections/oauth/cloudflare/start", {
+      method: "POST",
+      headers: {
+        cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=sess_owner`,
+        origin: ORIGIN,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ reconnectConnectionId: targetId }),
+    });
+    expect(startedRes!.status).toBe(200);
+    const { state } = await startedRes!.json() as { state: string };
+
+    // First callback succeeds in place and preserves original displayName ("Legacy Cloudflare").
+    const cb1 = await dispatch(
+      `/api/v1/connections/oauth/cloudflare/callback?code=syn_1&state=${encodeURIComponent(state)}`,
+    );
+    expect(cb1!.status).toBe(303);
+    const url1 = new URL(cb1!.headers.get("location")!);
+    expect(url1.searchParams.get("connected")).toBe("1");
+    expect(url1.searchParams.get("connection_id")).toBe(targetId);
+    expect((await ledger.getConnection(targetId))?.displayName).toBe("Legacy Cloudflare");
+    expect(createCalls).toBe(0);
+
+    // Second callback with the SAME state (tombstoned reconnect intent) MUST fail closed and NEVER call createConnection!
+    const cb2 = await dispatch(
+      `/api/v1/connections/oauth/cloudflare/callback?code=syn_2&state=${encodeURIComponent(state)}`,
+    );
+    expect(cb2!.status).toBe(303);
+    expect(new URL(cb2!.headers.get("location")!).searchParams.get("connection_error")).toBe("oauth_failed");
+    expect(createCalls).toBe(0);
+
+    // Even after the tombstone is pruned/evicted (simulate cross-isolate/expired intent!),
+    // the signed state prefix STILL forces fail-closed and NEVER calls createConnection!
+    await store.pruneConnectionReconnectIntents({ now: Date.now() + 2 * 60 * 60 * 1000 });
+    expect(await store.findConnectionReconnectIntent(await stableJsonDigest(state))).toBeUndefined();
+    const cb3 = await dispatch(
+      `/api/v1/connections/oauth/cloudflare/callback?code=syn_3&state=${encodeURIComponent(state)}`,
+    );
+    expect(cb3!.status).toBe(303);
+    expect(new URL(cb3!.headers.get("location")!).searchParams.get("connection_error")).toBe("oauth_failed");
+    expect(createCalls).toBe(0);
+  });
+
+  test("[P1-2] readCapsuleAppLiveAttentionCounts chunks getInstallConfigsByIds <= 40 and bounds overview concurrency <= 8", async () => {
+    const configBatchSizes: number[] = [];
+    let activeRunsReads = 0;
+    let maxConcurrentRunsReads = 0;
+    const capsules = Array.from({ length: 90 }, (_, i) => ({
+      id: `cap_${i}`,
+      workspaceId: "ws_chunk",
+      installConfigId: `cfg_${i}`,
+      sourceId: `src_${i}`,
+      name: `app-${i}`,
+      environment: "production",
+      status: i < 3 ? "error" : "active",
+      currentStateVersionId: `sv_${i}`,
+      currentStateGeneration: 1,
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    }));
+    const ctx = {
+      session: { subject: "user_chunk", credential: "session" },
+      url: new URL(ORIGIN),
+      store: new InMemoryAccountsStore(),
+      operations: {
+        capsules: {
+          getInstallConfigsByIds: async (ids: readonly string[]) => {
+            configBatchSizes.push(ids.length);
+            return ids.map((id) => ({ id, workspaceId: "ws_chunk", modulePath: "." }));
+          },
+          getProviderBindingSetByCapsule: async () => undefined,
+        },
+        connections: {
+          listProviderConnections: async () => [],
+        },
+        gitInstallPlans: {
+          preparingCoordinatorForCapsule: async () => undefined,
+        },
+        listInterfaceMaterializationFailures: async () => [],
+        listCapsuleRunsPage: async () => {
+          activeRunsReads += 1;
+          maxConcurrentRunsReads = Math.max(maxConcurrentRunsReads, activeRunsReads);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          activeRunsReads -= 1;
+          return { runs: [] };
+        },
+      },
+    } as never;
+
+    const counts = await readCapsuleAppLiveAttentionCounts(ctx, capsules as never, Date.now());
+    expect(counts).toEqual({ needsAttentionApps: 3, pendingApprovals: 0 });
+    expect(configBatchSizes).toEqual([40, 40, 10]);
+    expect(Math.max(...configBatchSizes)).toBeLessThanOrEqual(40);
+    // Each app issues up to 2 run-page reads (latest lifecycle + drift), across at most 8 apps concurrently.
+    expect(maxConcurrentRunsReads).toBeLessThanOrEqual(16);
   });
 });

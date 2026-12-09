@@ -111,7 +111,7 @@ function Inner() {
   const transferSectionId = createUniqueId();
   const [pendingTransfer, setPendingTransfer] = createSignal(false);
   createEffect(() => {
-    if (!firstPage() || cursor() || term()) return;
+    if (!firstPage() || firstPage()?.nextCursor || cursor() || term() || home.loading) return;
     const count = apps().filter((app) => app.state === "needs_attention").length;
     syncLiveNeedsAttentionAppsCount(count);
   });

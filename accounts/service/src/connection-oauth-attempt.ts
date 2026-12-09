@@ -6,6 +6,10 @@ export const connectionOAuthAttemptPurpose = "connection-credential-oauth@v1";
 export const connectionOAuthAttemptBucket = "connection_oauth_attempts_v1";
 /** Independent of refresh/passkey phases; older runtimes simply pause this GC. */
 export const connectionOAuthAttemptSweepKey = "connection-oauth-attempt-retention-v1";
+export const connectionReconnectIntentPurpose = "connection_reconnect";
+export const connectionReconnectIntentBucket = "connection_reconnect_intents_v1";
+export const connectionReconnectIntentSweepKey = "connection-reconnect-intent-retention-v1";
+export const RECONNECT_INTENT_TOMBSTONE_TTL_MS = 60 * 60 * 1000;
 export const MAX_CONNECTION_OAUTH_ATTEMPT_SWEEP_ROWS = 64;
 
 export interface ConnectionOAuthAttemptSweepInput {

@@ -782,9 +782,40 @@ function isSourceGitConnection(connection: ProviderConnection): boolean {
 }
 
 /**
+/**
+ * Reserved internal prefix placed in the HMAC/AEAD-signed OAuth & Direct Login
+ * state (`displayName`) when a flow was started with `reconnectConnectionId`.
+ * Because `ConnectionVault.reconnect` keeps the existing connection's
+ * `displayName` immutable, this marker is never persisted to a connection row,
+ * while guaranteeing callbacks/polls can NEVER fall through to `createConnection`
+ * even if the reconnect intent row expired, was consumed, or ran cross-isolate.
+ */
+const RECONNECT_SIGNED_DISPLAY_NAME_PREFIX = "__takosumi_reconnect_v1__:";
+
+function encodeSignedReconnectDisplayName(connectionId: string): string {
+  return `${RECONNECT_SIGNED_DISPLAY_NAME_PREFIX}${connectionId}`;
+}
+
+function parseSignedReconnectConnectionId(
+  displayName: string | undefined,
+): string | undefined {
+  if (!displayName || !displayName.startsWith(RECONNECT_SIGNED_DISPLAY_NAME_PREFIX)) {
+    return undefined;
+  }
+  const id = displayName.slice(RECONNECT_SIGNED_DISPLAY_NAME_PREFIX.length).trim();
+  return id.length > 0 ? id : undefined;
+}
+
+/**
  * Strictly validates that `reconnectConnectionId` refers to an existing,
  * non-operator, non-revoked provider Connection owned by `subject` in the
  * expected workspace and provider before starting OR completing a reconnect.
+ *
+ * Intentionally does NOT block on `TAKOSUMI_ALLOWED_PROVIDERS`: operator
+ * allowlists restrict creating *new* connections, whereas in-place reconnect
+ * only rotates credentials on an already-existing owned connection (keeping its
+ * ID, provider, owner, and scope immutable) so users can still recover or tear
+ * down pre-existing legacy provider apps cleanly.
  */
 async function validateReconnectTarget(input: {
   readonly operations: ControlPlaneOperations;
@@ -957,6 +988,13 @@ async function startConnectionOAuth(
   if (workspaceScoped && !(await personalResourceNamespace(operations, store, session))) {
     return errorJson("feature_unavailable", "Connections are temporarily unavailable.", 503);
   }
+  const requestedDisplayName = stringValue(body.displayName);
+  if (!reconnectTarget && requestedDisplayName?.startsWith(RECONNECT_SIGNED_DISPLAY_NAME_PREFIX)) {
+    return errorJson("invalid_request", "displayName uses a reserved prefix.", 400);
+  }
+  const signedDisplayName = reconnectTarget
+    ? encodeSignedReconnectDisplayName(reconnectTarget.id)
+    : requestedDisplayName;
   const started = await helper.start({
     // Bind the OAuth state to the authenticated subject so the cross-site
     // callback can authorize without depending on a session cookie.
@@ -964,9 +1002,7 @@ async function startConnectionOAuth(
     scope: workspaceScoped ? "workspace" : "personal",
     ownerAccountId: session.subject,
     ...(connectionScopeHints(body.scopeHints) ? { scopeHints: connectionScopeHints(body.scopeHints) } : {}),
-    ...(stringValue(body.displayName)
-      ? { displayName: stringValue(body.displayName) }
-      : {}),
+    ...(signedDisplayName ? { displayName: signedDisplayName } : {}),
   });
   if (reconnectTarget) {
     const stateDigest = await stableJsonDigest(started.state);
@@ -1119,16 +1155,24 @@ export async function completeConnectionOAuth(
     return redirectToConnections(url, { error: "forbidden" });
   }
   const stateDigest = await stableJsonDigest(state);
-  const reconnectIntent = await store.consumeConnectionReconnectIntent?.(
-    stateDigest,
-    subject,
-    Date.now(),
-  );
-  if (reconnectIntent) {
+  const signedReconnectId = parseSignedReconnectConnectionId(createRequest.displayName);
+  const existingReconnectIntent = await store.findConnectionReconnectIntent?.(stateDigest);
+  const isReconnectFlow = signedReconnectId !== undefined || existingReconnectIntent !== undefined;
+  if (isReconnectFlow) {
+    if (existingReconnectIntent?.consumedAt !== undefined) {
+      return redirectToConnections(url, { error: "oauth_failed" });
+    }
+    const reconnectIntent = await store.consumeConnectionReconnectIntent?.(
+      stateDigest,
+      subject,
+      Date.now(),
+    );
     if (
+      !reconnectIntent ||
       reconnectIntent.flow !== "oauth" ||
       reconnectIntent.helperId !== helperId ||
       reconnectIntent.actorAccountId !== subject ||
+      (signedReconnectId !== undefined && reconnectIntent.connectionId !== signedReconnectId) ||
       typeof operations.reconnectConnection !== "function"
     ) {
       return redirectToConnections(url, { error: "oauth_failed" });
@@ -1157,6 +1201,7 @@ export async function completeConnectionOAuth(
         target.id,
         {
           ...createRequest,
+          ...(target.displayName !== undefined ? { displayName: target.displayName } : {}),
           scope: target.scope,
           ownerAccountId: subject,
           ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
@@ -1324,6 +1369,12 @@ async function startTakoformV1DirectLogin(
       ...(workspaceId ? { workspaceId } : {}),
     });
   }
+  if (!reconnectTarget && displayName?.startsWith(RECONNECT_SIGNED_DISPLAY_NAME_PREFIX)) {
+    return errorJson("invalid_request", "displayName uses a reserved prefix.", 400);
+  }
+  const signedDisplayName = reconnectTarget
+    ? encodeSignedReconnectDisplayName(reconnectTarget.id)
+    : displayName;
   const started = await operations.takoformV1DirectLogin.start({
     subject: session.subject,
     scope: personal ? "personal" : "workspace",
@@ -1331,7 +1382,7 @@ async function startTakoformV1DirectLogin(
     ...(presetId ? { presetId } : {}),
     ...(endpoint ? { endpoint } : {}),
     ...(provider ? { provider } : {}),
-    ...(displayName ? { displayName } : {}),
+    ...(signedDisplayName ? { displayName: signedDisplayName } : {}),
     ...(allowanceLimit ? { allowanceLimit } : {}),
   });
   if (reconnectTarget) {
@@ -1415,10 +1466,21 @@ async function pollTakoformV1DirectLogin(
   }
   const stateDigest = await stableJsonDigest(state);
   const pendingReconnect = await store.findConnectionReconnectIntent?.(stateDigest);
-  const isReconnectFlow =
-    pendingReconnect !== undefined &&
-    pendingReconnect.flow === "takoform_v1" &&
-    pendingReconnect.actorAccountId === session.subject;
+  if (pendingReconnect !== undefined) {
+    if (
+      pendingReconnect.consumedAt !== undefined ||
+      pendingReconnect.expiresAt <= Date.now() ||
+      pendingReconnect.flow !== "takoform_v1" ||
+      pendingReconnect.actorAccountId !== session.subject
+    ) {
+      return errorJson(
+        "conflict",
+        "This Direct Login reconnect session has expired or was already used.",
+        409,
+      );
+    }
+  }
+  const isReconnectFlow = pendingReconnect !== undefined;
   if (!isReconnectFlow) {
     await operations.assertCanCreateConnection?.({
       scope: stateMeta.scope,
@@ -1433,6 +1495,7 @@ async function pollTakoformV1DirectLogin(
   if (result.status !== "approved") {
     return json(result, 200, { "cache-control": "no-store" });
   }
+  const signedReconnectId = parseSignedReconnectConnectionId(result.request.displayName);
   if (store.createConnectionOAuthAttempt) {
     const nowMs = Date.now();
     const nonceDigest = await stableJsonDigest([
@@ -1466,7 +1529,7 @@ async function pollTakoformV1DirectLogin(
       );
     }
   }
-  if (isReconnectFlow) {
+  if (isReconnectFlow || signedReconnectId !== undefined) {
     if (typeof operations.reconnectConnection !== "function") {
       return errorJson(
         "feature_unavailable",
@@ -1482,7 +1545,8 @@ async function pollTakoformV1DirectLogin(
     if (
       !reconnectIntent ||
       reconnectIntent.flow !== "takoform_v1" ||
-      reconnectIntent.actorAccountId !== session.subject
+      reconnectIntent.actorAccountId !== session.subject ||
+      (signedReconnectId !== undefined && reconnectIntent.connectionId !== signedReconnectId)
     ) {
       return errorJson(
         "conflict",
@@ -1516,6 +1580,7 @@ async function pollTakoformV1DirectLogin(
       target.id,
       {
         ...result.request,
+        ...(target.displayName !== undefined ? { displayName: target.displayName } : {}),
         scope: target.scope,
         ownerAccountId: session.subject,
         ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),

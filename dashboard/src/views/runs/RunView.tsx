@@ -108,7 +108,11 @@ import {
 } from "../../lib/labels.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
-import { runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
+import {
+  runApplyRequiresRecovery,
+  runFailureHint,
+  runFailureShowsHealthyStillRunning,
+} from "../../lib/run-errors.ts";
 import { clearInstallConfigListCache } from "../../lib/install-config-list.ts";
 import { installReturnPathFromPrefill } from "../../lib/install-return-context.ts";
 import { createCompletedRunLaunch } from "./run-completed-launch.ts";
@@ -1621,11 +1625,7 @@ function Inner(props: { readonly session: SessionRecord }) {
             };
           }
           const inst = capsuleLatest();
-          const healthyRunning =
-            Boolean(inst?.currentStateVersionId) &&
-            inst?.status !== "error" &&
-            inst?.status !== "uninstalled" &&
-            inst?.status !== "destroyed";
+          const healthyRunning = runFailureShowsHealthyStillRunning(r, inst);
           const failureHint = runFailureHint(r.errorCode);
           return {
             kind: "error",

@@ -466,6 +466,8 @@ export interface ConnectionReconnectIntentRecord {
   readonly providerSource: string;
   readonly createdAt: number;
   readonly expiresAt: number;
+  /** Set on tombstone written after atomic consumption so replays fail closed. */
+  readonly consumedAt?: number;
 }
 
 /** Optional ports keep ordinary self-host Accounts independent of hosted mode. */
@@ -492,6 +494,7 @@ export interface HostedIdentityStore {
     token: string,
   ): Promise<{ record: TokenRecord; authority: HostedGrantAuthoritySnapshot | undefined } | undefined>;
   pruneConnectionOAuthAttempts?(input: ConnectionOAuthAttemptSweepInput): ConnectionOAuthAttemptSweepResult | Promise<ConnectionOAuthAttemptSweepResult>;
+  pruneConnectionReconnectIntents?(input: ConnectionOAuthAttemptSweepInput): ConnectionOAuthAttemptSweepResult | Promise<ConnectionOAuthAttemptSweepResult>;
   createConnectionOAuthAttempt?(record: ConnectionOAuthAttemptRecord): boolean | Promise<boolean>;
   consumeConnectionOAuthAttempt?(id: string, browserBindingHash: string, now: number):
     ConnectionOAuthAttemptRecord | undefined | Promise<ConnectionOAuthAttemptRecord | undefined>;

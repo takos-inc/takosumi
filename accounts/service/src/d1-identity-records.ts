@@ -1,4 +1,15 @@
-import { connectionOAuthAttemptBucket, connectionOAuthAttemptPurpose, connectionOAuthAttemptSweepKey, connectionOAuthAttemptSweepLimit, connectionOAuthAttemptSweepCheckpoint, type ConnectionOAuthAttemptSweepInput, type ConnectionOAuthAttemptSweepResult } from "./connection-oauth-attempt.ts";
+import {
+  connectionOAuthAttemptBucket,
+  connectionOAuthAttemptPurpose,
+  connectionOAuthAttemptSweepKey,
+  connectionOAuthAttemptSweepLimit,
+  connectionOAuthAttemptSweepCheckpoint,
+  connectionReconnectIntentBucket,
+  connectionReconnectIntentPurpose,
+  connectionReconnectIntentSweepKey,
+  type ConnectionOAuthAttemptSweepInput,
+  type ConnectionOAuthAttemptSweepResult,
+} from "./connection-oauth-attempt.ts";
 import { readReviewedRecoveryIssuerAvailabilityCheckpoint, consumeReviewedRecoveryIssuerAvailabilityCheckpoint } from "./reviewed-recovery-issuer-availability.ts";
 import type { ReviewedRecoveryApprovalMutation } from "./reviewed-recovery-state.ts";
 import { canonicalOwnerJson, ownerContextBucket, ownerReceiptBucket, reviewedApprovalBucket, reviewedApprovalCurrentBucket, reviewedApprovalRefBucket, reviewedApprovalRefKey } from "./owner-operation-evidence.ts";
@@ -270,12 +281,17 @@ export class D1IdentityRecordRepository implements IdentityRecordRepository {
     return !!replay;
   }
 
-  async pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+  private async pruneTimedBucket(
+    bucket: string,
+    purpose: string,
+    sweepKey: string,
+    input: ConnectionOAuthAttemptSweepInput,
+  ): Promise<ConnectionOAuthAttemptSweepResult> {
     const limit = connectionOAuthAttemptSweepLimit(input);
     await this.initialize();
-    const previous = connectionOAuthAttemptSweepCheckpoint(await this.get("maintenance_cursors", connectionOAuthAttemptSweepKey));
+    const previous = connectionOAuthAttemptSweepCheckpoint(await this.get("maintenance_cursors", sweepKey));
     const page = await this.db.prepare(`SELECT key FROM ${table} WHERE bucket=? AND key>? ORDER BY key LIMIT ?`)
-      .bind(connectionOAuthAttemptBucket, previous.after, limit).all<{ key: string }>();
+      .bind(bucket, previous.after, limit).all<{ key: string }>();
     if (!page.success || !Array.isArray(page.results) || page.results.length > limit || page.results.some(r => typeof r.key !== "string")) throw new Error("invalid Connection OAuth attempt sweep page");
     const keys = page.results.map(r => r.key);
     const next = JSON.stringify({ generation: previous.generation + 1, after: keys.length < limit ? "" : keys.at(-1)! });
@@ -284,13 +300,13 @@ export class D1IdentityRecordRepository implements IdentityRecordRepository {
         AND CASE WHEN json_valid(document) THEN json_extract(document,'$.purpose')=?
           AND json_type(document,'$.expiresAt')='integer' AND json_extract(document,'$.expiresAt')>=0
           AND json_extract(document,'$.expiresAt')<=? ELSE 0 END RETURNING key`)
-        .bind(connectionOAuthAttemptBucket, ...keys, connectionOAuthAttemptPurpose, input.now),
+        .bind(bucket, ...keys, purpose, input.now),
       this.db.prepare(`INSERT INTO ${table}(bucket,key,document,updated_at)
         SELECT 'maintenance_cursors',?, ?,? WHERE ?=0 OR EXISTS(SELECT 1 FROM ${table}
           WHERE bucket='maintenance_cursors' AND key=? AND json_type(document,'$.generation')='integer' AND json_extract(document,'$.generation')=?)
         ON CONFLICT(bucket,key) DO UPDATE SET document=excluded.document,updated_at=excluded.updated_at
           WHERE json_type(${table}.document,'$.generation')='integer' AND json_extract(${table}.document,'$.generation')=? RETURNING key`)
-        .bind(connectionOAuthAttemptSweepKey, next, input.now, previous.generation, connectionOAuthAttemptSweepKey, previous.generation, previous.generation),
+        .bind(sweepKey, next, input.now, previous.generation, sweepKey, previous.generation, previous.generation),
     ]);
     if (results.length !== 2) throw new Error("invalid Connection OAuth attempt sweep batch");
     const counts = results.map((r, i) => {
@@ -301,6 +317,12 @@ export class D1IdentityRecordRepository implements IdentityRecordRepository {
       return count;
     });
     return { scanned: keys.length, deleted: counts[0]! };
+  }
+  async pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    return this.pruneTimedBucket(connectionOAuthAttemptBucket, connectionOAuthAttemptPurpose, connectionOAuthAttemptSweepKey, input);
+  }
+  async pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    return this.pruneTimedBucket(connectionReconnectIntentBucket, connectionReconnectIntentPurpose, connectionReconnectIntentSweepKey, input);
   }
   async get<T>(bucket: string, key: string): Promise<T | undefined> {
     await this.initialize();

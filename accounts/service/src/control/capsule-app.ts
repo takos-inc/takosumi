@@ -260,7 +260,12 @@ export async function readCapsuleAppSummaries(
   const batch = preloadedConfigs
     ? Promise.resolve({ value: preloadedConfigs, failed: false })
     : configs.getInstallConfigsByIds && capsules.length > 0
-    ? optional(async () => new Map((await configs.getInstallConfigsByIds!([...new Set(capsules.map((app) => app.installConfigId))])).map((row) => [row.id, row])))
+    ? optional(() =>
+        getInstallConfigsByIdsChunked(
+          configs.getInstallConfigsByIds!.bind(configs),
+          capsules.map((app) => app.installConfigId),
+        ),
+      )
     : undefined;
   return await Promise.all(capsules.map(async (capsule) => {
     const config = batch
@@ -281,6 +286,24 @@ export async function readCapsuleAppSummaries(
   }));
 }
 
+/** Keep SQL `IN (...)` parameter counts safely below Cloudflare D1's 100-param ceiling. */
+const D1_INSTALL_CONFIG_IN_CHUNK_SIZE = 40;
+/** Bound simultaneous per-app overview reads in live shell attention counts. */
+const LIVE_ATTENTION_CONCURRENCY = 8;
+
+async function getInstallConfigsByIdsChunked(
+  getInstallConfigsByIds: NonNullable<ControlPlaneOperations["capsules"]["getInstallConfigsByIds"]>,
+  ids: readonly string[],
+): Promise<Map<string, InstallConfig>> {
+  const unique = [...new Set(ids)];
+  const map = new Map<string, InstallConfig>();
+  for (let i = 0; i < unique.length; i += D1_INSTALL_CONFIG_IN_CHUNK_SIZE) {
+    const chunk = await getInstallConfigsByIds(unique.slice(i, i + D1_INSTALL_CONFIG_IN_CHUNK_SIZE));
+    for (const row of chunk) map.set(row.id, row);
+  }
+  return map;
+}
+
 /**
  * Live shell badge counts derived from the caller's actual app states and
  * pending approvals (plan runs waiting approval + incoming interface link
@@ -295,21 +318,32 @@ export async function readCapsuleAppLiveAttentionCounts(
   const configs = ctx.operations.capsules;
   const inventory = appReadInventory(ctx.operations, "workspace");
   const batch = configs.getInstallConfigsByIds
-    ? optional(async () => new Map((await configs.getInstallConfigsByIds!([...new Set(capsules.map((app) => app.installConfigId))])).map((row) => [row.id, row])))
+    ? optional(() =>
+        getInstallConfigsByIdsChunked(
+          configs.getInstallConfigsByIds!.bind(configs),
+          capsules.map((app) => app.installConfigId),
+        ),
+      )
     : undefined;
   let needsAttentionApps = 0;
   let pendingApprovals = 0;
-  await Promise.all(capsules.map(async (capsule) => {
-    const config = batch
-      ? batch.then((result) => ({ value: result.value?.get(capsule.installConfigId), failed: result.failed || !result.value?.has(capsule.installConfigId) }))
-      : optional(() => configs.getInstallConfig(capsule.installConfigId));
-    const { view } = await readAppOverview(ctx, capsule, now, config, inventory);
-    if (view.state === "needs_attention") needsAttentionApps += 1;
-    pendingApprovals += view.problems.filter((problem) => problem.code === "interface_link_approval_pending").length;
-    if (view.latestRun?.status === "waiting_approval" && view.progress.review?.runId === view.latestRun.id) {
-      pendingApprovals += 1;
-    }
-  }));
+  for (let i = 0; i < capsules.length; i += LIVE_ATTENTION_CONCURRENCY) {
+    const slice = capsules.slice(i, i + LIVE_ATTENTION_CONCURRENCY);
+    await Promise.all(slice.map(async (capsule) => {
+      const config = batch
+        ? batch.then((result) => ({
+            value: result.value?.get(capsule.installConfigId),
+            failed: result.failed || !result.value?.has(capsule.installConfigId),
+          }))
+        : optional(() => configs.getInstallConfig(capsule.installConfigId));
+      const { view } = await readAppOverview(ctx, capsule, now, config, inventory);
+      if (view.state === "needs_attention") needsAttentionApps += 1;
+      pendingApprovals += view.problems.filter((problem) => problem.code === "interface_link_approval_pending").length;
+      if (view.latestRun?.status === "waiting_approval" && view.progress.review?.runId === view.latestRun.id) {
+        pendingApprovals += 1;
+      }
+    }));
+  }
   return { needsAttentionApps, pendingApprovals };
 }
 

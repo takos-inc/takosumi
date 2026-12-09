@@ -1,4 +1,15 @@
-import { connectionOAuthAttemptBucket, connectionOAuthAttemptPurpose, connectionOAuthAttemptSweepKey, connectionOAuthAttemptSweepLimit, connectionOAuthAttemptSweepCheckpoint, type ConnectionOAuthAttemptSweepInput, type ConnectionOAuthAttemptSweepResult } from "./connection-oauth-attempt.ts";
+import {
+  connectionOAuthAttemptBucket,
+  connectionOAuthAttemptPurpose,
+  connectionOAuthAttemptSweepKey,
+  connectionOAuthAttemptSweepLimit,
+  connectionOAuthAttemptSweepCheckpoint,
+  connectionReconnectIntentBucket,
+  connectionReconnectIntentPurpose,
+  connectionReconnectIntentSweepKey,
+  type ConnectionOAuthAttemptSweepInput,
+  type ConnectionOAuthAttemptSweepResult,
+} from "./connection-oauth-attempt.ts";
 import { readReviewedRecoveryIssuerAvailabilityCheckpoint, consumeReviewedRecoveryIssuerAvailabilityCheckpoint } from "./reviewed-recovery-issuer-availability.ts";
 import type { ReviewedRecoveryApprovalMutation } from "./reviewed-recovery-state.ts";
 import { canonicalOwnerJson, ownerContextBucket, ownerReceiptBucket, reviewedApprovalBucket, reviewedApprovalCurrentBucket, reviewedApprovalRefBucket, reviewedApprovalRefKey } from "./owner-operation-evidence.ts";
@@ -52,42 +63,58 @@ export class MemoryIdentityRecordRepository
   implements IdentityRecordRepository
 {
   readonly records = new Map<string, unknown>();
-  readonly #connectionOAuthAttemptKeys: string[] = [];
-  private attemptKeyPosition(key: string): number {
-    let low = 0, high = this.#connectionOAuthAttemptKeys.length;
+  readonly #trackedBucketKeys = new Map<string, string[]>([
+    [connectionOAuthAttemptBucket, []],
+    [connectionReconnectIntentBucket, []],
+  ]);
+  private bucketKeyPosition(list: readonly string[], key: string): number {
+    let low = 0, high = list.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (this.#connectionOAuthAttemptKeys[middle]! < key) low = middle + 1;
+      if (list[middle]! < key) low = middle + 1;
       else high = middle;
     }
     return low;
   }
   private trackAttemptKey(bucket: string, key: string, present: boolean): void {
-    if (bucket !== connectionOAuthAttemptBucket) return;
-    const index = this.attemptKeyPosition(key);
-    const found = this.#connectionOAuthAttemptKeys[index] === key;
-    if (present && !found) this.#connectionOAuthAttemptKeys.splice(index, 0, key);
-    if (!present && found) this.#connectionOAuthAttemptKeys.splice(index, 1);
+    const list = this.#trackedBucketKeys.get(bucket);
+    if (!list) return;
+    const index = this.bucketKeyPosition(list, key);
+    const found = list[index] === key;
+    if (present && !found) list.splice(index, 0, key);
+    if (!present && found) list.splice(index, 1);
   }
-  async pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+  private pruneTimedBucket(
+    bucket: string,
+    purpose: string,
+    sweepKey: string,
+    input: ConnectionOAuthAttemptSweepInput,
+  ): ConnectionOAuthAttemptSweepResult {
     const limit = connectionOAuthAttemptSweepLimit(input);
-    const checkpointKey = this.key("maintenance_cursors", connectionOAuthAttemptSweepKey);
+    const checkpointKey = this.key("maintenance_cursors", sweepKey);
     const previous = connectionOAuthAttemptSweepCheckpoint(this.records.get(checkpointKey));
-    let start = this.attemptKeyPosition(previous.after);
-    if (this.#connectionOAuthAttemptKeys[start] === previous.after) start++;
-    const keys = this.#connectionOAuthAttemptKeys.slice(start, start + limit);
+    const list = this.#trackedBucketKeys.get(bucket) ?? [];
+    let start = this.bucketKeyPosition(list, previous.after);
+    if (list[start] === previous.after) start++;
+    const keys = list.slice(start, start + limit);
     let deleted = 0;
     for (const key of keys) {
-      const storageKey = this.key(connectionOAuthAttemptBucket, key);
+      const storageKey = this.key(bucket, key);
       const r = this.records.get(storageKey) as { purpose?: unknown; expiresAt?: number } | undefined;
-      if (r?.purpose === connectionOAuthAttemptPurpose && Number.isSafeInteger(r.expiresAt) && r.expiresAt! >= 0 && r.expiresAt! <= input.now) {
+      if (r?.purpose === purpose && Number.isSafeInteger(r.expiresAt) && r.expiresAt! >= 0 && r.expiresAt! <= input.now) {
         this.records.delete(storageKey);
-        this.trackAttemptKey(connectionOAuthAttemptBucket, key, false);
+        this.trackAttemptKey(bucket, key, false);
         deleted++;
-      } else if (!r) this.trackAttemptKey(connectionOAuthAttemptBucket, key, false);
+      } else if (!r) this.trackAttemptKey(bucket, key, false);
     }
     this.records.set(checkpointKey, { generation: previous.generation + 1, after: keys.length < limit ? "" : keys.at(-1)! });
     return { scanned: keys.length, deleted };
+  }
+  async pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    return this.pruneTimedBucket(connectionOAuthAttemptBucket, connectionOAuthAttemptPurpose, connectionOAuthAttemptSweepKey, input);
+  }
+  async pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    return this.pruneTimedBucket(connectionReconnectIntentBucket, connectionReconnectIntentPurpose, connectionReconnectIntentSweepKey, input);
   }
 
   constructor(

@@ -44,6 +44,56 @@ export function runApplyRequiresRecovery(
     run?.errorCode === "apply_output_projection_failed";
 }
 
+const NON_DISMISSIBLE_RUN_ERROR_CODES: ReadonlySet<string> = new Set([
+  "runner_mutation_indeterminate",
+  "apply_output_projection_failed",
+  "capsule_lifecycle_action_failed",
+]);
+
+/**
+ * True ONLY when a failed run was strictly read-only (`plan`, `destroy_plan`,
+ * or `drift_check`), did NOT report a non-dismissible honesty red-line error,
+ * and the app is still applied and healthy (never `error`, `uninstalled`,
+ * `destroyed`, `disabled`, or a `destroy_plan` during an active uninstall).
+ */
+export function runFailureShowsHealthyStillRunning(
+  run: { readonly type?: string; readonly status?: string; readonly errorCode?: string } | undefined,
+  capsule: {
+    readonly currentStateVersionId?: string;
+    readonly currentStateGeneration?: number;
+    readonly status?: string;
+    readonly uninstall?: { readonly phase?: string } | undefined;
+  } | undefined,
+): boolean {
+  if (!run || run.status !== "failed") return false;
+  if (run.type !== "plan" && run.type !== "destroy_plan" && run.type !== "drift_check") {
+    return false;
+  }
+  if (run.errorCode && NON_DISMISSIBLE_RUN_ERROR_CODES.has(run.errorCode)) {
+    return false;
+  }
+  if (!capsule) return false;
+  const applied =
+    Boolean(capsule.currentStateVersionId) ||
+    (typeof capsule.currentStateGeneration === "number" && capsule.currentStateGeneration > 0);
+  if (!applied) return false;
+  if (
+    capsule.status === "error" ||
+    capsule.status === "uninstalled" ||
+    capsule.status === "destroyed" ||
+    capsule.status === "disabled"
+  ) {
+    return false;
+  }
+  if (
+    run.type === "destroy_plan" &&
+    (capsule.uninstall?.phase === "scheduled" || capsule.uninstall?.phase === "destroying")
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /** Friendly failure hint for a run summary — never the raw error code. */
 export function runFailureHint(errorCode: string | undefined): string {
   const key = errorCode ? KNOWN_RUN_ERROR_HINTS[errorCode] : undefined;
