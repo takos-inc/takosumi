@@ -48,7 +48,10 @@ import {
   stateVersionReadinessAfterApply,
   type StateVersionReadiness,
 } from "../../lib/capsules-ui.ts";
-import { installRunNeedsFallbackRead } from "./install-run-polling.ts";
+import {
+  attachInstallRunLogPolling,
+  installRunNeedsFallbackRead,
+} from "./install-run-polling.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { recoverApplyRun } from "../../lib/apply-run-recovery.ts";
 
@@ -431,17 +434,12 @@ export default function InstallExecution(props: Props) {
     },
   );
   const logLatest = createLastGoodValue(logs, (value) => ownsRead(value.scope));
-  createEffect(() => {
-    const status = runLatest()?.status;
-    if (!logsOpen()) return;
-    if (status && isTerminalRunStatus(status)) {
-      if (!logs.loading) void refetchLogs();
-      return;
-    }
-    const timer = setInterval(() => {
-      if (!logs.loading) void refetchLogs();
-    }, 2_000);
-    onCleanup(() => clearInterval(timer));
+  attachInstallRunLogPolling({
+    runId,
+    status: () => runLatest()?.status,
+    logsOpen,
+    isLoading: () => logs.loading,
+    refetchLogs,
   });
   const [approving, setApproving] = createSignal(false);
   const [confirmed, setConfirmed] = createSignal(false);

@@ -393,7 +393,7 @@ export class RunQueryService {
         return {
           workspaceId,
           status: run.row.status,
-          ...(run.kind === "plan" && run.row.runnerProfileId
+          ...(run.row.runnerProfileId
             ? { runnerProfileId: run.row.runnerProfileId }
             : {}),
           diagnostics: run.row.diagnostics ?? [],

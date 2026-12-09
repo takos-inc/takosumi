@@ -13,6 +13,8 @@ const MAX_ACTIVE_RUNS = 32;
 const MAX_LINES_PER_RUN = 200;
 const HEAD_LINES_RETAINED = 20;
 const MAX_LINE_CHARS = 240;
+const MAX_RAW_LINE_CHARS = 512;
+const MAX_PRE_STRIP_LINE_CHARS = 4096;
 const MAX_TOTAL_BYTES_PER_RUN = 16 * 1024;
 
 // ANSI CSI escape sequences (defensive even when `-no-color` is passed).
@@ -25,7 +27,7 @@ const SAFE_OPENTOFU_PROGRESS_PATTERNS: readonly RegExp[] = [
   /^Initializing (?:the backend|provider plugins)\.{3}$/u,
   /^- (?:Finding|Installing|Installed|Using previously-installed|Reusing previous version of) [A-Za-z0-9_./-]+(?: [A-Za-z0-9_.v:+-]+){0,6}\.{0,3}$/u,
   /^OpenTofu has been successfully initialized!$/u,
-  /^[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_."':/-]+\])?(?:\.[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_."':/-]+\])?)*: (?:Refreshing state\.{3}|Reading\.{3}|Read complete after [0-9a-zA-Z.]+|Creating\.{3}|Still creating\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Creation complete after [0-9a-zA-Z.]+|Modifying\.{3}|Still modifying\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Modifications complete after [0-9a-zA-Z.]+|Destroying\.{3}|Still destroying\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Destruction complete after [0-9a-zA-Z.]+)$/u,
+  /^[A-Za-z0-9_-]+(?:\[[A-Za-z0-9_."':/-]+\])?(?:\.[A-Za-z0-9_-]+(?:\[[A-Za-z0-9_."':/-]+\])?)*: (?:Refreshing state\.{3}|Reading\.{3}|Read complete after [0-9a-zA-Z.]+|Creating\.{3}|Still creating\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Creation complete after [0-9a-zA-Z.]+|Modifying\.{3}|Still modifying\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Modifications complete after [0-9a-zA-Z.]+|Destroying\.{3}|Still destroying\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Destruction complete after [0-9a-zA-Z.]+)$/u,
   /^Plan: \d+ to add, \d+ to change, \d+ to destroy\.$/u,
   /^No changes\. Your infrastructure matches the configuration\.$/u,
   /^(?:Apply|Destroy) complete! Resources: \d+ added, \d+ changed, \d+ destroyed\.$/u,
@@ -46,15 +48,25 @@ export function sanitizeOpenTofuProgressLine(
   rawLine: string,
   redactionValues: readonly string[] = [],
 ): string | undefined {
-  if (typeof rawLine !== "string" || rawLine.length === 0) return undefined;
+  if (
+    typeof rawLine !== "string" ||
+    rawLine.length === 0 ||
+    rawLine.length > MAX_PRE_STRIP_LINE_CHARS
+  ) {
+    return undefined;
+  }
   const stripped = rawLine
     .replace(ANSI_ESCAPE_RE, "")
     .replace(/\r/gu, "")
     .replace(RESOURCE_ID_BRACKET_RE, "")
     .trim();
-  if (stripped.length === 0) return undefined;
+  if (stripped.length === 0 || stripped.length > MAX_RAW_LINE_CHARS) {
+    return undefined;
+  }
   const redacted = redactRunnerOutput(stripped, redactionValues).trim();
-  if (redacted.length === 0) return undefined;
+  if (redacted.length === 0 || redacted.length > MAX_RAW_LINE_CHARS) {
+    return undefined;
+  }
   if (!SAFE_OPENTOFU_PROGRESS_PATTERNS.some((pattern) => pattern.test(redacted))) {
     return undefined;
   }

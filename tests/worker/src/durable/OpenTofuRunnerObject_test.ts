@@ -9248,3 +9248,75 @@ test("OpenTofu runner GET /runs/:id/progress returns empty lines when idle witho
   assert.equal(started, 0);
   assert.equal(containerCalls, 0);
 });
+
+test("OpenTofu runner GET /runs/:id/progress rejects mismatched runIds and returns live progress for the active run", async () => {
+  let releaseRun!: () => void;
+  const runBlocked = new Promise<void>((resolve) => {
+    releaseRun = resolve;
+  });
+  let enteredContainerRun!: () => void;
+  const containerRunEntered = new Promise<void>((resolve) => {
+    enteredContainerRun = resolve;
+  });
+  const runner = runnerWithContainer(
+    new FakeR2Bucket(),
+    {
+      async containerFetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/runs/plan_active_iso/progress" && request.method === "GET") {
+          return Response.json({
+            runId: "plan_active_iso",
+            lines: ["Running OpenTofu plan...", "edge_worker.app: Refreshing state..."],
+          });
+        }
+        enteredContainerRun();
+        await runBlocked;
+        return Response.json({ exitCode: 0, stdout: "", stderr: "" });
+      },
+    },
+    {
+      startAndWaitForPorts: async () => {},
+      healthFetch: async () => Response.json({ status: "ok" }),
+    },
+  );
+  const inFlight = runner.fetch(
+    new Request("http://runner/runs/plan_active_iso", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        action: "plan",
+        runId: "plan_active_iso",
+        request: {},
+      }),
+    }),
+  );
+  await containerRunEntered;
+
+  // Different runId on the same DO MUST NOT observe the active run's progress.
+  const mismatchRes = await runner.fetch(
+    new Request("http://runner/runs/plan_unrelated_other/progress", {
+      method: "GET",
+    }),
+  );
+  assert.equal(mismatchRes.status, 200);
+  assert.deepEqual(await mismatchRes.json(), {
+    runId: "plan_unrelated_other",
+    lines: [],
+  });
+
+  // Matching runId receives the active container progress lines.
+  const matchRes = await runner.fetch(
+    new Request("http://runner/runs/plan_active_iso/progress", {
+      method: "GET",
+    }),
+  );
+  assert.equal(matchRes.status, 200);
+  assert.deepEqual(await matchRes.json(), {
+    runId: "plan_active_iso",
+    lines: ["Running OpenTofu plan...", "edge_worker.app: Refreshing state..."],
+  });
+
+  releaseRun();
+  const completed = await inFlight;
+  assert.equal(completed.status, 200);
+});

@@ -791,6 +791,7 @@ const createOpenTofuRunnerObjectClass = (
   readonly #activeReleasePreparations = new Set<string>();
   #activeProgressRun?: {
     readonly request: Request;
+    readonly publicRunId: string;
     readonly containerRunId: string;
     readonly action: string;
     phase: string;
@@ -1074,7 +1075,11 @@ const createOpenTofuRunnerObjectClass = (
     if (progressMatch && request.method === "GET") {
       const requestedRunId = decodeURIComponent(progressMatch[1]!);
       const active = this.#activeProgressRun;
-      if (!active) {
+      if (
+        !active ||
+        (requestedRunId !== active.publicRunId &&
+          requestedRunId !== active.containerRunId)
+      ) {
         return Response.json({ runId: requestedRunId, lines: [] });
       }
       if (!active.containerDispatched) {
@@ -2832,6 +2837,7 @@ const createOpenTofuRunnerObjectClass = (
     }
     this.#activeProgressRun = {
       request,
+      publicRunId: applyRunId ?? runId,
       containerRunId: runId,
       action: envelope.action ?? "run",
       phase: "Preparing OpenTofu workspace...",

@@ -18,13 +18,16 @@ if (Bun.env.TAKOSUMI_RUN_STREAM_TEST_CLIENT !== "1") {
       child.exited, new Response(child.stderr).text(),
     ]);
     expect({ code, stderr }).toMatchObject({ code: 0 });
-    expect(stderr).toContain("4 pass");
+    expect(stderr).toContain("5 pass");
   });
 } else {
   const { createMemo, createRoot, createSignal, onCleanup } = await import(
     resolve(import.meta.dir, "../../../../../dashboard/node_modules/solid-js/dist/solid.js")
   );
   const { observeRun } = await import("../../../../../dashboard/src/views/runs/run-observation.ts");
+  const { attachInstallRunLogPolling } = await import(
+    "../../../../../dashboard/src/views/new/install-run-polling.ts"
+  );
 
   class RecordingEventSource extends EventTarget {
     onopen?: () => void;
@@ -245,6 +248,87 @@ if (Bun.env.TAKOSUMI_RUN_STREAM_TEST_CLIENT !== "1") {
       globalThis.clearTimeout = originalClearTimeout;
       if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
       else Reflect.deleteProperty(globalThis, "document");
+    }
+  });
+
+  test("[P0-2] attachInstallRunLogPolling triggers at most one final refetch on terminal status and gates active ticks on visibility", () => {
+    const originalSetInterval = globalThis.setInterval;
+    const originalClearInterval = globalThis.clearInterval;
+    const intervals = new Map<number, () => void>();
+    let nextIntervalId = 1;
+    globalThis.setInterval = ((fn: () => void) => {
+      const id = nextIntervalId++;
+      intervals.set(id, fn);
+      return id as unknown as ReturnType<typeof setInterval>;
+    }) as typeof setInterval;
+    globalThis.clearInterval = ((id: unknown) => {
+      intervals.delete(Number(id));
+    }) as typeof clearInterval;
+
+    try {
+      let visible = true;
+      let refetchCount = 0;
+      const ctrl = createRoot((dispose) => {
+        const [runId, setRunId] = createSignal("plan_1");
+        const [status, setStatus] = createSignal<Run["status"] | undefined>("running");
+        const [logsOpen, setLogsOpen] = createSignal(true);
+        const [loading, setLoading] = createSignal(false);
+
+        attachInstallRunLogPolling({
+          runId,
+          status,
+          logsOpen,
+          isLoading: loading,
+          isVisible: () => visible,
+          refetchLogs: () => {
+            refetchCount += 1;
+            // Simulate Solid createResource loading true -> false round-trip!
+            setLoading(true);
+            setLoading(false);
+          },
+        });
+        return { setRunId, setStatus, setLogsOpen, setLoading, dispose };
+      });
+      try {
+        // Active interval fires when visible, skips when hidden.
+        expect(intervals.size).toBe(1);
+        for (const tick of intervals.values()) tick();
+        expect(refetchCount).toBe(1);
+        visible = false;
+        for (const tick of intervals.values()) tick();
+        expect(refetchCount).toBe(1);
+        visible = true;
+
+        // Transition to terminal triggers EXACTLY 1 final refetch and clears interval —
+        // even though refetchLogs flips loading true -> false synchronously (no infinite loop!).
+        ctrl.setStatus("succeeded");
+        expect(intervals.size).toBe(0);
+        expect(refetchCount).toBe(2);
+
+        // Subsequent loading flips or redundant status writes must NOT trigger additional refetches.
+        ctrl.setLoading(true);
+        ctrl.setLoading(false);
+        ctrl.setLoading(true);
+        ctrl.setLoading(false);
+        expect(refetchCount).toBe(2);
+
+        // Opening fresh on a new already-terminal run whose initial resource load is in-flight
+        // must NOT fire a duplicate refetch.
+        ctrl.setLogsOpen(false);
+        ctrl.setRunId("plan_2");
+        ctrl.setStatus("failed");
+        ctrl.setLoading(true);
+        ctrl.setLogsOpen(true);
+        expect(refetchCount).toBe(2);
+        ctrl.setLoading(false);
+        expect(refetchCount).toBe(2);
+      } finally {
+        ctrl.dispose();
+        expect(intervals.size).toBe(0);
+      }
+    } finally {
+      globalThis.setInterval = originalSetInterval;
+      globalThis.clearInterval = originalClearInterval;
     }
   });
 }

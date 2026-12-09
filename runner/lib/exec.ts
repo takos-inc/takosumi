@@ -217,20 +217,54 @@ export async function runCommand(
     readers.add(reader);
     const decoder = new TextDecoder();
     const parts: string[] = [];
+    const MAX_ON_LINE_CHARS = 4096;
     let pendingLine = "";
+    let dropPendingLine = false;
+    const notifyLine = (line: string) => {
+      if (!onLine || line.length === 0 || line.length > MAX_ON_LINE_CHARS) return;
+      try {
+        onLine(streamName, line);
+      } catch {
+        // Progress observation must never interrupt command execution.
+      }
+    };
     const emitLines = (chunkText: string, flush: boolean) => {
       if (!onLine) return;
-      pendingLine += chunkText;
-      const lines = pendingLine.split(/\r?\n/u);
-      pendingLine = flush ? "" : (lines.pop() ?? "");
-      for (const line of lines) {
-        if (line.length > 0) {
-          try {
-            onLine(streamName, line);
-          } catch {
-            // Progress observation must never interrupt command execution.
+      const segments = chunkText.split(/\r?\n/u);
+      if (segments.length === 1) {
+        const segment = segments[0] ?? "";
+        if (!dropPendingLine) {
+          if (pendingLine.length + segment.length > MAX_ON_LINE_CHARS) {
+            pendingLine = "";
+            dropPendingLine = true;
+          } else {
+            pendingLine += segment;
           }
         }
+        if (flush) {
+          if (!dropPendingLine) notifyLine(pendingLine);
+          pendingLine = "";
+          dropPendingLine = false;
+        }
+        return;
+      }
+      // First segment finishes the buffered pending line.
+      const first = segments[0] ?? "";
+      if (!dropPendingLine && pendingLine.length + first.length <= MAX_ON_LINE_CHARS) {
+        notifyLine(pendingLine + first);
+      }
+      pendingLine = "";
+      dropPendingLine = false;
+      for (let i = 1; i < segments.length - 1; i += 1) {
+        notifyLine(segments[i] ?? "");
+      }
+      const last = segments[segments.length - 1] ?? "";
+      if (flush) {
+        notifyLine(last);
+      } else if (last.length > MAX_ON_LINE_CHARS) {
+        dropPendingLine = true;
+      } else {
+        pendingLine = last;
       }
     };
     try {

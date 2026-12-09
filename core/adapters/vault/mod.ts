@@ -2230,6 +2230,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
     if (
       !refresher ||
       connection.status !== "verified" ||
+      connection.scope === "operator" ||
       this.#operatorProviderConnections.has(connection.id) ||
       !observed.secretBlob
     ) {
@@ -2257,22 +2258,30 @@ export class StaticSecretConnectionVault implements ConnectionVault {
     const installedRecipe = connection.credentialRecipe
       ? this.#credentialRecipeResolver(connection.credentialRecipe.id)
       : undefined;
-    const allowedEnvNames = new Set<string>([
-      ...connection.envNames,
-      ...(installedRecipe?.envNames ?? []),
-    ]);
+    // Only direct-login connections may introduce previously absent recipe env
+    // keys (e.g. recovering a missing settlement allowance). Manual token
+    // connections may only refresh env keys already present on the connection
+    // so pinned `connection.envNames` and `resolvedProviderBindingsDigest` stay intact.
+    const canAddDeclaredRecipeEnv =
+      connection.credentialRecipe?.authMode === "direct_login";
+    const allowedEnvNames = new Set<string>(
+      canAddDeclaredRecipeEnv
+        ? [...connection.envNames, ...(installedRecipe?.envNames ?? [])]
+        : [...connection.envNames],
+    );
     for (const [key, value] of Object.entries(updatedEnv)) {
       if (typeof value !== "string" || !allowedEnvNames.has(key)) {
         return { ...observed, connection };
       }
     }
+    let committed = false;
+    let replacement: ProviderConnection | undefined;
+    let replacementSecretBlob: StoredSecretBlob | undefined;
     try {
       const originalBlob = observed.secretBlob;
       const sourceVersion = secretEnvelopeVersionForBlob(originalBlob);
       const targetVersion =
-        connection.scope === "operator" || connection.ownerAccountId
-          ? 3
-          : sourceVersion;
+        connection.ownerAccountId ? 3 : sourceVersion;
       const targetPartition = secretPartitionForConnection(connection);
       const targetAad = connectionEnvelopeAad(connection, targetVersion);
       const targetOwnerAccountId =
@@ -2293,7 +2302,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
         targetAad,
       );
       const nowIso = this.#now().toISOString();
-      const replacementSecretBlob = {
+      replacementSecretBlob = {
         ...makeStoredSecretBlob({
           connectionId: connection.id,
           workspaceId: connection.workspaceId,
@@ -2308,7 +2317,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
         id: originalBlob.id,
         rotatedAt: nowIso,
       };
-      const replacement: ProviderConnection = {
+      replacement = {
         ...connection,
         ...(envNamesChanged
           ? {
@@ -2325,7 +2334,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
           : {}),
         updatedAt: nowIso,
       };
-      const committed = await this.#store.commitConnectionTestResult({
+      committed = await this.#store.commitConnectionTestResult({
         expectedConnection: connection,
         expectedSecretBlob: originalBlob,
         replacement,
@@ -2333,31 +2342,38 @@ export class StaticSecretConnectionVault implements ConnectionVault {
         expectedWorkspaceManagementAuthority: capturedAuthority,
         actorAuthority,
       });
-      if (committed) {
-        return {
-          connection: replacement,
-          secretBlob: replacementSecretBlob,
-          material: { env: updatedEnv, files: observed.material.files },
-        };
-      }
-      // Another concurrent Run may have committed the refreshed material first;
-      // re-read the persisted row so downstream lease admission sees it cleanly.
-      const current = await this.#connectionById(connection.id);
-      if (
-        current &&
-        current.status === "verified" &&
-        current.workspaceId === connection.workspaceId &&
-        current.provider === connection.provider
-      ) {
-        const refreshedObserved =
-          await this.#observeProviderMaterialForConnection(current);
-        return { ...refreshedObserved, connection: current };
-      }
     } catch {
-      // Fail soft: return the newly obtained env in-memory if safe, or fall back
-      // to the previously stored material when persistence fails unexpectedly.
+      // Transient crypto/authority preparation failure before CAS: fail soft
+      // to previously observed verified material.
+      return { ...observed, connection };
     }
-    return { ...observed, connection };
+    if (committed && replacement && replacementSecretBlob) {
+      return {
+        connection: replacement,
+        secretBlob: replacementSecretBlob,
+        material: { env: updatedEnv, files: observed.material.files },
+      };
+    }
+    // CAS returned false: either another concurrent Run persisted refreshed
+    // material first OR the connection was revoked/deleted/mutated mid-refresh.
+    // Re-read and verify full ownership/identity; NEVER fall back to stale
+    // pre-refresh credentials on revocation or mutation!
+    const current = await this.#connectionById(connection.id);
+    if (
+      current &&
+      current.status === "verified" &&
+      current.workspaceId === connection.workspaceId &&
+      current.scope === connection.scope &&
+      current.ownerAccountId === connection.ownerAccountId &&
+      current.provider === connection.provider &&
+      JSON.stringify(current.credentialRecipe) ===
+        JSON.stringify(connection.credentialRecipe)
+    ) {
+      const refreshedObserved =
+        await this.#observeProviderMaterialForConnection(current);
+      return { ...refreshedObserved, connection: current };
+    }
+    throw connectionVerificationRaceError();
   }
 
   async #observeStoredProviderMaterial(connection: ProviderConnection): Promise<ObservedProviderSecretMaterial> {

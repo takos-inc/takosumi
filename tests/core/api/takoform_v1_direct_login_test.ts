@@ -1666,7 +1666,9 @@ describe("Takoform v1 Direct Login service", () => {
           env,
           presets: [preset],
           ...names,
-          fetchImpl: (i, init) => fetch(i, init),
+          allowCreateWhenMissing:
+            recipe.authMode === TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
+          fetchImpl: fetch,
           now: () => now.getTime(),
         });
         return result.refreshed ? result.env : undefined;
@@ -1747,5 +1749,214 @@ describe("Takoform v1 Direct Login service", () => {
     expect(failSoftRes.refreshed).toBe(false);
     expect(failSoftRes.reason).toBe("unreachable");
     expect(failSoftRes.env.TAKOFORM_ALLOWANCE_ID).toBe("alw_dec_old");
+
+    // 5. [P1-1] Manual token connection WITHOUT TAKOFORM_ALLOWANCE_ID is left untouched
+    // (zero Host calls, zero unexpected billing, zero envNames mutation), while a
+    // direct_login connection with allowCreateWhenMissing=true creates a fresh allowance.
+    let manualTokenFetchCalls = 0;
+    const manualNoAllowanceRes = await refreshTakoformV1ConnectionAllowanceIfNeeded({
+      ...envNames,
+      env: {
+        TAKOFORM_ENDPOINT: HOST_ORIGIN,
+        TAKOFORM_TOKEN: "tf_tok_manual",
+      },
+      presets: [preset],
+      allowCreateWhenMissing: false,
+      now: () => janNowMs,
+      fetchImpl: async () => {
+        manualTokenFetchCalls += 1;
+        throw new Error("must not call Host for manual token without allowance");
+      },
+    });
+    expect(manualNoAllowanceRes.refreshed).toBe(false);
+    expect(manualNoAllowanceRes.reason).toBe("unchanged");
+    expect(manualNoAllowanceRes.env).toEqual({
+      TAKOFORM_ENDPOINT: HOST_ORIGIN,
+      TAKOFORM_TOKEN: "tf_tok_manual",
+    });
+    expect(manualTokenFetchCalls).toBe(0);
+
+    // Manual token connection that ALREADY has an expired TAKOFORM_ALLOWANCE_ID refreshes cleanly in-place.
+    const manualWithExpiredRes = await refreshTakoformV1ConnectionAllowanceIfNeeded({
+      ...envNames,
+      env: {
+        TAKOFORM_ENDPOINT: HOST_ORIGIN,
+        TAKOFORM_TOKEN: "tf_tok_manual_with_alw",
+        TAKOFORM_ALLOWANCE_ID: "alw_dec_expired",
+      },
+      presets: [preset],
+      allowCreateWhenMissing: false,
+      now: () => janNowMs,
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === `${HOST_ORIGIN}/.well-known/takoform`) {
+          return jsonResponse(baseDiscovery());
+        }
+        if (url === `${HOST_ORIGIN}/v1/allowances/alw_dec_expired` && method === "GET") {
+          return jsonResponse({
+            id: "alw_dec_expired",
+            status: "expired",
+            method: "prepaid_credit",
+            asset: "USD",
+            maxAmount: "1.50",
+            availableAmount: "0.00",
+          });
+        }
+        if (url === `${HOST_ORIGIN}/v1/billing/summary`) {
+          return jsonResponse({ periodEnd: "2027-02-01T00:00:00.000Z" });
+        }
+        if (url === `${HOST_ORIGIN}/v1/allowances?status=active` && method === "GET") {
+          return jsonResponse({
+            items: [
+              {
+                id: "alw_jan_manual_reused",
+                status: "active",
+                method: "prepaid_credit",
+                asset: "USD",
+                maxAmount: "1.50",
+                availableAmount: "1.50",
+                windowSeconds: 2678400,
+                windowExpiresAt: "2027-01-31T23:59:00.000Z",
+              },
+            ],
+          });
+        }
+        throw new Error(`unexpected fetch: ${method} ${url}`);
+      },
+    });
+    expect(manualWithExpiredRes.refreshed).toBe(true);
+    expect(manualWithExpiredRes.allowanceId).toBe("alw_jan_manual_reused");
+    expect(Object.keys(manualWithExpiredRes.env).sort()).toEqual([
+      "TAKOFORM_ALLOWANCE_ID",
+      "TAKOFORM_ENDPOINT",
+      "TAKOFORM_TOKEN",
+    ]);
+
+    // Direct login connection missing TAKOFORM_ALLOWANCE_ID recovers cleanly when allowCreateWhenMissing=true.
+    const directMissingRes = await refreshTakoformV1ConnectionAllowanceIfNeeded({
+      ...envNames,
+      env: {
+        TAKOFORM_ENDPOINT: HOST_ORIGIN,
+        TAKOFORM_TOKEN: "tf_tok_direct_missing",
+      },
+      presets: [preset],
+      allowCreateWhenMissing: true,
+      now: () => janNowMs,
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === `${HOST_ORIGIN}/.well-known/takoform`) {
+          return jsonResponse(baseDiscovery());
+        }
+        if (url === `${HOST_ORIGIN}/v1/billing/summary`) {
+          return jsonResponse({ periodEnd: "2027-02-01T00:00:00.000Z" });
+        }
+        if (url === `${HOST_ORIGIN}/v1/allowances?status=active` && method === "GET") {
+          return jsonResponse({ items: [] });
+        }
+        if (url === `${HOST_ORIGIN}/v1/allowances` && method === "POST") {
+          return jsonResponse({ id: "alw_recovered_dl", status: "active" }, 201);
+        }
+        throw new Error(`unexpected fetch: ${method} ${url}`);
+      },
+    });
+    expect(directMissingRes.refreshed).toBe(true);
+    expect(directMissingRes.allowanceId).toBe("alw_recovered_dl");
+    expect(directMissingRes.env.TAKOFORM_ALLOWANCE_ID).toBe("alw_recovered_dl");
+
+    // 6. [P0-3] Concurrent revocation during allowance refresh MUST fail closed with
+    // connectionVerificationRaceError instead of minting stale pre-revocation credentials,
+    // AND D1-persisted scope="operator" connections MUST NEVER be passed to bestEffortMaterialRefresher.
+    const raceStore = new InMemoryOpenTofuControlStore();
+    await raceStore.putWorkspace({
+      id: "ws_race",
+      handle: "race",
+      name: "race",
+      type: "personal",
+      ownerUserId: "tsub_race",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    });
+    let operatorRefresherCalls = 0;
+    const raceVault = new StaticSecretConnectionVault({
+      store: raceStore,
+      crypto: cryptoBoundary,
+      now: () => new Date(janNowMs),
+      credentialRecipeResolver: (id) => recipeById.get(id),
+      bestEffortMaterialRefresher: async ({ connection: target, env }) => {
+        if (target.scope === "operator") {
+          operatorRefresherCalls += 1;
+          return { ...env, TAKOFORM_ALLOWANCE_ID: "alw_should_never_happen" };
+        }
+        // Simulate concurrent revocation mid-refresh before Vault commits CAS!
+        await raceVault.revoke(target.id, undefined, "tsub_race");
+        return { ...env, TAKOFORM_ALLOWANCE_ID: "alw_after_revocation" };
+      },
+    });
+    const revokingConn = await raceVault.register(
+      {
+        scope: "personal",
+        ownerAccountId: "tsub_race",
+        provider: "registry.opentofu.org/takos-inc/edge",
+        credentialRecipe: {
+          id: "takoform-v1",
+          authMode: "direct_login",
+          secretPartition: "provider-credentials",
+        },
+        displayName: "Revoking Conn",
+        values: {
+          TAKOFORM_ENDPOINT: HOST_ORIGIN,
+          TAKOFORM_TOKEN: "tf_tok_revoking",
+          TAKOFORM_ALLOWANCE_ID: "alw_dec_old",
+        },
+      },
+      undefined,
+      "tsub_race",
+    );
+    await raceVault.test(revokingConn.id, undefined, "tsub_race");
+
+    await expect(
+      raceVault.mintForCapsuleProviderBindings(
+        "ws_race",
+        [
+          {
+            provider: "registry.opentofu.org/takos-inc/edge",
+            connectionId: revokingConn.id,
+          },
+        ],
+        { phase: "plan" },
+      ),
+    ).rejects.toThrow(/connection changed while credential verification was in progress/u);
+
+    // Operator-scoped D1 connection is skipped by bestEffortMaterialRefresher completely.
+    const operatorConn = await raceVault.register(
+      {
+        scope: "operator",
+        provider: "registry.opentofu.org/takos-inc/edge",
+        credentialRecipe: {
+          id: "takoform-v1",
+          authMode: "direct_login",
+          secretPartition: "provider-credentials",
+        },
+        displayName: "Operator Conn",
+        values: {
+          TAKOFORM_ENDPOINT: HOST_ORIGIN,
+          TAKOFORM_TOKEN: "tf_tok_operator",
+          TAKOFORM_ALLOWANCE_ID: "alw_operator_fixed",
+        },
+      },
+      undefined,
+      null,
+    );
+    await raceVault.test(operatorConn.id, undefined, null);
+    // Re-testing the now-verified D1-persisted scope="operator" connection enters
+    // #renewProviderMaterial -> #applyBestEffortMaterialRefresh and MUST skip the refresher!
+    const retest = await raceVault.test(operatorConn.id, undefined, null);
+    expect(retest.status).toBe("verified");
+    expect(operatorRefresherCalls).toBe(0);
+    const persistedOperator = await raceStore.getConnection(operatorConn.id);
+    expect(persistedOperator?.scope).toBe("operator");
+    expect(persistedOperator?.status).toBe("verified");
   });
 });

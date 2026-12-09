@@ -17,6 +17,7 @@ import {
   parseTakoformV1PresetHosts,
   refreshTakoformV1ConnectionAllowanceIfNeeded,
   resolveTakoformV1EnvNamesForRecipe,
+  TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
   TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID,
   TAKOFORM_V1_PRESET_HOSTS_ENV,
   type TakoformV1DirectLoginService,
@@ -1337,6 +1338,9 @@ export async function createTakosumiService(
               endpointEnvName: names.endpointEnvName,
               tokenEnvName: names.tokenEnvName,
               allowanceEnvName: names.allowanceEnvName,
+              allowCreateWhenMissing:
+                recipe.authMode === TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
+              fetchImpl: fetch,
               now: () => now.getTime(),
             });
             return refreshed.refreshed ? refreshed.env : undefined;

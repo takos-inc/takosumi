@@ -1648,6 +1648,8 @@ function workerElapsedTimingDetailFromContainerResult(
 
 const CONTAINER_PROGRESS_ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/gu;
 const CONTAINER_PROGRESS_ID_RE = /\s+\[id=[^\]]*\]/gu;
+const MAX_CONTAINER_PROGRESS_PRE_STRIP_CHARS = 4096;
+const MAX_CONTAINER_PROGRESS_LINE_CHARS = 512;
 const CONTAINER_SAFE_PROGRESS_PATTERNS: readonly RegExp[] = [
   /^Preparing OpenTofu workspace\.{3}$/u,
   /^Starting OpenTofu runner container\.{3}$/u,
@@ -1657,24 +1659,30 @@ const CONTAINER_SAFE_PROGRESS_PATTERNS: readonly RegExp[] = [
   /^Initializing (?:the backend|provider plugins)\.{3}$/u,
   /^- (?:Finding|Installing|Installed|Using previously-installed|Reusing previous version of) [A-Za-z0-9_./-]+(?: [A-Za-z0-9_.v:+-]+){0,6}\.{0,3}$/u,
   /^OpenTofu has been successfully initialized!$/u,
-  /^[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_."':/-]+\])?(?:\.[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_."':/-]+\])?)*: (?:Refreshing state\.{3}|Reading\.{3}|Read complete after [0-9a-zA-Z.]+|Creating\.{3}|Still creating\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Creation complete after [0-9a-zA-Z.]+|Modifying\.{3}|Still modifying\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Modifications complete after [0-9a-zA-Z.]+|Destroying\.{3}|Still destroying\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Destruction complete after [0-9a-zA-Z.]+)$/u,
+  /^[A-Za-z0-9_-]+(?:\[[A-Za-z0-9_."':/-]+\])?(?:\.[A-Za-z0-9_-]+(?:\[[A-Za-z0-9_."':/-]+\])?)*: (?:Refreshing state\.{3}|Reading\.{3}|Read complete after [0-9a-zA-Z.]+|Creating\.{3}|Still creating\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Creation complete after [0-9a-zA-Z.]+|Modifying\.{3}|Still modifying\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Modifications complete after [0-9a-zA-Z.]+|Destroying\.{3}|Still destroying\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Destruction complete after [0-9a-zA-Z.]+)$/u,
   /^Plan: \d+ to add, \d+ to change, \d+ to destroy\.$/u,
   /^No changes\. Your infrastructure matches the configuration\.$/u,
   /^(?:Apply|Destroy) complete! Resources: \d+ added, \d+ changed, \d+ destroyed\.$/u,
 ];
 
-function sanitizeContainerProgressLines(
+export function sanitizeContainerProgressLines(
   rawLines: readonly unknown[],
 ): readonly string[] {
   const out: string[] = [];
   for (const item of rawLines) {
-    if (typeof item !== "string") continue;
+    if (
+      typeof item !== "string" ||
+      item.length === 0 ||
+      item.length > MAX_CONTAINER_PROGRESS_PRE_STRIP_CHARS
+    ) {
+      continue;
+    }
     const cleaned = item
       .replace(CONTAINER_PROGRESS_ANSI_RE, "")
       .replace(/\r/gu, "")
       .replace(CONTAINER_PROGRESS_ID_RE, "")
       .trim();
-    if (!cleaned) continue;
+    if (!cleaned || cleaned.length > MAX_CONTAINER_PROGRESS_LINE_CHARS) continue;
     if (!CONTAINER_SAFE_PROGRESS_PATTERNS.some((pattern) => pattern.test(cleaned))) {
       continue;
     }
