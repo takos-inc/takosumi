@@ -21,6 +21,7 @@ import {
   type ContainerRequestFetcher,
   localOpenTofuRunnerProxyUrl,
   LocalSubstrateOpenTofuRunnerProxyObject,
+  minRunnerDispatchBudgetMs,
   OpenTofuRunnerObject,
   proxyLocalOpenTofuRunnerRequest,
 } from "../../../../worker/src/durable/OpenTofuRunnerObject.ts";
@@ -1923,6 +1924,123 @@ test("OpenTofu runner Durable Object forwards a release command's budget and ref
   assert.equal(budgets.length, 1);
   const budget = Number(budgets[0]);
   assert.ok(budget > 3 * 60_000 && budget <= 4 * 60_000, String(budget));
+});
+
+test("OpenTofu runner Durable Object scales dispatch budget floor for TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS and inspection actions", async () => {
+  // 1. Unit contract checks across quota and unset modes.
+  assert.equal(minRunnerDispatchBudgetMs("plan", undefined), 5 * 60_000);
+  assert.equal(minRunnerDispatchBudgetMs("apply", undefined), 5 * 60_000);
+  assert.equal(minRunnerDispatchBudgetMs("destroy", undefined), 5 * 60_000);
+  assert.equal(minRunnerDispatchBudgetMs("backup", undefined), 5 * 60_000);
+  assert.equal(minRunnerDispatchBudgetMs("release", undefined), 60_000);
+  assert.equal(minRunnerDispatchBudgetMs("compatibility_check", undefined), 15_000);
+  assert.equal(minRunnerDispatchBudgetMs("compatibility_check_mirror_only", undefined), 15_000);
+  assert.equal(minRunnerDispatchBudgetMs("source_sync", undefined), 15_000);
+  assert.equal(minRunnerDispatchBudgetMs("stable_semver_tag", undefined), 15_000);
+
+  // Free-tier 5-minute run cap (300_000 ms): 75s execution floor, 60s release floor, 15s inspection floor.
+  assert.equal(minRunnerDispatchBudgetMs("plan", 300_000), 75_000);
+  assert.equal(minRunnerDispatchBudgetMs("apply", 300_000), 75_000);
+  assert.equal(minRunnerDispatchBudgetMs("destroy", 300_000), 75_000);
+  assert.equal(minRunnerDispatchBudgetMs("release", 300_000), 60_000);
+  assert.equal(minRunnerDispatchBudgetMs("release", 120_000), 30_000);
+  assert.equal(minRunnerDispatchBudgetMs("compatibility_check_mirror_only", 300_000), 15_000);
+  assert.equal(minRunnerDispatchBudgetMs("compatibility_check_mirror_only", 40_000), 10_000);
+  // Very small operator quota never self-blocks (>50% of cap).
+  assert.equal(minRunnerDispatchBudgetMs("plan", 10_000), 5_000);
+  assert.equal(minRunnerDispatchBudgetMs("release", 10_000), 5_000);
+
+  // 2. Live DO behavior with TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS = "300000":
+  // Fresh runs after container boot (~295s left) dispatch cleanly for
+  // compatibility_check_mirror_only, plan, apply, and destroy; near-expired
+  // deadlines (10s left) still return 503 runner_run_deadline_exceeded.
+  for (const action of [
+    "compatibility_check_mirror_only",
+    "plan",
+    "apply",
+    "destroy",
+  ] as const) {
+    const r2 = new FakeR2Bucket();
+    const runId = `${action}_quota_300s`;
+    if (action === "apply" || action === "destroy") {
+      await seedEncryptedPlan(r2, runId);
+    }
+    let posts = 0;
+    const container: ContainerRequestFetcher = {
+      async containerFetch(request) {
+        const path = new URL(request.url).pathname;
+        if (request.method === "PUT" && path === `/runs/${runId}/artifacts/tfplan`) {
+          return Response.json({ ok: true });
+        }
+        if (request.method === "POST" && path === `/runs/${runId}`) {
+          posts += 1;
+          return Response.json({ status: "succeeded" });
+        }
+        return Response.json({ ok: true });
+      },
+    };
+    const buildRequest = (deadlineAt: number) =>
+      new Request(`https://runner/runs/${runId}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-takosumi-run-deadline-at": String(deadlineAt),
+        },
+        body: JSON.stringify({
+          kind: "takosumi.opentofu-run@v1",
+          action,
+          runId,
+          request:
+            action === "apply" || action === "destroy"
+              ? {
+                  planArtifact: {
+                    kind: "object-storage",
+                    ref: `r2://takos-artifacts/opentofu-plan-runs/${runId}/tfplan`,
+                    digest: PLAN_DIGEST,
+                    sizeBytes: PLAN_BYTES.byteLength,
+                  },
+                }
+              : {},
+        }),
+      });
+
+    // Near-expired deadline (10s left) fails closed before container dispatch.
+    const shortRes = await runnerWithContainer(r2, container, {
+      env: { TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS: "300000" },
+    }).fetch(buildRequest(Date.now() + 10_000));
+    assert.equal(shortRes.status, 503, `${action} with 10s left must return 503`);
+    assert.equal(
+      ((await shortRes.json()) as Record<string, unknown>).errorCode,
+      "runner_run_deadline_exceeded",
+    );
+    assert.equal(posts, 0, `${action} with 10s left must not post to container`);
+
+    // Fresh quota-clamped run (295s left) dispatches cleanly!
+    const freshRes = await runnerWithContainer(r2, container, {
+      env: { TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS: "300000" },
+    }).fetch(buildRequest(Date.now() + 295_000));
+    assert.equal(freshRes.status, 200, `${action} with 295s left under 300s cap must succeed`);
+    assert.equal(posts, 1, `${action} with 295s left must dispatch once`);
+
+    // 3. When TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS is unset:
+    // - plan/apply/destroy still enforce the 5-minute floor (295s -> 503).
+    // - compatibility_check_mirror_only uses its 15s floor (295s -> 200).
+    posts = 0;
+    const unsetRes = await runnerWithContainer(r2, container).fetch(
+      buildRequest(Date.now() + 295_000),
+    );
+    if (action === "compatibility_check_mirror_only") {
+      assert.equal(unsetRes.status, 200);
+      assert.equal(posts, 1);
+    } else {
+      assert.equal(unsetRes.status, 503);
+      assert.equal(
+        ((await unsetRes.json()) as Record<string, unknown>).errorCode,
+        "runner_run_deadline_exceeded",
+      );
+      assert.equal(posts, 0);
+    }
+  }
 });
 
 test("OpenTofu runner Durable Object starts the container before dispatch", async () => {
