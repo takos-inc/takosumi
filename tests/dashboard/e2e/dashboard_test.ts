@@ -1562,6 +1562,7 @@ test.describe("Takosumi dashboard browser surface", () => {
       test.skip(mode !== "portable", "uses the isolated startup fixture");
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const language = Promise.withResolvers<void>();
+      const requestedLanguage = Promise.withResolvers<void>();
       const sessionPath = "/api/v1/dashboard/bootstrap?includeWorkspaces=false";
       let sessionReads = 0;
       let appReads = 0;
@@ -1573,6 +1574,7 @@ test.describe("Takosumi dashboard browser surface", () => {
         if (pathname.startsWith("/api/v1/") && request.method() !== "GET") writes.push(pathname);
       });
       await page.route(/\/assets\/en-[^/]+\.js$/u, async (route) => {
+        requestedLanguage.resolve();
         await language.promise;
         await route.continue();
       });
@@ -1585,6 +1587,7 @@ test.describe("Takosumi dashboard browser surface", () => {
           { timeout: 3_000 },
         );
         await page.goto(path, { waitUntil: "domcontentloaded" });
+        await requestedLanguage.promise;
         await authenticated;
         await expect(page.getByRole("navigation")).toHaveCount(0);
         expect(appReads).toBe(0);
@@ -1598,6 +1601,63 @@ test.describe("Takosumi dashboard browser surface", () => {
       await expect(page.locator("#dashboard-boot-loading, .auth-loading")).toHaveCount(0);
       expect(sessionReads).toBe(1);
       expect(writes).toEqual([]);
+    });
+  }
+
+  for (const invalidation of ["tab hiding", "a long startup"]) {
+    test(`Home discards a startup session after ${invalidation} before mounting`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses the isolated startup fixture");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const originalTime = Date.parse("2026-12-09T00:00:00Z");
+      await page.clock.setFixedTime(originalTime);
+      const language = Promise.withResolvers<void>();
+      const requestedLanguage = Promise.withResolvers<void>();
+      const releaseAgain = Promise.withResolvers<void>();
+      const sessionPath = "/api/v1/dashboard/bootstrap?includeWorkspaces=false";
+      let reads = 0;
+      let appReads = 0;
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname === "/api/v1/apps") appReads++;
+      });
+      await page.route(/\/assets\/en-[^/]+\.js$/u, async (route) => {
+        requestedLanguage.resolve();
+        await language.promise;
+        await route.continue();
+      });
+      await page.route(url => url.pathname + url.search === sessionPath, async route => {
+        if (++reads === 1) return route.fulfill({ json: { session: { subject: "previous" } } });
+        await releaseAgain.promise;
+        return route.fulfill({ json: { session: { subject: "current" } } });
+      });
+      try {
+        const firstRead = page.waitForResponse(response => {
+          const { pathname, search } = new URL(response.url());
+          return pathname + search === sessionPath && response.status() === 200;
+        });
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        await requestedLanguage.promise;
+        await (await firstRead).finished();
+        if (invalidation === "tab hiding") {
+          await page.evaluate(() => {
+            for (const visibilityState of ["hidden", "visible"]) {
+              Object.defineProperty(document, "visibilityState", { configurable: true, value: visibilityState });
+              document.dispatchEvent(new Event("visibilitychange"));
+            }
+            Reflect.deleteProperty(document, "visibilityState");
+          });
+        } else {
+          await page.clock.setFixedTime(originalTime + 31_000);
+        }
+        language.resolve();
+        await expect.poll(() => reads, { timeout: 4_000 }).toBe(2);
+        expect(appReads).toBe(0);
+        await expect(page.getByRole("navigation")).toHaveCount(0);
+      } finally {
+        language.resolve();
+        releaseAgain.resolve();
+      }
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      expect(reads).toBe(2);
     });
   }
 
