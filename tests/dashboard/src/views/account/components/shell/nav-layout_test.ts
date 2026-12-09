@@ -30,12 +30,12 @@ describe("dashboard shell navigation layout", () => {
     expect(topBarSource).toContain("import PrimaryNavigation");
     expect(appShellSource).toContain("import MobileTabs");
     expect(topBarSource).toContain("<PrimaryNavigation />");
-    expect(appShellSource).toContain("<MobileTabs />");
+    expect(appShellSource.match(/<MobileTabs\b/gu)).toHaveLength(1);
     expect(appShellSource).toContain('class="app-shell-main"');
     expect(appShellSource).toContain('class="app-shell-content"');
     expect(shellCssSource).toContain(".sidebar");
     expect(shellCssSource).toContain(".mobile-tabs");
-    expect(appShellSource).toContain("<TopBar />");
+    expect(appShellSource.match(/<TopBar\b/gu)).toHaveLength(1);
   });
 
   test("keeps focus within account sections and announces prefix-active navigation", () => {
@@ -54,8 +54,8 @@ describe("dashboard shell navigation layout", () => {
 
   test("the chrome is a route-level layout, not a per-view wrapper", () => {
     expect(shellLayoutSource).toContain("AuthGuard");
-    expect(shellLayoutSource).toContain(
-      "<AppShell>{props.children}</AppShell>",
+    expect(shellLayoutSource).toMatch(
+      /<AppShell\b[^>]*>\s*\{props\.children\}\s*<\/AppShell>/u,
     );
     expect(indexSource).toContain("<Route component={ShellLayout}>");
     for (const rel of [

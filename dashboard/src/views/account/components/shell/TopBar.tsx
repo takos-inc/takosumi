@@ -24,7 +24,18 @@ import { appOwnershipAvailable } from "../../../../lib/control-api.ts";
 import { currentWorkspaceId } from "../../../../lib/workspace-state.ts";
 import { t } from "../../../../i18n/index.ts";
 
-export default function TopBar() {
+export default function TopBar(props: { readonly checkingHomeSession: boolean }) {
+  return (
+    <header class="topbar" inert={props.checkingHomeSession}>
+      <div class="topbar-inner">
+        <PrimaryNavigation />
+        <Show when={!props.checkingHomeSession}><AccountActions /></Show>
+      </div>
+    </header>
+  );
+}
+
+function AccountActions() {
   const loc = useLocation();
   const [personalApps] = createResource(() => appOwnershipAvailable());
   const appNotifications = () => !personalApps.error && personalApps() === true;
@@ -55,31 +66,26 @@ export default function TopBar() {
   });
 
   return (
-    <header class="topbar">
-      <div class="topbar-inner">
-        <PrimaryNavigation />
-        <div class="topbar-actions">
-          <WorkspaceSwitcher />
-          <A
-            href="/notifications"
-            class="topbar-icon-btn topbar-bell"
-            aria-current={loc.pathname === "/notifications" ? "page" : undefined}
-            aria-label={
-              badge() > 0
-                ? t("shell.notificationsAria", { n: badge() })
-                : t("nav.notifications")
-            }
-          >
-            <Bell size={18} aria-hidden="true" />
-            <Show when={badge() > 0}>
-              <span class="topbar-badge" aria-hidden="true">
-                {badge() > 9 ? "9+" : badge()}
-              </span>
-            </Show>
-          </A>
-          <UserMenu />
-        </div>
-      </div>
-    </header>
+    <div class="topbar-actions">
+      <WorkspaceSwitcher />
+      <A
+        href="/notifications"
+        class="topbar-icon-btn topbar-bell"
+        aria-current={loc.pathname === "/notifications" ? "page" : undefined}
+        aria-label={
+          badge() > 0
+            ? t("shell.notificationsAria", { n: badge() })
+            : t("nav.notifications")
+        }
+      >
+        <Bell size={18} aria-hidden="true" />
+        <Show when={badge() > 0}>
+          <span class="topbar-badge" aria-hidden="true">
+            {badge() > 9 ? "9+" : badge()}
+          </span>
+        </Show>
+      </A>
+      <UserMenu />
+    </div>
   );
 }

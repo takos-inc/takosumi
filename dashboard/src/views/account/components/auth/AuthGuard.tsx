@@ -27,13 +27,12 @@ import { isHostedSessionUnavailable } from "../../../../lib/shared-auth-session-
 import { appPathForSignIn } from "../../../../lib/app-links.ts";
 
 interface Props {
-  children: (session: Accessor<SessionRecord>) => JSX.Element;
+  children: (session: Accessor<SessionRecord>, checkingHomeSession: Accessor<boolean>) => JSX.Element;
   loadingFallback?: JSX.Element;
   transportRecoveryLayout?: (body: JSX.Element) => JSX.Element;
   /** True when already mounted inside AppShell's `<main>` landmark. */
   insideMain?: boolean;
   revalidateHomeOnReturn?: () => boolean;
-  homeVerificationFallback?: JSX.Element;
 }
 
 type AuthState = Exclude<SessionState["kind"], "loading"> | "loading";
@@ -256,12 +255,7 @@ export default function AuthGuard(props: Props) {
                 (previous: SessionRecord) => sessionOwner() === owner ? s() : previous,
                 s(),
               );
-              if (!props.revalidateHomeOnReturn) return props.children(current);
-              return (
-                <Show when={!checkingHomeSession()} fallback={props.homeVerificationFallback ?? loading()}>
-                  {props.children(current)}
-                </Show>
-              );
+              return props.children(current, checkingHomeSession);
             }}
           </Show>
         )}

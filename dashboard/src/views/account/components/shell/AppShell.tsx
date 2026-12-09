@@ -4,6 +4,7 @@ import TopBar from "./TopBar.tsx";
 import MobileTabs from "./MobileTabs.tsx";
 import { ConfirmDialogRenderer } from "../../../../components/ConfirmDialogRenderer.tsx";
 import RouteErrorBoundary from "../../../../components/RouteErrorBoundary.tsx";
+import HomeLauncherSkeleton from "../../../apps/HomeLauncherSkeleton.tsx";
 import { Spinner } from "../../../../components/ui/index.ts";
 import { t, type MessageKey } from "../../../../i18n/index.ts";
 import { GIT_INSTALL_ENTRY } from "../../../../lib/install-link.ts";
@@ -18,6 +19,7 @@ import "../../../../styles/views.css";
 
 interface Props {
   children: JSX.Element;
+  readonly checkingHomeSession: boolean;
 }
 
 const loadingPageTitles = new Map<string, MessageKey>([
@@ -84,6 +86,7 @@ export default function AppShell(props: Props) {
       <a
         href="#main"
         class="skip-link"
+        inert={props.checkingHomeSession}
         onClick={(event) => {
           event.preventDefault();
           mainRef?.focus();
@@ -92,7 +95,7 @@ export default function AppShell(props: Props) {
       >
         {t("shell.skipToContent")}
       </a>
-      <TopBar />
+      <TopBar checkingHomeSession={props.checkingHomeSession} />
       <div class="app-shell-main">
         <div
           class="route-progress"
@@ -116,22 +119,27 @@ export default function AppShell(props: Props) {
               fallback only shows on a direct/first load with no page to keep. */}
           {/* Errors stop at the page: the chrome around it stays usable and
               navigating away clears the error (see RouteErrorBoundary). */}
-          <RouteErrorBoundary>
-            <Suspense
-              fallback={
-                <div class="route-loading" data-route-pending>
-                  <Show when={loadingPageTitle()}>{(key) => <h1 class="tg-page-title">{t(key())}</h1>}</Show>
-                  <p role="status"><Spinner decorative size={18} />{t("common.loading")}</p>
-                </div>
-              }
-            >
-              {props.children}
-            </Suspense>
-          </RouteErrorBoundary>
+          <Show when={!props.checkingHomeSession} fallback={<>
+            <div class="av-section-head"><h1>{t("apps.sectionYours")}</h1></div>
+            <HomeLauncherSkeleton />
+          </>}>
+            <RouteErrorBoundary>
+              <Suspense
+                fallback={
+                  <div class="route-loading" data-route-pending>
+                    <Show when={loadingPageTitle()}>{(key) => <h1 class="tg-page-title">{t(key())}</h1>}</Show>
+                    <p role="status"><Spinner decorative size={18} />{t("common.loading")}</p>
+                  </div>
+                }
+              >
+                {props.children}
+              </Suspense>
+            </RouteErrorBoundary>
+          </Show>
         </main>
       </div>
-      <MobileTabs />
-      <ConfirmDialogRenderer />
+      <MobileTabs inert={props.checkingHomeSession} />
+      <Show when={!props.checkingHomeSession}><ConfirmDialogRenderer /></Show>
     </div>
   );
 }

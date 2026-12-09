@@ -55,7 +55,11 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
           await expect(transferDialog).toContainText("First app");
         }
         const previousApp = await firstApp.elementHandle();
-        await page.evaluate(() => { document.documentElement.dataset.homeProof = "original"; });
+        await page.evaluate(() => {
+          document.documentElement.dataset.homeProof = "original";
+          document.querySelector("header.topbar")?.setAttribute("data-home-proof", "original");
+          document.querySelector("main#main")?.setAttribute("data-home-proof", "original");
+        });
         returning = true;
         try {
           await page.evaluate(() => {
@@ -66,11 +70,13 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
           });
           await entered.promise;
           await expect(page.locator("header.topbar[inert]")).toBeVisible();
+          await expect(page.locator("header.topbar")).toHaveAttribute("data-home-proof", "original");
           await expect(page.getByRole("button", { name: "User menu" })).toHaveCount(0);
           await expect(firstApp).toHaveCount(0);
           await expect(transferDialog).toHaveCount(0);
           const placeholder = page.getByRole("main").locator(".av-tile-skel");
           await expect(placeholder).toHaveCount(6);
+          await expect(page.getByRole("main")).toHaveAttribute("data-home-proof", "original");
           await expect(page.locator(".auth-loading")).toHaveCount(0);
           release.resolve();
           await enteredApps.promise;
@@ -84,6 +90,8 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
         if (samePerson) {
           await expect(firstApp).toBeVisible();
           expect(await previousApp!.evaluate(node => node.isConnected)).toBe(false);
+          await expect(page.locator("header.topbar")).toHaveAttribute("data-home-proof", "original");
+          await expect(page.getByRole("main")).toHaveAttribute("data-home-proof", "original");
         } else {
           await expect(page.getByText("No apps yet", { exact: true })).toBeVisible();
           await expect(firstApp).toHaveCount(0);
