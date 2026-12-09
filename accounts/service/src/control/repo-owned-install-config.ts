@@ -446,9 +446,10 @@ export async function adoptRepoOwnedInstallConfig(
   }
   const sourceBuild =
     input.baseConfig.sourceBuild ?? compiled.compiled.sourceBuild;
-  const sourceBuildDisabled =
-    input.disableSourceBuild ?? input.operations.sourceBuildDisabled === true;
-  if (sourceBuildDisabled && sourceBuild !== undefined) {
+  if (
+    sourceBuild !== undefined &&
+    (input.disableSourceBuild ?? input.operations.sourceBuildDisabled === true)
+  ) {
     return {
       status: "invalid",
       diagnostic: {

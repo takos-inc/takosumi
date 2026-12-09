@@ -1019,8 +1019,8 @@ export class CloudflareContainerOpenTofuRunner
       throw abortReason(options.signal);
     }
     if (
-      sourceBuildDisabled(this.env) &&
-      requestCarriesSourceBuild(request)
+      requestCarriesSourceBuild(request) &&
+      sourceBuildDisabled(this.env)
     ) {
       throw new OpenTofuControllerError(
         "permission_denied",
