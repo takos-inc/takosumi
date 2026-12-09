@@ -1,11 +1,20 @@
 // takos-secret-scan: synthetic — local test fixtures, ephemeral ES256 keys, and fake federated responses only.
 import { describe, expect, test } from "bun:test";
 import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
-import { handleControlRoute } from "../../../../accounts/service/src/control-routes.ts";
+import {
+  handleAuthenticatedControlRoute,
+  handleControlRoute,
+} from "../../../../accounts/service/src/control-routes.ts";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import { D1AccountsStore } from "../../../../accounts/service/src/d1-store.ts";
 import { signEs256Jwt } from "../../../../accounts/service/src/jwt.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
+import { handlePlatformSharedAuthControlRequest } from "../../../../deploy/platform/worker.ts";
+import {
+  federatedAssertionIssuerFromEnv,
+  type CloudflareWorkerEnv as AccountsCloudflareWorkerEnv,
+} from "../../../../deploy/accounts-cloudflare/src/handler.ts";
+import type { CloudflareWorkerEnv } from "../../../../worker/src/bindings.ts";
 import {
   createTakoformV1DirectLoginService,
   parseTakoformV1PresetHosts,
@@ -818,6 +827,361 @@ describe("Operator preset autoConnect federated login hook", () => {
       });
       expect(res?.status).toBe(200);
       expect(calls).toBe(0);
+    }
+  });
+
+  test("shared_auth_session auto-connects with verified session email when local store account row is absent, and never fabricates email_verified=true", async () => {
+    const presetsJson = JSON.stringify([
+      {
+        id: "hosted-staging",
+        label: "Hosted Staging Host",
+        endpoint: PRESET_HOST,
+        defaultAllowanceLimit: "1.50",
+        defaultAllowanceWindow: "utc-month",
+        autoConnect: true,
+        federatedAudience: PRESET_AUDIENCE,
+      },
+    ]);
+
+    // 1. Shared-auth session with verified email and NO local store.findAccount row:
+    //    goes through handlePlatformSharedAuthControlRequest -> handleAuthenticatedControlRoute
+    //    using TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK and emits email + email_verified: true.
+    {
+      const store = new InMemoryAccountsStore();
+      const { operations, controlStore } = await buildOperations({ presetsJson });
+      const keyPair = await crypto.subtle.generateKey(
+        { name: "ECDSA", namedCurve: "P-256" },
+        true,
+        ["sign", "verify"],
+      );
+      const privateJwk = await crypto.subtle.exportKey("jwk", keyPair.privateKey);
+      const subject = "tsub_shared_verified_alice";
+      const capturedClaims: Array<Record<string, unknown>> = [];
+
+      const env = {
+        TAKOSUMI_ENVIRONMENT: "staging",
+        TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
+        TAKOSUMI_SHARED_AUTH_ORIGIN: ISSUER,
+        TAKOSUMI_ACCOUNTS_ISSUER: ISSUER,
+        TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: JSON.stringify(privateJwk),
+        TAKOSUMI_ACCOUNTS_ES256_KEY_ID: "staging-shared-kid-1",
+        HOSTED: {
+          fetchSharedAuth: async () => new Response(null, { status: 404 }),
+          authenticateSharedAuth: async () => ({
+            kind: "authenticated" as const,
+            accountId: subject,
+            email: "alice-shared@example.test",
+            emailVerified: true,
+          }),
+          resolveSharedAuthWorkspace: async () => ({ kind: "forbidden" as const }),
+        },
+      } as unknown as CloudflareWorkerEnv;
+
+      const res = await handlePlatformSharedAuthControlRequest(
+        new Request(`${ISSUER}/api/v1/provider-connections`, {
+          method: "GET",
+          headers: { cookie: "shared_session=opaque-fixture" },
+        }),
+        env,
+        {
+          store,
+          resolveOperations: async () => operations,
+          federatedLoginFetch: async (_input, init) => {
+            const body = JSON.parse(String(init?.body ?? "{}")) as {
+              assertion: string;
+            };
+            const parts = body.assertion.split(".");
+            expect(parts).toHaveLength(3);
+            const [encodedHeader, encodedClaims, encodedSig] = parts as [
+              string,
+              string,
+              string,
+            ];
+            const header = JSON.parse(
+              new TextDecoder().decode(decodeBase64Url(encodedHeader)),
+            ) as Record<string, unknown>;
+            expect(header.kid).toBe("staging-shared-kid-1");
+            const valid = await crypto.subtle.verify(
+              { name: "ECDSA", hash: "SHA-256" },
+              keyPair.publicKey,
+              decodeBase64Url(encodedSig).buffer as ArrayBuffer,
+              new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`),
+            );
+            expect(valid).toBe(true);
+            capturedClaims.push(
+              JSON.parse(
+                new TextDecoder().decode(decodeBase64Url(encodedClaims)),
+              ) as Record<string, unknown>,
+            );
+            return new Response(
+              JSON.stringify({
+                token: "tf_shared_verified_token_123",
+                allowance_id: "allow_shared_1",
+                endpoint: PRESET_HOST,
+              }),
+              {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              },
+            );
+          },
+        },
+      );
+
+      expect(res?.status).toBe(200);
+      expect(capturedClaims).toHaveLength(1);
+      expect(capturedClaims[0]).toMatchObject({
+        iss: ISSUER,
+        aud: PRESET_AUDIENCE,
+        sub: subject,
+        email: "alice-shared@example.test",
+        email_verified: true,
+      });
+      const connections = await controlStore.listOwnedConnections(subject);
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.status).toBe("verified");
+    }
+
+    // 2. Shared-auth session with UNVERIFIED or omitted emailVerified (and no local row):
+    //    must NEVER fabricate email_verified: true.
+    for (const caseInput of [
+      {
+        label: "explicit emailVerified=false",
+        email: "unverified@example.test",
+        emailVerified: false,
+        expectedEmail: "unverified@example.test",
+      },
+      {
+        label: "omitted emailVerified",
+        email: "unknown-verify@example.test",
+        emailVerified: undefined,
+        expectedEmail: "unknown-verify@example.test",
+      },
+      {
+        label: "emailVerified=true with blank email",
+        email: "   ",
+        emailVerified: true,
+        expectedEmail: undefined,
+      },
+    ]) {
+      const store = new InMemoryAccountsStore();
+      const { operations } = await buildOperations({ presetsJson });
+      const signer = await createEs256Signer();
+      const subject = `tsub_shared_${caseInput.label.replace(/[^a-z0-9]+/giu, "_")}`;
+      const capturedClaims: Array<Record<string, unknown>> = [];
+
+      const res = await handleAuthenticatedControlRoute({
+        request: new Request(`${ISSUER}/api/v1/provider-connections`, {
+          method: "GET",
+        }),
+        url: new URL(`${ISSUER}/api/v1/provider-connections`),
+        store,
+        issuer: ISSUER,
+        operations,
+        subject,
+        credential: "session",
+        entry: "shared_auth",
+        email: caseInput.email,
+        ...(caseInput.emailVerified !== undefined
+          ? { emailVerified: caseInput.emailVerified }
+          : {}),
+        issueFederatedAssertion: signer.issueFederatedAssertion,
+        federatedLoginFetch: async (_input, init) => {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            assertion: string;
+          };
+          const verified = await signer.verifyJwt(body.assertion);
+          capturedClaims.push(verified.claims);
+          return new Response(
+            JSON.stringify({ error: "email_not_verified" }),
+            { status: 403, headers: { "content-type": "application/json" } },
+          );
+        },
+      });
+
+      expect(res?.status).toBe(200);
+      expect(capturedClaims).toHaveLength(1);
+      expect(capturedClaims[0]?.sub).toBe(subject);
+      expect(capturedClaims[0]?.email).toBe(caseInput.expectedEmail);
+      expect(capturedClaims[0]?.email_verified).toBe(false);
+    }
+
+    // 3. Local store account row with emailVerified=false cannot be upgraded by session fallback.
+    {
+      const store = new InMemoryAccountsStore();
+      const { operations } = await buildOperations({ presetsJson });
+      const signer = await createEs256Signer();
+      const subject = "tsub_local_unverified_cannot_upgrade";
+      const now = Date.now();
+      await store.saveAccount({
+        subject,
+        email: "local-unverified@example.test",
+        emailVerified: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const capturedClaims: Array<Record<string, unknown>> = [];
+
+      const res = await handleAuthenticatedControlRoute({
+        request: new Request(`${ISSUER}/api/v1/provider-connections`, {
+          method: "GET",
+        }),
+        url: new URL(`${ISSUER}/api/v1/provider-connections`),
+        store,
+        issuer: ISSUER,
+        operations,
+        subject,
+        credential: "session",
+        entry: "shared_auth",
+        email: "session-claimed@example.test",
+        emailVerified: true,
+        issueFederatedAssertion: signer.issueFederatedAssertion,
+        federatedLoginFetch: async (_input, init) => {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            assertion: string;
+          };
+          const verified = await signer.verifyJwt(body.assertion);
+          capturedClaims.push(verified.claims);
+          return new Response(
+            JSON.stringify({ error: "email_not_verified" }),
+            { status: 403, headers: { "content-type": "application/json" } },
+          );
+        },
+      });
+
+      expect(res?.status).toBe(200);
+      expect(capturedClaims).toHaveLength(1);
+      expect(capturedClaims[0]).toMatchObject({
+        sub: subject,
+        email: "local-unverified@example.test",
+        email_verified: false,
+      });
+    }
+
+    // 4. Merged-away source subject (canonicalAccount.subject !== subject, both
+    //    with and without a direct local account row) and broken/chained canonical
+    //    mappings fail closed with 0 federated POSTs.
+    for (const scenario of [
+      "merged-with-direct-row",
+      "merged-without-direct-row",
+      "broken-canonical-chain",
+    ] as const) {
+      const baseStore = new InMemoryAccountsStore();
+      const { operations } = await buildOperations({ presetsJson });
+      const signer = await createEs256Signer();
+      const sourceSubject = `tsub_source_${scenario.replaceAll("-", "_")}`;
+      const targetSubject = `tsub_target_${scenario.replaceAll("-", "_")}`;
+      const now = Date.now();
+      if (scenario !== "merged-without-direct-row") {
+        await baseStore.saveAccount({
+          subject: sourceSubject,
+          email: "merged-source@example.test",
+          emailVerified: true,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      await baseStore.saveAccount({
+        subject: targetSubject,
+        email: "merged-target@example.test",
+        emailVerified: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const wrappedStore: typeof baseStore = new Proxy(baseStore, {
+        get(target, prop) {
+          if (prop === "findCanonicalAccount") {
+            return async (subject: string) => {
+              if (subject === sourceSubject) {
+                return scenario === "broken-canonical-chain"
+                  ? undefined
+                  : await target.findAccount(targetSubject as never);
+              }
+              return await target.findCanonicalAccount(subject as never);
+            };
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      let calls = 0;
+      const res = await handleAuthenticatedControlRoute({
+        request: new Request(`${ISSUER}/api/v1/provider-connections`, {
+          method: "GET",
+        }),
+        url: new URL(`${ISSUER}/api/v1/provider-connections`),
+        store: wrappedStore,
+        issuer: ISSUER,
+        operations,
+        subject: sourceSubject,
+        credential: "session",
+        entry: "shared_auth",
+        email: "merged-source@example.test",
+        emailVerified: true,
+        issueFederatedAssertion: signer.issueFederatedAssertion,
+        federatedLoginFetch: async () => {
+          calls += 1;
+          return new Response(JSON.stringify({ token: "must_not_run" }), {
+            status: 200,
+          });
+        },
+      });
+      expect(res?.status).toBe(200);
+      expect(calls).toBe(0);
+    }
+  });
+
+  test("federatedAssertionIssuerFromEnv rejects non-object/non-P256 JWKs without throwing and clears poisoned keyPromise on importKey failure", async () => {
+    for (const invalidJwk of [
+      "null",
+      "123",
+      "[]",
+      "{}",
+      "{bad-json",
+      JSON.stringify({ kty: "RSA", crv: "P-256", d: "abc" }),
+      JSON.stringify({ kty: "EC", crv: "P-384", d: "abc" }),
+      JSON.stringify({ kty: "EC", crv: "P-256", d: "   " }),
+    ]) {
+      expect(
+        federatedAssertionIssuerFromEnv({
+          TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: invalidJwk,
+        } as unknown as AccountsCloudflareWorkerEnv),
+      ).toBeUndefined();
+    }
+
+    const keyPair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const validPrivateJwk = await crypto.subtle.exportKey(
+      "jwk",
+      keyPair.privateKey,
+    );
+    const issuer = federatedAssertionIssuerFromEnv({
+      TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: JSON.stringify(validPrivateJwk),
+      TAKOSUMI_ACCOUNTS_ES256_KEY_ID: "retry-kid-1",
+    } as unknown as AccountsCloudflareWorkerEnv);
+    expect(issuer).toBeDefined();
+
+    const originalImportKey = crypto.subtle.importKey.bind(crypto.subtle);
+    let attempts = 0;
+    crypto.subtle.importKey = (async (...args: Parameters<typeof crypto.subtle.importKey>) => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("transient_import_failure");
+      }
+      return await originalImportKey(...args);
+    }) as typeof crypto.subtle.importKey;
+    try {
+      await expect(issuer!({ sub: "tsub_retry" })).rejects.toThrow(
+        "transient_import_failure",
+      );
+      const jwt = await issuer!({ sub: "tsub_retry" });
+      expect(jwt.split(".")).toHaveLength(3);
+      expect(attempts).toBe(2);
+    } finally {
+      crypto.subtle.importKey = originalImportKey;
     }
   });
 });

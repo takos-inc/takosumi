@@ -2251,7 +2251,9 @@ output "public_url" {
     },
   ]);
   expect(report.level).toBe("ready");
-  expect(report.findings).toEqual([]);
+  expect(report.findings.map((finding) => finding.code)).toEqual([
+    "dependency_lock_missing",
+  ]);
   expect(report.providerPackages[0]).toMatchObject({ allowed: true });
   expect(report.resources.every((resource) => resource.allowed)).toBe(true);
   expect(report.dataSources).toEqual([{ type: "external", allowed: true }]);
@@ -2581,7 +2583,9 @@ output "public_url" {
     providerBySource.get("registry.opentofu.org/draft/provider")?.allowed,
   ).toBe(true);
 
-  expect(report.findings).toEqual([]);
+  expect(report.findings.map((finding) => finding.code)).toEqual([
+    "dependency_lock_missing",
+  ]);
 });
 
 test("createCompatibilityCheck returns an unsupported report when analysis fails", async () => {
@@ -2717,7 +2721,9 @@ output "url" {
     { modulePath: "deploy/opentofu", runId: "ccr_test00000004" },
   ]);
   expect(report.level).toBe("ready");
-  expect(report.findings).toEqual([]);
+  expect(report.findings.map((finding) => finding.code)).toEqual([
+    "dependency_lock_missing",
+  ]);
 });
 
 test("createCompatibilityCheck defaults to supplied InstallConfig modulePath", async () => {
@@ -2798,7 +2804,9 @@ output "url" {
     },
   ]);
   expect(report.level).toBe("ready");
-  expect(report.findings).toEqual([]);
+  expect(report.findings.map((finding) => finding.code)).toEqual([
+    "dependency_lock_missing",
+  ]);
   expect(report.modulePath).toBe("deploy/opentofu");
 });
 

@@ -26,6 +26,7 @@ import {
   accountsExternalLoginConfigured,
   configuredTakosumiMobileOidcClientId,
   createCloudflareWorker,
+  federatedAssertionIssuerFromEnv,
   rejectDisallowedCloudflarePresentedSession,
 } from "../accounts-cloudflare/src/handler.ts";
 import type { ActivityRecorder } from "../../core/domains/activity/mod.ts";
@@ -2134,6 +2135,10 @@ export async function handlePlatformSharedAuthControlRequest(
     readonly resolveOperations?: () => Promise<ControlPlaneOperations>;
     readonly runStreamTiming?: RunStreamTiming;
     readonly initialDashboardSession?: true;
+    readonly issueFederatedAssertion?: (
+      claims: Record<string, unknown>,
+    ) => Promise<string>;
+    readonly federatedLoginFetch?: typeof fetch;
   } = {},
 ): Promise<Response | undefined> {
   if (!sharedAuthConfigured(env)) return undefined;
@@ -2249,13 +2254,32 @@ export async function handlePlatformSharedAuthControlRequest(
         header.startsWith("x-auth-")) headers.delete(header);
     }
     const authenticatedRequest = clonePlatformExtensionRequest(request, headers);
+    const sharedIssuer =
+      typeof env.TAKOSUMI_ACCOUNTS_ISSUER === "string" &&
+      env.TAKOSUMI_ACCOUNTS_ISSUER.trim() !== ""
+        ? env.TAKOSUMI_ACCOUNTS_ISSUER.trim()
+        : undefined;
+    const issueFederatedAssertion =
+      dependencies.issueFederatedAssertion ??
+      (sharedIssuer
+        ? federatedAssertionIssuerFromEnv(env as AccountsCloudflareWorkerEnv)
+        : undefined);
     const response = await handleAuthenticatedControlRoute({
       request: authenticatedRequest,
       url,
       store: dependencies.store ?? platformAccountsStore(env),
+      ...(sharedIssuer ? { issuer: sharedIssuer } : {}),
+      ...(issueFederatedAssertion ? { issueFederatedAssertion } : {}),
+      ...(dependencies.federatedLoginFetch
+        ? { federatedLoginFetch: dependencies.federatedLoginFetch }
+        : {}),
       resolveOperations,
       subject: identity.accountId,
       credential: "session",
+      ...(identity.email ? { email: identity.email } : {}),
+      ...(identity.emailVerified !== undefined
+        ? { emailVerified: identity.emailVerified }
+        : {}),
       requireCurrentMembership: true,
       entry: "shared_auth",
       ...(initialDashboardSession ? { initialDashboardSession: true } : {}),

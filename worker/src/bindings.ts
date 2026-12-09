@@ -265,6 +265,13 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_OPERATOR_NAME?: string;
   readonly TAKOSUMI_SUPPORT_EMAIL?: string;
   readonly TAKOSUMI_SUPPORT_URL?: string;
+  /** Optional GitHub Provider Connection OAuth helper configuration. */
+  readonly TAKOSUMI_GITHUB_OAUTH_CLIENT_ID?: string;
+  readonly TAKOSUMI_GITHUB_OAUTH_CLIENT_SECRET?: string;
+  readonly TAKOSUMI_GITHUB_OAUTH_REDIRECT_URI?: string;
+  readonly TAKOSUMI_GITHUB_OAUTH_AUTHORIZATION_URL?: string;
+  readonly TAKOSUMI_GITHUB_OAUTH_TOKEN_URL?: string;
+  readonly TAKOSUMI_GITHUB_OAUTH_SCOPES?: string;
 }
 
 /**

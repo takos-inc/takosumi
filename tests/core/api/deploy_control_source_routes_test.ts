@@ -906,7 +906,13 @@ output "attachments_bucket" {
   const checkedBody = await checked.json();
   expect(checkedBody.report).toMatchObject({
     level: "ready",
-    findings: [],
+    findings: [
+      expect.objectContaining({
+        code: "dependency_lock_missing",
+        severity: "warning",
+        compatibilityImpact: "none",
+      }),
+    ],
     providerPackages: [{
       source: "registry.opentofu.org/hashicorp/aws",
       allowed: true,

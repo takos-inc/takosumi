@@ -135,6 +135,13 @@ export interface ControlSession {
   readonly subject: string;
   /** Exact credential kind resolved by the Accounts bearer dispatcher. */
   readonly credential?: "session" | "personal-access-token" | "oauth-access-token";
+  /**
+   * Authenticated account email and explicit verification flag carried by a
+   * trusted composition root (such as the shared-auth RP) when no local
+   * `store.findAccount` row exists. Never read from HTTP headers.
+   */
+  readonly email?: string;
+  readonly emailVerified?: boolean;
   /** Trusted shared-account composition requires a current active membership,
    * including for the Workspace's recorded owner. Ordinary OSS sessions retain
    * their existing owner authority. Never read this option from an HTTP field. */

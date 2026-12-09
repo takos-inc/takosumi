@@ -843,7 +843,9 @@ output "attachments_bucket" {
   expect(result.resources).toEqual([
     { type: "aws_s3_bucket", count: 1, allowed: true },
   ]);
-  expect(result.findings).toEqual([]);
+  expect(result.findings.map((finding) => finding.code)).toEqual([
+    "dependency_lock_missing",
+  ]);
 });
 
 test("preserves literal version constraints for a canonical Terraform Registry provider", () => {
@@ -893,7 +895,9 @@ output "ok" {
       credentialRequired: true,
     },
   ]);
-  expect(result.findings).toEqual([]);
+  expect(result.findings.map((finding) => finding.code)).toEqual([
+    "dependency_lock_missing",
+  ]);
 });
 
 test("does not alias a Terraform Registry provider to the OpenTofu default registry", () => {
@@ -1024,7 +1028,9 @@ terraform {
       moduleLocalName: "cloudflare",
     },
   ]);
-  expect(result.findings).toEqual([]);
+  expect(result.findings.map((finding) => finding.code)).toEqual([
+    "dependency_lock_missing",
+  ]);
 });
 
 test("omits provider versions when local names share one canonical source", () => {
@@ -1073,7 +1079,9 @@ output "ok" {
       moduleLocalName: "cloud",
     },
   ]);
-  expect(result.findings).toEqual([]);
+  expect(result.findings.map((finding) => finding.code)).toEqual([
+    "dependency_lock_missing",
+  ]);
 });
 
 test("fails closed on a quoted template provider version", () => {
@@ -1407,7 +1415,9 @@ output "public_url" {
   ]);
   expect(result.dataSources).toEqual([{ type: "external", allowed: true }]);
   expect(result.provisioners).toEqual([{ type: "local-exec", allowed: true }]);
-  expect(result.findings).toEqual([]);
+  expect(result.findings.map((finding) => finding.code)).toEqual([
+    "dependency_lock_missing",
+  ]);
 });
 
 test("preserves module-local provider identity and marks arbitrary credential requirements explicitly", () => {
@@ -2260,7 +2270,9 @@ output "database_name" {
   expect(result.resources).toEqual([
     { type: "snowflake_database", count: 1, allowed: true },
   ]);
-  expect(result.findings).toEqual([]);
+  expect(result.findings.map((finding) => finding.code)).toEqual([
+    "dependency_lock_missing",
+  ]);
 });
 
 test("admits http data sources for explicit release artifact retrieval", () => {
@@ -2425,4 +2437,528 @@ output "value" {
     { type: "null_resource", count: 1, allowed: true },
   ]);
   expect(result.level).toBe("ready");
+});
+
+test("Phase 3: clean Edge 1.0.0 module with lockfile, lifecycle, hashed names, manifest parity, and ignored timestamp emits zero warnings", () => {
+  const result = analyzeOpenTofuCapsuleFiles({
+    sourceId: "src_edge_clean",
+    sourceSnapshot: snapshot,
+    files: [
+      {
+        path: ".terraform.lock.hcl",
+        text: `
+provider "registry.opentofu.org/takos-inc/edge" {
+  version     = "1.0.0"
+  constraints = "= 1.0.0"
+  hashes      = ["h1:examplehash"]
+}
+`,
+      },
+      {
+        path: ".well-known/takosumi.json",
+        text: JSON.stringify({
+          apiVersion: "takosumi.com/v2.6",
+          kind: "Repository",
+          install: {
+            modules: {
+              ".": {
+                inputs: [],
+                requires: [
+                  {
+                    kind: "identity.oidc",
+                    callbackPath: "/auth/callback",
+                    originOutput: "launch_url",
+                    deliver: { variables: { issuerUrl: "oidc_issuer" } },
+                  },
+                ],
+                interfaces: [
+                  {
+                    key: "web",
+                    name: "Web",
+                    spec: {
+                      type: "http.launcher",
+                      version: "1",
+                      document: {},
+                      inputs: {
+                        url: {
+                          source: "output",
+                          outputName: "launch_url",
+                          outputType: "url",
+                        },
+                      },
+                      access: { visibility: "private" },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      },
+      {
+        path: "main.tf",
+        text: `
+terraform {
+  required_providers {
+    edge = {
+      source  = "takos-inc/edge"
+      version = "= 1.0.0"
+    }
+  }
+}
+
+locals {
+  bundle_hash = "abc123def456"
+  # Comment mentioning timestamp() and uuid() must never trigger warnings.
+  docs_note   = "Never call plantimestamp() or uuid() without ignore_changes"
+  heredoc_doc = <<-EOT
+    timestamp()
+    uuid()
+  EOT
+}
+
+resource "edge_worker_bundle" "app" {
+  name = "app-bundle-\${local.bundle_hash}"
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "edge_worker_version" "current" {
+  worker_id = edge_worker.app.id
+  bundle_id = edge_worker_bundle.app.id
+  binding {
+    name = "DB"
+    type = "sqlite"
+  }
+  metadata = {
+    deployed_at = timestamp()
+  }
+  lifecycle {
+    create_before_destroy = true
+    ignore_changes        = [metadata["deployed_at"]]
+  }
+}
+
+resource "edge_sqlite_migration_set" "schema" {
+  name = "schema-\${local.bundle_hash}"
+  lifecycle { create_before_destroy = true }
+}
+
+resource "edge_sqlite_migration_application" "apply" {
+  migration_set_id = edge_sqlite_migration_set.schema.id
+  lifecycle {
+    create_before_destroy = true
+    ignore_changes        = all
+  }
+}
+
+output "launch_url" {
+  value = "https://example.test"
+}
+`,
+      },
+    ],
+  });
+
+  expect(result.level).toBe("ready");
+  expect(
+    result.findings.filter((finding) => finding.severity !== "info"),
+  ).toEqual([]);
+  expect(result.findings.map((finding) => finding.code)).toEqual([
+    "dependency_lock_detected",
+  ]);
+});
+
+test("Phase 3: warns on Edge 1.0.0 rotatable resources missing create_before_destroy or using hardcoded static names without flagging non-Edge resources", () => {
+  const result = analyzeOpenTofuCapsuleFiles({
+    sourceId: "src_edge_rotatable_warnings",
+    sourceSnapshot: snapshot,
+    files: [
+      {
+        path: ".terraform.lock.hcl",
+        text: `
+provider "registry.opentofu.org/takos-inc/edge" {
+  version = "1.0.0"
+  hashes  = ["h1:example"]
+}
+provider "registry.opentofu.org/hashicorp/aws" {
+  version = "5.0.0"
+  hashes  = ["h1:example"]
+}
+`,
+      },
+      {
+        path: "main.tf",
+        text: `
+terraform {
+  required_providers {
+    edge = { source = "takos-inc/edge" }
+    aws  = { source = "hashicorp/aws" }
+  }
+}
+
+resource "edge_worker_bundle" "static_bundle" {
+  name = "my-static-bundle"
+}
+
+resource "edge_worker_version" "escaped_static" {
+  name = "v1-$$\${literal_not_interpolated}"
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "edge_sqlite_migration_set" "no_lifecycle" {
+  name = "migrations-\${var.revision}"
+}
+
+resource "edge_sqlite_migration_application" "false_cbd" {
+  lifecycle {
+    create_before_destroy = false
+  }
+}
+
+resource "aws_s3_bucket" "non_edge" {
+  name   = "static-non-edge-name"
+  bucket = "static-bucket"
+}
+
+output "ok" {
+  value = true
+}
+`,
+      },
+    ],
+  });
+
+  expect(result.level).toBe("ready");
+  const missingCbd = result.findings.filter(
+    (finding) =>
+      finding.code === "edge_rotatable_resource_missing_create_before_destroy",
+  );
+  expect(missingCbd.map((finding) => finding.context)).toEqual([
+    { resourceType: "edge_worker_bundle", resourceName: "static_bundle" },
+    { resourceType: "edge_sqlite_migration_set", resourceName: "no_lifecycle" },
+    {
+      resourceType: "edge_sqlite_migration_application",
+      resourceName: "false_cbd",
+    },
+  ]);
+  expect(
+    missingCbd.every(
+      (finding) =>
+        finding.severity === "warning" &&
+        finding.compatibilityImpact === "none",
+    ),
+  ).toBe(true);
+
+  const staticNames = result.findings.filter(
+    (finding) => finding.code === "edge_rotatable_resource_static_name",
+  );
+  expect(staticNames.map((finding) => finding.context)).toEqual([
+    { resourceType: "edge_worker_bundle", resourceName: "static_bundle" },
+    { resourceType: "edge_worker_version", resourceName: "escaped_static" },
+  ]);
+  expect(
+    staticNames.every(
+      (finding) =>
+        finding.severity === "warning" &&
+        finding.compatibilityImpact === "none",
+    ),
+  ).toBe(true);
+});
+
+test("Phase 3: warns when .terraform.lock.hcl is missing for provider-backed modules and stays silent for provider-free modules", () => {
+  const withProvider = analyzeOpenTofuCapsuleFiles({
+    sourceId: "src_missing_lock",
+    sourceSnapshot: snapshot,
+    files: [
+      {
+        path: "main.tf",
+        text: `
+terraform {
+  required_providers {
+    random = { source = "hashicorp/random" }
+  }
+}
+resource "random_id" "id" { byte_length = 4 }
+output "id" { value = random_id.id.hex }
+`,
+      },
+    ],
+  });
+  expect(withProvider.level).toBe("ready");
+  expect(withProvider.findings).toContainEqual(
+    expect.objectContaining({
+      code: "dependency_lock_missing",
+      severity: "warning",
+      compatibilityImpact: "none",
+    }),
+  );
+
+  const providerFree = analyzeOpenTofuCapsuleFiles({
+    sourceId: "src_no_provider_lock",
+    sourceSnapshot: snapshot,
+    files: [
+      {
+        path: "main.tf",
+        text: `
+variable "greeting" {
+  type    = string
+  default = "hello"
+}
+output "greeting" {
+  value = var.greeting
+}
+`,
+      },
+    ],
+  });
+  expect(providerFree.level).toBe("ready");
+  expect(providerFree.findings).toEqual([]);
+});
+
+test("Phase 3: checks .well-known/takosumi.json originOutput and interface outputName parity from files and SourceSnapshot manifest", () => {
+  const fromFiles = analyzeOpenTofuCapsuleFiles({
+    sourceId: "src_manifest_file_parity",
+    sourceSnapshot: snapshot,
+    modulePath: "deploy/edge",
+    files: [
+      {
+        path: ".well-known/takosumi.json",
+        text: JSON.stringify({
+          apiVersion: "takosumi.com/v2.6",
+          kind: "Repository",
+          install: {
+            modules: {
+              "deploy/edge": {
+                inputs: [],
+                requires: [
+                  {
+                    kind: "identity.oidc",
+                    callbackPath: "/callback",
+                    originOutput: "missing_origin",
+                    deliver: { variables: { issuerUrl: "issuer" } },
+                  },
+                ],
+                interfaces: [
+                  {
+                    key: "web",
+                    name: "Web",
+                    spec: {
+                      type: "http.launcher",
+                      version: "1",
+                      document: {},
+                      inputs: {
+                        launch: {
+                          source: "output",
+                          outputName: "missing_iface_out",
+                          outputType: "url",
+                        },
+                        present: {
+                          source: "output",
+                          outputName: "present_url",
+                          outputType: "url",
+                        },
+                      },
+                      access: { visibility: "private" },
+                    },
+                  },
+                ],
+              },
+              "deploy/other": {
+                inputs: [],
+                requires: [
+                  {
+                    kind: "identity.oidc",
+                    callbackPath: "/callback",
+                    originOutput: "other_module_output_ignored",
+                    deliver: { variables: { issuerUrl: "issuer" } },
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      },
+      {
+        path: "main.tf",
+        text: `
+output "present_url" {
+  value = "https://present.example.test"
+}
+`,
+      },
+    ],
+  });
+
+  expect(fromFiles.level).toBe("ready");
+  const missingFromFiles = fromFiles.findings.filter(
+    (finding) => finding.code === "manifest_declared_output_missing",
+  );
+  expect(missingFromFiles.map((finding) => finding.context)).toEqual([
+    {
+      outputName: "missing_origin",
+      field: "originOutput",
+      modulePath: "deploy/edge",
+    },
+    {
+      outputName: "missing_iface_out",
+      field: "outputName",
+      modulePath: "deploy/edge",
+    },
+  ]);
+  expect(
+    missingFromFiles.every(
+      (finding) =>
+        finding.severity === "warning" &&
+        finding.compatibilityImpact === "none" &&
+        finding.path === ".well-known/takosumi.json",
+    ),
+  ).toBe(true);
+
+  const fromSnapshot = analyzeOpenTofuCapsuleFiles({
+    sourceId: "src_manifest_snapshot_parity",
+    sourceSnapshot: {
+      ...snapshot,
+      repositoryManifest: {
+        status: "present",
+        digest: "sha256:manifest",
+        document: {
+          apiVersion: "takosumi.com/v2.6",
+          kind: "Repository",
+          install: {
+            modules: {
+              ".": {
+                inputs: [],
+                requires: [
+                  {
+                    kind: "identity.oidc",
+                    callbackPath: "/callback",
+                    originOutput: "snapshot_missing_url",
+                    deliver: { variables: { issuerUrl: "issuer" } },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    },
+    files: [
+      {
+        path: "main.tf",
+        text: 'output "other_url" { value = "https://other.example.test" }\n',
+      },
+    ],
+  });
+
+  expect(fromSnapshot.level).toBe("ready");
+  expect(fromSnapshot.findings).toContainEqual(
+    expect.objectContaining({
+      code: "manifest_declared_output_missing",
+      severity: "warning",
+      compatibilityImpact: "none",
+      context: {
+        outputName: "snapshot_missing_url",
+        field: "originOutput",
+        modulePath: ".",
+      },
+    }),
+  );
+});
+
+test("Phase 3: warns on drift-inducing timestamp(), uuid(), and plantimestamp() calls outside lifecycle ignore_changes", () => {
+  const flagged = analyzeOpenTofuCapsuleFiles({
+    sourceId: "src_volatile_flagged",
+    sourceSnapshot: snapshot,
+    files: [
+      {
+        path: "main.tf",
+        text: `
+resource "null_resource" "unprotected" {
+  triggers = {
+    deployed_at = "at-\${timestamp()}"
+    nonce       = uuid()
+  }
+  lifecycle {
+    ignore_changes = [other_attr]
+  }
+}
+
+output "plan_time" {
+  value = plantimestamp()
+}
+`,
+      },
+    ],
+  });
+
+  expect(flagged.level).toBe("ready");
+  expect(flagged.findings).toContainEqual(
+    expect.objectContaining({
+      code: "drift_inducing_volatile_function",
+      severity: "warning",
+      compatibilityImpact: "none",
+      path: "main.tf",
+      context: { functions: "plantimestamp,timestamp,uuid" },
+    }),
+  );
+
+  const protectedModule = analyzeOpenTofuCapsuleFiles({
+    sourceId: "src_volatile_protected",
+    sourceSnapshot: snapshot,
+    files: [
+      {
+        path: "main.tf",
+        text: `
+terraform {
+  required_providers {
+    acme = { source = "acme/acme" }
+    null = { source = "hashicorp/null" }
+  }
+}
+
+locals {
+  deterministic = uuidv5("dns", "example.test")
+  provider_fn   = provider::acme::timestamp()
+  member_call   = local.uuid()
+  plain_text    = "timestamp() uuid() plantimestamp() in plain text"
+  # timestamp() in comment
+}
+
+resource "null_resource" "ignored_attr" {
+  triggers = {
+    ts = timestamp()
+    id = uuid()
+  }
+  lifecycle {
+    ignore_changes = [triggers]
+  }
+}
+
+resource "null_resource" "ignored_all" {
+  triggers = {
+    pt = plantimestamp()
+  }
+  lifecycle {
+    ignore_changes = all
+  }
+}
+
+output "ok" {
+  value = local.deterministic
+}
+`,
+      },
+    ],
+  });
+
+  expect(protectedModule.level).toBe("ready");
+  expect(
+    protectedModule.findings.filter(
+      (finding) => finding.code === "drift_inducing_volatile_function",
+    ),
+  ).toEqual([]);
 });
