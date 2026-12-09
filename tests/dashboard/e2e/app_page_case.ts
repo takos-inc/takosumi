@@ -1852,6 +1852,43 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       });
     }
 
+    test("loads management settings on demand and keeps its heading focused while loading", async ({ page }) => {
+      const errors = pageErrors(page);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let settingsReads = 0;
+      await page.route("**/assets/AppSettingsSection-*.js", async (route) => {
+        settingsReads += 1;
+        await held;
+        await route.continue();
+      });
+      try {
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        await expect(page.getByTestId("app-management")).toBeVisible();
+        expect(settingsReads).toBe(0);
+
+        await openAppPane(page, "settings");
+        await expect.poll(() => settingsReads).toBe(1);
+        const heading = page.locator("#settings-title");
+        const form = page.locator(".ap-settings-form");
+        await expect(heading).toBeFocused();
+        await expect(form).toHaveCount(0);
+        await expect(page.getByTestId("app-settings").getByRole("status")).toBeVisible();
+
+        release();
+        await expect(form).toBeVisible();
+        await expect(heading).toBeFocused();
+        await showAppOverview(page);
+        await expect(appOverviewRow(page, "settings")).toBeFocused();
+        await openAppPane(page, "settings");
+        await expect(form).toBeVisible();
+        expect(settingsReads).toBe(1);
+        expect(errors).toEqual([]);
+      } finally {
+        release();
+      }
+    });
+
     test("keeps an installed app: open, update, settings, what it created and history in place", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.clock.install();
