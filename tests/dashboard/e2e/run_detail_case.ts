@@ -566,10 +566,15 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
             return route.fulfill({ status: 401, json: { error: "invalid_token" } });
           }
           if (pathname === firstPath || pathname === nextPath) {
+            const awaitingDeployApproval = read === "cost" && pathname === firstPath;
             return route.fulfill({ json: { run: {
               id: pathname === firstPath ? first : next, capsuleId: pathname === firstPath ? firstCapsule : replacementCapsule,
               workspaceId: "ws_alpha",
-              type: "plan", status: "failed", errorCode: "plan_failed", createdBy: "portable-e2e",
+              type: "plan",
+              ...(awaitingDeployApproval
+                ? { status: "succeeded", policyStatus: "pass" }
+                : { status: "failed", errorCode: "plan_failed" }),
+              createdBy: "portable-e2e",
               createdAt: "2026-11-25T00:00:00Z",
             } } });
           }
