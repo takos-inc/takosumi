@@ -2072,18 +2072,46 @@ export async function ensureAutoConnectedTakoformPresets(
             }
 
             const origin = validateTakoformV1Origin(preset.endpoint);
-            const account = await store.findAccount(
-              session.subject as TakosumiSubject,
-            );
-            const trimmedEmail =
+            const subject = session.subject as TakosumiSubject;
+            if (
+              typeof store.isAccountAuthenticationFenced === "function" &&
+              (await store.isAccountAuthenticationFenced(subject)) === true
+            ) {
+              return false;
+            }
+            const directAccount = await store.findAccount(subject);
+            const canonicalAccount =
+              directAccount === undefined &&
+              typeof store.findCanonicalAccount === "function"
+                ? await store.findCanonicalAccount(subject)
+                : undefined;
+            const account =
+              directAccount ??
+              (canonicalAccount?.subject === subject
+                ? canonicalAccount
+                : undefined);
+            const localEmail =
               typeof account?.email === "string" ? account.email.trim() : "";
+            const sessionEmail =
+              typeof session.email === "string" ? session.email.trim() : "";
+            const trimmedEmail = localEmail || sessionEmail;
+            // Prefer local/canonical Accounts authority when present; fall back
+            // to the authenticated shared-auth session profile only when no
+            // local email exists, and strictly require explicit
+            // `emailVerified === true` (never fabricate `email_verified: true`).
+            const emailVerified =
+              localEmail !== ""
+                ? account?.emailVerified === true
+                : account?.emailVerified === false
+                  ? false
+                  : sessionEmail !== "" && session.emailVerified === true;
             const iat = Math.floor(Date.now() / 1000);
             const claims: Record<string, unknown> = {
               iss: issuer,
               aud: preset.federatedAudience ?? origin,
               sub: session.subject,
               ...(trimmedEmail ? { email: trimmedEmail } : {}),
-              email_verified: account?.emailVerified === true,
+              email_verified: emailVerified,
               jti: crypto.randomUUID(),
               iat,
               exp: iat + FEDERATED_AUTO_CONNECT_ASSERTION_TTL_SECONDS,

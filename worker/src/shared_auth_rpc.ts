@@ -7,7 +7,12 @@ import { AUTH_STAGING_CLIENTS, AUTH_STAGING_ISSUER } from "../../deploy/accounts
  * enters this port as authority, and the stock OSS composition never enables it.
  */
 export type SharedAuthIdentity =
-  | { readonly kind: "authenticated"; readonly accountId: string }
+  | {
+      readonly kind: "authenticated";
+      readonly accountId: string;
+      readonly email?: string;
+      readonly emailVerified?: boolean;
+    }
   | { readonly kind: "unauthenticated" }
   | { readonly kind: "unavailable" };
 
@@ -122,6 +127,19 @@ export async function runScheduledSharedAuthMaintenance(
 
 function safeId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_.:-]{1,128}$/u.test(value);
+}
+
+function safeSharedAuthEmail(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 320 ||
+    /[\r\n\u0000-\u001f\u007f]/u.test(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
 }
 
 function isSharedStagingAppIssuer(env: SharedAuthEnvironment): boolean {
@@ -468,7 +486,15 @@ export async function authenticateSharedAuthRequest(
     );
     if (identity?.kind === "unauthenticated") return { kind: "unauthenticated" };
     if (identity?.kind === "authenticated" && safeId(identity.accountId)) {
-      return { kind: "authenticated", accountId: identity.accountId };
+      const email = safeSharedAuthEmail(identity.email);
+      return {
+        kind: "authenticated",
+        accountId: identity.accountId,
+        ...(email ? { email } : {}),
+        ...(typeof identity.emailVerified === "boolean"
+          ? { emailVerified: identity.emailVerified }
+          : {}),
+      };
     }
     if (identity?.kind === "unavailable") return { kind: "unavailable", reportedByRp: true };
     return { kind: "unavailable" };

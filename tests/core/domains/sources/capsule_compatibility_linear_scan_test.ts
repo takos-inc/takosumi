@@ -35,7 +35,9 @@ test("keeps ordinary resources and valid nested object/block metadata", () => {
   output "bucket" { value = aws_s3_bucket.a.bucket }`);
   expect(result.level).toBe("ready");
   expect(result.resources).toEqual([{ type: "aws_s3_bucket", count: 1, allowed: true }]);
-  expect(result.findings).toEqual([]);
+  expect(result.findings.map((finding) => finding.code)).toEqual([
+    "dependency_lock_missing",
+  ]);
 });
 
 test("accepts the exact structural HCL nesting limit", () => {
@@ -113,7 +115,9 @@ test("quoted interpolation strings keep literal braces outside the block budget"
   for (const [label, value] of values) {
     test(`template forms preserve the following block: ${label}`, () => {
       const result = analyze(`locals { value = ${value} }\nresource "aws_s3_bucket" "a" { bucket = "fixture" }\noutput "value" { value = local.value }`);
-      expect(result.findings.map(finding => finding.code)).toEqual([]);
+      expect(result.findings.map(finding => finding.code)).toEqual([
+        "dependency_lock_missing",
+      ]);
       expect(result.level).toBe("ready");
       expect(result.resources).toEqual([{ type: "aws_s3_bucket", count: 1, allowed: true }]);
       expect(result.rootModuleOutputs).toEqual([{ name: "value", sensitive: false, ephemeral: false }]);
@@ -127,6 +131,8 @@ test("preserves the existing incomplete-template diagnostics for comment-like in
   const result = analyze(`locals { value = ${value} }\nresource "aws_s3_bucket" "a" { bucket = "fixture" }\noutput "value" { value = local.value }`);
   expect(result.level).toBe("unsupported");
   expect(result.findings.map(finding => finding.code)).toEqual([
-    "opentofu_configuration_hcl_incomplete", "required_providers_missing",
+    "opentofu_configuration_hcl_incomplete",
+    "dependency_lock_missing",
+    "required_providers_missing",
   ]);
 });

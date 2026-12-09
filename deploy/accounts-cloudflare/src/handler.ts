@@ -1521,6 +1521,39 @@ function localTakosumiSubject(value: string): TakosumiSubject {
   );
 }
 
+export function federatedAssertionIssuerFromEnv(
+  env: CloudflareWorkerEnv,
+): ((claims: Record<string, unknown>) => Promise<string>) | undefined {
+  const rawJwk = optionalString(env.TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK);
+  if (!rawJwk) return undefined;
+  let privateJwk: Es256PrivateJwk;
+  try {
+    privateJwk = JSON.parse(rawJwk) as Es256PrivateJwk;
+  } catch {
+    return undefined;
+  }
+  const kid =
+    optionalString(env.TAKOSUMI_ACCOUNTS_ES256_KEY_ID) ??
+    optionalString(privateJwk.kid) ??
+    "takosumi-accounts-cloudflare-accounts";
+  let keyPromise: Promise<CryptoKey> | undefined;
+  return async (claims) => {
+    keyPromise ??= crypto.subtle.importKey(
+      "jwk",
+      privateJwk,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["sign"],
+    );
+    const privateKey = await keyPromise;
+    return await signEs256Jwt({
+      header: { alg: "ES256", typ: "JWT", kid },
+      claims,
+      privateKey,
+    });
+  };
+}
+
 async function parseStableOidcFlow(env: CloudflareWorkerEnv): Promise<
   | {
       readonly jwks: JsonWebKeySet;

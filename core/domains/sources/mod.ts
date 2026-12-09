@@ -1474,6 +1474,7 @@ export class SourcesService {
             sourceId: input.sourceId,
             sourceSnapshot: snapshot,
             files,
+            ...(input.modulePath ? { modulePath: input.modulePath } : {}),
             ...(input.policy ? { policy: input.policy } : {}),
           }),
       );

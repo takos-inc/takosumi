@@ -54,6 +54,7 @@ import {
   buildGoogleServiceAccountJsonConnection,
   googleOAuthDescriptorFromEnv,
 } from "./gcp/setup.ts";
+import { githubOAuthDescriptorFromEnv } from "./github/setup.ts";
 
 const OPENTOFU = "registry.opentofu.org";
 const TERRAFORM = "registry.terraform.io";
@@ -226,6 +227,7 @@ export function connectionOAuthDescriptorsFromEnv(
   return [
     cloudflareOAuthDescriptorFromEnv(env),
     googleOAuthDescriptorFromEnv(env),
+    githubOAuthDescriptorFromEnv(env),
   ].filter((value): value is ConnectionOAuthDescriptor => value !== undefined);
 }
 

@@ -488,6 +488,12 @@ export async function handleAuthenticatedControlRoute(
   context: ControlRouteContext & {
     readonly subject: string;
     readonly credential?: "session";
+    /**
+     * Authenticated email and explicit verification flag carried by a trusted
+     * in-process composition root (e.g. shared-auth RP). Never read from HTTP.
+     */
+    readonly email?: string;
+    readonly emailVerified?: boolean;
     readonly workspaceId?: string;
     readonly requireCurrentMembership?: true;
     readonly reauthorizeBearer?: () => Promise<ControlCredentialRecheck>;
@@ -517,6 +523,12 @@ export async function handleAuthenticatedControlRoute(
       session: {
         subject: context.subject,
         ...(context.credential ? { credential: context.credential } : {}),
+        ...(typeof context.email === "string" && context.email.trim() !== ""
+          ? { email: context.email.trim() }
+          : {}),
+        ...(typeof context.emailVerified === "boolean"
+          ? { emailVerified: context.emailVerified }
+          : {}),
         // Only an explicitly authenticated browser session supplies Accounts
         // requester provenance. A trusted subject alone (e.g. an internal
         // token composition) must still fail the scheduled-uninstall guard.
