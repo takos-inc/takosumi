@@ -560,6 +560,106 @@ export function registerNavigationAccountCases(mode: string): void {
       expect(errors).toEqual([]);
     });
 
+    test("Direct Login lets a person cancel, retry a denied approval and see the saved connection", async ({ page }) => {
+      await page.setViewportSize(PHONE);
+      await page.addInitScript(() => {
+        localStorage.setItem("tg_lang", "en");
+        window.open = () => null;
+      });
+      await page.clock.install();
+      const errors = collectPageErrors(page);
+      const fixture = await accountFixture(page);
+      const providerSource = "registry.opentofu.org/takos-inc/edge";
+      const host = "https://host.example.test";
+      const verificationUrl = host + "/approve";
+      const starts: unknown[] = [];
+      const polls: string[] = [];
+      const connection = {
+        id: "conn_direct_login_fixture",
+        ownerAccountId: "sub_portable_e2e",
+        provider: "edge",
+        providerSource,
+        displayName: "Fixture Host",
+        scope: "personal",
+        status: "verified",
+        materialization: "env",
+        envNames: ["TAKOFORM_ENDPOINT", "TAKOFORM_TOKEN"],
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      };
+      let saved = false;
+      await page.route((url) => url.pathname === "/api/v1/connections", (route) =>
+        route.fulfill({ json: { connections: saved ? [connection] : [] } }));
+      await page.route((url) => url.pathname === "/api/v1/credential-recipes", (route) => route.fulfill({ json: {
+        recipes: REFERENCE_CREDENTIAL_RECIPES,
+        oauthHelpers: [],
+        takoformV1DirectLogin: {
+          enabled: true, recipeId: "takoform-v1", authMode: "direct_login", providerSources: [providerSource],
+          presets: [{ id: "fixture", label: "Fixture Host", endpoint: host }],
+        },
+      } }));
+      await page.route("**/api/v1/connections/takoform-v1/login/start", (route) => {
+        expect(route.request().method()).toBe("POST");
+        starts.push(route.request().postDataJSON());
+        return route.fulfill({ json: {
+          state: `attempt-${starts.length}`, userCode: "FIXTURE", verificationUrl,
+          expiresAt: "2099-01-01T00:00:00.000Z", pollIntervalSeconds: 15,
+        } });
+      });
+      await page.route("**/api/v1/connections/takoform-v1/login/poll", (route) => {
+        expect(route.request().method()).toBe("POST");
+        const { state } = route.request().postDataJSON();
+        polls.push(state);
+        if (state === "attempt-2") return route.fulfill({ json: { status: "denied" } });
+        if (state === "attempt-3") {
+          saved = true;
+          return route.fulfill({ json: { status: "approved", connection } });
+        }
+        return route.fulfill({ json: { status: "pending" } });
+      });
+
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      await page.getByRole("button", { name: "Add a connection" }).click();
+      await page.getByLabel("Cloud to connect").selectOption("recipe:takoform-v1:token");
+      const form = page.getByTestId("takoform-v1-direct-login");
+      const connect = form.getByRole("button", { name: "Connect to Fixture Host", exact: true });
+      const code = form.getByTestId("direct-login-user-code");
+      await connect.click();
+      await expect(connect).toBeDisabled();
+      await expect(code).toHaveText("FIXTURE");
+      await expect(form.getByRole("link", { name: "Open approval window" })).toHaveAttribute("href", verificationUrl);
+      await page.clock.fastForward(15_000);
+      await expect.poll(() => polls.includes("attempt-1")).toBe(true);
+
+      await form.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(code).toHaveCount(0);
+      await expect(connect).toBeFocused();
+      const pollsAtCancellation = polls.length;
+      await page.clock.fastForward(45_000);
+      expect(polls).toHaveLength(pollsAtCancellation);
+
+      await connect.press("Enter");
+      await expect(code).toBeVisible();
+      await page.clock.fastForward(15_000);
+      await expect(form.getByRole("alert")).toHaveText("Connection was denied. Please try again.");
+      await expect(connect).toBeEnabled();
+
+      await form.getByLabel("Custom Host URL").fill(host + "/");
+      await form.getByRole("button", { name: "Connect with Direct Login" }).click();
+      await expect(code).toBeVisible();
+      await page.clock.fastForward(15_000);
+      await expect(page.locator(".conn-details").filter({ hasText: "Fixture Host" })).toBeVisible();
+      await expect(form).toHaveCount(0);
+      expect(starts).toEqual([
+        { presetId: "fixture", provider: providerSource },
+        { presetId: "fixture", provider: providerSource },
+        { endpoint: host, provider: providerSource },
+      ]);
+      expect(polls.slice(pollsAtCancellation)).toEqual(["attempt-2", "attempt-3"]);
+      expect(fixture.mutations).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
     test("connection labels distinguish saved OAuth from a token for the same provider", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
       const fixture = await accountFixture(page);

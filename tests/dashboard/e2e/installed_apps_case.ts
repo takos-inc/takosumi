@@ -298,6 +298,30 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(h.errors).toEqual([]);
     });
 
+    test("an in-development app can be browsed on mobile without starting installation", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 720 });
+      const h = await fixture(page, []);
+      const preview = { ...listing, badges: ["in_development"] };
+      await page.route("https://store.example.test/tcs/v2/listings**", (route) => route.fulfill({
+        json: new URL(route.request().url()).pathname === "/tcs/v2/listings" ? { items: [preview] } : preview,
+      }));
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      const title = card.getByRole("button", { name: "共有オフィス", exact: true });
+      await expect(card.getByTestId("tcs-in-development")).toHaveText("開発中");
+      await expect(card.getByRole("button", { name: "入手: 共有オフィス" })).toBeDisabled();
+      await title.press("Enter");
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("共有オフィス");
+      await expect(page.getByTestId("install-in-development")).toHaveText("開発中");
+      await expect(page.getByRole("button", { name: "設定を確認", exact: true })).toBeDisabled();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+
+      await page.goBack();
+      await expect(title).toBeFocused();
+      expect(h.mutations).toEqual([]);
+      expect(h.errors).toEqual([]);
+    });
+
     test("Get leaves the choice on screen when the Store cannot verify its listing", async ({ page }) => {
       const h = await fixture(page, []);
       await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,
