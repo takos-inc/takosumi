@@ -1255,4 +1255,205 @@ describe("Takoform v1 Direct Login service", () => {
     expect(seenKeys[0]!.length).toBeLessThanOrEqual(50);
     expect(seenKeys[0]!).toMatch(/^takosumi-dl-[0-9a-f-]+-s$/u);
   });
+
+  test("[P1-3] utc-month allowanceWindow never steals a standing or broader/out-of-period finite allowance and reuses only a matching finite allowance", async () => {
+    const fixedNowMs = Date.parse("2026-12-09T12:00:00.000Z");
+    const methodId = "prepaid_credit";
+
+    // Case 1: Active standing allowance ($100) + broader finite allowance ($50) +
+    // finite allowance expiring next year -> NONE may be stolen for utc-month ($1.5).
+    const createdBodies: Array<Record<string, unknown>> = [];
+    const noStealService = createTakoformV1DirectLoginService({
+      stateSecret: TEST_SECRET,
+      credentialRecipes: REFERENCE_CREDENTIAL_RECIPES,
+      presets: [
+        {
+          id: "takoserver-free",
+          label: "Takoserver (Free Tier)",
+          endpoint: HOST_ORIGIN,
+          defaultAllowanceLimit: "1.5",
+          defaultAllowanceWindow: "utc-month",
+        },
+      ],
+      now: () => fixedNowMs,
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url === `${HOST_ORIGIN}/.well-known/takoform` && method === "GET") {
+          return jsonResponse(baseDiscovery());
+        }
+        if (url === `${HOST_ORIGIN}/v1/login` && method === "POST") {
+          return jsonResponse({
+            id: "login_p13_1",
+            status: "pending",
+            pollSecret: "poll_p13_1",
+            userCode: "P13-0001",
+            verificationUrl: `${HOST_ORIGIN}/verify`,
+            expiresAt: "2026-12-09T12:10:00.000Z",
+          });
+        }
+        if (url === `${HOST_ORIGIN}/v1/login/login_p13_1/poll` && method === "POST") {
+          return jsonResponse({
+            status: "approved",
+            credential: { scheme: "Bearer", token: "tf_tok_p13_1" },
+          });
+        }
+        if (url === `${HOST_ORIGIN}/v1/allowances?status=active` && method === "GET") {
+          return jsonResponse({
+            items: [
+              {
+                id: "alw_standing_big",
+                status: "active",
+                method: methodId,
+                asset: "USD",
+                maxAmount: "100.00",
+                availableAmount: "100.00",
+                windowSeconds: null,
+              },
+              {
+                id: "alw_finite_too_large",
+                status: "active",
+                method: methodId,
+                asset: "USD",
+                maxAmount: "50.00",
+                availableAmount: "50.00",
+                windowSeconds: 864000,
+                windowExpiresAt: "2026-12-31T23:59:00.000Z",
+              },
+              {
+                id: "alw_finite_past_period",
+                status: "active",
+                method: methodId,
+                asset: "USD",
+                maxAmount: "1.50",
+                availableAmount: "1.50",
+                windowSeconds: 5184000,
+                windowExpiresAt: "2027-02-01T00:00:00.000Z",
+              },
+            ],
+          });
+        }
+        if (url === `${HOST_ORIGIN}/v1/billing/summary` && method === "GET") {
+          return jsonResponse({ periodEnd: "2027-01-01T00:00:00.000Z" });
+        }
+        if (url === `${HOST_ORIGIN}/v1/allowances` && method === "POST") {
+          createdBodies.push(
+            JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+          );
+          return jsonResponse({ id: "alw_fresh_free_month" });
+        }
+        throw new Error(`unexpected fetch: ${method} ${url}`);
+      },
+    });
+
+    const start1 = await noStealService.start({
+      subject: "tsub_alice",
+      scope: "personal",
+      presetId: "takoserver-free",
+    });
+    const poll1 = await noStealService.poll({
+      subject: "tsub_alice",
+      state: start1.state,
+    });
+    expect(poll1.status).toBe("approved");
+    if (poll1.status === "approved") {
+      expect(poll1.allowanceId).toBe("alw_fresh_free_month");
+    }
+    expect(createdBodies).toHaveLength(1);
+    expect(createdBodies[0]).toMatchObject({
+      method: methodId,
+      asset: "USD",
+      maxAmount: "1.5",
+    });
+    expect(typeof createdBodies[0]?.windowSeconds).toBe("number");
+    expect((createdBodies[0]?.windowSeconds as number) > 0).toBe(true);
+
+    // Case 2: Compatible active finite allowance ($1.50 expiring inside current UTC month)
+    // alongside a standing allowance -> reuses ONLY the compatible finite allowance without POSTing.
+    let postCalls = 0;
+    const reuseFiniteService = createTakoformV1DirectLoginService({
+      stateSecret: TEST_SECRET,
+      credentialRecipes: REFERENCE_CREDENTIAL_RECIPES,
+      presets: [
+        {
+          id: "takoserver-free",
+          label: "Takoserver (Free Tier)",
+          endpoint: HOST_ORIGIN,
+          defaultAllowanceLimit: "1.5",
+          defaultAllowanceWindow: "utc-month",
+        },
+      ],
+      now: () => fixedNowMs,
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url === `${HOST_ORIGIN}/.well-known/takoform` && method === "GET") {
+          return jsonResponse(baseDiscovery());
+        }
+        if (url === `${HOST_ORIGIN}/v1/login` && method === "POST") {
+          return jsonResponse({
+            id: "login_p13_2",
+            status: "pending",
+            pollSecret: "poll_p13_2",
+            userCode: "P13-0002",
+            verificationUrl: `${HOST_ORIGIN}/verify`,
+            expiresAt: "2026-12-09T12:10:00.000Z",
+          });
+        }
+        if (url === `${HOST_ORIGIN}/v1/login/login_p13_2/poll` && method === "POST") {
+          return jsonResponse({
+            status: "approved",
+            credential: { scheme: "Bearer", token: "tf_tok_p13_2" },
+          });
+        }
+        if (url === `${HOST_ORIGIN}/v1/allowances?status=active` && method === "GET") {
+          return jsonResponse({
+            items: [
+              {
+                id: "alw_standing_ignored",
+                status: "active",
+                method: methodId,
+                asset: "USD",
+                maxAmount: "100.00",
+                availableAmount: "100.00",
+                windowSeconds: null,
+              },
+              {
+                id: "alw_matching_month",
+                status: "active",
+                method: methodId,
+                asset: "USD",
+                maxAmount: "1.50",
+                availableAmount: "1.25",
+                windowSeconds: 1850000,
+                windowExpiresAt: "2026-12-31T23:59:00.000Z",
+              },
+            ],
+          });
+        }
+        if (url === `${HOST_ORIGIN}/v1/billing/summary` && method === "GET") {
+          return jsonResponse({ periodEnd: "2027-01-01T00:00:00.000Z" });
+        }
+        if (url === `${HOST_ORIGIN}/v1/allowances` && method === "POST") {
+          postCalls += 1;
+          return jsonResponse({ id: "alw_unexpected" });
+        }
+        throw new Error(`unexpected fetch: ${method} ${url}`);
+      },
+    });
+    const start2 = await reuseFiniteService.start({
+      subject: "tsub_alice",
+      scope: "personal",
+      presetId: "takoserver-free",
+    });
+    const poll2 = await reuseFiniteService.poll({
+      subject: "tsub_alice",
+      state: start2.state,
+    });
+    expect(poll2.status).toBe("approved");
+    if (poll2.status === "approved") {
+      expect(poll2.allowanceId).toBe("alw_matching_month");
+    }
+    expect(postCalls).toBe(0);
+  });
 });

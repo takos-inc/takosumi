@@ -376,6 +376,17 @@ export async function handleWorkspaceInstallPlans(
     createdAt: now,
     updatedAt: now,
   };
+  if (
+    request.initialConfiguration?.sourceBuild !== undefined &&
+    ctx.operations.sourceBuildDisabled === true
+  ) {
+    return errorJson(
+      "source_build_disabled",
+      "Repository sourceBuild execution is disabled on this deployment.",
+      403,
+      ctx.request,
+    );
+  }
   if (plan.preflight) {
     try {
       await assertLegacyPreflightSourceOwnership(plan, ctx.operations);

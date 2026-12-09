@@ -183,8 +183,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   createEffect(() => {
     const options = providerOptions();
     if (!initialProviderSelected && !credentialRecipes.loading) {
+      initialProviderSelected = true;
       if (props.initialProviderSource) {
-        initialProviderSelected = true;
         const match = options.find((option) => setupOptionMatchesSource(option, props.initialProviderSource!));
         if (match) setProvider(match.id);
         else { setProvider(GENERIC_ENV_PROVIDER_OPTION); setGenericEnvProvider(props.initialProviderSource); }
@@ -194,7 +194,6 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           ? options.find((option) => option.credentialRecipe.id === catalog.recipeId)
           : undefined;
         if (presetMatch) {
-          initialProviderSelected = true;
           setProvider(presetMatch.id);
         }
       }

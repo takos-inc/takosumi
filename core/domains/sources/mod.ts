@@ -1389,15 +1389,19 @@ export class SourcesService {
           createdBy: input.installPlanIdentity.createdBy,
         })
       : undefined;
-    const recovered = await recover();
-    if (recovered) return recovered;
+    const recovery = await recover();
+    if (recovery?.status === "completed") return recovery.response;
     if (!input.authority) throw workspaceManagementAdmissionConflictError();
-    await enforceWorkspaceRunQuota(
-      this.#store,
-      workspaceId,
-      this.#runQuota,
-      this.#now().getTime(),
-    );
+    const resumingExistingRun =
+      recovery?.status === "resumable_running" && input.allowRunningRecovery;
+    if (!resumingExistingRun) {
+      await enforceWorkspaceRunQuota(
+        this.#store,
+        workspaceId,
+        this.#runQuota,
+        this.#now().getTime(),
+      );
+    }
 
     const nowIso = this.#now().toISOString();
     const runningRun: Run = {
@@ -1495,7 +1499,7 @@ export class SourcesService {
       // original storage error without writing a second outcome.
       try {
         const committed = await recover();
-        if (committed) return committed;
+        if (committed?.status === "completed") return committed.response;
       } catch {
         // An incomplete or unavailable readback cannot resolve the commit.
       }
@@ -1506,7 +1510,7 @@ export class SourcesService {
       // Return the already-committed canonical pair, never rewrite it using
       // this attempt's report or make unequal candidates into store replays.
       const committed = await recover();
-      if (committed) return committed;
+      if (committed?.status === "completed") return committed.response;
       throw new OpenTofuControllerError(
         "failed_precondition",
         "compatibility analysis result could not be committed",
@@ -1525,7 +1529,14 @@ export class SourcesService {
     readonly runId: string;
     readonly reportId: string;
     readonly createdBy: string;
-  }): Promise<CapsuleCompatibilityReportResponse | undefined> {
+  }): Promise<
+    | {
+        readonly status: "completed";
+        readonly response: CapsuleCompatibilityReportResponse;
+      }
+    | { readonly status: "resumable_running" }
+    | undefined
+  > {
     const [run, report] = await Promise.all([
       this.#store.getCompatibilityCheckRun(input.runId),
       this.#store.getCapsuleCompatibilityReport(input.reportId),
@@ -1550,8 +1561,10 @@ export class SourcesService {
         );
       }
       // A running exact record may be resumed only after the store verifies
-      // its original authority. This read alone does not grant continuation.
-      return undefined;
+      // its original authority. This read alone does not grant continuation,
+      // but lets `#runCompatibilityAnalysis` skip re-charging run quota on
+      // the already-admitted row before `beginCompatibilityCheckRun` runs.
+      return { status: "resumable_running" };
     }
     if (run.status === "running") {
       // Retained partial evidence is not permission to repeat the analysis
@@ -1574,7 +1587,7 @@ export class SourcesService {
         { reason: "compatibility_evidence_incomplete" },
       );
     }
-    return { report, run };
+    return { status: "completed", response: { report, run } };
   }
 
   async #compatibilityAnalysisOrUnsupportedReport(

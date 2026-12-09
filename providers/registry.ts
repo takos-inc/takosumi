@@ -56,6 +56,7 @@ import {
 } from "./gcp/setup.ts";
 
 const OPENTOFU = "registry.opentofu.org";
+const TERRAFORM = "registry.terraform.io";
 
 /**
  * Per-provider records WITHOUT the credential fields. The credential
@@ -495,11 +496,16 @@ export const REFERENCE_INSTALLED_CREDENTIAL_RECIPES =
 export const REFERENCE_CREDENTIAL_RECIPE_COMPOSITION = Object.freeze({
   credentialRecipes: REFERENCE_INSTALLED_CREDENTIAL_RECIPES,
   credentialRecipeDrivers: REFERENCE_CREDENTIAL_RECIPE_DRIVERS,
-  // The reference host has an explicit direct-Cloudflare execution lane.
-  // Recipe presence alone is not an execution requirement; this exact source
-  // is the provider policy authority consumed by the generic default config.
+  // The reference host has explicit direct-Cloudflare and Takoform v1
+  // execution lanes. Recipe presence alone is not an execution requirement;
+  // these exact sources are the provider policy authority consumed by the
+  // generic default config.
   credentialRequiredProviderSources: Object.freeze([
     `${OPENTOFU}/cloudflare/cloudflare`,
+    `${OPENTOFU}/takos-inc/edge`,
+    `${TERRAFORM}/takos-inc/edge`,
+    `${OPENTOFU}/takos-inc/takoform`,
+    `${TERRAFORM}/takos-inc/takoform`,
   ]),
   sourceCredentialDrivers: REFERENCE_SOURCE_CREDENTIAL_DRIVERS,
   buildConnectionSetupRequest: buildGuidedConnectionRequest,
