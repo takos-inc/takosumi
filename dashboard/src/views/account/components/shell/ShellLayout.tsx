@@ -10,8 +10,6 @@ import AppShell from "./AppShell.tsx";
 import AuthGuard from "../auth/AuthGuard.tsx";
 import MobileTabs from "./MobileTabs.tsx";
 import PrimaryNavigation from "./Sidebar.tsx";
-import HomeLauncherSkeleton from "../../../apps/HomeLauncherSkeleton.tsx";
-import { t } from "../../../../i18n/index.ts";
 
 function sessionRecoveryLayout(body: JSX.Element): JSX.Element {
   return (
@@ -33,22 +31,10 @@ export default function ShellLayout(props: RouteSectionProps) {
     <AuthGuard
       transportRecoveryLayout={sessionRecoveryLayout}
       revalidateHomeOnReturn={() => location.pathname === "/"}
-      homeVerificationFallback={
-        <div class="app-shell">
-          <header class="topbar" inert>
-            <div class="topbar-inner"><PrimaryNavigation /></div>
-          </header>
-          <div class="app-shell-main">
-            <main class="app-shell-content">
-              <div class="av-section-head"><h1>{t("apps.sectionYours")}</h1></div>
-              <HomeLauncherSkeleton />
-            </main>
-          </div>
-          <div inert><MobileTabs /></div>
-        </div>
-      }
     >
-      {() => <AppShell>{props.children}</AppShell>}
+      {(_, checkingHomeSession) => (
+        <AppShell checkingHomeSession={checkingHomeSession()}>{props.children}</AppShell>
+      )}
     </AuthGuard>
   );
 }

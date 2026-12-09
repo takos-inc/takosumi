@@ -8,10 +8,10 @@ import { For } from "solid-js";
 import { isNavActive, PRIMARY_NAV } from "./nav.ts";
 import { t } from "../../../../i18n/index.ts";
 
-export default function MobileTabs() {
+export default function MobileTabs(props: { readonly inert?: boolean }) {
   const loc = useLocation();
   return (
-    <nav class="mobile-tabs" aria-label={t("nav.primary")}>
+    <nav class="mobile-tabs" aria-label={t("nav.primary")} inert={props.inert}>
       <For each={PRIMARY_NAV}>
         {(tab) => (
           <A

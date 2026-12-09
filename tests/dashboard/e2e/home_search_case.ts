@@ -56,12 +56,25 @@ export function registerHomeSearchCases(mode: string): void {
         await expect(store).toBeVisible({ timeout: 1_000 });
         await expect(progress).toHaveClass(/\bactive\b/u);
         expect(await animation()).toBe("route-progress-slide");
+        expect(await progress.evaluate(node => {
+          const color = getComputedStyle(node, "::before").backgroundColor;
+          const muted = getComputedStyle(node).getPropertyValue("--tg-fg-muted").trim();
+          const sample = document.createElement("span");
+          sample.style.color = muted;
+          node.append(sample);
+          try {
+            return color === getComputedStyle(sample).color;
+          } finally {
+            sample.remove();
+          }
+        })).toBe(true);
         await expect(page.locator(".auth-loading, [data-route-pending], .av-tile-skel")).toHaveCount(0);
       } finally {
         release.release();
       }
       await expect(home.getByTestId("home-app")).toContainText("Current app");
       await expect(page.getByRole("main")).toBeFocused();
+      await expect(page.getByRole("main")).toHaveCSS("outline-style", "none");
       expect(await documentMarker.evaluate(node => node?.isConnected)).toBe(true);
       expect(await animation()).toBe("none");
       // Within the existing app-list cache lifetime a second round trip needs
