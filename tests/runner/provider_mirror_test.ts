@@ -51,9 +51,13 @@ test("runner provider mirror caches the pinned Takoform provider from its publis
 test("runner provider mirror caches the pinned Takoform v1 providers from registry.opentofu.org", async () => {
   const config = await readFile(MIRROR_PROVIDERS, "utf8");
 
-  expect(config).toContain('source  = "registry.opentofu.org/takos-inc/edge"');
-  expect(config).toContain('source  = "registry.opentofu.org/takos-inc/takoform"');
-  expect(config).toContain('version = "= 1.0.0"');
+  expect(config).toMatch(
+    /edge\s*=\s*\{\s*source\s*=\s*"registry\.opentofu\.org\/takos-inc\/edge"\s*version\s*=\s*"= 1\.0\.1"\s*\}/u,
+  );
+  expect(config).toMatch(
+    /takoform-v1\s*=\s*\{\s*source\s*=\s*"registry\.opentofu\.org\/takos-inc\/takoform"\s*version\s*=\s*"= 1\.0\.1"\s*\}/u,
+  );
+  expect(config).not.toContain('version = "= 1.0.0"');
   const localNames = Array.from(
     config.matchAll(/^\s{4}([^\s=]+)\s*=\s*\{/gmu),
     (match) => match[1]!,

@@ -5,6 +5,13 @@ import {
   handleAuthenticatedControlRoute,
   handleControlRoute,
 } from "../../../../accounts/service/src/control-routes.ts";
+import {
+  ensureAutoConnectedTakoformPresets,
+  FEDERATED_AUTO_CONNECT_BOOTSTRAP_TIMEOUT_MS,
+  FEDERATED_AUTO_CONNECT_COOLDOWN_MS,
+  FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS,
+  FEDERATED_AUTO_CONNECT_TIMEOUT_MS,
+} from "../../../../accounts/service/src/control/connections.ts";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import { D1AccountsStore } from "../../../../accounts/service/src/d1-store.ts";
 import { signEs256Jwt } from "../../../../accounts/service/src/jwt.ts";
@@ -1183,5 +1190,319 @@ describe("Operator preset autoConnect federated login hook", () => {
     } finally {
       crypto.subtle.importKey = originalImportKey;
     }
+  });
+
+  test("cold-start timeout headroom, shorter timeout cooldown, and value-free structured failure diagnostics (D1)", async () => {
+    // 1. Timeout invariants: connection-list timeout comfortably exceeds a
+    //    cold remote JWKS fetch (5s) + first-time allowance provisioning (~3s),
+    //    while bootstrap stays safely below the 10s dashboard session deadline.
+    expect(FEDERATED_AUTO_CONNECT_TIMEOUT_MS).toBeGreaterThanOrEqual(10_000);
+    expect(FEDERATED_AUTO_CONNECT_BOOTSTRAP_TIMEOUT_MS).toBeGreaterThanOrEqual(
+      6_000,
+    );
+    expect(FEDERATED_AUTO_CONNECT_BOOTSTRAP_TIMEOUT_MS).toBeLessThan(10_000);
+    expect(FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS).toBeGreaterThan(0);
+    expect(FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS).toBeLessThan(
+      FEDERATED_AUTO_CONNECT_COOLDOWN_MS,
+    );
+
+    const presetsJson = JSON.stringify([
+      {
+        id: "cold-rehearsal-host",
+        label: "Cold Rehearsal Host",
+        endpoint: PRESET_HOST,
+        autoConnect: true,
+      },
+    ]);
+    const signer = await createEs256Signer();
+
+    // 2. Real AbortController timeout emits a value-free structured warning and
+    //    sets the shorter 30s timeout cooldown (not a 5-minute lockout).
+    {
+      const sharedD1 = new SqliteFakeD1();
+      const store = new D1AccountsStore(sharedD1);
+      const { subject, operations } = await createHarness({
+        store,
+        presetsJson,
+        subject: "tsub_timeout_diag_user",
+        email: "secret-timeout-user@example.test",
+      });
+      const warnings: string[] = [];
+      const originalWarn = console.warn;
+      console.warn = (...args: unknown[]) => {
+        warnings.push(args.map((arg) => String(arg)).join(" "));
+      };
+      try {
+        const result = await ensureAutoConnectedTakoformPresets(
+          {
+            request: new Request(`${ISSUER}/api/v1/connections`),
+            url: new URL(`${ISSUER}/api/v1/connections`),
+            tail: "connections",
+            operations,
+            store,
+            issuer: ISSUER,
+            issueFederatedAssertion: signer.issueFederatedAssertion,
+            federatedLoginFetch: (_input, init) =>
+              new Promise<Response>((_resolve, reject) => {
+                const signal = init?.signal;
+                if (signal?.aborted) {
+                  reject(new DOMException("Aborted", "AbortError"));
+                  return;
+                }
+                signal?.addEventListener(
+                  "abort",
+                  () => reject(new DOMException("Aborted", "AbortError")),
+                  { once: true },
+                );
+              }),
+            session: {
+              subject,
+              credential: "session",
+              requiredAccess: "read",
+            },
+          },
+          [],
+          { timeoutMs: 40 },
+        );
+        expect(result).toBe(false);
+      } finally {
+        console.warn = originalWarn;
+      }
+
+      expect(warnings).toHaveLength(1);
+      const payload = JSON.parse(warnings[0]!) as Record<string, unknown>;
+      expect(payload).toEqual({
+        event: "takosumi.auto_connect_preset_failed",
+        presetId: "cold-rehearsal-host",
+        reason: "timeout",
+        timeoutMs: 40,
+      });
+      // Strictly value-free: never logs subject, email, or assertion material.
+      expect(warnings[0]).not.toContain(subject);
+      expect(warnings[0]).not.toContain("secret-timeout-user@example.test");
+
+      // Shorter timeout cooldown blocks at +20s, clears after +30s (well before 5m).
+      const now = Date.now();
+      expect(
+        await store.claimAutoConnectPresetAttempt(
+          subject,
+          "cold-rehearsal-host",
+          "too-early-timeout",
+          now + FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS - 10_000,
+          30_000,
+        ),
+      ).toBe(false);
+      expect(
+        await store.claimAutoConnectPresetAttempt(
+          subject,
+          "cold-rehearsal-host",
+          "after-timeout-cooldown",
+          now + FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS + 1_000,
+          30_000,
+        ),
+      ).toBe(true);
+    }
+
+    // 3. HTTP 500 error cancels the unread body, logs value-free http_error
+    //    with httpStatus, and retains the full 5-minute cooldown.
+    {
+      const sharedD1 = new SqliteFakeD1();
+      const store = new D1AccountsStore(sharedD1);
+      const { subject, operations } = await createHarness({
+        store,
+        presetsJson,
+        subject: "tsub_http_err_diag_user",
+        email: "secret-http-user@example.test",
+      });
+      let bodyCancelled = false;
+      const warnings: string[] = [];
+      const originalWarn = console.warn;
+      console.warn = (...args: unknown[]) => {
+        warnings.push(args.map((arg) => String(arg)).join(" "));
+      };
+      try {
+        const result = await ensureAutoConnectedTakoformPresets(
+          {
+            request: new Request(`${ISSUER}/api/v1/connections`),
+            url: new URL(`${ISSUER}/api/v1/connections`),
+            tail: "connections",
+            operations,
+            store,
+            issuer: ISSUER,
+            issueFederatedAssertion: signer.issueFederatedAssertion,
+            federatedLoginFetch: async () =>
+              new Response(
+                new ReadableStream({
+                  cancel() {
+                    bodyCancelled = true;
+                  },
+                }),
+                { status: 503 },
+              ),
+            session: {
+              subject,
+              credential: "session",
+              requiredAccess: "read",
+            },
+          },
+          [],
+        );
+        expect(result).toBe(false);
+      } finally {
+        console.warn = originalWarn;
+      }
+
+      expect(bodyCancelled).toBe(true);
+      expect(warnings).toHaveLength(1);
+      expect(JSON.parse(warnings[0]!)).toEqual({
+        event: "takosumi.auto_connect_preset_failed",
+        presetId: "cold-rehearsal-host",
+        reason: "http_error",
+        httpStatus: 503,
+      });
+      expect(warnings[0]).not.toContain(subject);
+      expect(warnings[0]).not.toContain("secret-http-user@example.test");
+
+      const now = Date.now();
+      expect(
+        await store.claimAutoConnectPresetAttempt(
+          subject,
+          "cold-rehearsal-host",
+          "still-in-5m-cooldown",
+          now + FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS + 60_000,
+          30_000,
+        ),
+      ).toBe(false);
+      expect(
+        await store.claimAutoConnectPresetAttempt(
+          subject,
+          "cold-rehearsal-host",
+          "after-5m-cooldown",
+          now + FEDERATED_AUTO_CONNECT_COOLDOWN_MS + 1_000,
+          30_000,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  test("shared_auth_session GET /api/v1/connections auto-connects with D1AccountsStore and Takoserver federated response shape", async () => {
+    const store = new D1AccountsStore(new SqliteFakeD1());
+    const presetsJson = JSON.stringify([
+      {
+        id: "takoserver-rehearsal",
+        label: "Takoserver Rehearsal",
+        endpoint: PRESET_HOST,
+        autoConnect: true,
+      },
+    ]);
+    const { operations, vault, controlStore } = await buildOperations({
+      presetsJson,
+    });
+    const keyPair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const privateJwk = await crypto.subtle.exportKey("jwk", keyPair.privateKey);
+    const subject = "tsub_staging_shared_d1_user";
+    const now = Date.now();
+    await store.saveAccount({
+      subject,
+      email: "staging-user@example.test",
+      emailVerified: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const env = {
+      TAKOSUMI_ENVIRONMENT: "staging",
+      TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account",
+      TAKOSUMI_SHARED_AUTH_ORIGIN: ISSUER,
+      TAKOSUMI_ACCOUNTS_ISSUER: ISSUER,
+      TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: JSON.stringify(privateJwk),
+      TAKOSUMI_ACCOUNTS_ES256_KEY_ID: "staging-es256-kid",
+      HOSTED: {
+        fetchSharedAuth: async () => new Response(null, { status: 404 }),
+        authenticateSharedAuth: async () => ({
+          kind: "authenticated" as const,
+          accountId: subject,
+        }),
+        resolveSharedAuthWorkspace: async () => ({
+          kind: "forbidden" as const,
+        }),
+      },
+    } as unknown as CloudflareWorkerEnv;
+
+    const res = await handlePlatformSharedAuthControlRequest(
+      new Request(`${ISSUER}/api/v1/connections`, {
+        method: "GET",
+        headers: { cookie: "shared_session=opaque-staging-fixture" },
+      }),
+      env,
+      {
+        store,
+        resolveOperations: async () => operations,
+        federatedLoginFetch: async () =>
+          new Response(
+            JSON.stringify({
+              id: "tf1_sess_rehearsal_1",
+              status: "approved",
+              organizationId: "org_rehearsal_1",
+              allowanceId: "allow_rehearsal_free_1",
+              expiresAt: "2027-01-08T19:14:10.154Z",
+              session: {
+                id: "tf1_sess_rehearsal_1",
+                expiresAt: "2027-01-08T19:14:10.154Z",
+              },
+              credential: {
+                scheme: "Bearer",
+                token: "tf1_live_rehearsal_token",
+                expiresAt: "2027-01-08T19:14:10.154Z",
+              },
+            }),
+            {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+      },
+    );
+
+    expect(res?.status).toBe(200);
+    const body = (await res!.json()) as {
+      connections: Array<{
+        id: string;
+        scope: string;
+        status: string;
+        displayName?: string;
+        expiresAt?: string;
+      }>;
+    };
+    expect(body.connections).toHaveLength(1);
+    expect(body.connections[0]).toMatchObject({
+      scope: "personal",
+      status: "verified",
+      displayName: "Takoserver Rehearsal",
+      expiresAt: "2027-01-08T19:14:10.154Z",
+    });
+
+    const saved = await controlStore.getConnection(body.connections[0]!.id);
+    expect(saved?.scopeHints?.providerSettings).toEqual({
+      endpoint: PRESET_HOST,
+      presetId: "takoserver-rehearsal",
+    });
+    const minted = await vault.mintForCapsuleProviderBindings(
+      "ws_staging_d1_check",
+      [
+        {
+          provider: "registry.opentofu.org/takos-inc/edge",
+          connectionId: body.connections[0]!.id,
+        },
+      ],
+      { phase: "plan", capsuleOwnerAccountId: subject },
+    );
+    expect(minted.env.TAKOFORM_ENDPOINT).toBe(PRESET_HOST);
+    expect(minted.env.TAKOFORM_TOKEN).toBe("tf1_live_rehearsal_token");
+    expect(minted.env.TAKOFORM_ALLOWANCE_ID).toBe("allow_rehearsal_free_1");
   });
 });
