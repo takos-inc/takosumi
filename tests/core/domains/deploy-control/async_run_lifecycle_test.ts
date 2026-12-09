@@ -33,6 +33,7 @@ import {
 } from "../../../helpers/deploy-control/model_fixture.ts";
 import {
   type ConnectionVault,
+  ConnectionVaultError,
   CredentialBundle,
   PhaseMintBundle,
   type CapsuleProviderBindingMintEntry,
@@ -1108,7 +1109,12 @@ test.each(["capacity_exhausted", "run_deadline_exceeded"] as const)("a pre-provi
           return Promise.reject(
             new OpenTofuRunnerInfrastructureError(
               `runner failure (${refusalReason})`,
-              { reason: refusalReason },
+              {
+                reason: refusalReason,
+                ...(refusalReason === "run_deadline_exceeded"
+                  ? { preDispatch: true }
+                  : {}),
+              },
             ),
           );
         }
@@ -1623,6 +1629,14 @@ test("runner infrastructure errors fail a plan after the retry budget is exhaust
     }),
   ).rejects.toThrow(/retryable_runner_infrastructure_error/);
 
+  await expect(
+    controller.dispatchQueuedRun({
+      action: "plan",
+      runId: queuedPlan.id,
+      workspaceId: queuedPlan.workspaceId,
+    }),
+  ).rejects.toThrow(/retryable_runner_infrastructure_error/);
+
   await controller.dispatchQueuedRun({
     action: "plan",
     runId: queuedPlan.id,
@@ -1634,8 +1648,14 @@ test("runner infrastructure errors fail a plan after the retry budget is exhaust
   expect(failed.diagnostics?.[0]?.message).toContain(
     "runner_infrastructure_retry_exhausted",
   );
-  expect(planCalls).toEqual(2);
+  expect(planCalls).toEqual(3);
   expect(retryDispatches).toEqual([
+    {
+      action: "plan",
+      runId: queuedPlan.id,
+      workspaceId: queuedPlan.workspaceId,
+      cause: "controller_retry",
+    },
     {
       action: "plan",
       runId: queuedPlan.id,
@@ -1778,7 +1798,12 @@ test.each(["capacity_exhausted", "run_deadline_exceeded"] as const)("two pre-pro
         return Promise.reject(
           new OpenTofuRunnerInfrastructureError(
             RUNNER_CONTAINER_CAPACITY_EXCEEDED,
-            { reason: refusalReason },
+            {
+              reason: refusalReason,
+              ...(refusalReason === "run_deadline_exceeded"
+                ? { preDispatch: true }
+                : {}),
+            },
           ),
         );
       },
@@ -1810,6 +1835,14 @@ test.each(["capacity_exhausted", "run_deadline_exceeded"] as const)("two pre-pro
     }),
   ).rejects.toThrow(/retryable_runner_infrastructure_error/);
 
+  await expect(
+    controller.dispatchQueuedRun({
+      action: "apply",
+      runId: applyRun.id,
+      workspaceId: applyRun.workspaceId,
+    }),
+  ).rejects.toThrow(/retryable_runner_infrastructure_error/);
+
   await controller.dispatchQueuedRun({
     action: "apply",
     runId: applyRun.id,
@@ -1821,8 +1854,14 @@ test.each(["capacity_exhausted", "run_deadline_exceeded"] as const)("two pre-pro
   expect(failed.diagnostics?.[0]?.message).toContain(
     "runner_infrastructure_retry_exhausted",
   );
-  expect(applyCalls).toEqual(2);
+  expect(applyCalls).toEqual(3);
   expect(retryDispatches).toEqual([
+    {
+      action: "apply",
+      runId: applyRun.id,
+      workspaceId: applyRun.workspaceId,
+      cause: "controller_retry",
+    },
     {
       action: "apply",
       runId: applyRun.id,
@@ -1969,7 +2008,12 @@ test.each(["capacity_exhausted", "run_deadline_exceeded"] as const)("two pre-pro
         return Promise.reject(
           new OpenTofuRunnerInfrastructureError(
             RUNNER_CONTAINER_CAPACITY_EXCEEDED,
-            { reason: refusalReason },
+            {
+              reason: refusalReason,
+              ...(refusalReason === "run_deadline_exceeded"
+                ? { preDispatch: true }
+                : {}),
+            },
           ),
         );
       },
@@ -2009,14 +2053,26 @@ test.each(["capacity_exhausted", "run_deadline_exceeded"] as const)("two pre-pro
     workspaceId: applyRun.workspaceId,
   });
 
+  await controller.dispatchQueuedRun({
+    action: "apply",
+    runId: applyRun.id,
+    workspaceId: applyRun.workspaceId,
+  });
+
   const failed = (await store.getApplyRun(applyRun.id))!;
   expect(failed.status).toEqual("failed");
   expect(failed.operation).toEqual("destroy");
   expect(failed.diagnostics?.[0]?.message).toContain(
     "runner_infrastructure_retry_exhausted",
   );
-  expect(destroyCalls).toEqual(2);
+  expect(destroyCalls).toEqual(3);
   expect(retryDispatches).toEqual([
+    {
+      action: "apply",
+      runId: applyRun.id,
+      workspaceId: applyRun.workspaceId,
+      cause: "controller_retry",
+    },
     {
       action: "apply",
       runId: applyRun.id,
@@ -2050,7 +2106,12 @@ test.each(["capacity_exhausted", "run_deadline_exceeded"] as const)("pre-provide
           return Promise.reject(
             new OpenTofuRunnerInfrastructureError(
               `runner failure (${refusalReason})`,
-              { reason: refusalReason },
+              {
+                reason: refusalReason,
+                ...(refusalReason === "run_deadline_exceeded"
+                  ? { preDispatch: true }
+                  : {}),
+              },
             ),
           );
         }
@@ -2479,6 +2540,371 @@ test("state generation: a stale plan is rejected at apply (state_generation_mism
   expect(staleApply.applyRun.diagnostics?.[0]?.message).toContain(
     "state_generation_mismatch",
   );
+});
+
+test("pre-dispatch credential_service_unavailable retries for Plan and Apply up to limit 2", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  const baseVault = fakeVault({ [CLOUDFLARE]: { CLOUDFLARE_API_TOKEN: SECRET_TOKEN } });
+  let planMintCalls = 0;
+  let applyMintCalls = 0;
+  const vault: ConnectionVault = {
+    ...baseVault,
+    mintForCapsuleProviderBindings: (workspaceId, entries, ctx) => {
+      if (ctx?.phase === "plan") {
+        planMintCalls += 1;
+        if (planMintCalls <= 2) {
+          return Promise.reject(
+            new ConnectionVaultError(
+              "failed_precondition",
+              "Provider token service is temporarily unavailable; retry shortly",
+              undefined,
+              "credential_service_unavailable",
+            ),
+          );
+        }
+      }
+      if (ctx?.phase === "apply") {
+        applyMintCalls += 1;
+        if (applyMintCalls === 1) {
+          return Promise.reject(
+            new ConnectionVaultError(
+              "failed_precondition",
+              "App credential issuance storage is unavailable",
+              undefined,
+              "credential_service_unavailable",
+            ),
+          );
+        }
+      }
+      return baseVault.mintForCapsuleProviderBindings(workspaceId, entries, ctx);
+    },
+  };
+  const activities: Array<{ action: string; runId?: string; metadata?: Record<string, unknown> }> = [];
+  const controller = new OpenTofuController({
+    store,
+    artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+    now: monotonicNow(6000),
+    newId: deterministicIds(),
+    executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
+    runner: {
+      plan: () =>
+        Promise.resolve({
+          planDigest: PLAN_DIGEST,
+          planArtifact: planArtifact(),
+          providerLockDigest: LOCK_DIGEST,
+          requiredProviders: [CLOUDFLARE],
+          providerInstallation: [CLOUDFLARE_MIRROR_EVIDENCE],
+        }),
+      apply: (job) =>
+        Promise.resolve(
+          fixtureStateCommit({
+            outputs: {
+              launch_url: { sensitive: false, value: "https://app.example.test" },
+            },
+            rawOutputRef: job.rawOutputRef,
+            providerInstallation: [CLOUDFLARE_MIRROR_EVIDENCE],
+            executionEvidence: fixtureExecutionEvidence(job, "apply"),
+          }),
+        ),
+    },
+    vault,
+    enqueueRun: noopEnqueue,
+    activity: {
+      record: async (event) => {
+        activities.push({
+          action: event.action,
+          runId: event.runId,
+          metadata: event.metadata as Record<string, unknown> | undefined,
+        });
+      },
+    },
+  });
+
+  const request = await seedUpdatable(store, { capsuleId: "cap_cred_retry" });
+  const { planRun: queuedPlan } = await controller.createPlanRun(request);
+  await expect(
+    controller.dispatchQueuedRun({
+      action: "plan",
+      runId: queuedPlan.id,
+      workspaceId: queuedPlan.workspaceId,
+    }),
+  ).rejects.toThrow(/retryable_runner_infrastructure_error/);
+  await expect(
+    controller.dispatchQueuedRun({
+      action: "plan",
+      runId: queuedPlan.id,
+      workspaceId: queuedPlan.workspaceId,
+    }),
+  ).rejects.toThrow(/retryable_runner_infrastructure_error/);
+  await controller.dispatchQueuedRun({
+    action: "plan",
+    runId: queuedPlan.id,
+    workspaceId: queuedPlan.workspaceId,
+  });
+  const planRun = (await store.getPlanRun(queuedPlan.id))!;
+  expect(planRun.status).toBe("succeeded");
+  expect(planMintCalls).toBe(3);
+  expect(
+    activities.some(
+      (event) =>
+        event.action === "run.plan_succeeded" &&
+        event.runId === planRun.id &&
+        event.metadata?.capsuleId === "cap_cred_retry",
+    ),
+  ).toBe(true);
+
+  const { applyRun } = await controller.createApplyRun({
+    planRunId: planRun.id,
+    expected: applyExpectedGuardFromPlanRun(planRun),
+  });
+  await expect(
+    controller.dispatchQueuedRun({
+      action: "apply",
+      runId: applyRun.id,
+      workspaceId: applyRun.workspaceId,
+    }),
+  ).rejects.toThrow(/retryable_runner_infrastructure_error/);
+  await controller.dispatchQueuedRun({
+    action: "apply",
+    runId: applyRun.id,
+    workspaceId: applyRun.workspaceId,
+  });
+  const applied = (await store.getApplyRun(applyRun.id))!;
+  expect(applied.status).toBe("succeeded");
+  expect(applyMintCalls).toBe(2);
+});
+
+test("mid-execution runner_timeout and non-pre-dispatch run_deadline_exceeded are never retried", async () => {
+  for (const error of [
+    new OpenTofuRunnerInfrastructureError("runner request timed out", {
+      reason: "runner_timeout",
+    }),
+    new OpenTofuRunnerInfrastructureError("container killed at deadline", {
+      reason: "run_deadline_exceeded",
+      preDispatch: false,
+    }),
+    new OpenTofuRunnerInfrastructureError("unproven deadline exceeded", {
+      reason: "run_deadline_exceeded",
+    }),
+  ]) {
+    const store = new InMemoryOpenTofuControlStore();
+    let planCalls = 0;
+    const controller = new OpenTofuController({
+      store,
+      artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+      now: monotonicNow(6500),
+      newId: deterministicIds(),
+      executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
+      runner: {
+        plan: () => {
+          planCalls += 1;
+          return Promise.reject(error);
+        },
+        apply: () => Promise.resolve({}),
+      },
+      vault: fakeVault({ [CLOUDFLARE]: { CLOUDFLARE_API_TOKEN: SECRET_TOKEN } }),
+      enqueueRun: noopEnqueue,
+    });
+    const request = await seedUpdatable(store, {
+      capsuleId: `cap_no_retry_${error.reason}_${String(error.preDispatch)}`,
+    });
+    const { planRun } = await controller.createPlanRun(request);
+    await controller.dispatchQueuedRun({
+      action: "plan",
+      runId: planRun.id,
+      workspaceId: planRun.workspaceId,
+    });
+    const failed = (await store.getPlanRun(planRun.id))!;
+    expect(failed.status).toBe("failed");
+    expect(planCalls).toBe(1);
+    expect(
+      failed.auditEvents.some((event) => event.type === "plan.retry_scheduled"),
+    ).toBe(false);
+  }
+});
+
+test("[P1-2/P1-4] fail-closed preDispatch for mutating apply retries and permanent vault contract errors fail fast on attempt 1", async () => {
+  // 1. [P1-2] Mutating Apply MUST NOT retry `container_unavailable` or
+  //    `run_deadline_exceeded` when `preDispatch !== true` (`undefined` or `false`).
+  for (const error of [
+    new OpenTofuRunnerInfrastructureError("container unavailable without proof", {
+      reason: "container_unavailable",
+    }),
+    new OpenTofuRunnerInfrastructureError("container unavailable post-dispatch", {
+      reason: "container_unavailable",
+      preDispatch: false,
+    }),
+    new OpenTofuRunnerInfrastructureError("deadline exceeded without proof", {
+      reason: "run_deadline_exceeded",
+    }),
+  ]) {
+    const store = new InMemoryOpenTofuControlStore();
+    let applyCalls = 0;
+    const controller = new OpenTofuController({
+      store,
+      artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+      now: monotonicNow(6700),
+      newId: deterministicIds(),
+      executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
+      runner: {
+        plan: () =>
+          Promise.resolve({
+            planDigest: PLAN_DIGEST,
+            planArtifact: planArtifact(),
+            providerLockDigest: LOCK_DIGEST,
+            requiredProviders: [CLOUDFLARE],
+            providerInstallation: [CLOUDFLARE_MIRROR_EVIDENCE],
+          }),
+        apply: () => {
+          applyCalls += 1;
+          return Promise.reject(error);
+        },
+      },
+      vault: fakeVault({ [CLOUDFLARE]: { CLOUDFLARE_API_TOKEN: SECRET_TOKEN } }),
+      enqueueRun: noopEnqueue,
+    });
+    const request = await seedUpdatable(store, {
+      capsuleId: `cap_apply_fail_closed_${error.reason}_${String(error.preDispatch)}`,
+    });
+    const { planRun } = await controller.createPlanRun(request);
+    await controller.dispatchQueuedRun({
+      action: "plan",
+      runId: planRun.id,
+      workspaceId: planRun.workspaceId,
+    });
+    const { applyRun } = await controller.createApplyRun({
+      planRunId: planRun.id,
+      expected: applyExpectedGuardFromPlanRun((await store.getPlanRun(planRun.id))!),
+    });
+    await controller.dispatchQueuedRun({
+      action: "apply",
+      runId: applyRun.id,
+      workspaceId: applyRun.workspaceId,
+    });
+    const failedApply = (await store.getApplyRun(applyRun.id))!;
+    expect(failedApply.status).toBe("failed");
+    expect(applyCalls).toBe(1);
+    expect(
+      failedApply.auditEvents.some(
+        (event) => event.type === "apply.retry_scheduled",
+      ),
+    ).toBe(false);
+  }
+
+  // 2. [P1-4] Permanent vault/driver config/contract errors sharing
+  //    `credential_service_unavailable` MUST fail fast on attempt 1 (ZERO retries).
+  for (const permanentMessage of [
+    "connection conn_1 does not accept run credential settings",
+    "connection conn_1 requires exact Capsule, Run, and phase context",
+    "run-issued credential connection conn_1 unexpectedly has stored material",
+    "credential recipe driver custom_driver is not installed",
+    "credential recipe driver has no valid evidence issuer",
+    "connection conn_1 has no run-issuance authority",
+    "connection conn_1 requires a configured Run credential issuer",
+    "credential driver failed",
+  ]) {
+    const store = new InMemoryOpenTofuControlStore();
+    const baseVault = fakeVault({
+      [CLOUDFLARE]: { CLOUDFLARE_API_TOKEN: SECRET_TOKEN },
+    });
+    let mintCalls = 0;
+    const vault: ConnectionVault = {
+      ...baseVault,
+      mintForCapsuleProviderBindings: () => {
+        mintCalls += 1;
+        return Promise.reject(
+          new ConnectionVaultError(
+            "failed_precondition",
+            permanentMessage,
+            undefined,
+            "credential_service_unavailable",
+          ),
+        );
+      },
+    };
+    const controller = new OpenTofuController({
+      store,
+      artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+      now: monotonicNow(6800),
+      newId: deterministicIds(),
+      executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
+      runner: stubRunner(),
+      vault,
+      enqueueRun: noopEnqueue,
+    });
+    const request = await seedUpdatable(store, {
+      capsuleId: `cap_perm_cred_${mintCalls}`,
+    });
+    const { planRun } = await controller.createPlanRun(request);
+    await controller.dispatchQueuedRun({
+      action: "plan",
+      runId: planRun.id,
+      workspaceId: planRun.workspaceId,
+    });
+    const failed = (await store.getPlanRun(planRun.id))!;
+    expect(failed.status, permanentMessage).toBe("failed");
+    expect(mintCalls, permanentMessage).toBe(1);
+    expect(
+      failed.auditEvents.some((event) => event.type === "plan.retry_scheduled"),
+      permanentMessage,
+    ).toBe(false);
+  }
+});
+
+test("cumulative execution-time ceiling (1.5 * maxDurationMs) stops retry amplification", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  let now = 1_000_000;
+  let planCalls = 0;
+  const controller = new OpenTofuController({
+    store,
+    artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+    now: () => now,
+    newId: deterministicIds(),
+    executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
+    runQuota: { maxDurationMs: 100_000 },
+    runner: {
+      plan: () => {
+        planCalls += 1;
+        // Each attempt burns 80s (0.8 * maxDurationMs): after attempt 1 (80s < 150s)
+        // retry 1 is allowed; on attempt 2 cumulative time is 160s >= 150s (1.5x),
+        // blocking retry 2 even though retry count (1) < limit (2).
+        now += 80_000;
+        return Promise.reject(
+          new OpenTofuRunnerInfrastructureError("transient infra failure", {
+            reason: "container_unavailable",
+            preDispatch: true,
+          }),
+        );
+      },
+      apply: () => Promise.resolve({}),
+    },
+    vault: fakeVault({ [CLOUDFLARE]: { CLOUDFLARE_API_TOKEN: SECRET_TOKEN } }),
+    enqueueRun: noopEnqueue,
+  });
+  const request = await seedUpdatable(store, {
+    capsuleId: "cap_amplification_ceiling",
+  });
+  const { planRun } = await controller.createPlanRun(request);
+  await expect(
+    controller.dispatchQueuedRun({
+      action: "plan",
+      runId: planRun.id,
+      workspaceId: planRun.workspaceId,
+    }),
+  ).rejects.toThrow(/retryable_runner_infrastructure_error/);
+
+  // Attempt 2 pushes cumulative elapsed to 160s >= 150s -> fails immediately!
+  await controller.dispatchQueuedRun({
+    action: "plan",
+    runId: planRun.id,
+    workspaceId: planRun.workspaceId,
+  });
+  const failed = (await store.getPlanRun(planRun.id))!;
+  expect(failed.status).toBe("failed");
+  expect(failed.diagnostics?.[0]?.message).toContain(
+    "runner_infrastructure_retry_exhausted",
+  );
+  expect(planCalls).toBe(2);
 });
 
 // --- fakes / helpers ---

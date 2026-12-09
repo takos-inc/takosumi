@@ -1000,6 +1000,7 @@ test("successful progress resets the retry streak before a later transient failu
         },
       },
       now: () => RESTORE_AT,
+      random: () => 1,
       newLeaseToken: (() => {
         let lease = 0;
         return () => `lease_intent_attempt_reset_${label}_${lease++}`;

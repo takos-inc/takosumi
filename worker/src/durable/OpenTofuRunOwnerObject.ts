@@ -31,6 +31,9 @@ const RUN_OWNER_RETRY_BASE_DELAY_MS = 10_000;
 const RUN_OWNER_RETRY_MAX_DELAY_MS = 60_000;
 const RUN_OWNER_LEASE_BUSY_DELAY_MS = 10_000;
 const RUN_OWNER_CONTROLLER_REQUEUE_DELAY_MS = 1_000;
+const RUN_OWNER_CONTROLLER_REQUEUE_BASE_DELAY_MS = 5_000;
+const RUN_OWNER_CONTROLLER_REQUEUE_MAX_DELAY_MS = 45_000;
+const RUN_OWNER_CONTROLLER_REQUEUE_MIN_JITTER_FLOOR_MS = 1_000;
 const RUN_OWNER_CONTROLLER_POLL_MAX_DELAY_MS = 60_000;
 /**
  * Total budget for waiting on the control ledger to settle after a dispatch.
@@ -138,7 +141,7 @@ interface RunOwnerStartRequest {
   readonly action: OpenTofuRunAction;
   readonly runId: string;
   readonly workspaceId: string;
-  readonly cause?: "controller_retry";
+  readonly cause?: "controller_retry" | "scheduled_repair";
   readonly queueAttempt?: number;
   readonly messageId?: string;
 }
@@ -219,6 +222,7 @@ interface DurableObjectStorage {
 
 export interface OpenTofuRunOwnerObjectDeps {
   readonly now?: () => number;
+  readonly random?: () => number;
   readonly dispatch?: (
     dispatch: {
       readonly action: DispatchableRunAction;
@@ -259,6 +263,7 @@ export interface OpenTofuRunOwnerObjectDeps {
  */
 export class OpenTofuRunOwnerObject {
   readonly #now: () => number;
+  readonly #random: () => number;
   readonly #dispatch: NonNullable<OpenTofuRunOwnerObjectDeps["dispatch"]>;
   readonly #readRunStatus: NonNullable<
     OpenTofuRunOwnerObjectDeps["readRunStatus"]
@@ -273,6 +278,7 @@ export class OpenTofuRunOwnerObject {
     deps: OpenTofuRunOwnerObjectDeps = {},
   ) {
     this.#now = deps.now ?? (() => Date.now());
+    this.#random = deps.random ?? Math.random;
     this.#dispatch = deps.dispatch ?? dispatchToController;
     this.#readRunStatus = deps.readRunStatus ?? readRunStatusFromController;
     this.#markRetriesExhausted =
@@ -343,7 +349,7 @@ export class OpenTofuRunOwnerObject {
       this.#maxDurationMs(),
     )!;
     try {
-      await this.#dispatchDueRun({ drainControllerRetry: true, deadlineAt });
+      await this.#dispatchDueRun({ drainControllerRetry: false, deadlineAt });
     } catch {
       const retryAt = this.#now() + RUN_OWNER_RETRY_BASE_DELAY_MS;
       await this.#scheduleAlarm(retryAt);
@@ -357,14 +363,72 @@ export class OpenTofuRunOwnerObject {
     }
     const existing = await this.#readRecord();
     if (existing) {
-      // A repair wake can restore a missing alarm, but should not accelerate a
-      // wait for an exclusive lease that has already been scheduled.
+      const now = this.#now();
+      const waitingInActiveBackoff =
+        existing.status === "scheduled" &&
+        (existing.lastPolledStatus === CAPSULE_LEASE_BUSY_STATUS ||
+          existing.lastPolledStatus === CONTROLLER_REQUEUE_STATUS ||
+          existing.lastError === CAPSULE_LEASE_BUSY_REASON) &&
+        existing.nextAttemptAt !== undefined &&
+        parseIsoMs(existing.nextAttemptAt, now) > now;
+      // A repair wake can restore a missing alarm, but must NEVER accelerate an
+      // active lease wait or controller-requeue exponential backoff.
+      if (waitingInActiveBackoff) {
+        await this.#scheduleAlarm(parseIsoMs(existing.nextAttemptAt!, now));
+        return existing;
+      }
       if (
         input.cause === "controller_retry" &&
         existing.lastPolledStatus !== CAPSULE_LEASE_BUSY_STATUS &&
         !(existing.status === "scheduled" && existing.lastError === CAPSULE_LEASE_BUSY_REASON)
       ) {
-        const now = this.#now();
+        const progressed = existing.lastPolledStatus !== CONTROLLER_REQUEUE_STATUS;
+        const polls = progressed ? 0 : (existing.pollAttempts ?? 0);
+        const pollingSince =
+          progressed || !existing.pollingSince
+            ? new Date(now).toISOString()
+            : existing.pollingSince;
+        const decision = RUN_OWNER_CONTROLLER_POLL.next({
+          polls,
+          elapsedMs: now - parseIsoMs(pollingSince, now),
+          now,
+          reason: "controller-managed retry",
+        });
+        if (decision.kind === "deadline-exceeded") {
+          log.error("takosumi.run_owner.controller_poll_deadline_exceeded", {
+            runId: existing.runId,
+            workspaceId: existing.workspaceId,
+            action: existing.action,
+            observedStatus: CONTROLLER_REQUEUE_STATUS,
+            poll: decision.poll,
+            elapsedMs: decision.elapsedMs,
+            deadlineMs: decision.deadlineMs,
+            reason: decision.reason,
+          });
+          const finishedAt = new Date(now).toISOString();
+          const { nextAttemptAt: _ignoredNextAttempt, ...terminalBase } = existing;
+          void _ignoredNextAttempt;
+          const parkedRecord: RunOwnerRecord = {
+            ...terminalBase,
+            status: "failed",
+            updatedAt: finishedAt,
+            finishedAt,
+            ...(input.queueAttempt !== undefined
+              ? { queueAttempt: input.queueAttempt }
+              : {}),
+            ...(input.messageId ? { messageId: input.messageId } : {}),
+            lastScheduleCause: "controller_retry",
+            lastError: `${decision.reason} (poll deadline exceeded after ${decision.elapsedMs}ms)`,
+            lastPolledStatus: CONTROLLER_REQUEUE_STATUS,
+            pollingSince,
+            pollAttempts: decision.poll,
+          };
+          await this.#writeRecord(parkedRecord);
+          await this.state.storage.deleteAlarm?.();
+          return parkedRecord;
+        }
+        const delayMs = controllerRequeueBackoffDelayMs(polls, this.#random);
+        const nextAttemptMs = now + delayMs;
         const { finishedAt, observedRunStatus, ...retryBase } = existing;
         void finishedAt;
         void observedRunStatus;
@@ -372,16 +436,19 @@ export class OpenTofuRunOwnerObject {
           ...retryBase,
           status: "scheduled",
           updatedAt: new Date(now).toISOString(),
-          nextAttemptAt: new Date(now).toISOString(),
+          nextAttemptAt: new Date(nextAttemptMs).toISOString(),
           ...(input.queueAttempt !== undefined
             ? { queueAttempt: input.queueAttempt }
             : {}),
           ...(input.messageId ? { messageId: input.messageId } : {}),
           lastScheduleCause: "controller_retry",
           lastError: "controller-managed retry",
+          lastPolledStatus: CONTROLLER_REQUEUE_STATUS,
+          pollingSince,
+          pollAttempts: decision.poll,
         };
         await this.#writeRecord(retryRecord);
-        await this.#scheduleAlarm(now);
+        await this.#scheduleAlarm(nextAttemptMs);
         return retryRecord;
       }
       if (isTerminalOwnerStatus(existing.status)) {
@@ -480,8 +547,10 @@ export class OpenTofuRunOwnerObject {
     const base = clearRetryState(record);
     await this.#writeRecord({
       ...base,
-      // Retain the lease wait across a reset during the next dispatch probe.
-      ...(record.lastPolledStatus === CAPSULE_LEASE_BUSY_STATUS
+      // Retain lease-wait and controller-requeue poll state across the next
+      // dispatch so consecutive transient failures advance exponential backoff.
+      ...(record.lastPolledStatus === CAPSULE_LEASE_BUSY_STATUS ||
+        record.lastPolledStatus === CONTROLLER_REQUEUE_STATUS
         ? {
           lastPolledStatus: record.lastPolledStatus,
           pollingSince: record.pollingSince,
@@ -531,19 +600,16 @@ export class OpenTofuRunOwnerObject {
       }
       await this.#finishObservedRun(base, runStatus, record.attempts + 1, startedAt);
     } catch (error) {
+      const inlineControllerRetry =
+        options.drainControllerRetry === true &&
+        options.deadlineAt === undefined;
       const retryReady = await this.#recordDispatchFailure(
         record,
         error,
-        options.drainControllerRetry === true,
+        inlineControllerRetry,
         startedAt,
       );
-      if (retryReady && options.drainControllerRetry === true) {
-        // Inside an alarm the retry belongs to the next invocation:
-        // #recordDispatchFailure already re-armed the alarm for now, and that
-        // alarm brings a full deadline instead of what this one has left
-        // (which the runner object's own minimum would likely refuse, using
-        // up the shared infrastructure retry budget).
-        if (options.deadlineAt !== undefined) return;
+      if (retryReady && inlineControllerRetry) {
         await this.#dispatchDueRun({ drainControllerRetry: false });
       }
     }
@@ -758,6 +824,20 @@ export class OpenTofuRunOwnerObject {
       const existing = await this.#readRecord();
       const now = this.#now();
       const current = existing?.runId === record.runId ? existing : record;
+      // If a concurrent `controller_retry` start message already placed this
+      // run into active exponential backoff during `#dispatch`, preserve that
+      // scheduled alarm instead of double-counting the same retry attempt.
+      if (
+        !immediateControllerRetry &&
+        existing?.runId === record.runId &&
+        existing.status === "scheduled" &&
+        existing.lastPolledStatus === CONTROLLER_REQUEUE_STATUS &&
+        existing.nextAttemptAt !== undefined &&
+        parseIsoMs(existing.nextAttemptAt, now) > now
+      ) {
+        await this.#scheduleAlarm(parseIsoMs(existing.nextAttemptAt, now));
+        return false;
+      }
       // Runner-infrastructure requeue is a wait for capacity, not a dispatch
       // failure, so it is accounted on the poll budget instead of the attempt
       // budget. Without that budget this branch re-armed every second forever
@@ -796,9 +876,10 @@ export class OpenTofuRunOwnerObject {
         await this.state.storage.deleteAlarm?.();
         return false;
       }
-      // The first drain within one alarm still runs inline; the persisted
-      // re-arm is what the schedule bounds.
-      const nextAttemptMs = immediateControllerRetry ? now : decision.at;
+      // Honor full-jittered exponential backoff (5s -> 15s -> 45s) on alarm
+      // retries; only synchronous `/drain` with no alarm deadline retries inline.
+      const delayMs = controllerRequeueBackoffDelayMs(polls, this.#random);
+      const nextAttemptMs = immediateControllerRetry ? now : now + delayMs;
       const next: RunOwnerRecord = {
         ...current,
         status: "scheduled",
@@ -812,7 +893,7 @@ export class OpenTofuRunOwnerObject {
       };
       await this.#writeRecord(next);
       await this.#scheduleAlarm(nextAttemptMs);
-      return true;
+      return immediateControllerRetry;
     }
     const failure = runDispatchFailureMessage(error);
     const decision = retryScheduleFor(record).next({
@@ -971,7 +1052,9 @@ function parseStartRequest(
       : undefined;
   const messageId = nonEmptyString(record.messageId);
   const cause =
-    record.cause === "controller_retry" ? "controller_retry" : undefined;
+    record.cause === "controller_retry" || record.cause === "scheduled_repair"
+      ? record.cause
+      : undefined;
   return {
     kind: "takosumi.opentofu-run-owner.start@v1",
     action,
@@ -1101,4 +1184,27 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0
     ? value
     : undefined;
+}
+
+/**
+ * Full-jittered exponential backoff (`5s -> 15s -> 45s`) for controller-managed
+ * requeues so retries do not hammer an overloaded runner/DO at 0ms intervals.
+ */
+function controllerRequeueBackoffDelayMs(
+  polls: number,
+  random: () => number,
+): number {
+  const step = Math.max(0, Math.min(10, Math.floor(polls)));
+  const cap = Math.min(
+    RUN_OWNER_CONTROLLER_REQUEUE_MAX_DELAY_MS,
+    RUN_OWNER_CONTROLLER_REQUEUE_BASE_DELAY_MS * 3 ** step,
+  );
+  const rawSample = random();
+  const sample = Number.isFinite(rawSample)
+    ? Math.min(1, Math.max(0, rawSample))
+    : 0.5;
+  return Math.max(
+    RUN_OWNER_CONTROLLER_REQUEUE_MIN_JITTER_FLOOR_MS,
+    Math.round(cap * sample),
+  );
 }

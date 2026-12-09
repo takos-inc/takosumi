@@ -46,6 +46,8 @@ import {
 import { sha256HexOfStringAsync } from "../../shared/runtime/hash.ts";
 import {
   OpenTofuControllerError,
+  OpenTofuRunnerExecutionError,
+  OpenTofuRunnerInfrastructureError,
   isWorkspaceManagementAdmissionConflict,
   requireNonEmptyString,
   sourceSyncRequiredError,
@@ -206,7 +208,13 @@ export interface SourcesServiceDependencies {
   readonly newHookSecret?: () => string;
   readonly operatorProviderPolicy?: OperatorProviderPolicyCeiling;
   readonly runQuota?: OperatorRunQuotaConfig;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly random?: () => number;
 }
+
+const COMPATIBILITY_READ_MAX_TRANSIENT_RETRIES = 2;
+const COMPATIBILITY_READ_RETRY_BASE_MS = 300;
+const COMPATIBILITY_READ_MAX_RETRY_BUDGET_MS = 10_000;
 
 export class SourcesService {
   readonly #appOwnership?: Pick<AppOwnershipStore, "getOwnership">;
@@ -226,6 +234,8 @@ export class SourcesService {
   readonly #newHookSecret: () => string;
   readonly #operatorProviderPolicy?: OperatorProviderPolicyCeiling;
   readonly #runQuota?: OperatorRunQuotaConfig;
+  readonly #sleep: (ms: number) => Promise<void>;
+  readonly #random: () => number;
 
   constructor(deps: SourcesServiceDependencies) {
     this.#store = deps.store;
@@ -244,6 +254,8 @@ export class SourcesService {
     this.#newHookSecret = deps.newHookSecret ?? defaultHookSecret;
     this.#operatorProviderPolicy = deps.operatorProviderPolicy;
     this.#runQuota = deps.runQuota;
+    this.#sleep = deps.sleep ?? defaultSourcesSleep;
+    this.#random = deps.random ?? Math.random;
   }
 
   /**
@@ -991,7 +1003,14 @@ export class SourcesService {
         this.#store,
         this.#appOwnership,
         (address, actorAccountId) =>
-          this.#createSync(stored.id, { intent: "observe", dedupe: true }, address, authority, actorAccountId),
+          this.#createSync(
+            stored.id,
+            { intent: "observe", dedupe: true },
+            address,
+            authority,
+            actorAccountId,
+            options.scheduled === true,
+          ),
       );
     } catch (error) {
       if (error instanceof OpenTofuControllerError &&
@@ -1018,6 +1037,7 @@ export class SourcesService {
     trackedAddress?: { readonly ref: string; readonly path: string },
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
     actorAccountId?: string,
+    scheduled = false,
   ): Promise<CreateSourceSyncResponse> {
     const stored = await this.#requireSource(sourceId);
     if (stored.status !== "active" || stored.retiringAt) {
@@ -1189,6 +1209,7 @@ export class SourcesService {
       stored.workspaceId,
       this.#runQuota,
       this.#now().getTime(),
+      scheduled && intent === "observe" ? { concurrentOnly: true } : undefined,
     );
     const runId = coordinator?.runId ?? this.#newId("ssr");
     const snapshotId = coordinator?.snapshotId ?? this.#newId("snap");
@@ -1243,6 +1264,7 @@ export class SourcesService {
       begun = await this.#store.beginSourceSyncRun(
         run,
         workspaceManagementAuthority,
+        scheduled && intent === "observe" ? { scheduled: true } : undefined,
       );
     } catch (error) {
       if (error instanceof WorkspaceManagementAdmissionConflictError) {
@@ -1601,7 +1623,12 @@ export class SourcesService {
     readonly errorCode?: string;
   }> {
     try {
-      const files = await this.#readCapsuleSourceFilesCached(snapshot, options);
+      // Bounded in-place transient retry (max 2 retries, jittered) while
+      // staying inside the same compatibility_check Run row (ZERO extra runs).
+      const files = await this.#readCapsuleSourceFilesWithTransientRetry(
+        snapshot,
+        options,
+      );
       return {
         analysis: await analyze(
           files.filter(
@@ -1615,6 +1642,43 @@ export class SourcesService {
         errorCode: "capsule_compatibility_check_failed",
       };
     }
+  }
+
+  async #readCapsuleSourceFilesWithTransientRetry(
+    snapshot: SourceSnapshot,
+    options: CapsuleSourceFileReadOptions,
+  ): Promise<readonly CapsuleSourceFile[]> {
+    const startedAtMs = this.#now().getTime();
+    let lastError: unknown;
+    for (
+      let attempt = 0;
+      attempt <= COMPATIBILITY_READ_MAX_TRANSIENT_RETRIES;
+      attempt += 1
+    ) {
+      try {
+        return await this.#readCapsuleSourceFilesCached(snapshot, options);
+      } catch (error) {
+        lastError = error;
+        if (
+          attempt >= COMPATIBILITY_READ_MAX_TRANSIENT_RETRIES ||
+          !isTransientCompatibilityReadError(error)
+        ) {
+          throw error;
+        }
+        const cap = COMPATIBILITY_READ_RETRY_BASE_MS * 3 ** attempt;
+        const raw = this.#random();
+        const sample = Number.isFinite(raw)
+          ? Math.min(1, Math.max(0, raw))
+          : 0.5;
+        const delayMs = Math.max(1, Math.round(cap * (0.5 + 0.5 * sample)));
+        const elapsedMs = Math.max(0, this.#now().getTime() - startedAtMs);
+        if (elapsedMs + delayMs > COMPATIBILITY_READ_MAX_RETRY_BUDGET_MS) {
+          throw error;
+        }
+        await this.#sleep(delayMs);
+      }
+    }
+    throw lastError;
   }
 
   async #compatibilityContextForCapsule(
@@ -2309,4 +2373,34 @@ function defaultHookSecret(): string {
   let hex = "";
   for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
   return `whk_${hex}`;
+}
+
+function defaultSourcesSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransientCompatibilityReadError(error: unknown): boolean {
+  if (error instanceof OpenTofuRunnerExecutionError) return false;
+  if (error instanceof OpenTofuRunnerInfrastructureError) {
+    if (error.reason === "runner_timeout") return false;
+    if (
+      error.reason === "run_deadline_exceeded" &&
+      error.preDispatch === false
+    ) {
+      return false;
+    }
+    return true;
+  }
+  if (error instanceof OpenTofuControllerError) return false;
+  if (!(error instanceof Error)) return false;
+  if (
+    /\b(?:400|401|403|404|413)\b|invalid|permission denied|not found|unsupported|too large|exceeds/iu.test(
+      error.message,
+    )
+  ) {
+    return false;
+  }
+  return /capacity[_\s-]?exhausted|container[_\s-]?unavailable|temporarily unavailable|service unavailable|bad gateway|gateway timeout|too many requests|rate limit|\b(?:429|500|502|503|504)\b|econnreset|econnrefused|etimedout|eai_again|socket hang up|fetch failed|internal error/iu.test(
+    error.message,
+  );
 }

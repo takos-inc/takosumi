@@ -160,6 +160,7 @@ import {
 import {
   isWorkspaceManagementAdmissionConflict,
   isRunnerInfrastructureRequeueError,
+  isTransientPreDispatchCredentialServiceUnavailableError,
   OpenTofuControllerError,
   isRecord,
   OpenTofuRunnerExecutionError,
@@ -171,6 +172,7 @@ import {
   RUNTIME_INPUTS_REQUIRE_GENERATED_ROOT_REASON,
   requireNonEmptyString,
   runErrorCode,
+  structuredErrorReason,
   workspaceManagementAdmissionConflictError,
 } from "../errors.ts";
 import { rootgenErrorForController } from "../rootgen_error.ts";
@@ -223,7 +225,9 @@ import {
 import {
   assertSourceBuildAllowed,
   clampRunDeadline,
+  enforceFreeTierResourceQuota,
   enforceWorkspaceRunQuota,
+  isPlatformFaultRunErrorCode,
   type OperatorRunQuotaConfig,
 } from "../run_quota.ts";
 import {
@@ -258,6 +262,7 @@ import {
   type WorkspaceManagementAuthority,
   type BeginApplyRunResult,
   type OpenTofuControlStore,
+  isPlanRunRecord,
   withoutPendingAutoApply,
   type PlanRunInputs,
   type PreparePlanRunInput,
@@ -606,6 +611,10 @@ interface RunEnginePlanRunInternalContext {
    * rejected by `createApplyRun`.
    */
   readonly driftCheck?: true;
+  /** Marks a scheduled background `drift_check` (never reachable from user HTTP routes). */
+  readonly scheduledDriftCheck?: true;
+  /** Marks this plan as created by the scheduled stale_auto_plan sweep. */
+  readonly staleAutoPlan?: true;
   /** The change flow creating this plan; stamped onto the PlanRun. */
   readonly origin?: RunPlanOrigin;
   /**
@@ -684,18 +693,39 @@ function releaseCommandRunId(applyRunId: string): string {
 }
 
 function isRetryableRunnerInfrastructureError(error: unknown): boolean {
-  return error instanceof OpenTofuRunnerInfrastructureError;
+  if (!(error instanceof OpenTofuRunnerInfrastructureError)) return false;
+  // Never retry a mid-execution timeout; `run_deadline_exceeded` is only safe
+  // when explicitly proven to be a pre-dispatch refusal (`preDispatch === true`).
+  if (error.reason === "runner_timeout") return false;
+  if (error.reason === "run_deadline_exceeded" && error.preDispatch !== true) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Transient credential vault / broker outage strictly before runner dispatch.
+ * Mid-execution renewal errors (`RunExecutionRenewalError`) and permanent
+ * vault/driver config/contract rejections are NEVER retried.
+ */
+function isPreDispatchCredentialServiceUnavailableError(
+  error: unknown,
+): boolean {
+  if (error instanceof RunExecutionRenewalError) return false;
+  return isTransientPreDispatchCredentialServiceUnavailableError(error);
 }
 
 /**
  * A mutating Run is safe to redeliver only when the runner proved either that
- * capacity was refused before provider execution, that an exact immutable
- * artifact target can adopt a lost acknowledgement, or that it refused to
- * dispatch because the dispatching host's deadline left too little time
- * (`run_deadline_exceeded`; nothing reached the container). A substrate reset
- * is ambiguous: the provider may already have changed external state without
- * returning a durable state artifact, so replaying the immutable Plan can
- * duplicate creates or destroys.
+ * capacity failed strictly before provider execution, that container startup
+ * or credential minting failed strictly before dispatch (`preDispatch === true`),
+ * that an exact immutable artifact target can adopt a lost acknowledgement, or
+ * that it refused to dispatch because the dispatching host's deadline left too
+ * little time (`run_deadline_exceeded` with `preDispatch === true`; nothing
+ * reached the container).
+ * A substrate reset is ambiguous: the provider may already have changed
+ * external state without returning a durable state artifact, so replaying the
+ * immutable Plan can duplicate creates or destroys.
  */
 function isSafeMutatingRunnerInfrastructureRetryError(
   error: unknown,
@@ -703,17 +733,25 @@ function isSafeMutatingRunnerInfrastructureRetryError(
   return (
     error instanceof OpenTofuRunnerInfrastructureError &&
     (error.reason === "capacity_exhausted" ||
+      (error.reason === "container_unavailable" && error.preDispatch === true) ||
+      (error.reason === "credential_service_unavailable" &&
+        error.preDispatch === true) ||
       error.reason === "runner_artifact_relay_ambiguous" ||
-      error.reason === "run_deadline_exceeded")
+      isRunDeadlineDispatchRefusal(error))
   );
 }
 
 /** These refusals prove no provider work reached a runner container. */
 function isPreProviderRunnerRefusal(error: unknown): boolean {
   return (
-    error instanceof OpenTofuRunnerInfrastructureError &&
-    (error.reason === "capacity_exhausted" ||
-      error.reason === "run_deadline_exceeded")
+    (error instanceof OpenTofuRunnerInfrastructureError &&
+      (error.reason === "capacity_exhausted" ||
+        (error.reason === "container_unavailable" &&
+          error.preDispatch === true) ||
+        (error.reason === "credential_service_unavailable" &&
+          error.preDispatch === true) ||
+        isRunDeadlineDispatchRefusal(error))) ||
+    isPreDispatchCredentialServiceUnavailableError(error)
   );
 }
 
@@ -755,6 +793,8 @@ function runnerPreDestroyReleaseIntervals(run: ApplyRun): {
     } else if (event.type === "destroy.retry_scheduled") {
       if (
         event.data?.errorCode === "capacity_exhausted" ||
+        event.data?.errorCode === "container_unavailable" ||
+        event.data?.errorCode === "credential_service_unavailable" ||
         event.data?.errorCode === "run_deadline_exceeded"
       ) {
         if (
@@ -778,7 +818,12 @@ function runnerPreDestroyReleaseIntervals(run: ApplyRun): {
   };
 }
 
-const RUNNER_INFRASTRUCTURE_RETRY_LIMIT = 1;
+const RUNNER_INFRASTRUCTURE_RETRY_LIMIT = 2;
+/**
+ * Abuse-amplification ceiling: total accumulated wall time across retries of a
+ * single Run may never exceed `1.5 * maxDurationMs`.
+ */
+const RUNNER_INFRASTRUCTURE_RETRY_CUMULATIVE_DURATION_MULTIPLIER = 1.5;
 const APPLY_EXECUTION_LEASE_LOST = Symbol("apply_execution_lease_lost");
 const APPLY_MATERIALIZATION_SOURCE_RUN_ID = Symbol(
   "apply_materialization_source_run_id",
@@ -802,12 +847,77 @@ function runnerInfrastructureRetryCount(
     .length;
 }
 
+function cumulativeRunExecutionMs(
+  run: PlanRun | ApplyRun,
+  currentAttemptStartedAt: number,
+  now: number,
+  retryEventTypes: readonly string[],
+): number {
+  let priorMs = 0;
+  for (const event of run.auditEvents) {
+    if (!retryEventTypes.includes(event.type)) continue;
+    const elapsed = event.data?.attemptElapsedMs;
+    if (typeof elapsed === "number" && Number.isFinite(elapsed) && elapsed > 0) {
+      priorMs += elapsed;
+    }
+  }
+  const currentMs =
+    Number.isFinite(currentAttemptStartedAt) && now > currentAttemptStartedAt
+      ? now - currentAttemptStartedAt
+      : 0;
+  return priorMs + currentMs;
+}
+
+function isCumulativeExecutionCeilingExceeded(
+  run: PlanRun | ApplyRun,
+  currentAttemptStartedAt: number,
+  now: number,
+  retryEventTypes: readonly string[],
+  maxDurationMs: number | undefined,
+): boolean {
+  if (
+    maxDurationMs === undefined ||
+    !Number.isFinite(maxDurationMs) ||
+    maxDurationMs <= 0
+  ) {
+    return false;
+  }
+  const ceilingMs = Math.floor(
+    maxDurationMs * RUNNER_INFRASTRUCTURE_RETRY_CUMULATIVE_DURATION_MULTIPLIER,
+  );
+  return (
+    cumulativeRunExecutionMs(run, currentAttemptStartedAt, now, retryEventTypes) >=
+    ceilingMs
+  );
+}
+
 function runnerInfrastructureRetryExhaustedError(phase: string): Error {
   return new OpenTofuControllerError(
     "failed_precondition",
     `runner_infrastructure_retry_exhausted: ${phase} runner infrastructure retry limit exhausted`,
     { reason: "runner_infrastructure_retry_exhausted", phase },
   );
+}
+
+function isStaleAutoPlanRun(run: PlanRun): boolean {
+  if (run.createdBy === "system:stale-auto-plan") return true;
+  return run.auditEvents.some(
+    (event) =>
+      event.type === "plan.requested" && event.data?.staleAutoPlan === true,
+  );
+}
+
+function planRunInstallConfigId(run: PlanRun): string | undefined {
+  for (const event of run.auditEvents) {
+    if (
+      event.type === "plan.requested" &&
+      typeof event.data?.installConfigId === "string" &&
+      event.data.installConfigId.length > 0
+    ) {
+      return event.data.installConfigId;
+    }
+  }
+  return undefined;
 }
 
 class PlanAlreadyAppliedReplay extends Error {
@@ -951,7 +1061,8 @@ function runDeadlineDiagnostics(error: unknown) {
 function isRunDeadlineDispatchRefusal(error: unknown): boolean {
   return (
     error instanceof OpenTofuRunnerInfrastructureError &&
-    error.reason === "run_deadline_exceeded"
+    error.reason === "run_deadline_exceeded" &&
+    error.preDispatch === true
   );
 }
 
@@ -1712,6 +1823,10 @@ export interface CreateCapsulePlanInternal {
    * `waiting_approval`, and is rejected by `createApplyRun`.
    */
   readonly driftCheck?: true;
+  /** Marks a scheduled background `drift_check` (never reachable from user HTTP routes). */
+  readonly scheduledDriftCheck?: true;
+  /** Marks this plan as created by the scheduled stale_auto_plan sweep. */
+  readonly staleAutoPlan?: true;
   /**
    * The change flow creating this plan (version change, rollback or
    * configuration change). Server entry points set it; it is recorded on the
@@ -1923,6 +2038,7 @@ type RunEngineStore = Pick<
   | "listCredentialMintEventsForRun"
   | "listOutputs"
   | "listOwnedConnections"
+  | "listRunsByCapsulePage"
   | "listSourceSnapshots"
   | "listStateVersions"
   | "preparePlanRun"
@@ -2913,6 +3029,10 @@ export class RunEngine {
             variablesDigest,
             runnerProfileId: profile.id,
             ...(internal.refreshOnly ? { refreshOnly: true } : {}),
+            ...(capsule?.installConfigId
+              ? { installConfigId: capsule.installConfigId }
+              : {}),
+            ...(internal.staleAutoPlan ? { staleAutoPlan: true } : {}),
             ...automaticProvenance,
           },
           eventActor,
@@ -2955,7 +3075,10 @@ export class RunEngine {
           workspaceId,
           this.#runQuota,
           this.#now(),
-          operation === "destroy" ? { concurrentOnly: true } : undefined,
+          operation === "destroy" ||
+            (internal.driftCheck === true && internal.scheduledDriftCheck === true)
+            ? { concurrentOnly: true }
+            : undefined,
         );
       }
     }
@@ -2968,6 +3091,9 @@ export class RunEngine {
         : {}),
       ...(internal.expectedCapsulePlanAuthority
         ? { expectedCapsulePlanAuthority: internal.expectedCapsulePlanAuthority }
+        : {}),
+      ...(internal.driftCheck === true && internal.scheduledDriftCheck === true
+        ? { scheduledSystemOrigin: true as const }
         : {}),
     }, onPlanSaveStarted);
     const planRun = prepared.run;
@@ -3271,8 +3397,13 @@ export class RunEngine {
   async createCapsuleDriftCheck(
     capsuleId: string,
     context: DeployControlActorContext = {},
+    internal: { readonly scheduled?: boolean } = {},
   ): Promise<PlanRunResponse> {
-    return await this.#drift.createCapsuleDriftCheck(capsuleId, context);
+    return await this.#drift.createCapsuleDriftCheck(
+      capsuleId,
+      context,
+      internal,
+    );
   }
 
   async #createCapsulePlanRun(
@@ -3584,6 +3715,10 @@ export class RunEngine {
           ? { genericRootDispatch: finalizedGenericRoot }
           : {}),
         ...(internal.driftCheck ? { driftCheck: true as const } : {}),
+        ...(internal.scheduledDriftCheck
+          ? { scheduledDriftCheck: true as const }
+          : {}),
+        ...(internal.staleAutoPlan ? { staleAutoPlan: true as const } : {}),
         ...(internal.origin ? { origin: internal.origin } : {}),
         ...(rollbackInstallConfig ? { rollbackInstallConfig } : {}),
         ...(internal.autoApplyRequested
@@ -4963,6 +5098,50 @@ export class RunEngine {
     if (plannedCapsule) {
       assertCapsuleAcceptsOperation(plannedCapsule, planRun.operation);
     }
+    if (
+      this.#runQuota?.maxCapsules !== undefined &&
+      planRun.operation !== "destroy"
+    ) {
+      let promotingUntouchedDraft = !plannedCapsule;
+      if (
+        plannedCapsule &&
+        plannedCapsule.status === "pending" &&
+        !plannedCapsule.currentStateVersionId
+      ) {
+        // Indexed per-Capsule lookup (`runs_installation_idx`, limit 1):
+        // Capsules that already attempted apply/destroy/restore are already
+        // counted in `counts.capsules`, so retries remain unaffected.
+        const priorMutating = await this.#store.listRunsByCapsulePage(
+          plannedCapsule.id,
+          {
+            workspaceId: planRun.workspaceId,
+            kinds: ["apply", "destroy_apply", "restore"],
+            limit: 1,
+          },
+        );
+        promotingUntouchedDraft = priorMutating.rows.length === 0;
+      }
+      if (promotingUntouchedDraft) {
+        const ownership = plannedCapsule
+          ? await this.#appOwnership?.getOwnership(plannedCapsule.id)
+          : undefined;
+        const workspace = ownership?.ownerAccountId
+          ? undefined
+          : await this.#store.getWorkspace(planRun.workspaceId);
+        const ownerAccountId =
+          ownership?.ownerAccountId ?? workspace?.ownerUserId;
+        await enforceFreeTierResourceQuota(
+          this.#store,
+          "capsules",
+          {
+            workspaceId: planRun.workspaceId,
+            ...(ownerAccountId ? { ownerAccountId } : {}),
+          },
+          this.#runQuota,
+          { checkUntouchedDraftCap: false },
+        );
+      }
+    }
     const scheduledUninstall = plannedCapsule
       ? await this.#scheduledUninstallPlanIdentity(planRun, plannedCapsule)
       : undefined;
@@ -5774,6 +5953,46 @@ export class RunEngine {
       );
     } catch (error) {
       if (isRunnerInfrastructureRequeueError(error)) throw error;
+      if (isPreDispatchCredentialServiceUnavailableError(error)) {
+        const retryEvent =
+          running.operation === "destroy"
+            ? "destroy_plan.retry_scheduled"
+            : "plan.retry_scheduled";
+        const attemptStartedAt = running.startedAt ?? running.updatedAt;
+        if (
+          runnerInfrastructureRetryCount(running, [retryEvent]) >=
+            RUNNER_INFRASTRUCTURE_RETRY_LIMIT ||
+          isCumulativeExecutionCeilingExceeded(
+            running,
+            attemptStartedAt,
+            this.#now(),
+            [retryEvent],
+            this.#runQuota?.maxDurationMs,
+          )
+        ) {
+          const failedRun = runEnvironmentFailedRun(running, error);
+          completed = await this.#failPlanRun(
+            failedRun,
+            claim.leaseToken,
+            runnerInfrastructureRetryExhaustedError(
+              running.operation === "destroy" ? "destroy_plan" : "plan",
+            ),
+          );
+          return await this.#continuePendingAutoApply(completed);
+        }
+        const queued = await this.#requeuePlanRunAfterRunnerInfrastructureError(
+          runEnvironmentFailedRun(running, error),
+          claim.leaseToken,
+          error,
+        );
+        if (queued) {
+          throw new OpenTofuControllerError(
+            "failed_precondition",
+            `retryable_runner_infrastructure_error: plan run ${queued.id} requeued after credential service unavailable`,
+            { reason: RUNNER_INFRASTRUCTURE_REQUEUED_REASON },
+          );
+        }
+      }
       const failedRun = runEnvironmentFailedRun(running, error);
       completed = await this.#failPlanRun(failedRun, claim.leaseToken, error);
     }
@@ -8031,6 +8250,75 @@ export class RunEngine {
       operationKind: "plan",
       status: "failed",
     });
+    const errorCode = runErrorCode(error, "plan_failed");
+    // Background drift checks stay silent for the first 2 consecutive failures;
+    // notify (`run.failed`) only once >= 3 consecutive drift checks fail.
+    if (failed.driftCheck === true && failed.capsuleId) {
+      const consecutiveFailures = await this.#consecutiveDriftCheckFailures(
+        failed.capsuleId,
+        failed.workspaceId,
+        failed.id,
+      );
+      if (consecutiveFailures < 3) {
+        await this.#recordActivity({
+          workspaceId: failed.workspaceId,
+          action: "run.drift_check_transient_failed",
+          targetType: "run",
+          targetId: failed.id,
+          runId: failed.id,
+          metadata: {
+            phase: "drift_check",
+            operation: failed.operation,
+            errorCode,
+            capsuleId: failed.capsuleId,
+            consecutiveFailures,
+          },
+        });
+        return;
+      }
+      await this.#recordActivity({
+        workspaceId: failed.workspaceId,
+        action: "run.failed",
+        targetType: "run",
+        targetId: failed.id,
+        runId: failed.id,
+        metadata: {
+          phase: "drift_check",
+          operation: failed.operation,
+          errorCode,
+          capsuleId: failed.capsuleId,
+          consecutiveFailures,
+        },
+      });
+      return;
+    }
+    // Scheduled stale_auto_plan suppresses Web Push (`run.failed`) on its first
+    // transient platform failure so a transient infra blip does not wake users.
+    if (
+      isStaleAutoPlanRun(failed) &&
+      isPlatformFaultRunErrorCode(errorCode) &&
+      failed.capsuleId
+    ) {
+      const priorFailuresForTuple = await this.#priorStaleAutoPlanFailures(
+        failed,
+      );
+      if (priorFailuresForTuple === 0) {
+        await this.#recordActivity({
+          workspaceId: failed.workspaceId,
+          action: "run.stale_auto_plan_transient_failed",
+          targetType: "run",
+          targetId: failed.id,
+          runId: failed.id,
+          metadata: {
+            phase: "plan",
+            operation: failed.operation,
+            errorCode,
+            capsuleId: failed.capsuleId,
+          },
+        });
+        return;
+      }
+    }
     // Activity (§27 / §34): a plan / destroy_plan reached a failed terminal
     // state. Public-safe metadata only — a compact error CODE (never the raw
     // diagnostic message), the run phase, and the targeted Capsule id.
@@ -8043,10 +8331,69 @@ export class RunEngine {
       metadata: {
         phase: failed.driftCheck === true ? "drift_check" : "plan",
         operation: failed.operation,
-        errorCode: runErrorCode(error, "plan_failed"),
+        errorCode,
         ...(failed.capsuleId ? { capsuleId: failed.capsuleId } : {}),
       },
     });
+  }
+
+  async #consecutiveDriftCheckFailures(
+    capsuleId: string,
+    workspaceId: string,
+    currentFailedRunId: string,
+  ): Promise<number> {
+    const page = await this.#store.listRunsByCapsulePage(capsuleId, {
+      workspaceId,
+      kinds: ["drift_check"],
+      limit: 10,
+    });
+    const runs = page.rows
+      .filter(
+        (row): row is PlanRun =>
+          isPlanRunRecord(row) && row.driftCheck === true,
+      )
+      .sort(
+        (left, right) =>
+          (right.finishedAt ?? right.updatedAt ?? right.createdAt) -
+          (left.finishedAt ?? left.updatedAt ?? left.createdAt),
+      );
+    let failures = 0;
+    let sawCurrent = false;
+    for (const run of runs) {
+      if (run.id === currentFailedRunId) {
+        sawCurrent = true;
+        failures += 1;
+        continue;
+      }
+      if (run.status === "failed") {
+        failures += 1;
+        continue;
+      }
+      if (run.status === "succeeded") {
+        break;
+      }
+    }
+    return sawCurrent ? failures : failures + 1;
+  }
+
+  async #priorStaleAutoPlanFailures(failed: PlanRun): Promise<number> {
+    if (!failed.capsuleId) return 0;
+    const installConfigId = planRunInstallConfigId(failed);
+    const page = await this.#store.listRunsByCapsulePage(failed.capsuleId, {
+      workspaceId: failed.workspaceId,
+      kinds: ["plan"],
+      limit: 20,
+    });
+    return page.rows.filter(
+      (row): row is PlanRun =>
+        isPlanRunRecord(row) &&
+        row.id !== failed.id &&
+        row.status === "failed" &&
+        isStaleAutoPlanRun(row) &&
+        row.sourceSnapshotId === failed.sourceSnapshotId &&
+        row.baseStateGeneration === failed.baseStateGeneration &&
+        planRunInstallConfigId(row) === installConfigId,
+    ).length;
   }
 
   async #requeuePlanRunAfterRunnerInfrastructureError(
@@ -8059,6 +8406,8 @@ export class RunEngine {
       running.operation === "destroy"
         ? "destroy_plan.retry_scheduled"
         : "plan.retry_scheduled";
+    const attemptStartedAt = running.startedAt ?? running.updatedAt;
+    const attemptElapsedMs = Math.max(0, now - attemptStartedAt);
     const queued: PlanRun = {
       ...running,
       status: "queued",
@@ -8069,6 +8418,7 @@ export class RunEngine {
         auditEvent(running.id, retryEvent, now, {
           reason: "runner_infrastructure_error",
           errorCode: runErrorCode(error, "runner_infrastructure_error"),
+          attemptElapsedMs,
         }),
       ],
       updatedAt: now,
@@ -8424,6 +8774,7 @@ export class RunEngine {
   ): Promise<ApplyRun | undefined> {
     const now = this.#now();
     const phase = operationKind === "destroy_apply" ? "destroy_apply" : "apply";
+    const attemptElapsedMs = Math.max(0, now - startedAt);
     const queued: ApplyRun = {
       ...running,
       status: "queued",
@@ -8446,6 +8797,7 @@ export class RunEngine {
           {
             reason: "runner_infrastructure_error",
             errorCode: runErrorCode(error, "runner_infrastructure_error"),
+            attemptElapsedMs,
           },
         ),
       ],
@@ -8781,6 +9133,24 @@ export class RunEngine {
         leaseToken,
       );
       if (!persisted.won) return persisted.run;
+      // Settling activity event: a clean non-drift Plan completion lets UI and
+      // attention projections clear stale plan failure notifications.
+      if (
+        updated.driftCheck !== true &&
+        (updated.status === "succeeded" || updated.status === "waiting_approval")
+      ) {
+        await this.#recordActivity({
+          workspaceId: updated.workspaceId,
+          action: "run.plan_succeeded",
+          targetType: "run",
+          targetId: updated.id,
+          runId: updated.id,
+          metadata: {
+            operation: updated.operation,
+            ...(updated.capsuleId ? { capsuleId: updated.capsuleId } : {}),
+          },
+        });
+      }
       // The Plan now waits for an explicit approval (a destroy parks in
       // waiting_approval; a delete/replace Plan is succeeded with
       // requiresApproval). Recorded once, by the writer that won.
@@ -8826,9 +9196,17 @@ export class RunEngine {
           running.operation === "destroy"
             ? "destroy_plan.retry_scheduled"
             : "plan.retry_scheduled";
+        const attemptStartedAt = running.startedAt ?? running.updatedAt;
         if (
           runnerInfrastructureRetryCount(running, [retryEvent]) >=
-          RUNNER_INFRASTRUCTURE_RETRY_LIMIT
+            RUNNER_INFRASTRUCTURE_RETRY_LIMIT ||
+          isCumulativeExecutionCeilingExceeded(
+            running,
+            attemptStartedAt,
+            this.#now(),
+            [retryEvent],
+            this.#runQuota?.maxDurationMs,
+          )
         ) {
           return await this.#failPlanRun(
             running,
@@ -9545,6 +9923,7 @@ export class RunEngine {
     const leaseToken = claim.leaseToken;
     let runningForFailure = running;
     let runnerDispatched = false;
+    let failedDuringInitialCredentialResolve = false;
     let ledgerCommitted = false;
     let plannedCapsule: Capsule | undefined;
 
@@ -9577,16 +9956,21 @@ export class RunEngine {
       if (recovered) {
         await this.#revalidateReceiptProviderBindings(running, planRun, profile, inputs);
       } else {
-        runEnvironment = await this.#runEnv.resolveRunEnvironment({
-          planRun,
-          phase: planRun.operation === "destroy" ? "destroy" : "apply",
-          auditRunId: running.id,
-          issuanceGenerationRef: await credentialIssuanceAttemptRef(
-            running.id,
-            leaseToken,
-            0,
-          ),
-        });
+        try {
+          runEnvironment = await this.#runEnv.resolveRunEnvironment({
+            planRun,
+            phase: planRun.operation === "destroy" ? "destroy" : "apply",
+            auditRunId: running.id,
+            issuanceGenerationRef: await credentialIssuanceAttemptRef(
+              running.id,
+              leaseToken,
+              0,
+            ),
+          });
+        } catch (error) {
+          failedDuringInitialCredentialResolve = true;
+          throw error;
+        }
       }
       const runningWithEnv = runEnvironment ? withRunEnvironmentEvidence(running, runEnvironment) : running;
       runningForFailure = runningWithEnv;
@@ -9972,18 +10356,39 @@ export class RunEngine {
           existingApplyRunId: error.existingApplyRunId,
         });
       }
+      const preDispatchCredentialRetry =
+        !runnerDispatched &&
+        failedDuringInitialCredentialResolve &&
+        isPreDispatchCredentialServiceUnavailableError(error);
       if (
-        runnerDispatched &&
-        isSafeMutatingRunnerInfrastructureRetryError(error)
+        preDispatchCredentialRetry ||
+        (runnerDispatched && isSafeMutatingRunnerInfrastructureRetryError(error))
       ) {
         const runningWithEnvironmentFailure = runEnvironmentFailedRun(
           runningForFailure,
           error,
         );
+        const retryOperationKind: "apply" | "destroy_apply" =
+          planRun.operation === "destroy" ? "destroy_apply" : "apply";
+        const retryEventType =
+          retryOperationKind === "destroy_apply"
+            ? "destroy.retry_scheduled"
+            : "apply.retry_scheduled";
+        const failEventType =
+          retryOperationKind === "destroy_apply"
+            ? "destroy.failed"
+            : "apply.failed";
         if (
           runnerInfrastructureRetryCount(runningWithEnvironmentFailure, [
-            "apply.retry_scheduled",
-          ]) >= RUNNER_INFRASTRUCTURE_RETRY_LIMIT
+            retryEventType,
+          ]) >= RUNNER_INFRASTRUCTURE_RETRY_LIMIT ||
+          isCumulativeExecutionCeilingExceeded(
+            runningWithEnvironmentFailure,
+            startedAt,
+            this.#now(),
+            [retryEventType],
+            this.#runQuota?.maxDurationMs,
+          )
         ) {
           await this.#billing.releaseApplyBilling(planRun);
           const failed = await this.#failApplyRun(
@@ -9991,11 +10396,12 @@ export class RunEngine {
             leaseToken,
             profile,
             startedAt,
-            "apply.failed",
-            runnerInfrastructureRetryExhaustedError("apply"),
-            true,
+            failEventType,
+            runnerInfrastructureRetryExhaustedError(retryOperationKind),
+            runnerDispatched,
           );
           if (
+            runnerDispatched &&
             !isPreProviderRunnerRefusal(error) &&
             failed.finishedAt !== undefined
           ) {
@@ -10016,6 +10422,7 @@ export class RunEngine {
             profile,
             startedAt,
             error,
+            retryOperationKind,
           );
         if (queued) {
           const retryError = new OpenTofuControllerError(
@@ -10024,6 +10431,7 @@ export class RunEngine {
             { reason: RUNNER_INFRASTRUCTURE_REQUEUED_REASON },
           );
           if (
+            runnerDispatched &&
             !isPreProviderRunnerRefusal(error) &&
             queued.updatedAt !== undefined
           ) {
@@ -12244,7 +12652,14 @@ export class RunEngine {
         if (
           runnerInfrastructureRetryCount(runningWithEnvironmentFailure, [
             "destroy.retry_scheduled",
-          ]) >= RUNNER_INFRASTRUCTURE_RETRY_LIMIT
+          ]) >= RUNNER_INFRASTRUCTURE_RETRY_LIMIT ||
+          isCumulativeExecutionCeilingExceeded(
+            runningWithEnvironmentFailure,
+            startedAt,
+            this.#now(),
+            ["destroy.retry_scheduled"],
+            this.#runQuota?.maxDurationMs,
+          )
         ) {
           await this.#billing.releaseApplyBilling(planRun);
           const failed = await this.#failApplyRun(

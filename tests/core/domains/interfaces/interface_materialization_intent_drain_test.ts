@@ -23,6 +23,8 @@ import { SqlOpenTofuControlStore } from "../../../../core/domains/deploy-control
 import {
   CapsuleInterfaceMaterializationIntentDrainer,
   InterfaceServiceCapsuleMaterializationTarget,
+  MATERIALIZATION_MAX_RETRY_AGE_MS,
+  MATERIALIZATION_MAX_RETRY_ATTEMPTS,
   type CapsuleInterfaceMaterializationTarget,
 } from "../../../../core/domains/interfaces/materialization_intent_drain.ts";
 import { OutputBackedInterfaceInputResolver } from "../../../../core/domains/interfaces/output_resolver.ts";
@@ -1089,6 +1091,7 @@ test("retryable drainer failure persists backoff and later completes idempotentl
     now: () => now,
     newLeaseToken: () => `lease_drainer_retry_${++lease}`,
     retryBaseMs: 30_000,
+    random: () => 1,
   });
 
   expect(await drainer.drain({ limit: 1 })).toMatchObject({
@@ -1800,4 +1803,120 @@ test("Interface terminal observers do not reread InstallConfig or write Capsule 
   expect(bootstrap).toContain("CapsuleInterfaceMaterializationIntentDrainer");
   expect(bootstrap).toContain("drainInterfaceMaterializationIntents");
   expect(bootstrap).toContain("registerCapsuleInterfaceRunObservers(");
+});
+
+test("materialization drainer applies retry jitter, enforces 20-attempt / 24h dead-letter ceiling, and emits interface_materialization.completed", async () => {
+  // 1. Retry jitter spreads nextRetryAt in [0.5 * base, base], and completion emits activity event.
+  const store1 = new InMemoryOpenTofuControlStore();
+  const { capsule: capsule1 } = await seedCapsuleModel(store1, {
+    workspaceId: "ws_mat_jitter",
+    capsuleId: "cap_mat_jitter",
+  });
+  const intent1 = await commitPendingIntent(store1, capsule1, "apply_mat_jitter");
+  let now1 = CLAIMED_AT;
+  let calls1 = 0;
+  const activities1: Array<{ action: string; targetId: string; metadata?: Record<string, unknown> }> = [];
+  const drainer1 = new CapsuleInterfaceMaterializationIntentDrainer({
+    store: store1,
+    coordination: new InMemoryCapsuleCoordination({ now: () => Date.parse(now1) }),
+    target: {
+      materializeItem: async () => {
+        calls1 += 1;
+        if (calls1 === 1) return { kind: "retry", code: "temp_outage" };
+        return { kind: "materialized" };
+      },
+    },
+    now: () => now1,
+    retryBaseMs: 30_000,
+    random: () => 0, // equal jitter floor = 0.5 * 30_000 = 15_000ms
+    activity: {
+      record: async (event) => {
+        activities1.push({
+          action: event.action,
+          targetId: event.targetId,
+          metadata: event.metadata as Record<string, unknown> | undefined,
+        });
+      },
+    },
+  });
+  expect(await drainer1.drain({ limit: 1 })).toMatchObject({ retried: 1 });
+  const afterRetry = await store1.getCapsuleInterfaceMaterializationIntent(intent1.id);
+  expect(afterRetry?.nextRetryAt).toBe(
+    new Date(Date.parse(CLAIMED_AT) + 15_000).toISOString(),
+  );
+  now1 = new Date(Date.parse(CLAIMED_AT) + 15_000).toISOString();
+  expect(await drainer1.drain({ limit: 1 })).toMatchObject({ completed: 1 });
+  expect(activities1).toContainEqual(
+    expect.objectContaining({
+      action: "interface_materialization.completed",
+      targetId: intent1.id,
+      metadata: expect.objectContaining({ capsuleId: "cap_mat_jitter" }),
+    }),
+  );
+
+  // 2. Dead-letter ceiling at attempts >= 20
+  const store2 = new InMemoryOpenTofuControlStore();
+  const { capsule: capsule2 } = await seedCapsuleModel(store2, {
+    workspaceId: "ws_mat_max_attempts",
+    capsuleId: "cap_mat_max_attempts",
+  });
+  const intent2 = await commitPendingIntent(
+    store2,
+    capsule2,
+    "apply_mat_max_attempts",
+  );
+  let now2Ms = Date.parse(CLAIMED_AT);
+  const deadLetters2: string[] = [];
+  const drainer2 = new CapsuleInterfaceMaterializationIntentDrainer({
+    store: store2,
+    coordination: new InMemoryCapsuleCoordination({ now: () => now2Ms }),
+    target: {
+      materializeItem: async () => ({ kind: "retry", code: "still_down" }),
+    },
+    now: () => new Date(now2Ms).toISOString(),
+    retryBaseMs: 1_000,
+    random: () => 0,
+    activity: {
+      record: async (event) => {
+        if (event.action === "interface_materialization.dead_lettered") {
+          deadLetters2.push(event.targetId);
+        }
+      },
+    },
+  });
+  for (let i = 1; i < MATERIALIZATION_MAX_RETRY_ATTEMPTS; i += 1) {
+    const step = await drainer2.drain({ limit: 1 });
+    expect(step.retried).toBe(1);
+    const cur = await store2.getCapsuleInterfaceMaterializationIntent(intent2.id);
+    now2Ms = Date.parse(cur!.nextRetryAt!) + 1;
+  }
+  // Attempt 20 hits the ceiling and dead-letters!
+  expect(await drainer2.drain({ limit: 1 })).toMatchObject({ deadLettered: 1 });
+  expect(
+    (await store2.getCapsuleInterfaceMaterializationIntent(intent2.id))?.status,
+  ).toBe("dead_letter");
+  expect(deadLetters2).toEqual([intent2.id]);
+
+  // 3. Dead-letter ceiling at age > 24h
+  const store3 = new InMemoryOpenTofuControlStore();
+  const { capsule: capsule3 } = await seedCapsuleModel(store3, {
+    workspaceId: "ws_mat_max_age",
+    capsuleId: "cap_mat_max_age",
+  });
+  const intent3 = await commitPendingIntent(store3, capsule3, "apply_mat_max_age");
+  const agedNow = new Date(
+    Date.parse(COMMITTED_AT) + MATERIALIZATION_MAX_RETRY_AGE_MS + 60_000,
+  ).toISOString();
+  const drainer3 = new CapsuleInterfaceMaterializationIntentDrainer({
+    store: store3,
+    coordination: new InMemoryCapsuleCoordination({ now: () => Date.parse(agedNow) }),
+    target: {
+      materializeItem: async () => ({ kind: "retry", code: "aged_out" }),
+    },
+    now: () => agedNow,
+  });
+  expect(await drainer3.drain({ limit: 1 })).toMatchObject({ deadLettered: 1 });
+  expect(
+    (await store3.getCapsuleInterfaceMaterializationIntent(intent3.id))?.status,
+  ).toBe("dead_letter");
 });

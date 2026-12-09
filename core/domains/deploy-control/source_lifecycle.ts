@@ -53,8 +53,11 @@ import {
 import type { OpenTofuRunner, OpenTofuSourceSyncResult } from "./runner_contract.ts";
 import { NON_TERMINAL_RUN_STATUSES } from "./run_lifecycle.ts";
 import {
+  isTransientPreDispatchCredentialServiceUnavailableError,
   mapVaultError,
   OpenTofuControllerError,
+  OpenTofuRunnerExecutionError,
+  OpenTofuRunnerInfrastructureError,
   structuredErrorReason,
 } from "./errors.ts";
 import { errorMessage } from "./projection.ts";
@@ -91,7 +94,14 @@ export interface SourceLifecycleServiceDependencies {
     readonly snapshot: SourceSnapshot;
     readonly expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority;
   }) => Promise<void>;
+  /** Optional injectable sleep/random hooks for bounded in-place transient retries. */
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly random?: () => number;
 }
+
+const SOURCE_SYNC_MAX_TRANSIENT_RETRIES = 2;
+const SOURCE_SYNC_RETRY_BASE_MS = 500;
+const SOURCE_SYNC_RETRY_DEADLINE_BUFFER_MS = 2_000;
 
 /**
  * Collaborator owning the `source_sync` consumer + finalization. Behavior is
@@ -111,6 +121,8 @@ export class SourceLifecycleService {
     heartbeatAt: number | undefined,
   ) => boolean;
   readonly #onCapsuleStaleForNewSnapshot: SourceLifecycleServiceDependencies["onCapsuleStaleForNewSnapshot"];
+  readonly #sleep: (ms: number) => Promise<void>;
+  readonly #random: () => number;
 
   constructor(dependencies: SourceLifecycleServiceDependencies) {
     this.#store = dependencies.store;
@@ -124,6 +136,8 @@ export class SourceLifecycleService {
     this.#shouldProcessRun = dependencies.shouldProcessRun;
     this.#onCapsuleStaleForNewSnapshot =
       dependencies.onCapsuleStaleForNewSnapshot;
+    this.#sleep = dependencies.sleep ?? defaultSleep;
+    this.#random = dependencies.random ?? Math.random;
   }
 
   /** Internal convergence: no credentials, source cursor, snapshot, or runner effects. */
@@ -218,16 +232,21 @@ export class SourceLifecycleService {
     let credentials: MintResponse | undefined;
     try {
       if (stored.authConnectionId) {
-        const bundle = await this.#requireVault().mintForPhase({
-          workspaceId: run.workspaceId,
-          phase: "source",
-          sourceConnectionId: stored.authConnectionId,
-          // The vault refuses to mint a git token for a host the connection is
-          // not bound to, so the Source URL is part of the mint request.
-          sourceUrl: stored.url,
-          sourceId: stored.id,
-          runId: run.id,
-        });
+        const bundle = await this.#runWithTransientRetry(
+          control.deadlineAt,
+          isTransientSourceCredentialError,
+          () =>
+            this.#requireVault().mintForPhase({
+              workspaceId: run.workspaceId,
+              phase: "source",
+              sourceConnectionId: stored.authConnectionId!,
+              // The vault refuses to mint a git token for a host the connection is
+              // not bound to, so the Source URL is part of the mint request.
+              sourceUrl: stored.url,
+              sourceId: stored.id,
+              runId: run.id,
+            }),
+        );
         await this.#recordSourceCredentialMintEvent({
           runId: run.id,
           workspaceId: run.workspaceId,
@@ -244,34 +263,45 @@ export class SourceLifecycleService {
     let settled: SourceSyncRun | undefined;
     try {
       const reuseSnapshot = await this.#latestReusableSourceSnapshot(running);
+      // Bounded in-place transient retry (max 2 retries, jittered) within the
+      // same SourceSyncRun row: never allocates extra `schema.runs` rows.
       const result = await this.#withSourceSyncRenewal(
         running,
         leaseToken,
         () =>
-          sourceSync.call(this.#runner, {
-            runId: run.id,
-            workspaceId: run.workspaceId,
-            sourceId: run.sourceId,
-            source: { url: run.url, ref: run.ref, path: run.path },
-            archiveRef: run.archiveRef,
-            ...(reuseSnapshot
-              ? {
-                  reuseSnapshot: {
-                    id: reuseSnapshot.id,
-                    resolvedCommit: reuseSnapshot.resolvedCommit,
-                    archiveRef: reuseSnapshot.archiveRef,
-                    archiveDigest: reuseSnapshot.archiveDigest,
-                    archiveSizeBytes: reuseSnapshot.archiveSizeBytes,
-                  },
-                }
-              : {}),
-            ...(credentials ? { credentials } : {}),
-          }, {
-            runLease: { runId: running.id, leaseToken },
-            ...(control.deadlineAt !== undefined
-              ? { deadlineAt: control.deadlineAt }
-              : {}),
-          }),
+          this.#runWithTransientRetry(
+            control.deadlineAt,
+            isTransientSourceSyncDispatchError,
+            () =>
+              sourceSync.call(
+                this.#runner,
+                {
+                  runId: run.id,
+                  workspaceId: run.workspaceId,
+                  sourceId: run.sourceId,
+                  source: { url: run.url, ref: run.ref, path: run.path },
+                  archiveRef: run.archiveRef,
+                  ...(reuseSnapshot
+                    ? {
+                        reuseSnapshot: {
+                          id: reuseSnapshot.id,
+                          resolvedCommit: reuseSnapshot.resolvedCommit,
+                          archiveRef: reuseSnapshot.archiveRef,
+                          archiveDigest: reuseSnapshot.archiveDigest,
+                          archiveSizeBytes: reuseSnapshot.archiveSizeBytes,
+                        },
+                      }
+                    : {}),
+                  ...(credentials ? { credentials } : {}),
+                },
+                {
+                  runLease: { runId: running.id, leaseToken },
+                  ...(control.deadlineAt !== undefined
+                    ? { deadlineAt: control.deadlineAt }
+                    : {}),
+                },
+              ),
+          ),
       );
       settled = await this.#succeedSourceSyncRun(
         running,
@@ -673,6 +703,96 @@ export class SourceLifecycleService {
       createdAt: new Date(this.#now()).toISOString(),
     });
   }
+
+  async #runWithTransientRetry<T>(
+    deadlineAt: number | undefined,
+    isRetryable: (error: unknown) => boolean,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    let lastError: unknown;
+    for (
+      let attempt = 0;
+      attempt <= SOURCE_SYNC_MAX_TRANSIENT_RETRIES;
+      attempt += 1
+    ) {
+      try {
+        return await work();
+      } catch (error) {
+        lastError = error;
+        if (
+          attempt >= SOURCE_SYNC_MAX_TRANSIENT_RETRIES ||
+          !isRetryable(error)
+        ) {
+          throw error;
+        }
+        const delayMs = jitteredSourceSyncDelayMs(attempt, this.#random);
+        if (
+          deadlineAt !== undefined &&
+          deadlineAt - this.#now() <=
+            delayMs + SOURCE_SYNC_RETRY_DEADLINE_BUFFER_MS
+        ) {
+          throw error;
+        }
+        await this.#sleep(delayMs);
+      }
+    }
+    throw lastError;
+  }
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function jitteredSourceSyncDelayMs(
+  attempt: number,
+  random: () => number,
+): number {
+  const cap = SOURCE_SYNC_RETRY_BASE_MS * 3 ** Math.max(0, attempt);
+  const raw = random();
+  const sample = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0.5;
+  return Math.max(1, Math.round(cap * (0.5 + 0.5 * sample)));
+}
+
+function isTransientSourceCredentialError(error: unknown): boolean {
+  return isTransientPreDispatchCredentialServiceUnavailableError(
+    mapVaultError(error),
+  );
+}
+
+function isTransientSourceSyncDispatchError(error: unknown): boolean {
+  if (error instanceof OpenTofuRunnerExecutionError) return false;
+  if (error instanceof OpenTofuRunnerInfrastructureError) {
+    if (error.reason === "runner_timeout") return false;
+    if (
+      error.reason === "run_deadline_exceeded" &&
+      error.preDispatch !== true
+    ) {
+      return false;
+    }
+    return true;
+  }
+  if (error instanceof OpenTofuControllerError) {
+    return isTransientPreDispatchCredentialServiceUnavailableError(error);
+  }
+  if (!(error instanceof Error)) return false;
+  const reason = structuredErrorReason(error);
+  if (
+    reason === "source_ref_not_found" ||
+    reason === "source_revision_mismatch"
+  ) {
+    return false;
+  }
+  if (
+    /\b(?:401|403|404)\b|authentication failed|repository not found|permission denied|source_ref_not_found/iu.test(
+      error.message,
+    )
+  ) {
+    return false;
+  }
+  return /capacity[_\s-]?exhausted|container[_\s-]?unavailable|temporarily unavailable|service unavailable|bad gateway|gateway timeout|too many requests|rate limit|\b(?:429|500|502|503|504)\b|econnreset|econnrefused|etimedout|eai_again|socket hang up|fetch failed/iu.test(
+    error.message,
+  );
 }
 
 function sourceSyncErrorCode(error: unknown): string {

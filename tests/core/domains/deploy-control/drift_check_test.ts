@@ -23,6 +23,8 @@ import type {
 import {
   applyExpectedGuardFromPlanRun,
   OpenTofuController,
+  OpenTofuRunnerExecutionError,
+  OpenTofuRunnerInfrastructureError,
 } from "../../../../core/domains/deploy-control/mod.ts";
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 import { InMemoryAppOwnershipStore } from "../../../../core/domains/app-ownership/store.ts";
@@ -384,4 +386,136 @@ test("a system flow acting as the owner is refused once the app changed owner", 
   await expect(controller.createCapsuleDriftCheck(seeded.capsule.id, { actor: owner, actorOwnershipEpoch: 0 }))
     .rejects.toMatchObject({ code: "failed_precondition", details: { reason: "app_owner_changed" } });
   expect((await controller.listRuns("ws_owner_race")).length).toBe(runsBefore);
+});
+
+test("clean drift_check after prior drift emits capsule.drift_cleared once and not on subsequent clean checks", async () => {
+  let runIndex = 0;
+  const summaries: (PlanRunSummary | undefined)[] = [
+    { add: 1, change: 0, destroy: 0 },
+    { add: 0, change: 0, destroy: 0 },
+    { add: 0, change: 0, destroy: 0 },
+  ];
+  const { controller, events } = await seededDriftController({
+    plan: () => {
+      const summary = summaries[runIndex++];
+      return Promise.resolve({
+        planDigest: PLAN_DIGEST,
+        planArtifact: {
+          kind: "runner-local" as const,
+          ref: "runner-local://plan/tfplan",
+          digest: PLAN_DIGEST,
+          contentType: "application/vnd.opentofu.plan",
+        },
+        providerLockDigest: LOCK_DIGEST,
+        requiredProviders: [FIXTURE_CLOUDFLARE_PROVIDER],
+        providerInstallation: [FIXTURE_CLOUDFLARE_MIRROR_EVIDENCE],
+        summary,
+      });
+    },
+    apply: () => Promise.resolve({}),
+  });
+
+  await controller.createCapsuleDriftCheck("cap_fixture1");
+  expect(events.filter((e) => e.action === "capsule.drift_detected")).toHaveLength(1);
+  expect(events.filter((e) => e.action === "capsule.drift_cleared")).toHaveLength(0);
+
+  const second = await controller.createCapsuleDriftCheck("cap_fixture1");
+  const cleared = events.filter((e) => e.action === "capsule.drift_cleared");
+  expect(cleared).toHaveLength(1);
+  expect(cleared[0]).toMatchObject({
+    action: "capsule.drift_cleared",
+    targetType: "capsule",
+    targetId: "cap_fixture1",
+    runId: second.planRun.id,
+    metadata: { capsuleId: "cap_fixture1" },
+  });
+
+  // Third clean check does NOT emit a duplicate drift_cleared event.
+  await controller.createCapsuleDriftCheck("cap_fixture1");
+  expect(events.filter((e) => e.action === "capsule.drift_cleared")).toHaveLength(1);
+});
+
+test("drift_check is silent for first 2 consecutive failures and notifies run.failed on the 3rd", async () => {
+  const { controller, events } = await seededDriftController({
+    plan: () =>
+      Promise.reject(
+        new OpenTofuRunnerExecutionError("provider api error", {
+          reason: "provider_error",
+        }),
+      ),
+    apply: () => Promise.resolve({}),
+  });
+
+  await controller.createCapsuleDriftCheck("cap_fixture1");
+  await controller.createCapsuleDriftCheck("cap_fixture1");
+  expect(events.filter((e) => e.action === "run.failed")).toHaveLength(0);
+  expect(
+    events.filter((e) => e.action === "run.drift_check_transient_failed"),
+  ).toHaveLength(2);
+
+  await controller.createCapsuleDriftCheck("cap_fixture1");
+  const notified = events.filter((e) => e.action === "run.failed");
+  expect(notified).toHaveLength(1);
+  expect(notified[0]?.metadata).toMatchObject({
+    phase: "drift_check",
+    capsuleId: "cap_fixture1",
+    consecutiveFailures: 3,
+  });
+});
+
+test("stale_auto_plan suppresses Web Push run.failed on first transient platform failure", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  const seeded = await seedCapsuleModel(store, {
+    workspaceId: "ws_stale_push",
+    capsuleId: "cap_stale_push",
+    environment: "preview",
+  });
+  await seedProviderConnections(store, seeded.capsule);
+  const { recorder, events } = recordingActivity();
+  const controller = new OpenTofuController({
+    store,
+    runner: {
+      plan: () =>
+        Promise.reject(
+          new OpenTofuRunnerInfrastructureError("container pool saturated", {
+            reason: "capacity_exhausted",
+            preDispatch: true,
+          }),
+        ),
+      apply: () => Promise.resolve({}),
+    },
+    vault: fakeProviderVault() as never,
+    activity: recorder,
+    enqueueRun: async () => {},
+    artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+    now: sequenceNow(1),
+    newId: deterministicIds(),
+  });
+
+  const { planRun } = await controller.createCapsulePlan(
+    seeded.capsule.id,
+    { actor: "system:stale-auto-plan" },
+    { origin: { kind: "update" }, staleAutoPlan: true },
+  );
+  // Exhaust the 2 controller retries (3 total attempts).
+  for (let i = 0; i < 2; i += 1) {
+    await expect(
+      controller.dispatchQueuedRun({
+        action: "plan",
+        runId: planRun.id,
+        workspaceId: planRun.workspaceId,
+      }),
+    ).rejects.toThrow(/retryable_runner_infrastructure_error/);
+  }
+  await controller.dispatchQueuedRun({
+    action: "plan",
+    runId: planRun.id,
+    workspaceId: planRun.workspaceId,
+  });
+  // Exhausting retries fails with `runner_infrastructure_retry_exhausted`
+  // (a verified platform fault): first failure suppresses `run.failed`.
+  expect(events.filter((e) => e.action === "run.failed")).toHaveLength(0);
+  expect(
+    events.filter((e) => e.action === "run.stale_auto_plan_transient_failed"),
+  ).toHaveLength(1);
 });

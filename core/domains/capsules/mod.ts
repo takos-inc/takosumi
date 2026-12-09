@@ -1253,6 +1253,7 @@ export class CapsulesService {
     id: string,
     reason: string,
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
+    options?: { readonly idleReapCutoffMs?: number },
   ): Promise<Capsule> {
     const suppliedAuthority = expectedWorkspaceManagementAuthority === undefined
       ? undefined
@@ -1310,6 +1311,9 @@ export class CapsulesService {
         expectedWorkspaceManagementAuthority:
           prepared.expectedWorkspaceManagementAuthority,
         updatedAt: this.#now().toISOString(),
+        ...(options?.idleReapCutoffMs !== undefined
+          ? { idleReapCutoffMs: options.idleReapCutoffMs }
+          : {}),
       });
       if (result.kind === "not-found") {
         throw new OpenTofuControllerError(

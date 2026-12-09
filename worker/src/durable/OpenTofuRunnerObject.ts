@@ -1232,6 +1232,7 @@ const createOpenTofuRunnerObjectClass = (
             status: "failed",
             phase: runnerRelayOperation(request),
             retryable: true,
+            preDispatch: true,
             detail:
               "nothing was dispatched: the caller's invocation deadline left too little time to start it",
           },
@@ -1249,6 +1250,21 @@ const createOpenTofuRunnerObjectClass = (
             retryable: true,
             detail:
               "redeliver the same ApplyRun; its immutable target will be adopted if the write committed",
+          },
+          { status: 503 },
+        );
+      }
+      if (error instanceof RunnerPreDispatchTransientError) {
+        return Response.json(
+          {
+            error: error.message,
+            errorCode: error.code,
+            status: "failed",
+            phase: runnerRelayOperation(request),
+            retryable: true,
+            preDispatch: true,
+            detail:
+              "nothing was dispatched: transient infrastructure failure before container execution",
           },
           { status: 503 },
         );
@@ -2945,19 +2961,21 @@ const createOpenTofuRunnerObjectClass = (
       }
     } catch (error) {
       let notDispatched: RunnerMutationDispatchRecord | undefined;
+      let retryablePreDispatchError: RunnerPreDispatchTransientError | undefined;
       if (mutationPreparation && !mutationDispatch) {
+        retryablePreDispatchError = classifyPreDispatchTransientError(error);
         if (
           error instanceof RunnerArtifactRelayInfrastructureError ||
           error instanceof RunnerRunDeadlineExceededError ||
+          retryablePreDispatchError !== undefined ||
           request.signal.aborted
         ) {
           // A retryable 503 makes Core redeliver this exact ApplyRun, and a
           // caller that aborted its own request (for example on lease loss)
           // records nothing from this answer while a takeover owner of the
           // same ApplyRun continues it. Both must be able to claim the same
-          // semantics again. The decision follows the caller's signal, not
-          // the error type: an internal AbortError while the caller is still
-          // connected is an ordinary pre-dispatch failure.
+          // semantics again. Because `mutationDispatch` is unset, the container
+          // provably never received the mutating POST request.
           await this.#releaseMutationPreparation(mutationPreparation);
         } else {
           // The container never received the mutating request. Fence these
@@ -2980,6 +2998,9 @@ const createOpenTofuRunnerObjectClass = (
           errorName: safeRunnerErrorName(error),
         });
         return runnerMutationNotDispatchedResponse(notDispatched);
+      }
+      if (retryablePreDispatchError) {
+        throw retryablePreDispatchError;
       }
       throw error;
     }
@@ -5540,6 +5561,73 @@ class RunnerArtifactRelayInfrastructureError extends Error {
     super("runner R2 immutable put outcome is ambiguous");
     this.name = "RunnerArtifactRelayInfrastructureError";
   }
+}
+
+type RunnerPreDispatchTransientCode =
+  | "capacity_exhausted"
+  | "container_unavailable";
+
+/**
+ * Typed transient infrastructure error raised strictly BEFORE
+ * `#markMutationDispatched`. Because the container never received the mutating
+ * request, the DO releases `mutationPreparation` and answers HTTP 503 with
+ * `retryable: true` so Core can safely redeliver the exact Run.
+ */
+class RunnerPreDispatchTransientError extends Error {
+  constructor(
+    readonly code: RunnerPreDispatchTransientCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "RunnerPreDispatchTransientError";
+  }
+}
+
+function classifyPreDispatchTransientError(
+  error: unknown,
+): RunnerPreDispatchTransientError | undefined {
+  if (error instanceof RunnerPreDispatchTransientError) return error;
+  if (
+    error instanceof RunnerArtifactSizeLimitError ||
+    error instanceof R2ConditionalPutConflictError ||
+    error instanceof RunnerRestoreFenceLostError ||
+    error instanceof RunnerArtifactRelayInfrastructureError ||
+    error instanceof RunnerRunDeadlineExceededError
+  ) {
+    return undefined;
+  }
+  if (!(error instanceof Error)) return undefined;
+  // Never reclassify an internal AbortError as retryable while the caller is
+  // still connected; caller-initiated aborts are already handled via
+  // `request.signal.aborted`.
+  if (error.name === "AbortError") return undefined;
+  const message = error.message;
+  if (
+    /maximum number of running container instances exceeded|capacity[_\s-]?exhausted/iu.test(
+      message,
+    )
+  ) {
+    return new RunnerPreDispatchTransientError(
+      "capacity_exhausted",
+      "OpenTofu runner container capacity exhausted before dispatch",
+    );
+  }
+  if (
+    isContainerNotRunningError(error) ||
+    /container_unavailable|container health check failed:\s*(?:502|503|504)\b|container start timed?\s*out|port ready timeout|instance get timeout|failed to start container/iu.test(
+      message,
+    ) ||
+    isRetryableR2PutError(error) ||
+    /ECONNREFUSED|socket hang up|service unavailable|temporarily unavailable/iu.test(
+      message,
+    )
+  ) {
+    return new RunnerPreDispatchTransientError(
+      "container_unavailable",
+      "OpenTofu runner transient infrastructure failure before dispatch",
+    );
+  }
+  return undefined;
 }
 
 function isRetryableR2PutError(error: unknown): boolean {

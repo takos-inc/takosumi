@@ -302,7 +302,7 @@ export async function scheduleRunOwnerRepair(
           action: dispatch.action,
           runId: dispatch.runId,
           workspaceId: dispatch.workspaceId,
-          cause: "controller_retry",
+          cause: "scheduled_repair",
           queueAttempt: 1,
           messageId: `scheduled-repair:${dispatch.runId}:${Date.now().toString(36)}`,
         }),

@@ -9320,3 +9320,169 @@ test("OpenTofu runner GET /runs/:id/progress rejects mismatched runIds and retur
   const completed = await inFlight;
   assert.equal(completed.status, 200);
 });
+
+for (const action of ["apply", "destroy"] as const) {
+  test(`OpenTofu runner Durable Object releases pre-dispatch preparation on transient infra errors for ${action} so retry succeeds`, async () => {
+    const runId = `${action}_pre_dispatch_transient_retry`;
+    const r2 = new FakeR2Bucket();
+    await seedEncryptedPlan(r2, runId);
+    const storage = new FakeDoStorage();
+    let attempt = 0;
+    let providerCalls = 0;
+    const runner = runnerWithContainer(
+      r2,
+      {
+        async containerFetch(request) {
+          const path = new URL(request.url).pathname;
+          if (request.method === "PUT") {
+            attempt += 1;
+            if (attempt === 1) {
+              throw new Error(
+                "Error: maximum number of running container instances exceeded",
+              );
+            }
+            if (attempt === 2) {
+              throw new Error("container start timed out waiting for port");
+            }
+            return Response.json({ ok: true });
+          }
+          if (request.method === "POST" && path === `/runs/${runId}`) {
+            providerCalls += 1;
+            return Response.json({
+              exitCode: 0,
+              stdout: "",
+              stderr: "",
+              stateBase64: Buffer.from(
+                JSON.stringify({ version: 4, serial: 2, lineage: "lin-1" }),
+              ).toString("base64"),
+            });
+          }
+          return Response.json({ error: "unexpected" }, { status: 500 });
+        },
+      },
+      { storage },
+    );
+
+    const first = await runner.fetch(mutationRequest(runId, action));
+    assert.equal(first.status, 503);
+    const firstBody = (await first.json()) as Record<string, unknown>;
+    assert.equal(firstBody.errorCode, "capacity_exhausted");
+    assert.equal(firstBody.retryable, true);
+    assert.equal(firstBody.preDispatch, true);
+    assert.equal(providerCalls, 0);
+    assert.equal(mutationAuthorityPhase(storage), undefined);
+
+    const second = await runner.fetch(mutationRequest(runId, action));
+    assert.equal(second.status, 503);
+    const secondBody = (await second.json()) as Record<string, unknown>;
+    assert.equal(secondBody.errorCode, "container_unavailable");
+    assert.equal(secondBody.retryable, true);
+    assert.equal(secondBody.preDispatch, true);
+    assert.equal(providerCalls, 0);
+    assert.equal(mutationAuthorityPhase(storage), undefined);
+
+    // Third attempt succeeds cleanly because pre-dispatch preparation was released.
+    const third = await runner.fetch(mutationRequest(runId, action));
+    assert.equal(third.status, 200);
+    assert.equal(providerCalls, 1);
+  });
+
+  test(`OpenTofu runner Durable Object STILL permanently fences post-dispatch transient infra failure for ${action}`, async () => {
+    const runId = `${action}_post_dispatch_indeterminate`;
+    const r2 = new FakeR2Bucket();
+    await seedEncryptedPlan(r2, runId);
+    const storage = new FakeDoStorage();
+    let providerCalls = 0;
+    const runner = runnerWithContainer(
+      r2,
+      {
+        async containerFetch(request) {
+          const path = new URL(request.url).pathname;
+          if (request.method === "PUT") {
+            return Response.json({ ok: true });
+          }
+          if (request.method === "POST" && path === `/runs/${runId}`) {
+            providerCalls += 1;
+            throw new Error(
+              "Error: maximum number of running container instances exceeded",
+            );
+          }
+          return Response.json({ error: "unexpected" }, { status: 500 });
+        },
+      },
+      { storage },
+    );
+
+    const first = await runner.fetch(mutationRequest(runId, action));
+    assert.equal(first.status, 409);
+    assert.equal(
+      first.headers.get("x-takosumi-runner-mutation-indeterminate"),
+      "1",
+    );
+    const firstBody = (await first.json()) as Record<string, unknown>;
+    assert.equal(firstBody.errorCode, "runner_mutation_indeterminate");
+    assert.equal(firstBody.retryable, false);
+    assert.equal(providerCalls, 1);
+    assert.equal(mutationAuthorityPhase(storage), "indeterminate");
+
+    // Redelivery MUST NOT re-dispatch after #markMutationDispatched!
+    const replay = await runner.fetch(mutationRequest(runId, action));
+    assert.equal(replay.status, 409);
+    const replayBody = (await replay.json()) as Record<string, unknown>;
+    assert.equal(replayBody.errorCode, "runner_mutation_indeterminate");
+    assert.equal(replayBody.retryable, false);
+    assert.equal(providerCalls, 1);
+  });
+}
+
+test("OpenTofu runner Durable Object releases pre-dispatch preparation on transient R2 read error", async () => {
+  const runId = "apply_pre_dispatch_r2_transient";
+  const r2 = new FakeR2Bucket();
+  await seedEncryptedPlan(r2, runId);
+  const originalGet = r2.get.bind(r2);
+  let r2GetCalls = 0;
+  r2.get = async (key: string) => {
+    r2GetCalls += 1;
+    if (r2GetCalls === 1) {
+      throw new Error("R2 internal error (10043)");
+    }
+    return await originalGet(key);
+  };
+  const storage = new FakeDoStorage();
+  let providerCalls = 0;
+  const runner = runnerWithContainer(
+    r2,
+    {
+      async containerFetch(request) {
+        const path = new URL(request.url).pathname;
+        if (request.method === "PUT") return Response.json({ ok: true });
+        if (request.method === "POST" && path === `/runs/${runId}`) {
+          providerCalls += 1;
+          return Response.json({
+            exitCode: 0,
+            stdout: "",
+            stderr: "",
+            stateBase64: Buffer.from(
+              JSON.stringify({ version: 4, serial: 2, lineage: "lin-1" }),
+            ).toString("base64"),
+          });
+        }
+        return Response.json({ error: "unexpected" }, { status: 500 });
+      },
+    },
+    { storage },
+  );
+
+  const first = await runner.fetch(mutationRequest(runId, "apply"));
+  assert.equal(first.status, 503);
+  const firstBody = (await first.json()) as Record<string, unknown>;
+  assert.equal(firstBody.errorCode, "container_unavailable");
+  assert.equal(firstBody.retryable, true);
+  assert.equal(firstBody.preDispatch, true);
+  assert.equal(providerCalls, 0);
+  assert.equal(mutationAuthorityPhase(storage), undefined);
+
+  const second = await runner.fetch(mutationRequest(runId, "apply"));
+  assert.equal(second.status, 200);
+  assert.equal(providerCalls, 1);
+});

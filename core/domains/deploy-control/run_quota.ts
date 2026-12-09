@@ -31,6 +31,29 @@ export const FREE_MAX_CONNECTIONS_ENV = "TAKOSUMI_FREE_MAX_CONNECTIONS";
 export const ROLLING_DAY_MS = 24 * 60 * 60 * 1000;
 export const ROLLING_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * Verified platform-fault terminal failure codes that are exempted from user
+ * rolling daily/monthly run quotas (`maxPerDay` / `maxPerMonth`) and used to
+ * suppress first-failure noise on background sweeps.
+ */
+export const PLATFORM_FAULT_RUN_ERROR_CODES = [
+  "runner_infrastructure_retry_exhausted",
+  "capacity_exhausted",
+  "container_unavailable",
+  "substrate_reset",
+  "credential_service_unavailable",
+] as const;
+
+const PLATFORM_FAULT_RUN_ERROR_CODE_SET: ReadonlySet<string> = new Set(
+  PLATFORM_FAULT_RUN_ERROR_CODES,
+);
+
+export function isPlatformFaultRunErrorCode(
+  code: string | undefined,
+): boolean {
+  return typeof code === "string" && PLATFORM_FAULT_RUN_ERROR_CODE_SET.has(code);
+}
+
 export interface OperatorRunQuotaConfig {
   readonly maxConcurrent?: number;
   readonly maxPerDay?: number;
@@ -57,8 +80,15 @@ export interface RunQuotaUsageCounts {
 
 export interface FreeTierResourceCounts {
   readonly capsules: number;
+  /** Concurrent untouched unapplied drafts (`pending`, no state, zero apply/destroy/restore runs). */
+  readonly untouchedDraftCapsules?: number;
   readonly sources: number;
   readonly connections: number;
+}
+
+/** Bounded concurrent cap on untouched unapplied draft Capsules per free-tier owner. */
+export function freeTierUntouchedDraftCapsuleCap(maxCapsules: number): number {
+  return Math.max(10, maxCapsules * 3);
 }
 
 export interface RunQuotaUsageSummary {
@@ -298,11 +328,22 @@ export function assertRunQuotaCountsWithinLimit(
   }
 }
 
+export interface EnforceFreeTierResourceQuotaOptions {
+  /**
+   * When false, enforce ONLY `counts.capsules < maxCapsules` and skip the
+   * untouched-draft concurrency cap (used when promoting an existing draft via
+   * `createApplyRun` so applying a draft at `untouchedDraftCapsules === draftLimit`
+   * is never falsely blocked). Defaults to `true`.
+   */
+  readonly checkUntouchedDraftCap?: boolean;
+}
+
 export async function enforceFreeTierResourceQuota(
   store: RunQuotaStoreReader,
   resource: "capsules" | "sources" | "connections",
   scope: { readonly workspaceId?: string; readonly ownerAccountId?: string },
   config: OperatorRunQuotaConfig | undefined,
+  options?: EnforceFreeTierResourceQuotaOptions,
 ): Promise<void> {
   if (!config || !store.countFreeTierResources) return;
   const limit =
@@ -314,7 +355,27 @@ export async function enforceFreeTierResourceQuota(
   if (limit === undefined) return;
   const counts = await store.countFreeTierResources(scope);
   const current = counts[resource];
-  if (current < limit) return;
+  if (current < limit) {
+    if (
+      resource === "capsules" &&
+      options?.checkUntouchedDraftCap !== false &&
+      counts.untouchedDraftCapsules !== undefined
+    ) {
+      const draftLimit = freeTierUntouchedDraftCapsuleCap(limit);
+      if (counts.untouchedDraftCapsules >= draftLimit) {
+        throw new RunQuotaExceededError(
+          "free_quota_capsules_exceeded",
+          `Free-tier pending draft app limit reached (${counts.untouchedDraftCapsules}/${draftLimit}). Finish or discard an existing draft app before creating another.`,
+          {
+            limit: draftLimit,
+            current: counts.untouchedDraftCapsules,
+            resource: "capsules",
+          },
+        );
+      }
+    }
+    return;
+  }
   const code =
     resource === "capsules"
       ? "free_quota_capsules_exceeded"

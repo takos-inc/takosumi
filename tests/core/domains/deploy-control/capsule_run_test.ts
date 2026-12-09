@@ -7228,7 +7228,7 @@ test("a pre_destroy release the runner refused for lack of deadline headroom req
           return Promise.reject(
             new OpenTofuRunnerInfrastructureError(
               "runner failure (run_deadline_exceeded)",
-              { reason: "run_deadline_exceeded" },
+              { reason: "run_deadline_exceeded", preDispatch: true },
             ),
           );
         }
@@ -7311,7 +7311,7 @@ test("a post_apply release the runner refused is recorded as not dispatched", as
         Promise.reject(
           new OpenTofuRunnerInfrastructureError(
             "runner failure (run_deadline_exceeded)",
-            { reason: "run_deadline_exceeded" },
+            { reason: "run_deadline_exceeded", preDispatch: true },
           ),
         ),
     },
@@ -9340,6 +9340,11 @@ test.each([
 
   if (settlement === "dlq") {
     expect(await controller.markRunFailed("apply", queued.id, "retries-exhausted")).toBe(true);
+  } else if (settlement === "exhausted") {
+    // RUNNER_INFRASTRUCTURE_RETRY_LIMIT = 2 -> attempt 2 requeues, attempt 3 exhausts.
+    await dispatch(queued, "apply");
+    expect((await store.getApplyRun(queued.id))?.status).toBe("queued");
+    await dispatch(queued, "apply");
   } else {
     await dispatch(queued, "apply");
   }
@@ -9354,16 +9359,15 @@ test.each([
   const releases = terminal.auditEvents.filter(
     (event) => event.type === "lifecycle_action.pre_destroy.succeeded" && event.data?.actionDispatched === true,
   );
-  expect(starts).toHaveLength(settlement === "dlq" ? 1 : 2);
-  expect(releases).toHaveLength(settlement === "dlq" ? 1 : 2);
+  const expectedAttempts = settlement === "dlq" ? 1 : settlement === "exhausted" ? 3 : 2;
+  expect(starts).toHaveLength(expectedAttempts);
+  expect(releases).toHaveLength(expectedAttempts);
   const expectedMs = executor === "operator" || integrity === "tampered" || integrity === "missing"
     ? 0
-    : (releases[0]!.at - starts[0]!.at) +
-      (settlement === "success"
-        ? terminal.finishedAt! - starts[1]!.at
-        : settlement === "exhausted"
-          ? releases[1]!.at - starts[1]!.at
-          : 0);
+    : settlement === "exhausted"
+      ? releases.reduce((sum, release, index) => sum + (release.at - starts[index]!.at), 0)
+      : (releases[0]!.at - starts[0]!.at) +
+        (settlement === "success" ? terminal.finishedAt! - starts[1]!.at : 0);
   if (executor === "runner" && integrity !== "tampered" && integrity !== "missing") expect(expectedMs).toBeGreaterThan(0);
   const events = await usage();
   expect(events).toHaveLength(expectedMs > 0 ? 1 : 0);
