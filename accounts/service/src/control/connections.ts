@@ -1730,12 +1730,88 @@ async function redirectToConnections(
   });
 }
 
-const FEDERATED_AUTO_CONNECT_TIMEOUT_MS = 4_000;
+// Cold federated login exchanges on remote Hosts can fetch JWKS (up to 5s),
+// link/create a principal + personal org, and provision a first-time free
+// allowance (~6-8s total). Keep the connection-list timeout comfortably above
+// that cold-start budget while staying well within the 30s control deadline and
+// 30s durable claim TTL.
+export const FEDERATED_AUTO_CONNECT_TIMEOUT_MS = 12_000;
+// Dashboard bootstrap enforces a 10s browser session-read deadline; cap its
+// opportunistic auto-connect wait so a stalled remote Host cannot time out the
+// initial shell read.
+export const FEDERATED_AUTO_CONNECT_BOOTSTRAP_TIMEOUT_MS = 7_000;
 const FEDERATED_AUTO_CONNECT_MAX_RESPONSE_BYTES = 256 * 1024;
 const FEDERATED_AUTO_CONNECT_ASSERTION_TTL_SECONDS = 60;
 const FEDERATED_AUTO_CONNECT_OWNED_PAGE_LIMIT = 20;
 const FEDERATED_AUTO_CONNECT_CLAIM_TTL_MS = 30_000;
-const FEDERATED_AUTO_CONNECT_COOLDOWN_MS = 5 * 60_000;
+export const FEDERATED_AUTO_CONNECT_COOLDOWN_MS = 5 * 60_000;
+// A client-side timeout on a cold first attempt often warms the remote Host
+// (JWKS cache + principal/allowance provisioning). Retry sooner than the 5-minute
+// hard-error cooldown while still preventing tight retry loops against a
+// blackholed endpoint.
+export const FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS = 30_000;
+
+export interface EnsureAutoConnectedTakoformPresetsOptions {
+  readonly timeoutMs?: number;
+}
+
+type AutoConnectFailureReason =
+  | "assertion_empty"
+  | "http_redirect"
+  | "http_error"
+  | "response_too_large_or_empty"
+  | "invalid_json"
+  | "invalid_payload"
+  | "timeout"
+  | "exception";
+
+function isAbortOrTimeoutError(error: unknown): boolean {
+  if (error instanceof DOMException) {
+    return error.name === "AbortError" || error.name === "TimeoutError";
+  }
+  if (error instanceof Error) {
+    return error.name === "AbortError" || error.name === "TimeoutError";
+  }
+  return false;
+}
+
+function safeAutoConnectErrorName(error: unknown): string {
+  if (error instanceof DOMException) {
+    return error.name === "AbortError" || error.name === "TimeoutError"
+      ? error.name
+      : "DOMException";
+  }
+  if (error instanceof TypeError) return "TypeError";
+  if (error instanceof RangeError) return "RangeError";
+  if (error instanceof SyntaxError) return "SyntaxError";
+  if (error instanceof Error) return "Error";
+  return "NonError";
+}
+
+function logAutoConnectPresetFailure(
+  presetId: string,
+  reason: AutoConnectFailureReason,
+  details?: {
+    readonly httpStatus?: number;
+    readonly timeoutMs?: number;
+    readonly errorName?: string;
+  },
+): void {
+  console.warn(
+    JSON.stringify({
+      event: "takosumi.auto_connect_preset_failed",
+      presetId,
+      reason,
+      ...(details?.httpStatus !== undefined
+        ? { httpStatus: details.httpStatus }
+        : {}),
+      ...(details?.timeoutMs !== undefined
+        ? { timeoutMs: details.timeoutMs }
+        : {}),
+      ...(details?.errorName ? { errorName: details.errorName } : {}),
+    }),
+  );
+}
 const autoConnectInflightByOperations = new WeakMap<
   ControlPlaneOperations,
   Map<string, Promise<boolean>>
@@ -1943,6 +2019,7 @@ function parseFederatedLoginResponse(jsonBody: unknown):
 export async function ensureAutoConnectedTakoformPresets(
   ctx: ControlDispatchContext,
   existingConnections?: readonly ProviderConnection[],
+  options?: EnsureAutoConnectedTakoformPresetsOptions,
 ): Promise<boolean> {
   const { operations, store, session, issuer, issueFederatedAssertion } = ctx;
   if (
@@ -1956,6 +2033,13 @@ export async function ensureAutoConnectedTakoformPresets(
   }
   const presets = operations.takoformV1DirectLogin?.autoConnectPresets?.();
   if (!presets || presets.length === 0) return false;
+  const rawTimeoutMs = options?.timeoutMs;
+  const timeoutMs =
+    typeof rawTimeoutMs === "number" &&
+    Number.isFinite(rawTimeoutMs) &&
+    rawTimeoutMs > 0
+      ? Math.min(Math.floor(rawTimeoutMs), FEDERATED_AUTO_CONNECT_TIMEOUT_MS)
+      : FEDERATED_AUTO_CONNECT_TIMEOUT_MS;
 
   try {
     const owned =
@@ -2053,7 +2137,8 @@ export async function ensureAutoConnectedTakoformPresets(
           const claimId = crypto.randomUUID();
           let durableClaimHeld = false;
           let succeeded = false;
-          let shouldCooldown = false;
+          let cooldownMs: number | undefined;
+          let abortedByTimeout = false;
           try {
             if (typeof store.claimAutoConnectPresetAttempt === "function") {
               const claimed = await store.claimAutoConnectPresetAttempt(
@@ -2064,8 +2149,8 @@ export async function ensureAutoConnectedTakoformPresets(
                 FEDERATED_AUTO_CONNECT_CLAIM_TTL_MS,
               );
               if (!claimed) {
-                // Another isolate holds an active claim or a 5-minute failure
-                // cooldown is active; fail fast without remote traffic.
+                // Another isolate holds an active claim or a failure cooldown
+                // is active; fail fast without remote traffic.
                 return false;
               }
               durableClaimHeld = true;
@@ -2127,7 +2212,8 @@ export async function ensureAutoConnectedTakoformPresets(
             };
             const assertion = await issueFederatedAssertion(claims);
             if (typeof assertion !== "string" || assertion.trim().length === 0) {
-              shouldCooldown = true;
+              cooldownMs = FEDERATED_AUTO_CONNECT_COOLDOWN_MS;
+              logAutoConnectPresetFailure(preset.id, "assertion_empty");
               return false;
             }
             // Only emit `allowance` when `defaultAllowanceLimit` is configured;
@@ -2143,10 +2229,10 @@ export async function ensureAutoConnectedTakoformPresets(
                 : undefined;
 
             const controller = new AbortController();
-            const timer = setTimeout(
-              () => controller.abort(),
-              FEDERATED_AUTO_CONNECT_TIMEOUT_MS,
-            );
+            const timer = setTimeout(() => {
+              abortedByTimeout = true;
+              controller.abort();
+            }, timeoutMs);
             let parsedResponse:
               | {
                   readonly token: string;
@@ -2172,12 +2258,17 @@ export async function ensureAutoConnectedTakoformPresets(
                   signal: controller.signal,
                 },
               );
-              if (
-                !response.ok ||
+              const isRedirect =
                 response.type === "opaqueredirect" ||
-                (response.status >= 300 && response.status < 400)
-              ) {
-                shouldCooldown = true;
+                (response.status >= 300 && response.status < 400);
+              if (isRedirect || !response.ok) {
+                await response.body?.cancel().catch(() => undefined);
+                cooldownMs = FEDERATED_AUTO_CONNECT_COOLDOWN_MS;
+                logAutoConnectPresetFailure(
+                  preset.id,
+                  isRedirect ? "http_redirect" : "http_error",
+                  { httpStatus: response.status },
+                );
                 return false;
               }
               const text = await readBoundedResponseText(
@@ -2185,14 +2276,19 @@ export async function ensureAutoConnectedTakoformPresets(
                 FEDERATED_AUTO_CONNECT_MAX_RESPONSE_BYTES,
               );
               if (!text) {
-                shouldCooldown = true;
+                cooldownMs = FEDERATED_AUTO_CONNECT_COOLDOWN_MS;
+                logAutoConnectPresetFailure(
+                  preset.id,
+                  "response_too_large_or_empty",
+                );
                 return false;
               }
               let body: unknown;
               try {
                 body = JSON.parse(text);
               } catch {
-                shouldCooldown = true;
+                cooldownMs = FEDERATED_AUTO_CONNECT_COOLDOWN_MS;
+                logAutoConnectPresetFailure(preset.id, "invalid_json");
                 return false;
               }
               parsedResponse = parseFederatedLoginResponse(body);
@@ -2200,7 +2296,8 @@ export async function ensureAutoConnectedTakoformPresets(
               clearTimeout(timer);
             }
             if (!parsedResponse) {
-              shouldCooldown = true;
+              cooldownMs = FEDERATED_AUTO_CONNECT_COOLDOWN_MS;
+              logAutoConnectPresetFailure(preset.id, "invalid_payload");
               return false;
             }
 
@@ -2270,18 +2367,33 @@ export async function ensureAutoConnectedTakoformPresets(
               // Keep the saved connection projection if verification transiently fails.
             }
             return true;
-          } catch {
-            shouldCooldown = true;
+          } catch (error) {
+            const timedOutFailure =
+              abortedByTimeout || isAbortOrTimeoutError(error);
+            cooldownMs = timedOutFailure
+              ? FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS
+              : FEDERATED_AUTO_CONNECT_COOLDOWN_MS;
+            logAutoConnectPresetFailure(
+              preset.id,
+              timedOutFailure ? "timeout" : "exception",
+              timedOutFailure
+                ? { timeoutMs }
+                : { errorName: safeAutoConnectErrorName(error) },
+            );
             return false;
           } finally {
             if (durableClaimHeld) {
-              if (!succeeded && shouldCooldown && typeof store.markAutoConnectPresetCooldown === "function") {
+              if (
+                !succeeded &&
+                cooldownMs !== undefined &&
+                typeof store.markAutoConnectPresetCooldown === "function"
+              ) {
                 await store
                   .markAutoConnectPresetCooldown(
                     session.subject,
                     preset.id,
                     Date.now(),
-                    FEDERATED_AUTO_CONNECT_COOLDOWN_MS,
+                    cooldownMs,
                   )
                   .catch(() => undefined);
               } else if (typeof store.releaseAutoConnectPresetAttempt === "function") {
