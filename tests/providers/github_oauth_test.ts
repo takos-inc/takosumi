@@ -270,4 +270,60 @@ describe("githubOAuthDescriptorFromEnv", () => {
       ).rejects.toThrow(/OAuth token/u);
     }
   });
+
+  test("rejects non-HTTPS or credential-bearing custom endpoint overrides and sanitizes unsafe error strings", async () => {
+    const base = {
+      TAKOSUMI_GITHUB_OAUTH_CLIENT_ID: "gh-client-fixture",
+      TAKOSUMI_GITHUB_OAUTH_REDIRECT_URI:
+        "https://app.example.test/api/v1/connections/oauth/github/callback",
+    };
+
+    for (const badUrl of [
+      "http://github.internal.example/login/oauth/authorize",
+      "javascript:alert(1)",
+      "https://user:pass@github.internal.example/login/oauth/authorize",
+      "not-a-url",
+    ]) {
+      expect(() =>
+        githubOAuthDescriptorFromEnv({
+          ...base,
+          TAKOSUMI_GITHUB_OAUTH_AUTHORIZATION_URL: badUrl,
+        }),
+      ).toThrow(/https/iu);
+      expect(() =>
+        githubOAuthDescriptorFromEnv({
+          ...base,
+          TAKOSUMI_GITHUB_OAUTH_TOKEN_URL: badUrl,
+        }),
+      ).toThrow(/https/iu);
+    }
+
+    const descriptor = githubOAuthDescriptorFromEnv(base)!;
+    expect(() =>
+      descriptor.mapTokenResponse({
+        helperId: "github",
+        clientId: "gh-client-fixture",
+        tokenResponse: { error: "bad_verification_code" },
+      }),
+    ).toThrow("OAuth token exchange failed for helper github: bad_verification_code");
+
+    for (const unsafeError of [
+      "sensitive payload\nwith newline",
+      "a".repeat(80),
+      "error with spaces & symbols!",
+    ]) {
+      let message = "";
+      try {
+        descriptor.mapTokenResponse({
+          helperId: "github",
+          clientId: "gh-client-fixture",
+          tokenResponse: { error: unsafeError },
+        });
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toBe("OAuth token exchange failed for helper github");
+      expect(message).not.toContain(unsafeError);
+    }
+  });
 });

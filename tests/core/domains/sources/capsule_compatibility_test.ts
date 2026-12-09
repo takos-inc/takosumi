@@ -2913,8 +2913,17 @@ output "plan_time" {
       {
         path: "main.tf",
         text: `
+terraform {
+  required_providers {
+    acme = { source = "acme/acme" }
+    null = { source = "hashicorp/null" }
+  }
+}
+
 locals {
   deterministic = uuidv5("dns", "example.test")
+  provider_fn   = provider::acme::timestamp()
+  member_call   = local.uuid()
   plain_text    = "timestamp() uuid() plantimestamp() in plain text"
   # timestamp() in comment
 }

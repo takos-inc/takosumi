@@ -136,3 +136,19 @@ test("preserves the existing incomplete-template diagnostics for comment-like in
     "required_providers_missing",
   ]);
 });
+
+test("parseHclBodySegments scans a 20,000-attribute resource block in linear time", () => {
+  const attrs = Array.from({ length: 20_000 }, (_, i) => `  attr_${i} = "v${i}"`).join("\n");
+  const hcl = `resource "edge_worker_bundle" "large" {\n  name = "static-large"\n${attrs}\n}\noutput "ok" { value = true }\n`;
+  const started = performance.now();
+  const result = analyze(hcl);
+  const elapsedMs = performance.now() - started;
+  expect(elapsedMs).toBeLessThan(1500);
+  expect(result.level).toBe("ready");
+  expect(result.findings.map((finding) => finding.code)).toContain(
+    "edge_rotatable_resource_missing_create_before_destroy",
+  );
+  expect(result.findings.map((finding) => finding.code)).toContain(
+    "edge_rotatable_resource_static_name",
+  );
+});

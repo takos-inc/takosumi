@@ -10,6 +10,10 @@ import { D1AccountsStore } from "../../../../accounts/service/src/d1-store.ts";
 import { signEs256Jwt } from "../../../../accounts/service/src/jwt.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import { handlePlatformSharedAuthControlRequest } from "../../../../deploy/platform/worker.ts";
+import {
+  federatedAssertionIssuerFromEnv,
+  type CloudflareWorkerEnv as AccountsCloudflareWorkerEnv,
+} from "../../../../deploy/accounts-cloudflare/src/handler.ts";
 import type { CloudflareWorkerEnv } from "../../../../worker/src/bindings.ts";
 import {
   createTakoformV1DirectLoginService,
@@ -1052,6 +1056,132 @@ describe("Operator preset autoConnect federated login hook", () => {
         email: "local-unverified@example.test",
         email_verified: false,
       });
+    }
+
+    // 4. Merged-away source subject (canonicalAccount.subject !== subject, both
+    //    with and without a direct local account row) and broken/chained canonical
+    //    mappings fail closed with 0 federated POSTs.
+    for (const scenario of [
+      "merged-with-direct-row",
+      "merged-without-direct-row",
+      "broken-canonical-chain",
+    ] as const) {
+      const baseStore = new InMemoryAccountsStore();
+      const { operations } = await buildOperations({ presetsJson });
+      const signer = await createEs256Signer();
+      const sourceSubject = `tsub_source_${scenario.replaceAll("-", "_")}`;
+      const targetSubject = `tsub_target_${scenario.replaceAll("-", "_")}`;
+      const now = Date.now();
+      if (scenario !== "merged-without-direct-row") {
+        await baseStore.saveAccount({
+          subject: sourceSubject,
+          email: "merged-source@example.test",
+          emailVerified: true,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      await baseStore.saveAccount({
+        subject: targetSubject,
+        email: "merged-target@example.test",
+        emailVerified: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const wrappedStore: typeof baseStore = new Proxy(baseStore, {
+        get(target, prop) {
+          if (prop === "findCanonicalAccount") {
+            return async (subject: string) => {
+              if (subject === sourceSubject) {
+                return scenario === "broken-canonical-chain"
+                  ? undefined
+                  : await target.findAccount(targetSubject as never);
+              }
+              return await target.findCanonicalAccount(subject as never);
+            };
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      let calls = 0;
+      const res = await handleAuthenticatedControlRoute({
+        request: new Request(`${ISSUER}/api/v1/provider-connections`, {
+          method: "GET",
+        }),
+        url: new URL(`${ISSUER}/api/v1/provider-connections`),
+        store: wrappedStore,
+        issuer: ISSUER,
+        operations,
+        subject: sourceSubject,
+        credential: "session",
+        entry: "shared_auth",
+        email: "merged-source@example.test",
+        emailVerified: true,
+        issueFederatedAssertion: signer.issueFederatedAssertion,
+        federatedLoginFetch: async () => {
+          calls += 1;
+          return new Response(JSON.stringify({ token: "must_not_run" }), {
+            status: 200,
+          });
+        },
+      });
+      expect(res?.status).toBe(200);
+      expect(calls).toBe(0);
+    }
+  });
+
+  test("federatedAssertionIssuerFromEnv rejects non-object/non-P256 JWKs without throwing and clears poisoned keyPromise on importKey failure", async () => {
+    for (const invalidJwk of [
+      "null",
+      "123",
+      "[]",
+      "{}",
+      "{bad-json",
+      JSON.stringify({ kty: "RSA", crv: "P-256", d: "abc" }),
+      JSON.stringify({ kty: "EC", crv: "P-384", d: "abc" }),
+      JSON.stringify({ kty: "EC", crv: "P-256", d: "   " }),
+    ]) {
+      expect(
+        federatedAssertionIssuerFromEnv({
+          TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: invalidJwk,
+        } as unknown as AccountsCloudflareWorkerEnv),
+      ).toBeUndefined();
+    }
+
+    const keyPair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const validPrivateJwk = await crypto.subtle.exportKey(
+      "jwk",
+      keyPair.privateKey,
+    );
+    const issuer = federatedAssertionIssuerFromEnv({
+      TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK: JSON.stringify(validPrivateJwk),
+      TAKOSUMI_ACCOUNTS_ES256_KEY_ID: "retry-kid-1",
+    } as unknown as AccountsCloudflareWorkerEnv);
+    expect(issuer).toBeDefined();
+
+    const originalImportKey = crypto.subtle.importKey.bind(crypto.subtle);
+    let attempts = 0;
+    crypto.subtle.importKey = (async (...args: Parameters<typeof crypto.subtle.importKey>) => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("transient_import_failure");
+      }
+      return await originalImportKey(...args);
+    }) as typeof crypto.subtle.importKey;
+    try {
+      await expect(issuer!({ sub: "tsub_retry" })).rejects.toThrow(
+        "transient_import_failure",
+      );
+      const jwt = await issuer!({ sub: "tsub_retry" });
+      expect(jwt.split(".")).toHaveLength(3);
+      expect(attempts).toBe(2);
+    } finally {
+      crypto.subtle.importKey = originalImportKey;
     }
   });
 });

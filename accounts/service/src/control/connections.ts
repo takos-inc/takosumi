@@ -2080,16 +2080,25 @@ export async function ensureAutoConnectedTakoformPresets(
               return false;
             }
             const directAccount = await store.findAccount(subject);
-            const canonicalAccount =
-              directAccount === undefined &&
-              typeof store.findCanonicalAccount === "function"
-                ? await store.findCanonicalAccount(subject)
-                : undefined;
-            const account =
-              directAccount ??
-              (canonicalAccount?.subject === subject
-                ? canonicalAccount
-                : undefined);
+            let account = directAccount;
+            if (typeof store.findCanonicalAccount === "function") {
+              const canonicalAccount = await store.findCanonicalAccount(subject);
+              if (
+                canonicalAccount !== undefined &&
+                canonicalAccount.subject !== subject
+              ) {
+                // Merged-away source subject: never auto-connect or mint assertions.
+                return false;
+              }
+              if (
+                directAccount !== undefined &&
+                canonicalAccount === undefined
+              ) {
+                // Broken or chained canonical_accounts mapping: fail closed.
+                return false;
+              }
+              account = canonicalAccount ?? directAccount;
+            }
             const localEmail =
               typeof account?.email === "string" ? account.email.trim() : "";
             const sessionEmail =

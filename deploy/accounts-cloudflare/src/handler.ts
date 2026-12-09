@@ -1526,25 +1526,43 @@ export function federatedAssertionIssuerFromEnv(
 ): ((claims: Record<string, unknown>) => Promise<string>) | undefined {
   const rawJwk = optionalString(env.TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK);
   if (!rawJwk) return undefined;
-  let privateJwk: Es256PrivateJwk;
+  let parsed: unknown;
   try {
-    privateJwk = JSON.parse(rawJwk) as Es256PrivateJwk;
+    parsed = JSON.parse(rawJwk);
   } catch {
     return undefined;
   }
+  if (
+    !isRecord(parsed) ||
+    parsed.kty !== "EC" ||
+    parsed.crv !== "P-256" ||
+    typeof parsed.d !== "string" ||
+    parsed.d.trim().length === 0
+  ) {
+    return undefined;
+  }
+  const privateJwk = parsed as unknown as Es256PrivateJwk;
   const kid =
     optionalString(env.TAKOSUMI_ACCOUNTS_ES256_KEY_ID) ??
     optionalString(privateJwk.kid) ??
     "takosumi-accounts-cloudflare-accounts";
   let keyPromise: Promise<CryptoKey> | undefined;
   return async (claims) => {
-    keyPromise ??= crypto.subtle.importKey(
-      "jwk",
-      privateJwk,
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["sign"],
-    );
+    if (!keyPromise) {
+      const pending = crypto.subtle
+        .importKey(
+          "jwk",
+          privateJwk,
+          { name: "ECDSA", namedCurve: "P-256" },
+          false,
+          ["sign"],
+        )
+        .catch((error) => {
+          if (keyPromise === pending) keyPromise = undefined;
+          throw error;
+        });
+      keyPromise = pending;
+    }
     const privateKey = await keyPromise;
     return await signEs256Jwt({
       header: { alg: "ES256", typ: "JWT", kid },

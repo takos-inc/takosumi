@@ -675,7 +675,9 @@ const EDGE_ROTATABLE_IMMUTABLE_RESOURCE_TYPES = new Set([
 ]);
 
 const VOLATILE_DRIFT_FUNCTION_PATTERN =
-  /\b(timestamp|uuid|plantimestamp)\s*\(/g;
+  /(?<![.:A-Za-z0-9_-])(timestamp|uuid|plantimestamp)\s*\(/g;
+
+const HCL_IDENT_STICKY = /[A-Za-z_][A-Za-z0-9_-]*/uy;
 
 interface HclBodySegment {
   readonly kind: "attribute" | "block";
@@ -1056,14 +1058,15 @@ function parseHclBodySegments(maskedBody: string): readonly HclBodySegment[] {
   while (i < length) {
     while (i < length && /\s/u.test(maskedBody[i]!)) i += 1;
     if (i >= length) break;
-    const identMatch = /^([A-Za-z_][A-Za-z0-9_-]*)/u.exec(maskedBody.slice(i));
+    HCL_IDENT_STICKY.lastIndex = i;
+    const identMatch = HCL_IDENT_STICKY.exec(maskedBody);
     if (!identMatch) {
       const nextNewline = maskedBody.indexOf("\n", i);
       i = nextNewline === -1 ? length : nextNewline + 1;
       continue;
     }
     const start = i;
-    const ownerKey = identMatch[1]!;
+    const ownerKey = identMatch[0];
     let cursor = i + ownerKey.length;
     while (
       cursor < length &&
