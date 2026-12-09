@@ -8,6 +8,7 @@ import {
   type FeedEntry,
   isNotificationAcknowledged,
   liveAttentionBadgeCount,
+  primeHomeNotificationFeed,
   readAcknowledgedAt,
   refreshWorkspaceNotificationFeed,
   setNotificationSubject,
@@ -381,5 +382,28 @@ describe("Workspace-scoped TopBar notification feed", () => {
 
     expect(calls).toBe(1);
     expect(first).toEqual(second);
+  });
+
+  test("syncLiveNeedsAttentionAppsCount(0) preserves legacy fallback when server omitted liveAttention, and updates normally once primed", () => {
+    clearNotificationFeeds();
+    // Server returned no liveAttention (legacy / minimal mock) -> syncing 0 must NOT clobber fallback.
+    expect(liveAttentionBadgeCount()).toBeUndefined();
+    syncLiveNeedsAttentionAppsCount(0);
+    expect(liveAttentionBadgeCount()).toBeUndefined();
+
+    // Non-zero live Home count still surfaces immediately.
+    syncLiveNeedsAttentionAppsCount(2);
+    expect(liveAttentionBadgeCount()).toBe(2);
+    syncLiveNeedsAttentionAppsCount(0);
+    expect(liveAttentionBadgeCount()).toBe(0);
+
+    // Server-primed liveAttention updates cleanly to 0 while preserving pendingApprovals.
+    clearNotificationFeeds();
+    primeHomeNotificationFeed([], {
+      liveAttention: { needsAttentionApps: 1, pendingApprovals: 1 },
+    });
+    expect(liveAttentionBadgeCount()).toBe(2);
+    syncLiveNeedsAttentionAppsCount(0);
+    expect(liveAttentionBadgeCount()).toBe(1);
   });
 });

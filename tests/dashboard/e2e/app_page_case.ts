@@ -5582,9 +5582,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(officeLaunch).toBeFocused();
       await expect(office).toHaveAttribute("data-home-mode", "launch");
       await expect(office.locator(".av-tile-icon")).toHaveCSS("opacity", "1");
-      // Every other tile opens the app page; the state is its description.
+      // Every other tile opens the app page; needs_attention routes straight to #attention.
       const mail = tile("Mail Relay").getByRole("link", { name: "Mail Relay", exact: true });
-      await expect(mail).toHaveAttribute("href", "/apps/cap_mail");
+      await expect(mail).toHaveAttribute("href", "/apps/cap_mail#attention");
       await expect(mail).toHaveAccessibleDescription("Needs attention");
       // A tile that cannot be used yet is muted; an installed one without a screen is not.
       await expect(tile("Mail Relay").locator(".av-tile-icon")).toHaveCSS("opacity", "0.5");

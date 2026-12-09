@@ -294,9 +294,14 @@ export function liveAttentionBadgeCount(): number | undefined {
 
 /** Update the live needs_attention app count immediately when Home loads apps. */
 export function syncLiveNeedsAttentionAppsCount(needsAttentionApps: number): void {
+  const count = Math.max(0, needsAttentionApps);
   const previous = untrack(liveAttention);
+  // When the server did not provide `liveAttention` (older hosts or minimal mocks)
+  // and Home reports 0 apps needing attention, keep `liveAttention` undefined so
+  // TopBar preserves its legacy `attentionCount` fallback.
+  if (previous === undefined && count === 0) return;
   setLiveAttention({
-    needsAttentionApps: Math.max(0, needsAttentionApps),
+    needsAttentionApps: count,
     pendingApprovals: previous?.pendingApprovals ?? 0,
   });
 }
