@@ -1,8 +1,23 @@
 # Takosumi App compatibility requirements
 
-Takosumi defines the minimum requirements for its App and a connected Takosumi site's web UI here.
-The shared flow lets people sign in to the site they chose, open an app they can access, and return
-to that site's home. Each UI implementation decides its layout, copy, and menu placement.
+Takosumi App is a browser for the web apps installed on a Takosumi site. The site you choose is its home.
+When you open Yurucommu, for example, your installed Yurucommu serves the feed and the post editor.
+Takosumi App displays those pages and provides the controls for moving between them.
+
+## What each action does
+
+| Action | Result in Takosumi App |
+| --- | --- |
+| Open the App for the first time | Show the connection picker. Selecting an official or self-hosted HTTPS Takosumi site opens its web home. If sign-in is required, use that site's regular web sign-in flow. |
+| Tap an app icon on Home | Open the authorized web screen inside the App in the same profile. For an app without a launch screen, open its Takosumi management page. Installation, settings, and updates use the connected site's web UI. |
+| Go back while browsing | Go back one entry in the current view's history. If history is empty, return to the originating site's home. Home takes the person directly there from any depth. |
+| Check which site is open | Show the current origin in the App's own controls. On the feed this is Yurucommu's origin. On a sign-in page it is the sign-in site's origin. Opening an external browser or dedicated app is a user choice. |
+| Return from another app or reopen a connection | Keep the current page if the view is still alive. If the view must be recreated, restore the last successfully opened, resumable page for that connection and profile, falling back to its home. Never replay a sign-in callback or form submission. |
+| Encounter a connection or page-load failure | Show that the page could not open. Offer retry in the same profile and a way home. Close protected content when access is revoked. |
+
+Gestures on phones and menus or windows on desktops can place these controls differently.
+A connected site can change its home design and routes and still work through ordinary web links and sign-in.
+The requirements below specify this experience. Support on each OS is verified separately.
 
 ## Required behavior
 
