@@ -3374,7 +3374,7 @@ export async function startTakoformV1DirectLogin(input: {
     `${BASE}/connections/takoform-v1/login/start`,
     {
       method: "POST",
-      body: JSON.stringify(input),
+      body: input,
     },
   );
 }
@@ -3387,7 +3387,7 @@ export async function pollTakoformV1DirectLogin(
     `${BASE}/connections/takoform-v1/login/poll`,
     {
       method: "POST",
-      body: JSON.stringify({ state }),
+      body: { state },
       signal,
     },
   );

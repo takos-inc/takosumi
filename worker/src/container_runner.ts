@@ -891,6 +891,8 @@ export class CloudflareContainerOpenTofuRunner
     });
   }
 
+  readonly resolveStableSourceTagUsesContainer = false;
+
   async resolveStableSourceTag(
     job: OpenTofuStableSourceTagResolutionJob,
   ): Promise<OpenTofuStableSourceTagResolutionResult> {

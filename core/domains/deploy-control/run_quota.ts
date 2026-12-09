@@ -20,6 +20,7 @@ export const RUN_QUOTA_MAX_PER_DAY_ENV = "TAKOSUMI_RUN_QUOTA_MAX_PER_DAY";
 export const RUN_QUOTA_MAX_PER_MONTH_ENV = "TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH";
 export const RUN_QUOTA_MAX_DURATION_MS_ENV =
   "TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS";
+export const RUN_QUOTA_EFFECTIVE_AT_ENV = "TAKOSUMI_RUN_QUOTA_EFFECTIVE_AT";
 export const FREE_DISABLE_AUTO_SYNC_ENV = "TAKOSUMI_FREE_DISABLE_AUTO_SYNC";
 export const FREE_MAX_CAPSULES_ENV = "TAKOSUMI_FREE_MAX_CAPSULES";
 export const FREE_MAX_SOURCES_ENV = "TAKOSUMI_FREE_MAX_SOURCES";
@@ -33,6 +34,7 @@ export interface OperatorRunQuotaConfig {
   readonly maxPerDay?: number;
   readonly maxPerMonth?: number;
   readonly maxDurationMs?: number;
+  readonly effectiveAtMs?: number;
   readonly disableAutoSync?: boolean;
   readonly maxCapsules?: number;
   readonly maxSources?: number;
@@ -114,6 +116,10 @@ export function runQuotaConfigFromEnv(
     env[RUN_QUOTA_MAX_DURATION_MS_ENV],
     RUN_QUOTA_MAX_DURATION_MS_ENV,
   );
+  const effectiveAtMs = parseOptionalTimestampMs(
+    env[RUN_QUOTA_EFFECTIVE_AT_ENV],
+    RUN_QUOTA_EFFECTIVE_AT_ENV,
+  );
   const disableAutoSync = parseOptionalBooleanFlag(
     env[FREE_DISABLE_AUTO_SYNC_ENV],
     FREE_DISABLE_AUTO_SYNC_ENV,
@@ -135,6 +141,7 @@ export function runQuotaConfigFromEnv(
     ...(maxPerDay !== undefined ? { maxPerDay } : {}),
     ...(maxPerMonth !== undefined ? { maxPerMonth } : {}),
     ...(maxDurationMs !== undefined ? { maxDurationMs } : {}),
+    ...(effectiveAtMs !== undefined ? { effectiveAtMs } : {}),
     ...(disableAutoSync === true ? { disableAutoSync: true } : {}),
     ...(maxCapsules !== undefined ? { maxCapsules } : {}),
     ...(maxSources !== undefined ? { maxSources } : {}),
@@ -177,6 +184,19 @@ export function clampRunDeadline(
     : Math.min(deadlineAt, quotaDeadline);
 }
 
+export function runQuotaCountWindow(
+  nowMs: number,
+  config: OperatorRunQuotaConfig | undefined,
+): RunQuotaCountWindow {
+  const floor = config?.effectiveAtMs;
+  const rawDay = nowMs - ROLLING_DAY_MS;
+  const rawMonth = nowMs - ROLLING_MONTH_MS;
+  return {
+    daySinceMs: floor !== undefined ? Math.max(rawDay, floor) : rawDay,
+    monthSinceMs: floor !== undefined ? Math.max(rawMonth, floor) : rawMonth,
+  };
+}
+
 export async function enforceWorkspaceRunQuota(
   store: RunQuotaStoreReader,
   workspaceId: string,
@@ -185,10 +205,10 @@ export async function enforceWorkspaceRunQuota(
 ): Promise<void> {
   if (!hasRunCountQuota(config)) return;
   if (!store.countWorkspaceRunQuotaUsage) return;
-  const counts = await store.countWorkspaceRunQuotaUsage(workspaceId, {
-    daySinceMs: nowMs - ROLLING_DAY_MS,
-    monthSinceMs: nowMs - ROLLING_MONTH_MS,
-  });
+  const counts = await store.countWorkspaceRunQuotaUsage(
+    workspaceId,
+    runQuotaCountWindow(nowMs, config),
+  );
   assertRunQuotaCountsWithinLimit(counts, config!);
 }
 
@@ -200,10 +220,10 @@ export async function enforceAccountRunQuota(
 ): Promise<void> {
   if (!hasRunCountQuota(config)) return;
   if (!store.countAccountRunQuotaUsage) return;
-  const counts = await store.countAccountRunQuotaUsage(accountId, {
-    daySinceMs: nowMs - ROLLING_DAY_MS,
-    monthSinceMs: nowMs - ROLLING_MONTH_MS,
-  });
+  const counts = await store.countAccountRunQuotaUsage(
+    accountId,
+    runQuotaCountWindow(nowMs, config),
+  );
   assertRunQuotaCountsWithinLimit(counts, config!);
 }
 
@@ -310,10 +330,7 @@ export async function readRunQuotaUsageSummary(
   nowMs = Date.now(),
 ): Promise<RunQuotaUsageSummary | undefined> {
   if (!config) return undefined;
-  const windows: RunQuotaCountWindow = {
-    daySinceMs: nowMs - ROLLING_DAY_MS,
-    monthSinceMs: nowMs - ROLLING_MONTH_MS,
-  };
+  const windows = runQuotaCountWindow(nowMs, config);
   let counts: RunQuotaUsageCounts = { active: 0, lastDay: 0, lastMonth: 0 };
   if (scope.workspaceId && store.countWorkspaceRunQuotaUsage) {
     counts = await store.countWorkspaceRunQuotaUsage(scope.workspaceId, windows);
@@ -402,4 +419,20 @@ function parseOptionalBooleanFlag(
   if (normalized === "1" || normalized === "true") return true;
   if (normalized === "0" || normalized === "false") return false;
   throw new TypeError(`${envName} must be 1, 0, true, or false`);
+}
+
+function parseOptionalTimestampMs(
+  raw: string | undefined,
+  envName: string,
+): number | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(trimmed)) {
+    throw new TypeError(`${envName} must be an ISO-8601 UTC/offset timestamp`);
+  }
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new TypeError(`${envName} must be a valid ISO-8601 timestamp`);
+  }
+  return parsed;
 }

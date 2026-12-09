@@ -1713,22 +1713,25 @@ export class OpenTofuController {
       );
     }
     const nowMs = this.#now();
-    const quotaEnabled = hasRunCountQuota(this.#runQuota);
+    const runCountQuotaConfigured = hasRunCountQuota(this.#runQuota);
+    if (runCountQuotaConfigured && !scope?.workspaceId && !scope?.accountId) {
+      throw new OpenTofuControllerError(
+        "failed_precondition",
+        "A workspace or account scope is required to resolve source tags when run quotas are enabled.",
+      );
+    }
+    const quotaEnabled =
+      runCountQuotaConfigured &&
+      this.#runner?.resolveStableSourceTagUsesContainer !== false;
     if (quotaEnabled) {
-      if (!scope?.workspaceId && !scope?.accountId) {
-        throw new OpenTofuControllerError(
-          "failed_precondition",
-          "A workspace or account scope is required to resolve source tags when run quotas are enabled.",
-        );
-      }
-      if (scope.workspaceId) {
+      if (scope?.workspaceId) {
         await enforceWorkspaceRunQuota(
           this.#store,
           scope.workspaceId,
           this.#runQuota,
           nowMs,
         );
-      } else if (scope.accountId) {
+      } else if (scope?.accountId) {
         await enforceAccountRunQuota(
           this.#store,
           scope.accountId,
