@@ -58,7 +58,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       await expect(pending).toHaveCount(0);
       readStatus = 503;
       await returnToRunTab(page);
-      await expect(page.getByText(/showing the last loaded state/)).toBeVisible();
+      await expect(page.getByText(/showing the last loaded state/i)).toBeVisible();
       await expect(counts).toHaveText(["0", "0", "0"]);
       readStatus = 403;
       await returnToRunTab(page);
@@ -502,7 +502,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
 
         readStatus = 503;
         await returnToRunTab(page);
-        await expect(page.getByText(/showing the last loaded state/)).toBeVisible();
+        await expect(page.getByText(/showing the last loaded state/i)).toBeVisible();
         await expect(app).toBeVisible();
 
         readStatus = unavailable;

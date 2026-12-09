@@ -620,7 +620,7 @@ export function registerNavigationAccountCases(mode: string): void {
 
       await page.goto("/connections", { waitUntil: "domcontentloaded" });
       await page.getByRole("button", { name: "Add a connection" }).click();
-      await page.getByLabel("Cloud to connect").selectOption("recipe:takoform-v1:token");
+      await page.getByLabel("Cloud to connect").selectOption("takoform-v1");
       const form = page.getByTestId("takoform-v1-direct-login");
       const connect = form.getByRole("button", { name: "Connect to Fixture Host", exact: true });
       const code = form.getByTestId("direct-login-user-code");
