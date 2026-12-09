@@ -1,3 +1,4 @@
+import "./install-view.css";
 import {
   batch,
   createEffect,

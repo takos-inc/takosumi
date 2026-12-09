@@ -8,6 +8,7 @@
  * repository and is sent back unchanged; provider aliases only tell rows
  * apart when one provider appears more than once.
  */
+import "../new/install-view.css";
 import {
   createEffect,
   createMemo,
@@ -68,7 +69,6 @@ import { friendlyError } from "../../lib/error-copy.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { locale, t } from "../../i18n/index.ts";
 import ConnectionCreateForm from "../workspace/connections/ConnectionCreateForm.tsx";
-import { AppSection } from "./app-ui.tsx";
 
 function providerTail(provider: string): string {
   const normalized = provider.toLowerCase().trim();
@@ -473,11 +473,7 @@ export default function AppSettingsSection(props: {
 
   const connectionPane = () => props.pane === "connections";
   return (
-    <AppSection
-      id={connectionPane() ? "connections" : "settings"}
-      title={t(connectionPane() ? "app.manage.connections" : "app.settings.title")}
-      testId="app-settings"
-    >
+    <>
       <form
         class="ap-settings-form"
         onSubmit={(event) => {
@@ -670,7 +666,7 @@ export default function AppSettingsSection(props: {
         </div>
       </form>
       {review}
-    </AppSection>
+    </>
   );
 }
 

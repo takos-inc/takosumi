@@ -21,7 +21,6 @@
 import "./app-page.css";
 import "../../styles/wave-a.css";
 import "../../styles/wave-b.css";
-import "../new/install-view.css";
 import {
   batch,
   createEffect,
@@ -29,11 +28,13 @@ import {
   createResource,
   createSignal,
   For,
+  lazy,
   Match,
   on,
   onCleanup,
   onMount,
   Show,
+  Suspense,
   Switch,
   type Accessor,
   type JSX,
@@ -138,7 +139,7 @@ import {
 } from "../../lib/run-retry.ts";
 import { runMutationOutcomeUnknown } from "../../lib/run-errors.ts";
 import { locale, setDocumentTitle, t, type MessageKey } from "../../i18n/index.ts";
-import InstallExecution, { type ReviewPurpose, type UninstallConnectionReviewStage } from "../new/InstallExecution.tsx";
+import type { ReviewPurpose, UninstallConnectionReviewStage } from "../new/InstallExecution.tsx";
 import { AppManagementRow, AppSection, AppSectionVisibility, OpenAppButton, RelativeTime } from "./app-ui.tsx";
 import { currentOpenPlatform, rememberedOpenChoice } from "../../lib/open-choice-state.ts";
 import { phoneClient } from "../../lib/open-routing.ts";
@@ -147,7 +148,6 @@ import AppPhoneSection from "./AppPhoneSection.tsx";
 import AppVersionSection from "./AppVersionSection.tsx";
 import AppReAdoptionInputs from "./AppReAdoptionInputs.tsx";
 import { reAdoptionRevisionFromApp, reAdoptionRevisionFromError } from "../../lib/re-adoption-inputs.ts";
-import AppSettingsSection from "./AppSettingsSection.tsx";
 import AppCreatedSection from "./AppCreatedSection.tsx";
 import AppHistorySection from "./AppHistorySection.tsx";
 import { forgetAppHistory, historyReturnKey, historyReturnOlder, readAppHistoryReturn, rememberAppHistory } from "./app-history-return.ts";
@@ -157,6 +157,9 @@ import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx
 import { appPrimaryAllowed, isAppRemovalRun, resolveAppRole } from "../../lib/app-access.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import RunPolicyReasons from "./RunPolicyReasons.tsx";
+
+const AppSettingsSection = lazy(() => import("./AppSettingsSection.tsx"));
+const InstallExecution = lazy(() => import("../new/InstallExecution.tsx"));
 
 /** Runs read per history page (the server accepts at most 100). */
 export const APP_HISTORY_PAGE_SIZE = 20;
@@ -300,6 +303,12 @@ function RollbackReviewVersions(props: {
 }
 
 export default function AppManagePage(props: AppManageProps): JSX.Element {
+  // A direct settings link can load the pane's code while the app reads start.
+  createEffect(on(() => props.section, (section) => {
+    if (section === "settings" || section === "connections") {
+      void AppSettingsSection.preload().catch(() => {});
+    }
+  }));
   let disposed = false;
   let accessEpoch = 0;
   onCleanup(() => { disposed = true; });
@@ -466,6 +475,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     });
   }));
   const settingsVisited = () => sectionVisited("settings", "connections");
+  const settingsPane = () => activeSection() === "connections" ? "connections" : "settings";
   const resourcesVisited = () => sectionVisited("created");
   const [previousVersionsOpen, setPreviousVersionsOpen] = createSignal(false);
   const [shownVersionIds, setShownVersionIds] = createSignal<readonly string[]>([]);
@@ -1375,66 +1385,68 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
           <Show when={!policyReasonsOnCard(active().planRunId)}>
             <RunPolicyReasons runId={active().planRunId} capsuleId={capsuleId()} />
           </Show>
-          <InstallExecution
-            purpose={active().purpose}
-            planRunId={active().planRunId}
-            {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
-            capsuleId={capsuleId()}
-            isAppCurrent={ownsPage}
-            reviewContext={(run) => (
-              <Show when={run.origin?.kind === "rollback" && run.capsuleId === capsuleId() &&
-                run.workspaceId === workspaceId() ? run.origin.stateVersionId : undefined} keyed>
-                {(targetId) => <RollbackReviewVersions
-                  current={versionLabel(app()?.version.current?.ref, app()?.version.current?.commit)}
-                  targetId={targetId}
-                  snapshotId={run.sourceSnapshotId}
-                  sourceId={capsule()?.sourceId}
-                  capsuleId={capsuleId()}
-                  workspaceId={workspaceId()}
-                  label={versionLabels().get(targetId)}
-                  knownTarget={stateVersionList().find((version) => version.id === targetId)}
-                  readScope={() => reads.readOptions(capsuleId())}
-                />}
-              </Show>
-            )}
-            onDone={() => finishReview(active())}
-            blockedReason={uninstallReviewBlockedReason()}
-            // Details can change during submission without remounting the connection recovery.
-            onOpenHeldRemovalDetails={active().purpose === "uninstall" ? heldRemovalDetails(active()) : undefined}
-            {...(active().purpose === "uninstall" ? {
-              uninstallConnectionScope: uninstallScope(),
-              uninstallConnectionRecovery: (runId: string, stage: UninstallConnectionReviewStage, disabled?: () => boolean) =>
-                uninstallReviewRecovery(active(), runId, stage, disabled),
-            } : {})}
-            // An install review has nothing to cancel on this page: the app
-            // stays installable, and Uninstall removes it.
-            {...(active().purpose === "install" ? {} : { onDiscard: async () => closeReview(active()) })}
-            // Closing after an unknown or failed outcome re-reads the app so
-            // its state, problems and history show what actually happened.
-            onClose={() => {
-              closeReview(active());
-              refreshAfterReview();
-            }}
-            {...(active().restart
-              ? {
-                  onRestart: async () => {
-                    const forCapsule = capsuleId();
-                    const current = active();
-                    const restarted = await current.restart!();
-                    if (restarted && capsuleId() === forCapsule && review() === current) {
-                      // A restarted review follows its new Plan from the start.
-                      setReview({
-                        section: current.section,
-                        purpose: current.purpose,
-                        planRunId: restarted,
-                        ...(current.restart ? { restart: current.restart } : {}),
-                      });
-                    }
-                  },
-                  restartLabel: t("app.review.retry"),
-                }
-              : {})}
-          />
+          <Suspense fallback={<p class="ap-muted" role="status">{t("app.review.loading")}</p>}>
+            <InstallExecution
+              purpose={active().purpose}
+              planRunId={active().planRunId}
+              {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
+              capsuleId={capsuleId()}
+              isAppCurrent={ownsPage}
+              reviewContext={(run) => (
+                <Show when={run.origin?.kind === "rollback" && run.capsuleId === capsuleId() &&
+                  run.workspaceId === workspaceId() ? run.origin.stateVersionId : undefined} keyed>
+                  {(targetId) => <RollbackReviewVersions
+                    current={versionLabel(app()?.version.current?.ref, app()?.version.current?.commit)}
+                    targetId={targetId}
+                    snapshotId={run.sourceSnapshotId}
+                    sourceId={capsule()?.sourceId}
+                    capsuleId={capsuleId()}
+                    workspaceId={workspaceId()}
+                    label={versionLabels().get(targetId)}
+                    knownTarget={stateVersionList().find((version) => version.id === targetId)}
+                    readScope={() => reads.readOptions(capsuleId())}
+                  />}
+                </Show>
+              )}
+              onDone={() => finishReview(active())}
+              blockedReason={uninstallReviewBlockedReason()}
+              // Details can change during submission without remounting the connection recovery.
+              onOpenHeldRemovalDetails={active().purpose === "uninstall" ? heldRemovalDetails(active()) : undefined}
+              {...(active().purpose === "uninstall" ? {
+                uninstallConnectionScope: uninstallScope(),
+                uninstallConnectionRecovery: (runId: string, stage: UninstallConnectionReviewStage, disabled?: () => boolean) =>
+                  uninstallReviewRecovery(active(), runId, stage, disabled),
+              } : {})}
+              // An install review has nothing to cancel on this page: the app
+              // stays installable, and Uninstall removes it.
+              {...(active().purpose === "install" ? {} : { onDiscard: async () => closeReview(active()) })}
+              // Closing after an unknown or failed outcome re-reads the app so
+              // its state, problems and history show what actually happened.
+              onClose={() => {
+                closeReview(active());
+                refreshAfterReview();
+              }}
+              {...(active().restart
+                ? {
+                    onRestart: async () => {
+                      const forCapsule = capsuleId();
+                      const current = active();
+                      const restarted = await current.restart!();
+                      if (restarted && capsuleId() === forCapsule && review() === current) {
+                        // A restarted review follows its new Plan from the start.
+                        setReview({
+                          section: current.section,
+                          purpose: current.purpose,
+                          planRunId: restarted,
+                          ...(current.restart ? { restart: current.restart } : {}),
+                        });
+                      }
+                    },
+                    restartLabel: t("app.review.retry"),
+                  }
+                : {})}
+            />
+          </Suspense>
         </div>
       )}
     </Show>
@@ -2537,46 +2549,54 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                 />
               </Show>
               <Show when={managed() && settingsVisited()}>
-                <AppSettingsSection
-                  capsuleId={capsuleId()}
-                  pane={activeSection() === "connections" ? "connections" : "settings"}
-                  workspaceId={inst().workspaceId}
-                  member={appRole() === "member"}
-                  accessKnown={appRole() !== undefined}
-                  memberConnectionChoices={settledValue(memberChoices)}
-                  canCreateConnection={isOwner()}
-                  installConfig={installConfigValue()}
-                  installConfigLoading={installConfig.loading}
-                  authorityGuard={authorityGuard()}
-                  authorityLoading={context.loading}
-                  authorityFailed={Boolean(context.error)}
-                  // A loaded app without a binding set uses no connections.
-                  bindings={isSettled(bindingSet) ? (settledValue(bindingSet)?.bindings ?? []) : undefined}
-                  capsuleInstallConfigId={inst().installConfigId}
-                  seed={settingsSeed()}
-                  bindingsLoading={bindingSet.loading}
-                  bindingsFailed={Boolean(bindingSet.error)}
-                  onRetryReads={() => {
-                    if (context.error) void refetchContext();
-                    if (!installConfigValue()) void refetchInstallConfig();
-                    if (bindingSet.error) void refetchBindings();
-                  }}
-                  connections={settledValue(connections) ?? []}
-                  onConnectionsChanged={() => void refetchConnections()}
-                  // A settings change beside a running or pending version
-                  // change would make that change fail when it is applied.
-                  reviewBusy={reviewBusy() || versionChangeBusy(view())}
-                  changeWaits={!reviewBusy() && versionChangeBusy(view())}
-                  retryUnconfirmed={!reviewBusy() &&
-                    (versionChangeBusy(view()) || contextLatest()?.configurationPlanResumable === true) &&
-                    sectionError()?.section === "settings" && sectionError()?.configurationUnconfirmed === true}
-                  onResumeReview={contextLatest()?.configurationPlanResumable ? resumeConfigurationReview : undefined}
-                  starting={startingIn("settings")}
-                  error={errorFor("settings")}
-                  notice={noticeFor("settings")}
-                  onReview={(create) => void startReview("settings", "apply", create, { restartable: false })}
-                  review={reviewPanel("settings")}
-                />
+                <AppSection
+                  id={settingsPane()}
+                  title={t(settingsPane() === "connections" ? "app.manage.connections" : "app.settings.title")}
+                  testId="app-settings"
+                >
+                  <Suspense fallback={<p class="ap-muted" role="status">{t("common.loading")}</p>}>
+                    <AppSettingsSection
+                      capsuleId={capsuleId()}
+                      pane={settingsPane()}
+                      workspaceId={inst().workspaceId}
+                      member={appRole() === "member"}
+                      accessKnown={appRole() !== undefined}
+                      memberConnectionChoices={settledValue(memberChoices)}
+                      canCreateConnection={isOwner()}
+                      installConfig={installConfigValue()}
+                      installConfigLoading={installConfig.loading}
+                      authorityGuard={authorityGuard()}
+                      authorityLoading={context.loading}
+                      authorityFailed={Boolean(context.error)}
+                      // A loaded app without a binding set uses no connections.
+                      bindings={isSettled(bindingSet) ? (settledValue(bindingSet)?.bindings ?? []) : undefined}
+                      capsuleInstallConfigId={inst().installConfigId}
+                      seed={settingsSeed()}
+                      bindingsLoading={bindingSet.loading}
+                      bindingsFailed={Boolean(bindingSet.error)}
+                      onRetryReads={() => {
+                        if (context.error) void refetchContext();
+                        if (!installConfigValue()) void refetchInstallConfig();
+                        if (bindingSet.error) void refetchBindings();
+                      }}
+                      connections={settledValue(connections) ?? []}
+                      onConnectionsChanged={() => void refetchConnections()}
+                      // A settings change beside a running or pending version
+                      // change would make that change fail when it is applied.
+                      reviewBusy={reviewBusy() || versionChangeBusy(view())}
+                      changeWaits={!reviewBusy() && versionChangeBusy(view())}
+                      retryUnconfirmed={!reviewBusy() &&
+                        (versionChangeBusy(view()) || contextLatest()?.configurationPlanResumable === true) &&
+                        sectionError()?.section === "settings" && sectionError()?.configurationUnconfirmed === true}
+                      onResumeReview={contextLatest()?.configurationPlanResumable ? resumeConfigurationReview : undefined}
+                      starting={startingIn("settings")}
+                      error={errorFor("settings")}
+                      notice={noticeFor("settings")}
+                      onReview={(create) => void startReview("settings", "apply", create, { restartable: false })}
+                      review={reviewPanel("settings")}
+                    />
+                  </Suspense>
+                </AppSection>
               </Show>
               <Show when={managed() && sectionVisited("links") &&
                 JSON.stringify([capsuleId(), props.accountId, props.principalId])} keyed>
