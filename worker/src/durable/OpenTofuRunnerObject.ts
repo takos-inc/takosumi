@@ -21,6 +21,10 @@ import {
   type SealedArtifact,
 } from "../state_crypto.ts";
 import {
+  RUN_QUOTA_MAX_DURATION_MS_ENV,
+  runQuotaConfigFromEnv,
+} from "../../../core/domains/deploy-control/run_quota.ts";
+import {
   parseRunDeadlineAt,
   RUN_DEADLINE_AT_HEADER,
   RUNNER_MUTATION_INDETERMINATE_CODE,
@@ -447,6 +451,73 @@ const RUNNER_MIN_EXECUTION_DISPATCH_BUDGET_MS = 5 * 60_000;
  * failure), so this only refuses a dispatch with no realistic time left.
  */
 const RUNNER_MIN_RELEASE_DISPATCH_BUDGET_MS = 60_000;
+/**
+ * Dispatch budget floor for fast non-mutating inspection/sync operations
+ * (`compatibility_check`, `compatibility_check_mirror_only`, `source_sync`,
+ * `stable_semver_tag`). These do not run full OpenTofu plan/apply lifecycles
+ * and must not require 5 minutes of remaining headroom.
+ */
+const RUNNER_MIN_INSPECTION_DISPATCH_BUDGET_MS = 15_000;
+
+function runnerQuotaMaxDurationMs(env: CloudflareWorkerEnv): number | undefined {
+  const raw = env[RUN_QUOTA_MAX_DURATION_MS_ENV];
+  return typeof raw === "string"
+    ? runQuotaConfigFromEnv({ [RUN_QUOTA_MAX_DURATION_MS_ENV]: raw })
+        ?.maxDurationMs
+    : undefined;
+}
+
+function isRunnerInspectionAction(action: string | undefined): boolean {
+  return (
+    action === "compatibility_check" ||
+    action === "compatibility_check_mirror_only" ||
+    action === "source_sync" ||
+    action === "stable_semver_tag"
+  );
+}
+
+/**
+ * Computes the minimum remaining deadline headroom required before dispatching
+ * an action to the Runner container.
+ *
+ * When `TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS` is unset, `plan`/`apply`/`destroy`
+ * keep their 5-minute floor and `release` keeps its 60-second floor. When an
+ * operator configures a shorter per-run cap (e.g. 300_000 ms for free tier),
+ * the floor scales down to 25% of that cap (clamped to a small minimum and
+ * never exceeding 50% of the cap) so fresh container runs after boot latency
+ * are never self-blocked while near-expired deadlines still fail closed.
+ */
+export function minRunnerDispatchBudgetMs(
+  action: string | undefined,
+  quotaMaxDurationMs: number | undefined,
+): number {
+  if (action === "release") {
+    if (quotaMaxDurationMs === undefined) {
+      return RUNNER_MIN_RELEASE_DISPATCH_BUDGET_MS;
+    }
+    const scaled = Math.min(
+      Math.floor(quotaMaxDurationMs * 0.5),
+      Math.max(10_000, Math.floor(quotaMaxDurationMs * 0.25)),
+    );
+    return Math.min(RUNNER_MIN_RELEASE_DISPATCH_BUDGET_MS, scaled);
+  }
+  if (isRunnerInspectionAction(action)) {
+    return quotaMaxDurationMs !== undefined
+      ? Math.min(
+          RUNNER_MIN_INSPECTION_DISPATCH_BUDGET_MS,
+          Math.floor(quotaMaxDurationMs * 0.25),
+        )
+      : RUNNER_MIN_INSPECTION_DISPATCH_BUDGET_MS;
+  }
+  if (quotaMaxDurationMs === undefined) {
+    return RUNNER_MIN_EXECUTION_DISPATCH_BUDGET_MS;
+  }
+  const scaled = Math.min(
+    Math.floor(quotaMaxDurationMs * 0.5),
+    Math.max(15_000, Math.floor(quotaMaxDurationMs * 0.25)),
+  );
+  return Math.min(RUNNER_MIN_EXECUTION_DISPATCH_BUDGET_MS, scaled);
+}
 
 /**
  * Value-free durable completion receipt for one dispatched mutation.
@@ -2408,6 +2479,7 @@ const createOpenTofuRunnerObjectClass = (
     const runDeadlineAt = parseRunDeadlineAt(
       request.headers.get(RUN_DEADLINE_AT_HEADER),
     );
+    const quotaMaxDurationMs = runnerQuotaMaxDurationMs(this.env);
     const assertDispatchBudget = (minimumMs: number): void => {
       if (
         runDeadlineAt !== undefined &&
@@ -2773,7 +2845,9 @@ const createOpenTofuRunnerObjectClass = (
         // A mutation that cannot finish before its caller's deadline is
         // refused here, while it provably never reached a provider, instead
         // of being dispatched and cut off with its caller.
-        assertDispatchBudget(RUNNER_MIN_EXECUTION_DISPATCH_BUDGET_MS);
+        assertDispatchBudget(
+          minRunnerDispatchBudgetMs(envelope.action, quotaMaxDurationMs),
+        );
         mutationDispatch = await this.#markMutationDispatched(
           mutationPreparation,
           admittedExecutionAuthority,
@@ -2796,7 +2870,9 @@ const createOpenTofuRunnerObjectClass = (
                 "AbortError",
               );
         }
-        assertDispatchBudget(RUNNER_MIN_RELEASE_DISPATCH_BUDGET_MS);
+        assertDispatchBudget(
+          minRunnerDispatchBudgetMs("release", quotaMaxDurationMs),
+        );
         releaseDispatch =
           await this.#markReleaseDispatched(releasePreparation);
         if (!releaseDispatch) {
@@ -2869,7 +2945,9 @@ const createOpenTofuRunnerObjectClass = (
               ? request.signal.reason
               : new DOMException("OpenTofu runner release was aborted before dispatch", "AbortError");
           }
-          assertDispatchBudget(RUNNER_MIN_RELEASE_DISPATCH_BUDGET_MS);
+          assertDispatchBudget(
+            minRunnerDispatchBudgetMs("release", quotaMaxDurationMs),
+          );
           releaseRequest = dispatchRequest();
         } catch (error) {
           return await this.#recordReleaseIndeterminate(releaseDispatch, error);
@@ -2884,7 +2962,9 @@ const createOpenTofuRunnerObjectClass = (
       // restart, so a late re-dispatch is refused like a late first one.
       unboundedRunnerResponse = await this.#containerFetchAfterReady(
         () => {
-          assertDispatchBudget(RUNNER_MIN_EXECUTION_DISPATCH_BUDGET_MS);
+          assertDispatchBudget(
+            minRunnerDispatchBudgetMs(envelope.action, quotaMaxDurationMs),
+          );
           return dispatchRequest();
         },
         url,

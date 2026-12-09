@@ -131,11 +131,18 @@ interface SelectProps extends JSX.SelectHTMLAttributes<HTMLSelectElement> {
 
 export function Select(props: SelectProps): JSX.Element {
   const fallbackId = createUniqueId();
-  const [local, rest] = splitProps(props, ["invalid", "class", "children", "id"]);
+  const [local, rest] = splitProps(props, [
+    "invalid",
+    "class",
+    "children",
+    "id",
+    "ref",
+  ]);
   const resolvedId = () => local.id ?? (rest.name ? undefined : fallbackId);
   return (
     <select
       {...rest}
+      ref={local.ref}
       id={resolvedId()}
       class={`tg-select ${local.invalid ? "tg-select-invalid" : ""} ${local.class ?? ""}`}
       aria-invalid={local.invalid ? "true" : undefined}

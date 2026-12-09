@@ -66,6 +66,17 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     expect(form).not.toContain("takoserver.com");
   });
 
+  test("ConnectionCreateForm keeps #connection-provider select synchronized when options resolve asynchronously", () => {
+    const form = readDashboard(
+      "views/workspace/connections/ConnectionCreateForm.tsx",
+    );
+    const uiForm = readDashboard("components/ui/Form.tsx");
+    expect(form).toContain("selected={option.id === provider()}");
+    expect(form).toContain("ref={setProviderSelectEl}");
+    expect(form).toContain("el.value = current;");
+    expect(uiForm).toContain("ref={local.ref}");
+  });
+
   test("BillingTab renders free-tier Run quota usage readout only when limits exist", () => {
     const billingTab = readDashboard("views/workspace/tabs/BillingTab.tsx");
     expect(billingTab).toContain('data-testid="run-quota-summary"');

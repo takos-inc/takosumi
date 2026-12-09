@@ -179,6 +179,21 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
         Boolean(recipe.secretPartition),
     );
 
+  const [providerSelectEl, setProviderSelectEl] =
+    createSignal<HTMLSelectElement | undefined>(undefined);
+  createEffect(() => {
+    const el = providerSelectEl();
+    const current = provider();
+    const options = providerOptions();
+    if (!el || !current) return;
+    if (
+      options.some((option) => option.id === current) &&
+      el.value !== current
+    ) {
+      el.value = current;
+    }
+  });
+
   let initialProviderSelected = false;
   createEffect(() => {
     const options = providerOptions();
@@ -634,6 +649,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               <Select
                 id="connection-provider"
                 name="provider"
+                ref={setProviderSelectEl}
                 value={provider()}
                 onChange={(e) => {
                   setProvider(e.currentTarget.value);
@@ -645,7 +661,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               >
                 <For each={providerOptions()}>
                   {(option) => (
-                    <option value={option.id}>{option.label}</option>
+                    <option
+                      value={option.id}
+                      selected={option.id === provider()}
+                    >
+                      {option.label}
+                    </option>
                   )}
                 </For>
               </Select>
