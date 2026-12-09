@@ -476,6 +476,12 @@ export interface OpenTofuRunner {
   readCapsuleSourceFiles?(
     job: OpenTofuCapsuleSourceFilesJob,
   ): Promise<readonly OpenTofuCapsuleSourceFile[]>;
+  /**
+   * Whether `resolveStableSourceTag` spawns a Runner container (`true` when
+   * omitted). Set to `false` by Worker-native Git Smart HTTP implementations so
+   * Store browsing does not consume container Run quotas.
+   */
+  readonly resolveStableSourceTagUsesContainer?: boolean;
   /** Resolves only the highest stable SemVer tag + immutable commit. */
   resolveStableSourceTag?(
     job: OpenTofuStableSourceTagResolutionJob,

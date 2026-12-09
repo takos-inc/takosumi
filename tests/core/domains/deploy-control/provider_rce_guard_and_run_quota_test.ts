@@ -17,11 +17,13 @@ import {
   FREE_MAX_CONNECTIONS_ENV,
   FREE_MAX_SOURCES_ENV,
   readRunQuotaUsageSummary,
+  RUN_QUOTA_EFFECTIVE_AT_ENV,
   RUN_QUOTA_MAX_CONCURRENT_ENV,
   RUN_QUOTA_MAX_DURATION_MS_ENV,
   RUN_QUOTA_MAX_PER_DAY_ENV,
   RUN_QUOTA_MAX_PER_MONTH_ENV,
   runQuotaConfigFromEnv,
+  runQuotaCountWindow,
 } from "../../../../core/domains/deploy-control/run_quota.ts";
 import {
   AUTO_SYNC_DISABLED_REASON,
@@ -1346,5 +1348,144 @@ describe("P0 Free-tier container run quotas, resource caps & D1 SQLite parity", 
         { accountId: "tsub_no_workspace" },
       ),
     ).rejects.toMatchObject({ quotaCode: "run_quota_daily_exceeded" });
+  });
+
+  test("TAKOSUMI_RUN_QUOTA_EFFECTIVE_AT clamps rolling quota windows and excludes pre-launch history", async () => {
+    const effectiveIso = "2026-12-08T19:52:00.000Z";
+    const effectiveMs = Date.parse(effectiveIso);
+    const config = runQuotaConfigFromEnv({
+      [RUN_QUOTA_MAX_PER_DAY_ENV]: "15",
+      [RUN_QUOTA_MAX_PER_MONTH_ENV]: "100",
+      [RUN_QUOTA_EFFECTIVE_AT_ENV]: effectiveIso,
+    });
+    expect(config?.effectiveAtMs).toBe(effectiveMs);
+    expect(() =>
+      runQuotaConfigFromEnv({ [RUN_QUOTA_EFFECTIVE_AT_ENV]: "not-a-timestamp" }),
+    ).toThrow(TypeError);
+    expect(() =>
+      runQuotaConfigFromEnv({ [RUN_QUOTA_EFFECTIVE_AT_ENV]: "2026-12-08T19:52:00" }),
+    ).toThrow(TypeError);
+
+    const sixHoursAfter = effectiveMs + 6 * 60 * 60 * 1000;
+    expect(runQuotaCountWindow(sixHoursAfter, config)).toEqual({
+      daySinceMs: effectiveMs,
+      monthSinceMs: effectiveMs,
+    });
+    const fortyDaysAfter = effectiveMs + 40 * 24 * 60 * 60 * 1000;
+    expect(runQuotaCountWindow(fortyDaysAfter, config)).toEqual({
+      daySinceMs: fortyDaysAfter - 24 * 60 * 60 * 1000,
+      monthSinceMs: fortyDaysAfter - 30 * 24 * 60 * 60 * 1000,
+    });
+
+    const d1 = new SqliteFakeD1();
+    await ensureD1OpenTofuLedgerSchema(d1);
+    const store = createCloudflareD1OpenTofuControlStore(d1);
+    await store.putWorkspace({
+      id: "ws_effective_at",
+      handle: "effective-at",
+      name: "effective-at",
+      type: "personal",
+      ownerUserId: "tsub_effective_at",
+      createdAt: "2026-11-01T00:00:00.000Z",
+      updatedAt: "2026-11-01T00:00:00.000Z",
+    });
+    // Seed 20 pre-launch background source_sync runs before effectiveAtMs
+    for (let i = 0; i < 20; i += 1) {
+      const preIso = new Date(effectiveMs - (i + 1) * 60_000).toISOString();
+      await store.putCompatibilityCheckRun({
+        id: `sync_pre_${i}`,
+        workspaceId: "ws_effective_at",
+        type: "compatibility_check",
+        status: "succeeded",
+        createdBy: "system",
+        createdAt: preIso,
+        startedAt: preIso,
+        finishedAt: preIso,
+      });
+    }
+    // Seed 1 post-launch run after effectiveAtMs
+    const postIso = new Date(effectiveMs + 60_000).toISOString();
+    await store.putCompatibilityCheckRun({
+      id: "run_post_1",
+      workspaceId: "ws_effective_at",
+      type: "compatibility_check",
+      status: "succeeded",
+      createdBy: "tsub_effective_at",
+      createdAt: postIso,
+      startedAt: postIso,
+      finishedAt: postIso,
+    });
+
+    const summary = await readRunQuotaUsageSummary(
+      store,
+      { accountId: "tsub_effective_at" },
+      config,
+      sixHoursAfter,
+    );
+    expect(summary?.usedToday).toBe(1);
+    expect(summary?.usedMonth).toBe(1);
+    await expect(
+      enforceWorkspaceRunQuota(store, "ws_effective_at", config, sixHoursAfter),
+    ).resolves.toBeUndefined();
+  });
+
+  test("Worker-native resolveStableSourceTag (resolveStableSourceTagUsesContainer=false) does not burn container Run quota", async () => {
+    const store = new InMemoryOpenTofuControlStore();
+    await store.putWorkspace({
+      id: "ws_worker_native_tag",
+      handle: "worker-native",
+      name: "worker-native",
+      type: "personal",
+      ownerUserId: "tsub_worker_native_tag",
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    });
+    let calls = 0;
+    const workerNativeRunner = {
+      resolveStableSourceTagUsesContainer: false as const,
+      async resolveStableSourceTag() {
+        calls += 1;
+        return { tag: "v1.0.0", commit: "a".repeat(40) };
+      },
+    };
+    const coreService = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      opentofuControlStore: store,
+      opentofuRunner: workerNativeRunner as unknown as Parameters<
+        typeof createTakosumiService
+      >[0]["opentofuRunner"],
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+        [RUN_QUOTA_MAX_CONCURRENT_ENV]: "1",
+        [RUN_QUOTA_MAX_PER_DAY_ENV]: "1",
+        [RUN_QUOTA_MAX_PER_MONTH_ENV]: "1",
+      },
+    });
+    // Still fails closed without scope when quotas are configured
+    await expect(
+      coreService.operations.resolveStableSourceTag(
+        "https://github.com/example/app.git",
+      ),
+    ).rejects.toMatchObject({ code: "failed_precondition" });
+    // Multiple Store browsing tag lookups succeed without consuming container Run quota
+    for (let i = 0; i < 4; i += 1) {
+      expect(
+        await coreService.operations.resolveStableSourceTag(
+          "https://github.com/example/app.git",
+          { accountId: "tsub_worker_native_tag" },
+        ),
+      ).toEqual({ tag: "v1.0.0", commit: "a".repeat(40) });
+    }
+    expect(calls).toBe(4);
+    const counts = await store.countAccountRunQuotaUsage(
+      "tsub_worker_native_tag",
+      { daySinceMs: 0, monthSinceMs: 0 },
+    );
+    expect(counts).toEqual({ active: 0, lastDay: 0, lastMonth: 0 });
   });
 });

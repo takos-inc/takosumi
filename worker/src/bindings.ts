@@ -254,6 +254,7 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_RUN_QUOTA_MAX_PER_DAY?: string;
   readonly TAKOSUMI_RUN_QUOTA_MAX_PER_MONTH?: string;
   readonly TAKOSUMI_RUN_QUOTA_MAX_DURATION_MS?: string;
+  readonly TAKOSUMI_RUN_QUOTA_EFFECTIVE_AT?: string;
   /** Optional free-tier abuse guard caps (unset = disabled/unlimited). */
   readonly TAKOSUMI_FREE_DISABLE_AUTO_SYNC?: string;
   readonly TAKOSUMI_FREE_MAX_CAPSULES?: string;

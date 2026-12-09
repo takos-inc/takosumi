@@ -182,11 +182,22 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   let initialProviderSelected = false;
   createEffect(() => {
     const options = providerOptions();
-    if (!initialProviderSelected && !credentialRecipes.loading && props.initialProviderSource) {
-      initialProviderSelected = true;
-      const match = options.find((option) => setupOptionMatchesSource(option, props.initialProviderSource!));
-      if (match) setProvider(match.id);
-      else { setProvider(GENERIC_ENV_PROVIDER_OPTION); setGenericEnvProvider(props.initialProviderSource); }
+    if (!initialProviderSelected && !credentialRecipes.loading) {
+      if (props.initialProviderSource) {
+        initialProviderSelected = true;
+        const match = options.find((option) => setupOptionMatchesSource(option, props.initialProviderSource!));
+        if (match) setProvider(match.id);
+        else { setProvider(GENERIC_ENV_PROVIDER_OPTION); setGenericEnvProvider(props.initialProviderSource); }
+      } else {
+        const catalog = credentialRecipes.error ? undefined : credentialRecipes.latest?.takoformV1DirectLogin;
+        const presetMatch = catalog?.enabled && catalog.presets.length > 0
+          ? options.find((option) => option.credentialRecipe.id === catalog.recipeId)
+          : undefined;
+        if (presetMatch) {
+          initialProviderSelected = true;
+          setProvider(presetMatch.id);
+        }
+      }
     }
     if (isGenericEnvProvider()) return;
     if (options.some((option) => option.id === provider())) return;

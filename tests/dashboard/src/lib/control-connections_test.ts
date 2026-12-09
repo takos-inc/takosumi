@@ -6,8 +6,10 @@ import {
   listProviderConnections,
   listProviderConnectionsWithSignal,
   listReleaseOwnedProviderConnectionsWithSignal,
+  pollTakoformV1DirectLogin,
   appOwnershipAvailable,
   resetAppOwnershipCache,
+  startTakoformV1DirectLogin,
   testConnection,
 } from "../../../../dashboard/src/lib/control-api.ts";
 
@@ -208,5 +210,56 @@ describe("Capsule ProviderBinding client", () => {
     ]);
     expect(JSON.stringify(calls)).not.toContain("providerConnectionSet");
     expect(JSON.stringify(calls)).not.toContain('"method":"PUT"');
+  });
+});
+
+describe("Takoform v1 Direct Login client", () => {
+  test("sends single-encoded JSON objects for login/start and login/poll", async () => {
+    const requests: Array<{
+      readonly url: string;
+      readonly method?: string;
+      readonly body?: string;
+    }> = [];
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = typeof input === "string" ? input : String(input);
+      requests.push({
+        url,
+        method: init?.method,
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+      if (url.endsWith("/login/start")) {
+        return Response.json({
+          state: "opaque_state",
+          endpoint: "https://api.takoserver.com",
+          userCode: "ABC123",
+          verificationUrl: "https://api.takoserver.com/takoform/v1/login/approve?userCode=ABC123",
+          expiresAt: "2026-12-09T03:00:00.000Z",
+          pollIntervalSeconds: 2,
+        });
+      }
+      return Response.json({ status: "pending" });
+    }) as typeof fetch;
+
+    await startTakoformV1DirectLogin({
+      presetId: "takoserver",
+      provider: "registry.opentofu.org/takos-inc/edge",
+      displayName: "Takoserver",
+    });
+    await pollTakoformV1DirectLogin("opaque_state");
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]!.url).toBe("/api/v1/connections/takoform-v1/login/start");
+    expect(requests[0]!.method).toBe("POST");
+    expect(JSON.parse(requests[0]!.body!)).toEqual({
+      presetId: "takoserver",
+      provider: "registry.opentofu.org/takos-inc/edge",
+      displayName: "Takoserver",
+    });
+    expect(requests[1]!.url).toBe("/api/v1/connections/takoform-v1/login/poll");
+    expect(requests[1]!.method).toBe("POST");
+    expect(JSON.parse(requests[1]!.body!)).toEqual({ state: "opaque_state" });
   });
 });
