@@ -328,11 +328,22 @@ export function assertRunQuotaCountsWithinLimit(
   }
 }
 
+export interface EnforceFreeTierResourceQuotaOptions {
+  /**
+   * When false, enforce ONLY `counts.capsules < maxCapsules` and skip the
+   * untouched-draft concurrency cap (used when promoting an existing draft via
+   * `createApplyRun` so applying a draft at `untouchedDraftCapsules === draftLimit`
+   * is never falsely blocked). Defaults to `true`.
+   */
+  readonly checkUntouchedDraftCap?: boolean;
+}
+
 export async function enforceFreeTierResourceQuota(
   store: RunQuotaStoreReader,
   resource: "capsules" | "sources" | "connections",
   scope: { readonly workspaceId?: string; readonly ownerAccountId?: string },
   config: OperatorRunQuotaConfig | undefined,
+  options?: EnforceFreeTierResourceQuotaOptions,
 ): Promise<void> {
   if (!config || !store.countFreeTierResources) return;
   const limit =
@@ -347,6 +358,7 @@ export async function enforceFreeTierResourceQuota(
   if (current < limit) {
     if (
       resource === "capsules" &&
+      options?.checkUntouchedDraftCap !== false &&
       counts.untouchedDraftCapsules !== undefined
     ) {
       const draftLimit = freeTierUntouchedDraftCapsuleCap(limit);

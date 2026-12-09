@@ -3097,4 +3097,244 @@ describe("P0 Free-tier container run quotas, resource caps & D1 SQLite parity", 
       lastMonth: 1,
     });
   });
+
+  test("[P0-1 Apply Promotion Guard] createApplyRun re-enforces maxCapsules when promoting untouched drafts across InMemory and D1 without blocking retries or draft-cap-full first apply", async () => {
+    const { OpenTofuController } = await import(
+      "../../../../core/domains/deploy-control/mod.ts"
+    );
+    const { stableJsonDigest } = await import(
+      "../../../../core/shared/runtime/digest.ts"
+    );
+    const { planRunExecutionInputsDigestMaterial } = await import(
+      "../../../../core/domains/deploy-control/store.ts"
+    );
+    const nowMs = Date.parse("2026-12-09T12:00:00.000Z");
+    const createdAtIso = "2026-12-01T00:00:00.000Z";
+    const draftLimit = freeTierUntouchedDraftCapsuleCap(1); // Math.max(10, 1 * 3) === 10
+    expect(draftLimit).toBe(10);
+
+    const db = new SqliteFakeD1();
+    await ensureD1OpenTofuLedgerSchema(db);
+    const d1Store = createCloudflareD1OpenTofuControlStore(db);
+    const memStore = new InMemoryOpenTofuControlStore();
+
+    for (const [label, store] of [
+      ["memory", memStore],
+      ["d1", d1Store],
+    ] as const) {
+      await store.putWorkspace({
+        id: "ws_apply_cap",
+        handle: "apply-cap",
+        displayName: "Apply Cap",
+        type: "personal",
+        ownerUserId: "tsub_apply_cap",
+        createdAt: createdAtIso,
+        updatedAt: createdAtIso,
+      });
+      await store.putProject({
+        id: "proj_apply_cap",
+        workspaceId: "ws_apply_cap",
+        name: "P",
+        slug: "p",
+        createdAt: createdAtIso,
+        updatedAt: createdAtIso,
+      });
+      await store.putSource({
+        id: "src_apply_cap",
+        workspaceId: "ws_apply_cap",
+        name: "Repo",
+        url: "https://github.com/example/apply-cap.git",
+        defaultRef: "main",
+        defaultPath: ".",
+        autoSync: false,
+        status: "active",
+        createdAt: createdAtIso,
+        updatedAt: createdAtIso,
+      });
+      await store.putSourceSnapshot({
+        id: "snap_apply_cap",
+        origin: "git",
+        workspaceId: "ws_apply_cap",
+        sourceId: "src_apply_cap",
+        url: "https://github.com/example/apply-cap.git",
+        ref: "main",
+        resolvedCommit: "a".repeat(40),
+        path: ".",
+        archiveRef: "sources/ws_apply_cap/src_apply_cap/snap_apply_cap.tar.zst",
+        archiveDigest: `sha256:${"a".repeat(64)}`,
+        archiveSizeBytes: 128,
+        fetchedByRunId: "ssr_apply_cap",
+        fetchedAt: createdAtIso,
+      });
+      await store.putInstallConfig({
+        id: "ic_apply_cap",
+        workspaceId: "ws_apply_cap",
+        name: "IC",
+        source: {
+          kind: "git",
+          sourceId: "src_apply_cap",
+          url: "https://github.com/example/apply-cap.git",
+          ref: "main",
+          path: ".",
+        },
+        variables: {},
+        createdAt: createdAtIso,
+        updatedAt: createdAtIso,
+      } as never);
+
+      // Fill untouched drafts all the way up to `draftLimit` (10/10) while `counts.capsules === 0`.
+      for (let i = 0; i < draftLimit; i++) {
+        await store.putCapsule({
+          id: `cap_draft_${i}`,
+          workspaceId: "ws_apply_cap",
+          projectId: "proj_apply_cap",
+          sourceId: "src_apply_cap",
+          installConfigId: "ic_apply_cap",
+          name: `Draft ${i}`,
+          slug: `draft-${i}`,
+          environment: "production",
+          status: "pending",
+          currentStateGeneration: 0,
+          createdAt: createdAtIso,
+          updatedAt: createdAtIso,
+        });
+      }
+
+      const wsAuth = {
+        workspaceId: "ws_apply_cap",
+        managementState: "active" as const,
+        managementEpoch: 1,
+      };
+      const seedSucceededCreatePlan = async (
+        planId: string,
+        capsuleId: string,
+      ): Promise<PlanRun> => {
+        const inputs = { planRunId: planId, variables: {} };
+        const variablesDigest = await stableJsonDigest(inputs.variables);
+        const executionInputsDigest = await stableJsonDigest(
+          planRunExecutionInputsDigestMaterial(inputs),
+        );
+        const planRun = {
+          id: planId,
+          workspaceId: "ws_apply_cap",
+          createdBy: "tsub_apply_cap",
+          capsuleId,
+          capsuleCurrentStateVersionId: null,
+          capsuleExecutionAuthorityEpoch: 1,
+          capsuleContext: {
+            workspaceId: "ws_apply_cap",
+            capsuleId,
+            environment: "production",
+          },
+          operation: "create",
+          status: "succeeded",
+          source: {
+            kind: "git",
+            url: "https://github.com/example/apply-cap.git",
+            ref: "main",
+            path: ".",
+          },
+          sourceDigest: `sha256:${"1".repeat(64)}`,
+          variablesDigest,
+          executionInputsDigest,
+          runnerProfileId: "opentofu-default",
+          requiredProviders: [],
+          sourceSnapshotId: "snap_apply_cap",
+          baseStateGeneration: 0,
+          planDigest: `sha256:${"4".repeat(64)}`,
+          planArtifact: {
+            kind: "runner-local",
+            ref: `runner-local://runs/${planId}/tfplan`,
+            digest: `sha256:${"5".repeat(64)}`,
+            contentType: "application/vnd.opentofu.plan",
+          },
+          providerLockDigest: `sha256:${"6".repeat(64)}`,
+          policy: { status: "passed", checkedAt: nowMs, reasons: [] },
+          policyDecisionDigest: `sha256:${"3".repeat(64)}`,
+          auditEvents: [],
+          createdAt: nowMs - 10_000,
+          updatedAt: nowMs - 10_000,
+          finishedAt: nowMs - 5_000,
+        } as unknown as PlanRun;
+        await store.preparePlanRun({
+          run: planRun,
+          inputs,
+          expectedWorkspaceManagementAuthority: wsAuth,
+        });
+        return planRun;
+      };
+
+      const plan0 = await seedSucceededCreatePlan("plan_draft_0", "cap_draft_0");
+      const plan0Retry = await seedSucceededCreatePlan(
+        "plan_draft_0_retry",
+        "cap_draft_0",
+      );
+      const plan1 = await seedSucceededCreatePlan("plan_draft_1", "cap_draft_1");
+
+      let idSeq = 0;
+      const controller = new OpenTofuController({
+        store,
+        artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+        now: () => nowMs,
+        newId: (prefix) => `${prefix}_${label}_${++idSeq}`,
+        runQuota: { maxCapsules: 1 },
+        enqueueRun: async () => {},
+      });
+
+      // Confirm starting state: 0 applied/attempted apps, 10/10 untouched drafts.
+      expect(
+        await store.countFreeTierResources({
+          workspaceId: "ws_apply_cap",
+          ownerAccountId: "tsub_apply_cap",
+        }),
+        label,
+      ).toMatchObject({ capsules: 0, untouchedDraftCapsules: draftLimit });
+
+      // 1. Applying Draft #0 succeeds EVEN THOUGH untouchedDraftCapsules === draftLimit (10/10)!
+      const apply0 = await controller.createApplyRun({
+        planRunId: plan0.id,
+        expected: applyExpectedGuardFromPlanRun(plan0),
+      });
+      expect(apply0.applyRun.status, label).toBe("queued");
+      expect(
+        await store.countFreeTierResources({
+          workspaceId: "ws_apply_cap",
+          ownerAccountId: "tsub_apply_cap",
+        }),
+        label,
+      ).toMatchObject({ capsules: 1, untouchedDraftCapsules: draftLimit - 1 });
+
+      // 2. Attempting to promote Draft #1 while maxCapsules (1/1) is full MUST be rejected!
+      await expect(
+        controller.createApplyRun({
+          planRunId: plan1.id,
+          expected: applyExpectedGuardFromPlanRun(plan1),
+        }),
+        label,
+      ).rejects.toMatchObject({ quotaCode: "free_quota_capsules_exceeded" });
+
+      // 3. If Draft #0's Apply fails (leaving Draft #0 pending with no state, but already
+      //    having a prior ApplyRun), retrying createApplyRun on Draft #0 STILL SUCCEEDS!
+      await store.putApplyRun({
+        ...apply0.applyRun,
+        status: "failed",
+        finishedAt: nowMs,
+        updatedAt: nowMs,
+      });
+      const apply0Retry = await controller.createApplyRun({
+        planRunId: plan0Retry.id,
+        expected: applyExpectedGuardFromPlanRun(plan0Retry),
+      });
+      expect(apply0Retry.applyRun.status, label).toBe("queued");
+
+      // And Draft #1 is STILL blocked by maxCapsules (1/1)!
+      await expect(
+        controller.createApplyRun({
+          planRunId: plan1.id,
+          expected: applyExpectedGuardFromPlanRun(plan1),
+        }),
+        label,
+      ).rejects.toMatchObject({ quotaCode: "free_quota_capsules_exceeded" });
+    }
+  });
 });

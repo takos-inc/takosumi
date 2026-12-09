@@ -13153,17 +13153,8 @@ function d1CapsuleAbandonmentEligibility(
             and(
               eq(schema.runs.capsuleId, input.capsuleId),
               or(
-                inArray(schema.runs.type, [
-                  "apply",
-                  "destroy_apply",
-                  "destroy",
-                  "restore",
-                ]),
-                inArray(schema.runs.status, [
-                  "queued",
-                  "running",
-                  "waiting_approval",
-                ]),
+                sql`${schema.runs.type} in ('apply', 'destroy_apply', 'destroy', 'restore')`,
+                sql`${schema.runs.status} in ('queued', 'running', 'waiting_approval')`,
                 sql`${d1RunTimestampMillisSql(sql`${schema.runs.createdAt}`)} >= ${input.idleReapCutoffMs}`,
                 sql`${d1RunTimestampMillisSql(sql`json_extract(${schema.runs.runJson}, '$.updatedAt')`)} >= ${input.idleReapCutoffMs}`,
                 sql`${d1RunTimestampMillisSql(sql`json_extract(${schema.runs.runJson}, '$.finishedAt')`)} >= ${input.idleReapCutoffMs}`,

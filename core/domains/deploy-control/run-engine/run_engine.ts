@@ -225,6 +225,7 @@ import {
 import {
   assertSourceBuildAllowed,
   clampRunDeadline,
+  enforceFreeTierResourceQuota,
   enforceWorkspaceRunQuota,
   isPlatformFaultRunErrorCode,
   type OperatorRunQuotaConfig,
@@ -5096,6 +5097,50 @@ export class RunEngine {
     }
     if (plannedCapsule) {
       assertCapsuleAcceptsOperation(plannedCapsule, planRun.operation);
+    }
+    if (
+      this.#runQuota?.maxCapsules !== undefined &&
+      planRun.operation !== "destroy"
+    ) {
+      let promotingUntouchedDraft = !plannedCapsule;
+      if (
+        plannedCapsule &&
+        plannedCapsule.status === "pending" &&
+        !plannedCapsule.currentStateVersionId
+      ) {
+        // Indexed per-Capsule lookup (`runs_installation_idx`, limit 1):
+        // Capsules that already attempted apply/destroy/restore are already
+        // counted in `counts.capsules`, so retries remain unaffected.
+        const priorMutating = await this.#store.listRunsByCapsulePage(
+          plannedCapsule.id,
+          {
+            workspaceId: planRun.workspaceId,
+            kinds: ["apply", "destroy_apply", "restore"],
+            limit: 1,
+          },
+        );
+        promotingUntouchedDraft = priorMutating.rows.length === 0;
+      }
+      if (promotingUntouchedDraft) {
+        const ownership = plannedCapsule
+          ? await this.#appOwnership?.getOwnership(plannedCapsule.id)
+          : undefined;
+        const workspace = ownership?.ownerAccountId
+          ? undefined
+          : await this.#store.getWorkspace(planRun.workspaceId);
+        const ownerAccountId =
+          ownership?.ownerAccountId ?? workspace?.ownerUserId;
+        await enforceFreeTierResourceQuota(
+          this.#store,
+          "capsules",
+          {
+            workspaceId: planRun.workspaceId,
+            ...(ownerAccountId ? { ownerAccountId } : {}),
+          },
+          this.#runQuota,
+          { checkUntouchedDraftCap: false },
+        );
+      }
     }
     const scheduledUninstall = plannedCapsule
       ? await this.#scheduledUninstallPlanIdentity(planRun, plannedCapsule)
