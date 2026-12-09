@@ -974,12 +974,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         }
 
         await page.goto(url);
-        if (entry === "Store") {
-          await page.getByRole("button", { name: "Set up another app", exact: true }).click();
-          await expect(installSheet(page)).toBeVisible();
-        } else {
-          await openInstallSheet(page);
-        }
+        await openInstallSheet(page);
         expect(keys[submissions]).not.toBe(keys[0]);
         expect(acceptedIds[2]).not.toBe(acceptedIds[0]);
         expect(refs[submissions]).toBe(entry === "Store" ? newCommit : sourceCommit);
