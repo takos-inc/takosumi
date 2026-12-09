@@ -103,6 +103,7 @@ let cachedError: SessionError | null = null;
 let cachedAt = 0;
 let initialized = false;
 let inflight: Promise<SessionRecord | null> | null = null;
+let stopStartupVisibilityWatch: (() => void) | undefined;
 let signOutInFlight: {
   readonly request: Promise<boolean>;
   readonly stillCurrent: () => boolean;
@@ -511,6 +512,22 @@ function cacheIsFresh(): boolean {
   return Date.now() - cachedAt < CACHE_TTL_MS;
 }
 
+function stopWatchingStartupVisibility(): void {
+  stopStartupVisibilityWatch?.();
+  stopStartupVisibilityWatch = undefined;
+}
+
+/** Start the guard's one-time probe early while the document stays visible. */
+export function preloadInitialSession(): void {
+  if (initialized || inflight || document.visibilityState === "hidden") return;
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") discardSessionSnapshot();
+  };
+  document.addEventListener("visibilitychange", onVisibility);
+  stopStartupVisibilityWatch = () => document.removeEventListener("visibilitychange", onVisibility);
+  void refreshSession(initialSessionOptions).catch(() => undefined);
+}
+
 /**
  * Synchronous accessor for the cached session. Returns null until the
  * first `refreshSession()` resolves. Callers that need a guaranteed
@@ -534,8 +551,12 @@ export function readSessionState(
   options: SessionRefreshOptions = {},
   navigation?: { readonly returningHome: boolean },
 ): SessionState {
+  if (stopStartupVisibilityWatch &&
+    (document.visibilityState === "hidden" || (initialized && !cacheIsFresh()))) {
+    discardSessionSnapshot();
+  }
+  stopWatchingStartupVisibility();
   if (!initialized && !inflight) {
-    // Fire-and-forget; listeners will get notified when it resolves.
     void refreshSession(options).catch(() => undefined);
   } else if (!inflight && !cacheIsFresh()) {
     const shareHomeNotificationRead = navigation?.returningHome && isKnownSharedAuthRoutePresent() && cachedSession &&
@@ -583,15 +604,20 @@ export function writeSession(_s: SessionRecord): void {
  * it dumped returning users into an arbitrary first Workspace — usually the
  * empty auto-created personal one — which reads as "signed in as someone else".
  */
-function clearLocalSession(): void {
-  // A completed old probe cannot restore the just-cleared session, and a
-  // later login must not share that old request.
+function discardSessionSnapshot(): void {
+  stopWatchingStartupVisibility();
   sessionEpoch++;
   inflight = null;
   clearSessionProjections();
   clearSharedAuthSessionPreflight();
   cachedSession = null;
   cachedError = null;
+  cachedAt = 0;
+  initialized = false;
+}
+
+function clearLocalSession(): void {
+  discardSessionSnapshot();
   cachedAt = Date.now();
   initialized = true;
   notify(null);
