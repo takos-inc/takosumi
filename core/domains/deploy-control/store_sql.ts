@@ -10477,6 +10477,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
           and(
             sql`${pgSchema.sources.status} <> 'disabled'`,
             sql`${pgSchema.sources.sourceJson} ->> 'retiringAt' is null`,
+            sql`not exists (select 1 from ${pgSchema.capsules} c where c.id = ${pgSchema.sources.sourceJson} ->> 'ownerCapsuleId' and c.status = 'destroyed')`,
             sourceScope,
           ),
         ),

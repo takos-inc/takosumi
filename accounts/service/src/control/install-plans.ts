@@ -42,6 +42,7 @@ import { stableJsonDigest } from "../../../../core/shared/runtime/digest.ts";
 import { InterfaceServiceError } from "../../../../core/domains/interfaces/service.ts";
 import {
   OpenTofuControllerError,
+  AUTO_SYNC_DISABLED_REASON,
   structuredErrorReason,
 } from "../../../../core/domains/deploy-control/errors.ts";
 import {
@@ -3003,11 +3004,23 @@ async function enableInstallSourcePolling(
   plan: StoredGitInstallPlan,
   operations: ControlPlaneOperations,
 ): Promise<boolean> {
+  if (operations.autoSyncDisabled === true) return false;
   const { source } = await operations.getSource(plan.sourceId!);
   // Never tune a Source whose ownership or immutable Git address changed.
   if (!sourceMatchesPlan(source, plan) || source.autoSync) return false;
-  await operations.patchSource(source.id, { autoSync: true });
-  return true;
+  try {
+    await operations.patchSource(source.id, { autoSync: true });
+    return true;
+  } catch (error) {
+    if (
+      error instanceof OpenTofuControllerError &&
+      error.code === "permission_denied" &&
+      structuredErrorReason(error) === AUTO_SYNC_DISABLED_REASON
+    ) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 function parseCreateRequest(

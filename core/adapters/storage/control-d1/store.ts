@@ -10439,20 +10439,22 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
 
     const sourceBranches: string[] = [];
     const sourceBindings: unknown[] = [];
+    const liveSourcePredicate =
+      "status <> 'disabled' and json_extract(record_json, '$.retiringAt') is null and not exists (select 1 from capsules c where c.id = json_extract(sources.record_json, '$.ownerCapsuleId') and c.status = 'destroyed')";
     if (ownerId) {
       sourceBranches.push(
-        "select id from sources where status <> 'disabled' and json_extract(record_json, '$.retiringAt') is null and space_id in (select id from workspaces where owner_user_id = ?)",
+        `select id from sources where ${liveSourcePredicate} and space_id in (select id from workspaces where owner_user_id = ?)`,
       );
       sourceBindings.push(ownerId);
       if (includeDistinctWorkspace) {
         sourceBranches.push(
-          "select id from sources where status <> 'disabled' and json_extract(record_json, '$.retiringAt') is null and space_id = ?",
+          `select id from sources where ${liveSourcePredicate} and space_id = ?`,
         );
         sourceBindings.push(workspaceId);
       }
     } else {
       sourceBranches.push(
-        "select id from sources where status <> 'disabled' and json_extract(record_json, '$.retiringAt') is null and space_id = ?",
+        `select id from sources where ${liveSourcePredicate} and space_id = ?`,
       );
       sourceBindings.push(workspaceId);
     }

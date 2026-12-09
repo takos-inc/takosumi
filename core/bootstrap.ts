@@ -805,6 +805,8 @@ export interface TakosumiOperations {
     readonly workspaceId?: string;
     readonly accountId?: string;
   }): Promise<RunQuotaUsageSummary | undefined>;
+  /** True when operator policy disables automatic source polling (`TAKOSUMI_FREE_DISABLE_AUTO_SYNC`). */
+  readonly autoSyncDisabled: boolean;
   /** True when operator policy disables `sourceBuild` execution (`TAKOSUMI_DISABLE_SOURCE_BUILD`). */
   readonly sourceBuildDisabled: boolean;
   getCapsuleUsageSummary(capsuleId: string): Promise<CapsuleUsageSummary>;
@@ -1971,6 +1973,7 @@ export async function createTakosumiService(
       opentofuController.listWorkspaceUsage(workspaceId, params),
     getRunQuotaStatus: (scope) =>
       opentofuController.getRunQuotaStatus(scope),
+    autoSyncDisabled: runQuota?.disableAutoSync === true,
     sourceBuildDisabled: runQuota?.disableSourceBuild === true,
     getCapsuleUsageSummary: (capsuleId) =>
       opentofuController.getCapsuleUsageSummary(capsuleId),
