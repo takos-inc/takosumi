@@ -789,6 +789,13 @@ const createOpenTofuRunnerObjectClass = (
   readonly #activeCredentialRefreshClaims = new Map<string, ActiveCredentialRefreshClaim>();
   readonly #activePrivateRunFileRefreshClaims = new Map<string, ActivePrivateRunFileRefreshClaim>();
   readonly #activeReleasePreparations = new Set<string>();
+  #activeProgressRun?: {
+    readonly request: Request;
+    readonly containerRunId: string;
+    readonly action: string;
+    phase: string;
+    containerDispatched: boolean;
+  };
   readonly #restoreAuthorityLock = new AsyncSerialLock();
   readonly #localRunnerProxyUrl: URL | undefined;
   readonly #artifactLimits: RunnerArtifactLimits;
@@ -1063,6 +1070,44 @@ const createOpenTofuRunnerObjectClass = (
   }
 
   async fetch(request: Request): Promise<Response> {
+    const progressMatch = /^\/runs\/([^/]+)\/progress$/.exec(new URL(request.url).pathname);
+    if (progressMatch && request.method === "GET") {
+      const requestedRunId = decodeURIComponent(progressMatch[1]!);
+      const active = this.#activeProgressRun;
+      if (!active) {
+        return Response.json({ runId: requestedRunId, lines: [] });
+      }
+      if (!active.containerDispatched) {
+        return Response.json({ runId: requestedRunId, lines: [active.phase] });
+      }
+      try {
+        const containerUrl = new URL(
+          `/runs/${encodeURIComponent(active.containerRunId)}/progress`,
+          request.url,
+        ).toString();
+        const response = await this.#containerFetch(
+          new Request(containerUrl, {
+            method: "GET",
+            signal: AbortSignal.timeout(1_500),
+          }),
+        );
+        if (response.ok) {
+          const payload = (await response.json()) as unknown;
+          if (isRecord(payload) && Array.isArray(payload.lines)) {
+            const lines = payload.lines
+              .filter((line): line is string => typeof line === "string" && line.trim().length > 0)
+              .slice(0, 200)
+              .map((line) => line.slice(0, 240));
+            if (lines.length > 0) {
+              return Response.json({ runId: requestedRunId, lines });
+            }
+          }
+        }
+      } catch {
+        // Fail soft: older containers or busy sockets fall back to the DO phase marker.
+      }
+      return Response.json({ runId: requestedRunId, lines: [active.phase] });
+    }
     const retirementMatch = /^\/sources\/([^/]+)\/archive\/retire$/.exec(new URL(request.url).pathname);
     if (retirementMatch && request.method === "POST") {
       try {
@@ -1234,6 +1279,9 @@ const createOpenTofuRunnerObjectClass = (
             this.#activePrivateRunFileRefreshClaims.delete(id);
           }
         }
+      }
+      if (this.#activeProgressRun?.request === request) {
+        this.#activeProgressRun = undefined;
       }
       if (runDispatch && !mutationIndeterminate) {
         await this.#shutdownContainerIfSupported();
@@ -2782,6 +2830,13 @@ const createOpenTofuRunnerObjectClass = (
         signal: request.signal,
       });
     }
+    this.#activeProgressRun = {
+      request,
+      containerRunId: runId,
+      action: envelope.action ?? "run",
+      phase: "Preparing OpenTofu workspace...",
+      containerDispatched: false,
+    };
     try {
       let restoredPlan: { readonly bytes: Uint8Array; readonly digest: string } | undefined;
       let canonicalStateMetadata = ABSENT_OPENTOFU_STATE_METADATA;
@@ -2821,6 +2876,9 @@ const createOpenTofuRunnerObjectClass = (
         canonicalStateMetadata = await this.#restoreStateArtifact(
           runId, stateKeys, url,
         ) ?? ABSENT_OPENTOFU_STATE_METADATA;
+      }
+      if (this.#activeProgressRun?.request === request) {
+        this.#activeProgressRun.phase = "Starting OpenTofu runner container...";
       }
       await this.#ensureContainerReady(url);
       if (mutationPreparation) {
@@ -2923,6 +2981,17 @@ const createOpenTofuRunnerObjectClass = (
     const doInputRestoreReadinessMs = elapsedMilliseconds(
       inputRestoreReadinessStartedAt,
     );
+    if (this.#activeProgressRun?.request === request) {
+      this.#activeProgressRun.containerDispatched = true;
+      this.#activeProgressRun.phase =
+        envelope.action === "destroy"
+          ? "Running OpenTofu destroy..."
+          : envelope.action === "apply"
+            ? "Running OpenTofu apply..."
+            : envelope.action === "plan"
+              ? "Running OpenTofu plan..."
+              : `Running OpenTofu ${envelope.action}...`;
+    }
     const containerExecutionResponseBufferStartedAt = monotonicNow();
     let unboundedRunnerResponse: Response;
     if (mutationDispatch && mutationRequest) {

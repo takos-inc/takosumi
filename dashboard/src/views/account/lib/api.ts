@@ -26,6 +26,8 @@ export { ApiError } from "./http.ts";
 // the connections tab. The dashboard contains no provider catalog.
 export {
   credentialRecipePresentationText,
+  filterProviderSetupOptionsByAllowedProviders,
+  isProviderAllowedByPolicy,
   providerSetupOptionsFromCredentialRecipes,
 } from "./connections.ts";
 export type {

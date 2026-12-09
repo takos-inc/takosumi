@@ -321,12 +321,14 @@ export class PhaseMintBundle {
   readonly #env: Readonly<Record<string, string>>;
   readonly #files: readonly MintedFileInternal[];
   readonly #providerCredentialEvidence: readonly ProviderCredentialMintEvidence[];
+  readonly #updatedConnectionEnvNames: ReadonlyMap<string, readonly string[]>;
   readonly warnings: readonly string[];
 
   constructor(
     response: MintResponse,
     warnings: readonly string[] = [],
     providerCredentialEvidence: readonly ProviderCredentialMintEvidence[] = [],
+    updatedConnectionEnvNames: ReadonlyMap<string, readonly string[]> = new Map(),
   ) {
     this.#env = Object.freeze({ ...response.env });
     this.#files = Object.freeze(
@@ -336,6 +338,7 @@ export class PhaseMintBundle {
     this.#providerCredentialEvidence = Object.freeze([
       ...providerCredentialEvidence,
     ]);
+    this.#updatedConnectionEnvNames = new Map(updatedConnectionEnvNames);
   }
 
   /** Decrypted env vars. Dispatch-path only — do not log the result. */
@@ -350,6 +353,11 @@ export class PhaseMintBundle {
 
   get providerCredentialEvidence(): readonly ProviderCredentialMintEvidence[] {
     return this.#providerCredentialEvidence;
+  }
+
+  /** Non-secret updated env name sets when a verified connection refreshed its material. */
+  get updatedConnectionEnvNames(): ReadonlyMap<string, readonly string[]> {
+    return this.#updatedConnectionEnvNames;
   }
 
   /** Plain {@link MintResponse} for the dispatch payload. Do not log. */
@@ -383,6 +391,7 @@ interface MintedProviderValues {
   readonly values: Readonly<Record<string, string>>;
   readonly evidence: ProviderCredentialMintEvidence;
   readonly files?: readonly MintedFile[];
+  readonly connectionEnvNames?: readonly string[];
 }
 
 interface ProviderSecretMaterial {
@@ -456,6 +465,17 @@ export interface StaticSecretConnectionVaultDependencies {
    * private Source credential registration, verification, and mint fail closed.
    */
   readonly sourceCredentialDrivers?: SourceCredentialDriverRegistry;
+  /**
+   * Optional fail-soft pre-mint material refresher (for example rotating an
+   * expired Takoform v1 monthly Settlement Allowance ID before Run dispatch).
+   * Returning `undefined` or throwing leaves stored material unchanged.
+   */
+  readonly bestEffortMaterialRefresher?: (input: {
+    readonly connection: ProviderConnection;
+    readonly env: Readonly<Record<string, string>>;
+    readonly now: Date;
+    readonly fetch: VaultFetch;
+  }) => Promise<Readonly<Record<string, string>> | undefined>;
 }
 
 export class StaticSecretConnectionVault implements ConnectionVault {
@@ -473,6 +493,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
   readonly #credentialDrivers: CredentialRecipeDriverRegistry;
   readonly #runCredentialIssuer?: CredentialRecipeRunCredentialIssuer;
   readonly #sourceCredentialDrivers: SourceCredentialDriverRegistry;
+  readonly #bestEffortMaterialRefresher?: StaticSecretConnectionVaultDependencies["bestEffortMaterialRefresher"];
   readonly #allowedProviderConfigUrls: ReadonlySet<string>;
   readonly #operatorProviderConnections: ReadonlyMap<
     string,
@@ -498,6 +519,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
     this.#credentialDrivers = deps.credentialDrivers ?? {};
     this.#runCredentialIssuer = deps.runCredentialIssuer;
     this.#sourceCredentialDrivers = deps.sourceCredentialDrivers ?? {};
+    this.#bestEffortMaterialRefresher = deps.bestEffortMaterialRefresher;
     this.#allowedProviderConfigUrls = new Set(
       (deps.allowedProviderConfigUrls ?? []).map(
         normalizeProviderConfigBaseUrl,
@@ -1471,6 +1493,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
     const minimumLifetimeSeconds = Math.max(1800, requiredRunLifetimeSeconds);
     const files: MintedFileInternal[] = [];
     const evidence: ProviderCredentialMintEvidence[] = [];
+    const updatedConnectionEnvNames = new Map<string, readonly string[]>();
     // Renewal may replace the Connection row. Complete that private rotation
     // before pinning the mint lease, then use exactly the observed material.
     // Lease admission rechecks the app/Run after any renewal driver await.
@@ -1645,6 +1668,9 @@ export class StaticSecretConnectionVault implements ConnectionVault {
           })))) {
           throw new ConnectionVaultError("failed_precondition", "Destroy credential delivery changed before mint");
         }
+        if (minted.connectionEnvNames) {
+          updatedConnectionEnvNames.set(connection.id, minted.connectionEnvNames);
+        }
         mergeCredentialEnv(env, delivered, entry);
         if (minted.files) files.push(...minted.files);
       }
@@ -1657,6 +1683,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
         { env, ...(files.length > 0 ? { files } : {}) },
         [],
         evidence,
+        updatedConnectionEnvNames,
       );
     } finally {
       if (mintLease && !leaseFinalized) await this.#finishAppMintLease(mintLease, "discarded");
@@ -2092,7 +2119,14 @@ export class StaticSecretConnectionVault implements ConnectionVault {
   ): Promise<ObservedProviderSecretMaterial & { readonly connection: ProviderConnection }> {
     const driver = this.#credentialDriver(connection);
     let observed = await this.#observeProviderMaterialForConnection(connection);
-    if (!driver?.refresh || !driver.refreshRequired?.(observed.material.env, this.#now(), minimumLifetimeSeconds)) return { ...observed, connection };
+    if (!driver?.refresh || !driver.refreshRequired?.(observed.material.env, this.#now(), minimumLifetimeSeconds)) {
+      return await this.#applyBestEffortMaterialRefresh(
+        connection,
+        observed,
+        authority,
+        actorAuthority,
+      );
+    }
     if (this.#operatorProviderConnections.has(connection.id) || !observed.secretBlob) {
       throw new ConnectionVaultError("failed_precondition", "Release-owned credentials cannot be renewed at runtime");
     }
@@ -2184,6 +2218,146 @@ export class StaticSecretConnectionVault implements ConnectionVault {
     if (!replaced) throw connectionVerificationRaceError();
     return { connection: replacement, secretBlob: replacementSecretBlob,
       material: { env: values, files: observed.material.files } };
+  }
+
+  async #applyBestEffortMaterialRefresh(
+    connection: ProviderConnection,
+    observed: ObservedProviderSecretMaterial,
+    authority?: WorkspaceManagementAuthority,
+    actorAuthority: ConnectionActorAuthority | null = null,
+  ): Promise<ObservedProviderSecretMaterial & { readonly connection: ProviderConnection }> {
+    const refresher = this.#bestEffortMaterialRefresher;
+    if (
+      !refresher ||
+      connection.status !== "verified" ||
+      this.#operatorProviderConnections.has(connection.id) ||
+      !observed.secretBlob
+    ) {
+      return { ...observed, connection };
+    }
+    let updatedEnv: Readonly<Record<string, string>> | undefined;
+    try {
+      updatedEnv = await refresher({
+        connection,
+        env: observed.material.env,
+        now: this.#now(),
+        fetch: this.#fetch,
+      });
+    } catch {
+      return { ...observed, connection };
+    }
+    if (!updatedEnv) return { ...observed, connection };
+    const previousEnv = observed.material.env;
+    const prevKeys = Object.keys(previousEnv);
+    const nextKeys = Object.keys(updatedEnv);
+    const changed =
+      prevKeys.length !== nextKeys.length ||
+      nextKeys.some((key) => previousEnv[key] !== updatedEnv![key]);
+    if (!changed) return { ...observed, connection };
+    const installedRecipe = connection.credentialRecipe
+      ? this.#credentialRecipeResolver(connection.credentialRecipe.id)
+      : undefined;
+    const allowedEnvNames = new Set<string>([
+      ...connection.envNames,
+      ...(installedRecipe?.envNames ?? []),
+    ]);
+    for (const [key, value] of Object.entries(updatedEnv)) {
+      if (typeof value !== "string" || !allowedEnvNames.has(key)) {
+        return { ...observed, connection };
+      }
+    }
+    try {
+      const originalBlob = observed.secretBlob;
+      const sourceVersion = secretEnvelopeVersionForBlob(originalBlob);
+      const targetVersion =
+        connection.scope === "operator" || connection.ownerAccountId
+          ? 3
+          : sourceVersion;
+      const targetPartition = secretPartitionForConnection(connection);
+      const targetAad = connectionEnvelopeAad(connection, targetVersion);
+      const targetOwnerAccountId =
+        targetVersion === 3 ? ownerAccountIdForConnection(connection) : undefined;
+      const capturedAuthority = await this.#captureManagementAuthority(
+        connection.workspaceId,
+        authority,
+      );
+      const nextEnvNames = Array.from(
+        new Set([...connection.envNames, ...nextKeys]),
+      ).sort();
+      const envNamesChanged =
+        nextEnvNames.length !== connection.envNames.length ||
+        nextEnvNames.some((name, index) => connection.envNames[index] !== name);
+      const sealed = await this.#crypto.seal(
+        JSON.stringify({ env: updatedEnv, files: observed.material.files }),
+        targetPartition,
+        targetAad,
+      );
+      const nowIso = this.#now().toISOString();
+      const replacementSecretBlob = {
+        ...makeStoredSecretBlob({
+          connectionId: connection.id,
+          workspaceId: connection.workspaceId,
+          ownerAccountId: targetOwnerAccountId,
+          provider: connection.provider,
+          sealed,
+          secretPartition: targetPartition,
+          createdAt: originalBlob.createdAt,
+          crypto: this.#crypto,
+          envelopeVersion: targetVersion,
+        }),
+        id: originalBlob.id,
+        rotatedAt: nowIso,
+      };
+      const replacement: ProviderConnection = {
+        ...connection,
+        ...(envNamesChanged
+          ? {
+              envNames: nextEnvNames,
+              ...(connection.credentialRecipe
+                ? {
+                    credentialRecipe: {
+                      ...connection.credentialRecipe,
+                      envNames: nextEnvNames,
+                    },
+                  }
+                : {}),
+            }
+          : {}),
+        updatedAt: nowIso,
+      };
+      const committed = await this.#store.commitConnectionTestResult({
+        expectedConnection: connection,
+        expectedSecretBlob: originalBlob,
+        replacement,
+        replacementSecretBlob,
+        expectedWorkspaceManagementAuthority: capturedAuthority,
+        actorAuthority,
+      });
+      if (committed) {
+        return {
+          connection: replacement,
+          secretBlob: replacementSecretBlob,
+          material: { env: updatedEnv, files: observed.material.files },
+        };
+      }
+      // Another concurrent Run may have committed the refreshed material first;
+      // re-read the persisted row so downstream lease admission sees it cleanly.
+      const current = await this.#connectionById(connection.id);
+      if (
+        current &&
+        current.status === "verified" &&
+        current.workspaceId === connection.workspaceId &&
+        current.provider === connection.provider
+      ) {
+        const refreshedObserved =
+          await this.#observeProviderMaterialForConnection(current);
+        return { ...refreshedObserved, connection: current };
+      }
+    } catch {
+      // Fail soft: return the newly obtained env in-memory if safe, or fall back
+      // to the previously stored material when persistence fails unexpectedly.
+    }
+    return { ...observed, connection };
   }
 
   async #observeStoredProviderMaterial(connection: ProviderConnection): Promise<ObservedProviderSecretMaterial> {
@@ -2322,6 +2496,7 @@ export class StaticSecretConnectionVault implements ConnectionVault {
         values: material.env,
         ...(material.files.length > 0 ? { files: material.files } : {}),
         evidence: staticEvidence(),
+        connectionEnvNames: connection.envNames,
       };
     }
     if (!isSafeCredentialEvidenceText(driver.evidenceIssuer)) {

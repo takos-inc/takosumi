@@ -40,6 +40,7 @@ import CostSummary from "../../components/run/CostSummary.tsx";
 import PlanResourceList from "../../components/run/PlanResourceList.tsx";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
 import { runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
+import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { defaultRetryPlanApi, retryPlanForRun } from "../../lib/run-retry.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
 import { runStatusLabel } from "../../lib/labels.ts";
@@ -431,8 +432,15 @@ export default function InstallExecution(props: Props) {
   );
   const logLatest = createLastGoodValue(logs, (value) => ownsRead(value.scope));
   createEffect(() => {
+    const status = runLatest()?.status;
     if (!logsOpen()) return;
-    const timer = setInterval(() => { if (!logs.loading) void refetchLogs(); }, 3_000);
+    if (status && isTerminalRunStatus(status)) {
+      if (!logs.loading) void refetchLogs();
+      return;
+    }
+    const timer = setInterval(() => {
+      if (!logs.loading) void refetchLogs();
+    }, 2_000);
     onCleanup(() => clearInterval(timer));
   });
   const [approving, setApproving] = createSignal(false);
@@ -1276,7 +1284,7 @@ export default function InstallExecution(props: Props) {
             <Show when={logs.loading && !logLatest()}><Spinner size={16} /></Show>
             <Show when={logs.error}><p role="alert">{fetchFailedMessage(logs.error, t)}</p></Show>
             <Show when={!logs.error && logLatest()}>{(value) => <pre class="iv-log-lines" data-testid="install-run-logs">{
-              value().logs.diagnostics.map((d) => `[${d.severity}] ${d.message}${d.detail ? `\n${d.detail}` : ""}`).join("\n") || t("installStore.noLogs")
+              formatRunLogDisplay(value().logs) || t("installStore.noLogs")
             }</pre>}</Show>
           </Show>
         </details>

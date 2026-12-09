@@ -2332,4 +2332,151 @@ describe("P0 Free-tier container run quotas, resource caps & D1 SQLite parity", 
       },
     });
   });
+
+  test("[P0/P1] GET /api/v1/credential-recipes exposes TAKOSUMI_ALLOWED_PROVIDERS while keeping full recipes, and manual source sync works under TAKOSUMI_FREE_DISABLE_AUTO_SYNC=1", async () => {
+    const accountsStore = new InMemoryAccountsStore();
+    const store = new InMemoryOpenTofuControlStore();
+    const nowIso = "2026-12-09T12:00:00.000Z";
+    await store.putWorkspace({
+      id: "ws_manual_sync",
+      handle: "manual-sync",
+      name: "manual-sync",
+      type: "personal",
+      ownerUserId: "tsub_manual_sync",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await store.putSource({
+      id: "src_manual_edge",
+      workspaceId: "ws_manual_sync",
+      name: "edge-app-src",
+      url: "https://github.com/example/edge-app.git",
+      defaultRef: "main",
+      defaultPath: ".",
+      status: "active",
+      autoSync: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    // 1. Restricted free-tier deployment exposes allowedProviders on GET /api/v1/credential-recipes
+    // AND allows user-initiated manual POST /api/v1/sources/:id/sync while TAKOSUMI_FREE_DISABLE_AUTO_SYNC=1!
+    const enqueuedSyncs: unknown[] = [];
+    const restrictedService = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      opentofuControlStore: store,
+      artifactReferenceAllocator: {
+        async allocate(input) {
+          return `r2://archives/${input.workspaceId}/${input.sourceId}/${input.snapshotId}.tar.gz`;
+        },
+      },
+      enqueueSourceSync: async (dispatch) => {
+        enqueuedSyncs.push(dispatch);
+      },
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+        [TAKOSUMI_ALLOWED_PROVIDERS_ENV]:
+          "registry.opentofu.org/takos-inc/edge,registry.opentofu.org/takos-inc/takoform,registry.opentofu.org/hashicorp/random",
+        [FREE_DISABLE_AUTO_SYNC_ENV]: "1",
+      },
+    });
+
+    const recipesRes = await handleAuthenticatedControlRoute({
+      request: new Request("https://app.example.test/api/v1/credential-recipes", {
+        method: "GET",
+      }),
+      url: new URL("https://app.example.test/api/v1/credential-recipes"),
+      store: accountsStore,
+      operations: restrictedService.operations,
+      subject: "tsub_manual_sync",
+      credential: "session",
+    });
+    expect(recipesRes?.status).toBe(200);
+    const recipesBody = (await recipesRes?.json()) as {
+      recipes: readonly { id: string }[];
+      allowedProviders?: readonly string[];
+    };
+    expect(recipesBody.allowedProviders).toEqual([
+      "registry.opentofu.org/hashicorp/random",
+      "registry.opentofu.org/takos-inc/edge",
+      "registry.opentofu.org/takos-inc/takoform",
+    ]);
+    // Full installed recipes remain present so existing connections stay inspectable & deletable.
+    expect(recipesBody.recipes.some((r) => r.id === "takoform-v1")).toBe(true);
+    expect(recipesBody.recipes.some((r) => r.id === "cloudflare")).toBe(true);
+
+    // User-initiated manual sync MUST NOT be blocked by TAKOSUMI_FREE_DISABLE_AUTO_SYNC=1!
+    const manualSyncRes = await handleAuthenticatedControlRoute({
+      request: new Request(
+        "https://app.example.test/api/v1/sources/src_manual_edge/sync",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ intent: "manual_plan" }),
+        },
+      ),
+      url: new URL("https://app.example.test/api/v1/sources/src_manual_edge/sync"),
+      store: accountsStore,
+      operations: restrictedService.operations,
+      subject: "tsub_manual_sync",
+      credential: "session",
+    });
+    expect(manualSyncRes?.status).toBe(201);
+    const manualSyncBody = (await manualSyncRes?.json()) as {
+      run?: { id: string; kind: string; status: string; intent: string };
+    };
+    expect(manualSyncBody.run?.kind).toBe("source_sync");
+    expect(manualSyncBody.run?.intent).toBe("manual_plan");
+    expect(manualSyncBody.run?.status).toBe("queued");
+    expect(enqueuedSyncs).toHaveLength(1);
+
+    // Enabling background autoSync on the same source MUST remain blocked.
+    const autoSyncPatchRes = await handleAuthenticatedControlRoute({
+      request: new Request("https://app.example.test/api/v1/sources/src_manual_edge", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ autoSync: true }),
+      }),
+      url: new URL("https://app.example.test/api/v1/sources/src_manual_edge"),
+      store: accountsStore,
+      operations: restrictedService.operations,
+      subject: "tsub_manual_sync",
+      credential: "session",
+    });
+    expect(autoSyncPatchRes?.status).toBe(403);
+
+    // 2. Unrestricted OSS self-host omits allowedProviders completely.
+    const unrestrictedService = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      opentofuControlStore: new InMemoryOpenTofuControlStore(),
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+      },
+    });
+    const unrestrictedRes = await handleAuthenticatedControlRoute({
+      request: new Request("https://app.example.test/api/v1/credential-recipes", {
+        method: "GET",
+      }),
+      url: new URL("https://app.example.test/api/v1/credential-recipes"),
+      store: accountsStore,
+      operations: unrestrictedService.operations,
+      subject: "tsub_manual_sync",
+      credential: "session",
+    });
+    expect(unrestrictedRes?.status).toBe(200);
+    const unrestrictedBody = (await unrestrictedRes?.json()) as {
+      allowedProviders?: readonly string[];
+    };
+    expect(unrestrictedBody.allowedProviders).toBeUndefined();
+  });
 });

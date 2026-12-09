@@ -10,7 +10,10 @@ import type {
   CredentialRecipe,
   CredentialRecipePresentationText,
 } from "takosumi-contract";
-import { isOpenTofuIdentifier } from "takosumi-contract/provider-env-rules";
+import {
+  isOpenTofuIdentifier,
+  sameProviderSource,
+} from "takosumi-contract/provider-env-rules";
 
 export interface ProviderCredentialField {
   readonly name: string;
@@ -178,6 +181,32 @@ export function providerSetupOptionsFromCredentialRecipes(
       },
     );
   });
+}
+
+export function isProviderAllowedByPolicy(
+  providerSource: string,
+  allowedProviders: readonly string[] | undefined,
+): boolean {
+  if (allowedProviders === undefined || allowedProviders.includes("*")) {
+    return true;
+  }
+  return allowedProviders.some((allowed) =>
+    sameProviderSource(providerSource, allowed),
+  );
+}
+
+export function filterProviderSetupOptionsByAllowedProviders(
+  options: readonly ProviderConnectionSetupOption[],
+  allowedProviders: readonly string[] | undefined,
+): readonly ProviderConnectionSetupOption[] {
+  if (allowedProviders === undefined || allowedProviders.includes("*")) {
+    return options;
+  }
+  return options.filter((option) =>
+    [option.providerSource, ...option.providerAliases].some((source) =>
+      isProviderAllowedByPolicy(source, allowedProviders),
+    ),
+  );
 }
 
 function nonEmpty(value: string | undefined): string | undefined {

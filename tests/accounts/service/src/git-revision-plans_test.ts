@@ -1533,7 +1533,12 @@ function revisionFixture(
     throw new Error(`lost ack ${kind}`);
   }
 
-  async function enableRealSourcesService(): Promise<void> {
+  async function enableRealSourcesService(options?: {
+    readonly disableAutoSync?: boolean;
+  }): Promise<void> {
+    if (options?.disableAutoSync) {
+      (operations as { autoSyncDisabled?: boolean }).autoSyncDisabled = true;
+    }
     const storedSource: StoredSource = {
       ...source,
       hookSecretHash: "revision-test-hook-secret-hash",
@@ -1546,6 +1551,9 @@ function revisionFixture(
     ]);
     realSourcesService = new SourcesService({
       store: managementStore,
+      ...(options?.disableAutoSync
+        ? { runQuota: { disableAutoSync: true } }
+        : {}),
       compatibilityAnalyzer: {
         analyze: async (): Promise<CapsuleCompatibilityAnalysis> => ({
           level: "ready",
@@ -1765,4 +1773,40 @@ test("a revision base does not pin mutable Source lane defaults", async () => {
   expect(plan.revision.base.sourceDefaultPath).toBeUndefined();
   fixture.mutateSource({ defaultRef: "another-default", defaultPath: "another/path" });
   expect((await (await fixture.reconcile(plan.id)).json()).revisionPlan.phase).not.toBe("failed");
+});
+
+test("manual Git revision upgrade reaches reviewable when TAKOSUMI_FREE_DISABLE_AUTO_SYNC disables background autoSync", async () => {
+  const fixture = revisionFixture();
+  await fixture.enableRealSourcesService({ disableAutoSync: true });
+  const created = await fixture.request(
+    "/api/v1/capsules/cap_revision/revision-plans",
+    "POST",
+    { ref: "v2.0.0" },
+    { "idempotency-key": "free-tier-manual-upgrade" },
+  );
+  expect(created.status).toBe(201);
+  const planId = (await created.json()).revisionPlan.id as string;
+
+  // Step 1: manual sync kicks off cleanly even though autoSync=false & disableAutoSync=true.
+  let response = await fixture.reconcile(planId);
+  expect((await response.json()).revisionPlan.phase).toBe("syncing_source");
+  fixture.succeedSourceSync();
+
+  // Step 2: compatibility check succeeds.
+  response = await fixture.reconcile(planId);
+  expect((await response.json()).revisionPlan.phase).toBe("analyzing_compatibility");
+
+  // Step 3: plan run starts and reaches reviewable without ever calling patchSource(autoSync: true).
+  response = await fixture.reconcile(planId);
+  expect((await response.json()).revisionPlan.phase).toBe("planning");
+  response = await fixture.reconcile(planId);
+  const reviewable = await response.json();
+  expect(reviewable).toMatchObject({
+    revisionPlan: {
+      phase: "reviewable",
+      planRunId: expect.stringMatching(/^plan_[A-Za-z0-9]{16}$/u),
+    },
+    nextAction: "review_run",
+  });
+  expect(fixture.counts).toEqual({ sync: 1, compatibility: 1, plan: 1 });
 });

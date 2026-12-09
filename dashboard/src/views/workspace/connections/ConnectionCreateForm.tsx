@@ -33,6 +33,7 @@ import {
   isReservedProviderEnvName,
 } from "takosumi-contract";
 import {
+  filterProviderSetupOptionsByAllowedProviders,
   providerSetupOptionsFromCredentialRecipes,
   type ProviderCredentialField,
   type ProviderConnectionSetupOption,
@@ -136,13 +137,20 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     props.setupCatalog ?? createResource(connectionSetupCatalog)[0];
   const installedCredentialRecipes = () =>
     credentialRecipes.error ? [] : (credentialRecipes.latest?.recipes ?? []);
+  const allowedProviders = () =>
+    credentialRecipes.error ? undefined : credentialRecipes.latest?.allowedProviders;
+  const providerPolicyRestricted = () => {
+    const allowed = allowedProviders();
+    return allowed !== undefined && !allowed.includes("*");
+  };
   const restrictedProviderSource = () =>
     props.restrictToInitialProvider ? props.initialProviderSource : undefined;
   const providerOptions = createMemo(() => {
     const recipes = installedCredentialRecipes();
-    const options = providerSetupOptionsFromCredentialRecipes(
-      recipes,
-      locale(),
+    const allowed = allowedProviders();
+    const options = filterProviderSetupOptionsByAllowedProviders(
+      providerSetupOptionsFromCredentialRecipes(recipes, locale()),
+      allowed,
     );
     const restricted = restrictedProviderSource();
     if (!restricted) return options;
@@ -152,9 +160,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     if (matched.length > 0) return matched;
     // Legacy providers hidden from the generic "Add connection" dropdown still
     // expose their guided auth modes when an install explicitly requires them.
-    return providerSetupOptionsFromCredentialRecipes(recipes, locale(), {
-      includeHidden: true,
-    }).filter((option) => setupOptionMatchesSource(option, restricted));
+    return filterProviderSetupOptionsByAllowedProviders(
+      providerSetupOptionsFromCredentialRecipes(recipes, locale(), {
+        includeHidden: true,
+      }),
+      allowed,
+    ).filter((option) => setupOptionMatchesSource(option, restricted));
   });
 
   // ----- register form state -----------------------------------------------
@@ -170,8 +181,9 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     { name: "", value: "" },
   ]);
   const isGenericEnvProvider = () => provider() === GENERIC_ENV_PROVIDER_OPTION;
-  /** The service accepts keys for clouds without a guided method. */
+  /** The service accepts keys for clouds without a guided method unless operator policy restricts providers. */
   const genericEnvAvailable = () =>
+    !providerPolicyRestricted() &&
     installedCredentialRecipes().some(
       (recipe) =>
         recipe.id === "generic-env" &&
@@ -202,7 +214,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       if (props.initialProviderSource) {
         const match = options.find((option) => setupOptionMatchesSource(option, props.initialProviderSource!));
         if (match) setProvider(match.id);
-        else { setProvider(GENERIC_ENV_PROVIDER_OPTION); setGenericEnvProvider(props.initialProviderSource); }
+        else if (genericEnvAvailable()) { setProvider(GENERIC_ENV_PROVIDER_OPTION); setGenericEnvProvider(props.initialProviderSource); }
+        else if (options[0]) setProvider(options[0].id);
       } else {
         const catalog = credentialRecipes.error ? undefined : credentialRecipes.latest?.takoformV1DirectLogin;
         const presetMatch = catalog?.enabled && catalog.presets.length > 0
@@ -213,10 +226,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
         }
       }
     }
-    if (isGenericEnvProvider()) return;
+    if (isGenericEnvProvider() && genericEnvAvailable()) return;
     if (options.some((option) => option.id === provider())) return;
     if (options[0]) setProvider(options[0].id);
-    else if (!credentialRecipes.loading)
+    else if (!credentialRecipes.loading && genericEnvAvailable())
       setProvider(GENERIC_ENV_PROVIDER_OPTION);
   });
 

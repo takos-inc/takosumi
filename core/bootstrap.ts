@@ -14,6 +14,11 @@ import type {
 } from "./api/deploy_control_shared.ts";
 import {
   createTakoformV1DirectLoginServiceFromEnv,
+  parseTakoformV1PresetHosts,
+  refreshTakoformV1ConnectionAllowanceIfNeeded,
+  resolveTakoformV1EnvNamesForRecipe,
+  TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID,
+  TAKOFORM_V1_PRESET_HOSTS_ENV,
   type TakoformV1DirectLoginService,
 } from "./api/takoform_v1_direct_login.ts";
 import {
@@ -809,6 +814,8 @@ export interface TakosumiOperations {
   readonly autoSyncDisabled: boolean;
   /** True when operator policy disables `sourceBuild` execution (`TAKOSUMI_DISABLE_SOURCE_BUILD`). */
   readonly sourceBuildDisabled: boolean;
+  /** Operator provider allowlist ceiling (`TAKOSUMI_ALLOWED_PROVIDERS`); omitted when unrestricted. */
+  readonly allowedProviders?: readonly string[];
   getCapsuleUsageSummary(capsuleId: string): Promise<CapsuleUsageSummary>;
   recordMeteredUsage(
     workspaceId: string,
@@ -1295,6 +1302,9 @@ export async function createTakosumiService(
   // missing — provider plan/apply + private-git source_sync had no vault to mint).
   const appAccess = options.appAccessResolver ?? appOwnershipStore;
   const appMintLeases = options.appMintLeaseStore ?? (options.sqlClient ? new SqlAppMintLeaseStore(options.sqlClient) : undefined);
+  const takoformV1Presets =
+    options.takoformV1DirectLogin?.descriptor().presets ??
+    parseTakoformV1PresetHosts(runtimeEnv[TAKOFORM_V1_PRESET_HOSTS_ENV]);
   const opentofuConnectionVault =
     options.opentofuConnectionVault ??
     (options.secretCrypto
@@ -1311,6 +1321,26 @@ export async function createTakosumiService(
             ? { runCredentialIssuer: options.runCredentialIssuer }
             : {}),
           sourceCredentialDrivers: options.sourceCredentialDrivers ?? {},
+          bestEffortMaterialRefresher: async ({ connection, env, now, fetch }) => {
+            const recipe = connection.credentialRecipe;
+            if (!recipe || recipe.id !== TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID) {
+              return undefined;
+            }
+            const names = resolveTakoformV1EnvNamesForRecipe(
+              credentialRecipeById.get(recipe.id),
+              recipe.authMode,
+            );
+            if (!names) return undefined;
+            const refreshed = await refreshTakoformV1ConnectionAllowanceIfNeeded({
+              env,
+              presets: takoformV1Presets,
+              endpointEnvName: names.endpointEnvName,
+              tokenEnvName: names.tokenEnvName,
+              allowanceEnvName: names.allowanceEnvName,
+              now: () => now.getTime(),
+            });
+            return refreshed.refreshed ? refreshed.env : undefined;
+          },
         })
       : undefined);
   const runtimeSecretFileMaterializer =
@@ -1975,6 +2005,9 @@ export async function createTakosumiService(
       opentofuController.getRunQuotaStatus(scope),
     autoSyncDisabled: runQuota?.disableAutoSync === true,
     sourceBuildDisabled: runQuota?.disableSourceBuild === true,
+    ...(operatorProviderPolicy?.allowedProviders !== undefined
+      ? { allowedProviders: [...operatorProviderPolicy.allowedProviders] }
+      : {}),
     getCapsuleUsageSummary: (capsuleId) =>
       opentofuController.getCapsuleUsageSummary(capsuleId),
     recordMeteredUsage: (workspaceId, input) =>

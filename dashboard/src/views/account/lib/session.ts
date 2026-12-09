@@ -33,7 +33,10 @@ import {
   type DashboardBootstrapResponse,
 } from "../../../lib/dashboard-bootstrap.ts";
 import { TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY } from "takosumi-contract";
-import { hasPlatformExtensionCapability } from "../../../lib/runtime-capabilities.ts";
+import {
+  hasPlatformExtensionCapability,
+  isSharedAuthSessionExplicitlyAbsent,
+} from "../../../lib/runtime-capabilities.ts";
 import { SESSION_ME } from "./paths.ts";
 import { beginControlSessionVerification, clearControlSessionProjections, type Workspace } from "../../../lib/control-api.ts";
 import {
@@ -215,10 +218,13 @@ async function fetchSessionMe(
   }
   try {
     const initialHealth = options.initialSharedAuthPreflight
-      ? await probeInitialSharedAuthSession(!options.includeWorkspaces && !isKnownSharedAuthRoutePresent() &&
-        hasPlatformExtensionCapability(TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY)
-        ? fetchInitialSharedDashboardBootstrap
-        : undefined)
+      ? await probeInitialSharedAuthSession(
+          !options.includeWorkspaces && !isKnownSharedAuthRoutePresent() &&
+          hasPlatformExtensionCapability(TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY)
+            ? fetchInitialSharedDashboardBootstrap
+            : undefined,
+          { capabilityDeclaredAbsent: isSharedAuthSessionExplicitlyAbsent() },
+        )
       : undefined;
     const bootstrap = initialHealth?.bootstrap;
     if (bootstrap) {

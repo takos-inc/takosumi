@@ -612,7 +612,19 @@ export class OpenTofuController {
       this.#runQuota,
     );
     this.#capsules = new CapsuleQuery(this.#store, publicCapsule);
-    this.#runQuery = new RunQueryService(this.#store);
+    this.#runQuery = new RunQueryService(this.#store, {
+      readLiveRunProgress: async (runId, runnerProfileId) => {
+        const profile = runnerProfileId
+          ? await this.#store.getRunnerProfile(runnerProfileId)
+          : undefined;
+        const executor =
+          (profile?.executorId
+            ? this.#runnerExecutors.get(profile.executorId)
+            : undefined) ?? this.#runner;
+        if (!executor?.readRunProgress) return [];
+        return await executor.readRunProgress(runId);
+      },
+    });
     this.#capsuleCoordination = dependencies.capsuleCoordination;
     this.#runRenewalIntervalMs =
       dependencies.runRenewalIntervalMs !== undefined &&

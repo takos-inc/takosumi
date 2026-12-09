@@ -74,6 +74,12 @@ export interface TakosumiIdentityCapabilities {
   readonly oidc_issuer: boolean;
   readonly external_oidc_login: boolean;
   readonly workload_identity: boolean;
+  /**
+   * Authoritative same-origin indicator of whether the Hosted shared-auth RP
+   * (`/auth/oidc/session`) is mounted on this deployment. Omitted by older
+   * servers that rely on probing `/auth/oidc/session`.
+   */
+  readonly shared_auth_session?: boolean;
 }
 
 export type KnownTakosumiOperatorCapability =

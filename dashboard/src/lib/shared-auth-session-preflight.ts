@@ -265,11 +265,27 @@ function startHealth(initial: boolean): Promise<RoutePresence> {
 /** The initial guarded read records only genuine route presence. */
 export async function probeInitialSharedAuthSession<T extends { readonly authenticated: boolean } = never>(
   readBootstrap?: (signal: AbortSignal) => Promise<T | undefined>,
+  options?: { readonly capabilityDeclaredAbsent?: boolean },
 ): Promise<{
   readonly route: RoutePresence;
   readonly ticket: InitialSharedAuthHealthTicket;
   readonly bootstrap?: T;
 }> {
+  if (
+    !establishedHostedRoute &&
+    (knownRoute === "absent" ||
+      (knownRoute === undefined &&
+        !initialInflight &&
+        !healthInflight &&
+        !readBootstrap &&
+        options?.capabilityDeclaredAbsent === true))
+  ) {
+    knownRoute = "absent";
+    initialFailure = undefined;
+    const ticket = Object.freeze({}) as InitialSharedAuthHealthTicket;
+    tickets.set(ticket, { generation, route: "absent" });
+    return { route: "absent", ticket };
+  }
   const capturedGeneration = generation;
   const capturedAvailability = availabilityGeneration;
   let bootstrap: T | undefined;

@@ -60,6 +60,7 @@ import {
 import { friendlyError } from "../../../lib/error-copy.ts";
 import CommercialBillingPanel from "../../../components/billing/CommercialBillingPanel.tsx";
 import RelativeTime from "../../account/components/RelativeTime.tsx";
+import { runQuotaDisplayRows } from "../../account/lib/run-quota.ts";
 
 /** What Takosumi did with legacy workspace usage, by billing mode. */
 const MODE_KEY: Record<string, MessageKey> = {
@@ -277,95 +278,27 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
         }}
       </For>
 
-      <Show
-        when={(() => {
-          const q = runQuota();
-          if (!q) return undefined;
-          const hasAny =
-            q.maxConcurrent !== undefined ||
-            q.maxPerDay !== undefined ||
-            q.maxPerMonth !== undefined ||
-            q.resources?.maxCapsules !== undefined ||
-            q.resources?.maxConnections !== undefined ||
-            q.resources?.maxSources !== undefined;
-          return hasAny ? q : undefined;
-        })()}
-      >
-        {(quota) => (
-          <Card data-testid="run-quota-summary">
-            <CardHeader title={t("billing.quota.title")} />
-            <CardSection>
-              <ul class="acct-list">
-                <Show when={quota().maxConcurrent !== undefined}>
-                  <li class="acct-row">
-                    <span>{t("billing.quota.active")}</span>
+      <Show when={runQuotaDisplayRows(runQuota()).length > 0}>
+        <Card data-testid="run-quota-summary">
+          <CardHeader title={t("billing.quota.title")} />
+          <CardSection>
+            <ul class="acct-list">
+              <For each={runQuotaDisplayRows(runQuota())}>
+                {(row) => (
+                  <li class="acct-row" data-quota-metric={row.key}>
+                    <span>{t(row.labelKey)}</span>
                     <strong>
                       {t("billing.quota.ratio", {
-                        used: quota().active,
-                        limit: quota().maxConcurrent!,
+                        used: row.used,
+                        limit: row.limit,
                       })}
                     </strong>
                   </li>
-                </Show>
-                <Show when={quota().maxPerDay !== undefined}>
-                  <li class="acct-row">
-                    <span>{t("billing.quota.today")}</span>
-                    <strong>
-                      {t("billing.quota.ratio", {
-                        used: quota().usedToday,
-                        limit: quota().maxPerDay!,
-                      })}
-                    </strong>
-                  </li>
-                </Show>
-                <Show when={quota().maxPerMonth !== undefined}>
-                  <li class="acct-row">
-                    <span>{t("billing.quota.month")}</span>
-                    <strong>
-                      {t("billing.quota.ratio", {
-                        used: quota().usedMonth,
-                        limit: quota().maxPerMonth!,
-                      })}
-                    </strong>
-                  </li>
-                </Show>
-                <Show when={quota().resources?.maxCapsules !== undefined}>
-                  <li class="acct-row">
-                    <span>{t("billing.quota.apps")}</span>
-                    <strong>
-                      {t("billing.quota.ratio", {
-                        used: quota().resources!.capsules,
-                        limit: quota().resources!.maxCapsules!,
-                      })}
-                    </strong>
-                  </li>
-                </Show>
-                <Show when={quota().resources?.maxConnections !== undefined}>
-                  <li class="acct-row">
-                    <span>{t("billing.quota.connections")}</span>
-                    <strong>
-                      {t("billing.quota.ratio", {
-                        used: quota().resources!.connections,
-                        limit: quota().resources!.maxConnections!,
-                      })}
-                    </strong>
-                  </li>
-                </Show>
-                <Show when={quota().resources?.maxSources !== undefined}>
-                  <li class="acct-row">
-                    <span>{t("billing.quota.sources")}</span>
-                    <strong>
-                      {t("billing.quota.ratio", {
-                        used: quota().resources!.sources,
-                        limit: quota().resources!.maxSources!,
-                      })}
-                    </strong>
-                  </li>
-                </Show>
-              </ul>
-            </CardSection>
-          </Card>
-        )}
+                )}
+              </For>
+            </ul>
+          </CardSection>
+        </Card>
       </Show>
 
       <Show when={(!props.workspaceId || !forbidden()) && !usageUnsupported()}>

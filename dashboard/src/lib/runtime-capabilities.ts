@@ -85,6 +85,11 @@ export function hasPlatformExtensionCapability(token: string): boolean {
   return runtimeCapabilities()?.extensions.includes(token) === true;
 }
 
+/** True only when the server's own `/api/v1/capabilities` explicitly declared shared auth absent. */
+export function isSharedAuthSessionExplicitlyAbsent(): boolean {
+  return runtimeCapabilities()?.identity.shared_auth_session === false;
+}
+
 export function runtimeOperatorLegal(): TakosumiOperatorLegalInfo | undefined {
   return runtimeCapabilities()?.legal;
 }

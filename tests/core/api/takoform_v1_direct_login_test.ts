@@ -3,12 +3,15 @@ import {
   createTakoformV1DirectLoginService,
   createTakoformV1DirectLoginServiceFromEnv,
   parseTakoformV1PresetHosts,
+  refreshTakoformV1ConnectionAllowanceIfNeeded,
+  resolveTakoformV1EnvNamesForRecipe,
   TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
   TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID,
   TAKOFORM_V1_LOGIN_STATE_SECRET_ENV,
   TAKOFORM_V1_PRESET_HOSTS_ENV,
   validateTakoformV1Origin,
 } from "../../../core/api/takoform_v1_direct_login.ts";
+import { StaticSecretConnectionVault } from "../../../core/adapters/vault/mod.ts";
 import { createTakosumiService } from "../../../core/bootstrap.ts";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../providers/credential-recipes.generated.ts";
 import { REFERENCE_CREDENTIAL_RECIPE_COMPOSITION } from "../../../providers/registry.ts";
@@ -1455,5 +1458,294 @@ describe("Takoform v1 Direct Login service", () => {
       expect(poll2.allowanceId).toBe("alw_matching_month");
     }
     expect(postCalls).toBe(0);
+  });
+
+  test("[P0] automatic TAKOFORM_ALLOWANCE_ID refresh handles fast-path, month rollover reuse, fresh Jan creation, fail-soft errors, and Vault persistence", async () => {
+    const preset = {
+      id: "takoserver-free",
+      label: "Takoserver Free",
+      endpoint: HOST_ORIGIN,
+      defaultAllowanceLimit: "1.50",
+      defaultAllowanceWindow: "utc-month" as const,
+    };
+    const envNames = {
+      endpointEnvName: "TAKOFORM_ENDPOINT",
+      tokenEnvName: "TAKOFORM_TOKEN",
+      allowanceEnvName: "TAKOFORM_ALLOWANCE_ID",
+    } as const;
+    const decNowMs = Date.parse("2026-12-20T12:00:00.000Z");
+    const janNowMs = Date.parse("2027-01-01T00:10:00.000Z");
+
+    // 1. Fast path: active allowance with >= 5 min left and positive balance stays untouched.
+    let fastPostCalls = 0;
+    const fastRes = await refreshTakoformV1ConnectionAllowanceIfNeeded({
+      ...envNames,
+      env: {
+        TAKOFORM_ENDPOINT: HOST_ORIGIN,
+        TAKOFORM_TOKEN: "tf_tok_live",
+        TAKOFORM_ALLOWANCE_ID: "alw_dec_active",
+      },
+      presets: [preset],
+      now: () => decNowMs,
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === `${HOST_ORIGIN}/.well-known/takoform`) {
+          return jsonResponse(baseDiscovery());
+        }
+        if (url === `${HOST_ORIGIN}/v1/allowances/alw_dec_active` && method === "GET") {
+          return jsonResponse({
+            id: "alw_dec_active",
+            status: "active",
+            method: "prepaid_credit",
+            asset: "USD",
+            maxAmount: "1.50",
+            availableAmount: "1.10",
+            windowSeconds: 2678400,
+            windowExpiresAt: "2026-12-31T23:59:00.000Z",
+          });
+        }
+        if (method === "POST") fastPostCalls += 1;
+        throw new Error(`unexpected fetch: ${method} ${url}`);
+      },
+    });
+    expect(fastRes.refreshed).toBe(false);
+    expect(fastRes.reason).toBe("unchanged");
+    expect(fastRes.allowanceId).toBe("alw_dec_active");
+    expect(fastPostCalls).toBe(0);
+
+    // 2. Month rollover (Jan 1) where Host auto-rollover already opened a Jan allowance -> reuses it!
+    let reusePostCalls = 0;
+    const reuseRes = await refreshTakoformV1ConnectionAllowanceIfNeeded({
+      ...envNames,
+      env: {
+        TAKOFORM_ENDPOINT: HOST_ORIGIN,
+        TAKOFORM_TOKEN: "tf_tok_live",
+        TAKOFORM_ALLOWANCE_ID: "alw_dec_expired",
+      },
+      presets: [preset],
+      now: () => janNowMs,
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url === `${HOST_ORIGIN}/.well-known/takoform`) {
+          return jsonResponse(baseDiscovery());
+        }
+        if (url === `${HOST_ORIGIN}/v1/allowances/alw_dec_expired` && method === "GET") {
+          return jsonResponse({
+            id: "alw_dec_expired",
+            status: "expired",
+            method: "prepaid_credit",
+            asset: "USD",
+            maxAmount: "1.50",
+            availableAmount: "0.00",
+            windowSeconds: 2678400,
+            windowExpiresAt: "2027-01-01T00:00:00.000Z",
+          });
+        }
+        if (url === `${HOST_ORIGIN}/v1/allowances?status=active` && method === "GET") {
+          return jsonResponse({
+            items: [
+              {
+                id: "alw_jan_existing",
+                status: "active",
+                method: "prepaid_credit",
+                asset: "USD",
+                maxAmount: "1.50",
+                availableAmount: "1.50",
+                windowSeconds: 2677000,
+                windowExpiresAt: "2027-01-31T23:59:00.000Z",
+              },
+            ],
+          });
+        }
+        if (url === `${HOST_ORIGIN}/v1/billing/summary` && method === "GET") {
+          return jsonResponse({ periodEnd: "2027-02-01T00:00:00.000Z" });
+        }
+        if (url === `${HOST_ORIGIN}/v1/allowances` && method === "POST") {
+          reusePostCalls += 1;
+          return jsonResponse({ id: "alw_unexpected" });
+        }
+        throw new Error(`unexpected fetch: ${method} ${url}`);
+      },
+    });
+    expect(reuseRes.refreshed).toBe(true);
+    expect(reuseRes.reason).toBe("refreshed");
+    expect(reuseRes.allowanceId).toBe("alw_jan_existing");
+    expect(reuseRes.env.TAKOFORM_ALLOWANCE_ID).toBe("alw_jan_existing");
+    expect(reusePostCalls).toBe(0);
+
+    // 3. Month rollover (Jan 1) where no Jan allowance exists yet -> creates fresh utc-month allowance
+    // AND persists it onto the encrypted Connection in StaticSecretConnectionVault!
+    const store = new InMemoryOpenTofuControlStore();
+    const cryptoBoundary = new PartitionedSecretBoundaryCrypto({
+      globalPassphrase: TEST_SECRET,
+    });
+    const nowIso = "2026-12-20T12:00:00.000Z";
+    await store.putWorkspace({
+      id: "ws_rollover",
+      handle: "rollover",
+      name: "rollover",
+      type: "personal",
+      ownerUserId: "tsub_rollover",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const recipeById = new Map(
+      REFERENCE_CREDENTIAL_RECIPES.map((recipe) => [recipe.id, recipe]),
+    );
+    let currentClock = new Date("2026-12-20T12:00:00.000Z");
+    let createdBodies: Record<string, unknown>[] = [];
+    let currentAllowanceState: Record<string, Record<string, unknown>> = {
+      alw_dec_old: {
+        id: "alw_dec_old",
+        status: "expired",
+        method: "prepaid_credit",
+        asset: "USD",
+        maxAmount: "1.50",
+        availableAmount: "0.00",
+        windowSeconds: 2678400,
+        windowExpiresAt: "2027-01-01T00:00:00.000Z",
+      },
+    };
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === `${HOST_ORIGIN}/.well-known/takoform`) {
+        return jsonResponse({ ...baseDiscovery(), login: false });
+      }
+      const getMatch = /^https:\/\/host\.example\/v1\/allowances\/([^?]+)$/.exec(url);
+      if (getMatch && method === "GET") {
+        const found = currentAllowanceState[getMatch[1]!];
+        return found ? jsonResponse(found) : jsonResponse({ error: "not_found" }, 404);
+      }
+      if (url === `${HOST_ORIGIN}/v1/allowances?status=active` && method === "GET") {
+        const items = Object.values(currentAllowanceState).filter(
+          (item) => item.status === "active",
+        );
+        return jsonResponse({ items });
+      }
+      if (url === `${HOST_ORIGIN}/v1/billing/summary` && method === "GET") {
+        return jsonResponse({ periodEnd: "2027-02-01T00:00:00.000Z" });
+      }
+      if (url === `${HOST_ORIGIN}/v1/allowances` && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        createdBodies.push(body);
+        const created = {
+          id: "alw_jan_fresh",
+          status: "active",
+          method: body.method,
+          asset: body.asset,
+          maxAmount: body.maxAmount,
+          availableAmount: body.maxAmount,
+          windowSeconds: body.windowSeconds,
+          windowExpiresAt: "2027-01-31T23:59:00.000Z",
+        };
+        currentAllowanceState[created.id] = created;
+        return jsonResponse(created, 201);
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    };
+    const vault = new StaticSecretConnectionVault({
+      store,
+      crypto: cryptoBoundary,
+      now: () => currentClock,
+      fetch: mockFetch,
+      credentialRecipeResolver: (id) => recipeById.get(id),
+      bestEffortMaterialRefresher: async ({ connection, env, now, fetch }) => {
+        const recipe = connection.credentialRecipe;
+        if (!recipe || recipe.id !== TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID) {
+          return undefined;
+        }
+        const names = resolveTakoformV1EnvNamesForRecipe(
+          recipeById.get(recipe.id),
+          recipe.authMode,
+        );
+        if (!names) return undefined;
+        const result = await refreshTakoformV1ConnectionAllowanceIfNeeded({
+          env,
+          presets: [preset],
+          ...names,
+          fetchImpl: (i, init) => fetch(i, init),
+          now: () => now.getTime(),
+        });
+        return result.refreshed ? result.env : undefined;
+      },
+    });
+    const connection = await vault.register(
+      {
+        scope: "personal",
+        ownerAccountId: "tsub_rollover",
+        provider: "registry.opentofu.org/takos-inc/edge",
+        credentialRecipe: {
+          id: "takoform-v1",
+          authMode: "direct_login",
+          secretPartition: "provider-credentials",
+        },
+        displayName: "Takoserver Free",
+        values: {
+          TAKOFORM_ENDPOINT: HOST_ORIGIN,
+          TAKOFORM_TOKEN: "tf_tok_persisted",
+          TAKOFORM_ALLOWANCE_ID: "alw_dec_old",
+        },
+      },
+      undefined,
+      "tsub_rollover",
+    );
+    await vault.test(connection.id, undefined, "tsub_rollover");
+
+    // Advance clock to Jan 1 and mint for a plan run -> auto-refreshes & persists!
+    currentClock = new Date(janNowMs);
+    const firstMint = await vault.mintForCapsuleProviderBindings(
+      "ws_rollover",
+      [
+        {
+          provider: "registry.opentofu.org/takos-inc/edge",
+          connectionId: connection.id,
+        },
+      ],
+      { phase: "plan" },
+    );
+    expect(firstMint.env.TAKOFORM_ALLOWANCE_ID).toBe("alw_jan_fresh");
+    expect(createdBodies).toHaveLength(1);
+    expect(createdBodies[0]).toMatchObject({
+      method: "prepaid_credit",
+      asset: "USD",
+      maxAmount: "1.50",
+    });
+    expect(typeof createdBodies[0]!.windowSeconds).toBe("number");
+    expect((createdBodies[0]!.windowSeconds as number) > 0).toBe(true);
+
+    // Second mint (apply) reads the persisted Jan allowance -> hits fast path, NO second POST!
+    const secondMint = await vault.mintForCapsuleProviderBindings(
+      "ws_rollover",
+      [
+        {
+          provider: "registry.opentofu.org/takos-inc/edge",
+          connectionId: connection.id,
+        },
+      ],
+      { phase: "apply" },
+    );
+    expect(secondMint.env.TAKOFORM_ALLOWANCE_ID).toBe("alw_jan_fresh");
+    expect(createdBodies).toHaveLength(1);
+
+    // 4. Fail-soft on unreachable Host (network error) -> does not crash decryption or mint!
+    const failSoftRes = await refreshTakoformV1ConnectionAllowanceIfNeeded({
+      ...envNames,
+      env: {
+        TAKOFORM_ENDPOINT: HOST_ORIGIN,
+        TAKOFORM_TOKEN: "tf_tok_live",
+        TAKOFORM_ALLOWANCE_ID: "alw_dec_old",
+      },
+      presets: [preset],
+      now: () => janNowMs,
+      fetchImpl: async () => {
+        throw new Error("ECONNREFUSED");
+      },
+    });
+    expect(failSoftRes.refreshed).toBe(false);
+    expect(failSoftRes.reason).toBe("unreachable");
+    expect(failSoftRes.env.TAKOFORM_ALLOWANCE_ID).toBe("alw_dec_old");
   });
 });

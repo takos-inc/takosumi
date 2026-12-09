@@ -690,3 +690,34 @@ test("canonical 401 retires shared availability and mutations still require a fr
   ]);
   expect(calls.every(({ method }) => method === "GET")).toBe(true);
 });
+
+test("capability-declared shared-auth absence avoids 404 /auth/oidc/session noise without downgrading established Hosted routes", async () => {
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const path = String(input);
+    calls.push(path);
+    if (path === workspacePath) return Response.json({ workspace: { id: "ws_current" } });
+    if (path === healthPath) return Response.json({ authenticated: true });
+    throw new Error(`unexpected request: ${path}`);
+  }) as typeof fetch;
+
+  // 1. Server explicitly declared shared_auth_session: false in /api/v1/capabilities
+  // -> zero 404 probes on initial load or subsequent navigations.
+  const first = await probeInitialSharedAuthSession(undefined, {
+    capabilityDeclaredAbsent: true,
+  });
+  expect(first.route).toBe("absent");
+  const second = await probeInitialSharedAuthSession(undefined, {
+    capabilityDeclaredAbsent: true,
+  });
+  expect(second.route).toBe("absent");
+  expect(await controlFetch(workspacePath)).toEqual({ workspace: { id: "ws_current" } });
+  expect(calls).toEqual([workspacePath]);
+
+  // 2. Once a Hosted route was established, capabilityDeclaredAbsent cannot downgrade it!
+  clearSharedAuthSessionPreflight();
+  calls.length = 0;
+  expect((await probeInitialSharedAuthSession()).route).toBe("present");
+  expect((await probeInitialSharedAuthSession(undefined, { capabilityDeclaredAbsent: true })).route).toBe("present");
+  expect(calls).toEqual([healthPath, healthPath]);
+});

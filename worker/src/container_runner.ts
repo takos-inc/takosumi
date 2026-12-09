@@ -346,6 +346,38 @@ export class CloudflareContainerOpenTofuRunner
     }
   }
 
+  async readRunProgress(runId: string): Promise<readonly string[]> {
+    if (!runId || !runId.trim()) return [];
+    const localUrl = this.env.TAKOSUMI_LOCAL_OPENTOFU_RUNNER_URL?.trim();
+    const requestUrl = localUrl
+      ? new URL(`/runs/${encodeURIComponent(runId)}/progress`, localUrl).toString()
+      : `https://opentofu-runner.internal/runs/${encodeURIComponent(runId)}/progress`;
+    try {
+      let response: Response;
+      if (localUrl) {
+        response = await fetch(requestUrl, {
+          method: "GET",
+          signal: AbortSignal.timeout(1_500),
+        });
+      } else {
+        if (!this.env.RUNNER) return [];
+        const id = this.env.RUNNER.idFromName(runId);
+        response = await this.env.RUNNER.get(id).fetch(
+          new Request(requestUrl, {
+            method: "GET",
+            signal: AbortSignal.timeout(2_000),
+          }),
+        );
+      }
+      if (!response.ok) return [];
+      const payload = (await response.json()) as unknown;
+      if (!isRecord(payload) || !Array.isArray(payload.lines)) return [];
+      return sanitizeContainerProgressLines(payload.lines);
+    } catch {
+      return [];
+    }
+  }
+
   async plan(
     job: OpenTofuPlanJob,
     control?: RunExecutionControl,
@@ -1575,6 +1607,15 @@ function diagnosticsFromContainerResult(
       detail: providerFailureDetail,
     });
   }
+  const progressLines = progressLinesFromContainerResult(result);
+  if (progressLines.length > 0) {
+    diagnostics.push({
+      severity: "info",
+      code: "runner_progress_log",
+      message: "OpenTofu execution progress",
+      detail: progressLines.join("\n"),
+    });
+  }
   const phaseTimingDetail = phaseTimingDetailFromContainerResult(result);
   if (phaseTimingDetail) {
     diagnostics.push({
@@ -1603,6 +1644,59 @@ function workerElapsedTimingDetailFromContainerResult(
 ): string | undefined {
   const timings = workerElapsedTimingsFromContainerResult(result);
   return timings ? JSON.stringify(timings) : undefined;
+}
+
+const CONTAINER_PROGRESS_ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/gu;
+const CONTAINER_PROGRESS_ID_RE = /\s+\[id=[^\]]*\]/gu;
+const CONTAINER_SAFE_PROGRESS_PATTERNS: readonly RegExp[] = [
+  /^Preparing OpenTofu workspace\.{3}$/u,
+  /^Starting OpenTofu runner container\.{3}$/u,
+  /^Initializing OpenTofu providers\.{3}$/u,
+  /^Running OpenTofu (?:plan|destroy plan|apply|destroy|release)\.{3}$/u,
+  /^Reading OpenTofu outputs\.{3}$/u,
+  /^Initializing (?:the backend|provider plugins)\.{3}$/u,
+  /^- (?:Finding|Installing|Installed|Using previously-installed|Reusing previous version of) [A-Za-z0-9_./-]+(?: [A-Za-z0-9_.v:+-]+){0,6}\.{0,3}$/u,
+  /^OpenTofu has been successfully initialized!$/u,
+  /^[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_."':/-]+\])?(?:\.[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_."':/-]+\])?)*: (?:Refreshing state\.{3}|Reading\.{3}|Read complete after [0-9a-zA-Z.]+|Creating\.{3}|Still creating\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Creation complete after [0-9a-zA-Z.]+|Modifying\.{3}|Still modifying\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Modifications complete after [0-9a-zA-Z.]+|Destroying\.{3}|Still destroying\.{3} \[[0-9a-zA-Z.]+ elapsed\]|Destruction complete after [0-9a-zA-Z.]+)$/u,
+  /^Plan: \d+ to add, \d+ to change, \d+ to destroy\.$/u,
+  /^No changes\. Your infrastructure matches the configuration\.$/u,
+  /^(?:Apply|Destroy) complete! Resources: \d+ added, \d+ changed, \d+ destroyed\.$/u,
+];
+
+function sanitizeContainerProgressLines(
+  rawLines: readonly unknown[],
+): readonly string[] {
+  const out: string[] = [];
+  for (const item of rawLines) {
+    if (typeof item !== "string") continue;
+    const cleaned = item
+      .replace(CONTAINER_PROGRESS_ANSI_RE, "")
+      .replace(/\r/gu, "")
+      .replace(CONTAINER_PROGRESS_ID_RE, "")
+      .trim();
+    if (!cleaned) continue;
+    if (!CONTAINER_SAFE_PROGRESS_PATTERNS.some((pattern) => pattern.test(cleaned))) {
+      continue;
+    }
+    const bounded = cleaned.length > 240 ? `${cleaned.slice(0, 237)}...` : cleaned;
+    if (out[out.length - 1] !== bounded) {
+      out.push(bounded);
+      if (out.length >= 200) break;
+    }
+  }
+  return out;
+}
+
+function progressLinesFromContainerResult(
+  result: Record<string, unknown>,
+): readonly string[] {
+  if (Array.isArray(result.progressLines)) {
+    const sanitized = sanitizeContainerProgressLines(result.progressLines);
+    if (sanitized.length > 0) return sanitized;
+  }
+  const stdout = stringFromRecord(result, "stdout");
+  if (!stdout) return [];
+  return sanitizeContainerProgressLines(stdout.split(/\r?\n/u));
 }
 
 function workerElapsedTimingsFromContainerResult(

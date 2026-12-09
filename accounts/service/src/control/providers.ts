@@ -155,6 +155,9 @@ export async function handleCredentialRecipes(
       ...(operations.takoformV1DirectLogin
         ? { takoformV1DirectLogin: operations.takoformV1DirectLogin.descriptor() }
         : {}),
+      ...(operations.allowedProviders !== undefined
+        ? { allowedProviders: operations.allowedProviders }
+        : {}),
     });
   }
   return undefined;

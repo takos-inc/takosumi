@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { en } from "../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../dashboard/src/i18n/ja.ts";
+import { runQuotaDisplayRows } from "../../../../../dashboard/src/views/account/lib/run-quota.ts";
 
 const read = (relativePath: string) =>
   readFileSync(
@@ -78,5 +79,48 @@ describe("AccountView", () => {
     expect(profile).not.toContain('props.session.email ?? "—"');
     expect(en["account.profile.notSet"]).toBe("Not set");
     expect(ja["account.profile.notSet"]).toBe("未設定");
+  });
+
+  test("Account page surfaces configured free-tier run & resource quotas in Japanese and English", () => {
+    expect(profile).toContain('data-testid="account-run-quota-summary"');
+    expect(profile).toContain("runQuotaDisplayRows");
+
+    expect(runQuotaDisplayRows(undefined)).toEqual([]);
+    expect(
+      runQuotaDisplayRows({
+        active: 0,
+        usedToday: 2,
+        usedMonth: 5,
+      }),
+    ).toEqual([]);
+
+    const rows = runQuotaDisplayRows({
+      active: 1,
+      maxConcurrent: 1,
+      usedToday: 4,
+      maxPerDay: 30,
+      usedMonth: 19,
+      maxPerMonth: 200,
+      resources: {
+        capsules: 2,
+        maxCapsules: 5,
+        connections: 1,
+        maxConnections: 5,
+        sources: 2,
+        maxSources: 5,
+      },
+    });
+    expect(rows.map((r) => [r.key, r.used, r.limit])).toEqual([
+      ["today", 4, 30],
+      ["month", 19, 200],
+      ["active", 1, 1],
+      ["apps", 2, 5],
+      ["connections", 1, 5],
+      ["sources", 2, 5],
+    ]);
+    for (const row of rows) {
+      expect(ja[row.labelKey].length).toBeGreaterThan(0);
+      expect(en[row.labelKey].length).toBeGreaterThan(0);
+    }
   });
 });

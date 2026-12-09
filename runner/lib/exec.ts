@@ -155,6 +155,8 @@ export async function runCommand(
     readonly onSpawn?: (child: SpawnedCommand) => void;
     /** Source-build subreaper hook: drain adopted children before pipe EOF. */
     readonly onDirectChildExit?: () => Promise<void>;
+    /** Incremental line hook invoked as stdout/stderr chunks arrive. */
+    readonly onLine?: (stream: "stdout" | "stderr", line: string) => void;
   },
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const signal = options.context?.signal;
@@ -205,24 +207,50 @@ export async function runCommand(
     killProcess(subprocess.pid);
     for (const reader of readers) void reader.cancel().catch(() => {});
   };
-  const readOutput = async (stream: ReadableStream<Uint8Array>): Promise<string> => {
-    if (outputLimit === undefined) return new Response(stream).text();
+  const onLine = options.onLine;
+  const readOutput = async (
+    streamName: "stdout" | "stderr",
+    stream: ReadableStream<Uint8Array>,
+  ): Promise<string> => {
+    if (outputLimit === undefined && !onLine) return new Response(stream).text();
     const reader = stream.getReader();
     readers.add(reader);
     const decoder = new TextDecoder();
     const parts: string[] = [];
+    let pendingLine = "";
+    const emitLines = (chunkText: string, flush: boolean) => {
+      if (!onLine) return;
+      pendingLine += chunkText;
+      const lines = pendingLine.split(/\r?\n/u);
+      pendingLine = flush ? "" : (lines.pop() ?? "");
+      for (const line of lines) {
+        if (line.length > 0) {
+          try {
+            onLine(streamName, line);
+          } catch {
+            // Progress observation must never interrupt command execution.
+          }
+        }
+      }
+    };
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        outputBytes += value.byteLength;
-        if (outputBytes > outputLimit) {
-          failOutput(`command output exceeds ${outputLimit} bytes`);
-          return "";
+        if (outputLimit !== undefined) {
+          outputBytes += value.byteLength;
+          if (outputBytes > outputLimit) {
+            failOutput(`command output exceeds ${outputLimit} bytes`);
+            return "";
+          }
         }
-        parts.push(decoder.decode(value, { stream: true }));
+        const text = decoder.decode(value, { stream: true });
+        parts.push(text);
+        emitLines(text, false);
       }
-      parts.push(decoder.decode());
+      const trailing = decoder.decode();
+      parts.push(trailing);
+      emitLines(trailing, true);
       return parts.join("");
     } catch {
       failOutput("command output read failed");
@@ -232,8 +260,8 @@ export async function runCommand(
       reader.releaseLock();
     }
   };
-  const stdoutPromise = readOutput(subprocess.stdout);
-  const stderrPromise = readOutput(subprocess.stderr);
+  const stdoutPromise = readOutput("stdout", subprocess.stdout);
+  const stderrPromise = readOutput("stderr", subprocess.stderr);
   type Termination =
     | { readonly kind: "exit"; readonly exitCode: number }
     | { readonly kind: "timeout"; readonly exitCode: 124 }
@@ -336,6 +364,7 @@ export async function runOpenTofuCommand(
     readonly cwd: string;
     readonly context?: CommandContext;
     readonly onSpawn?: (child: SpawnedCommand) => void;
+    readonly onLine?: (stream: "stdout" | "stderr", line: string) => void;
   },
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   if (command[0] !== "tofu") {

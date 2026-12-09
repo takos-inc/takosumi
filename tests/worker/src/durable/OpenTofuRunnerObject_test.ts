@@ -9218,3 +9218,33 @@ test("completed raw output proof records the accepted legacy ciphertext length a
   assert.equal(await digestBytes(new TextEncoder().encode(JSON.stringify(payload.outputs))), await digestBytes(f.plaintext));
   assert.equal(f.providerCalls(), 1);
 });
+
+test("OpenTofu runner GET /runs/:id/progress returns empty lines when idle without waking a cold container", async () => {
+  let started = 0;
+  let containerCalls = 0;
+  const runner = runnerWithContainer(
+    new FakeR2Bucket(),
+    {
+      async containerFetch() {
+        containerCalls += 1;
+        return Response.json({ lines: ["should-not-be-called"] });
+      },
+    },
+    {
+      startAndWaitForPorts: async () => {
+        started += 1;
+      },
+    },
+  );
+  const res = await runner.fetch(
+    new Request("http://runner/runs/plan_idle_check/progress", {
+      method: "GET",
+    }),
+  );
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { runId: string; lines: string[] };
+  assert.equal(body.runId, "plan_idle_check");
+  assert.deepEqual(body.lines, []);
+  assert.equal(started, 0);
+  assert.equal(containerCalls, 0);
+});

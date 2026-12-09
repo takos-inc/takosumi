@@ -397,6 +397,11 @@ export interface OpenTofuRunner {
     readonly owner: { readonly kind: "plan" | "apply"; readonly id: string };
     readonly runnerRunId: string;
   }): Promise<void>;
+  /**
+   * Best-effort read of live redacted OpenTofu progress lines for an actively
+   * executing Run. Must never wake a cold runner or throw on transient errors.
+   */
+  readRunProgress?(runId: string): Promise<readonly string[]>;
   plan(
     job: OpenTofuPlanJob,
     control?: RunExecutionControl,
