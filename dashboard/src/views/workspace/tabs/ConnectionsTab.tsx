@@ -259,11 +259,12 @@ export default function ConnectionsTab(props: {
       settingsList.querySelector<HTMLElement>("[data-add-connection]")?.focus();
     });
   };
-  // An errored resource THROWS on read; every data read goes through this
-  // guarded accessor so a failed list surfaces the error toast below instead
-  // of crashing the tab.
+  // Solid's .latest still suspends until the resource has resolved once.
+  // Keep first-load feedback inside the page and preserve the rows on refetch.
   const currentConnectionList = () => {
-    const latest = providerConnections.error ? undefined : providerConnections.latest;
+    const state = providerConnections.state;
+    if ((state !== "ready" && state !== "refreshing") || providerConnections.error) return;
+    const latest = providerConnections.latest;
     if (latest?.scope === connectionListScope() && latest.sessionIsCurrent()) return latest;
   };
   const providerConnectionRows = () => currentConnectionList()?.connections ?? [];

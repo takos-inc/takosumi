@@ -1557,13 +1557,33 @@ test.describe("Takosumi dashboard browser surface", () => {
     expect(appReads).toBe(1);
   });
 
-  for (const path of ["/", "/new"]) {
+  for (const [path, contentSelector] of [
+    ["/", "[data-testid='home-app']"],
+    ["/new", "main h1"],
+    ["/apps/cap_repository_office", "[data-testid='app-primary']"],
+    ["/runs/run_startup_fixture", "main a[href='/apps/cap_repository_office']"],
+    ["/account", "main .acct-account"],
+    ["/connections", "main .conn-list"],
+    ["/notifications", "main h1"],
+  ] as const) {
     test(`startup overlaps the session read with language loading on ${path}`, async ({ page }) => {
       test.skip(mode !== "portable", "uses the isolated startup fixture");
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const language = Promise.withResolvers<void>();
       const requestedLanguage = Promise.withResolvers<void>();
       const sessionPath = "/api/v1/dashboard/bootstrap?includeWorkspaces=false";
+      if (path === "/runs/run_startup_fixture") {
+        await page.route("**/api/v1/runs/run_startup_fixture", route => route.fulfill({
+          json: { run: {
+            id: "run_startup_fixture", capsuleId: "cap_repository_office", workspaceId: "ws_alpha",
+            type: "apply", status: "succeeded", createdBy: "portable-e2e",
+            createdAt: "2026-12-09T00:00:00.000Z", finishedAt: "2026-12-09T00:00:01.000Z",
+          } },
+        }));
+        await page.route("**/api/v1/runs/run_startup_fixture/logs", route => route.fulfill({
+          json: { diagnostics: [], auditEvents: [] },
+        }));
+      }
       let sessionReads = 0;
       let appReads = 0;
       const writes: string[] = [];
@@ -1594,15 +1614,23 @@ test.describe("Takosumi dashboard browser surface", () => {
       } finally {
         language.resolve();
       }
-      const content = path === "/"
-        ? page.getByTestId("home-app").first()
-        : page.getByRole("heading", { name: "Store", exact: true });
-      await expect(content).toBeVisible();
+      await expect(page.locator(contentSelector).first()).toBeVisible();
       await expect(page.locator("#dashboard-boot-loading, .auth-loading")).toHaveCount(0);
       expect(sessionReads).toBe(1);
       expect(writes).toEqual([]);
     });
   }
+
+  test("the public sign-in entry does not start a dashboard session read", async ({ page }) => {
+    test.skip(mode !== "portable", "isolated public route fixture");
+    let sessionReads = 0;
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === "/api/v1/dashboard/bootstrap") sessionReads++;
+    });
+    await page.goto("/sign-in", { waitUntil: "domcontentloaded" });
+    await expect(page.locator("#dashboard-boot-loading")).toHaveCount(0);
+    expect(sessionReads).toBe(0);
+  });
 
   for (const invalidation of ["tab hiding", "a long startup"]) {
     test(`Home discards a startup session after ${invalidation} before mounting`, async ({ page }) => {

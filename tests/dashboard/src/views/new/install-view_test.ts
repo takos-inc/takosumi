@@ -274,4 +274,11 @@ describe("attempt-driven install page", () => {
     expect(candidate).toContain("disabled={!canStartInstall() || verifyingInstalled()}");
     expect(view).toContain('readyOrUndefined(connections)');
   });
+
+  test("loads optional Git source credentials only after opening their disclosure", () => {
+    const sourceConnections = between(view, "const connectionOwner =", "const title =");
+    expect(sourceConnections).toContain("connectionsDisclosureOpened() && attempt.view().stage === \"candidate\"");
+    expect(view).toContain("if (event.currentTarget.open) setConnectionsDisclosureOpened(true);");
+    expect(sourceConnections).toContain("void Promise.resolve(refetchConnections()).catch(() => undefined)");
+  });
 });

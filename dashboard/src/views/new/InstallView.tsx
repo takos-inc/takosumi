@@ -826,6 +826,7 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     accountId: props.accountId,
     sessionIsCurrent: currentSessionCheck(),
   } : undefined);
+  const [connectionsDisclosureOpened, setConnectionsDisclosureOpened] = createSignal(false);
   type ConnectionOwner = NonNullable<ReturnType<typeof connectionOwner>>;
   const ownsConnections = (owner: ConnectionOwner) =>
     !disposed && connectionOwner() === owner && owner.sessionIsCurrent();
@@ -839,7 +840,12 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     { readonly rows: Awaited<ReturnType<typeof listConnections>>; readonly isCurrent: () => boolean },
     ConnectionOwner
   >(
-    () => attempt.view().stage === "candidate" ? connectionOwner() : undefined,
+    // A public Git candidate does not need its optional source credential list
+    // until the person opens these advanced options. Once opened, keep the
+    // existing resource lifetime so collapsing the disclosure does not discard
+    // a completed read or change workspace-switch/retry behavior.
+    () => connectionsDisclosureOpened() && attempt.view().stage === "candidate"
+      ? connectionOwner() : undefined,
     async (owner, { refetching }) => {
       // Solid can mount the incoming view before browser history is committed.
       let entryRoute = refetching === false ? browserCandidateRoute() : undefined;
@@ -1268,7 +1274,9 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
                     <Button type="button" variant="secondary" onClick={() => void refetchInstalledApps()}>{t("common.retry")}</Button>
                   </Show>
                   <Show when={connectionOwner()}>
-                    <details class="iv-disclosure" data-testid="install-private-source">
+                    <details class="iv-disclosure" data-testid="install-private-source" onToggle={(event) => {
+                      if (event.currentTarget.open) setConnectionsDisclosureOpened(true);
+                    }}>
                       <summary>{t("installStore.privateSourceOptions")}<ChevronDown size={16} aria-hidden="true" /></summary>
                       <Show when={connections.loading}>
                         <p class="iv-muted" role="status">{t("common.loading")}</p>
