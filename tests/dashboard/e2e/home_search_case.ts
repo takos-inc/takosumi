@@ -50,7 +50,8 @@ export function registerHomeSearchCases(mode: string): void {
       expect(await animation()).toBe("none");
       await page.clock.setFixedTime(initialTime + 11_000);
       try {
-        await nav.getByRole("link", { name: "Home", exact: true }).click();
+        await nav.getByRole("link", { name: "Home", exact: true }).focus();
+        await page.keyboard.press("Enter");
         await entered.promise;
         await expect(store).toBeVisible({ timeout: 1_000 });
         await expect(progress).toHaveClass(/\bactive\b/u);
@@ -60,6 +61,7 @@ export function registerHomeSearchCases(mode: string): void {
         release.release();
       }
       await expect(home.getByTestId("home-app")).toContainText("Current app");
+      await expect(page.getByRole("main")).toBeFocused();
       expect(await documentMarker.evaluate(node => node?.isConnected)).toBe(true);
       expect(await animation()).toBe("none");
       // Within the existing app-list cache lifetime a second round trip needs

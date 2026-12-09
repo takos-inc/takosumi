@@ -63,12 +63,13 @@ export default function AppShell(props: Props) {
     if (segments[0] === "account") return "account";
     return location.pathname;
   };
+  let lastSettledPage = pageKey();
   createEffect(
     on(
       () => [pageKey(), isRouting()] as const,
-      ([, routing], previous) => {
-        if (routing) return;
-        if (previous && previous[0] === pageKey()) return;
+      ([key, routing]) => {
+        if (routing || key === lastSettledPage) return;
+        lastSettledPage = key;
         mainRef?.focus();
       },
       { defer: true },
