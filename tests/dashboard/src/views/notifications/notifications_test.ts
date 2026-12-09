@@ -99,9 +99,22 @@ describe("Notifications", () => {
     expect(notificationsSource).toContain("activityEventHref");
     expect(activityCopySource).toContain('t("notif.event.recorded")');
     expect(notificationsSource).not.toContain("title: event.action");
-    // An empty feed has no Home action; the shell navigation remains available.
+    // A truly empty feed with zero live attention shows only the calm EmptyState;
+    // when live attention > 0 while no unsettled failure event is shown (empty
+    // feed OR non-failure history), render a dedicated notice pointing to Home
+    // scoped symmetrically to non-legacy app-owned hosts (!legacyNotifications()).
     expect(notificationsSource).not.toContain('t("app.backHome")');
-    expect(notificationsSource).not.toContain('href="/"');
+    expect(notificationsSource).toContain("liveAttentionBadgeCount()");
+    expect(notificationsSource).toContain("!legacyNotifications() ? (liveAttentionBadgeCount() ?? 0) : 0");
+    expect(notificationsSource).toContain("liveAttentionCount() > 0 && failureCount() === 0");
+    expect(notificationsSource).toContain("when={list().length > 0 || showLiveAttentionFallback()}");
+    expect(notificationsSource).toContain('data-testid="notif-live-attention-fallback"');
+    expect(notificationsSource).toContain("when={showLiveAttentionFallback()}");
+    expect(notificationsSource).toContain("when={list().length > 0}");
+    expect(notificationsSource).toContain('t("notif.liveAttention.title"');
+    expect(notificationsSource).toContain('t("notif.liveAttention.cta")');
+    expect(ja["notif.liveAttention.cta"]).toBe("ホームで要対応アプリを確認する");
+    expect(en["notif.liveAttention.cta"]).toBe("Check apps needing attention on Home");
     expect(en["notif.event.recorded"]).toBe("Recorded activity");
     expect(ja["notif.event.recorded"]).toBe("記録された操作");
     const base = {

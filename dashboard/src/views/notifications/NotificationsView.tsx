@@ -21,6 +21,7 @@ import {
   attentionEvents,
   type FeedEntry,
   isNotificationAcknowledged,
+  liveAttentionBadgeCount,
   notificationFeed,
   readAcknowledgedAt,
   refreshNotificationFeed,
@@ -155,6 +156,10 @@ export default function NotificationsView() {
         const seenBefore = () => readAcknowledgedAt();
         const failureCount = () =>
           attentionCount(feed(), selectedWorkspaceId());
+        const liveAttentionCount = () =>
+          !legacyNotifications() ? (liveAttentionBadgeCount() ?? 0) : 0;
+        const showLiveAttentionFallback = () =>
+          liveAttentionCount() > 0 && failureCount() === 0;
         const openFailures = createMemo(() => attentionEvents(feed()));
         const [acknowledgedNotice, setAcknowledgedNotice] = createSignal(false);
         const markAllRead = () => {
@@ -210,7 +215,7 @@ export default function NotificationsView() {
               <Match when={feed()}>
                 {(list) => (
                   <Show
-                    when={list().length > 0}
+                    when={list().length > 0 || showLiveAttentionFallback()}
                     fallback={
                       <EmptyState
                         icon={<Bell />}
@@ -225,22 +230,45 @@ export default function NotificationsView() {
                           {t("notif.attention", { n: failureCount() })}
                         </p>
                       </Show>
-                      <ul class="wc-notif-list">
-                        <For each={list()}>
-                          {(entry) => (
-                            <NotificationRow
-                              entry={entry}
-                              serviceName={serviceNameFor(entry.event)}
-                              workspaceName={workspaceNameFor(entry)}
-                              showWorkspace={multipleWorkspaces()}
-                              attention={
-                                openFailures().has(entry.event) &&
-                                !isNotificationAcknowledged(entry, seenBefore())
-                              }
-                            />
-                          )}
-                        </For>
-                      </ul>
+                      <Show when={showLiveAttentionFallback()}>
+                        <section
+                          class="wc-notif-live-fallback"
+                          data-testid="notif-live-attention-fallback"
+                        >
+                          <p class="wc-notif-summary">
+                            <AlertTriangle aria-hidden="true" />
+                            {t("notif.liveAttention.title", {
+                              n: liveAttentionCount(),
+                            })}
+                          </p>
+                          <p class="wc-notif-live-body">
+                            {t("notif.liveAttention.body")}
+                          </p>
+                          <div>
+                            <Button href="/" variant="secondary">
+                              {t("notif.liveAttention.cta")}
+                            </Button>
+                          </div>
+                        </section>
+                      </Show>
+                      <Show when={list().length > 0}>
+                        <ul class="wc-notif-list">
+                          <For each={list()}>
+                            {(entry) => (
+                              <NotificationRow
+                                entry={entry}
+                                serviceName={serviceNameFor(entry.event)}
+                                workspaceName={workspaceNameFor(entry)}
+                                showWorkspace={multipleWorkspaces()}
+                                attention={
+                                  openFailures().has(entry.event) &&
+                                  !isNotificationAcknowledged(entry, seenBefore())
+                                }
+                              />
+                            )}
+                          </For>
+                        </ul>
+                      </Show>
                     </div>
                   </Show>
                 )}

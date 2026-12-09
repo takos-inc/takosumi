@@ -974,12 +974,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         }
 
         await page.goto(url);
-        if (entry === "Store") {
-          await page.getByRole("button", { name: "Set up another app", exact: true }).click();
-          await expect(installSheet(page)).toBeVisible();
-        } else {
-          await openInstallSheet(page);
-        }
+        await openInstallSheet(page);
         expect(keys[submissions]).not.toBe(keys[0]);
         expect(acceptedIds[2]).not.toBe(acceptedIds[0]);
         expect(refs[submissions]).toBe(entry === "Store" ? newCommit : sourceCommit);
@@ -2890,7 +2885,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations.filter((m) => m === `DELETE /api/v1/install-plans/${attemptId}`)).toHaveLength(1);
       expect(f.mutations.filter((m) => m === attemptPost)).toHaveLength(1);
     });
-    test("the exact Store listing offers a saved install without opening or creating it automatically", async ({ page }) => {
+    test("opening a Store listing stays read-only with no localStorage ghost receipts while explicit ?installPlan= deep links reopen read-only", async ({ page }) => {
       const module = "deploy/service";
       const git = "https://github.com/example/cloudflare-service.git";
       const store = "https://store.example.test";
@@ -2909,85 +2904,45 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         url.searchParams.get("projection") === "installed", (route) => route.fulfill({
         json: { projection: "installed", installedApps: [], complete: true },
       }));
-      for (const id of ["tako/service", "other/service"]) {
-        const detail = `${store}/tcs/v2/listings/${id}`;
-        await page.route(`${detail}/reviews**`, (route) => route.fulfill({ json: { items: [] } }));
-        await page.route(detail, (route) => route.fulfill({ json: {
-          id, source: { git, path: module }, name: { en: "Store service" }, createdAt: now, updatedAt: now,
-        } }));
-      }
-      const href = (listingId: string, ref = sourceCommit) => `/new?${new URLSearchParams({
-        tcsBase: store, tcsListing: listingId, git, path: module, ref,
+      const detail = `${store}/tcs/v2/listings/tako/service`;
+      await page.route(`${detail}/reviews**`, (route) => route.fulfill({ json: { items: [] } }));
+      await page.route(detail, (route) => route.fulfill({ json: {
+        id: "tako/service", source: { git, path: module }, name: { en: "Store service" }, createdAt: now, updatedAt: now,
+      } }));
+
+      const href = `/new?${new URLSearchParams({
+        tcsBase: store, tcsListing: "tako/service", git, path: module, ref: sourceCommit,
       })}`;
-      const resume = page.getByRole("link", { name: "Resume installation", exact: true });
-      await page.goto(href("tako/service"));
+      await page.goto("/new");
+      await page.getByRole("button", { name: "Get Store service", exact: true }).click();
+      await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
+      expect(new URL(page.url()).searchParams.has("installPlan")).toBe(false);
+      expect(f.mutations).toEqual([]);
+
+      await page.goto(href);
       await expect(await openInstallSheet(page)).toHaveAttribute("data-install-state", "connections");
-      const attemptId = new URL(page.url()).searchParams.get("installPlan");
+      const attemptUrl = page.url();
+      const attemptId = new URL(attemptUrl).searchParams.get("installPlan");
+      expect(attemptId).toBeTruthy();
       const mutations = [...f.mutations];
+      expect(await page.evaluate(() =>
+        Object.keys(localStorage).filter((key) => key.startsWith("takosumi.store-install")))).toEqual([]);
 
       await page.goto("/new");
-      await page.getByRole("button", { name: "Check status: Store service", exact: true }).click();
-      await expect(page).toHaveURL((url) => url.searchParams.get("installPlan") === attemptId);
-      expect(f.mutations).toEqual(mutations);
+      await expect(page.getByRole("button", { name: "Get Store service", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Check status: Store service", exact: true })).toHaveCount(0);
 
-      await page.goto(href("other/service"));
+      await page.goto(href);
       await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
-      await expect(resume).toHaveCount(0);
-      await page.goto(href("tako/service", "fedcba9876543210fedcba9876543210fedcba98"));
-      await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
-      await expect(resume).toHaveCount(0);
-
-      await page.goto(href("tako/service"));
-      await expect(resume).toBeVisible();
       expect(new URL(page.url()).searchParams.has("installPlan")).toBe(false);
       expect(f.mutations).toEqual(mutations);
-      await resume.click();
+
+      // Explicit ?installPlan= deep links still reopen honestly (GET-only).
+      await page.goto(attemptUrl);
       await expect(installSheet(page)).toHaveAttribute("data-install-state", "connections");
       expect(new URL(page.url()).searchParams.get("installPlan")).toBe(attemptId);
       expect(f.mutations).toEqual(mutations);
-
-      await page.goto(href("tako/service"));
-      await expect(resume).toBeVisible();
-      await page.getByRole("button", { name: "Set up another app", exact: true }).click();
-      await expect(installSheet(page)).toHaveAttribute("data-install-state", "connections");
-      const secondId = new URL(page.url()).searchParams.get("installPlan");
-      expect(secondId).not.toBe(attemptId);
-
-      await page.goto("/new");
-      await page.getByRole("button", { name: "Check status: Store service", exact: true }).click();
-      const storeChoices = page.getByTestId("store-attempt-choices").getByRole("link");
-      await expect(storeChoices).toHaveCount(2);
-      expect(await storeChoices.evaluateAll((links) => links.map((link) =>
-        new URL((link as HTMLAnchorElement).href).searchParams.get("installPlan")))).toEqual([secondId, attemptId]);
-      expect(new URL(page.url()).searchParams.has("installPlan")).toBe(false);
-      expect(f.mutations.filter((entry) => entry === attemptPost)).toHaveLength(2);
-
-      const choices = page.getByRole("link", { name: /^Resume installation/u });
-      const resumeIds = () => choices.evaluateAll((links) => links.map((link) =>
-        new URL((link as HTMLAnchorElement).href).searchParams.get("installPlan")));
-      const expectChoices = async (ids: readonly (string | null)[]) => {
-        await expect(choices).toHaveCount(ids.length);
-        expect(await resumeIds()).toEqual(ids);
-      };
-      await page.goto(href("tako/service"));
-      await expectChoices([secondId, attemptId]);
-      expect(await choices.first().innerText()).not.toBe(await choices.last().innerText());
-
-      let status: number | undefined = 503;
-      await page.route(`**/api/v1/install-plans/${attemptId}`, (route) => status === undefined ? route.fallback() :
-        route.fulfill({ status, json: { error: { code: status === 404 ? "not_found" : "unavailable" } } }));
-      await page.reload();
-      await expectChoices([secondId]);
-      status = undefined;
-      await page.reload();
-      await expectChoices([secondId, attemptId]);
-      status = 404;
-      await page.reload();
-      await expectChoices([secondId]);
-      status = undefined;
-      await page.reload();
-      await expectChoices([secondId]);
-      expect(f.mutations.filter((entry) => entry === attemptPost)).toHaveLength(2);
+      expect(f.mutations.filter((entry) => entry === attemptPost)).toHaveLength(1);
       expect(f.mutations.some((entry) => entry.endsWith("/apply"))).toBe(false);
     });
     test("an expired attempt says so and starts over", async ({ page }) => {

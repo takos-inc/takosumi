@@ -128,11 +128,9 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
   test.describe("Store installed apps", () => {
     test.skip(mode !== "portable", "deterministic installed app identity fixture; not production evidence");
 
-    test("a completed installed projection supersedes a retained Store attempt locator", async ({ page }) => {
+    test("legacy localStorage Store attempt receipts are cleared and never hijack Store cards", async ({ page }) => {
       const installed = app("cap_repository_office", "office-personal");
       const f = await fixture(page, [installed]);
-      // This browser job downloads the built dashboard and installs root
-      // dependencies only. Seed the browser's local fixture from Node.
       const storedSelection = JSON.stringify([
         ["sub_portable_e2e", "sub_portable_e2e", "ws_alpha"],
         "https://store.example.test", listing.id, normalizeInstallConfigSourceUrl(repository), modulePath, "",
@@ -154,7 +152,9 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       } }));
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
-      await expect(card.getByRole("button", { name: "状況を見る: 共有オフィス" })).toBeVisible();
+      await expect(card.getByRole("button", { name: "入手: 共有オフィス" })).toBeVisible();
+      await expect(card.getByRole("button", { name: "状況を見る: 共有オフィス" })).toHaveCount(0);
+      expect(await page.evaluate((key) => localStorage.getItem(key), receiptKey)).toBeNull();
       projected = true;
       await page.reload();
       await expect(card.getByRole("button", { name: "管理: 共有オフィス" })).toBeVisible();
@@ -268,7 +268,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(h.errors).toEqual([]);
     });
 
-    test("a Store card opens details or prepares one install with Get", async ({ page }) => {
+    test("a Store card and Get both open the read-only detail page before starting one install", async ({ page }) => {
       await page.setViewportSize({ width: 375, height: 812 });
       const h = await fixture(page, []);
       await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,
@@ -285,14 +285,21 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const get = page.getByRole("button", { name: "入手: 共有オフィス", exact: true });
       await expect(get).toBeVisible();
       await get.click();
+      await expect(manualSetup).toBeEnabled();
+      expect(new URL(page.url()).searchParams.has("installPlan")).toBe(false);
+      expect(h.mutations).toEqual([]);
+
+      await manualSetup.click();
       await expect(page).toHaveURL((url) => Boolean(url.searchParams.get("installPlan")));
       expect(h.attempts.log.creates).toHaveLength(1);
       expect(h.mutations.some((path) => /\/(apply|approve)$/u.test(path))).toBe(false);
 
       await page.goto(detailUrl);
       await expect(page.getByRole("heading", { level: 1 })).toHaveText("共有オフィス");
+      await expect(manualSetup).toBeEnabled();
       await page.goto("/new");
-      await expect(page.getByRole("button", { name: "状況を見る: 共有オフィス", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "入手: 共有オフィス", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "状況を見る: 共有オフィス", exact: true })).toHaveCount(0);
       expect(h.attempts.log.creates).toHaveLength(1);
       expect(h.mutations.some((path) => /\/(apply|approve)$/u.test(path))).toBe(false);
       expect(h.errors).toEqual([]);

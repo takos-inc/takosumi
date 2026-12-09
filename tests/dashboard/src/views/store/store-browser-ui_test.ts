@@ -120,7 +120,8 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('get: { ja: "入手", en: "Get" }');
     expect(storeBrowserSource).toContain("const storeCardAction = (listing: AggregatedTcsListing)");
     expect(storeBrowserSource).toContain("if (!listing.source.path || props.installedAppsComplete !== true)");
-    expect(storeBrowserSource).toContain("props.hasStoreReceipt?.(listing)");
+    expect(storeBrowserSource).not.toContain("hasStoreReceipt");
+    expect(storeBrowserSource).not.toContain("checkAttempt");
     expect(storeBrowserSource).toContain("return getButton(listing);");
     expect(storeBrowserSource).toContain("when={!props.onSelectListing}");
     expect(storeBrowserSource).toContain("<div class=\"tcs-card-actions\">{installButton(listing)}</div>");

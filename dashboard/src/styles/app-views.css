@@ -100,13 +100,7 @@
   min-height: 100vh; /* fallback for browsers without dvh */
   min-height: 100dvh;
   padding: clamp(var(--tg-s-4), 4vw, var(--tg-s-8));
-  background:
-    radial-gradient(
-      circle at 16% 0%,
-      color-mix(in srgb, var(--tg-accent) 14%, transparent),
-      transparent 28rem
-    ),
-    var(--tg-bg);
+  background: var(--tg-bg);
   color: var(--tg-fg);
 }
 .legal-card {
@@ -115,8 +109,8 @@
   padding: clamp(var(--tg-s-4), 4vw, var(--tg-s-7));
   border: 1px solid var(--tg-line);
   border-radius: var(--tg-r-lg);
-  background: color-mix(in srgb, var(--tg-bg-elev) 94%, transparent);
-  box-shadow: var(--tg-shadow-lg);
+  background: var(--tg-bg-elev);
+  box-shadow: var(--tg-card-inset);
 }
 .legal-header {
   display: flex;
@@ -376,9 +370,9 @@
   overflow-wrap: anywhere;
   font-family: var(--tg-font-display);
   font-size: var(--tg-page-heading);
-  line-height: 1.2;
+  line-height: 1.18;
   font-weight: 680;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.025em;
   color: var(--tg-fg);
 }
 .av-home-browse {
@@ -386,13 +380,14 @@
   align-items: center;
   gap: var(--tg-s-1);
   min-height: 44px;
-  padding-inline: var(--tg-s-2);
+  padding-inline: var(--tg-s-3);
   border-radius: var(--tg-r-md);
   color: var(--tg-fg);
   font-size: var(--tg-fs-sm);
   font-weight: 600;
   white-space: nowrap;
   text-decoration: none;
+  transition: background var(--tg-dur) var(--tg-ease);
 }
 .av-home-browse:active {
   background: var(--tg-bg-hi);
@@ -403,7 +398,8 @@
 }
 @media (hover: hover) {
   .av-home-browse:hover { background: var(--tg-bg-subtle); }
-  .av-tile:hover .av-tile-name { text-decoration: underline; text-underline-offset: 0.18em; }
+  .av-tile:hover { background: var(--tg-line-subtle); }
+  .av-tile:hover .av-tile-icon:not(.av-tile-icon-image) { box-shadow: var(--tg-tile-shadow-hover); }
 }
 @media (max-width: 360px) {
   .av-section-head h1 { font-size: var(--tg-fs-xl); }
@@ -463,19 +459,24 @@
 .av-search-empty-wrap .av-search-empty {
   margin-block: 0;
 }
+/* A calm app-launcher grid: each app is one crisp icon tile (icon + name) with
+   a quiet semantic state dot/caption underneath. Keep --home-column-min in px
+   or % because HomeAppGrid measures it to sync virtual rows and CSS columns. */
 .av-launcher {
+  --home-column-min: 160px;
   list-style: none;
   margin: 0;
-  padding: var(--tg-s-2) 0 0;
+  padding: var(--tg-s-1) 0 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
-  gap: var(--tg-s-6) var(--tg-s-4);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--home-column-min)), 1fr));
+  gap: var(--tg-s-4);
   justify-items: center;
 }
 .av-launcher > li {
   display: flex;
   justify-content: center;
   width: 100%;
+  min-width: 0;
 }
 .av-tile-wrap {
   position: relative;
@@ -483,16 +484,23 @@
   flex-direction: column;
   align-items: center;
   width: 100%;
-  max-width: 152px;
+  max-width: 180px;
+  min-width: 0;
+  gap: var(--tg-s-1);
+  height: 100%;
 }
 .av-tile {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   align-items: center;
-  gap: var(--tg-s-3);
+  justify-content: flex-start;
+  gap: var(--tg-s-2);
   width: 100%;
-  max-width: 152px;
-  padding: var(--tg-s-2);
+  max-width: 180px;
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--tg-s-3) var(--tg-s-2) var(--tg-s-2);
   border: 0;
   border-radius: var(--tg-r-lg);
   background: transparent;
@@ -501,10 +509,11 @@
   font-size: inherit;
   text-align: center;
   cursor: pointer;
+  transition: background var(--tg-dur) var(--tg-ease);
   -webkit-touch-callout: none;
 }
 .av-tile:active {
-  opacity: 0.8;
+  opacity: 0.85;
 }
 .av-tile:focus-visible {
   outline: none;
@@ -522,7 +531,7 @@
   border: 1px solid var(--tg-line);
   border-radius: var(--tg-r-md);
   background: var(--tg-bg-elev);
-  box-shadow: var(--tg-shadow-popover, 0 8px 24px rgba(0, 0, 0, 0.18));
+  box-shadow: var(--tg-shadow-md);
 }
 .av-tile-context-action {
   display: flex;
@@ -535,37 +544,45 @@
   font: inherit;
   text-decoration: none;
   white-space: nowrap;
+  transition: background var(--tg-dur) var(--tg-ease);
 }
 .av-tile-context-action:hover,
 .av-tile-context-action:focus-visible {
   outline: none;
   background: var(--tg-bg-subtle);
 }
-/* App icon face: a calm rounded square. A declared image fills it; a declared
- * emoji sits on it; an app with no declared icon shows its initials on a
- * kind-tinted monogram tile — distinct by name and by kind, never a wall of
- * identical boxes. Separation is a hairline, not a glossy cast shadow. */
+/* App icon face: a crisp rounded square with tactile hairline + specular top edge. */
+.av-tile-face,
+.av-tile-skel {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 4rem;
+  height: 4rem;
+}
 .av-tile-icon {
   position: relative;
   flex: none;
   display: grid;
   place-items: center;
-  width: 100%;
+  width: 4rem;
+  height: 4rem;
   aspect-ratio: 1 / 1;
   border-radius: var(--tg-r-xl);
   background: var(--tg-tile-face);
   color: var(--tg-fg-muted);
   box-shadow: var(--tg-tile-shadow);
+  transition: box-shadow var(--tg-dur) var(--tg-ease);
 }
 .av-tile-icon svg {
-  width: 40px;
-  height: 40px;
-  stroke-width: 1.9;
+  width: 34px;
+  height: 34px;
+  stroke-width: 1.85;
 }
 .av-tile-mono {
   font-family: var(--tg-font-display);
   font-weight: 700;
-  font-size: 1.7rem;
+  font-size: 1.5rem;
   letter-spacing: -0.03em;
 }
 .av-tile-k-worker {
@@ -588,40 +605,40 @@
   color: var(--tg-k-default-fg);
   box-shadow: var(--tg-tile-shadow);
 }
-.av-tile-face {
-  position: relative;
-  display: block;
-  width: 100%;
-}
-/* An app that cannot be opened yet (installing, never applied, failed, being
- * removed, stopped) keeps its tile, quieter; its tap opens the app page. */
+/* An app that cannot be opened yet keeps its tile, quieter; its tap opens the app page. */
 .av-tile-waiting .av-tile-icon {
   opacity: 0.5;
 }
 .av-tile-waiting .av-tile-name {
   color: var(--tg-fg-muted);
 }
+.av-tile-label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+}
 .av-tile-name {
-  max-width: 100%;
-  font-size: var(--tg-fs-sm);
-  font-weight: 620;
-  letter-spacing: -0.01em;
-  line-height: 1.3;
-  color: var(--tg-fg);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--tg-fs-sm);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.28;
+  color: var(--tg-fg);
+  white-space: normal;
+  text-overflow: unset;
   overflow: hidden;
   overflow-wrap: anywhere;
-}
-.av-tile-label {
-  display: grid;
-  gap: var(--tg-s-1);
-  min-width: 0;
-  width: 100%;
+  text-align: center;
 }
 .av-tile-skel {
-  width: 100%;
   aspect-ratio: 1 / 1;
   border-radius: var(--tg-r-xl);
 }
@@ -639,7 +656,7 @@
   border-radius: inherit;
 }
 .av-tile-emoji {
-  font-size: 42px;
+  font-size: 36px;
   line-height: 1;
 }
 
@@ -731,6 +748,7 @@
 .av-service-row-time {
   color: var(--tg-fg-subtle);
   font-size: var(--tg-fs-xs);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .av-service-row-chevron {
@@ -813,6 +831,7 @@
 .av-run-history-time {
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -962,6 +981,7 @@
 .wa-usage-amount {
   font-size: var(--tg-fs-lg);
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   color: var(--tg-fg);
 }
 
@@ -988,27 +1008,42 @@
   font-size: var(--tg-fs-sm);
 }
 
-/* Launcher tile captions under the name: the state in a word (要対応,
- * 更新あり, インストール中, …) and who shared the app. Up to two lines each, so
- * a phone-width tile does not cut a state word off. */
+/* Launcher tile captions under the name: a quiet semantic dot + single-line state. */
 .av-tile-captions {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 1px;
+  width: 100%;
   max-width: 100%;
-  margin-top: calc(-1 * var(--tg-s-2));
+  min-width: 0;
+  margin-top: 0;
 }
 .av-tile-state {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  display: block;
+  width: 100%;
   max-width: 100%;
+  min-width: 0;
   font-size: var(--tg-fs-xs);
+  font-weight: 500;
   line-height: 1.3;
   color: var(--tg-fg-subtle);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: center;
   overflow: hidden;
-  overflow-wrap: anywhere;
+}
+.av-tile-state-info::before,
+.av-tile-state-warn::before,
+.av-tile-state-alert::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--tg-r-full);
+  background: currentColor;
+  margin-inline-end: 5px;
+  vertical-align: 1px;
 }
 .av-tile-state-info {
   color: var(--tg-info);
@@ -1018,6 +1053,7 @@
 }
 .av-tile-state-alert {
   color: var(--tg-danger-text);
+  font-weight: 600;
 }
 
 /* Detail header: instance name as a muted secondary next to the store display
@@ -1080,102 +1116,7 @@
   }
 }
 
-/* A phone-style app launchpad. Keep the min track token in px or % because
-   HomeAppGrid measures it to keep virtual rows and CSS columns in sync. */
-.av-launcher {
-  --home-column-min: 160px;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--home-column-min)), 1fr));
-  gap: var(--tg-s-4);
-  justify-items: center;
-}
-.av-tile-face, .av-tile-skel {
-  display: grid;
-  place-items: center;
-  width: 4rem;
-  height: 4rem;
-}
-.av-launcher > li {
-  display: flex;
-  justify-content: center;
-  width: 100%;
-  min-width: 0;
-}
-.av-tile-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 100%;
-  max-width: 180px;
-  min-width: 0;
-  gap: var(--tg-s-1);
-  height: 100%;
-}
-.av-tile {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-start;
-  width: 100%;
-  max-width: 180px;
-  min-width: 0;
-  min-height: 44px;
-  gap: var(--tg-s-1);
-  padding: var(--tg-s-3) var(--tg-s-1) var(--tg-s-1);
-  text-align: center;
-}
-.av-tile:focus-visible .av-tile-icon {
-  outline: 2px solid var(--tg-accent);
-  outline-offset: 3px;
-}
-.av-tile-icon {
-  width: 4rem;
-  height: 4rem;
-  aspect-ratio: 1 / 1;
-  border-radius: var(--tg-r-xl);
-}
-.av-tile-label {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: center;
-  gap: 2px;
-  width: 100%;
-  min-width: 0;
-}
-.av-tile-name {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  font-size: var(--tg-fs-sm);
-  line-height: 1.25;
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  white-space: normal;
-  text-overflow: unset;
-  overflow-wrap: anywhere;
-  text-align: center;
-}
-.av-tile-captions {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  margin-top: 0;
-}
-.av-tile-state {
-  -webkit-line-clamp: 1;
-  display: block;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  text-align: center;
-  overflow: hidden;
-}
+/* Virtualized home grid container + manage toolbar (merged with primary launcher rules above). */
 .av-tile-name-skel {
   width: 72%;
   height: 0.9rem;
@@ -1211,6 +1152,9 @@
   font-size: var(--tg-fs-sm);
   font-weight: 600;
   cursor: pointer;
+  transition:
+    background var(--tg-dur) var(--tg-ease),
+    border-color var(--tg-dur) var(--tg-ease);
 }
 .av-home-manage-toggle[aria-pressed="true"] {
   border-color: var(--tg-accent);

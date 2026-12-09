@@ -76,6 +76,7 @@
   gap: var(--tg-s-1) var(--tg-s-3);
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
+  font-variant-numeric: tabular-nums;
 }
 .acct-person-email {
   overflow-wrap: anywhere;
@@ -308,6 +309,9 @@
   text-align: start;
   text-decoration: none;
   cursor: pointer;
+  transition:
+    background var(--tg-dur) var(--tg-ease),
+    color var(--tg-dur) var(--tg-ease);
 }
 .tg-settings-link:hover,
 .tg-settings-link:focus-visible {
