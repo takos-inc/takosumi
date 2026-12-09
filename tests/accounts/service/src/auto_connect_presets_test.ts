@@ -73,16 +73,23 @@ async function createEs256Signer() {
     );
     expect(valid).toBe(true);
     return {
-      header: JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedHeader))) as Record<string, unknown>,
-      claims: JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedClaims))) as Record<string, unknown>,
+      header: JSON.parse(
+        new TextDecoder().decode(decodeBase64Url(encodedHeader)),
+      ) as Record<string, unknown>,
+      claims: JSON.parse(
+        new TextDecoder().decode(decodeBase64Url(encodedClaims)),
+      ) as Record<string, unknown>,
     };
   };
   return { keyId, issueFederatedAssertion, verifyJwt };
 }
 
-async function createHarness(options: {
-  readonly store: InMemoryAccountsStore | D1AccountsStore;
+async function buildOperations(options: {
   readonly presetsJson: string;
+  readonly controlStore?: InMemoryOpenTofuControlStore;
+  readonly allowedProviders?: readonly string[];
+  readonly maxConnections?: number;
+  readonly currentConnections?: number;
 }) {
   const presets = parseTakoformV1PresetHosts(options.presetsJson);
   const directLogin = createTakoformV1DirectLoginService({
@@ -93,7 +100,7 @@ async function createHarness(options: {
   const recipeById = new Map(
     REFERENCE_CREDENTIAL_RECIPES.map((recipe) => [recipe.id, recipe]),
   );
-  const controlStore = new InMemoryOpenTofuControlStore();
+  const controlStore = options.controlStore ?? new InMemoryOpenTofuControlStore();
   const secretCrypto = new PartitionedSecretBoundaryCrypto({
     globalPassphrase: TEST_STATE_SECRET,
   });
@@ -116,6 +123,24 @@ async function createHarness(options: {
   const baseOperations = service.operations as unknown as ControlPlaneOperations;
   const operations: ControlPlaneOperations = {
     ...baseOperations,
+    ...(options.allowedProviders !== undefined
+      ? { allowedProviders: options.allowedProviders }
+      : {}),
+    ...(options.maxConnections !== undefined
+      ? {
+          getRunQuotaStatus: async () => ({
+            active: 0,
+            usedToday: 0,
+            usedMonth: 0,
+            resources: {
+              capsules: 0,
+              sources: 0,
+              connections: options.currentConnections ?? 0,
+              maxConnections: options.maxConnections,
+            },
+          }),
+        }
+      : {}),
     testConnection: async (id) => {
       const conn = await controlStore.getConnection(id);
       if (conn) {
@@ -133,13 +158,32 @@ async function createHarness(options: {
       };
     },
   };
+  return { operations, vault, controlStore };
+}
 
-  const subject = "tsub_autoconnect_alice";
-  const sessionId = "sess_autoconnect_alice";
+async function createHarness(options: {
+  readonly store: InMemoryAccountsStore | D1AccountsStore;
+  readonly presetsJson: string;
+  readonly subject?: string;
+  readonly sessionId?: string;
+  readonly email?: string;
+  readonly allowedProviders?: readonly string[];
+  readonly maxConnections?: number;
+  readonly currentConnections?: number;
+}) {
+  const { operations, vault, controlStore } = await buildOperations({
+    presetsJson: options.presetsJson,
+    allowedProviders: options.allowedProviders,
+    maxConnections: options.maxConnections,
+    currentConnections: options.currentConnections,
+  });
+
+  const subject = options.subject ?? "tsub_autoconnect_alice";
+  const sessionId = options.sessionId ?? "sess_autoconnect_alice";
   const now = Date.now();
   await options.store.saveAccount({
     subject,
-    email: "alice@example.test",
+    email: options.email ?? "alice@example.test",
     emailVerified: true,
     createdAt: now,
     updatedAt: now,
@@ -151,7 +195,7 @@ async function createHarness(options: {
     expiresAt: now + 300_000,
   });
 
-  return { subject, sessionId, operations, vault };
+  return { subject, sessionId, operations, vault, controlStore };
 }
 
 describe("Operator preset autoConnect federated login hook", () => {
@@ -239,7 +283,6 @@ describe("Operator preset autoConnect federated login hook", () => {
       const p1 = callControl("/api/v1/connections");
       const p2 = callControl("/api/v1/provider-connections");
       const p3 = callControl("/api/v1/dashboard/bootstrap");
-      // Allow microtasks to enter single-flight before releasing the remote response.
       await new Promise((resolve) => setTimeout(resolve, 25));
       releaseFirstFetch();
 
@@ -354,119 +397,427 @@ describe("Operator preset autoConnect federated login hook", () => {
     }
   });
 
-  test("fails soft on missing signing key, remote 500, redirect, timeout, and scoped credentials", async () => {
+  test("[P0-1] durable D1 atomic claim prevents duplicate federated logins across racing isolates and sweeps expired claims", async () => {
+    const sharedD1 = new SqliteFakeD1();
+    const sharedControlStore = new InMemoryOpenTofuControlStore();
+    const storeIsolateA = new D1AccountsStore(sharedD1);
+    const storeIsolateB = new D1AccountsStore(sharedD1);
+
+    const presetsJson = JSON.stringify([
+      {
+        id: "hosted-default",
+        label: "Hosted Default Host",
+        endpoint: PRESET_HOST,
+        autoConnect: true,
+      },
+    ]);
+    // Two independent operations facades simulate two separate Cloudflare Workers isolates.
+    const isoA = await buildOperations({
+      presetsJson,
+      controlStore: sharedControlStore,
+    });
+    const isoB = await buildOperations({
+      presetsJson,
+      controlStore: sharedControlStore,
+    });
+
+    const subject = "tsub_cross_isolate";
+    const sessionId = "sess_cross_isolate";
+    const now = Date.now();
+    await storeIsolateA.saveAccount({
+      subject,
+      email: "race@example.test",
+      emailVerified: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await storeIsolateA.saveAccountSession({
+      sessionId,
+      subject,
+      createdAt: now,
+      expiresAt: now + 300_000,
+    });
+
+    const signer = await createEs256Signer();
+    let remoteCalls = 0;
+    let releaseFetch!: () => void;
+    const fetchGate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    const federatedLoginFetch: typeof fetch = async () => {
+      remoteCalls += 1;
+      await fetchGate;
+      return new Response(
+        JSON.stringify({
+          credential: { scheme: "Bearer", token: "tf1_cross_isolate_tok" },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const reqA = handleControlRoute({
+      request: new Request(`${ISSUER}/api/v1/connections`, {
+        method: "GET",
+        headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
+      }),
+      url: new URL(`${ISSUER}/api/v1/connections`),
+      store: storeIsolateA,
+      issuer: ISSUER,
+      operations: isoA.operations,
+      issueFederatedAssertion: signer.issueFederatedAssertion,
+      federatedLoginFetch,
+    });
+    const reqB = handleControlRoute({
+      request: new Request(`${ISSUER}/api/v1/dashboard/bootstrap`, {
+        method: "GET",
+        headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
+      }),
+      url: new URL(`${ISSUER}/api/v1/dashboard/bootstrap`),
+      store: storeIsolateB,
+      issuer: ISSUER,
+      operations: isoB.operations,
+      issueFederatedAssertion: signer.issueFederatedAssertion,
+      federatedLoginFetch,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    releaseFetch();
+    const [resA, resB] = await Promise.all([reqA, reqB]);
+    expect(resA?.status).toBe(200);
+    expect(resB?.status).toBe(200);
+
+    // Durable atomic claim ensures ONLY 1 isolate performed the federated POST
+    // and ONLY 1 personal connection exists in the shared store.
+    expect(remoteCalls).toBe(1);
+    const owned = await isoA.operations.connections.listOwnedConnections!(subject);
+    expect(owned?.filter((c) => c.status !== "revoked")).toHaveLength(1);
+
+    // Verify expired claims can be reclaimed atomically and swept by pruneConnectionOAuthAttempts.
+    const t0 = 1_700_000_000_000;
+    expect(
+      await storeIsolateA.claimAutoConnectPresetAttempt(subject, "sweep-preset", "claim-1", t0, 30_000),
+    ).toBe(true);
+    // Competing isolate rejected while TTL active.
+    expect(
+      await storeIsolateB.claimAutoConnectPresetAttempt(subject, "sweep-preset", "claim-2", t0 + 10_000, 30_000),
+    ).toBe(false);
+    // Competing isolate atomically takes over once TTL expires.
+    expect(
+      await storeIsolateB.claimAutoConnectPresetAttempt(subject, "sweep-preset", "claim-2", t0 + 30_000, 30_000),
+    ).toBe(true);
+    // Prune sweep reaps expired entries cleanly.
+    const swept = await storeIsolateA.pruneAutoConnectPresetAttempts({
+      now: t0 + 60_000,
+    });
+    expect(swept.deleted).toBe(1);
+  });
+
+  test("[P1-1] omits allowance in federated login POST when defaultAllowanceLimit is absent and trims account email", async () => {
     const store = new InMemoryAccountsStore();
-    const { subject, sessionId, operations } = await createHarness({
+    const { sessionId, operations } = await createHarness({
       store,
+      email: "  spaced.alice@example.test  ",
       presetsJson: JSON.stringify([
         {
-          id: "auto-default",
-          label: "Auto Host",
+          id: "window-only-preset",
+          label: "Default Free Host",
           endpoint: PRESET_HOST,
+          defaultAllowanceWindow: "utc-month",
           autoConnect: true,
         },
       ]),
     });
     const signer = await createEs256Signer();
 
-    let remoteCalls = 0;
-    const callList = (opts: {
-      readonly issueFederatedAssertion?: (
-        claims: Record<string, unknown>,
-      ) => Promise<string>;
-      readonly federatedLoginFetch?: typeof fetch;
-      readonly headers?: Record<string, string>;
-    }) =>
-      handleControlRoute({
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const res = await handleControlRoute({
+      request: new Request(`${ISSUER}/api/v1/connections`, {
+        method: "GET",
+        headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
+      }),
+      url: new URL(`${ISSUER}/api/v1/connections`),
+      store,
+      issuer: ISSUER,
+      operations,
+      issueFederatedAssertion: signer.issueFederatedAssertion,
+      federatedLoginFetch: async (_input, init) => {
+        seenBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            credential: { scheme: "Bearer", token: "tf1_no_allowance_tok" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    expect(res?.status).toBe(200);
+    expect(seenBodies).toHaveLength(1);
+    // Takoserver rejects `{ allowance: { window } }` without `limit`; omitting
+    // `allowance` lets the Host apply its own default free allowance.
+    expect("allowance" in seenBodies[0]!).toBe(false);
+    expect(seenBodies[0]!.label).toBe("Default Free Host");
+
+    const verified = await signer.verifyJwt(String(seenBodies[0]!.assertion));
+    expect(verified.claims.email).toBe("spaced.alice@example.test");
+  });
+
+  test("[P1-2] skips remote login when connection quota is full or provider is disallowed, and enforces 5-minute durable failure cooldown", async () => {
+    const signer = await createEs256Signer();
+    const presetsJson = JSON.stringify([
+      {
+        id: "auto-default",
+        label: "Auto Host",
+        endpoint: PRESET_HOST,
+        autoConnect: true,
+      },
+    ]);
+
+    // 1. Quota-full account -> 0 remote fetches.
+    {
+      const store = new InMemoryAccountsStore();
+      const { sessionId, operations } = await createHarness({
+        store,
+        presetsJson,
+        currentConnections: 5,
+        maxConnections: 5,
+      });
+      let calls = 0;
+      const res = await handleControlRoute({
         request: new Request(`${ISSUER}/api/v1/connections`, {
           method: "GET",
-          headers: opts.headers ?? {
-            cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}`,
-          },
+          headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
         }),
         url: new URL(`${ISSUER}/api/v1/connections`),
         store,
         issuer: ISSUER,
         operations,
-        ...(opts.issueFederatedAssertion
-          ? { issueFederatedAssertion: opts.issueFederatedAssertion }
-          : {}),
-        ...(opts.federatedLoginFetch
-          ? { federatedLoginFetch: opts.federatedLoginFetch }
-          : {}),
+        issueFederatedAssertion: signer.issueFederatedAssertion,
+        federatedLoginFetch: async () => {
+          calls += 1;
+          return new Response(JSON.stringify({ token: "should_not_mint" }), { status: 200 });
+        },
       });
+      expect(res?.status).toBe(200);
+      expect(calls).toBe(0);
+    }
 
-    // 1. Missing signing key (e.g. self-host): returns 200 with 0 outbound calls.
-    const noKeyRes = await callList({
-      federatedLoginFetch: async () => {
-        remoteCalls += 1;
-        return new Response("{}", { status: 200 });
-      },
-    });
-    expect(noKeyRes?.status).toBe(200);
-    expect(remoteCalls).toBe(0);
+    // 2. Disallowed provider via TAKOSUMI_ALLOWED_PROVIDERS -> 0 remote fetches.
+    {
+      const store = new InMemoryAccountsStore();
+      const { sessionId, operations } = await createHarness({
+        store,
+        presetsJson,
+        allowedProviders: ["registry.opentofu.org/cloudflare/cloudflare"],
+      });
+      let calls = 0;
+      const res = await handleControlRoute({
+        request: new Request(`${ISSUER}/api/v1/connections`, {
+          method: "GET",
+          headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
+        }),
+        url: new URL(`${ISSUER}/api/v1/connections`),
+        store,
+        issuer: ISSUER,
+        operations,
+        issueFederatedAssertion: signer.issueFederatedAssertion,
+        federatedLoginFetch: async () => {
+          calls += 1;
+          return new Response(JSON.stringify({ token: "should_not_mint" }), { status: 200 });
+        },
+      });
+      expect(res?.status).toBe(200);
+      expect(calls).toBe(0);
+    }
 
-    // 2. Remote 500 error: returns 200 with empty connections list.
-    const errRes = await callList({
-      issueFederatedAssertion: signer.issueFederatedAssertion,
-      federatedLoginFetch: async () => {
-        remoteCalls += 1;
-        return new Response("internal error", { status: 500 });
-      },
-    });
-    expect(errRes?.status).toBe(200);
-    expect(((await errRes!.json()) as { connections: unknown[] }).connections).toEqual([]);
-    expect(remoteCalls).toBe(1);
+    // 3. Failed remote fetch writes durable 5-minute cooldown across isolates so
+    //    subsequent /api/v1/dashboard/bootstrap calls fail fast with 0 remote fetches.
+    {
+      const sharedD1 = new SqliteFakeD1();
+      const storeA = new D1AccountsStore(sharedD1);
+      const storeB = new D1AccountsStore(sharedD1);
+      const isoA = await createHarness({ store: storeA, presetsJson });
+      const isoB = await buildOperations({ presetsJson, controlStore: isoA.controlStore });
 
-    // 3. Remote 302 redirect: rejected cleanly without following redirect.
-    const redirRes = await callList({
-      issueFederatedAssertion: signer.issueFederatedAssertion,
-      federatedLoginFetch: async () => {
-        remoteCalls += 1;
-        return new Response(null, {
-          status: 302,
-          headers: { location: "https://evil.example/steal" },
-        });
-      },
-    });
-    expect(redirRes?.status).toBe(200);
-    expect(((await redirRes!.json()) as { connections: unknown[] }).connections).toEqual([]);
-    expect(remoteCalls).toBe(2);
+      let calls = 0;
+      const failingFetch: typeof fetch = async () => {
+        calls += 1;
+        return new Response("upstream down", { status: 500 });
+      };
 
-    // 4. Remote network error / abort: fails soft with 200.
-    const netErrRes = await callList({
-      issueFederatedAssertion: signer.issueFederatedAssertion,
-      federatedLoginFetch: async () => {
-        remoteCalls += 1;
-        throw new DOMException("The operation was aborted.", "AbortError");
-      },
-    });
-    expect(netErrRes?.status).toBe(200);
-    expect(((await netErrRes!.json()) as { connections: unknown[] }).connections).toEqual([]);
-    expect(remoteCalls).toBe(3);
+      const first = await handleControlRoute({
+        request: new Request(`${ISSUER}/api/v1/connections`, {
+          method: "GET",
+          headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${isoA.sessionId}` },
+        }),
+        url: new URL(`${ISSUER}/api/v1/connections`),
+        store: storeA,
+        issuer: ISSUER,
+        operations: isoA.operations,
+        issueFederatedAssertion: signer.issueFederatedAssertion,
+        federatedLoginFetch: failingFetch,
+      });
+      expect(first?.status).toBe(200);
+      expect(calls).toBe(1);
 
-    // 5. Personal Access Token (non-session credential) does NOT trigger auto-connect.
-    const patSecret = "tkp_test_autoconnect_pat_secret";
-    await store.savePersonalAccessToken(patSecret, {
-      tokenId: "pat_autoconnect_1",
-      tokenPrefix: "tkp_test",
-      subject,
-      name: "ci-pat",
-      scopes: ["read"],
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 60_000,
-    });
-    const patRes = await callList({
-      headers: { authorization: `Bearer ${patSecret}` },
-      issueFederatedAssertion: signer.issueFederatedAssertion,
-      federatedLoginFetch: async () => {
-        remoteCalls += 1;
-        return new Response(JSON.stringify({ token: "should_not_run" }), {
-          status: 200,
-        });
+      // Immediate retry on a second isolate hitting /api/v1/dashboard/bootstrap
+      // is blocked by the durable 5-minute cooldown (0 additional remote calls).
+      const second = await handleControlRoute({
+        request: new Request(`${ISSUER}/api/v1/dashboard/bootstrap`, {
+          method: "GET",
+          headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${isoA.sessionId}` },
+        }),
+        url: new URL(`${ISSUER}/api/v1/dashboard/bootstrap`),
+        store: storeB,
+        issuer: ISSUER,
+        operations: isoB.operations,
+        issueFederatedAssertion: signer.issueFederatedAssertion,
+        federatedLoginFetch: failingFetch,
+      });
+      expect(second?.status).toBe(200);
+      expect(calls).toBe(1);
+
+      // Confirm cooldown still blocks 4m59s later, then clears at +5m01s.
+      const now = Date.now();
+      expect(
+        await storeB.claimAutoConnectPresetAttempt(
+          isoA.subject,
+          "auto-default",
+          "too-early",
+          now + 4 * 60_000,
+          30_000,
+        ),
+      ).toBe(false);
+      expect(
+        await storeB.claimAutoConnectPresetAttempt(
+          isoA.subject,
+          "auto-default",
+          "after-cooldown",
+          now + 5 * 60_000 + 1_000,
+          30_000,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  test("fails soft on missing signing key, 302 redirect, network abort, and scoped PAT credentials", async () => {
+    const signer = await createEs256Signer();
+    const presetsJson = JSON.stringify([
+      {
+        id: "auto-default",
+        label: "Auto Host",
+        endpoint: PRESET_HOST,
+        autoConnect: true,
       },
-    });
-    expect(patRes?.status).toBe(200);
-    expect(remoteCalls).toBe(3);
+    ]);
+
+    // 1. Missing signing key (self-host): 200 with 0 outbound calls.
+    {
+      const store = new InMemoryAccountsStore();
+      const { sessionId, operations } = await createHarness({ store, presetsJson });
+      let calls = 0;
+      const res = await handleControlRoute({
+        request: new Request(`${ISSUER}/api/v1/connections`, {
+          method: "GET",
+          headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
+        }),
+        url: new URL(`${ISSUER}/api/v1/connections`),
+        store,
+        issuer: ISSUER,
+        operations,
+        federatedLoginFetch: async () => {
+          calls += 1;
+          return new Response("{}", { status: 200 });
+        },
+      });
+      expect(res?.status).toBe(200);
+      expect(calls).toBe(0);
+    }
+
+    // 2. Remote 302 redirect: rejected cleanly without following redirect.
+    {
+      const store = new InMemoryAccountsStore();
+      const { sessionId, operations } = await createHarness({ store, presetsJson });
+      let calls = 0;
+      const res = await handleControlRoute({
+        request: new Request(`${ISSUER}/api/v1/connections`, {
+          method: "GET",
+          headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
+        }),
+        url: new URL(`${ISSUER}/api/v1/connections`),
+        store,
+        issuer: ISSUER,
+        operations,
+        issueFederatedAssertion: signer.issueFederatedAssertion,
+        federatedLoginFetch: async () => {
+          calls += 1;
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://evil.example/steal" },
+          });
+        },
+      });
+      expect(res?.status).toBe(200);
+      expect(((await res!.json()) as { connections: unknown[] }).connections).toEqual([]);
+      expect(calls).toBe(1);
+    }
+
+    // 3. Remote network error / abort: fails soft with 200.
+    {
+      const store = new InMemoryAccountsStore();
+      const { sessionId, operations } = await createHarness({ store, presetsJson });
+      let calls = 0;
+      const res = await handleControlRoute({
+        request: new Request(`${ISSUER}/api/v1/connections`, {
+          method: "GET",
+          headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
+        }),
+        url: new URL(`${ISSUER}/api/v1/connections`),
+        store,
+        issuer: ISSUER,
+        operations,
+        issueFederatedAssertion: signer.issueFederatedAssertion,
+        federatedLoginFetch: async () => {
+          calls += 1;
+          throw new DOMException("The operation was aborted.", "AbortError");
+        },
+      });
+      expect(res?.status).toBe(200);
+      expect(((await res!.json()) as { connections: unknown[] }).connections).toEqual([]);
+      expect(calls).toBe(1);
+    }
+
+    // 4. Personal Access Token (non-session credential) never triggers auto-connect.
+    {
+      const store = new InMemoryAccountsStore();
+      const { subject, operations } = await createHarness({ store, presetsJson });
+      const patSecret = "tkp_test_autoconnect_pat_secret";
+      await store.savePersonalAccessToken(patSecret, {
+        tokenId: "pat_autoconnect_1",
+        tokenPrefix: "tkp_test",
+        subject,
+        name: "ci-pat",
+        scopes: ["read"],
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      });
+      let calls = 0;
+      const res = await handleControlRoute({
+        request: new Request(`${ISSUER}/api/v1/connections`, {
+          method: "GET",
+          headers: { authorization: `Bearer ${patSecret}` },
+        }),
+        url: new URL(`${ISSUER}/api/v1/connections`),
+        store,
+        issuer: ISSUER,
+        operations,
+        issueFederatedAssertion: signer.issueFederatedAssertion,
+        federatedLoginFetch: async () => {
+          calls += 1;
+          return new Response(JSON.stringify({ token: "should_not_run" }), { status: 200 });
+        },
+      });
+      expect(res?.status).toBe(200);
+      expect(calls).toBe(0);
+    }
   });
 });

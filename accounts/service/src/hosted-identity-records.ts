@@ -38,6 +38,8 @@ import type {
 } from "./identity-state.ts";
 import { upstreamIdentityKey } from "./identity-state.ts";
 import {
+  autoConnectPresetAttemptBucket,
+  autoConnectPresetAttemptPurpose,
   connectionOAuthAttemptBucket,
   connectionReconnectIntentBucket,
   connectionReconnectIntentPurpose,
@@ -55,6 +57,7 @@ import { validReviewedRecoveryMutation, validReviewedRecoveryRecord } from "./re
 export interface IdentityRecordRepository {
   pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult>;
   pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult>;
+  pruneAutoConnectPresetAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult>;
   registerFinancialSourceRegistration(registration: import("./financial-source-contract.ts").FinancialSourceRegistration): Promise<boolean>;
   findFinancialSourceRegistration(registrationRef: string): Promise<import("./financial-source-contract.ts").FinancialSourceRegistration | undefined>;
   findFinancialSourceParent(scope: import("./identity-state.ts").FinancialSourceParentScope): Promise<import("./identity-state.ts").FinancialSourceParentHead | undefined>;
@@ -76,6 +79,13 @@ export interface IdentityRecordRepository {
   get<T>(bucket: string, key: string): Promise<T | undefined>;
   put(bucket: string, key: string, record: unknown): Promise<void>;
   create(bucket: string, key: string, record: unknown): Promise<boolean>;
+  claimTimedRecord(
+    bucket: string,
+    key: string,
+    purpose: string,
+    record: unknown,
+    now: number,
+  ): Promise<boolean>;
   consume<T>(
     bucket: string,
     key: string,
@@ -120,13 +130,17 @@ export class HostedIdentityRecords implements HostedIdentityStore {
   ) {}
   async pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
     const result = await this.repository.pruneConnectionOAuthAttempts(input);
-    // Keep expired/tombstoned reconnect intents bounded on the same scheduled sweep
-    // without disturbing OAuth attempt sweep counts or error semantics.
+    // Keep expired/tombstoned reconnect intents and auto-connect claims bounded
+    // on the same scheduled sweep without disturbing OAuth attempt sweep counts.
     await this.repository.pruneConnectionReconnectIntents(input).catch(() => undefined);
+    await this.repository.pruneAutoConnectPresetAttempts(input).catch(() => undefined);
     return result;
   }
   pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
     return this.repository.pruneConnectionReconnectIntents(input);
+  }
+  pruneAutoConnectPresetAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    return this.repository.pruneAutoConnectPresetAttempts(input);
   }
   async createConnectionOAuthAttempt(record: ConnectionOAuthAttemptRecord): Promise<boolean> {
     if (!await validConnectionOAuthAttempt(record)) return false;
@@ -223,6 +237,80 @@ export class HostedIdentityRecords implements HostedIdentityStore {
       actorAccountId: subject,
       presetId,
       dismissedAt: new Date(parsed).toISOString(),
+    });
+  }
+  async claimAutoConnectPresetAttempt(
+    subject: string,
+    presetId: string,
+    claimId: string,
+    now: number,
+    ttlMs: number,
+  ): Promise<boolean> {
+    if (
+      !boundedText(subject) ||
+      !boundedText(presetId) ||
+      !boundedText(claimId) ||
+      !Number.isSafeInteger(now) ||
+      now < 0 ||
+      !Number.isSafeInteger(ttlMs) ||
+      ttlMs <= 0
+    ) {
+      return false;
+    }
+    const key = await stableJsonDigest(["auto_connect_preset_attempt", subject, presetId]);
+    return this.repository.claimTimedRecord(
+      autoConnectPresetAttemptBucket,
+      key,
+      autoConnectPresetAttemptPurpose,
+      {
+        purpose: autoConnectPresetAttemptPurpose,
+        actorAccountId: subject,
+        presetId,
+        browserBindingHash: claimId,
+        state: "in_flight",
+        createdAt: now,
+        expiresAt: now + ttlMs,
+      },
+      now,
+    );
+  }
+  async releaseAutoConnectPresetAttempt(
+    subject: string,
+    presetId: string,
+    claimId: string,
+  ): Promise<void> {
+    if (!boundedText(subject) || !boundedText(presetId) || !boundedText(claimId)) {
+      return;
+    }
+    const key = await stableJsonDigest(["auto_connect_preset_attempt", subject, presetId]);
+    // Conditional delete: only releases if this claimId still owns the row.
+    await this.repository.consume(autoConnectPresetAttemptBucket, key, claimId, 0);
+  }
+  async markAutoConnectPresetCooldown(
+    subject: string,
+    presetId: string,
+    now: number,
+    cooldownMs: number,
+  ): Promise<void> {
+    if (
+      !boundedText(subject) ||
+      !boundedText(presetId) ||
+      !Number.isSafeInteger(now) ||
+      now < 0 ||
+      !Number.isSafeInteger(cooldownMs) ||
+      cooldownMs <= 0
+    ) {
+      return;
+    }
+    const key = await stableJsonDigest(["auto_connect_preset_attempt", subject, presetId]);
+    await this.repository.put(autoConnectPresetAttemptBucket, key, {
+      purpose: autoConnectPresetAttemptPurpose,
+      actorAccountId: subject,
+      presetId,
+      browserBindingHash: "__cooldown__",
+      state: "cooldown",
+      createdAt: now,
+      expiresAt: now + cooldownMs,
     });
   }
   async createConnectionReconnectIntent(record: ConnectionReconnectIntentRecord): Promise<boolean> {

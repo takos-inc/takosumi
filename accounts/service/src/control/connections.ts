@@ -1734,7 +1734,23 @@ const FEDERATED_AUTO_CONNECT_TIMEOUT_MS = 4_000;
 const FEDERATED_AUTO_CONNECT_MAX_RESPONSE_BYTES = 256 * 1024;
 const FEDERATED_AUTO_CONNECT_ASSERTION_TTL_SECONDS = 60;
 const FEDERATED_AUTO_CONNECT_OWNED_PAGE_LIMIT = 20;
-const autoConnectInflight = new Map<string, Promise<boolean>>();
+const FEDERATED_AUTO_CONNECT_CLAIM_TTL_MS = 30_000;
+const FEDERATED_AUTO_CONNECT_COOLDOWN_MS = 5 * 60_000;
+const autoConnectInflightByOperations = new WeakMap<
+  ControlPlaneOperations,
+  Map<string, Promise<boolean>>
+>();
+
+function autoConnectInflightMap(
+  operations: ControlPlaneOperations,
+): Map<string, Promise<boolean>> {
+  let map = autoConnectInflightByOperations.get(operations);
+  if (!map) {
+    map = new Map<string, Promise<boolean>>();
+    autoConnectInflightByOperations.set(operations, map);
+  }
+  return map;
+}
 
 function normalizedEndpointOrigin(raw: unknown): string | undefined {
   if (typeof raw !== "string" || !raw.trim()) return undefined;
@@ -1985,26 +2001,88 @@ export async function ensureAutoConnectedTakoformPresets(
       return false;
     }
 
+    // Respect operator provider allowlist before issuing any federated login.
+    if (
+      operations.allowedProviders !== undefined &&
+      !operations.allowedProviders.includes("*")
+    ) {
+      const recipeSources = Array.isArray(recipe.terraformSource)
+        ? recipe.terraformSource
+        : [providerSource];
+      const providerAllowed = recipeSources.some((source) =>
+        operations.allowedProviders!.some((allowed) =>
+          sameProviderSource(source, allowed),
+        ),
+      );
+      if (!providerAllowed) return false;
+    }
+
+    // Pre-check account connection quota before minting any remote session.
+    if (typeof operations.getRunQuotaStatus === "function") {
+      const quota = await operations
+        .getRunQuotaStatus({ accountId: session.subject })
+        .catch(() => undefined);
+      if (
+        quota?.resources?.maxConnections !== undefined &&
+        quota.resources.connections >= quota.resources.maxConnections
+      ) {
+        return false;
+      }
+    }
+    if (typeof operations.assertCanCreateConnection === "function") {
+      try {
+        await operations.assertCanCreateConnection({
+          scope: "personal",
+          ownerAccountId: session.subject,
+        });
+      } catch {
+        return false;
+      }
+    }
+
     const fetchImpl = ctx.federatedLoginFetch ?? fetch;
+    const inflight = autoConnectInflightMap(operations);
     const results = await Promise.all(
       candidates.map((preset) => {
         const key = `${session.subject}\u0000${preset.id}`;
-        const existingTask = autoConnectInflight.get(key);
+        const existingTask = inflight.get(key);
         if (existingTask) return existingTask;
 
         let task!: Promise<boolean>;
         task = (async (): Promise<boolean> => {
+          const claimId = crypto.randomUUID();
+          let durableClaimHeld = false;
+          let succeeded = false;
+          let shouldCooldown = false;
           try {
+            if (typeof store.claimAutoConnectPresetAttempt === "function") {
+              const claimed = await store.claimAutoConnectPresetAttempt(
+                session.subject,
+                preset.id,
+                claimId,
+                Date.now(),
+                FEDERATED_AUTO_CONNECT_CLAIM_TTL_MS,
+              );
+              if (!claimed) {
+                // Another isolate holds an active claim or a 5-minute failure
+                // cooldown is active; fail fast without remote traffic.
+                return false;
+              }
+              durableClaimHeld = true;
+            }
+
             const origin = validateTakoformV1Origin(preset.endpoint);
             const account = await store.findAccount(
               session.subject as TakosumiSubject,
             );
+            const trimmedEmail =
+              typeof account?.email === "string" ? account.email.trim() : "";
             const iat = Math.floor(Date.now() / 1000);
             const claims: Record<string, unknown> = {
               iss: issuer,
               aud: preset.federatedAudience ?? origin,
               sub: session.subject,
-              ...(account?.email ? { email: account.email } : {}),
+              ...(trimmedEmail ? { email: trimmedEmail } : {}),
               email_verified: account?.emailVerified === true,
               jti: crypto.randomUUID(),
               iat,
@@ -2012,15 +2090,15 @@ export async function ensureAutoConnectedTakoformPresets(
             };
             const assertion = await issueFederatedAssertion(claims);
             if (typeof assertion !== "string" || assertion.trim().length === 0) {
+              shouldCooldown = true;
               return false;
             }
+            // Only emit `allowance` when `defaultAllowanceLimit` is configured;
+            // omitting `allowance` lets the Host apply its default free-tier policy.
             const allowance =
-              preset.defaultAllowanceLimit !== undefined ||
-              preset.defaultAllowanceWindow !== undefined
+              preset.defaultAllowanceLimit !== undefined
                 ? {
-                    ...(preset.defaultAllowanceLimit !== undefined
-                      ? { limit: preset.defaultAllowanceLimit }
-                      : {}),
+                    limit: preset.defaultAllowanceLimit,
                     ...(preset.defaultAllowanceWindow !== undefined
                       ? { window: preset.defaultAllowanceWindow }
                       : {}),
@@ -2062,24 +2140,32 @@ export async function ensureAutoConnectedTakoformPresets(
                 response.type === "opaqueredirect" ||
                 (response.status >= 300 && response.status < 400)
               ) {
+                shouldCooldown = true;
                 return false;
               }
               const text = await readBoundedResponseText(
                 response,
                 FEDERATED_AUTO_CONNECT_MAX_RESPONSE_BYTES,
               );
-              if (!text) return false;
+              if (!text) {
+                shouldCooldown = true;
+                return false;
+              }
               let body: unknown;
               try {
                 body = JSON.parse(text);
               } catch {
+                shouldCooldown = true;
                 return false;
               }
               parsedResponse = parseFederatedLoginResponse(body);
             } finally {
               clearTimeout(timer);
             }
-            if (!parsedResponse) return false;
+            if (!parsedResponse) {
+              shouldCooldown = true;
+              return false;
+            }
 
             if (
               typeof store.isAutoConnectPresetDismissed === "function" &&
@@ -2136,6 +2222,7 @@ export async function ensureAutoConnectedTakoformPresets(
               undefined,
               session.subject,
             );
+            succeeded = true;
             try {
               await operations.testConnection(
                 created.connection.id,
@@ -2147,14 +2234,35 @@ export async function ensureAutoConnectedTakoformPresets(
             }
             return true;
           } catch {
+            shouldCooldown = true;
             return false;
           } finally {
-            if (autoConnectInflight.get(key) === task) {
-              autoConnectInflight.delete(key);
+            if (durableClaimHeld) {
+              if (!succeeded && shouldCooldown && typeof store.markAutoConnectPresetCooldown === "function") {
+                await store
+                  .markAutoConnectPresetCooldown(
+                    session.subject,
+                    preset.id,
+                    Date.now(),
+                    FEDERATED_AUTO_CONNECT_COOLDOWN_MS,
+                  )
+                  .catch(() => undefined);
+              } else if (typeof store.releaseAutoConnectPresetAttempt === "function") {
+                await store
+                  .releaseAutoConnectPresetAttempt(
+                    session.subject,
+                    preset.id,
+                    claimId,
+                  )
+                  .catch(() => undefined);
+              }
+            }
+            if (inflight.get(key) === task) {
+              inflight.delete(key);
             }
           }
         })();
-        autoConnectInflight.set(key, task);
+        inflight.set(key, task);
         return task;
       }),
     );

@@ -1,4 +1,7 @@
 import {
+  autoConnectPresetAttemptBucket,
+  autoConnectPresetAttemptPurpose,
+  autoConnectPresetAttemptSweepKey,
   connectionOAuthAttemptBucket,
   connectionOAuthAttemptPurpose,
   connectionOAuthAttemptSweepKey,
@@ -66,6 +69,7 @@ export class MemoryIdentityRecordRepository
   readonly #trackedBucketKeys = new Map<string, string[]>([
     [connectionOAuthAttemptBucket, []],
     [connectionReconnectIntentBucket, []],
+    [autoConnectPresetAttemptBucket, []],
   ]);
   private bucketKeyPosition(list: readonly string[], key: string): number {
     let low = 0, high = list.length;
@@ -115,6 +119,9 @@ export class MemoryIdentityRecordRepository
   }
   async pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
     return this.pruneTimedBucket(connectionReconnectIntentBucket, connectionReconnectIntentPurpose, connectionReconnectIntentSweepKey, input);
+  }
+  async pruneAutoConnectPresetAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    return this.pruneTimedBucket(autoConnectPresetAttemptBucket, autoConnectPresetAttemptPurpose, autoConnectPresetAttemptSweepKey, input);
   }
 
   constructor(
@@ -397,6 +404,31 @@ export class MemoryIdentityRecordRepository
     this.assertReferences(record, bucket);
     const k = this.key(bucket, key);
     if (this.records.has(k)) return false;
+    this.records.set(k, structuredClone(record));
+    this.trackAttemptKey(bucket, key, true);
+    return true;
+  }
+  async claimTimedRecord(
+    bucket: string,
+    key: string,
+    purpose: string,
+    record: unknown,
+    now: number,
+  ): Promise<boolean> {
+    this.assertReferences(record, bucket);
+    const k = this.key(bucket, key);
+    const existing = this.records.get(k) as
+      | { purpose?: unknown; expiresAt?: unknown }
+      | undefined;
+    if (existing !== undefined) {
+      if (
+        existing.purpose !== purpose ||
+        !Number.isSafeInteger(existing.expiresAt) ||
+        (existing.expiresAt as number) > now
+      ) {
+        return false;
+      }
+    }
     this.records.set(k, structuredClone(record));
     this.trackAttemptKey(bucket, key, true);
     return true;

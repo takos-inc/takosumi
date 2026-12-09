@@ -9,6 +9,9 @@ export const connectionOAuthAttemptSweepKey = "connection-oauth-attempt-retentio
 export const connectionReconnectIntentPurpose = "connection_reconnect";
 export const connectionReconnectIntentBucket = "connection_reconnect_intents_v1";
 export const connectionReconnectIntentSweepKey = "connection-reconnect-intent-retention-v1";
+export const autoConnectPresetAttemptPurpose = "auto_connect_preset_attempt";
+export const autoConnectPresetAttemptBucket = "auto_connect_preset_attempts_v1";
+export const autoConnectPresetAttemptSweepKey = "auto-connect-preset-attempt-retention-v1";
 export const RECONNECT_INTENT_TOMBSTONE_TTL_MS = 60 * 60 * 1000;
 export const MAX_CONNECTION_OAUTH_ATTEMPT_SWEEP_ROWS = 64;
 

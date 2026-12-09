@@ -1,4 +1,7 @@
 import {
+  autoConnectPresetAttemptBucket,
+  autoConnectPresetAttemptPurpose,
+  autoConnectPresetAttemptSweepKey,
   connectionOAuthAttemptBucket,
   connectionOAuthAttemptPurpose,
   connectionOAuthAttemptSweepKey,
@@ -324,6 +327,9 @@ export class D1IdentityRecordRepository implements IdentityRecordRepository {
   async pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
     return this.pruneTimedBucket(connectionReconnectIntentBucket, connectionReconnectIntentPurpose, connectionReconnectIntentSweepKey, input);
   }
+  async pruneAutoConnectPresetAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    return this.pruneTimedBucket(autoConnectPresetAttemptBucket, autoConnectPresetAttemptPurpose, autoConnectPresetAttemptSweepKey, input);
+  }
   async get<T>(bucket: string, key: string): Promise<T | undefined> {
     await this.initialize();
     const row = await this.db
@@ -354,6 +360,30 @@ export class D1IdentityRecordRepository implements IdentityRecordRepository {
       .bind(bucket, key, JSON.stringify(record), Date.now(), ...refs)
       .run();
     return Number(result.meta?.changes ?? 0) > 0;
+  }
+  async claimTimedRecord(
+    bucket: string,
+    key: string,
+    purpose: string,
+    record: unknown,
+    now: number,
+  ): Promise<boolean> {
+    await this.initialize();
+    const refs = references(record, bucket);
+    const row = await this.db
+      .prepare(
+        `INSERT INTO ${table} (bucket,key,document,updated_at)
+         SELECT ?,?,?,? WHERE ${refs.map(() => `EXISTS(SELECT 1 FROM ${table} WHERE bucket='accounts' AND key=?)`).join(" AND ") || "1"}
+         ON CONFLICT(bucket,key) DO UPDATE SET document=excluded.document,updated_at=excluded.updated_at
+         WHERE json_valid(${table}.document)
+           AND json_extract(${table}.document,'$.purpose')=?
+           AND json_type(${table}.document,'$.expiresAt')='integer'
+           AND json_extract(${table}.document,'$.expiresAt')<=?
+         RETURNING key`,
+      )
+      .bind(bucket, key, JSON.stringify(record), now, ...refs, purpose, now)
+      .first<{ key: string }>();
+    return row?.key === key;
   }
   async consume<T>(
     bucket: string,

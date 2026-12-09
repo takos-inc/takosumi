@@ -258,3 +258,29 @@ test("Connection OAuth scheduled retention reports unknown counts after committe
     expect(runtimeDdl).toBe(0);
   } finally { await f.close(); }
 });
+
+for (const kind of ["memory", "d1", "postgres"] as const) {
+  test(`auto-connect preset atomic claim, release, cooldown, and retention sweep work on ${kind}`, async () => {
+    const f = await fixture(kind);
+    try {
+      const subject = "tsub_remote_shared_subject";
+      const t0 = 1_700_000_000_000;
+      // Atomic claim succeeds once and rejects competing isolates while active.
+      expect(await f.hosted.claimAutoConnectPresetAttempt(subject, "preset-a", "claim-1", t0, 30_000)).toBe(true);
+      expect(await f.hosted.claimAutoConnectPresetAttempt(subject, "preset-a", "claim-2", t0 + 5_000, 30_000)).toBe(false);
+      // Stale release with wrong claimId does not release the active claim.
+      await f.hosted.releaseAutoConnectPresetAttempt(subject, "preset-a", "wrong-claim");
+      expect(await f.hosted.claimAutoConnectPresetAttempt(subject, "preset-a", "claim-2", t0 + 10_000, 30_000)).toBe(false);
+      // Matching claimId releases cleanly so a subsequent claim succeeds immediately.
+      await f.hosted.releaseAutoConnectPresetAttempt(subject, "preset-a", "claim-1");
+      expect(await f.hosted.claimAutoConnectPresetAttempt(subject, "preset-a", "claim-3", t0 + 11_000, 30_000)).toBe(true);
+      // Marking 5-minute cooldown blocks competing claims until expiry, then lets expired row be reclaimed or pruned.
+      await f.hosted.markAutoConnectPresetCooldown(subject, "preset-a", t0 + 12_000, 300_000);
+      expect(await f.hosted.claimAutoConnectPresetAttempt(subject, "preset-a", "claim-4", t0 + 311_999, 30_000)).toBe(false);
+      expect(await f.hosted.claimAutoConnectPresetAttempt(subject, "preset-a", "claim-5", t0 + 312_000, 30_000)).toBe(true);
+      // Scheduled OAuth retention sweep also reaps expired auto-connect claims.
+      await f.hosted.pruneConnectionOAuthAttempts({ now: t0 + 400_000 });
+      expect(await f.hosted.pruneAutoConnectPresetAttempts({ now: t0 + 400_000 })).toEqual({ scanned: 0, deleted: 0 });
+    } finally { await f.close(); }
+  });
+}

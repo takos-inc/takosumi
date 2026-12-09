@@ -742,6 +742,10 @@ export class D1AccountsStore implements AccountsStore {
   saveNotificationAcknowledgedAt(subject: string, acknowledgedAt: string) { return this.#hosted.saveNotificationAcknowledgedAt(subject, acknowledgedAt); }
   isAutoConnectPresetDismissed(subject: string, presetId: string) { return this.#hosted.isAutoConnectPresetDismissed(subject, presetId); }
   markAutoConnectPresetDismissed(subject: string, presetId: string, dismissedAt: string) { return this.#hosted.markAutoConnectPresetDismissed(subject, presetId, dismissedAt); }
+  claimAutoConnectPresetAttempt(subject: string, presetId: string, claimId: string, now: number, ttlMs: number) { return this.#hosted.claimAutoConnectPresetAttempt(subject, presetId, claimId, now, ttlMs); }
+  releaseAutoConnectPresetAttempt(subject: string, presetId: string, claimId: string) { return this.#hosted.releaseAutoConnectPresetAttempt(subject, presetId, claimId); }
+  markAutoConnectPresetCooldown(subject: string, presetId: string, now: number, cooldownMs: number) { return this.#hosted.markAutoConnectPresetCooldown(subject, presetId, now, cooldownMs); }
+  pruneAutoConnectPresetAttempts(input: ConnectionOAuthAttemptSweepInput) { return this.#hosted.pruneAutoConnectPresetAttempts(input); }
   createConnectionReconnectIntent(record: import("./identity-state.ts").ConnectionReconnectIntentRecord) { return this.#hosted.createConnectionReconnectIntent(record); }
   findConnectionReconnectIntent(id: string) { return this.#hosted.findConnectionReconnectIntent(id); }
   consumeConnectionReconnectIntent(id: string, actorAccountId: string, now: number) { return this.#hosted.consumeConnectionReconnectIntent(id, actorAccountId, now); }

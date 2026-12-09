@@ -478,6 +478,27 @@ export interface HostedIdentityStore {
   saveNotificationAcknowledgedAt?(subject: string, acknowledgedAt: string): Promise<string>;
   isAutoConnectPresetDismissed?(subject: string, presetId: string): Promise<boolean>;
   markAutoConnectPresetDismissed?(subject: string, presetId: string, dismissedAt: string): Promise<void>;
+  claimAutoConnectPresetAttempt?(
+    subject: string,
+    presetId: string,
+    claimId: string,
+    now: number,
+    ttlMs: number,
+  ): Promise<boolean>;
+  releaseAutoConnectPresetAttempt?(
+    subject: string,
+    presetId: string,
+    claimId: string,
+  ): Promise<void>;
+  markAutoConnectPresetCooldown?(
+    subject: string,
+    presetId: string,
+    now: number,
+    cooldownMs: number,
+  ): Promise<void>;
+  pruneAutoConnectPresetAttempts?(
+    input: ConnectionOAuthAttemptSweepInput,
+  ): ConnectionOAuthAttemptSweepResult | Promise<ConnectionOAuthAttemptSweepResult>;
   createConnectionReconnectIntent?(record: ConnectionReconnectIntentRecord): Promise<boolean>;
   findConnectionReconnectIntent?(id: string): Promise<ConnectionReconnectIntentRecord | undefined>;
   consumeConnectionReconnectIntent?(

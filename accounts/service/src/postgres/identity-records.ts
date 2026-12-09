@@ -1,4 +1,7 @@
 import {
+  autoConnectPresetAttemptBucket,
+  autoConnectPresetAttemptPurpose,
+  autoConnectPresetAttemptSweepKey,
   connectionOAuthAttemptBucket,
   connectionOAuthAttemptPurpose,
   connectionOAuthAttemptSweepKey,
@@ -216,6 +219,9 @@ export class PostgresIdentityRecordRepository
   async pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
     return this.pruneTimedBucket(connectionReconnectIntentBucket, connectionReconnectIntentPurpose, connectionReconnectIntentSweepKey, input);
   }
+  async pruneAutoConnectPresetAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    return this.pruneTimedBucket(autoConnectPresetAttemptBucket, autoConnectPresetAttemptPurpose, autoConnectPresetAttemptSweepKey, input);
+  }
   async get<T>(bucket: string, key: string): Promise<T | undefined> {
     const r = await runQuery<{ document: T }>(
       this.client,
@@ -238,6 +244,27 @@ export class PostgresIdentityRecordRepository
       this.client,
       `INSERT INTO ${table}(bucket,key,document,subject,other_subject) VALUES($1,$2,$3::jsonb,$4,$5) ON CONFLICT DO NOTHING RETURNING key`,
       [bucket, key, JSON.stringify(record), subject, other],
+    );
+    return r.rows.length === 1;
+  }
+  async claimTimedRecord(
+    bucket: string,
+    key: string,
+    purpose: string,
+    record: unknown,
+    now: number,
+  ): Promise<boolean> {
+    const [subject, other] = references(record, bucket);
+    const r = await runQuery<{ key: string }>(
+      this.client,
+      `INSERT INTO ${table}(bucket,key,document,subject,other_subject)
+       VALUES($1,$2,$3::jsonb,$4,$5)
+       ON CONFLICT(bucket,key) DO UPDATE SET document=excluded.document,subject=excluded.subject,other_subject=excluded.other_subject
+       WHERE ${table}.document->>'purpose'=$6
+         AND jsonb_typeof(${table}.document->'expiresAt')='number'
+         AND (${table}.document->>'expiresAt')::bigint<=$7::bigint
+       RETURNING key`,
+      [bucket, key, JSON.stringify(record), subject, other, purpose, now],
     );
     return r.rows.length === 1;
   }
