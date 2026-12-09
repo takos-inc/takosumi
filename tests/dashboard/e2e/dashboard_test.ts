@@ -1530,8 +1530,11 @@ test.describe("Takosumi dashboard browser surface", () => {
     let release!: () => void;
     const discovery = new Promise<void>((resolve) => { release = resolve; });
     let appReads = 0;
+    let sessionReads = 0;
     page.on("request", (request) => {
-      if (new URL(request.url()).pathname === "/api/v1/apps") appReads++;
+      const { pathname } = new URL(request.url());
+      if (pathname === "/api/v1/apps") appReads++;
+      if (pathname === "/api/v1/dashboard/bootstrap" || pathname === "/auth/oidc/session") sessionReads++;
     });
     await page.route("**/api/v1/capabilities", async (route) => {
       await discovery;
@@ -1546,12 +1549,57 @@ test.describe("Takosumi dashboard browser surface", () => {
       await expect(page.locator("#dashboard-boot-loading")).toBeVisible();
       await expect(page.getByRole("navigation")).toHaveCount(0);
       expect(appReads).toBe(0);
+      expect(sessionReads).toBe(0);
     } finally {
       release();
     }
     await expect(page.getByTestId("home-app").first()).toBeVisible();
     expect(appReads).toBe(1);
   });
+
+  for (const path of ["/", "/new"]) {
+    test(`startup overlaps the session read with language loading on ${path}`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses the isolated startup fixture");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const language = Promise.withResolvers<void>();
+      const sessionPath = "/api/v1/dashboard/bootstrap?includeWorkspaces=false";
+      let sessionReads = 0;
+      let appReads = 0;
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        const { pathname, search } = new URL(request.url());
+        if (pathname + search === sessionPath) sessionReads++;
+        if (pathname === "/api/v1/apps") appReads++;
+        if (pathname.startsWith("/api/v1/") && request.method() !== "GET") writes.push(pathname);
+      });
+      await page.route(/\/assets\/en-[^/]+\.js$/u, async (route) => {
+        await language.promise;
+        await route.continue();
+      });
+      try {
+        const authenticated = page.waitForResponse(
+          (response) => {
+            const { pathname, search } = new URL(response.url());
+            return pathname + search === sessionPath && response.status() === 200;
+          },
+          { timeout: 3_000 },
+        );
+        await page.goto(path, { waitUntil: "domcontentloaded" });
+        await authenticated;
+        await expect(page.getByRole("navigation")).toHaveCount(0);
+        expect(appReads).toBe(0);
+      } finally {
+        language.resolve();
+      }
+      const content = path === "/"
+        ? page.getByTestId("home-app").first()
+        : page.getByRole("heading", { name: "Store", exact: true });
+      await expect(content).toBeVisible();
+      await expect(page.locator("#dashboard-boot-loading, .auth-loading")).toHaveCount(0);
+      expect(sessionReads).toBe(1);
+      expect(writes).toEqual([]);
+    });
+  }
 
   test("Home keeps one startup indicator from discovery through the initial session", async ({ page }) => {
     test.skip(mode !== "portable", "uses the isolated startup fixture");
@@ -1572,6 +1620,18 @@ test.describe("Takosumi dashboard browser surface", () => {
     try {
       await page.goto("/", { waitUntil: "domcontentloaded" });
       await expect(boot).toBeVisible();
+      expect(await boot.evaluate(element => {
+        const [reveal] = element.getAnimations();
+        if (!reveal?.effect) return [];
+        const { delay } = reveal.effect.getTiming();
+        reveal.pause();
+        reveal.currentTime = 0;
+        const beforeDelay = getComputedStyle(element).opacity;
+        reveal.currentTime = delay;
+        const afterDelay = getComputedStyle(element).opacity;
+        reveal.play();
+        return [beforeDelay, afterDelay];
+      })).toEqual(["0", "1"]);
       await boot.evaluate((element) => element.setAttribute("data-fixture-original", "true"));
       discovery.resolve();
       await sessionRequest;

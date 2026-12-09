@@ -353,14 +353,25 @@ function showI18nRecovery(): void {
 // Fetch the Home modules alongside discovery; the router still waits for the
 // server's capabilities, and the shell still checks the session before mounting
 // private content. Other entry routes do not pay for Home's code.
-if (window.location.pathname === "/") {
+const entryPath = window.location.pathname;
+if (entryPath === "/" || entryPath === "/new") {
   void ShellLayout.preload().catch(() => {});
+}
+if (entryPath === "/") {
   void AppListView.preload().catch(() => {});
 }
 
 const runtimeReady = initializeTakosumiRuntimeCapabilities().catch(() => {});
-if (window.location.pathname === "/new" && !window.location.search) {
-  void ShellLayout.preload().catch(() => {});
+if (entryPath === "/" || entryPath === "/new") {
+  // Select the session route from discovery, then check it alongside the
+  // dictionary and screen chunks. AuthGuard shares this read on mount.
+  void Promise.all([runtimeReady, import("./views/account/lib/session.ts")])
+    .then(([, session]) => {
+      if (window.location.pathname === entryPath) session.preloadInitialSession();
+    })
+    .catch(() => {});
+}
+if (entryPath === "/new" && !window.location.search) {
   // The catalog is public. Give it a head start on the signed-in shell, and let
   // the mounted Store reuse its response before it reads account-specific state.
   void Promise.all([

@@ -511,6 +511,13 @@ function cacheIsFresh(): boolean {
   return Date.now() - cachedAt < CACHE_TTL_MS;
 }
 
+/** Start the same one-time probe the dashboard guard uses on first mount. */
+export function preloadInitialSession(options = initialSessionOptions): void {
+  if (!initialized && !inflight) {
+    void refreshSession(options).catch(() => undefined);
+  }
+}
+
 /**
  * Synchronous accessor for the cached session. Returns null until the
  * first `refreshSession()` resolves. Callers that need a guaranteed
@@ -534,9 +541,8 @@ export function readSessionState(
   options: SessionRefreshOptions = {},
   navigation?: { readonly returningHome: boolean },
 ): SessionState {
-  if (!initialized && !inflight) {
-    // Fire-and-forget; listeners will get notified when it resolves.
-    void refreshSession(options).catch(() => undefined);
+  if (!initialized) {
+    preloadInitialSession(options);
   } else if (!inflight && !cacheIsFresh()) {
     const shareHomeNotificationRead = navigation?.returningHome && isKnownSharedAuthRoutePresent() && cachedSession &&
       (cachedSession.expiresAt === 0 || cachedSession.expiresAt >= Date.now()) &&
