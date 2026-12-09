@@ -1308,7 +1308,7 @@ export const en: Record<keyof typeof ja, string> = {
   "notif.title": "Notifications",
   "notif.empty.title": "No notifications yet",
   "notif.liveAttention.title": "{n} app(s) need attention",
-  "notif.liveAttention.body": "There is no recent notification history yet, but an app on Home needs your attention.",
+  "notif.liveAttention.body": "An app on Home needs your attention. Open it from Home to check its current status.",
   "notif.liveAttention.cta": "Check apps needing attention on Home",
   "notif.attention": "Events needing attention: {n}",
   "notif.badge.attention": "Attention",

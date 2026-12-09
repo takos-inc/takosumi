@@ -1314,7 +1314,7 @@ export const ja = {
   "notif.title": "通知",
   "notif.empty.title": "まだ通知はありません",
   "notif.liveAttention.title": "要対応のアプリが {n} 件あります",
-  "notif.liveAttention.body": "最近の通知履歴はまだありませんが、ホームに確認が必要なアプリがあります。",
+  "notif.liveAttention.body": "ホームに確認が必要なアプリがあります。対象アプリの詳細画面から状態を確認できます。",
   "notif.liveAttention.cta": "ホームで要対応アプリを確認する",
   "notif.attention": "要対応の出来事が {n} 件あります。",
   "notif.badge.attention": "要対応",

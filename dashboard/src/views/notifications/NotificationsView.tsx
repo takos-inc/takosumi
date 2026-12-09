@@ -156,6 +156,10 @@ export default function NotificationsView() {
         const seenBefore = () => readAcknowledgedAt();
         const failureCount = () =>
           attentionCount(feed(), selectedWorkspaceId());
+        const liveAttentionCount = () =>
+          !legacyNotifications() ? (liveAttentionBadgeCount() ?? 0) : 0;
+        const showLiveAttentionFallback = () =>
+          liveAttentionCount() > 0 && failureCount() === 0;
         const openFailures = createMemo(() => attentionEvents(feed()));
         const [acknowledgedNotice, setAcknowledgedNotice] = createSignal(false);
         const markAllRead = () => {
@@ -211,17 +215,22 @@ export default function NotificationsView() {
               <Match when={feed()}>
                 {(list) => (
                   <Show
-                    when={list().length > 0}
+                    when={list().length > 0 || showLiveAttentionFallback()}
                     fallback={
-                      <Show
-                        when={(liveAttentionBadgeCount() ?? 0) > 0}
-                        fallback={
-                          <EmptyState
-                            icon={<Bell />}
-                            title={t("notif.empty.title")}
-                          />
-                        }
-                      >
+                      <EmptyState
+                        icon={<Bell />}
+                        title={t("notif.empty.title")}
+                      />
+                    }
+                  >
+                    <div class="wc-stack-sm">
+                      <Show when={failureCount() > 0}>
+                        <p class="wc-notif-summary">
+                          <AlertTriangle aria-hidden="true" />
+                          {t("notif.attention", { n: failureCount() })}
+                        </p>
+                      </Show>
+                      <Show when={showLiveAttentionFallback()}>
                         <section
                           class="wc-notif-live-fallback"
                           data-testid="notif-live-attention-fallback"
@@ -229,7 +238,7 @@ export default function NotificationsView() {
                           <p class="wc-notif-summary">
                             <AlertTriangle aria-hidden="true" />
                             {t("notif.liveAttention.title", {
-                              n: liveAttentionBadgeCount() ?? 0,
+                              n: liveAttentionCount(),
                             })}
                           </p>
                           <p class="wc-notif-live-body">
@@ -242,31 +251,24 @@ export default function NotificationsView() {
                           </div>
                         </section>
                       </Show>
-                    }
-                  >
-                    <div class="wc-stack-sm">
-                      <Show when={failureCount() > 0}>
-                        <p class="wc-notif-summary">
-                          <AlertTriangle aria-hidden="true" />
-                          {t("notif.attention", { n: failureCount() })}
-                        </p>
+                      <Show when={list().length > 0}>
+                        <ul class="wc-notif-list">
+                          <For each={list()}>
+                            {(entry) => (
+                              <NotificationRow
+                                entry={entry}
+                                serviceName={serviceNameFor(entry.event)}
+                                workspaceName={workspaceNameFor(entry)}
+                                showWorkspace={multipleWorkspaces()}
+                                attention={
+                                  openFailures().has(entry.event) &&
+                                  !isNotificationAcknowledged(entry, seenBefore())
+                                }
+                              />
+                            )}
+                          </For>
+                        </ul>
                       </Show>
-                      <ul class="wc-notif-list">
-                        <For each={list()}>
-                          {(entry) => (
-                            <NotificationRow
-                              entry={entry}
-                              serviceName={serviceNameFor(entry.event)}
-                              workspaceName={workspaceNameFor(entry)}
-                              showWorkspace={multipleWorkspaces()}
-                              attention={
-                                openFailures().has(entry.event) &&
-                                !isNotificationAcknowledged(entry, seenBefore())
-                              }
-                            />
-                          )}
-                        </For>
-                      </ul>
                     </div>
                   </Show>
                 )}
