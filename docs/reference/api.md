@@ -74,13 +74,17 @@ Cloudflare 固有の import/deploy compatibility profile は廃止済みです�
 
 ## エンドポイントの探索
 
+Takosumi App の接続先を実装する場合は、[必要な読み取り API と Web ホームの条件](./app-client.md#接続先が実装する最小-api)を参照してください。
+
 すべての Takosumi endpoint は、次の discovery endpoint を公開します。
 
 ```http
 GET /.well-known/takosumi
 GET /api/v1/capabilities
-GET /openapi.json
 ```
+
+discovery の `endpoints.openapi` は運用者用の `GET /openapi.json` を指します。
+取得には、配備で設定した API inventory 用の Bearer token が必要です。
 
 CLI、dashboard、Takoform client とその他の API client は、edition 名ではなく
 capability を参照します。

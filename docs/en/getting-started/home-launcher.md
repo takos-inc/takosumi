@@ -320,3 +320,4 @@ run the Takosumi changed those settings, their settings apply.
 - [Share an install link](./install-link.md)
 - [Repository manifest](../reference/repository-manifest.md)
 - [Interfaces](../concepts/interfaces.md)
+- [Takosumi App compatibility requirements](../reference/app-client.md)

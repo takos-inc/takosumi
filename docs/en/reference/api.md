@@ -84,13 +84,17 @@ not part of this API.
 
 ## Discovery
 
+For sites that connect to Takosumi App, see the [required read APIs and web home](./app-client.md#minimum-api-for-a-connected-site).
+
 Every Takosumi endpoint exposes discovery.
 
 ```http
 GET /.well-known/takosumi
 GET /api/v1/capabilities
-GET /openapi.json
 ```
+
+Discovery's `endpoints.openapi` points to the operator's `GET /openapi.json`.
+Reading it requires the API inventory bearer token configured for the deployment.
 
 The CLI, dashboard, and portable clients branch on capabilities, not edition names.
 
