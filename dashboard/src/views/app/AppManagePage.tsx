@@ -159,6 +159,7 @@ import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx
 import { appPrimaryAllowed, isAppRemovalRun, resolveAppRole } from "../../lib/app-access.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import RunPolicyReasons from "./RunPolicyReasons.tsx";
+import { nativeHomeShortcutHref } from "../../lib/app-launch.ts";
 
 const AppSettingsSection = lazy(() => import("./AppSettingsSection.tsx"));
 const InstallExecution = lazy(() => import("../new/InstallExecution.tsx"));
@@ -2135,6 +2136,58 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
 
   // --- header ------------------------------------------------------------------------
   const screens = () => openableScreens(app()?.screens ?? []);
+  const homeShortcutChoices = () => {
+    const current = app();
+    if (!current?.applied || !managed() || !ownsPage() || typeof navigator === "undefined" ||
+      location.pathname !== `/apps/${encodeURIComponent(capsuleId())}` || location.search !== "" || location.hash !== "") {
+      return [];
+    }
+    const available = screens();
+    return available.flatMap((screen, index) => {
+      const name = available.length > 1
+        ? screen.name || t("app.open.screenN", { n: index + 1 })
+        : displayName();
+      const href = nativeHomeShortcutHref({
+        app: current,
+        capsuleId: capsuleId(),
+        interfaceId: screen.interfaceId,
+        name,
+        userAgent: navigator.userAgent,
+      });
+      return href ? [{
+        href,
+        interfaceId: screen.interfaceId,
+        label: available.length > 1
+          ? t("app.homeShortcut.addFor", { name })
+          : t("app.homeShortcut.add"),
+      }] : [];
+    });
+  };
+  const addReadableShortcutIcon = (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => {
+    const image = event.currentTarget.closest(".ap-header")?.querySelector<HTMLImageElement>(".ap-icon img");
+    if (!image?.complete || !image.naturalWidth || !image.naturalHeight) return;
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 48;
+      canvas.height = 48;
+      const scale = Math.min(48 / image.naturalWidth, 48 / image.naturalHeight);
+      const width = Math.max(1, Math.round(image.naturalWidth * scale));
+      const height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      context.drawImage(image, Math.floor((48 - width) / 2), Math.floor((48 - height) / 2), width, height);
+      const payload = canvas.toDataURL("image/png").split(",", 2)[1];
+      if (!payload) return;
+      const icon = payload.replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+      if (!icon || icon.length > 16 * 1024) return;
+      const href = new URL(event.currentTarget.href);
+      href.searchParams.set("icon", icon);
+      event.currentTarget.href = href.toString().replaceAll("+", "%20");
+    } catch {
+      // Cross-origin image pixels are not readable without CORS; the native
+      // app's deterministic monogram remains the fallback.
+    }
+  };
   // --- how a screen opens on this phone (TASK-0119) -------------------------------
   /** The screen the chooser is for: the one the URL or Open named, else the primary. */
   const [chooserScreenId, setChooserScreenId] = createSignal(props.openChooser?.interfaceId);
@@ -2383,6 +2436,17 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                       )}
                     </For>
                   </Show>
+                  <For each={homeShortcutChoices()}>{(choice) => (
+                    <a
+                      class="ap-open-change"
+                      data-testid="app-home-shortcut"
+                      data-interface-id={choice.interfaceId}
+                      href={choice.href}
+                      onClick={addReadableShortcutIcon}
+                    >
+                      {choice.label}
+                    </a>
+                  )}</For>
                   <Show when={appViewIncomplete(view(), "screens")}>
                     <Button
                       variant="secondary"

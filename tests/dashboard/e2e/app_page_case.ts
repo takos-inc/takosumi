@@ -117,6 +117,23 @@ function appView(capsuleId: string, name: string, patch: Record<string, unknown>
   };
 }
 
+async function trackAppLaunchReads(page: Page): Promise<readonly { readonly path: string; readonly cache?: RequestCache }[]> {
+  const reads: { path: string; cache?: RequestCache }[] = [];
+  await page.exposeFunction("recordAppLaunchRead", (read: { path: string; cache?: RequestCache }) => reads.push(read));
+  await page.addInitScript(() => {
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input, location.href);
+      if (/^\/api\/v1\/capsules\/[^/]+(?:\/app)?$/u.test(url.pathname)) {
+        await (window as unknown as { recordAppLaunchRead(read: { path: string; cache?: RequestCache }): Promise<void> })
+          .recordAppLaunchRead({ path: url.pathname, cache: init?.cache });
+      }
+      return originalFetch(input, init);
+    };
+  });
+  return reads;
+}
+
 /** One page of an app's Runs, newest first, as the server lists them. */
 function runPage(runs: readonly { readonly createdAt: string }[]) {
   return { runs: [...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)) };
@@ -125,6 +142,150 @@ function runPage(runs: readonly { readonly createdAt: string }[]) {
 export function registerAppPageCases(mode: DashboardE2EMode) {
   test.describe("Installed app page", () => {
     test.skip(mode !== "portable", "deterministic app page fixture; not production evidence");
+
+    test("launch opens only the exact current HTTPS screen with fresh reads and replaces the app route", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const launchReads = await trackAppLaunchReads(page);
+      const target = "https://apps.example.test/current?from=shortcut#home";
+      const screen = { interfaceId: "if_repository_home", name: "Home", url: target };
+      const app = appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, { screens: [screen] });
+      const mutations: string[] = [];
+      const reads: string[] = [];
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") mutations.push(`${request.method()} ${url.pathname}`);
+        if (url.pathname === `/api/v1/capsules/${CAPSULE_ID}` || url.pathname === `/api/v1/capsules/${CAPSULE_ID}/app`) reads.push(url.pathname);
+      });
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, (route) =>
+        route.fulfill({ json: { app } }));
+      await page.route("https://apps.example.test/current?from=shortcut", (route) =>
+        route.fulfill({ status: 200, contentType: "text/html", body: "opened exact app screen" }));
+
+      await page.goto(`/apps/${CAPSULE_ID}?launch=if_repository_home`, { waitUntil: "domcontentloaded" });
+      await expect(page).toHaveURL(target);
+      expect(reads).toEqual([`/api/v1/capsules/${CAPSULE_ID}/app`]);
+      expect(launchReads).toEqual([
+        { path: `/api/v1/capsules/${CAPSULE_ID}/app`, cache: "no-store" },
+      ]);
+      expect(mutations).toEqual([]);
+    });
+
+    test("a refused launch stays in-page with retry and Home actions", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const target = "https://apps.example.test/current";
+      let refused = true;
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, (route) => refused
+        ? route.fulfill({ status: 403, json: { error: { code: "forbidden" } } })
+        : route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+          screens: [{ interfaceId: "if_repository_home", name: "Home", url: target }],
+        }) } }));
+      await page.route(target, (route) => route.fulfill({ status: 200, body: "opened after retry" }));
+
+      await page.goto(`/apps/${CAPSULE_ID}?launch=if_repository_home`);
+      await expect(page.getByTestId("app-launch-unavailable")).toBeVisible();
+      await expect(page.getByRole("link", { name: "Back to Home", exact: true })).toBeVisible();
+      refused = false;
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(page).toHaveURL(target);
+    });
+
+    test("a missing exact screen does not open another screen and Retry uses the current projection", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const target = "https://apps.example.test/requested-screen";
+      let recovered = false;
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, (route) => route.fulfill({
+        json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+          screens: recovered
+            ? [{ interfaceId: "if_requested", name: "Requested", url: target }]
+            : [{ interfaceId: "if_other", name: "Other screen", url: "https://apps.example.test/other" }],
+        }) },
+      }));
+      await page.route(target, (route) => route.fulfill({ status: 200, body: "opened requested screen" }));
+
+      await page.goto(`/apps/${CAPSULE_ID}?launch=if_requested`);
+      await expect(page.getByTestId("app-launch-unavailable")).toBeVisible();
+      await expect(page).toHaveURL(`/apps/${CAPSULE_ID}?launch=if_requested`);
+      recovered = true;
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(page).toHaveURL(target);
+    });
+
+    test("a changed launch route retires the pending read without a late navigation", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const target = "https://apps.example.test/old-screen";
+      const gate = Promise.withResolvers<void>();
+      let appReadStarted = false;
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, async (route) => {
+        appReadStarted = true;
+        await gate.promise;
+        await route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+          screens: [{ interfaceId: "if_repository_home", name: "Home", url: target }],
+        }) } });
+      });
+
+      await page.goto(`/apps/${CAPSULE_ID}?launch=if_repository_home`);
+      await expect.poll(() => appReadStarted).toBe(true);
+      await page.evaluate(() => history.replaceState(history.state, "", "/apps/cap_repository_office?launch=if_other"));
+      const appResponse = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `/api/v1/capsules/${CAPSULE_ID}/app`);
+      gate.resolve();
+      await appResponse;
+      await expect(page).toHaveURL(`/apps/${CAPSULE_ID}?launch=if_other`);
+      expect(page.url()).not.toBe(target);
+    });
+
+    test("home shortcut is absent in an ordinary browser", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const screen = { interfaceId: "if_repository_home", name: "Home", url: "https://apps.example.test/current" };
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, (route) =>
+        route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, { screens: [screen] }) } }));
+
+      await page.goto(`/apps/${CAPSULE_ID}`);
+      await expect(page.getByTestId("app-page")).toBeVisible();
+      await expect(page.getByTestId("app-home-shortcut")).toHaveCount(0);
+    });
+
+    test("native home shortcut uses only the fixed protocol and app/screen identity", async ({ page }) => {
+      await page.addInitScript(() => {
+        localStorage.setItem("tg_lang", "en");
+        Object.defineProperty(navigator, "userAgent", {
+          configurable: true,
+          value: "Mozilla/5.0 (Linux; Android 15) TakosumiHomeShortcut/1",
+        });
+      });
+      const screen = { interfaceId: "if_repository_home", name: "Home", url: "https://apps.example.test/current" };
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, (route) =>
+        route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+          iconUrl: "/fixture-app-icon.png", screens: [screen],
+        }) } }));
+      await page.route("**/fixture-app-icon.png", (route) => route.fulfill({
+        contentType: "image/png",
+        body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/f3sAAAAASUVORK5CYII=", "base64"),
+      }));
+
+      await page.goto(`/apps/${CAPSULE_ID}#settings`);
+      await expect(page.getByTestId("app-page")).toBeVisible();
+      await expect(page.getByTestId("app-home-shortcut")).toHaveCount(0);
+
+      await page.goto(`/apps/${CAPSULE_ID}`);
+      const shortcut = page.getByTestId("app-home-shortcut");
+      await expect(shortcut).toBeVisible();
+      await page.locator(".ap-icon img").evaluate((image) => (image as HTMLImageElement).decode());
+      await page.evaluate(() => {
+        const anchor = document.querySelector<HTMLAnchorElement>('[data-testid="app-home-shortcut"]');
+        anchor?.addEventListener("click", (event) => event.preventDefault());
+      });
+      await shortcut.click();
+      const parsed = new URL((await shortcut.getAttribute("href"))!);
+      expect(parsed.protocol).toBe("takosumi:");
+      expect(parsed.host).toBe("pin-app");
+      expect(parsed.searchParams.get("capsule")).toBe(CAPSULE_ID);
+      expect(parsed.searchParams.get("screen")).toBe(screen.interfaceId);
+      expect(parsed.searchParams.get("name")).toBe(PORTABLE_EXPECTATIONS.appName);
+      expect(parsed.searchParams.has("url")).toBe(false);
+      expect(parsed.searchParams.get("icon")).toMatch(/^[A-Za-z0-9_-]+$/u);
+      expect(parsed.searchParams.get("icon")!.length).toBeLessThanOrEqual(16 * 1024);
+    });
 
     test("a stopped uninstall explains the reservation permissions and only offers cancellation when allowed", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
