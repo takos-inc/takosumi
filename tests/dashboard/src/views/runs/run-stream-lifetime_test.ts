@@ -312,14 +312,19 @@ if (Bun.env.TAKOSUMI_RUN_STREAM_TEST_CLIENT !== "1") {
         ctrl.setLoading(false);
         expect(refetchCount).toBe(2);
 
-        // Opening fresh on a new already-terminal run whose initial resource load is in-flight
-        // must NOT fire a duplicate refetch.
+        // Opening fresh on a new already-terminal run (whether initial load is in-flight
+        // or already settled, or status transitions undefined -> succeeded) must NEVER fire
+        // a duplicate refetch beyond createResource's initial read.
         ctrl.setLogsOpen(false);
         ctrl.setRunId("plan_2");
-        ctrl.setStatus("failed");
-        ctrl.setLoading(true);
+        ctrl.setStatus(undefined);
+        ctrl.setLoading(false);
         ctrl.setLogsOpen(true);
+        expect(intervals.size).toBe(0);
         expect(refetchCount).toBe(2);
+        ctrl.setStatus("failed");
+        expect(refetchCount).toBe(2);
+        ctrl.setLoading(true);
         ctrl.setLoading(false);
         expect(refetchCount).toBe(2);
       } finally {

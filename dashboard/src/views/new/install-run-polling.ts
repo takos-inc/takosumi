@@ -48,15 +48,17 @@ export function attachInstallRunLogPolling(options: {
       lastTerminalLogFetchKey = undefined;
       return;
     }
-    if (status && TERMINAL.has(status)) {
+    if (!status) {
+      // Wait for Run status to resolve; createResource already handles the initial read.
+      return;
+    }
+    if (TERMINAL.has(status)) {
       const terminalKey = `${id}:${status}`;
-      if (lastTerminalLogFetchKey !== terminalKey) {
+      const transitionedFromActive = observedNonTerminalRunId === id;
+      observedNonTerminalRunId = undefined;
+      if (transitionedFromActive && lastTerminalLogFetchKey !== terminalKey) {
         lastTerminalLogFetchKey = terminalKey;
-        const transitionedFromActive = observedNonTerminalRunId === id;
-        observedNonTerminalRunId = undefined;
-        if (transitionedFromActive || !untrack(options.isLoading)) {
-          void options.refetchLogs();
-        }
+        void options.refetchLogs();
       }
       return;
     }

@@ -272,13 +272,12 @@ export async function probeInitialSharedAuthSession<T extends { readonly authent
   readonly bootstrap?: T;
 }> {
   if (
+    options?.capabilityDeclaredAbsent === true &&
     !establishedHostedRoute &&
-    (knownRoute === "absent" ||
-      (knownRoute === undefined &&
-        !initialInflight &&
-        !healthInflight &&
-        !readBootstrap &&
-        options?.capabilityDeclaredAbsent === true))
+    (knownRoute === undefined || knownRoute === "absent") &&
+    !initialInflight &&
+    !healthInflight &&
+    !readBootstrap
   ) {
     knownRoute = "absent";
     initialFailure = undefined;
