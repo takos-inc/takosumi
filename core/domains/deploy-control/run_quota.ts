@@ -80,8 +80,15 @@ export interface RunQuotaUsageCounts {
 
 export interface FreeTierResourceCounts {
   readonly capsules: number;
+  /** Concurrent untouched unapplied drafts (`pending`, no state, zero apply/destroy/restore runs). */
+  readonly untouchedDraftCapsules?: number;
   readonly sources: number;
   readonly connections: number;
+}
+
+/** Bounded concurrent cap on untouched unapplied draft Capsules per free-tier owner. */
+export function freeTierUntouchedDraftCapsuleCap(maxCapsules: number): number {
+  return Math.max(10, maxCapsules * 3);
 }
 
 export interface RunQuotaUsageSummary {
@@ -337,7 +344,26 @@ export async function enforceFreeTierResourceQuota(
   if (limit === undefined) return;
   const counts = await store.countFreeTierResources(scope);
   const current = counts[resource];
-  if (current < limit) return;
+  if (current < limit) {
+    if (
+      resource === "capsules" &&
+      counts.untouchedDraftCapsules !== undefined
+    ) {
+      const draftLimit = freeTierUntouchedDraftCapsuleCap(limit);
+      if (counts.untouchedDraftCapsules >= draftLimit) {
+        throw new RunQuotaExceededError(
+          "free_quota_capsules_exceeded",
+          `Free-tier pending draft app limit reached (${counts.untouchedDraftCapsules}/${draftLimit}). Finish or discard an existing draft app before creating another.`,
+          {
+            limit: draftLimit,
+            current: counts.untouchedDraftCapsules,
+            resource: "capsules",
+          },
+        );
+      }
+    }
+    return;
+  }
   const code =
     resource === "capsules"
       ? "free_quota_capsules_exceeded"

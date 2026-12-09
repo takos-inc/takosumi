@@ -89,6 +89,9 @@ export function runnerErrorFromUnknown(error: unknown): Error {
     );
     return new OpenTofuRunnerInfrastructureError(runnerFailureMessage(reason), {
       reason,
+      ...(error.preDispatch !== undefined
+        ? { preDispatch: error.preDispatch }
+        : {}),
       originalError: error,
     });
   }
@@ -188,16 +191,28 @@ function runnerInfrastructureErrorFromPayload(
       { reason: RUN_DEADLINE_EXCEEDED_REASON, preDispatch: true },
     );
   }
-  if (
-    payload.retryable === true &&
-    (errorCode === "capacity_exhausted" ||
-      errorCode === "container_unavailable")
-  ) {
+  if (payload.retryable === true && errorCode === "capacity_exhausted") {
     return new OpenTofuRunnerInfrastructureError(
       runnerFailureMessage(errorCode),
       {
         reason: errorCode,
         ...(payload.preDispatch === true ? { preDispatch: true } : {}),
+      },
+    );
+  }
+  // Fail-closed: `container_unavailable` is a retryable infrastructure error
+  // only when the runner explicitly proves the failure occurred strictly before
+  // container dispatch (`preDispatch === true`).
+  if (
+    payload.retryable === true &&
+    payload.preDispatch === true &&
+    errorCode === "container_unavailable"
+  ) {
+    return new OpenTofuRunnerInfrastructureError(
+      runnerFailureMessage(errorCode),
+      {
+        reason: errorCode,
+        preDispatch: true,
       },
     );
   }

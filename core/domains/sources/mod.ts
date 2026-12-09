@@ -214,6 +214,7 @@ export interface SourcesServiceDependencies {
 
 const COMPATIBILITY_READ_MAX_TRANSIENT_RETRIES = 2;
 const COMPATIBILITY_READ_RETRY_BASE_MS = 300;
+const COMPATIBILITY_READ_MAX_RETRY_BUDGET_MS = 10_000;
 
 export class SourcesService {
   readonly #appOwnership?: Pick<AppOwnershipStore, "getOwnership">;
@@ -1263,6 +1264,7 @@ export class SourcesService {
       begun = await this.#store.beginSourceSyncRun(
         run,
         workspaceManagementAuthority,
+        scheduled && intent === "observe" ? { scheduled: true } : undefined,
       );
     } catch (error) {
       if (error instanceof WorkspaceManagementAdmissionConflictError) {
@@ -1646,6 +1648,7 @@ export class SourcesService {
     snapshot: SourceSnapshot,
     options: CapsuleSourceFileReadOptions,
   ): Promise<readonly CapsuleSourceFile[]> {
+    const startedAtMs = this.#now().getTime();
     let lastError: unknown;
     for (
       let attempt = 0;
@@ -1668,6 +1671,10 @@ export class SourcesService {
           ? Math.min(1, Math.max(0, raw))
           : 0.5;
         const delayMs = Math.max(1, Math.round(cap * (0.5 + 0.5 * sample)));
+        const elapsedMs = Math.max(0, this.#now().getTime() - startedAtMs);
+        if (elapsedMs + delayMs > COMPATIBILITY_READ_MAX_RETRY_BUDGET_MS) {
+          throw error;
+        }
         await this.#sleep(delayMs);
       }
     }

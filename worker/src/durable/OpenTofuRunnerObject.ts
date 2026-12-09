@@ -1232,6 +1232,7 @@ const createOpenTofuRunnerObjectClass = (
             status: "failed",
             phase: runnerRelayOperation(request),
             retryable: true,
+            preDispatch: true,
             detail:
               "nothing was dispatched: the caller's invocation deadline left too little time to start it",
           },

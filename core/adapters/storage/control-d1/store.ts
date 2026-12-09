@@ -1752,14 +1752,25 @@ const D1_PLATFORM_FAULT_ERROR_CODE_SQL = PLATFORM_FAULT_RUN_ERROR_CODES.map(
 
 /**
  * D1-safe rolling daily/monthly run-quota inclusion predicate (ZERO bound
- * params, ZERO LIKE/GLOB): exempts `drift_check`, scheduled `observe`
- * `source_sync` runs, and verified platform-fault terminal failures while
- * leaving `maxConcurrent` untouched.
+ * params, ZERO LIKE/GLOB): exempts ONLY scheduled `drift_check` runs, scheduled
+ * `observe` `source_sync` runs, and verified platform-fault terminal failures
+ * while leaving `maxConcurrent` untouched. User-initiated drift checks and
+ * user-initiated source syncs ALWAYS count toward `maxPerDay`/`maxPerMonth`.
  */
 function d1RunCountedInRollingQuotaSql(): SQL {
   return sql`not (
-    ${schema.runs.type} = 'drift_check'
-    or (${schema.runs.type} = 'source_sync' and coalesce(json_extract(${schema.runs.runJson}, '$.intent'), '') = 'observe')
+    (
+      ${schema.runs.type} = 'drift_check'
+      and (
+        coalesce(json_extract(${schema.runs.runJson}, '$.createdBy'), '') = 'system:drift-check'
+        or coalesce(json_extract(${schema.runs.runJson}, '$.scheduledSystemOrigin'), 0) = 1
+      )
+    )
+    or (
+      ${schema.runs.type} = 'source_sync'
+      and coalesce(json_extract(${schema.runs.runJson}, '$.intent'), '') = 'observe'
+      and coalesce(json_extract(${schema.runs.runJson}, '$.scheduledSystemOrigin'), 0) = 1
+    )
     or (
       ${schema.runs.status} = 'failed'
       and coalesce(
@@ -1769,6 +1780,30 @@ function d1RunCountedInRollingQuotaSql(): SQL {
       ) in (${sql.raw(D1_PLATFORM_FAULT_ERROR_CODE_SQL)})
     )
   )`;
+}
+
+function d1RunTimestampMillisExpr(expr: string): string {
+  return `coalesce(case
+    when typeof(${expr}) in ('integer', 'real') then cast(${expr} as integer)
+    when typeof(${expr}) = 'text' and ${expr} <> '' and instr(${expr}, 'T') = 0 and instr(${expr}, '-') = 0
+      then cast(${expr} as integer)
+    when typeof(${expr}) = 'text' and ${expr} <> ''
+      then cast(strftime('%s', ${expr}) as integer) * 1000
+        + cast(substr(strftime('%f', ${expr}), 4, 3) as integer)
+    else null
+  end, -1)`;
+}
+
+function d1RunTimestampMillisSql(expr: SQL): SQL {
+  return sql`coalesce(case
+    when typeof(${expr}) in ('integer', 'real') then cast(${expr} as integer)
+    when typeof(${expr}) = 'text' and ${expr} <> '' and instr(${expr}, 'T') = 0 and instr(${expr}, '-') = 0
+      then cast(${expr} as integer)
+    when typeof(${expr}) = 'text' and ${expr} <> ''
+      then cast(strftime('%s', ${expr}) as integer) * 1000
+        + cast(substr(strftime('%f', ${expr}), 4, 3) as integer)
+    else null
+  end, -1)`;
 }
 
 /**
@@ -4066,6 +4101,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
   async beginSourceSyncRun(
     run: SourceSyncRun,
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
+    options?: { readonly scheduled?: boolean },
   ): Promise<BeginSourceSyncRunResult> {
     ({ run, expectedWorkspaceManagementAuthority } = structuredClone({
       run,
@@ -4135,8 +4171,14 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     );
     const persistedRun: SourceSyncRun | StoredSourceSyncRun =
       expectedWorkspaceManagementAuthority === undefined
-        ? run
-        : storeSourceSyncRun(run, expectedWorkspaceManagementAuthority);
+        ? (options?.scheduled === true
+          ? { ...run, scheduledSystemOrigin: true as const }
+          : run)
+        : storeSourceSyncRun(
+            run,
+            expectedWorkspaceManagementAuthority,
+            options?.scheduled,
+          );
     const insert = this.#orm
       .insert(schema.runs)
       .values({
@@ -10414,7 +10456,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     );
     const workspaceId = input.workspaceId;
     if (!ownerId && !workspaceId) {
-      return { capsules: 0, sources: 0, connections: 0 };
+      return { capsules: 0, untouchedDraftCapsules: 0, sources: 0, connections: 0 };
     }
     const [hasCapsuleOwner, hasConnectionOwner] = await Promise.all([
       this.#v77Column("capsules", "owner_account_id"),
@@ -10427,22 +10469,24 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     // covers workspaceId via `workspaces_owner_type_created_idx` + `*_space_idx`.
     const includeDistinctWorkspace = Boolean(workspaceId && explicitOwner);
 
-    // Exclude untouched unapplied draft capsules (`status = 'pending'`, no
-    // committed state, and ZERO `apply`/`destroy`/`restore` runs ever created).
+    // Untouched unapplied draft capsules (`status = 'pending'`, no committed
+    // state, and ZERO `apply`/`destroy`/`restore` runs ever created) are
+    // excluded from `capsules` (applied/attempted apps) and counted separately
+    // under `untouchedDraftCapsules` so they remain bounded against storage DoS.
     // Uses correlated `NOT EXISTS` over `runs_installation_idx` (0 extra bound
-    // params, ZERO table scans!).
-    const liveCapsulePredicate =
-      "status <> 'destroyed' and not (status = 'pending' and current_state_version_id is null and not exists (select 1 from runs r where r.installation_id = capsules.id and r.type in ('apply', 'destroy_apply', 'destroy', 'restore')))";
-    const liveCapsuleAliasPredicate =
-      "c.status <> 'destroyed' and not (c.status = 'pending' and c.current_state_version_id is null and not exists (select 1 from runs r where r.installation_id = c.id and r.type in ('apply', 'destroy_apply', 'destroy', 'restore')))";
+    // params, ZERO full table scans!).
+    const untouchedDraftFlag =
+      "case when status = 'pending' and current_state_version_id is null and not exists (select 1 from runs r where r.installation_id = capsules.id and r.type in ('apply', 'destroy_apply', 'destroy', 'restore')) then 1 else 0 end";
+    const untouchedDraftAliasFlag =
+      "case when c.status = 'pending' and c.current_state_version_id is null and not exists (select 1 from runs r where r.installation_id = c.id and r.type in ('apply', 'destroy_apply', 'destroy', 'restore')) then 1 else 0 end";
 
     const capsuleBranches: string[] = [];
     const capsuleBindings: unknown[] = [];
     if (ownerId) {
       capsuleBranches.push(
         hasCapsuleOwner
-          ? `select id from capsules where ${liveCapsulePredicate} and space_id in (select id from workspaces where owner_user_id = ?) and (owner_account_id is null or owner_account_id = ?)`
-          : `select id from capsules where ${liveCapsulePredicate} and space_id in (select id from workspaces where owner_user_id = ?)`,
+          ? `select id, ${untouchedDraftFlag} as is_untouched_draft from capsules where status <> 'destroyed' and space_id in (select id from workspaces where owner_user_id = ?) and (owner_account_id is null or owner_account_id = ?)`
+          : `select id, ${untouchedDraftFlag} as is_untouched_draft from capsules where status <> 'destroyed' and space_id in (select id from workspaces where owner_user_id = ?)`,
       );
       capsuleBindings.push(ownerId);
       if (hasCapsuleOwner) {
@@ -10450,29 +10494,26 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
         // Indexed transfer lookup avoids a full-table scan on unindexed
         // `capsules.owner_account_id` while still counting accepted transfers.
         capsuleBranches.push(
-          `select c.id from capsule_ownership_transfers t join capsules c on c.id = t.capsule_id where t.to_account_id = ? and t.state = 'accepted' and c.owner_account_id = ? and ${liveCapsuleAliasPredicate}`,
+          `select c.id, ${untouchedDraftAliasFlag} as is_untouched_draft from capsule_ownership_transfers t join capsules c on c.id = t.capsule_id where t.to_account_id = ? and t.state = 'accepted' and c.owner_account_id = ? and c.status <> 'destroyed'`,
         );
         capsuleBindings.push(ownerId, ownerId);
       }
       if (includeDistinctWorkspace) {
         capsuleBranches.push(
           hasCapsuleOwner
-            ? `select id from capsules where ${liveCapsulePredicate} and space_id = ? and (owner_account_id is null or owner_account_id = ?)`
-            : `select id from capsules where ${liveCapsulePredicate} and space_id = ?`,
+            ? `select id, ${untouchedDraftFlag} as is_untouched_draft from capsules where status <> 'destroyed' and space_id = ? and (owner_account_id is null or owner_account_id = ?)`
+            : `select id, ${untouchedDraftFlag} as is_untouched_draft from capsules where status <> 'destroyed' and space_id = ?`,
         );
         capsuleBindings.push(workspaceId);
         if (hasCapsuleOwner) capsuleBindings.push(ownerId);
       }
     } else {
       capsuleBranches.push(
-        `select id from capsules where ${liveCapsulePredicate} and space_id = ?`,
+        `select id, ${untouchedDraftFlag} as is_untouched_draft from capsules where status <> 'destroyed' and space_id = ?`,
       );
       capsuleBindings.push(workspaceId);
     }
-    const capsuleSql =
-      capsuleBranches.length === 1
-        ? capsuleBranches[0]!.replace(/^select id from /u, "select count(*) as count from ")
-        : `select count(*) as count from (${capsuleBranches.join(" union ")})`;
+    const capsuleSql = `select coalesce(sum(case when is_untouched_draft = 0 then 1 else 0 end), 0) as count, coalesce(sum(case when is_untouched_draft = 1 then 1 else 0 end), 0) as draft_count from (${capsuleBranches.join(" union ")})`;
 
     const sourceBranches: string[] = [];
     const sourceBindings: unknown[] = [];
@@ -10534,7 +10575,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       this.db
         .prepare(capsuleSql)
         .bind(...capsuleBindings)
-        .first<{ count: number }>(),
+        .first<{ count: number; draft_count: number }>(),
       this.db
         .prepare(sourceSql)
         .bind(...sourceBindings)
@@ -10546,6 +10587,7 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     ]);
     return {
       capsules: Number(capsuleRow?.count ?? 0),
+      untouchedDraftCapsules: Number(capsuleRow?.draft_count ?? 0),
       sources: Number(sourceRow?.count ?? 0),
       connections: Number(connectionRow?.count ?? 0),
     };
@@ -10558,10 +10600,22 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     const boundedLimit = Number.isFinite(limit)
       ? Math.max(0, Math.floor(limit))
       : 0;
+    const cutoffMs = Date.parse(cutoffIso);
     await this.#ensureSchema();
-    if (boundedLimit === 0) return [];
-    // D1-safe bounded query: 2 bound params total, correlated NOT EXISTS over
-    // `runs_installation_idx`, no `inArray` bind explosions.
+    if (boundedLimit === 0 || !Number.isFinite(cutoffMs)) return [];
+    // D1-safe bounded query: 5 bound params total, correlated NOT EXISTS over
+    // `runs_installation_idx` + `capsules_current_state_version_idx`, no
+    // `inArray` bind explosions, no `LIKE`/`GLOB`. Excludes any draft with:
+    // - any mutating run (`apply`, `destroy_apply`, `destroy`, `restore`), OR
+    // - any active run (`queued`, `running`, `waiting_approval`) of ANY type, OR
+    // - any run created/updated/finished at or after `cutoffMs`.
+    const createdMs = d1RunTimestampMillisExpr("r.created_at");
+    const updatedMs = d1RunTimestampMillisExpr(
+      "json_extract(r.run_json, '$.updatedAt')",
+    );
+    const finishedMs = d1RunTimestampMillisExpr(
+      "json_extract(r.run_json, '$.finishedAt')",
+    );
     const result = await this.db
       .prepare(
         `select c.record_json
@@ -10572,12 +10626,18 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
            and not exists (
              select 1 from runs r
              where r.installation_id = c.id
-               and r.type in ('apply', 'destroy_apply', 'destroy', 'restore')
+               and (
+                 r.type in ('apply', 'destroy_apply', 'destroy', 'restore')
+                 or r.status in ('queued', 'running', 'waiting_approval')
+                 or ${createdMs} >= ?
+                 or ${updatedMs} >= ?
+                 or ${finishedMs} >= ?
+               )
            )
          order by c.updated_at asc, c.id asc
          limit ?`,
       )
-      .bind(cutoffIso, boundedLimit)
+      .bind(cutoffIso, cutoffMs, cutoffMs, cutoffMs, boundedLimit)
       .all<{ record_json: string }>();
     return (result.results ?? [])
       .map((row) =>
@@ -13084,6 +13144,33 @@ function d1CapsuleAbandonmentEligibility(
         inArray(schema.runs.status, ["queued", "running"]),
       ),
     );
+  const idleReapBlockingRun =
+    input.idleReapCutoffMs !== undefined
+      ? orm
+          .select({ one: sql`1` })
+          .from(schema.runs)
+          .where(
+            and(
+              eq(schema.runs.capsuleId, input.capsuleId),
+              or(
+                inArray(schema.runs.type, [
+                  "apply",
+                  "destroy_apply",
+                  "destroy",
+                  "restore",
+                ]),
+                inArray(schema.runs.status, [
+                  "queued",
+                  "running",
+                  "waiting_approval",
+                ]),
+                sql`${d1RunTimestampMillisSql(sql`${schema.runs.createdAt}`)} >= ${input.idleReapCutoffMs}`,
+                sql`${d1RunTimestampMillisSql(sql`json_extract(${schema.runs.runJson}, '$.updatedAt')`)} >= ${input.idleReapCutoffMs}`,
+                sql`${d1RunTimestampMillisSql(sql`json_extract(${schema.runs.runJson}, '$.finishedAt')`)} >= ${input.idleReapCutoffMs}`,
+              ),
+            ),
+          )
+      : undefined;
   const invalidBindingSlot = orm
     .select({ one: sql`1` })
     .from(schema.providerBindingSets)
@@ -13155,6 +13242,7 @@ function d1CapsuleAbandonmentEligibility(
     // abandonment must fence those separately because a stale lease does not
     // prove that provider work has stopped.
     notExists(normalApplyInFlight),
+    ...(idleReapBlockingRun ? [notExists(idleReapBlockingRun)] : []),
     // A binding slot is safe to delete only when both its indexed owner and
     // its persisted JSON identity target this Capsule. Missing slots remain
     // eligible; malformed/orphaned rows fail closed and stay for repair.
@@ -14278,13 +14366,20 @@ function d1RunJsonPreservingAuthority(
     END
     ELSE json(${serialized})
   END`;
-  // Keep the exact witness object, including intentional nulls inside it.
-  return sql`CASE
+  // Keep the exact witness object, including intentional nulls inside it,
+  // and preserve private scheduled-system origin metadata across transitions.
+  const withPreparation = sql`CASE
     WHEN json_valid(${schema.runs.runJson}) = 1 AND
       json_type(${schema.runs.runJson}, '$.sourceSyncPlanPreparation') = 'object'
     THEN json_set(${withAuthority}, '$.sourceSyncPlanPreparation',
       json_extract(${schema.runs.runJson}, '$.sourceSyncPlanPreparation'))
     ELSE ${withAuthority}
+  END`;
+  return sql`CASE
+    WHEN json_valid(${schema.runs.runJson}) = 1 AND
+      coalesce(json_extract(${schema.runs.runJson}, '$.scheduledSystemOrigin'), 0) = 1
+    THEN json_set(${withPreparation}, '$.scheduledSystemOrigin', json('true'))
+    ELSE ${withPreparation}
   END`;
 }
 
@@ -14347,11 +14442,17 @@ function d1SourceSyncRunJsonPreservingAuthority(run: SourceSyncRun): SQL {
     END
     ELSE json(${serialized})
   END`;
-  return sql`json_patch(${withAuthority}, CASE
+  const withTargets = sql`json_patch(${withAuthority}, CASE
     WHEN json_type(${runJson}, '$.sourceSyncAutoUpdateTargets') = 'array'
     THEN json_object('sourceSyncAutoUpdateTargets', json_extract(${runJson}, '$.sourceSyncAutoUpdateTargets'))
     ELSE '{}'
   END)`;
+  return sql`CASE
+    WHEN json_valid(${runJson}) = 1 AND
+      coalesce(json_extract(${runJson}, '$.scheduledSystemOrigin'), 0) = 1
+    THEN json_set(${withTargets}, '$.scheduledSystemOrigin', json('true'))
+    ELSE ${withTargets}
+  END`;
 }
 
 /**

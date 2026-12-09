@@ -309,6 +309,39 @@ function isErrorRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * Deterministic vault/driver/config contract rejections that share the
+ * `credential_service_unavailable` reason code but are permanent errors and
+ * MUST fail fast on attempt 1 rather than retrying or masquerading as platform faults.
+ */
+const PERMANENT_CREDENTIAL_CONTRACT_PATTERN =
+  /requires canonical|does not accept run credential settings|requires exact capsule|canonical capsule run credential context is unavailable|unexpectedly has stored material|is not installed|has no valid evidence issuer|has no run-issuance authority|requires a configured run credential issuer|requires more than \d+ seconds|no longer has the bound run credential authority|has insufficient (?:issued|dispatch) lifetime|invalid provider credential mint evidence|mint evidence does not match|invalid verification descriptor|invalid verified scope hint ownership|malformed bounded material|undeclared (?:env name|file)|connection vault is not configured|requires one pinned renewable binding|expired before renewal completed|refresh acknowledgement is unresolved/iu;
+
+/**
+ * Positive allowlist for genuinely transient pre-dispatch credential storage /
+ * token-service / network / 5xx / 429 / timeout outages.
+ */
+const TRANSIENT_CREDENTIAL_OUTAGE_PATTERN =
+  /app credential issuance storage is unavailable|temporarily unavailable|service unavailable|storage is unavailable|vault (?:is )?(?:temporarily )?unavailable|broker (?:is )?(?:temporarily )?unavailable|mint service (?:is )?(?:temporarily )?unavailable|token service (?:is )?(?:temporarily )?unavailable|retry shortly|retry verification|rate limit|too many requests|\b(?:429|500|502|503|504)\b|bad gateway|gateway timeout|timeout|timed out|econnreset|econnrefused|etimedout|eai_again|socket hang up|fetch failed|network|overloaded|transient/iu;
+
+/**
+ * True ONLY when a `credential_service_unavailable` error reflects a genuinely
+ * transient storage/network/token-service outage strictly before runner dispatch
+ * (not a permanent vault/driver contract or configuration error).
+ */
+export function isTransientPreDispatchCredentialServiceUnavailableError(
+  error: unknown,
+): boolean {
+  if (structuredErrorReason(error) !== CREDENTIAL_SERVICE_UNAVAILABLE_REASON) {
+    return false;
+  }
+  const message = error instanceof Error ? error.message : "";
+  if (PERMANENT_CREDENTIAL_CONTRACT_PATTERN.test(message)) {
+    return false;
+  }
+  return TRANSIENT_CREDENTIAL_OUTAGE_PATTERN.test(message);
+}
+
 /** True only for the controller's structured requeue signal. */
 export function isRunnerInfrastructureRequeueError(
   error: unknown,

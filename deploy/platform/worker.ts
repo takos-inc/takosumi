@@ -5359,7 +5359,11 @@ export interface ScheduledCapsuleSweepOperations {
   ): Promise<unknown>;
   createCapsuleDriftCheck(
     capsuleId: string,
-    options: { readonly actor: string; readonly actorOwnershipEpoch?: number },
+    options: {
+      readonly actor: string;
+      readonly actorOwnershipEpoch?: number;
+      readonly scheduled?: boolean;
+    },
   ): Promise<unknown>;
   readonly activity?: Pick<ActivityRecorder, "record">;
 }
@@ -5515,8 +5519,13 @@ async function runScheduledIdleDraftReap(
     const result = await reapIdleDraftCapsules({
       listIdleDraftCapsulesForReap: (cutoffIso, limit) =>
         operations.controller.listIdleDraftCapsulesForReap(cutoffIso, limit),
-      abandonUnappliedCapsule: (capsuleId, reason) =>
-        operations.capsules.abandonUnappliedCapsule(capsuleId, reason),
+      abandonUnappliedCapsule: (capsuleId, reason, options) =>
+        operations.capsules.abandonUnappliedCapsule(
+          capsuleId,
+          reason,
+          undefined,
+          options,
+        ),
     });
     if (result.abandoned > 0 || result.skipped > 0) {
       console.log(

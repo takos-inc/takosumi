@@ -388,6 +388,45 @@ export class OpenTofuRunOwnerObject {
           progressed || !existing.pollingSince
             ? new Date(now).toISOString()
             : existing.pollingSince;
+        const decision = RUN_OWNER_CONTROLLER_POLL.next({
+          polls,
+          elapsedMs: now - parseIsoMs(pollingSince, now),
+          now,
+          reason: "controller-managed retry",
+        });
+        if (decision.kind === "deadline-exceeded") {
+          log.error("takosumi.run_owner.controller_poll_deadline_exceeded", {
+            runId: existing.runId,
+            workspaceId: existing.workspaceId,
+            action: existing.action,
+            observedStatus: CONTROLLER_REQUEUE_STATUS,
+            poll: decision.poll,
+            elapsedMs: decision.elapsedMs,
+            deadlineMs: decision.deadlineMs,
+            reason: decision.reason,
+          });
+          const finishedAt = new Date(now).toISOString();
+          const { nextAttemptAt: _ignoredNextAttempt, ...terminalBase } = existing;
+          void _ignoredNextAttempt;
+          const parkedRecord: RunOwnerRecord = {
+            ...terminalBase,
+            status: "failed",
+            updatedAt: finishedAt,
+            finishedAt,
+            ...(input.queueAttempt !== undefined
+              ? { queueAttempt: input.queueAttempt }
+              : {}),
+            ...(input.messageId ? { messageId: input.messageId } : {}),
+            lastScheduleCause: "controller_retry",
+            lastError: `${decision.reason} (poll deadline exceeded after ${decision.elapsedMs}ms)`,
+            lastPolledStatus: CONTROLLER_REQUEUE_STATUS,
+            pollingSince,
+            pollAttempts: decision.poll,
+          };
+          await this.#writeRecord(parkedRecord);
+          await this.state.storage.deleteAlarm?.();
+          return parkedRecord;
+        }
         const delayMs = controllerRequeueBackoffDelayMs(polls, this.#random);
         const nextAttemptMs = now + delayMs;
         const { finishedAt, observedRunStatus, ...retryBase } = existing;
@@ -406,7 +445,7 @@ export class OpenTofuRunOwnerObject {
           lastError: "controller-managed retry",
           lastPolledStatus: CONTROLLER_REQUEUE_STATUS,
           pollingSince,
-          pollAttempts: polls,
+          pollAttempts: decision.poll,
         };
         await this.#writeRecord(retryRecord);
         await this.#scheduleAlarm(nextAttemptMs);
@@ -785,6 +824,20 @@ export class OpenTofuRunOwnerObject {
       const existing = await this.#readRecord();
       const now = this.#now();
       const current = existing?.runId === record.runId ? existing : record;
+      // If a concurrent `controller_retry` start message already placed this
+      // run into active exponential backoff during `#dispatch`, preserve that
+      // scheduled alarm instead of double-counting the same retry attempt.
+      if (
+        !immediateControllerRetry &&
+        existing?.runId === record.runId &&
+        existing.status === "scheduled" &&
+        existing.lastPolledStatus === CONTROLLER_REQUEUE_STATUS &&
+        existing.nextAttemptAt !== undefined &&
+        parseIsoMs(existing.nextAttemptAt, now) > now
+      ) {
+        await this.#scheduleAlarm(parseIsoMs(existing.nextAttemptAt, now));
+        return false;
+      }
       // Runner-infrastructure requeue is a wait for capacity, not a dispatch
       // failure, so it is accounted on the poll budget instead of the attempt
       // budget. Without that budget this branch re-armed every second forever

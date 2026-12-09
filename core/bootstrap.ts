@@ -895,7 +895,11 @@ export interface TakosumiOperations {
    */
   createCapsuleDriftCheck(
     capsuleId: string,
-    options?: { readonly actor?: string; readonly actorOwnershipEpoch?: number },
+    options?: {
+      readonly actor?: string;
+      readonly actorOwnershipEpoch?: number;
+      readonly scheduled?: boolean;
+    },
   ): Promise<PlanRunResponse>;
   getPlanRun(id: string): Promise<PlanRunResponse>;
   createApplyRun(request: CreateApplyRunRequest): Promise<ApplyRunResponse>;
@@ -2098,12 +2102,16 @@ export async function createTakosumiService(
         },
       ),
     createCapsuleDriftCheck: (capsuleId, options) =>
-      opentofuController.createCapsuleDriftCheck(capsuleId, {
-        actor: options?.actor,
-        ...(options?.actorOwnershipEpoch !== undefined
-          ? { actorOwnershipEpoch: options.actorOwnershipEpoch }
-          : {}),
-      }),
+      opentofuController.createCapsuleDriftCheck(
+        capsuleId,
+        {
+          actor: options?.actor,
+          ...(options?.actorOwnershipEpoch !== undefined
+            ? { actorOwnershipEpoch: options.actorOwnershipEpoch }
+            : {}),
+        },
+        options?.scheduled === true ? { scheduled: true } : undefined,
+      ),
     getPlanRun: (id) => opentofuController.getPlanRun(id),
     createApplyRun: (request) => opentofuController.createApplyRun(request),
     getApplyRun: (id) => opentofuController.getApplyRun(id),

@@ -53,7 +53,7 @@ import {
 import type { OpenTofuRunner, OpenTofuSourceSyncResult } from "./runner_contract.ts";
 import { NON_TERMINAL_RUN_STATUSES } from "./run_lifecycle.ts";
 import {
-  CREDENTIAL_SERVICE_UNAVAILABLE_REASON,
+  isTransientPreDispatchCredentialServiceUnavailableError,
   mapVaultError,
   OpenTofuControllerError,
   OpenTofuRunnerExecutionError,
@@ -755,19 +755,9 @@ function jitteredSourceSyncDelayMs(
 }
 
 function isTransientSourceCredentialError(error: unknown): boolean {
-  const mapped = mapVaultError(error);
-  if (structuredErrorReason(mapped) !== CREDENTIAL_SERVICE_UNAVAILABLE_REASON) {
-    return false;
-  }
-  const message = mapped instanceof Error ? mapped.message : "";
-  if (
-    /invalid provider credential mint evidence|mint evidence does not match|undeclared (?:env name|file)|malformed bounded material|connection vault is not configured/iu.test(
-      message,
-    )
-  ) {
-    return false;
-  }
-  return true;
+  return isTransientPreDispatchCredentialServiceUnavailableError(
+    mapVaultError(error),
+  );
 }
 
 function isTransientSourceSyncDispatchError(error: unknown): boolean {
@@ -776,16 +766,14 @@ function isTransientSourceSyncDispatchError(error: unknown): boolean {
     if (error.reason === "runner_timeout") return false;
     if (
       error.reason === "run_deadline_exceeded" &&
-      error.preDispatch === false
+      error.preDispatch !== true
     ) {
       return false;
     }
     return true;
   }
   if (error instanceof OpenTofuControllerError) {
-    return (
-      structuredErrorReason(error) === CREDENTIAL_SERVICE_UNAVAILABLE_REASON
-    );
+    return isTransientPreDispatchCredentialServiceUnavailableError(error);
   }
   if (!(error instanceof Error)) return false;
   const reason = structuredErrorReason(error);

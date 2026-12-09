@@ -57,7 +57,10 @@ export interface DriftServiceDependencies {
     capsuleId: string,
     destroy: boolean,
     context: DriftActorContext,
-    internal: { readonly driftCheck: true },
+    internal: {
+      readonly driftCheck: true;
+      readonly scheduledDriftCheck?: true;
+    },
   ) => Promise<PlanRunResponse>;
   /** Shared Activity recorder wrapper (swallows recorder errors, logs a warning). */
   readonly recordActivity: (event: RecordActivityInput) => Promise<void>;
@@ -113,9 +116,11 @@ export class DriftService {
   async createCapsuleDriftCheck(
     capsuleId: string,
     context: DriftActorContext = {},
+    internal: { readonly scheduled?: boolean } = {},
   ): Promise<PlanRunResponse> {
     return await this.#createPlanRun(capsuleId, false, context, {
       driftCheck: true,
+      ...(internal.scheduled === true ? { scheduledDriftCheck: true as const } : {}),
     });
   }
 

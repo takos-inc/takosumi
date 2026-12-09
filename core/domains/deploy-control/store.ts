@@ -813,6 +813,8 @@ export interface PreparePlanRunInput {
   readonly expectedCapsulePlanAuthority?: CapsulePlanCreationFence;
   /** Optional exact active Workspace-management authority for new admission. */
   readonly expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority;
+  /** Marks a scheduled background system Run (never reachable from user HTTP routes). */
+  readonly scheduledSystemOrigin?: true;
 }
 
 /**
@@ -1479,6 +1481,13 @@ export interface CommitCapsuleAbandonmentInput {
   readonly expected: CapsuleAbandonmentExpected;
   readonly expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority;
   readonly updatedAt: string;
+  /**
+   * Optional fence used ONLY by scheduled idle-draft auto-reap (never user
+   * explicit discard): atomically refuses abandonment if the Capsule has any
+   * active run (`queued`/`running`/`waiting_approval`) of any type OR any run
+   * with `createdAt`/`updatedAt`/`finishedAt >= idleReapCutoffMs`.
+   */
+  readonly idleReapCutoffMs?: number;
 }
 
 export type CommitCapsuleAbandonmentResult =
@@ -2982,6 +2991,7 @@ type RunManagementMetadata = {
   readonly workspaceManagementAuthority?: WorkspaceManagementAuthority;
   readonly sourceSyncAutoUpdateTargets?: readonly SourceSyncAutoUpdateTarget[];
   readonly sourceSyncPlanPreparation?: SourceSyncPlanPreparation;
+  readonly scheduledSystemOrigin?: true;
 };
 export type StoredManagedRun = StoredRunRecord & RunManagementMetadata;
 export type StoredSourceSyncRun = SourceSyncRun & StoredManagedRun;
@@ -3080,6 +3090,7 @@ export function storePreparedPlan(input: PreparePlanRunInput, authority: Workspa
       admission: input.sourceSyncPlan,
       executionInputsDigest: input.run.executionInputsDigest!,
     } } : {}),
+    ...(input.scheduledSystemOrigin ? { scheduledSystemOrigin: true as const } : {}),
   };
 }
 
@@ -3124,6 +3135,7 @@ export function publicStoredRun<T extends StoredRunRecord>(run: T): T {
     workspaceManagementAuthority: _workspaceManagementAuthority,
     sourceSyncAutoUpdateTargets: _sourceSyncAutoUpdateTargets,
     sourceSyncPlanPreparation: _sourceSyncPlanPreparation,
+    scheduledSystemOrigin: _scheduledSystemOrigin,
     ...publicRun
   } = run as StoredManagedRun;
   return publicRun as T;
@@ -3135,10 +3147,16 @@ export function preserveStoredRunManagementAuthority<T extends StoredRunRecord>(
   current: StoredRunRecord | undefined,
 ): T {
   const publicRun = publicStoredRun(run);
+  const scheduledSystemOrigin =
+    (current as StoredManagedRun | undefined)?.scheduledSystemOrigin === true;
   if (
     !current ||
     !Object.prototype.hasOwnProperty.call(current, "workspaceManagementAuthority")
-  ) return publicRun;
+  ) {
+    return scheduledSystemOrigin
+      ? ({ ...publicRun, scheduledSystemOrigin: true as const } as T)
+      : publicRun;
+  }
   if (!runStoredIdentityMatches(current, run)) {
     throw new TypeError("Run update cannot change stored management owner or kind");
   }
@@ -3152,6 +3170,7 @@ export function preserveStoredRunManagementAuthority<T extends StoredRunRecord>(
     ...((current as StoredManagedRun).sourceSyncPlanPreparation !== undefined
       ? { sourceSyncPlanPreparation: (current as StoredManagedRun).sourceSyncPlanPreparation }
       : {}),
+    ...(scheduledSystemOrigin ? { scheduledSystemOrigin: true as const } : {}),
   } as T;
 }
 
@@ -3159,8 +3178,12 @@ export function preserveStoredRunManagementAuthority<T extends StoredRunRecord>(
 export function storeSourceSyncRun(
   run: SourceSyncRun,
   authority: WorkspaceManagementAuthority,
+  scheduled?: boolean,
 ): StoredSourceSyncRun {
-  return storeRunManagementAuthority(run, authority);
+  return {
+    ...storeRunManagementAuthority(run, authority),
+    ...(scheduled === true ? { scheduledSystemOrigin: true as const } : {}),
+  };
 }
 
 /** Used only by a guarded new admission, never to backfill an existing row. */
@@ -3568,6 +3591,7 @@ export interface OpenTofuControlStore
   beginSourceSyncRun(
     run: SourceSyncRun,
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
+    options?: { readonly scheduled?: boolean },
   ): Promise<BeginSourceSyncRunResult>;
   putSourceSyncRun(run: SourceSyncRun): Promise<SourceSyncRun>;
   getSourceSyncRun(id: string): Promise<SourceSyncRun | undefined>;
@@ -5075,6 +5099,7 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
   async beginSourceSyncRun(
     run: SourceSyncRun,
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
+    options?: { readonly scheduled?: boolean },
   ): Promise<BeginSourceSyncRunResult> {
     if (expectedWorkspaceManagementAuthority !== undefined) {
       assertWorkspaceManagementAuthorityInput(
@@ -5122,7 +5147,14 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
         return { status: "conflict" };
       }
     }
-    this.#runs.set(run.id, storeSourceSyncRun(run, expectedWorkspaceManagementAuthority));
+    this.#runs.set(
+      run.id,
+      storeSourceSyncRun(
+        run,
+        expectedWorkspaceManagementAuthority,
+        options?.scheduled,
+      ),
+    );
     return { status: "created", run: publicStoredRun(run) };
   }
 
@@ -6892,6 +6924,12 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     if (normalApplyInFlight) {
       return Promise.resolve({ kind: "conflict", current });
     }
+    if (
+      input.idleReapCutoffMs !== undefined &&
+      this.#capsuleHasIdleReapBlockingRun(current.id, input.idleReapCutoffMs)
+    ) {
+      return Promise.resolve({ kind: "conflict", current });
+    }
 
     const updated = capsuleAbandonmentTerminalCapsule(current, input.updatedAt);
     if (bindingCandidates.length > 0) {
@@ -8166,6 +8204,60 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     return false;
   }
 
+  #capsuleHasIdleReapBlockingRun(capsuleId: string, cutoffMs: number): boolean {
+    for (const record of this.#runs.values()) {
+      const recordCapsuleId =
+        "capsuleId" in record ? record.capsuleId : undefined;
+      if (recordCapsuleId !== capsuleId) continue;
+      const rawType: string | undefined =
+        "type" in record && typeof record.type === "string"
+          ? record.type
+          : undefined;
+      if (
+        isApplyRunRecord(record) ||
+        isRestoreRunRecord(record) ||
+        rawType === "apply" ||
+        rawType === "destroy_apply" ||
+        rawType === "destroy" ||
+        rawType === "restore"
+      ) {
+        return true;
+      }
+      if (
+        record.status === "queued" ||
+        record.status === "running" ||
+        record.status === "waiting_approval"
+      ) {
+        return true;
+      }
+      if (parseRunCreatedAtMs(record.createdAt) >= cutoffMs) {
+        return true;
+      }
+      const updatedAt =
+        "updatedAt" in record &&
+        (typeof record.updatedAt === "string" ||
+          typeof record.updatedAt === "number")
+          ? record.updatedAt
+          : undefined;
+      if (updatedAt !== undefined && parseRunCreatedAtMs(updatedAt) >= cutoffMs) {
+        return true;
+      }
+      const finishedAt =
+        "finishedAt" in record &&
+        (typeof record.finishedAt === "string" ||
+          typeof record.finishedAt === "number")
+          ? record.finishedAt
+          : undefined;
+      if (
+        finishedAt !== undefined &&
+        parseRunCreatedAtMs(finishedAt) >= cutoffMs
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   #isUntouchedUnappliedDraftCapsule(capsule: Capsule): boolean {
     return (
       capsule.status === "pending" &&
@@ -8199,16 +8291,22 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       input.ownerAccountId,
     );
     let capsules = 0;
+    let untouchedDraftCapsules = 0;
     for (const capsule of this.#capsules.values()) {
       if (capsule.status === "destroyed") continue;
-      // Exclude untouched unapplied drafts (`pending`, no state, no apply/destroy/restore run).
-      // Drafts that have attempted apply/destroy/restore STILL count!
-      if (this.#isUntouchedUnappliedDraftCapsule(capsule)) continue;
       const capsuleOwner = this.#capsuleOwnership.get(capsule.id)?.ownerAccountId;
       if (
-        workspaceIds.has(capsule.workspaceId) ||
-        (ownerId !== undefined && capsuleOwner === ownerId)
+        !workspaceIds.has(capsule.workspaceId) &&
+        !(ownerId !== undefined && capsuleOwner === ownerId)
       ) {
+        continue;
+      }
+      // Untouched unapplied drafts (`pending`, no state, no apply/destroy/restore run)
+      // are excluded from `capsules` (applied/attempted apps) and tracked under a
+      // separate bounded cap (`untouchedDraftCapsules`) to prevent draft spam DoS.
+      if (this.#isUntouchedUnappliedDraftCapsule(capsule)) {
+        untouchedDraftCapsules += 1;
+      } else {
         capsules += 1;
       }
     }
@@ -8238,7 +8336,7 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
         connections += 1;
       }
     }
-    return { capsules, sources, connections };
+    return { capsules, untouchedDraftCapsules, sources, connections };
   }
 
   async listIdleDraftCapsulesForReap(
@@ -8248,13 +8346,16 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     const boundedLimit = Number.isFinite(limit)
       ? Math.max(0, Math.floor(limit))
       : 0;
-    if (boundedLimit === 0) return [];
+    const cutoffMs = Date.parse(cutoffIso);
+    if (boundedLimit === 0 || !Number.isFinite(cutoffMs)) return [];
     const results: Capsule[] = [];
     for (const capsule of this.#capsules.values()) {
       if (
-        this.#isUntouchedUnappliedDraftCapsule(capsule) &&
+        capsule.status === "pending" &&
+        !capsule.currentStateVersionId &&
         (capsule.currentStateGeneration ?? 0) === 0 &&
         capsule.updatedAt < cutoffIso &&
+        !this.#capsuleHasIdleReapBlockingRun(capsule.id, cutoffMs) &&
         !this.#capsuleRuntimeSafety(capsule.id)
       ) {
         results.push(structuredClone(capsule));
@@ -9714,9 +9815,29 @@ function readEnvMap(): { get(name: string): string | undefined } | undefined {
 }
 
 function isRunExemptFromRollingQuota(record: StoredRunRecord): boolean {
-  if (isPlanRunRecord(record) && record.driftCheck === true) return true;
-  if (isPublicRunRecord(record) && record.type === "drift_check") return true;
-  if (isSourceSyncRunRecord(record) && record.intent === "observe") return true;
+  const scheduledSystemOrigin =
+    (record as StoredManagedRun).scheduledSystemOrigin === true;
+  if (
+    isPlanRunRecord(record) &&
+    record.driftCheck === true &&
+    (record.createdBy === "system:drift-check" || scheduledSystemOrigin)
+  ) {
+    return true;
+  }
+  if (
+    isPublicRunRecord(record) &&
+    record.type === "drift_check" &&
+    (record.createdBy === "system:drift-check" || scheduledSystemOrigin)
+  ) {
+    return true;
+  }
+  if (
+    isSourceSyncRunRecord(record) &&
+    record.intent === "observe" &&
+    scheduledSystemOrigin
+  ) {
+    return true;
+  }
   if (record.status === "failed") {
     const code = storedRunFailureCode(record);
     if (isPlatformFaultRunErrorCode(code)) return true;

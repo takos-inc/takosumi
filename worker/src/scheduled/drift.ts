@@ -19,6 +19,7 @@
  */
 
 import type { Run } from "takosumi-contract/runs";
+import { isPlatformFaultRunErrorCode } from "../../../core/domains/deploy-control/run_quota.ts";
 
 /** Capsules reserved per tick. One page serves both steps. */
 export const CAPSULE_SWEEP_PAGE_LIMIT = 25;
@@ -61,6 +62,8 @@ export type CapsuleSweepRun = Pick<Run, "type" | "status"> & {
   readonly sourceSnapshotId?: string;
   readonly installConfigId?: string;
   readonly baseStateGeneration?: number;
+  readonly errorCode?: string;
+  readonly staleAutoPlan?: boolean;
   readonly createdAt?: string;
   readonly finishedAt?: string;
 };
@@ -108,7 +111,11 @@ export interface CapsuleSweepOperations {
   ): Promise<unknown>;
   createCapsuleDriftCheck(
     capsuleId: string,
-    options: { readonly actor: string; readonly actorOwnershipEpoch?: number },
+    options: {
+      readonly actor: string;
+      readonly actorOwnershipEpoch?: number;
+      readonly scheduled?: true;
+    },
   ): Promise<unknown>;
   /** Activity for a created stale auto-plan (best-effort). */
   recordStaleAutoPlan?(capsule: CapsuleSweepCapsule): Promise<void>;
@@ -252,10 +259,10 @@ export async function sweepCapsules(
         });
         if (runs.some(isPendingDriftCheck)) continue;
         if (isDriftCheckWithinCooldown(capsule.id, runs, nowMs)) continue;
-        await operations.createCapsuleDriftCheck(
-          capsule.id,
-          owner ?? { actor: DRIFT_CHECK_SYSTEM_ACTOR },
-        );
+        await operations.createCapsuleDriftCheck(capsule.id, {
+          ...(owner ?? { actor: DRIFT_CHECK_SYSTEM_ACTOR }),
+          scheduled: true,
+        });
         driftChecksCreated += 1;
         consecutiveInfraFailures = 0;
       }
@@ -298,25 +305,39 @@ function hasExistingPlanForTuple(
   },
 ): boolean {
   if (!target.sourceSnapshotId) return false;
-  return runs.some((run) => {
+  const matching = runs.filter((run) => {
     if (run.type !== "plan") return false;
     if (run.sourceSnapshotId !== target.sourceSnapshotId) return false;
     if (
       target.baseStateGeneration !== undefined &&
-      run.baseStateGeneration !== undefined &&
       run.baseStateGeneration !== target.baseStateGeneration
     ) {
       return false;
     }
     if (
       target.installConfigId !== undefined &&
-      run.installConfigId !== undefined &&
       run.installConfigId !== target.installConfigId
     ) {
       return false;
     }
     return true;
   });
+  if (matching.length === 0) return false;
+  if (matching.some((run) => run.status !== "failed")) return true;
+  // Allow exactly one automatic retry when the sole prior failure for this
+  // tuple was a stale_auto_plan that hit a verified platform fault (whose
+  // first failure notification was suppressed), then stop recreating after
+  // the second failure or any non-transient failure.
+  if (matching.length === 1) {
+    const only = matching[0]!;
+    if (
+      only.staleAutoPlan !== false &&
+      isPlatformFaultRunErrorCode(only.errorCode)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isDriftCheckWithinCooldown(

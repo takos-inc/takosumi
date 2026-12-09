@@ -314,3 +314,65 @@ test("SourcesService compatibility_check retries transient source reads in-place
   expect(storedRun?.id).toBe(run.id);
   expect(storedRun?.status).toBe("succeeded");
 });
+
+test("[P2] SourcesService compatibility_check stops transient retries when retry budget (10s) would be exceeded", async () => {
+  const store = new InMemoryOpenTofuControlStore();
+  await store.putWorkspace({
+    id: "ws_compat_budget",
+    name: "ws",
+    createdAt: new Date(1_000).toISOString(),
+  });
+  let nowMs = 1_000;
+  const sleeps: number[] = [];
+  let readCalls = 0;
+  const sources = new SourcesService({
+    store,
+    artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+    now: () => new Date(nowMs),
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      nowMs += ms;
+    },
+    random: () => 1,
+    readCapsuleSourceFiles: async () => {
+      readCalls += 1;
+      // Simulate a slow failing call that already consumed 9.8s of the 10s budget.
+      nowMs += 9_800;
+      throw new OpenTofuRunnerInfrastructureError("container unavailable", {
+        reason: "container_unavailable",
+        preDispatch: true,
+      });
+    },
+  });
+  const created = await sources.createSource({
+    workspaceId: "ws_compat_budget",
+    name: "compat-budget-repo",
+    url: "https://github.com/example/compat-budget.git",
+    defaultRef: "main",
+  });
+  await store.putSourceSnapshot({
+    id: "snap_compat_budget_1",
+    origin: "git",
+    workspaceId: "ws_compat_budget",
+    sourceId: created.source.id,
+    url: created.source.url,
+    ref: "main",
+    resolvedCommit: COMMIT_A,
+    path: ".",
+    archiveRef: "sources/ws_compat_budget/snap_compat_budget_1.tar.zst",
+    archiveDigest: `sha256:${"d".repeat(64)}`,
+    archiveSizeBytes: 256,
+    fetchedByRunId: "sync_budget_1",
+    fetchedAt: new Date(1_000).toISOString(),
+  });
+
+  const { run } = await sources.createCompatibilityCheck(
+    created.source.id,
+    { snapshotId: "snap_compat_budget_1" },
+    { kind: "fresh" },
+  );
+  // Aborted immediately without sleeping because 9.8s + 300ms > 10s budget!
+  expect(readCalls).toBe(1);
+  expect(sleeps).toEqual([]);
+  expect(run.status).toBe("failed");
+});

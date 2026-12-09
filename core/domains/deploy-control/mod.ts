@@ -1092,8 +1092,9 @@ export class OpenTofuController {
   createCapsuleDriftCheck(
     capsuleId: string,
     context: DeployControlActorContext = {},
+    internal: { readonly scheduled?: boolean } = {},
   ): Promise<PlanRunResponse> {
-    return this.#runEngine.createCapsuleDriftCheck(capsuleId, context);
+    return this.#runEngine.createCapsuleDriftCheck(capsuleId, context, internal);
   }
 
   createApplyRun(
@@ -1301,6 +1302,8 @@ export class OpenTofuController {
       readonly sourceSnapshotId?: string;
       readonly installConfigId?: string;
       readonly baseStateGeneration?: number;
+      readonly errorCode?: string;
+      readonly staleAutoPlan?: boolean;
       readonly createdAt: string;
       readonly finishedAt?: string;
     }[]
@@ -1317,24 +1320,35 @@ export class OpenTofuController {
       readonly sourceSnapshotId?: string;
       readonly installConfigId?: string;
       readonly baseStateGeneration?: number;
+      readonly errorCode?: string;
+      readonly staleAutoPlan?: boolean;
       readonly createdAt: string;
       readonly finishedAt?: string;
     }[] = [];
     for (const row of page.rows) {
       if (!isPlanRunRecord(row)) continue;
+      // Never leak destroy plans as update plans in sweep dedup.
+      if (row.operation === "destroy") continue;
       const type = row.driftCheck ? "drift_check" : "plan";
       if (!options.types.includes(type)) continue;
       let installConfigId: string | undefined;
+      let staleAutoPlan = row.createdBy === "system:stale-auto-plan";
       for (const event of row.auditEvents) {
+        if (event.type !== "plan.requested") continue;
         if (
-          event.type === "plan.requested" &&
           typeof event.data?.installConfigId === "string" &&
           event.data.installConfigId.length > 0
         ) {
           installConfigId = event.data.installConfigId;
-          break;
+        }
+        if (event.data?.staleAutoPlan === true) {
+          staleAutoPlan = true;
         }
       }
+      const errorCode =
+        row.diagnostics && row.diagnostics.length > 0
+          ? row.diagnostics[0]?.code
+          : undefined;
       out.push({
         id: row.id,
         type,
@@ -1344,6 +1358,8 @@ export class OpenTofuController {
         ...(row.baseStateGeneration !== undefined
           ? { baseStateGeneration: row.baseStateGeneration }
           : {}),
+        ...(errorCode ? { errorCode } : {}),
+        ...(type === "plan" ? { staleAutoPlan } : {}),
         createdAt: new Date(row.createdAt).toISOString(),
         ...(row.finishedAt !== undefined
           ? { finishedAt: new Date(row.finishedAt).toISOString() }

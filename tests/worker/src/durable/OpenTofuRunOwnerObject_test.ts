@@ -1088,6 +1088,55 @@ test("OpenTofu run owner stops re-dispatching a run that stays queued", async ()
   assert.equal(await clock.storage.getAlarm(), null);
 });
 
+test("[P1-3] repeated controller_retry start messages advance pollAttempts (5s -> 15s -> 45s) and park at the 15m poll deadline", async () => {
+  let now = Date.parse("2026-12-09T10:00:00.000Z");
+  const storage = new FakeDoStorage();
+  const owner = new OpenTofuRunOwnerObject(
+    { storage },
+    {} as CloudflareWorkerEnv,
+    {
+      now: () => now,
+      random: () => 1,
+      dispatch: () => Promise.resolve(),
+      readRunStatus: () => Promise.resolve("queued"),
+    },
+  );
+
+  // Initial schedule seeds the RunOwner record.
+  await start(owner, "apply");
+  // Simulate controller_retry #1 (polls 0 -> 1, delay 5s).
+  await start(owner, "apply", "controller_retry");
+  const r1 = await storage.get<Record<string, unknown>>("run");
+  assert.equal(r1?.pollAttempts, 1);
+  assert.equal(storage.alarmAt, now + 5_000);
+
+  // Advance past active backoff, send controller_retry #2 (polls 1 -> 2, delay 15s).
+  now += 5_000;
+  await start(owner, "apply", "controller_retry");
+  const r2 = await storage.get<Record<string, unknown>>("run");
+  assert.equal(r2?.pollAttempts, 2);
+  assert.equal(storage.alarmAt, now + 15_000);
+
+  // Advance past active backoff, send controller_retry #3 (polls 2 -> 3, delay 45s).
+  now += 15_000;
+  await start(owner, "apply", "controller_retry");
+  const r3 = await storage.get<Record<string, unknown>>("run");
+  assert.equal(r3?.pollAttempts, 3);
+  assert.equal(storage.alarmAt, now + 45_000);
+
+  // Advance past the 15m poll deadline -> parks loudly as `failed` and clears alarm!
+  now += 15 * 60 * 1000;
+  await start(owner, "apply", "controller_retry");
+  const parked = await storage.get<Record<string, unknown>>("run");
+  assert.equal(parked?.status, "failed");
+  assert.equal(
+    typeof parked?.lastError === "string" &&
+      parked.lastError.includes("poll deadline exceeded"),
+    true,
+  );
+  assert.equal(await storage.getAlarm(), null);
+});
+
 async function start(
   owner: OpenTofuRunOwnerObject,
   action: "plan" | "apply" | "destroy" | "source_sync",

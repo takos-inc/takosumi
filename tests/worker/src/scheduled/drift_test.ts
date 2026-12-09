@@ -467,3 +467,228 @@ test("sweep circuit breaker short-circuits remaining tick after 3 consecutive in
     circuitBroken: true,
   });
 });
+
+test("[P1-1] stale_auto_plan retries once on first platform-fault failure, rejects legacy undefined false-matches, and excludes destroy plans in listCapsuleSweepRuns", async () => {
+  // 1. Transient failure retry (1st platform-fault failure -> retry once; 2nd failure -> stop;
+  //    permanent failure -> stop immediately; manual plan platform-fault -> stop;
+  //    legacy run missing installConfigId or baseStateGeneration -> does NOT falsely deduplicate!).
+  const capsules: CapsuleSweepCapsule[] = [
+    {
+      id: "cap_first_platform_fault",
+      workspaceId: "ws_a",
+      status: "stale",
+      installConfigId: "ic_1",
+      currentStateGeneration: 3,
+      latestSourceSnapshotId: "snap_v2",
+    },
+    {
+      id: "cap_second_platform_fault",
+      workspaceId: "ws_a",
+      status: "stale",
+      installConfigId: "ic_1",
+      currentStateGeneration: 3,
+      latestSourceSnapshotId: "snap_v2",
+    },
+    {
+      id: "cap_permanent_failure",
+      workspaceId: "ws_a",
+      status: "stale",
+      installConfigId: "ic_1",
+      currentStateGeneration: 3,
+      latestSourceSnapshotId: "snap_v2",
+    },
+    {
+      id: "cap_manual_plan_platform_fault",
+      workspaceId: "ws_a",
+      status: "stale",
+      installConfigId: "ic_1",
+      currentStateGeneration: 3,
+      latestSourceSnapshotId: "snap_v2",
+    },
+    {
+      id: "cap_legacy_missing_ic",
+      workspaceId: "ws_a",
+      status: "stale",
+      installConfigId: "ic_new",
+      currentStateGeneration: 3,
+      latestSourceSnapshotId: "snap_v2",
+    },
+    {
+      id: "cap_legacy_missing_gen",
+      workspaceId: "ws_a",
+      status: "stale",
+      installConfigId: "ic_1",
+      currentStateGeneration: 5,
+      latestSourceSnapshotId: "snap_v2",
+    },
+  ];
+  const runs: Record<string, readonly CapsuleSweepRun[]> = {
+    cap_first_platform_fault: [
+      {
+        type: "plan",
+        status: "failed",
+        sourceSnapshotId: "snap_v2",
+        installConfigId: "ic_1",
+        baseStateGeneration: 3,
+        errorCode: "container_unavailable",
+        staleAutoPlan: true,
+      },
+    ],
+    cap_second_platform_fault: [
+      {
+        type: "plan",
+        status: "failed",
+        sourceSnapshotId: "snap_v2",
+        installConfigId: "ic_1",
+        baseStateGeneration: 3,
+        errorCode: "container_unavailable",
+        staleAutoPlan: true,
+      },
+      {
+        type: "plan",
+        status: "failed",
+        sourceSnapshotId: "snap_v2",
+        installConfigId: "ic_1",
+        baseStateGeneration: 3,
+        errorCode: "container_unavailable",
+        staleAutoPlan: true,
+      },
+    ],
+    cap_permanent_failure: [
+      {
+        type: "plan",
+        status: "failed",
+        sourceSnapshotId: "snap_v2",
+        installConfigId: "ic_1",
+        baseStateGeneration: 3,
+        errorCode: "opentofu_plan_failed",
+        staleAutoPlan: true,
+      },
+    ],
+    cap_manual_plan_platform_fault: [
+      {
+        type: "plan",
+        status: "failed",
+        sourceSnapshotId: "snap_v2",
+        installConfigId: "ic_1",
+        baseStateGeneration: 3,
+        errorCode: "container_unavailable",
+        staleAutoPlan: false,
+      },
+    ],
+    cap_legacy_missing_ic: [
+      {
+        type: "plan",
+        status: "failed",
+        sourceSnapshotId: "snap_v2",
+        baseStateGeneration: 3,
+      },
+    ],
+    cap_legacy_missing_gen: [
+      {
+        type: "plan",
+        status: "failed",
+        sourceSnapshotId: "snap_v2",
+        installConfigId: "ic_1",
+      },
+    ],
+  };
+  const { ops, recorded } = makeOps({ capsules, runs });
+  const result = await sweepCapsules(ops, {
+    autoPlanStale: true,
+    driftCheck: false,
+  });
+  expect(recorded.plans.map((p) => p.capsuleId)).toEqual([
+    "cap_first_platform_fault",
+    "cap_legacy_missing_ic",
+    "cap_legacy_missing_gen",
+  ]);
+  expect(result).toEqual({ scanned: 6, plansCreated: 3, driftChecksCreated: 0 });
+
+  // 2. Controller `listCapsuleSweepRuns` excludes destroy plans so they never
+  //    leak as `type: "plan"` and suppress a stale auto-plan!
+  const { OpenTofuController } = await import(
+    "../../../../core/domains/deploy-control/mod.ts"
+  );
+  const { InMemoryOpenTofuControlStore } = await import(
+    "../../../../core/domains/deploy-control/store.ts"
+  );
+  const store = new InMemoryOpenTofuControlStore();
+  await store.putPlanRun({
+    id: "plan_destroy_1",
+    workspaceId: "ws_a",
+    createdBy: "usr_a",
+    capsuleId: "cap_destroy_leak",
+    operation: "destroy",
+    status: "waiting_approval",
+    source: { kind: "git", url: "https://github.com/a/b.git", ref: "main" },
+    sourceDigest: "sha256:" + "1".repeat(64),
+    variablesDigest: "sha256:" + "2".repeat(64),
+    runnerProfileId: "default",
+    requiredProviders: [],
+    sourceSnapshotId: "snap_v2",
+    baseStateGeneration: 3,
+    policy: { status: "passed", checkedAt: 1000, reasons: [] },
+    policyDecisionDigest: "sha256:" + "3".repeat(64),
+    auditEvents: [
+      {
+        id: "ev_1",
+        at: 1000,
+        type: "plan.requested",
+        data: { installConfigId: "ic_1" },
+      },
+    ],
+    createdAt: 1000,
+    updatedAt: 1000,
+  } as never);
+  await store.putPlanRun({
+    id: "plan_update_1",
+    workspaceId: "ws_a",
+    createdBy: "usr_a",
+    capsuleId: "cap_destroy_leak",
+    operation: "update",
+    status: "failed",
+    diagnostics: [
+      {
+        severity: "error",
+        code: "container_unavailable",
+        message: "cold start failed",
+      },
+    ],
+    source: { kind: "git", url: "https://github.com/a/b.git", ref: "main" },
+    sourceDigest: "sha256:" + "1".repeat(64),
+    variablesDigest: "sha256:" + "2".repeat(64),
+    runnerProfileId: "default",
+    requiredProviders: [],
+    sourceSnapshotId: "snap_v2",
+    baseStateGeneration: 3,
+    policy: { status: "passed", checkedAt: 2000, reasons: [] },
+    policyDecisionDigest: "sha256:" + "3".repeat(64),
+    auditEvents: [
+      {
+        id: "ev_2",
+        at: 2000,
+        type: "plan.requested",
+        data: { installConfigId: "ic_1", staleAutoPlan: true },
+      },
+    ],
+    createdAt: 2000,
+    updatedAt: 2000,
+  } as never);
+  const controller = new OpenTofuController({ store });
+  const projected = await controller.listCapsuleSweepRuns("cap_destroy_leak", {
+    workspaceId: "ws_a",
+    types: ["plan"],
+    limit: 20,
+  });
+  expect(projected.map((r) => r.id)).toEqual(["plan_update_1"]);
+  expect(projected[0]).toMatchObject({
+    type: "plan",
+    status: "failed",
+    sourceSnapshotId: "snap_v2",
+    installConfigId: "ic_1",
+    baseStateGeneration: 3,
+    errorCode: "container_unavailable",
+    staleAutoPlan: true,
+  });
+});

@@ -160,6 +160,7 @@ import {
 import {
   isWorkspaceManagementAdmissionConflict,
   isRunnerInfrastructureRequeueError,
+  isTransientPreDispatchCredentialServiceUnavailableError,
   OpenTofuControllerError,
   isRecord,
   OpenTofuRunnerExecutionError,
@@ -609,6 +610,8 @@ interface RunEnginePlanRunInternalContext {
    * rejected by `createApplyRun`.
    */
   readonly driftCheck?: true;
+  /** Marks a scheduled background `drift_check` (never reachable from user HTTP routes). */
+  readonly scheduledDriftCheck?: true;
   /** Marks this plan as created by the scheduled stale_auto_plan sweep. */
   readonly staleAutoPlan?: true;
   /** The change flow creating this plan; stamped onto the PlanRun. */
@@ -691,9 +694,9 @@ function releaseCommandRunId(applyRunId: string): string {
 function isRetryableRunnerInfrastructureError(error: unknown): boolean {
   if (!(error instanceof OpenTofuRunnerInfrastructureError)) return false;
   // Never retry a mid-execution timeout; `run_deadline_exceeded` is only safe
-  // when it represents a pre-dispatch refusal (`preDispatch !== false`).
+  // when explicitly proven to be a pre-dispatch refusal (`preDispatch === true`).
   if (error.reason === "runner_timeout") return false;
-  if (error.reason === "run_deadline_exceeded" && error.preDispatch === false) {
+  if (error.reason === "run_deadline_exceeded" && error.preDispatch !== true) {
     return false;
   }
   return true;
@@ -701,35 +704,24 @@ function isRetryableRunnerInfrastructureError(error: unknown): boolean {
 
 /**
  * Transient credential vault / broker outage strictly before runner dispatch.
- * Mid-execution renewal errors (`RunExecutionRenewalError`) are NOT retried.
+ * Mid-execution renewal errors (`RunExecutionRenewalError`) and permanent
+ * vault/driver config/contract rejections are NEVER retried.
  */
 function isPreDispatchCredentialServiceUnavailableError(
   error: unknown,
 ): boolean {
   if (error instanceof RunExecutionRenewalError) return false;
-  if (structuredErrorReason(error) !== CREDENTIAL_SERVICE_UNAVAILABLE_REASON) {
-    return false;
-  }
-  // Deterministic vault/driver contract rejections and unconfigured vaults are
-  // permanent failures, not transient credential service outages.
-  const message = error instanceof Error ? error.message : "";
-  if (
-    /invalid provider credential mint evidence|mint evidence does not match|undeclared (?:env name|file)|malformed bounded material|connection vault is not configured/iu.test(
-      message,
-    )
-  ) {
-    return false;
-  }
-  return true;
+  return isTransientPreDispatchCredentialServiceUnavailableError(error);
 }
 
 /**
  * A mutating Run is safe to redeliver only when the runner proved either that
- * capacity or container startup failed strictly before provider execution, that
- * credential minting failed before dispatch, that an exact immutable artifact
- * target can adopt a lost acknowledgement, or that it refused to dispatch
- * because the dispatching host's deadline left too little time
- * (`run_deadline_exceeded` pre-dispatch refusal; nothing reached the container).
+ * capacity failed strictly before provider execution, that container startup
+ * or credential minting failed strictly before dispatch (`preDispatch === true`),
+ * that an exact immutable artifact target can adopt a lost acknowledgement, or
+ * that it refused to dispatch because the dispatching host's deadline left too
+ * little time (`run_deadline_exceeded` with `preDispatch === true`; nothing
+ * reached the container).
  * A substrate reset is ambiguous: the provider may already have changed
  * external state without returning a durable state artifact, so replaying the
  * immutable Plan can duplicate creates or destroys.
@@ -740,8 +732,9 @@ function isSafeMutatingRunnerInfrastructureRetryError(
   return (
     error instanceof OpenTofuRunnerInfrastructureError &&
     (error.reason === "capacity_exhausted" ||
-      error.reason === "container_unavailable" ||
-      error.reason === "credential_service_unavailable" ||
+      (error.reason === "container_unavailable" && error.preDispatch === true) ||
+      (error.reason === "credential_service_unavailable" &&
+        error.preDispatch === true) ||
       error.reason === "runner_artifact_relay_ambiguous" ||
       isRunDeadlineDispatchRefusal(error))
   );
@@ -752,8 +745,10 @@ function isPreProviderRunnerRefusal(error: unknown): boolean {
   return (
     (error instanceof OpenTofuRunnerInfrastructureError &&
       (error.reason === "capacity_exhausted" ||
-        error.reason === "container_unavailable" ||
-        error.reason === "credential_service_unavailable" ||
+        (error.reason === "container_unavailable" &&
+          error.preDispatch === true) ||
+        (error.reason === "credential_service_unavailable" &&
+          error.preDispatch === true) ||
         isRunDeadlineDispatchRefusal(error))) ||
     isPreDispatchCredentialServiceUnavailableError(error)
   );
@@ -1066,7 +1061,7 @@ function isRunDeadlineDispatchRefusal(error: unknown): boolean {
   return (
     error instanceof OpenTofuRunnerInfrastructureError &&
     error.reason === "run_deadline_exceeded" &&
-    error.preDispatch !== false
+    error.preDispatch === true
   );
 }
 
@@ -1827,6 +1822,8 @@ export interface CreateCapsulePlanInternal {
    * `waiting_approval`, and is rejected by `createApplyRun`.
    */
   readonly driftCheck?: true;
+  /** Marks a scheduled background `drift_check` (never reachable from user HTTP routes). */
+  readonly scheduledDriftCheck?: true;
   /** Marks this plan as created by the scheduled stale_auto_plan sweep. */
   readonly staleAutoPlan?: true;
   /**
@@ -3077,7 +3074,8 @@ export class RunEngine {
           workspaceId,
           this.#runQuota,
           this.#now(),
-          operation === "destroy" || internal.driftCheck === true
+          operation === "destroy" ||
+            (internal.driftCheck === true && internal.scheduledDriftCheck === true)
             ? { concurrentOnly: true }
             : undefined,
         );
@@ -3092,6 +3090,9 @@ export class RunEngine {
         : {}),
       ...(internal.expectedCapsulePlanAuthority
         ? { expectedCapsulePlanAuthority: internal.expectedCapsulePlanAuthority }
+        : {}),
+      ...(internal.driftCheck === true && internal.scheduledDriftCheck === true
+        ? { scheduledSystemOrigin: true as const }
         : {}),
     }, onPlanSaveStarted);
     const planRun = prepared.run;
@@ -3395,8 +3396,13 @@ export class RunEngine {
   async createCapsuleDriftCheck(
     capsuleId: string,
     context: DeployControlActorContext = {},
+    internal: { readonly scheduled?: boolean } = {},
   ): Promise<PlanRunResponse> {
-    return await this.#drift.createCapsuleDriftCheck(capsuleId, context);
+    return await this.#drift.createCapsuleDriftCheck(
+      capsuleId,
+      context,
+      internal,
+    );
   }
 
   async #createCapsulePlanRun(
@@ -3708,6 +3714,9 @@ export class RunEngine {
           ? { genericRootDispatch: finalizedGenericRoot }
           : {}),
         ...(internal.driftCheck ? { driftCheck: true as const } : {}),
+        ...(internal.scheduledDriftCheck
+          ? { scheduledDriftCheck: true as const }
+          : {}),
         ...(internal.staleAutoPlan ? { staleAutoPlan: true as const } : {}),
         ...(internal.origin ? { origin: internal.origin } : {}),
         ...(rollbackInstallConfig ? { rollbackInstallConfig } : {}),

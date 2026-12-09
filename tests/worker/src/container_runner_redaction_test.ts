@@ -2043,6 +2043,66 @@ test("container runner dispatches provider_snapshot service-data backups without
   ).toBeUndefined();
 });
 
+test("[P1-2] runner_response_failure requires preDispatch=true for container_unavailable and preserves preDispatch across runnerErrorFromUnknown", async () => {
+  const { classifyRunnerResponseFailure, runnerErrorFromUnknown } =
+    await import("../../../worker/src/runner_response_failure.ts");
+
+  // Without `preDispatch: true`, `container_unavailable` MUST NOT be classified
+  // as a typed pre-dispatch retryable OpenTofuRunnerInfrastructureError.
+  const withoutPreDispatch = classifyRunnerResponseFailure(
+    {
+      errorCode: "container_unavailable",
+      retryable: true,
+    },
+    "container unavailable",
+    503,
+    "apply",
+  );
+  expect(withoutPreDispatch.kind).not.toBe("typed");
+
+  // With `preDispatch: true`, `container_unavailable` emits typed error with `preDispatch: true`.
+  const withPreDispatch = classifyRunnerResponseFailure(
+    {
+      errorCode: "container_unavailable",
+      retryable: true,
+      preDispatch: true,
+    },
+    "container unavailable",
+    503,
+    "apply",
+  );
+  expect(withPreDispatch.kind).toBe("typed");
+  if (withPreDispatch.kind === "typed") {
+    expect(withPreDispatch.error).toBeInstanceOf(
+      OpenTofuRunnerInfrastructureError,
+    );
+    expect(
+      (withPreDispatch.error as OpenTofuRunnerInfrastructureError).preDispatch,
+    ).toBe(true);
+  }
+
+  // `runnerErrorFromUnknown` preserves both `preDispatch: true` and `preDispatch: false`.
+  const clonedTrue = runnerErrorFromUnknown(
+    new OpenTofuRunnerInfrastructureError("pre-dispatch container outage", {
+      reason: "container_unavailable",
+      preDispatch: true,
+    }),
+  ) as OpenTofuRunnerInfrastructureError;
+  expect(clonedTrue).toBeInstanceOf(OpenTofuRunnerInfrastructureError);
+  expect(clonedTrue.reason).toBe("container_unavailable");
+  expect(clonedTrue.preDispatch).toBe(true);
+
+  const clonedFalse = runnerErrorFromUnknown(
+    new OpenTofuRunnerInfrastructureError("mid-run deadline", {
+      reason: "run_deadline_exceeded",
+      preDispatch: false,
+    }),
+  ) as OpenTofuRunnerInfrastructureError;
+  expect(clonedFalse).toBeInstanceOf(OpenTofuRunnerInfrastructureError);
+  expect(clonedFalse.reason).toBe("run_deadline_exceeded");
+  expect(clonedFalse.preDispatch).toBe(false);
+});
+
 function envReturning(
   payload: Record<string, unknown>,
   onRequest?: (body: Record<string, unknown>) => void,

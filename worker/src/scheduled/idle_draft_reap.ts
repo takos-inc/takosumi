@@ -31,7 +31,11 @@ export interface IdleDraftReapOperations {
     limit: number,
   ): Promise<readonly Capsule[]>;
   /** Existing canonical no-state abandonment path (enforces runtimeSafety & CAS). */
-  abandonUnappliedCapsule(capsuleId: string, reason: string): Promise<unknown>;
+  abandonUnappliedCapsule(
+    capsuleId: string,
+    reason: string,
+    options?: { readonly idleReapCutoffMs?: number },
+  ): Promise<unknown>;
 }
 
 export interface IdleDraftReapOptions {
@@ -67,7 +71,8 @@ export async function reapIdleDraftCapsules(
       ? options.maxIdleAgeMs
       : IDLE_DRAFT_REAP_AGE_MS;
   const nowMs = (options.now ?? Date.now)();
-  const cutoffIso = new Date(nowMs - maxIdleAgeMs).toISOString();
+  const cutoffMs = nowMs - maxIdleAgeMs;
+  const cutoffIso = new Date(cutoffMs).toISOString();
   const candidates = await operations.listIdleDraftCapsulesForReap(
     cutoffIso,
     limit,
@@ -89,6 +94,7 @@ export async function reapIdleDraftCapsules(
       await operations.abandonUnappliedCapsule(
         capsule.id,
         IDLE_DRAFT_REAP_REASON,
+        { idleReapCutoffMs: cutoffMs },
       );
       abandoned += 1;
     } catch {

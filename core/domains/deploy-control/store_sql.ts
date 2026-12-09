@@ -1310,8 +1310,18 @@ const PG_PLATFORM_FAULT_ERROR_CODE_SQL = PLATFORM_FAULT_RUN_ERROR_CODES.map(
 
 function pgRunCountedInRollingQuotaSql(): SQL {
   return sql`not (
-    ${pgSchema.runs.kind} = 'drift_check'
-    or (${pgSchema.runs.kind} = 'source_sync' and coalesce(${pgSchema.runs.runJson} ->> 'intent', '') = 'observe')
+    (
+      ${pgSchema.runs.kind} = 'drift_check'
+      and (
+        coalesce(${pgSchema.runs.runJson} ->> 'createdBy', '') = 'system:drift-check'
+        or coalesce(${pgSchema.runs.runJson} ->> 'scheduledSystemOrigin', '') = 'true'
+      )
+    )
+    or (
+      ${pgSchema.runs.kind} = 'source_sync'
+      and coalesce(${pgSchema.runs.runJson} ->> 'intent', '') = 'observe'
+      and coalesce(${pgSchema.runs.runJson} ->> 'scheduledSystemOrigin', '') = 'true'
+    )
     or (
       ${pgSchema.runs.status} = 'failed'
       and coalesce(
@@ -1320,6 +1330,35 @@ function pgRunCountedInRollingQuotaSql(): SQL {
         ''
       ) in (${sql.raw(PG_PLATFORM_FAULT_ERROR_CODE_SQL)})
     )
+  )`;
+}
+
+function pgTextTimestampMillisSql(expr: SQL): SQL {
+  return sql`case
+    when (${expr}) ~ '^[0-9]+$' then (${expr})::double precision
+    when (${expr}) is not null and (${expr}) <> ''
+      then extract(epoch from (${expr})::timestamptz) * 1000
+    else -1
+  end`;
+}
+
+function pgIdleReapBlockingRunWhere(
+  capsuleIdExpr: SQL,
+  cutoffMs: number,
+): SQL {
+  const createdMs = pgTextTimestampMillisSql(sql`${pgSchema.runs.createdAt}`);
+  const updatedMs = pgTextTimestampMillisSql(
+    sql`${pgSchema.runs.runJson} ->> 'updatedAt'`,
+  );
+  const finishedMs = pgTextTimestampMillisSql(
+    sql`${pgSchema.runs.runJson} ->> 'finishedAt'`,
+  );
+  return sql`${pgSchema.runs.capsuleId} = ${capsuleIdExpr} and (
+    ${pgSchema.runs.kind} in ('apply', 'destroy_apply', 'destroy', 'restore')
+    or ${pgSchema.runs.status} in ('queued', 'running', 'waiting_approval')
+    or ${createdMs} >= ${cutoffMs}
+    or ${updatedMs} >= ${cutoffMs}
+    or ${finishedMs} >= ${cutoffMs}
   )`;
 }
 
@@ -3554,6 +3593,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
   async beginSourceSyncRun(
     run: SourceSyncRun,
     expectedWorkspaceManagementAuthority?: WorkspaceManagementAuthority,
+    options?: { readonly scheduled?: boolean },
   ): Promise<BeginSourceSyncRunResult> {
     ({ run, expectedWorkspaceManagementAuthority } = structuredClone({
       run,
@@ -3642,6 +3682,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
       const stored = storeSourceSyncRun(
         run,
         expectedWorkspaceManagementAuthority,
+        options?.scheduled,
       );
       const inserted = await db
         .insert(pgSchema.runs)
@@ -8718,6 +8759,20 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
             ),
           ),
       );
+      const idleReapBlockingRunAbsent =
+        input.idleReapCutoffMs !== undefined
+          ? notExists(
+              db
+                .select({ id: pgSchema.runs.id })
+                .from(pgSchema.runs)
+                .where(
+                  pgIdleReapBlockingRunWhere(
+                    sql`${input.capsuleId}`,
+                    input.idleReapCutoffMs,
+                  ),
+                ),
+            )
+          : undefined;
       const bindingSlotFence = binding === undefined
         ? notExists(
             db
@@ -8821,6 +8876,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
             expectedCompatibilityStatus,
             runtimeCandidateAbsent,
             normalApplyAbsent,
+            ...(idleReapBlockingRunAbsent ? [idleReapBlockingRunAbsent] : []),
             bindingSlotFence,
           ),
         )
@@ -10467,7 +10523,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     );
     const workspaceId = input.workspaceId;
     if (!ownerId && !workspaceId) {
-      return { capsules: 0, sources: 0, connections: 0 };
+      return { capsules: 0, untouchedDraftCapsules: 0, sources: 0, connections: 0 };
     }
     const capsuleScope =
       ownerId && workspaceId
@@ -10487,14 +10543,17 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
         : ownerId
           ? sql`(${pgSchema.connections.ownerAccountId} = ${ownerId} or ${pgSchema.connections.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${ownerId}))`
           : eq(pgSchema.connections.workspaceId, workspaceId!);
+    const isUntouchedDraftSql = sql`(${pgSchema.capsules.status} = 'pending' and ${pgSchema.capsules.currentStateVersionId} is null and not exists (select 1 from ${pgSchema.runs} r where r.installation_id = ${pgSchema.capsules.id} and r.kind in ('apply', 'destroy_apply', 'destroy', 'restore')))`;
     const [[capsuleRow], [sourceRow], [connectionRow]] = await Promise.all([
       this.#db
-        .select({ count: sql<number>`count(*)::int` })
+        .select({
+          count: sql<number>`coalesce(sum(case when not ${isUntouchedDraftSql} then 1 else 0 end), 0)::int`,
+          draftCount: sql<number>`coalesce(sum(case when ${isUntouchedDraftSql} then 1 else 0 end), 0)::int`,
+        })
         .from(pgSchema.capsules)
         .where(
           and(
             sql`${pgSchema.capsules.status} <> 'destroyed'`,
-            sql`not (${pgSchema.capsules.status} = 'pending' and ${pgSchema.capsules.currentStateVersionId} is null and not exists (select 1 from ${pgSchema.runs} r where r.installation_id = ${pgSchema.capsules.id} and r.kind in ('apply', 'destroy_apply', 'destroy', 'restore')))`,
             capsuleScope,
           ),
         ),
@@ -10522,6 +10581,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     ]);
     return {
       capsules: Number(capsuleRow?.count ?? 0),
+      untouchedDraftCapsules: Number(capsuleRow?.draftCount ?? 0),
       sources: Number(sourceRow?.count ?? 0),
       connections: Number(connectionRow?.count ?? 0),
     };
@@ -10534,7 +10594,16 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     const boundedLimit = Number.isFinite(limit)
       ? Math.max(0, Math.floor(limit))
       : 0;
-    if (boundedLimit === 0) return [];
+    const cutoffMs = Date.parse(cutoffIso);
+    if (boundedLimit === 0 || !Number.isFinite(cutoffMs)) return [];
+    const blockingRunAbsent = notExists(
+      this.#db
+        .select({ id: pgSchema.runs.id })
+        .from(pgSchema.runs)
+        .where(
+          pgIdleReapBlockingRunWhere(sql`${pgSchema.capsules.id}`, cutoffMs),
+        ),
+    );
     const rows = await this.#db
       .select({
         json: sql`${pgSchema.capsules.capsuleJson}`.as("json"),
@@ -10545,7 +10614,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
           eq(pgSchema.capsules.status, "pending"),
           sql`${pgSchema.capsules.currentStateVersionId} is null`,
           sql`${pgSchema.capsules.updatedAt} < ${cutoffIso}`,
-          sql`not exists (select 1 from ${pgSchema.runs} r where r.installation_id = ${pgSchema.capsules.id} and r.kind in ('apply', 'destroy_apply', 'destroy', 'restore'))`,
+          blockingRunAbsent,
         ),
       )
       .orderBy(asc(pgSchema.capsules.updatedAt), asc(pgSchema.capsules.id))
@@ -13371,6 +13440,10 @@ function runJsonPreservingManagementAuthority(
   END || CASE
     WHEN ${pgSchema.runs.runJson} ? 'sourceSyncPlanPreparation'
     THEN jsonb_build_object('sourceSyncPlanPreparation', ${pgSchema.runs.runJson} -> 'sourceSyncPlanPreparation')
+    ELSE '{}'::jsonb
+  END || CASE
+    WHEN ${pgSchema.runs.runJson} ? 'scheduledSystemOrigin'
+    THEN jsonb_build_object('scheduledSystemOrigin', ${pgSchema.runs.runJson} -> 'scheduledSystemOrigin')
     ELSE '{}'::jsonb
   END`;
 }
