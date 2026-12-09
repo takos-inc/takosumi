@@ -11,6 +11,8 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
         const sharedRead = { "x-takosumi-shared-auth-read": "1" };
         const entered = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
+        const enteredApps = Promise.withResolvers<void>();
+        const releaseApps = Promise.withResolvers<void>();
         const app = { capsuleId: "cap_home_identity", name: "First app", role: "owner", applied: true, screens: [] };
         let returning = false;
         let person = "first";
@@ -30,9 +32,13 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
           }
           return route.fulfill({ headers: sharedRead, json: { session: { subject: person }, notifications: [] } });
         });
-        await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({
-          headers: sharedRead, json: { apps: person === "first" ? [app] : [] },
-        }));
+        await page.route(url => url.pathname === "/api/v1/apps", async route => {
+          if (returning) {
+            enteredApps.resolve();
+            await releaseApps.promise;
+          }
+          return route.fulfill({ headers: sharedRead, json: { apps: person === "first" ? [app] : [] } });
+        });
         await page.route(url => url.pathname === "/api/v1/ownership-transfers", route => route.fulfill({
           headers: sharedRead,
           json: { ownershipTransfers: !samePerson && person === "first" ? [{
@@ -59,12 +65,21 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
             }
           });
           await entered.promise;
-          await expect(page.locator("header.topbar")).toBeHidden();
-          await expect(firstApp).toBeHidden();
-          await expect(transferDialog).toBeHidden();
-          await expect(page.getByRole("status", { name: "Loading" })).toBeVisible();
+          await expect(page.locator("header.topbar[inert]")).toBeVisible();
+          await expect(page.getByRole("button", { name: "User menu" })).toHaveCount(0);
+          await expect(firstApp).toHaveCount(0);
+          await expect(transferDialog).toHaveCount(0);
+          const placeholder = page.getByRole("main").locator(".av-tile-skel");
+          await expect(placeholder).toHaveCount(6);
+          await expect(page.locator(".auth-loading")).toHaveCount(0);
+          release.resolve();
+          await enteredApps.promise;
+          await expect(placeholder).toHaveCount(6);
+          await expect(firstApp).toHaveCount(0);
+          await expect(page.locator(".auth-loading")).toHaveCount(0);
         } finally {
           release.resolve();
+          releaseApps.resolve();
         }
         if (samePerson) {
           await expect(firstApp).toBeVisible();

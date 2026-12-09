@@ -21,6 +21,60 @@ export function registerHomeSearchCases(mode: string): void {
   test.describe("Home server search", () => {
     test.skip(mode !== "portable", "synthetic account fixtures; no live account reads");
 
+    test("returning from the Store keeps it visible until the Home app list arrives", async ({ page }) => {
+      const initialTime = Date.parse("2026-12-09T00:00:00Z");
+      await page.clock.setFixedTime(initialTime);
+      const entered = Promise.withResolvers<void>();
+      const release = heldResponse();
+      let reads = 0;
+      const writes: string[] = [];
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (path.startsWith("/api/v1/") && request.method() !== "GET") writes.push(path);
+      });
+      await page.route(url => url.pathname === "/api/v1/apps" && !url.search, async route => {
+        if (++reads === 1) return route.fulfill({ json: { apps: [app("initial", "Initial app")] } });
+        entered.resolve();
+        await release.ready;
+        return route.fulfill({ json: { apps: [app("current", "Current app")] } });
+      });
+      const home = await openHome(page);
+      await expect(home.getByTestId("home-app")).toContainText("Initial app");
+      const documentMarker = await page.evaluateHandle(() => document.querySelector(".app-shell"));
+      const nav = page.locator(".sidebar-nav");
+      await nav.getByRole("link", { name: "Store", exact: true }).click();
+      const store = page.getByRole("heading", { name: "Store", exact: true });
+      await expect(store).toBeVisible();
+      const progress = page.locator(".route-progress");
+      const animation = () => progress.evaluate(node => getComputedStyle(node, "::before").animationName);
+      expect(await animation()).toBe("none");
+      await page.clock.setFixedTime(initialTime + 11_000);
+      try {
+        await nav.getByRole("link", { name: "Home", exact: true }).focus();
+        await page.keyboard.press("Enter");
+        await entered.promise;
+        await expect(store).toBeVisible({ timeout: 1_000 });
+        await expect(progress).toHaveClass(/\bactive\b/u);
+        expect(await animation()).toBe("route-progress-slide");
+        await expect(page.locator(".auth-loading, [data-route-pending], .av-tile-skel")).toHaveCount(0);
+      } finally {
+        release.release();
+      }
+      await expect(home.getByTestId("home-app")).toContainText("Current app");
+      await expect(page.getByRole("main")).toBeFocused();
+      expect(await documentMarker.evaluate(node => node?.isConnected)).toBe(true);
+      expect(await animation()).toBe("none");
+      // Within the existing app-list cache lifetime a second round trip needs
+      // neither another read nor another document.
+      await nav.getByRole("link", { name: "Store", exact: true }).click();
+      await expect(store).toBeVisible();
+      await nav.getByRole("link", { name: "Home", exact: true }).click();
+      await expect(home.getByTestId("home-app")).toContainText("Current app");
+      expect(await documentMarker.evaluate(node => node?.isConnected)).toBe(true);
+      expect(reads).toBe(2);
+      expect(writes).toEqual([]);
+    });
+
     test("a stalled home app list offers Retry and then loads with reads only", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.clock.install();
