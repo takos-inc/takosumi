@@ -8,13 +8,15 @@
  * not open. The page itself lives in AppManagePage so the install page can
  * show the same sections once an install completes.
  */
-import { Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { useLocation, useParams } from "@solidjs/router";
 import Page from "../account/components/auth/Page.tsx";
 import { t } from "../../i18n/index.ts";
 import { appPageHref, appPageSectionFromHash } from "../../lib/app-links.ts";
 import { parseOpenChooserQuery } from "../../lib/open-routing.ts";
+import { parseAppLaunchRequest } from "../../lib/app-launch.ts";
 import AppManagePage from "./AppManagePage.tsx";
+import AppLaunch from "./AppLaunch.tsx";
 
 function browserAppRouteIsCurrent(capsuleId: string): boolean {
   if (typeof window === "undefined") return true;
@@ -30,6 +32,7 @@ export default function AppPage() {
   const params = useParams();
   const location = useLocation();
   const section = () => appPageSectionFromHash(location.hash);
+  const launchRequest = createMemo(() => parseAppLaunchRequest(location.search));
   /** `?open=<interface>[&missing=1]`: a screen's chooser (lib/open-routing.ts). */
   const openChooser = () => parseOpenChooserQuery(location.search);
   return (
@@ -39,14 +42,28 @@ export default function AppPage() {
         // show under the next one.
         <Show when={params.id ?? ""} keyed>
           {(capsuleId) => (
-            <AppManagePage
-              capsuleId={capsuleId}
-              routeIsCurrent={() => browserAppRouteIsCurrent(capsuleId)}
-              principalId={session().subject}
-              accountId={session().primaryAccountId ?? session().subject}
-              {...(section() ? { section: section()! } : {})}
-              openChooser={openChooser()}
-            />
+            <Show when={launchRequest()} keyed fallback={
+              <AppManagePage
+                capsuleId={capsuleId}
+                routeIsCurrent={() => browserAppRouteIsCurrent(capsuleId)}
+                principalId={session().subject}
+                accountId={session().primaryAccountId ?? session().subject}
+                {...(section() ? { section: section()! } : {})}
+                openChooser={openChooser()}
+              />
+            }>
+              {(request) => (
+                <AppLaunch
+                  capsuleId={capsuleId}
+                  request={request}
+                  pathname={location.pathname}
+                  search={location.search}
+                  hash={location.hash}
+                  principalId={session().subject}
+                  accountId={session().primaryAccountId ?? session().subject}
+                />
+              )}
+            </Show>
           )}
         </Show>
       )}
