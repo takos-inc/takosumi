@@ -1,3 +1,4 @@
+import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import { consumeFinancialSourcePrecommitCheckpoint } from "./financial-source.ts";
 import type * as FS from "./identity-state.ts";
 import type { FinancialSourceRegistration, FinancialSourceReceiptRecord } from "./financial-source-contract.ts";
@@ -191,6 +192,38 @@ export class HostedIdentityRecords implements HostedIdentityStore {
       updatedAt: new Date().toISOString(),
     });
     return normalized;
+  }
+  async isAutoConnectPresetDismissed(subject: string, presetId: string): Promise<boolean> {
+    if (!boundedText(subject) || !boundedText(presetId)) return false;
+    const key = await stableJsonDigest(["dismissed_auto_connect_preset", subject, presetId]);
+    const record = await this.repository.get<{
+      actorAccountId?: unknown;
+      presetId?: unknown;
+      dismissedAt?: unknown;
+    }>("dismissed_auto_connect_presets_v1", key);
+    return Boolean(
+      record &&
+        record.actorAccountId === subject &&
+        record.presetId === presetId &&
+        typeof record.dismissedAt === "string" &&
+        Number.isFinite(Date.parse(record.dismissedAt)),
+    );
+  }
+  async markAutoConnectPresetDismissed(
+    subject: string,
+    presetId: string,
+    dismissedAt: string,
+  ): Promise<void> {
+    const parsed = Date.parse(dismissedAt);
+    if (!boundedText(subject) || !boundedText(presetId) || !Number.isFinite(parsed)) {
+      throw new TypeError("invalid_auto_connect_preset_dismissal");
+    }
+    const key = await stableJsonDigest(["dismissed_auto_connect_preset", subject, presetId]);
+    await this.repository.put("dismissed_auto_connect_presets_v1", key, {
+      actorAccountId: subject,
+      presetId,
+      dismissedAt: new Date(parsed).toISOString(),
+    });
   }
   async createConnectionReconnectIntent(record: ConnectionReconnectIntentRecord): Promise<boolean> {
     if (

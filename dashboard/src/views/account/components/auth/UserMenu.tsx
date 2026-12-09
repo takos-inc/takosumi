@@ -81,7 +81,7 @@ export default function UserMenu() {
   };
   const label = () => {
     const s = session();
-    if (!s) return "—";
+    if (!s) return "-";
     return s.displayName ?? s.email ?? t("nav.account");
   };
 

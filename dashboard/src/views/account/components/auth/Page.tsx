@@ -27,7 +27,7 @@ interface Props {
 export default function Page(props: Props) {
   createEffect(() => {
     if (props.title && typeof document !== "undefined") {
-      document.title = `${props.title} — ${dashboardProductName()}`;
+      document.title = `${props.title} | ${dashboardProductName()}`;
     }
   });
   return <AuthGuard insideMain>{(session) => props.children(session)}</AuthGuard>;

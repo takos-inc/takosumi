@@ -372,7 +372,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                     <For each={selfServiceScopes()}>
                       {(scope) => (
                         <Checkbox
-                          label={`${scope.label[locale()]} — ${scope.description[locale()]}`}
+                          label={`${scope.label[locale()]}: ${scope.description[locale()]}`}
                           checked={scopes().includes(scope.scope)}
                           onInput={(event) =>
                             toggleScope(scope.scope, event.currentTarget.checked)

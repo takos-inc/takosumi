@@ -54,7 +54,7 @@ export function describeActivityEvent(
   const name = serviceName;
   switch (event.action) {
     case "capsule.created": {
-      const name = metaString(m, "name") ?? "—";
+      const name = metaString(m, "name") ?? "-";
       const env = metaString(m, "environment");
       return {
         title: t("notif.event.installCreated", { name }),

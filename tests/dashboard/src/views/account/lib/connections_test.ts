@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import {
   filterProviderSetupOptionsByAllowedProviders,
+  groupProviderSetupOptions,
   providerSetupOptionsFromCredentialRecipes,
 } from "../../../../../../dashboard/src/views/account/lib/connections.ts";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../../../../providers/credential-recipes.generated.ts";
@@ -71,7 +72,9 @@ test("service-installed CredentialRecipe presentation becomes the complete guide
         authMode: "token",
         secretPartition: "provider:example",
       },
-      label: "Example Cloud — アクセストークン",
+      providerLabel: "Example Cloud",
+      authModeLabel: "アクセストークン",
+      label: "Example Cloud (アクセストークン)",
       description: "限定トークンを使います。",
       setupGuide: {
         url: "https://example.test/tokens",
@@ -212,5 +215,35 @@ test("filterProviderSetupOptionsByAllowedProviders keeps only permitted provider
     "registry.opentofu.org/hashicorp/random",
   ]);
   expect(filtered.map((option) => option.id)).toEqual(["recipe:takoform-v1:token"]);
-  expect(filtered[0]?.label).toBe("Takoform v1 — API トークン");
+  expect(filtered[0]?.providerLabel).toBe("Takoform v1");
+  expect(filtered[0]?.authModeLabel).toBe("API トークン");
+  expect(filtered[0]?.label).toBe("Takoform v1 (API トークン)");
+});
+
+test("groupProviderSetupOptions deduplicates providers so each provider appears once with clean labels and zero em-dashes", () => {
+  for (const locale of ["ja", "en"] as const) {
+    const options = providerSetupOptionsFromCredentialRecipes(
+      REFERENCE_CREDENTIAL_RECIPES,
+      locale,
+    );
+    const groups = groupProviderSetupOptions(options);
+    // Every group id is unique and carries zero em-dashes anywhere in its labels.
+    expect(new Set(groups.map((group) => group.id)).size).toBe(groups.length);
+    expect(groups.length).toBeLessThan(options.length);
+    for (const group of groups) {
+      expect(group.providerLabel).not.toContain("\u2014");
+      expect(group.options.length).toBeGreaterThan(0);
+      for (const option of group.options) {
+        expect(option.providerLabel).not.toContain("\u2014");
+        expect(option.authModeLabel).not.toContain("\u2014");
+        expect(option.label).not.toContain("\u2014");
+      }
+    }
+    const cloudflare = groups.find((group) => group.id === "cloudflare");
+    expect(cloudflare?.providerLabel).toBe("Cloudflare");
+    expect(cloudflare?.options.length).toBeGreaterThan(1);
+    const aws = groups.find((group) => group.id === "aws");
+    expect(aws?.providerLabel).toBe("AWS");
+    expect(aws?.options).toHaveLength(1);
+  }
 });

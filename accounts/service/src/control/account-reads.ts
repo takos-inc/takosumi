@@ -26,6 +26,7 @@ import {
   sourceCapsuleIds,
 } from "./app-authorization.ts";
 import { listOpenInstallAttempts } from "./install-plans.ts";
+import { ensureAutoConnectedTakoformPresets } from "./connections.ts";
 import { publicInstallConfig } from "./install-configs.ts";
 import {
   controllerErrorCode,
@@ -255,8 +256,13 @@ export async function handleAccountProviderConnections(
       "cache-control": "no-store",
     });
   }
-  const own = await ownProviderConnections(ctx);
+  let own = await ownProviderConnections(ctx);
   if (own === undefined) return controlPlaneUnavailable();
+  const autoConnected = await ensureAutoConnectedTakoformPresets(ctx, own);
+  if (autoConnected) {
+    const refreshed = await ownProviderConnections(ctx);
+    if (refreshed !== undefined) own = refreshed;
+  }
   const merged = new Map<string, ProviderConnection>();
   for (const connection of own) merged.set(connection.id, connection);
   for (const connection of releaseOwned) merged.set(connection.id, connection);

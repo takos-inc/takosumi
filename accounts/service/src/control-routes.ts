@@ -249,6 +249,12 @@ interface ControlRouteContext {
   readonly trustedNativeClients?: readonly TrustedNativeClient[];
   /** Seals Activity cursors; Activity paging fails closed without it. */
   readonly activityCursorSealer?: ActivityCursorSealer;
+  /** Signs short-lived ES256 assertions for operator `autoConnect` presets. */
+  readonly issueFederatedAssertion?: (
+    claims: Record<string, unknown>,
+  ) => Promise<string>;
+  /** Optional outbound fetch override for federated preset auto-connect. */
+  readonly federatedLoginFetch?: typeof fetch;
 }
 
 type ControlOperationsResolution = ControlPlaneOperations | undefined;
@@ -655,6 +661,8 @@ async function dispatchAuthenticatedControlRouteForSession(
           ...(context.appOwnershipMutationsFrozen ? { appOwnershipMutationsFrozen: true } : {}),
           ...(context.trustedNativeClients ? { trustedNativeClients: context.trustedNativeClients } : {}),
           ...(context.activityCursorSealer ? { activityCursorSealer: context.activityCursorSealer } : {}),
+          ...(context.issueFederatedAssertion ? { issueFederatedAssertion: context.issueFederatedAssertion } : {}),
+          ...(context.federatedLoginFetch ? { federatedLoginFetch: context.federatedLoginFetch } : {}),
           session: context.session,
           legacyWorkspace,
         }),
@@ -853,6 +861,10 @@ interface DispatchInput {
   readonly legacyWorkspace?: LegacyWorkspaceUseRecorder;
   readonly trustedNativeClients?: readonly TrustedNativeClient[];
   readonly activityCursorSealer?: ActivityCursorSealer;
+  readonly issueFederatedAssertion?: (
+    claims: Record<string, unknown>,
+  ) => Promise<string>;
+  readonly federatedLoginFetch?: typeof fetch;
 }
 
 async function dispatch(input: DispatchInput): Promise<Response> {
@@ -884,6 +896,12 @@ async function dispatch(input: DispatchInput): Promise<Response> {
       ...(input.legacyWorkspace ? { legacyWorkspace: input.legacyWorkspace } : {}),
       ...(input.trustedNativeClients ? { trustedNativeClients: input.trustedNativeClients } : {}),
       ...(input.activityCursorSealer ? { activityCursorSealer: input.activityCursorSealer } : {}),
+      ...(input.issueFederatedAssertion
+        ? { issueFederatedAssertion: input.issueFederatedAssertion }
+        : {}),
+      ...(input.federatedLoginFetch
+        ? { federatedLoginFetch: input.federatedLoginFetch }
+        : {}),
       session: input.session,
     };
     const response = await handler(ctx, segments, method);

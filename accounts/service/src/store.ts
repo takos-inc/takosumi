@@ -261,6 +261,8 @@ export class InMemoryAccountsStore implements AccountsStore {
   saveDismissedCapsulePlan(record: import("./identity-state.ts").DismissedCapsulePlanRecord) { return this.#hosted.saveDismissedCapsulePlan(record); }
   getNotificationAcknowledgedAt(subject: string) { return this.#hosted.getNotificationAcknowledgedAt(subject); }
   saveNotificationAcknowledgedAt(subject: string, acknowledgedAt: string) { return this.#hosted.saveNotificationAcknowledgedAt(subject, acknowledgedAt); }
+  isAutoConnectPresetDismissed(subject: string, presetId: string) { return this.#hosted.isAutoConnectPresetDismissed(subject, presetId); }
+  markAutoConnectPresetDismissed(subject: string, presetId: string, dismissedAt: string) { return this.#hosted.markAutoConnectPresetDismissed(subject, presetId, dismissedAt); }
   createConnectionReconnectIntent(record: import("./identity-state.ts").ConnectionReconnectIntentRecord) { return this.#hosted.createConnectionReconnectIntent(record); }
   findConnectionReconnectIntent(id: string) { return this.#hosted.findConnectionReconnectIntent(id); }
   consumeConnectionReconnectIntent(id: string, actorAccountId: string, now: number) { return this.#hosted.consumeConnectionReconnectIntent(id, actorAccountId, now); }

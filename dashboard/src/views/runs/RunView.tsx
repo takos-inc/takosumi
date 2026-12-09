@@ -507,7 +507,7 @@ function ProviderResolutionTable(props: {
               <span class="wa-provider-resolution-label">
                 {t("run.connections.connection")}
               </span>
-              <span>{row.connectionName ?? "—"}</span>
+              <span>{row.connectionName ?? "-"}</span>
             </div>
             <div>
               <span class="wa-provider-resolution-label">
@@ -1690,7 +1690,7 @@ function Inner(props: { readonly session: SessionRecord }) {
             tone={policyTone}
           />
         ) : (
-          <span class="muted">—</span>
+          <span class="muted">-</span>
         ),
       },
     ];

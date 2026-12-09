@@ -315,7 +315,7 @@ export const en: Record<keyof typeof ja, string> = {
   "common.unknown": "Unknown",
   "common.dismiss": "Dismiss",
   "common.details": "Details",
-  "common.fetchFailed": "Failed to load — {message}",
+  "common.fetchFailed": "Failed to load: {message}",
   "common.fetchFailedGeneric": "Couldn't load. Please try again in a moment.",
   "common.ok": "OK",
   "common.justNow": "just now",
@@ -426,7 +426,7 @@ export const en: Record<keyof typeof ja, string> = {
 
   // --- 404 --------------------------------------------------------------
   "notFound.title": "Page not found",
-  "notFound.message": "Check the URL — this page may have moved.",
+  "notFound.message": "Check the URL. This page may have moved.",
   "notFound.goHome": "Go home",
 
   // --- errors / error boundary ------------------------------------------
@@ -528,7 +528,7 @@ export const en: Record<keyof typeof ja, string> = {
   "app.notFound": "App not found",
   "app.loadFailedTitle": "Couldn't load this app",
   "app.refreshFailed":
-    "Couldn't fetch the latest state — showing the last loaded version.",
+    "Couldn't fetch the latest state. Showing the last loaded version.",
   "app.notFoundMessage": "It may have been uninstalled, or the link may be wrong.",
   "app.pageTitle": "App",
   "app.backHome": "Back to Home",
@@ -679,7 +679,7 @@ export const en: Record<keyof typeof ja, string> = {
   "app.reAdoption.reread": "Read current inputs again",
   "app.reAdoption.replacement": "This replaces the complete set of user inputs. Keep optional values to retain them; choosing unset removes the saved value and lets the target default apply, if any. Managed and secret values are not edited here.",
   "app.reAdoption.mode": "How to use {name}",
-  "app.reAdoption.unavailable": "Current value unavailable — choose explicitly",
+  "app.reAdoption.unavailable": "Current value unavailable. Choose explicitly.",
   "app.reAdoption.keep": "Keep current value",
   "app.reAdoption.set": "Enter a value",
   "app.reAdoption.unset": "Unset / use target default",
@@ -957,7 +957,7 @@ export const en: Record<keyof typeof ja, string> = {
   "run.accessDeniedMessage": "Open this run with an account that has access.",
   "run.loadFailedTitle": "Couldn't load this run",
   "run.refreshFailed":
-    "Couldn't fetch the latest status — showing the last loaded state.",
+    "Couldn't fetch the latest status. Showing the last loaded state.",
   "run.summary.planning": "Reviewing the changes…",
   "run.summary.queued": "Waiting to run…",
   "run.summary.waitingApproval":
@@ -1263,6 +1263,7 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.uninstall.backToApp": "Back to app",
   "conn.saved.returnCta": "Back to install",
   "conn.add.provider": "Cloud to connect",
+  "conn.add.method": "Connection method",
   "conn.add.genericEnvOption": "Connect a cloud that isn't listed",
   "conn.add.title": "Connect account",
   "conn.add.open": "Add a connection",
@@ -1332,9 +1333,9 @@ export const en: Record<keyof typeof ja, string> = {
     "The cloud state of “{name}” differs from its record",
   "notif.event.driftDetail":
     "The live state may have drifted from its settings",
-  "notif.event.stale": "An app this one uses changed — an update is available",
+  "notif.event.stale": "An app this one uses changed. An update is available.",
   "notif.event.staleNamed":
-    "An app it uses changed — an update is available for “{name}”",
+    "An app it uses changed. An update is available for “{name}”.",
   "notif.event.staleDetail": "Updated by: {producer}",
   "notif.event.staleSource": "A new version of this app is available",
   "notif.event.staleSourceNamed": "A new version of “{name}” is available",
@@ -1411,7 +1412,7 @@ export const en: Record<keyof typeof ja, string> = {
   "runGroup.groupId": "Update ID",
   "runGroup.progressStatus": "{done} of {total} complete",
   "runGroup.refreshFailed":
-    "Couldn't fetch the latest status — showing the last loaded state.",
+    "Couldn't fetch the latest status. Showing the last loaded state.",
 
   // --- account ---------------------------------------------------------------------
   "account.title": "Account",

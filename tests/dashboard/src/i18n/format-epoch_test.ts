@@ -11,7 +11,7 @@ test("epoch timestamps format like ISO ones and never throw", () => {
   );
   // `new Date(x).toISOString()` throws a RangeError for these.
   for (const bad of [8.64e15 + 1, Number.NaN, Number.POSITIVE_INFINITY]) {
-    expect(formatEpochDateTime(bad)).toBe("—");
+    expect(formatEpochDateTime(bad)).toBe("-");
   }
-  expect(formatEpochDateTime(undefined)).toBe("—");
+  expect(formatEpochDateTime(undefined)).toBe("-");
 });

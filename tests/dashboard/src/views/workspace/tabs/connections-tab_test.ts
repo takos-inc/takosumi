@@ -97,7 +97,8 @@ describe("ConnectionsTab guided-first add flow", () => {
   test("installed recipes are the default surface; keys for an unlisted cloud are the other path", () => {
     expect(source).toContain("<ConnectionCreateForm");
     expect(formSource).toContain("providerSetupOptionsFromCredentialRecipes");
-    expect(formSource).toContain("setProvider(options[0].id)");
+    expect(formSource).toContain("groupProviderSetupOptions");
+    expect(formSource).toContain("setProvider(groups[0].id)");
     for (const current of [source, formSource]) {
       expect(current).not.toContain("PROVIDERS");
       expect(current).not.toContain("providerDescriptor");

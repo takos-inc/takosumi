@@ -326,7 +326,7 @@ export const ja = {
   "common.unknown": "不明",
   "common.dismiss": "閉じる",
   "common.details": "詳細",
-  "common.fetchFailed": "取得に失敗しました — {message}",
+  "common.fetchFailed": "取得に失敗しました: {message}",
   "common.fetchFailedGeneric":
     "読み込めませんでした。時間をおいてもう一度お試しください。",
   "common.ok": "OK",
@@ -1269,6 +1269,7 @@ export const ja = {
   "conn.uninstall.backToApp": "アプリに戻る",
   "conn.saved.returnCta": "インストールに戻る",
   "conn.add.provider": "つなぐクラウド",
+  "conn.add.method": "接続方法",
   "conn.add.genericEnvOption": "一覧にないクラウドをつなぐ",
   "conn.add.title": "アカウントを接続",
   "conn.add.open": "接続を追加",

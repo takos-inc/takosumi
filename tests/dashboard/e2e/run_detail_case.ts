@@ -2192,12 +2192,12 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         expect(launcherReads).toEqual([`?capsuleId=${capsuleId}`, `?capsuleId=${capsuleId}`]);
         await page.getByText("Reference info", { exact: true }).click();
         const finished = page.locator("dt").filter({ hasText: /^Finished$/ }).locator("+ dd");
-        await expect(finished).toHaveText("—");
+        await expect(finished).toHaveText("-");
         finishedAt = "2026-11-14T00:01:00Z";
         const beforeReturn = requests.length;
         const runPath = `/api/v1/runs/${runId}`;
         await returnToRunTab(page);
-        await expect(finished).not.toHaveText("—");
+        await expect(finished).not.toHaveText("-");
         await expect(open).toHaveAttribute("href", launchUrl);
         expect(requests.slice(beforeReturn).filter(({ path }) => path.startsWith("/api/v1/"))
           .map(({ path }) => path)).toEqual([runPath]);

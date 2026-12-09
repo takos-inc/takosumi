@@ -133,6 +133,103 @@ describe("Takoform v1 origin & preset validation", () => {
       },
     ]);
   });
+
+  test("parseTakoformV1PresetHosts validates autoConnect & federatedAudience and hides them from public descriptor()", () => {
+    expect(() =>
+      parseTakoformV1PresetHosts(
+        JSON.stringify([
+          {
+            id: "bad-autoconnect",
+            label: "Bad Auto",
+            endpoint: "https://good.example",
+            autoConnect: "true",
+          },
+        ]),
+      ),
+    ).toThrow(/autoConnect must be a boolean/u);
+
+    for (const badAudience of [
+      "http://plain.example",
+      "https://localhost",
+      "https://127.0.0.1",
+      "https://user:pass@aud.example",
+      "https://aud.example/#frag",
+      123,
+    ]) {
+      expect(() =>
+        parseTakoformV1PresetHosts(
+          JSON.stringify([
+            {
+              id: "bad-aud",
+              label: "Bad Aud",
+              endpoint: "https://good.example",
+              autoConnect: true,
+              federatedAudience: badAudience,
+            },
+          ]),
+        ),
+      ).toThrow();
+    }
+
+    const parsed = parseTakoformV1PresetHosts(
+      JSON.stringify([
+        {
+          id: "auto-host",
+          label: "Auto Host",
+          endpoint: "https://auto.host.example/",
+          defaultAllowanceLimit: "2.00",
+          defaultAllowanceWindow: "utc-month",
+          autoConnect: true,
+          federatedAudience: "https://aud.host.example/",
+        },
+        {
+          id: "manual-host",
+          label: "Manual Host",
+          endpoint: "https://manual.host.example",
+          autoConnect: false,
+        },
+      ]),
+    );
+    expect(parsed).toEqual([
+      {
+        id: "auto-host",
+        label: "Auto Host",
+        endpoint: "https://auto.host.example",
+        defaultAllowanceLimit: "2.00",
+        defaultAllowanceWindow: "utc-month",
+        autoConnect: true,
+        federatedAudience: "https://aud.host.example",
+      },
+      {
+        id: "manual-host",
+        label: "Manual Host",
+        endpoint: "https://manual.host.example",
+        autoConnect: false,
+      },
+    ]);
+
+    const service = createTakoformV1DirectLoginService({
+      stateSecret: TEST_SECRET,
+      credentialRecipes: REFERENCE_CREDENTIAL_RECIPES,
+      presets: parsed,
+    });
+    expect(service.autoConnectPresets?.()).toEqual([
+      {
+        id: "auto-host",
+        label: "Auto Host",
+        endpoint: "https://auto.host.example",
+        defaultAllowanceLimit: "2.00",
+        defaultAllowanceWindow: "utc-month",
+        autoConnect: true,
+        federatedAudience: "https://aud.host.example",
+      },
+    ]);
+    // Public browser descriptor must never expose server-only autoConnect / federatedAudience settings.
+    for (const preset of service.descriptor().presets) {
+      expect("autoConnect" in preset).toBe(false);
+      expect("federatedAudience" in preset).toBe(false);
+    }
+  });
 });
 
 describe("Takoform v1 Direct Login service", () => {

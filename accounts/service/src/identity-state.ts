@@ -476,6 +476,8 @@ export interface HostedIdentityStore {
   saveDismissedCapsulePlan?(record: DismissedCapsulePlanRecord): Promise<void>;
   getNotificationAcknowledgedAt?(subject: string): Promise<string | undefined>;
   saveNotificationAcknowledgedAt?(subject: string, acknowledgedAt: string): Promise<string>;
+  isAutoConnectPresetDismissed?(subject: string, presetId: string): Promise<boolean>;
+  markAutoConnectPresetDismissed?(subject: string, presetId: string, dismissedAt: string): Promise<void>;
   createConnectionReconnectIntent?(record: ConnectionReconnectIntentRecord): Promise<boolean>;
   findConnectionReconnectIntent?(id: string): Promise<ConnectionReconnectIntentRecord | undefined>;
   consumeConnectionReconnectIntent?(

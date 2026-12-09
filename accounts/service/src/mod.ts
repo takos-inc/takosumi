@@ -314,6 +314,8 @@ export interface AccountsHandlerOptions {
   /** Durable store chosen explicitly by the production-capable composition root. */
   store: AccountsStore;
   oidcFlow?: OidcAuthorizationCodeFlow;
+  /** Optional outbound fetch override for federated preset auto-connect (testing). */
+  federatedLoginFetch?: typeof fetch;
   upstreamOAuth?: UpstreamOAuthOptions;
   passkeys?: PasskeyHttpOptions;
   passwordAuthMode?: PasswordAuthMode;
@@ -1228,6 +1230,12 @@ export function createAccountsHandler(
               : {}),
             ...(options.legacyWorkspaceSunset
               ? { legacyWorkspaceSunset: options.legacyWorkspaceSunset }
+              : {}),
+            ...(options.oidcFlow
+              ? { issueFederatedAssertion: options.oidcFlow.issueIdToken }
+              : {}),
+            ...(options.federatedLoginFetch
+              ? { federatedLoginFetch: options.federatedLoginFetch }
               : {}),
           }),
       );

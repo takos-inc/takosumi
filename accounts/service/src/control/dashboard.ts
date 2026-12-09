@@ -38,6 +38,7 @@ import {
 import { visibleActivityEvents, workspaceListReads } from "./app-authorization.ts";
 import { listAccountActivity } from "./app-activity.ts";
 import { readCapsuleAppLiveAttentionCounts } from "./capsule-app.ts";
+import { ensureAutoConnectedTakoformPresets } from "./connections.ts";
 import {
   appendServerTiming,
   measureServerTiming,
@@ -180,6 +181,15 @@ async function dashboardBootstrap(
     session.appIds === undefined &&
     session.workspaceId === undefined &&
     typeof store.getNotificationAcknowledgedAt === "function";
+  const shouldAutoConnectPresets =
+    session.credential === "session" &&
+    session.appIds === undefined &&
+    session.workspaceId === undefined &&
+    Boolean(ctx.issuer && ctx.issueFederatedAssertion) &&
+    (operations.takoformV1DirectLogin?.autoConnectPresets?.().length ?? 0) > 0;
+  const autoConnectPromise = shouldAutoConnectPresets
+    ? ensureAutoConnectedTakoformPresets(ctx).catch(() => false)
+    : undefined;
   const [appNotifications, notificationsAcknowledgedAt, liveAttention] = includeNotifications
     ? await Promise.all([
         listAppDashboardNotifications(ctx),
@@ -189,6 +199,9 @@ async function dashboardBootstrap(
         readDashboardLiveAttention(ctx),
       ])
     : [undefined, undefined, undefined];
+  if (autoConnectPromise) {
+    await autoConnectPromise;
+  }
   const legacyNotifications = includeNotifications && appNotifications === undefined;
   const workspaceList =
     includeWorkspaces || legacyNotifications

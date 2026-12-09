@@ -145,6 +145,13 @@ import {
   providerBindingSetTargetsCapsule,
   type WorkspaceManagementAuthority,
 } from "../../../../core/domains/deploy-control/store.ts";
+import {
+  resolveTakoformV1EnvNamesForRecipe,
+  TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
+  TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID,
+  validateTakoformV1Origin,
+  type TakoformV1PresetHost,
+} from "../../../../core/api/takoform_v1_direct_login.ts";
 
 export async function handleConnections(
   ctx: ControlDispatchContext,
@@ -155,7 +162,7 @@ export async function handleConnections(
   // /api/v1/connections?workspaceId=  (GET list / POST create)
   if (segments.length === 1 && segments[0] === "connections") {
     if (method === "GET") {
-      return await listControlConnections(operations, store, ctx.session, url);
+      return await listControlConnections(ctx);
     }
     if (method === "POST") {
       return await createControlConnection(
@@ -244,11 +251,9 @@ export async function handleConnections(
 }
 
 async function listControlConnections(
-  operations: ControlPlaneOperations,
-  store: AccountsStore,
-  session: ControlSession,
-  url: URL,
+  ctx: ControlDispatchContext,
 ): Promise<Response> {
+  const { operations, store, session, url } = ctx;
   const capsuleId = stringValue(url.searchParams.get("capsuleId") ?? undefined);
   if (url.searchParams.get("projection") === "labels") {
     if (!capsuleId || url.searchParams.has("workspaceId")) return errorJson("invalid_request", "capsuleId is required", 400);
@@ -261,21 +266,49 @@ async function listControlConnections(
     if (session.workspaceId !== undefined || session.appIds !== undefined) return errorJson("app_access_denied", "An account credential is required.", 403);
     const page = parseControlPageParams(url);
     if (!page.ok) return page.response;
-    const connections = new Map<string, ProviderConnection>();
-    let personalNextCursor: string | undefined;
-    if (operations.accountResources) {
-      let result;
-      try {
-        result = await operations.accountResources.listConnections(session.subject, page.params);
-      } catch (error) {
-        if (error instanceof Error && /(?:no such column.*owner_account_id|column .*owner_account_id.*does not exist)/iu.test(error.message)) return controlPlaneUnavailable();
-        throw error;
+    const readPersonalConnections = async (): Promise<{
+      readonly connections: Map<string, ProviderConnection>;
+      readonly personalNextCursor?: string;
+    }> => {
+      const map = new Map<string, ProviderConnection>();
+      let nextCursor: string | undefined;
+      if (operations.accountResources) {
+        const result = await operations.accountResources.listConnections(session.subject, page.params);
+        for (const connection of result.items) map.set(connection.id, connection);
+        nextCursor = result.nextCursor;
+      } else {
+        for (const connection of await ownerConnectionsWithoutReader(operations, session.subject, true)) {
+          map.set(connection.id, connection);
+        }
       }
-      for (const connection of result.items) connections.set(connection.id, connection);
-      personalNextCursor = result.nextCursor;
-    } else {
-      for (const connection of await ownerConnectionsWithoutReader(operations, session.subject, true)) connections.set(connection.id, connection);
+      return { connections: map, ...(nextCursor ? { personalNextCursor: nextCursor } : {}) };
+    };
+    let personalRead: {
+      readonly connections: Map<string, ProviderConnection>;
+      readonly personalNextCursor?: string;
+    };
+    try {
+      personalRead = await readPersonalConnections();
+    } catch (error) {
+      if (error instanceof Error && /(?:no such column.*owner_account_id|column .*owner_account_id.*does not exist)/iu.test(error.message)) return controlPlaneUnavailable();
+      throw error;
     }
+    if (!page.params.cursor) {
+      const created = await ensureAutoConnectedTakoformPresets(
+        ctx,
+        personalRead.personalNextCursor === undefined
+          ? [...personalRead.connections.values()]
+          : undefined,
+      );
+      if (created) {
+        try {
+          personalRead = await readPersonalConnections();
+        } catch {
+          // Fail-soft: preserve the already-loaded list if re-read transiently fails.
+        }
+      }
+    }
+    const { connections, personalNextCursor } = personalRead;
     const operatorConnections = [
       ...(await operations.listOperatorConnections()).connections,
       ...await operations.connections.listReleaseOwnedProviderConnections(),
@@ -678,7 +711,7 @@ async function createControlConnection(
  */
 async function connectionItemOp(
   operations: ControlPlaneOperations,
-  _store: AccountsStore,
+  store: AccountsStore,
   session: ControlSession,
   connectionId: string,
   op: "test" | "revoke",
@@ -705,6 +738,7 @@ async function connectionItemOp(
     if (connection.scope === "personal" && connection.ownerAccountId === session.subject && session.workspaceId === undefined) {
       if (op === "test") return json(await operations.testConnection(rawConnectionId, undefined, session.subject));
       await operations.revokeConnection(rawConnectionId, undefined, session.subject);
+      await recordAutoConnectPresetDismissals(operations, store, session.subject, connection);
       return new Response(null, { status: 204 });
     }
     return errorJson("connection_not_found", "connection not found", 404);
@@ -748,6 +782,7 @@ async function connectionItemOp(
     managementAuthority(),
     session.subject,
   );
+  await recordAutoConnectPresetDismissals(operations, store, session.subject, connection);
   return new Response(null, { status: 204 });
 }
 
@@ -1335,7 +1370,9 @@ async function startTakoformV1DirectLogin(
     reconnectTarget = checked.connection;
     if (!provider) provider = reconnectTarget.providerSource;
     if (!presetId && !endpoint) {
-      const hinted = reconnectTarget.scopeHints?.providerConfig?.endpoint;
+      const hinted =
+        reconnectTarget.scopeHints?.providerSettings?.endpoint ??
+        reconnectTarget.scopeHints?.providerConfig?.endpoint;
       if (typeof hinted === "string" && hinted.trim()) endpoint = hinted.trim();
     }
   }
@@ -1691,4 +1728,438 @@ async function redirectToConnections(
     headers: { location: target.toString(), "cache-control": "no-store", "referrer-policy": "no-referrer",
       ...(flow ? { "set-cookie": `${url.protocol === "https:" ? "__Host-" : ""}takosumi_oauth_${flow.slice(7)}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${url.protocol === "https:" ? "; Secure" : ""}` } : {}) },
   });
+}
+
+const FEDERATED_AUTO_CONNECT_TIMEOUT_MS = 4_000;
+const FEDERATED_AUTO_CONNECT_MAX_RESPONSE_BYTES = 256 * 1024;
+const FEDERATED_AUTO_CONNECT_ASSERTION_TTL_SECONDS = 60;
+const FEDERATED_AUTO_CONNECT_OWNED_PAGE_LIMIT = 20;
+const autoConnectInflight = new Map<string, Promise<boolean>>();
+
+function normalizedEndpointOrigin(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === "https:" ? parsed.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function connectionMatchesAutoConnectPreset(
+  connection: ProviderConnection,
+  preset: TakoformV1PresetHost,
+): boolean {
+  if (connection.scope === "operator") return false;
+  const settingsEndpoint = normalizedEndpointOrigin(
+    connection.scopeHints?.providerSettings?.endpoint,
+  );
+  if (settingsEndpoint && settingsEndpoint === preset.endpoint) return true;
+  if (connection.scopeHints?.providerSettings?.presetId === preset.id) {
+    return true;
+  }
+  const configEndpoint = normalizedEndpointOrigin(
+    connection.scopeHints?.providerConfig?.endpoint,
+  );
+  if (configEndpoint && configEndpoint === preset.endpoint) return true;
+  return (
+    connection.credentialRecipe?.id === TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID &&
+    connection.displayName === preset.label
+  );
+}
+
+async function readOwnedConnectionsForAutoConnect(
+  operations: ControlPlaneOperations,
+  subject: string,
+): Promise<readonly ProviderConnection[]> {
+  if (operations.accountResources) {
+    const rows: ProviderConnection[] = [];
+    let cursor: string | undefined;
+    for (
+      let page = 0;
+      page < FEDERATED_AUTO_CONNECT_OWNED_PAGE_LIMIT;
+      page += 1
+    ) {
+      const result = await operations.accountResources.listConnections(
+        subject,
+        {
+          limit: MAX_PAGE_LIMIT,
+          ...(cursor ? { cursor } : {}),
+        },
+      );
+      rows.push(...result.items);
+      if (!result.nextCursor || result.nextCursor === cursor) break;
+      cursor = result.nextCursor;
+    }
+    return rows;
+  }
+  return await ownerConnectionsWithoutReader(operations, subject, true);
+}
+
+async function recordAutoConnectPresetDismissals(
+  operations: ControlPlaneOperations,
+  store: AccountsStore,
+  subject: string,
+  connection: ProviderConnection,
+): Promise<void> {
+  const presets = operations.takoformV1DirectLogin?.autoConnectPresets?.();
+  if (
+    !presets?.length ||
+    typeof store.markAutoConnectPresetDismissed !== "function"
+  ) {
+    return;
+  }
+  const dismissedAt = new Date().toISOString();
+  for (const preset of presets) {
+    if (!connectionMatchesAutoConnectPreset(connection, preset)) continue;
+    try {
+      await store.markAutoConnectPresetDismissed(
+        subject,
+        preset.id,
+        dismissedAt,
+      );
+    } catch {
+      // Best-effort dismissal recording must never fail a completed revoke.
+    }
+  }
+}
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string | undefined> {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  if (!response.body) {
+    const text = await response.text();
+    return encoder.encode(text).byteLength <= maxBytes ? text : undefined;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return decoder.decode(merged);
+}
+
+function parseFederatedLoginResponse(jsonBody: unknown):
+  | {
+      readonly token: string;
+      readonly allowanceId?: string;
+      readonly expiresAt?: string;
+    }
+  | undefined {
+  if (!isRecord(jsonBody)) return undefined;
+  const credential = isRecord(jsonBody.credential)
+    ? jsonBody.credential
+    : undefined;
+  if (
+    credential &&
+    credential.scheme !== undefined &&
+    credential.scheme !== "Bearer"
+  ) {
+    return undefined;
+  }
+  const rawToken =
+    typeof credential?.token === "string"
+      ? credential.token.trim()
+      : typeof jsonBody.token === "string"
+        ? jsonBody.token.trim()
+        : "";
+  if (!rawToken || rawToken.length > 16_384) return undefined;
+  const allowanceObj = isRecord(jsonBody.allowance)
+    ? jsonBody.allowance
+    : undefined;
+  const rawAllowanceId =
+    typeof jsonBody.allowanceId === "string"
+      ? jsonBody.allowanceId.trim()
+      : typeof allowanceObj?.id === "string"
+        ? allowanceObj.id.trim()
+        : "";
+  const allowanceId =
+    rawAllowanceId && rawAllowanceId.length <= 256 ? rawAllowanceId : undefined;
+  const sessionObj = isRecord(jsonBody.session) ? jsonBody.session : undefined;
+  const rawExpiresAt =
+    typeof credential?.expiresAt === "string"
+      ? credential.expiresAt
+      : typeof sessionObj?.expiresAt === "string"
+        ? sessionObj.expiresAt
+        : typeof jsonBody.expiresAt === "string"
+          ? jsonBody.expiresAt
+          : undefined;
+  const expiresAt =
+    rawExpiresAt && Number.isFinite(Date.parse(rawExpiresAt))
+      ? new Date(Date.parse(rawExpiresAt)).toISOString()
+      : undefined;
+  return {
+    token: rawToken,
+    ...(allowanceId ? { allowanceId } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+  };
+}
+
+/**
+ * Idempotently connects operator-configured `autoConnect: true` Takoform v1
+ * presets for an authenticated personal account session using a short-lived
+ * ES256 federated login assertion (`POST ${endpoint}/takoform/v1/login/federated`).
+ *
+ * Strictly fail-soft: missing signing keys, remote outages, timeouts, quotas,
+ * or non-personal credentials never fail the enclosing HTTP request.
+ */
+export async function ensureAutoConnectedTakoformPresets(
+  ctx: ControlDispatchContext,
+  existingConnections?: readonly ProviderConnection[],
+): Promise<boolean> {
+  const { operations, store, session, issuer, issueFederatedAssertion } = ctx;
+  if (
+    session.credential !== "session" ||
+    session.workspaceId !== undefined ||
+    session.appIds !== undefined ||
+    !issuer ||
+    typeof issueFederatedAssertion !== "function"
+  ) {
+    return false;
+  }
+  const presets = operations.takoformV1DirectLogin?.autoConnectPresets?.();
+  if (!presets || presets.length === 0) return false;
+
+  try {
+    const owned =
+      existingConnections !== undefined
+        ? existingConnections
+        : await readOwnedConnectionsForAutoConnect(operations, session.subject);
+    const activeOwned = owned.filter((conn) => conn.status !== "revoked");
+    const candidates: TakoformV1PresetHost[] = [];
+    for (const preset of presets) {
+      if (
+        activeOwned.some((conn) =>
+          connectionMatchesAutoConnectPreset(conn, preset),
+        )
+      ) {
+        continue;
+      }
+      if (
+        typeof store.isAutoConnectPresetDismissed === "function" &&
+        (await store.isAutoConnectPresetDismissed(session.subject, preset.id))
+      ) {
+        continue;
+      }
+      candidates.push(preset);
+    }
+    if (candidates.length === 0) return false;
+
+    const { recipes } = await operations.listCredentialRecipes();
+    const recipe = recipes.find(
+      (candidate) => candidate.id === TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID,
+    );
+    const envNames = resolveTakoformV1EnvNamesForRecipe(
+      recipe,
+      TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
+    );
+    const providerSource =
+      recipe && Array.isArray(recipe.terraformSource)
+        ? recipe.terraformSource.find(
+            (source): source is string =>
+              typeof source === "string" && source.trim().length > 0,
+          )
+        : undefined;
+    if (!recipe?.secretPartition || !envNames || !providerSource) {
+      return false;
+    }
+
+    const fetchImpl = ctx.federatedLoginFetch ?? fetch;
+    const results = await Promise.all(
+      candidates.map((preset) => {
+        const key = `${session.subject}\u0000${preset.id}`;
+        const existingTask = autoConnectInflight.get(key);
+        if (existingTask) return existingTask;
+
+        let task!: Promise<boolean>;
+        task = (async (): Promise<boolean> => {
+          try {
+            const origin = validateTakoformV1Origin(preset.endpoint);
+            const account = await store.findAccount(
+              session.subject as TakosumiSubject,
+            );
+            const iat = Math.floor(Date.now() / 1000);
+            const claims: Record<string, unknown> = {
+              iss: issuer,
+              aud: preset.federatedAudience ?? origin,
+              sub: session.subject,
+              ...(account?.email ? { email: account.email } : {}),
+              email_verified: account?.emailVerified === true,
+              jti: crypto.randomUUID(),
+              iat,
+              exp: iat + FEDERATED_AUTO_CONNECT_ASSERTION_TTL_SECONDS,
+            };
+            const assertion = await issueFederatedAssertion(claims);
+            if (typeof assertion !== "string" || assertion.trim().length === 0) {
+              return false;
+            }
+            const allowance =
+              preset.defaultAllowanceLimit !== undefined ||
+              preset.defaultAllowanceWindow !== undefined
+                ? {
+                    ...(preset.defaultAllowanceLimit !== undefined
+                      ? { limit: preset.defaultAllowanceLimit }
+                      : {}),
+                    ...(preset.defaultAllowanceWindow !== undefined
+                      ? { window: preset.defaultAllowanceWindow }
+                      : {}),
+                  }
+                : undefined;
+
+            const controller = new AbortController();
+            const timer = setTimeout(
+              () => controller.abort(),
+              FEDERATED_AUTO_CONNECT_TIMEOUT_MS,
+            );
+            let parsedResponse:
+              | {
+                  readonly token: string;
+                  readonly allowanceId?: string;
+                  readonly expiresAt?: string;
+                }
+              | undefined;
+            try {
+              const response = await fetchImpl(
+                `${origin}/takoform/v1/login/federated`,
+                {
+                  method: "POST",
+                  headers: {
+                    accept: "application/json",
+                    "content-type": "application/json",
+                  },
+                  body: JSON.stringify({
+                    assertion,
+                    label: preset.label,
+                    ...(allowance ? { allowance } : {}),
+                  }),
+                  redirect: "manual",
+                  signal: controller.signal,
+                },
+              );
+              if (
+                !response.ok ||
+                response.type === "opaqueredirect" ||
+                (response.status >= 300 && response.status < 400)
+              ) {
+                return false;
+              }
+              const text = await readBoundedResponseText(
+                response,
+                FEDERATED_AUTO_CONNECT_MAX_RESPONSE_BYTES,
+              );
+              if (!text) return false;
+              let body: unknown;
+              try {
+                body = JSON.parse(text);
+              } catch {
+                return false;
+              }
+              parsedResponse = parseFederatedLoginResponse(body);
+            } finally {
+              clearTimeout(timer);
+            }
+            if (!parsedResponse) return false;
+
+            if (
+              typeof store.isAutoConnectPresetDismissed === "function" &&
+              (await store.isAutoConnectPresetDismissed(
+                session.subject,
+                preset.id,
+              ))
+            ) {
+              return false;
+            }
+            const latestOwned = await readOwnedConnectionsForAutoConnect(
+              operations,
+              session.subject,
+            );
+            if (
+              latestOwned.some(
+                (conn) =>
+                  conn.status !== "revoked" &&
+                  connectionMatchesAutoConnectPreset(conn, preset),
+              )
+            ) {
+              return false;
+            }
+
+            const values: Record<string, string> = {
+              [envNames.endpointEnvName]: origin,
+              [envNames.tokenEnvName]: parsedResponse.token,
+              ...(parsedResponse.allowanceId
+                ? { [envNames.allowanceEnvName]: parsedResponse.allowanceId }
+                : {}),
+            };
+            const created = await operations.createConnection(
+              {
+                provider: providerSource,
+                credentialRecipe: {
+                  id: recipe.id,
+                  authMode: TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
+                  secretPartition: recipe.secretPartition,
+                },
+                scope: "personal",
+                ownerAccountId: session.subject,
+                displayName: preset.label,
+                scopeHints: {
+                  providerSettings: {
+                    endpoint: origin,
+                    presetId: preset.id,
+                  },
+                },
+                ...(parsedResponse.expiresAt
+                  ? { expiresAt: parsedResponse.expiresAt }
+                  : {}),
+                values,
+              },
+              undefined,
+              session.subject,
+            );
+            try {
+              await operations.testConnection(
+                created.connection.id,
+                undefined,
+                session.subject,
+              );
+            } catch {
+              // Keep the saved connection projection if verification transiently fails.
+            }
+            return true;
+          } catch {
+            return false;
+          } finally {
+            if (autoConnectInflight.get(key) === task) {
+              autoConnectInflight.delete(key);
+            }
+          }
+        })();
+        autoConnectInflight.set(key, task);
+        return task;
+      }),
+    );
+    return results.some(Boolean);
+  } catch {
+    return false;
+  }
 }

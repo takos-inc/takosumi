@@ -4333,7 +4333,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             await row.locator("summary").click();
             await row.getByRole("button", { name: "Test connection", exact: true }).click();
           } else {
-            await page.locator("#connection-provider").selectOption({ label: "Cloudflare — API token" });
+            await page.locator("#connection-provider").selectOption({ label: "Cloudflare" });
             await expect(page.locator("#connection-field-CLOUDFLARE_API_TOKEN")).toBeVisible();
             await page.locator("#connection-display-name").fill("Existing Cloudflare connection");
             await page.locator("#connection-field-CLOUDFLARE_API_TOKEN").fill("fixture-only-token");

@@ -677,8 +677,8 @@ export function registerNavigationAccountCases(mode: string): void {
         route.fulfill({ json: { connections: [token, oauth, legacy] } }));
       await page.goto("/connections", { waitUntil: "domcontentloaded" });
       const rowNote = (name: string) => page.locator(".conn-details").filter({ hasText: name }).locator(".tg-settings-note");
-      await expect(rowNote(token.displayName)).toHaveText("Cloudflare — API トークン");
-      await expect(rowNote(oauth.displayName)).toHaveText("Cloudflare — OAuth");
+      await expect(rowNote(token.displayName)).toHaveText("Cloudflare (API トークン)");
+      await expect(rowNote(oauth.displayName)).toHaveText("Cloudflare (OAuth)");
       await expect(rowNote(legacy.displayName)).toHaveText("Cloudflare");
       expect(fixture.mutations).toEqual([]);
     });

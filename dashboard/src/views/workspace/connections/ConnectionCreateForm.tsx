@@ -34,7 +34,9 @@ import {
 } from "takosumi-contract";
 import {
   filterProviderSetupOptionsByAllowedProviders,
+  groupProviderSetupOptions,
   providerSetupOptionsFromCredentialRecipes,
+  type ProviderConnectionSetupGroup,
   type ProviderCredentialField,
   type ProviderConnectionSetupOption,
 } from "../../account/lib/api.ts";
@@ -168,11 +170,17 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     ).filter((option) => setupOptionMatchesSource(option, restricted));
   });
 
+  const providerGroups = createMemo<readonly ProviderConnectionSetupGroup[]>(() =>
+    groupProviderSetupOptions(providerOptions()),
+  );
+
   // ----- register form state -----------------------------------------------
-  // Service-installed recipes are the guided path. The raw bring-your-own-key
-  // editor accepts an arbitrary provider source, but the saved connection
-  // remains subject to provider policy, runner capability, and Run approval.
+  // Service-installed recipes are the guided path. Step 1 chooses a provider
+  // once (`provider` = recipe group id); Step 2 chooses OAuth / Direct Login
+  // first when available, or selects among manual auth methods (`authMethod`)
+  // inside that provider.
   const [provider, setProvider] = createSignal("");
+  const [authMethod, setAuthMethod] = createSignal("");
   const [displayName, setDisplayName] = createSignal("");
   // Secret material lives ONLY for the lifetime of the form; cleared on submit.
   const [values, setValues] = createSignal<Record<string, string>>({});
@@ -193,13 +201,15 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
 
   const [providerSelectEl, setProviderSelectEl] =
     createSignal<HTMLSelectElement | undefined>(undefined);
+  const [methodSelectEl, setMethodSelectEl] =
+    createSignal<HTMLSelectElement | undefined>(undefined);
   createEffect(() => {
     const el = providerSelectEl();
     const current = provider();
-    const options = providerOptions();
+    const groups = providerGroups();
     if (!el || !current) return;
     if (
-      options.some((option) => option.id === current) &&
+      groups.some((group) => group.id === current) &&
       el.value !== current
     ) {
       el.value = current;
@@ -208,51 +218,112 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
 
   let initialProviderSelected = false;
   createEffect(() => {
-    const options = providerOptions();
+    const groups = providerGroups();
     if (!initialProviderSelected && !credentialRecipes.loading) {
       initialProviderSelected = true;
       if (props.initialProviderSource) {
-        const match = options.find((option) => setupOptionMatchesSource(option, props.initialProviderSource!));
-        if (match) setProvider(match.id);
-        else if (genericEnvAvailable()) { setProvider(GENERIC_ENV_PROVIDER_OPTION); setGenericEnvProvider(props.initialProviderSource); }
-        else if (options[0]) setProvider(options[0].id);
+        const match = groups.find((group) =>
+          group.options.some((option) =>
+            setupOptionMatchesSource(option, props.initialProviderSource!),
+          ),
+        );
+        if (match) {
+          setProvider(match.id);
+          setAuthMethod(match.options[0]?.id ?? "");
+        } else if (genericEnvAvailable()) {
+          setProvider(GENERIC_ENV_PROVIDER_OPTION);
+          setGenericEnvProvider(props.initialProviderSource);
+        } else if (groups[0]) {
+          setProvider(groups[0].id);
+          setAuthMethod(groups[0].options[0]?.id ?? "");
+        }
       } else {
         const catalog = credentialRecipes.error ? undefined : credentialRecipes.latest?.takoformV1DirectLogin;
+        const oauthHelpers = credentialRecipes.error ? [] : (credentialRecipes.latest?.oauthHelpers ?? []);
         const presetMatch = catalog?.enabled && catalog.presets.length > 0
-          ? options.find((option) => option.credentialRecipe.id === catalog.recipeId)
+          ? groups.find((group) => group.id === catalog.recipeId)
           : undefined;
-        if (presetMatch) {
-          setProvider(presetMatch.id);
+        const oauthMatch = !presetMatch && oauthHelpers.length > 0
+          ? groups.find((group) =>
+              oauthHelpers.some(
+                (helper) =>
+                  helper.providerSource === group.providerSource ||
+                  group.providerAliases.includes(helper.providerSource),
+              ),
+            )
+          : undefined;
+        const preferred = presetMatch ?? oauthMatch;
+        if (preferred) {
+          setProvider(preferred.id);
+          setAuthMethod(preferred.options[0]?.id ?? "");
         }
       }
     }
     if (isGenericEnvProvider() && genericEnvAvailable()) return;
-    if (options.some((option) => option.id === provider())) return;
-    if (options[0]) setProvider(options[0].id);
-    else if (!credentialRecipes.loading && genericEnvAvailable())
+    if (groups.some((group) => group.id === provider())) return;
+    if (groups[0]) {
+      setProvider(groups[0].id);
+      setAuthMethod(groups[0].options[0]?.id ?? "");
+    } else if (!credentialRecipes.loading && genericEnvAvailable()) {
       setProvider(GENERIC_ENV_PROVIDER_OPTION);
+    }
+  });
+
+  const selectedGroup = createMemo<ProviderConnectionSetupGroup | undefined>(
+    () => {
+      if (isGenericEnvProvider()) return undefined;
+      return providerGroups().find((group) => group.id === provider());
+    },
+  );
+  createEffect(() => {
+    const group = selectedGroup();
+    if (!group) return;
+    const currentMethod = authMethod();
+    const nextMethod = group.options.some((option) => option.id === currentMethod)
+      ? currentMethod
+      : (group.options[0]?.id ?? "");
+    if (nextMethod !== currentMethod) {
+      setAuthMethod(nextMethod);
+    }
+    const el = methodSelectEl();
+    if (el && nextMethod && el.value !== nextMethod) {
+      el.value = nextMethod;
+    }
   });
 
   const setupOption = createMemo(() => {
-    if (isGenericEnvProvider()) return undefined;
-    return providerOptions().find((candidate) => candidate.id === provider());
+    const group = selectedGroup();
+    if (!group) return undefined;
+    return (
+      group.options.find((candidate) => candidate.id === authMethod()) ??
+      group.options[0]
+    );
   });
   const fields = createMemo(() => setupOption()?.fields ?? []);
+  const groupFields = createMemo(
+    () => selectedGroup()?.options.flatMap((option) => option.fields) ?? [],
+  );
   const setupGuide = createMemo(() => setupOption()?.setupGuide);
-  const oauthHelper = createMemo(() => credentialRecipes.error ? undefined :
-    credentialRecipes.latest?.oauthHelpers.find((helper) =>
-      helper.providerSource === setupOption()?.providerSource ||
-      setupOption()?.providerAliases.includes(helper.providerSource)));
+  const oauthHelper = createMemo(() => {
+    if (credentialRecipes.error) return undefined;
+    const group = selectedGroup();
+    if (!group) return undefined;
+    return credentialRecipes.latest?.oauthHelpers.find(
+      (helper) =>
+        helper.providerSource === group.providerSource ||
+        group.providerAliases.includes(helper.providerSource),
+    );
+  });
   const oauthSetupFields = () => (oauthHelper()?.setupFields ?? []).filter((field) =>
-    fields().some((candidate) =>
+    groupFields().some((candidate) =>
       candidate.destination === "env" && candidate.name === field.envName && !candidate.secret
     ));
   const directLoginCatalog = createMemo(() => {
     if (credentialRecipes.error) return undefined;
     const catalog = credentialRecipes.latest?.takoformV1DirectLogin;
-    const option = setupOption();
-    if (!catalog?.enabled || !option) return undefined;
-    return option.credentialRecipe.id === catalog.recipeId ? catalog : undefined;
+    const group = selectedGroup();
+    if (!catalog?.enabled || !group) return undefined;
+    return group.id === catalog.recipeId ? catalog : undefined;
   });
   const [oauthBusy, setOauthBusy] = createSignal(false);
   const [oauthFailure, setOauthFailure] = createSignal(false);
@@ -564,7 +635,11 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       ...(workspaceId() ? { workspaceId: workspaceId() } : {}),
       provider: restrictedProviderSource() ?? option.providerSource,
       credentialRecipe: option.credentialRecipe,
-      displayName: displayName().trim() || option.label,
+      displayName:
+        displayName().trim() ||
+        ((selectedGroup()?.options.length ?? 0) > 1
+          ? option.label
+          : option.providerLabel),
       values: Object.fromEntries(submitted.env),
       ...(submitted.providerConfig.length > 0
         ? { scopeHints: { providerConfig: Object.fromEntries(submitted.providerConfig) } }
@@ -670,11 +745,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           <Show
             when={
               !isGenericEnvProvider() &&
-              // A restricted form still offers that provider's sign-in methods.
-              (!restrictedProviderSource() || providerOptions().length > 1)
+              (!restrictedProviderSource() || providerGroups().length > 1)
             }
           >
-            {/* Every option and field comes from the service recipe list. */}
+            {/* Every provider group comes from the service recipe list. */}
             <FormField label={t("conn.add.provider")}>
               <Select
                 id="connection-provider"
@@ -682,20 +756,25 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 ref={setProviderSelectEl}
                 value={provider()}
                 onChange={(e) => {
-                  setProvider(e.currentTarget.value);
+                  const nextProvider = e.currentTarget.value;
+                  setProvider(nextProvider);
+                  const nextGroup = providerGroups().find(
+                    (group) => group.id === nextProvider,
+                  );
+                  setAuthMethod(nextGroup?.options[0]?.id ?? "");
                   // Switching provider drops any half-entered secret values.
                   setValues({});
                   setGenericEnvProvider("");
                   setEnvPairs([{ name: "", value: "" }]);
                 }}
               >
-                <For each={providerOptions()}>
-                  {(option) => (
+                <For each={providerGroups()}>
+                  {(group) => (
                     <option
-                      value={option.id}
-                      selected={option.id === provider()}
+                      value={group.id}
+                      selected={group.id === provider()}
                     >
-                      {option.label}
+                      {group.providerLabel}
                     </option>
                   )}
                 </For>
@@ -720,13 +799,13 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
 
           <Show when={!isGenericEnvProvider() && oauthHelper()}>
             <For each={oauthSetupFields()}>{(field) => <FormField
-              label={fields().find((candidate) => candidate.destination === "env" && candidate.name === field.envName)?.label ?? field.key}
+              label={groupFields().find((candidate) => candidate.destination === "env" && candidate.name === field.envName)?.label ?? field.key}
               hint={t("conn.oauth.accountSettingsHint")}>
               <Input value={values()[field.envName] ?? ""} onInput={(event) => setFieldValue(field.envName, event.currentTarget.value)} autocomplete="off" />
             </FormField>}</For>
             <div class="wc-form-actions">
               <Button type="button" variant="primary" busy={oauthBusy()} disabled={!scopeReady()} onClick={() => void connectOAuth()}>
-                {t("conn.oauth.connect", { provider: installedCredentialRecipes().find((recipe) => recipe.id === oauthHelper()?.credentialRecipe.id)?.displayName ?? "" })}
+                {t("conn.oauth.connect", { provider: selectedGroup()?.providerLabel ?? installedCredentialRecipes().find((recipe) => recipe.id === oauthHelper()?.credentialRecipe.id)?.displayName ?? "" })}
               </Button>
               <Show when={oauthBusy()}><Button type="button" variant="ghost" onClick={cancelOAuth}>{t("common.cancel")}</Button></Show>
             </div>
@@ -848,6 +927,32 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
             when={isGenericEnvProvider()}
             fallback={
               <div hidden={(Boolean(oauthHelper()) || Boolean(directLoginCatalog())) && !manualCredentials()}>
+                <Show when={(selectedGroup()?.options.length ?? 0) > 1}>
+                  <FormField label={t("conn.add.method")}>
+                    <Select
+                      id="connection-auth-method"
+                      name="authMethod"
+                      ref={setMethodSelectEl}
+                      value={setupOption()?.id ?? ""}
+                      onChange={(e) => {
+                        setAuthMethod(e.currentTarget.value);
+                        // Switching auth method drops any half-entered secret values.
+                        setValues({});
+                      }}
+                    >
+                      <For each={selectedGroup()?.options ?? []}>
+                        {(option) => (
+                          <option
+                            value={option.id}
+                            selected={option.id === setupOption()?.id}
+                          >
+                            {option.authModeLabel}
+                          </option>
+                        )}
+                      </For>
+                    </Select>
+                  </FormField>
+                </Show>
                 <Show when={!props.settingsAppearance || !setupGuide() ? setupOption()?.description : undefined}>
                   {(description) => <p class="muted">{description()}</p>}
                 </Show>
@@ -862,7 +967,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                           rel="noopener noreferrer"
                         >
                           {t("conn.guided.openProvider", {
-                            provider: setupOption()?.label ?? "",
+                            provider: setupOption()?.providerLabel ?? "",
                           })}
                         </Button>
                       </div>
@@ -944,7 +1049,9 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                     variant="ghost"
                     type="button"
                     onClick={() => {
-                      setProvider(providerOptions()[0]?.id ?? "");
+                      const first = providerGroups()[0];
+                      setProvider(first?.id ?? "");
+                      setAuthMethod(first?.options[0]?.id ?? "");
                       setGenericEnvProvider("");
                       setEnvPairs([{ name: "", value: "" }]);
                     }}

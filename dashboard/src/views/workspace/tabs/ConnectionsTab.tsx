@@ -109,21 +109,21 @@ interface ConnectionListSnapshot {
   readonly connections: readonly ProviderConnection[];
 }
 
-function providerConnectionProviderLabel(
+function providerConnectionLabels(
   connection: ProviderConnection,
   recipes: readonly CredentialRecipe[],
   language: string,
-): string {
+): { readonly provider: string; readonly method?: string } {
   const binding = connection.credentialRecipe;
   const recipe = binding && recipes.find((entry) =>
     entry.id === binding.id && entry.secretPartition === binding.secretPartition &&
     (entry.terraformSource === "*" || entry.terraformSource.includes(connection.providerSource)));
   const provider = recipe?.displayName ?? readableProviderSourceLabel(connection.providerSource);
-  const methodLabel = credentialRecipePresentationText(
+  const method = credentialRecipePresentationText(
     binding ? recipe?.authModes[binding.authMode]?.presentation?.displayName : undefined,
     language,
   ) ?? (binding?.authMode === "oauth" || connection.materialization === "oauth" ? "OAuth" : undefined);
-  return methodLabel ? `${provider} — ${methodLabel}` : provider;
+  return method ? { provider, method } : { provider };
 }
 
 /**
@@ -237,8 +237,10 @@ export default function ConnectionsTab(props: {
   };
   const installedCredentialRecipes = () =>
     credentialRecipes.error ? [] : (credentialRecipes.latest?.recipes ?? []);
+  const providerLabels = (connection: ProviderConnection) =>
+    providerConnectionLabels(connection, installedCredentialRecipes(), locale());
   const providerLabel = (connection: ProviderConnection) =>
-    providerConnectionProviderLabel(connection, installedCredentialRecipes(), locale());
+    providerLabels(connection).provider;
   const [createdConnectionName, setLastCreatedConnectionName] =
     createSignal<string | null>(null);
   const [createdConnectionId, setLastCreatedConnectionId] = createSignal<
@@ -816,8 +818,16 @@ export default function ConnectionsTab(props: {
         {(id) => (
           <Show when={connectionById().get(id)}>
             {(connection) => {
-              const provider = () => providerLabel(connection());
+              const labels = () => providerLabels(connection());
+              const provider = () => labels().provider;
+              const method = () => labels().method;
               const displayName = () => providerConnectionDisplayName(connection()) || provider();
+              const subtitle = () => {
+                if (displayName() !== provider()) {
+                  return method() ? `${provider()} (${method()})` : provider();
+                }
+                return method();
+              };
               return (
                 <li class="tg-settings-list-item">
                   <details class="conn-details" onToggle={(event) => {
@@ -827,8 +837,8 @@ export default function ConnectionsTab(props: {
                       <span class="tg-settings-symbol"><Plug size={17} aria-hidden="true" /></span>
                       <span class="tg-settings-row-text">
                         <strong class="tg-settings-label">{displayName()}</strong>
-                        <Show when={displayName() !== provider()}>
-                          <span class="tg-settings-note">{provider()}</span>
+                        <Show when={subtitle()}>
+                          {(note) => <span class="tg-settings-note">{note()}</span>}
                         </Show>
                       </span>
                       <Show when={expiringSoonDays(connection()) !== undefined}>
@@ -844,8 +854,11 @@ export default function ConnectionsTab(props: {
                       <ChevronRight class="conn-chevron" size={16} aria-hidden="true" />
                     </summary>
                     <div class="conn-detail-body">
-                      <Show when={connection().scope === "operator" || connection().expiresAt}>
+                      <Show when={connection().scope === "operator" || connection().expiresAt || method()}>
                         <div class="conn-card-meta">
+                          <Show when={method()}>
+                            {(methodLabel) => <span data-testid="conn-method-meta">{methodLabel()}</span>}
+                          </Show>
                           <Show when={connection().scope === "operator"}>
                             <span>{t("conn.operatorProvided")}</span>
                           </Show>

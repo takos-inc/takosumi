@@ -35,6 +35,11 @@ export interface ProviderConnectionSetupOption {
     readonly authMode: string;
     readonly secretPartition: string;
   };
+  /** Clean provider display name (e.g. "Cloudflare", "AWS"). */
+  readonly providerLabel: string;
+  /** Clean auth-method label within that provider (e.g. "API トークン"). */
+  readonly authModeLabel: string;
+  /** Combined display label without em-dashes. */
   readonly label: string;
   readonly description?: string;
   readonly fields: readonly ProviderCredentialField[];
@@ -42,6 +47,18 @@ export interface ProviderConnectionSetupOption {
     readonly url: string;
     readonly steps: readonly string[];
   };
+}
+
+export interface ProviderConnectionSetupGroup {
+  /** Stable provider group id (`recipe.id`). */
+  readonly id: string;
+  /** Clean provider display name shown once in the provider picker. */
+  readonly providerLabel: string;
+  /** Primary provider source and aliases covered by this provider group. */
+  readonly providerSource: string;
+  readonly providerAliases: readonly string[];
+  /** Ordered guided setup options (manual auth methods) for this provider. */
+  readonly options: readonly ProviderConnectionSetupOption[];
 }
 
 /** Localize service-owned presentation text without interpreting its meaning. */
@@ -165,7 +182,9 @@ export function providerSetupOptionsFromCredentialRecipes(
               authMode,
               secretPartition: recipe.secretPartition!,
             },
-            label: `${recipe.displayName} — ${authModeLabel}`,
+            providerLabel: recipe.displayName,
+            authModeLabel,
+            label: `${recipe.displayName} (${authModeLabel})`,
             ...(description ? { description } : {}),
             fields,
             ...(setupGuideUrl
@@ -207,6 +226,47 @@ export function filterProviderSetupOptionsByAllowedProviders(
       isProviderAllowedByPolicy(source, allowedProviders),
     ),
   );
+}
+
+/**
+ * Groups flat recipe auth-mode options by provider (`recipe.id`) so the
+ * top-level provider picker shows each provider once with its clean display
+ * name, while individual auth methods live inside the selected provider panel.
+ */
+export function groupProviderSetupOptions(
+  options: readonly ProviderConnectionSetupOption[],
+): readonly ProviderConnectionSetupGroup[] {
+  const groups: {
+    readonly id: string;
+    readonly providerLabel: string;
+    readonly providerSource: string;
+    readonly providerAliases: string[];
+    readonly options: ProviderConnectionSetupOption[];
+  }[] = [];
+  const byId = new Map<string, (typeof groups)[number]>();
+  for (const option of options) {
+    const groupId = option.credentialRecipe.id;
+    let group = byId.get(groupId);
+    if (!group) {
+      group = {
+        id: groupId,
+        providerLabel: option.providerLabel,
+        providerSource: option.providerSource,
+        providerAliases: [...option.providerAliases],
+        options: [],
+      };
+      byId.set(groupId, group);
+      groups.push(group);
+    } else {
+      for (const alias of [option.providerSource, ...option.providerAliases]) {
+        if (alias !== group.providerSource && !group.providerAliases.includes(alias)) {
+          group.providerAliases.push(alias);
+        }
+      }
+    }
+    group.options.push(option);
+  }
+  return groups;
 }
 
 function nonEmpty(value: string | undefined): string | undefined {

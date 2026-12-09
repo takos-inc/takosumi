@@ -27,10 +27,12 @@ export { ApiError } from "./http.ts";
 export {
   credentialRecipePresentationText,
   filterProviderSetupOptionsByAllowedProviders,
+  groupProviderSetupOptions,
   isProviderAllowedByPolicy,
   providerSetupOptionsFromCredentialRecipes,
 } from "./connections.ts";
 export type {
+  ProviderConnectionSetupGroup,
   ProviderConnectionSetupOption,
   ProviderCredentialField,
 } from "./connections.ts";

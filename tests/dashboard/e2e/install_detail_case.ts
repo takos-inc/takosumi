@@ -1466,10 +1466,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByTestId("install-start").getByRole("button", { name: "Review settings", exact: true }).click();
       const row = connectionRows(page);
       await row.getByRole("button", { name: "Connect", exact: true }).click();
-      const picker = row.locator("#connection-provider");
+      const picker = row.locator("#connection-auth-method");
       await expect(picker.locator("option")).toHaveText([
-        "Takoform Service Form host — Host API v1",
-        "Takoform Service Form host — Host API v2 (Provider 5)",
+        "Host API v1",
+        "Host API v2 (Provider 5)",
       ]);
       await picker.selectOption({ value: "recipe:takoform:host-v2-worker-token" });
       const token = row.locator("#connection-field-TAKOFORM_TOKEN");
@@ -1648,10 +1648,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
       await expect(toggle).toHaveText("Close");
       expect(f.continued()).toBeUndefined();
-      // The form is limited to the row's provider: only its own sign-in methods.
-      const methods = await form.locator("#connection-provider option").allTextContents();
+      // The form is limited to the row's provider: no top-level provider switcher, only its own sign-in methods.
+      await expect(form.locator("#connection-provider")).toHaveCount(0);
+      const methods = await form.locator("#connection-auth-method option").allTextContents();
       expect(methods.length).toBeGreaterThan(0);
-      for (const method of methods) expect(method).toMatch(/^Cloudflare\b/u);
+      for (const method of methods) expect(method).not.toContain("\u2014");
       await expect(form.locator("#connection-field-CLOUDFLARE_API_TOKEN")).toBeVisible();
       await expectNoHorizontalOverflow(page, "inline connection form at 390px");
       expect(await form.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
