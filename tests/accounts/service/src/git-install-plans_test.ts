@@ -5,7 +5,10 @@ import { userActionFor } from "../../../../accounts/service/src/control/install-
 import { handleAuthenticatedControlRoute } from "../../../../accounts/service/src/control-routes.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import { defaultCapsuleInstallConfig } from "../../../../core/domains/capsules/default_install_config.ts";
-import { OpenTofuControllerError } from "../../../../core/domains/deploy-control/errors.ts";
+import {
+  AUTO_SYNC_DISABLED_REASON,
+  OpenTofuControllerError,
+} from "../../../../core/domains/deploy-control/errors.ts";
 import { InterfaceServiceError } from "../../../../core/domains/interfaces/service.ts";
 import {
   InMemoryOpenTofuControlStore,
@@ -4874,6 +4877,30 @@ test("discard retires an owned Source even when polling was already enabled", as
   expect(fixture.sources).toEqual([]);
 });
 
+test("install plan reaches reviewable with autoSync=false when TAKOSUMI_FREE_DISABLE_AUTO_SYNC is enabled", async () => {
+  // 1. Standard operator flag (`operations.autoSyncDisabled === true`) skips patchSource entirely.
+  const flagged = attemptFixture({
+    autoSyncDisabled: true,
+    rejectAutoSyncPatch: true,
+  });
+  const planId1 = await startAttempt(flagged);
+  const reviewable1 = await reachReviewable(flagged, planId1);
+  expect(reviewable1.installPlan.phase).toBe("reviewable");
+  expect(flagged.sourcePatches).toEqual([]);
+  expect(flagged.sources[0]?.autoSync).toBe(false);
+
+  // 2. Defensive fallback: even if an alternate operations adapter omits `autoSyncDisabled`
+  // and `patchSource` throws `permission_denied (auto_sync_disabled)`, install plan still
+  // transitions cleanly to `phase: "reviewable"` with `source.autoSync === false`.
+  const fallback = attemptFixture({
+    rejectAutoSyncPatch: true,
+  });
+  const planId2 = await startAttempt(fallback);
+  const reviewable2 = await reachReviewable(fallback, planId2);
+  expect(reviewable2.installPlan.phase).toBe("reviewable");
+  expect(fallback.sources[0]?.autoSync).toBe(false);
+});
+
 test("discard retry cleans up a Source after the terminal plan write succeeded", async () => {
   const fixture = attemptFixture({ retirementErrorOnce: true });
   const planId = await startAttempt(fixture);
@@ -4998,6 +5025,8 @@ function installFixture(
     readonly retirementErrorOnce?: boolean;
     /** Successful sync adopts an earlier same-lane snapshot id. */
     readonly canonicalSnapshotId?: string;
+    readonly autoSyncDisabled?: boolean;
+    readonly rejectAutoSyncPatch?: boolean;
   } = {},
 ) {
   const managementStore = new InMemoryOpenTofuControlStore();
@@ -5308,6 +5337,7 @@ function installFixture(
       lose("source");
       return { source, hookSecret: "never-record-this-hook-secret" };
     },
+    ...(options.autoSyncDisabled ? { autoSyncDisabled: true } : {}),
     getSource: async (id: string) => {
       const source = sources.find((candidate) => candidate.id === id);
       if (!source) throw new OpenTofuControllerError("not_found", "missing");
@@ -5316,6 +5346,13 @@ function installFixture(
     patchSource: async (id: string, patch: { readonly autoSync?: boolean }) => {
       const index = sources.findIndex((candidate) => candidate.id === id);
       if (index < 0) throw new OpenTofuControllerError("not_found", "missing");
+      if (options.rejectAutoSyncPatch && patch.autoSync === true) {
+        throw new OpenTofuControllerError(
+          "permission_denied",
+          "Automatic source polling is disabled on this deployment.",
+          { reason: AUTO_SYNC_DISABLED_REASON },
+        );
+      }
       sourcePatches.push({ id, ...patch });
       sources[index] = {
         ...sources[index]!,

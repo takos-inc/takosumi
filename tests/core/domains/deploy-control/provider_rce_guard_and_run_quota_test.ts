@@ -2149,4 +2149,187 @@ describe("P0 Free-tier container run quotas, resource caps & D1 SQLite parity", 
     expect(resumed.run.status).toBe("succeeded");
     expect(resumed.report.id).toBe(installPlanIdentity.reportId);
   });
+
+  test("TAKOSUMI_FREE_DISABLE_AUTO_SYNC exposes autoSyncDisabled while still rejecting direct POST/PATCH autoSync=true, and destroyed app-owned sources stop counting against maxSources in InMemory & D1", async () => {
+    const fakeD1 = new SqliteFakeD1();
+    await ensureD1OpenTofuLedgerSchema(fakeD1 as never);
+    const d1Store = createCloudflareD1OpenTofuControlStore(fakeD1 as never);
+    const memStore = new InMemoryOpenTofuControlStore();
+    const nowIso = "2026-12-09T05:00:00.000Z";
+
+    for (const store of [memStore, d1Store]) {
+      await store.putWorkspace({
+        id: "ws_free_audit",
+        handle: "free-audit",
+        name: "free-audit",
+        type: "personal",
+        ownerUserId: "tsub_free_audit",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await store.putProject({
+        id: "prj_free_audit",
+        workspaceId: "ws_free_audit",
+        slug: "default",
+        name: "default",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await store.putInstallConfig({
+        id: "cfg_free_audit",
+        workspaceId: "ws_free_audit",
+        name: "cfg-free-audit",
+        variableMapping: {},
+        outputAllowlist: {},
+        policy: {},
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      // App 1 (active) + its owned source -> counts as 1 capsule, 1 source.
+      await store.putSource({
+        id: "src_live_app",
+        workspaceId: "ws_free_audit",
+        ownerCapsuleId: "cap_live_app",
+        name: "live-app-src",
+        url: "https://github.com/example/live.git",
+        defaultRef: "main",
+        defaultPath: ".",
+        status: "active",
+        autoSync: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await store.putCapsule({
+        id: "cap_live_app",
+        workspaceId: "ws_free_audit",
+        scopeRef: "ws_free_audit",
+        projectId: "prj_free_audit",
+        name: "live-app",
+        slug: "live-app",
+        sourceId: "src_live_app",
+        installConfigId: "cfg_free_audit",
+        installingPrincipalId: "tsub_free_audit",
+        environment: "production",
+        currentStateGeneration: 1,
+        status: "active",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      // App 2 (destroyed) + its owned source (still awaiting daily sweeper retirement)
+      // -> MUST count as 0 capsules and 0 sources so destroying an app immediately frees both slots!
+      await store.putSource({
+        id: "src_destroyed_app",
+        workspaceId: "ws_free_audit",
+        ownerCapsuleId: "cap_destroyed_app",
+        name: "destroyed-app-src",
+        url: "https://github.com/example/destroyed.git",
+        defaultRef: "main",
+        defaultPath: ".",
+        status: "active",
+        autoSync: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await store.putCapsule({
+        id: "cap_destroyed_app",
+        workspaceId: "ws_free_audit",
+        scopeRef: "ws_free_audit",
+        projectId: "prj_free_audit",
+        name: "destroyed-app",
+        slug: "destroyed-app",
+        sourceId: "src_destroyed_app",
+        installConfigId: "cfg_free_audit",
+        installingPrincipalId: "tsub_free_audit",
+        environment: "production",
+        currentStateGeneration: 2,
+        status: "destroyed",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+      const counts = await store.countFreeTierResources({
+        workspaceId: "ws_free_audit",
+        ownerAccountId: "tsub_free_audit",
+      });
+      expect(counts).toEqual({ capsules: 1, sources: 1, connections: 0 });
+    }
+
+    // Confirm D1 SQLite query plan for live-source count performs ZERO table scans.
+    const planRows = (
+      await fakeD1
+        .prepare(
+          "EXPLAIN QUERY PLAN select count(*) as count from sources where status <> 'disabled' and json_extract(record_json, '$.retiringAt') is null and not exists (select 1 from capsules c where c.id = json_extract(sources.record_json, '$.ownerCapsuleId') and c.status = 'destroyed') and space_id in (select id from workspaces where owner_user_id = ?)",
+        )
+        .bind("tsub_free_audit")
+        .all<{ detail: string }>()
+    ).results;
+    expect(planRows.length).toBeGreaterThan(0);
+    for (const row of planRows) {
+      expect(row.detail).not.toMatch(/\bSCAN\b/u);
+    }
+
+    // Confirm direct user POST /sources { autoSync: true } and PATCH /sources/:id { autoSync: true }
+    // still fail closed with 403 permission_denied (auto_sync_disabled) while operations.autoSyncDisabled === true.
+    const accountsStore = new InMemoryAccountsStore();
+    const coreService = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      opentofuControlStore: memStore,
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+        [FREE_DISABLE_AUTO_SYNC_ENV]: "1",
+        [FREE_MAX_CAPSULES_ENV]: "2",
+        [FREE_MAX_SOURCES_ENV]: "2",
+      },
+    });
+    expect(coreService.operations.autoSyncDisabled).toBe(true);
+    const postRes = await handleAuthenticatedControlRoute({
+      request: new Request("https://app.example.test/api/v1/sources", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          workspaceId: "ws_free_audit",
+          name: "direct-autosync",
+          url: "https://github.com/example/direct.git",
+          autoSync: true,
+        }),
+      }),
+      url: new URL("https://app.example.test/api/v1/sources"),
+      store: accountsStore,
+      operations: coreService.operations,
+      subject: "tsub_free_audit",
+      credential: "session",
+    });
+    expect(postRes?.status).toBe(403);
+    expect(await postRes?.json()).toMatchObject({
+      error: {
+        code: "permission_denied",
+        details: { reason: AUTO_SYNC_DISABLED_REASON },
+      },
+    });
+
+    const patchRes = await handleAuthenticatedControlRoute({
+      request: new Request("https://app.example.test/api/v1/sources/src_live_app", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ autoSync: true }),
+      }),
+      url: new URL("https://app.example.test/api/v1/sources/src_live_app"),
+      store: accountsStore,
+      operations: coreService.operations,
+      subject: "tsub_free_audit",
+      credential: "session",
+    });
+    expect(patchRes?.status).toBe(403);
+    expect(await patchRes?.json()).toMatchObject({
+      error: {
+        code: "permission_denied",
+        details: { reason: AUTO_SYNC_DISABLED_REASON },
+      },
+    });
+  });
 });

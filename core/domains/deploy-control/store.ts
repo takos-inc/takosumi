@@ -8170,6 +8170,12 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     let sources = 0;
     for (const source of this.#sources.values()) {
       if (source.status === "disabled" || source.retiringAt) continue;
+      if (
+        source.ownerCapsuleId &&
+        this.#capsules.get(source.ownerCapsuleId)?.status === "destroyed"
+      ) {
+        continue;
+      }
       if (workspaceIds.has(source.workspaceId)) {
         sources += 1;
       }
