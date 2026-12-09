@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { ObjectKeyArtifactReferenceAllocator } from "../../../../core/adapters/storage/artifact-references.ts";
+import { SourcesService } from "../../../../core/domains/sources/mod.ts";
 import {
   applyOperatorAllowedProvidersToProfile,
   applyOperatorProviderPolicyCeiling,
@@ -2478,5 +2480,262 @@ describe("P0 Free-tier container run quotas, resource caps & D1 SQLite parity", 
       allowedProviders?: readonly string[];
     };
     expect(unrestrictedBody.allowedProviders).toBeUndefined();
+  });
+
+  test("exempts drift_check, scheduled observe source_sync, and platform-fault failures from rolling quotas and excludes untouched unapplied drafts across InMemory and D1", async () => {
+    const nowMs = Date.parse("2026-12-09T12:00:00.000Z");
+    const dayAgoMs = nowMs - 24 * 60 * 60 * 1000;
+    const monthAgoMs = nowMs - 30 * 24 * 60 * 60 * 1000;
+    const recentIso = "2026-12-09T11:30:00.000Z";
+
+    const memStore = new InMemoryOpenTofuControlStore();
+    const db = new SqliteFakeD1();
+    await ensureD1OpenTofuLedgerSchema(db);
+    const d1Store = createCloudflareD1OpenTofuControlStore(db);
+
+    for (const store of [memStore, d1Store]) {
+      await store.putWorkspace({
+        id: "ws_exempt",
+        handle: "exempt-user",
+        displayName: "Exempt User",
+        type: "personal",
+        ownerUserId: "tsub_exempt",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+      await store.putProject({
+        id: "proj_exempt",
+        workspaceId: "ws_exempt",
+        name: "P",
+        slug: "p",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+
+      // 1. Untouched unapplied draft (status='pending', no state, only a plan run) -> EXCLUDED from capsules count!
+      await store.putCapsule({
+        id: "cap_untouched_draft",
+        workspaceId: "ws_exempt",
+        projectId: "proj_exempt",
+        installConfigId: "ic_1",
+        name: "Untouched",
+        slug: "untouched",
+        environment: "production",
+        status: "pending",
+        currentStateGeneration: 0,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+      // 2. Apply-failed draft (status='pending', no state, HAS a failed ApplyRun) -> MUST STILL COUNT!
+      await store.putCapsule({
+        id: "cap_apply_failed_draft",
+        workspaceId: "ws_exempt",
+        projectId: "proj_exempt",
+        installConfigId: "ic_1",
+        name: "ApplyFailed",
+        slug: "apply-failed",
+        environment: "production",
+        status: "pending",
+        currentStateGeneration: 0,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+      await store.putApplyRun({
+        id: "apply_failed_draft_run",
+        workspaceId: "ws_exempt",
+        capsuleId: "cap_apply_failed_draft",
+        planRunId: "plan_1",
+        operation: "create",
+        status: "failed",
+        diagnostics: [
+          {
+            severity: "error",
+            code: "provider_error",
+            message: "user config error",
+          },
+        ],
+        expected: { planDigest: "sha256:" + "a".repeat(64), baseStateGeneration: 0 },
+        auditEvents: [],
+        createdAt: nowMs - 60 * 60 * 1000,
+        updatedAt: nowMs - 60 * 60 * 1000,
+      } as unknown as ApplyRun);
+      // 3. Applied active capsule -> MUST COUNT!
+      await store.putCapsule({
+        id: "cap_applied_ok",
+        workspaceId: "ws_exempt",
+        projectId: "proj_exempt",
+        installConfigId: "ic_1",
+        name: "Applied",
+        slug: "applied",
+        environment: "production",
+        status: "active",
+        currentStateVersionId: "sv_ok",
+        currentStateGeneration: 1,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      });
+
+      // Exempt from rolling daily/monthly quotas (but running drift_check STILL counts in active!):
+      await store.putPlanRun({
+        id: "run_drift_running",
+        workspaceId: "ws_exempt",
+        capsuleId: "cap_applied_ok",
+        operation: "update",
+        driftCheck: true,
+        status: "running",
+        source: { kind: "git", url: "https://github.com/a/b.git", ref: "main" },
+        sourceDigest: "sha256:" + "1".repeat(64),
+        variablesDigest: "sha256:" + "2".repeat(64),
+        runnerProfileId: "default",
+        requiredProviders: [],
+        baseStateGeneration: 1,
+        policy: { status: "passed", checkedAt: nowMs, reasons: [] },
+        policyDecisionDigest: "sha256:" + "3".repeat(64),
+        auditEvents: [],
+        createdAt: nowMs - 10 * 60 * 1000,
+        updatedAt: nowMs - 10 * 60 * 1000,
+      } as unknown as PlanRun);
+      await store.putSourceSyncRun({
+        id: "run_sync_observe",
+        workspaceId: "ws_exempt",
+        sourceId: "src_1",
+        kind: "source_sync",
+        intent: "observe",
+        status: "succeeded",
+        createdAt: recentIso,
+        updatedAt: recentIso,
+      } as SourceSyncRun);
+      // Platform-fault terminal failures -> exempt from rolling daily/monthly!
+      for (const [idx, code] of [
+        "runner_infrastructure_retry_exhausted",
+        "capacity_exhausted",
+        "container_unavailable",
+        "substrate_reset",
+        "credential_service_unavailable",
+      ].entries()) {
+        await store.putPlanRun({
+          id: `run_pf_${idx}`,
+          workspaceId: "ws_exempt",
+          capsuleId: "cap_untouched_draft",
+          operation: "create",
+          status: "failed",
+          diagnostics: [{ severity: "error", code, message: `failed (${code})` }],
+          source: { kind: "git", url: "https://github.com/a/b.git", ref: "main" },
+          sourceDigest: "sha256:" + "1".repeat(64),
+          variablesDigest: "sha256:" + "2".repeat(64),
+          runnerProfileId: "default",
+          requiredProviders: [],
+          baseStateGeneration: 0,
+          policy: { status: "passed", checkedAt: nowMs, reasons: [] },
+          policyDecisionDigest: "sha256:" + "3".repeat(64),
+          auditEvents: [],
+          createdAt: nowMs - (idx + 2) * 60 * 1000,
+          updatedAt: nowMs - (idx + 2) * 60 * 1000,
+        } as unknown as PlanRun);
+      }
+      // Manual source sync (intent='manual_plan') -> MUST COUNT!
+      await store.putSourceSyncRun({
+        id: "run_sync_manual",
+        workspaceId: "ws_exempt",
+        sourceId: "src_1",
+        kind: "source_sync",
+        intent: "manual_plan",
+        status: "succeeded",
+        createdAt: recentIso,
+        updatedAt: recentIso,
+      } as SourceSyncRun);
+    }
+
+    // Expected runs:
+    // - active: 1 (run_drift_running STILL counts toward maxConcurrent!)
+    // - lastDay / lastMonth: 2 (apply_failed_draft_run + run_sync_manual ONLY!)
+    const window = { daySinceMs: dayAgoMs, monthSinceMs: monthAgoMs };
+    expect(await memStore.countWorkspaceRunQuotaUsage("ws_exempt", window)).toEqual({
+      active: 1,
+      lastDay: 2,
+      lastMonth: 2,
+    });
+    expect(await d1Store.countWorkspaceRunQuotaUsage("ws_exempt", window)).toEqual({
+      active: 1,
+      lastDay: 2,
+      lastMonth: 2,
+    });
+    expect(await memStore.countAccountRunQuotaUsage("tsub_exempt", window)).toEqual({
+      active: 1,
+      lastDay: 2,
+      lastMonth: 2,
+    });
+    expect(await d1Store.countAccountRunQuotaUsage("tsub_exempt", window)).toEqual({
+      active: 1,
+      lastDay: 2,
+      lastMonth: 2,
+    });
+
+    // Expected resources: capsules = 2 (cap_apply_failed_draft + cap_applied_ok; cap_untouched_draft EXCLUDED!)
+    expect(
+      await memStore.countFreeTierResources({
+        workspaceId: "ws_exempt",
+        ownerAccountId: "tsub_exempt",
+      }),
+    ).toEqual({ capsules: 2, sources: 0, connections: 0 });
+    expect(
+      await d1Store.countFreeTierResources({
+        workspaceId: "ws_exempt",
+        ownerAccountId: "tsub_exempt",
+      }),
+    ).toEqual({ capsules: 2, sources: 0, connections: 0 });
+
+    // Verify EXPLAIN QUERY PLAN for updated D1 capsules quota query has ZERO full table scans!
+    const plan = await db
+      .prepare(
+        `EXPLAIN QUERY PLAN select count(*) as count from (
+          select id from capsules where status <> 'destroyed' and not (status = 'pending' and current_state_version_id is null and not exists (select 1 from runs r where r.installation_id = capsules.id and r.type in ('apply', 'destroy_apply', 'destroy', 'restore'))) and space_id in (select id from workspaces where owner_user_id = ?) and (owner_account_id is null or owner_account_id = ?)
+          union
+          select c.id from capsule_ownership_transfers t join capsules c on c.id = t.capsule_id where t.to_account_id = ? and t.state = 'accepted' and c.owner_account_id = ? and c.status <> 'destroyed' and not (c.status = 'pending' and c.current_state_version_id is null and not exists (select 1 from runs r where r.installation_id = c.id and r.type in ('apply', 'destroy_apply', 'destroy', 'restore')))
+        )`,
+      )
+      .bind("tsub_exempt", "tsub_exempt", "tsub_exempt", "tsub_exempt")
+      .all<{ detail: string }>();
+    const details = (plan.results ?? []).map((r) => r.detail).join("\n");
+    expect(details).not.toMatch(
+      /\bSCAN\s+(capsules|runs|workspaces|capsule_ownership_transfers)\b/i,
+    );
+
+    // Enforcement check: when maxPerDay (2/2) is exhausted, scheduled observe
+    // source syncs STILL succeed (while maxConcurrent=1 still blocks if active=1).
+    const srcSvc = new SourcesService({
+      store: memStore,
+      artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(),
+      now: () => new Date(nowMs),
+      runQuota: { maxConcurrent: 2, maxPerDay: 2, maxPerMonth: 2 },
+    });
+    const src = await srcSvc.createSource({
+      workspaceId: "ws_exempt",
+      name: "Scheduled Obs",
+      url: "https://github.com/example/obs.git",
+      defaultRef: "main",
+      autoSync: true,
+    });
+    // Manual sync hits maxPerDay (2/2) -> 429!
+    await expect(
+      srcSvc.createSync(src.source.id, { intent: "manual_plan" }),
+    ).rejects.toMatchObject({ quotaCode: "run_quota_daily_exceeded" });
+    // Scheduled observe reconciliation sync bypasses maxPerDay/maxPerMonth!
+    const scheduledSyncs = await srcSvc.createReconciliationSyncs(src.source.id, {
+      scheduled: true,
+    });
+    expect(scheduledSyncs).toHaveLength(1);
+    expect(scheduledSyncs[0]?.run.intent).toBe("observe");
+    // Now active = 2 (run_drift_running + scheduled observe) == maxConcurrent (2) -> next scheduled sync IS blocked by concurrency!
+    const src2 = await srcSvc.createSource({
+      workspaceId: "ws_exempt",
+      name: "Scheduled Obs 2",
+      url: "https://github.com/example/obs2.git",
+      defaultRef: "main",
+      autoSync: true,
+    });
+    await expect(
+      srcSvc.createReconciliationSyncs(src2.source.id, { scheduled: true }),
+    ).rejects.toMatchObject({ quotaCode: "run_quota_concurrency_exceeded" });
   });
 });

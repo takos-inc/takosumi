@@ -31,6 +31,29 @@ export const FREE_MAX_CONNECTIONS_ENV = "TAKOSUMI_FREE_MAX_CONNECTIONS";
 export const ROLLING_DAY_MS = 24 * 60 * 60 * 1000;
 export const ROLLING_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * Verified platform-fault terminal failure codes that are exempted from user
+ * rolling daily/monthly run quotas (`maxPerDay` / `maxPerMonth`) and used to
+ * suppress first-failure noise on background sweeps.
+ */
+export const PLATFORM_FAULT_RUN_ERROR_CODES = [
+  "runner_infrastructure_retry_exhausted",
+  "capacity_exhausted",
+  "container_unavailable",
+  "substrate_reset",
+  "credential_service_unavailable",
+] as const;
+
+const PLATFORM_FAULT_RUN_ERROR_CODE_SET: ReadonlySet<string> = new Set(
+  PLATFORM_FAULT_RUN_ERROR_CODES,
+);
+
+export function isPlatformFaultRunErrorCode(
+  code: string | undefined,
+): boolean {
+  return typeof code === "string" && PLATFORM_FAULT_RUN_ERROR_CODE_SET.has(code);
+}
+
 export interface OperatorRunQuotaConfig {
   readonly maxConcurrent?: number;
   readonly maxPerDay?: number;

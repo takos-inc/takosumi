@@ -202,18 +202,21 @@ export function sourceSyncRequiredError(
 export class OpenTofuRunnerInfrastructureError extends Error {
   readonly retryable = true;
   readonly reason?: string;
+  readonly preDispatch?: boolean;
   readonly originalError?: unknown;
 
   constructor(
     message: string,
     options: {
       readonly reason?: string;
+      readonly preDispatch?: boolean;
       readonly originalError?: unknown;
     } = {},
   ) {
     super(message);
     this.name = "OpenTofuRunnerInfrastructureError";
     this.reason = options.reason;
+    this.preDispatch = options.preDispatch;
     this.originalError = options.originalError;
   }
 }

@@ -10,10 +10,11 @@ import {
   type RevokeConnectionIfUnchangedInput,
 } from "../../../domains/connections/store.ts";
 import type { StoredSecretBlob } from "../../../shared/sealed-material.ts";
-import type {
-  FreeTierResourceCounts,
-  RunQuotaCountWindow,
-  RunQuotaUsageCounts,
+import {
+  PLATFORM_FAULT_RUN_ERROR_CODES,
+  type FreeTierResourceCounts,
+  type RunQuotaCountWindow,
+  type RunQuotaUsageCounts,
 } from "../../../domains/deploy-control/run_quota.ts";
 import {
   projectRunTransitionHeartbeat,
@@ -1743,6 +1744,31 @@ function d1RunCreatedAtMillisOrder(): SQL {
       )
     END
   `;
+}
+
+const D1_PLATFORM_FAULT_ERROR_CODE_SQL = PLATFORM_FAULT_RUN_ERROR_CODES.map(
+  (code) => `'${code}'`,
+).join(", ");
+
+/**
+ * D1-safe rolling daily/monthly run-quota inclusion predicate (ZERO bound
+ * params, ZERO LIKE/GLOB): exempts `drift_check`, scheduled `observe`
+ * `source_sync` runs, and verified platform-fault terminal failures while
+ * leaving `maxConcurrent` untouched.
+ */
+function d1RunCountedInRollingQuotaSql(): SQL {
+  return sql`not (
+    ${schema.runs.type} = 'drift_check'
+    or (${schema.runs.type} = 'source_sync' and coalesce(json_extract(${schema.runs.runJson}, '$.intent'), '') = 'observe')
+    or (
+      ${schema.runs.status} = 'failed'
+      and coalesce(
+        json_extract(${schema.runs.runJson}, '$.errorCode'),
+        json_extract(${schema.runs.runJson}, '$.diagnostics[0].code'),
+        ''
+      ) in (${sql.raw(D1_PLATFORM_FAULT_ERROR_CODE_SQL)})
+    )
+  )`;
 }
 
 /**
@@ -10335,14 +10361,15 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
   ): Promise<RunQuotaUsageCounts> {
     const ownerId = await this.#resolveQuotaOwnerId(workspaceId, undefined);
     const createdAtMs = d1QuotaRunCreatedAtMillis();
+    const countable = d1RunCountedInRollingQuotaSql();
     const scopeWhere = ownerId
       ? sql`${schema.runs.workspaceId} in (select id from ${schema.workspaces} where ${schema.workspaces.ownerUserId} = ${ownerId})`
       : eq(schema.runs.workspaceId, workspaceId);
     const [row] = await this.#orm
       .select({
         active: sql<number>`coalesce(sum(case when ${schema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)`,
-        lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} then 1 else 0 end), 0)`,
-        lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} then 1 else 0 end), 0)`,
+        lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} and ${countable} then 1 else 0 end), 0)`,
+        lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} and ${countable} then 1 else 0 end), 0)`,
       })
       .from(schema.runs)
       .where(scopeWhere);
@@ -10358,11 +10385,12 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     windows: RunQuotaCountWindow,
   ): Promise<RunQuotaUsageCounts> {
     const createdAtMs = d1QuotaRunCreatedAtMillis();
+    const countable = d1RunCountedInRollingQuotaSql();
     const [row] = await this.#orm
       .select({
         active: sql<number>`coalesce(sum(case when ${schema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)`,
-        lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} then 1 else 0 end), 0)`,
-        lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} then 1 else 0 end), 0)`,
+        lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} and ${countable} then 1 else 0 end), 0)`,
+        lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} and ${countable} then 1 else 0 end), 0)`,
       })
       .from(schema.runs)
       .where(
@@ -10399,13 +10427,22 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
     // covers workspaceId via `workspaces_owner_type_created_idx` + `*_space_idx`.
     const includeDistinctWorkspace = Boolean(workspaceId && explicitOwner);
 
+    // Exclude untouched unapplied draft capsules (`status = 'pending'`, no
+    // committed state, and ZERO `apply`/`destroy`/`restore` runs ever created).
+    // Uses correlated `NOT EXISTS` over `runs_installation_idx` (0 extra bound
+    // params, ZERO table scans!).
+    const liveCapsulePredicate =
+      "status <> 'destroyed' and not (status = 'pending' and current_state_version_id is null and not exists (select 1 from runs r where r.installation_id = capsules.id and r.type in ('apply', 'destroy_apply', 'destroy', 'restore')))";
+    const liveCapsuleAliasPredicate =
+      "c.status <> 'destroyed' and not (c.status = 'pending' and c.current_state_version_id is null and not exists (select 1 from runs r where r.installation_id = c.id and r.type in ('apply', 'destroy_apply', 'destroy', 'restore')))";
+
     const capsuleBranches: string[] = [];
     const capsuleBindings: unknown[] = [];
     if (ownerId) {
       capsuleBranches.push(
         hasCapsuleOwner
-          ? "select id from capsules where status <> 'destroyed' and space_id in (select id from workspaces where owner_user_id = ?) and (owner_account_id is null or owner_account_id = ?)"
-          : "select id from capsules where status <> 'destroyed' and space_id in (select id from workspaces where owner_user_id = ?)",
+          ? `select id from capsules where ${liveCapsulePredicate} and space_id in (select id from workspaces where owner_user_id = ?) and (owner_account_id is null or owner_account_id = ?)`
+          : `select id from capsules where ${liveCapsulePredicate} and space_id in (select id from workspaces where owner_user_id = ?)`,
       );
       capsuleBindings.push(ownerId);
       if (hasCapsuleOwner) {
@@ -10413,22 +10450,22 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
         // Indexed transfer lookup avoids a full-table scan on unindexed
         // `capsules.owner_account_id` while still counting accepted transfers.
         capsuleBranches.push(
-          "select c.id from capsule_ownership_transfers t join capsules c on c.id = t.capsule_id where t.to_account_id = ? and t.state = 'accepted' and c.owner_account_id = ? and c.status <> 'destroyed'",
+          `select c.id from capsule_ownership_transfers t join capsules c on c.id = t.capsule_id where t.to_account_id = ? and t.state = 'accepted' and c.owner_account_id = ? and ${liveCapsuleAliasPredicate}`,
         );
         capsuleBindings.push(ownerId, ownerId);
       }
       if (includeDistinctWorkspace) {
         capsuleBranches.push(
           hasCapsuleOwner
-            ? "select id from capsules where status <> 'destroyed' and space_id = ? and (owner_account_id is null or owner_account_id = ?)"
-            : "select id from capsules where status <> 'destroyed' and space_id = ?",
+            ? `select id from capsules where ${liveCapsulePredicate} and space_id = ? and (owner_account_id is null or owner_account_id = ?)`
+            : `select id from capsules where ${liveCapsulePredicate} and space_id = ?`,
         );
         capsuleBindings.push(workspaceId);
         if (hasCapsuleOwner) capsuleBindings.push(ownerId);
       }
     } else {
       capsuleBranches.push(
-        "select id from capsules where status <> 'destroyed' and space_id = ?",
+        `select id from capsules where ${liveCapsulePredicate} and space_id = ?`,
       );
       capsuleBindings.push(workspaceId);
     }
@@ -10512,6 +10549,41 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       sources: Number(sourceRow?.count ?? 0),
       connections: Number(connectionRow?.count ?? 0),
     };
+  }
+
+  async listIdleDraftCapsulesForReap(
+    cutoffIso: string,
+    limit: number,
+  ): Promise<readonly Capsule[]> {
+    const boundedLimit = Number.isFinite(limit)
+      ? Math.max(0, Math.floor(limit))
+      : 0;
+    await this.#ensureSchema();
+    if (boundedLimit === 0) return [];
+    // D1-safe bounded query: 2 bound params total, correlated NOT EXISTS over
+    // `runs_installation_idx`, no `inArray` bind explosions.
+    const result = await this.db
+      .prepare(
+        `select c.record_json
+         from capsules c
+         where c.status = 'pending'
+           and c.current_state_version_id is null
+           and c.updated_at < ?
+           and not exists (
+             select 1 from runs r
+             where r.installation_id = c.id
+               and r.type in ('apply', 'destroy_apply', 'destroy', 'restore')
+           )
+         order by c.updated_at asc, c.id asc
+         limit ?`,
+      )
+      .bind(cutoffIso, boundedLimit)
+      .all<{ record_json: string }>();
+    return (result.results ?? [])
+      .map((row) =>
+        normalizeCapsuleRecord(JSON.parse(row.record_json) as Capsule),
+      )
+      .filter((capsule) => (capsule.currentStateGeneration ?? 0) === 0);
   }
 
   async listSourcesPage(

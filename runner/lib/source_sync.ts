@@ -196,10 +196,10 @@ async function runStableSemverTagResolutionInPhase(
     env: { ...baseCommandEnv(), ...phaseEnv, ...transportEnv, GIT_TERMINAL_PROMPT: "0" },
     ...(signal ? { signal } : {}),
   };
-  const result = await runCommand(["git", "ls-remote", "--tags", "--", url], {
-    cwd: RUN_ROOT,
-    context,
-  });
+  const result = await runGitCommandWithTransientRetry(
+    ["git", "ls-remote", "--tags", "--", url],
+    { cwd: RUN_ROOT, context },
+  );
   if (result.exitCode !== 0) {
     throw new Error("public Git tag discovery failed");
   }
@@ -1027,16 +1027,98 @@ export interface ResolvedSourceRef {
   readonly resolvedRef?: string;
 }
 
+export interface GitTransientRetryOptions {
+  readonly runCommandImpl?: typeof runCommand;
+  readonly sleepImpl?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  readonly random?: () => number;
+}
+
+const GIT_TRANSIENT_MAX_RETRIES = 2;
+const GIT_TRANSIENT_RETRY_BASE_MS = 400;
+
+/**
+ * Classifies transient Git HTTP/SSH transport errors (429, 5xx, DNS/TCP/TLS
+ * blips, abrupt remote disconnect) while excluding permanent auth/404/missing
+ * ref failures so bounded retries never mask real repository errors.
+ */
+export function isTransientGitTransportError(output: string): boolean {
+  if (
+    /\b(?:401|403|404)\b|authentication failed|repository not found|permission denied|host key verification failed|invalid username or password|couldn't find remote ref|could not read username|terminal prompts disabled/iu.test(
+      output,
+    )
+  ) {
+    return false;
+  }
+  return /(?:\b(?:429|500|502|503|504)\b|returned error:\s*(?:429|5\d\d)|too many requests|rate limit|service unavailable|bad gateway|gateway timeout|could not resolve host|temporary failure in name resolution|failed to connect|connection timed out|operation timed out|connection reset by peer|unexpected disconnect|early eof|rpc failed|the remote end hung up unexpectedly|ssl_error|gnutls|tls|econnreset|etimedout|eai_again|unable to access .*?\b(?:5\d\d|429)\b)/iu.test(
+    output,
+  );
+}
+
+export async function runGitCommandWithTransientRetry(
+  command: readonly string[],
+  options: Parameters<typeof runCommand>[1],
+  retryOptions: GitTransientRetryOptions = {},
+): Promise<Awaited<ReturnType<typeof runCommand>>> {
+  const exec = retryOptions.runCommandImpl ?? runCommand;
+  const sleep = retryOptions.sleepImpl ?? abortableRunnerSleep;
+  const random = retryOptions.random ?? Math.random;
+  const signal = options.context?.signal;
+  let result = await exec([...command], options);
+  for (
+    let attempt = 0;
+    attempt < GIT_TRANSIENT_MAX_RETRIES && result.exitCode !== 0;
+    attempt += 1
+  ) {
+    if (signal?.aborted) break;
+    const combined = `${result.stderr}\n${result.stdout}`;
+    if (!isTransientGitTransportError(combined)) break;
+    const cap = GIT_TRANSIENT_RETRY_BASE_MS * 3 ** attempt;
+    const raw = random();
+    const sample = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0.5;
+    const delayMs = Math.max(1, Math.round(cap * (0.5 + 0.5 * sample)));
+    await sleep(delayMs, signal);
+    if (signal?.aborted) break;
+    result = await exec([...command], options);
+  }
+  return result;
+}
+
+function abortableRunnerSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("Aborted", "AbortError"),
+    );
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new DOMException("Aborted", "AbortError"),
+      );
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export async function resolveSourceRef(
   source: SourceSyncSource,
   git: SourceGitContext,
+  retryOptions?: GitTransientRetryOptions,
 ): Promise<ResolvedSourceRef> {
   if (/^[0-9a-f]{40}$|^[0-9a-f]{64}$/i.test(source.ref)) {
     return { commit: source.ref.toLowerCase() };
   }
   // Do not depend on an earlier Run having created the subprocess cwd.
   await mkdir(RUN_ROOT, { recursive: true, mode: 0o700 });
-  const result = await runCommand(
+  const result = await runGitCommandWithTransientRetry(
     [
       "git", "ls-remote",
       // Only HEAD needs its symbolic target; other refs resolve unchanged.
@@ -1044,6 +1126,7 @@ export async function resolveSourceRef(
       "--", source.url, source.ref, `${source.ref}^{}`,
     ],
     { cwd: RUN_ROOT, context: git.context },
+    retryOptions,
   );
   if (result.exitCode !== 0) {
     throw new Error(
@@ -1129,6 +1212,7 @@ export async function shallowCloneAtCommit(
   commit: string,
   sourceRoot: string,
   git: SourceGitContext,
+  retryOptions?: GitTransientRetryOptions,
 ): Promise<void> {
   await mkdir(sourceRoot, { recursive: true });
   await runRequiredCommand(["git", "init", "-q"], {
@@ -1142,9 +1226,10 @@ export async function shallowCloneAtCommit(
   // Fetch exactly the resolved commit at depth 1. Server must allow fetching by
   // sha (uploadpack.allowReachableSHA1InWant / allowAnySHA1InWant); most hosts
   // (GitHub/GitLab) do. Fall back to a shallow fetch of the ref then checkout.
-  const fetchSha = await runCommand(
+  const fetchSha = await runGitCommandWithTransientRetry(
     ["git", "fetch", "--depth", "1", "--no-tags", "origin", commit],
     { cwd: sourceRoot, context: git.context },
+    retryOptions,
   );
   if (fetchSha.exitCode === 0) {
     await runRequiredCommand(["git", "checkout", "-q", "--detach", commit], {
@@ -1153,9 +1238,10 @@ export async function shallowCloneAtCommit(
     });
     return;
   }
-  const fetchRef = await runCommand(
+  const fetchRef = await runGitCommandWithTransientRetry(
     ["git", "fetch", "--depth", "1", "--no-tags", "origin", "--", source.ref],
     { cwd: sourceRoot, context: git.context },
+    retryOptions,
   );
   if (fetchRef.exitCode !== 0) {
     throw new Error(

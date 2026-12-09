@@ -16,6 +16,8 @@ export const STABLE_TAG_DISCOVERY_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 export const STABLE_TAG_DISCOVERY_MAX_CANDIDATES = 10_000;
 const DEFAULT_DISCOVERY_TIMEOUT_MS = 15_000;
 const MAX_REDIRECT_HOPS = 3;
+const STABLE_TAG_DISCOVERY_MAX_TRANSIENT_RETRIES = 2;
+const STABLE_TAG_DISCOVERY_RETRY_BASE_MS = 250;
 
 export interface StableSemverTagResolution {
   readonly tag: string;
@@ -164,69 +166,191 @@ export async function resolvePublicHttpsStableSemverTag(input: {
   readonly url: string;
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
+  readonly sleepImpl?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  readonly random?: () => number;
 }): Promise<StableSemverTagResolution> {
   const fetchImpl = input.fetchImpl ?? fetch;
+  const sleepImpl = input.sleepImpl ?? abortableSleep;
+  const random = input.random ?? Math.random;
   const repoUrl = parseValidatedPublicHttpsGitUrl(input.url);
   const cleanedPath = repoUrl.pathname.replace(/\/+$/u, "");
-  let targetUrl = `${repoUrl.origin}${cleanedPath}/info/refs?service=git-upload-pack`;
+  const initialTargetUrl = `${repoUrl.origin}${cleanedPath}/info/refs?service=git-upload-pack`;
 
   const timeoutMs = Math.min(
     DEFAULT_DISCOVERY_TIMEOUT_MS,
     Math.max(1, input.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS),
   );
+  const deadlineMs = Date.now() + timeoutMs;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    let response: Response | undefined;
-    for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
-      response = await fetchImpl(targetUrl, {
-        method: "GET",
-        redirect: "manual",
-        headers: {
-          "user-agent": "git/2.45.0",
-          accept: "application/x-git-upload-pack-advertisement, text/plain",
-        },
-        signal: controller.signal,
-      });
-      if (response.type === "opaqueredirect") {
-        await response.body?.cancel().catch(() => undefined);
-        throw new Error("public Git tag discovery received an unsafe redirect");
+    let lastError: unknown;
+    for (
+      let attempt = 0;
+      attempt <= STABLE_TAG_DISCOVERY_MAX_TRANSIENT_RETRIES;
+      attempt += 1
+    ) {
+      let targetUrl = initialTargetUrl;
+      let retryableFailure = false;
+      try {
+        let response: Response | undefined;
+        for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+          response = await fetchImpl(targetUrl, {
+            method: "GET",
+            redirect: "manual",
+            headers: {
+              "user-agent": "git/2.45.0",
+              accept:
+                "application/x-git-upload-pack-advertisement, text/plain",
+            },
+            signal: controller.signal,
+          });
+          if (response.type === "opaqueredirect") {
+            await response.body?.cancel().catch(() => undefined);
+            throw new Error(
+              "public Git tag discovery received an unsafe redirect",
+            );
+          }
+          if (
+            response.status === 301 ||
+            response.status === 302 ||
+            response.status === 303 ||
+            response.status === 307 ||
+            response.status === 308
+          ) {
+            await response.body?.cancel().catch(() => undefined);
+            if (hop >= MAX_REDIRECT_HOPS) {
+              throw new Error(
+                "public Git tag discovery exceeded redirect limit",
+              );
+            }
+            const location = response.headers.get("location");
+            if (!location) {
+              throw new Error(
+                "public Git tag discovery redirect missing location",
+              );
+            }
+            const redirected = new URL(location, targetUrl);
+            assertPublicHttpsTargetUrl(redirected);
+            targetUrl = redirected.toString();
+            continue;
+          }
+          break;
+        }
+        if (!response || !response.ok) {
+          const status = response?.status;
+          await response?.body?.cancel().catch(() => undefined);
+          if (isTransientGitSmartHttpStatus(status)) {
+            retryableFailure = true;
+            lastError = new Error("public Git tag discovery failed");
+          } else {
+            throw new Error("public Git tag discovery failed");
+          }
+        } else {
+          const rawBytes = await readBoundedBytes(
+            response,
+            STABLE_TAG_DISCOVERY_MAX_OUTPUT_BYTES,
+          );
+          const decoded = parseGitSmartHttpInfoRefs(rawBytes);
+          return resolveHighestStableSemverTag(decoded);
+        }
+      } catch (error) {
+        if (
+          !controller.signal.aborted &&
+          isTransientGitSmartHttpNetworkError(error)
+        ) {
+          retryableFailure = true;
+          lastError = error;
+        } else {
+          throw error;
+        }
       }
       if (
-        response.status === 301 ||
-        response.status === 302 ||
-        response.status === 303 ||
-        response.status === 307 ||
-        response.status === 308
+        !retryableFailure ||
+        attempt >= STABLE_TAG_DISCOVERY_MAX_TRANSIENT_RETRIES ||
+        controller.signal.aborted
       ) {
-        await response.body?.cancel().catch(() => undefined);
-        if (hop >= MAX_REDIRECT_HOPS) {
-          throw new Error("public Git tag discovery exceeded redirect limit");
-        }
-        const location = response.headers.get("location");
-        if (!location) {
-          throw new Error("public Git tag discovery redirect missing location");
-        }
-        const redirected = new URL(location, targetUrl);
-        assertPublicHttpsTargetUrl(redirected);
-        targetUrl = redirected.toString();
-        continue;
+        break;
       }
-      break;
+      const delayMs = jitteredRetryDelayMs(
+        STABLE_TAG_DISCOVERY_RETRY_BASE_MS,
+        attempt,
+        random,
+      );
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= delayMs) break;
+      await sleepImpl(delayMs, controller.signal);
     }
-    if (!response || !response.ok) {
-      await response?.body?.cancel().catch(() => undefined);
-      throw new Error("public Git tag discovery failed");
-    }
-    const rawBytes = await readBoundedBytes(
-      response,
-      STABLE_TAG_DISCOVERY_MAX_OUTPUT_BYTES,
-    );
-    const decoded = parseGitSmartHttpInfoRefs(rawBytes);
-    return resolveHighestStableSemverTag(decoded);
+    throw lastError ?? new Error("public Git tag discovery failed");
   } finally {
     clearTimeout(timer);
   }
+}
+
+function isTransientGitSmartHttpStatus(status: number | undefined): boolean {
+  return (
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
+function isTransientGitSmartHttpNetworkError(error: unknown): boolean {
+  if (error instanceof BlockedHostError) return false;
+  if (!(error instanceof Error)) return false;
+  if (error.name === "AbortError") return false;
+  // Never retry deterministic validation, redirect, size, or parse errors.
+  if (
+    /unsafe redirect|redirect limit|redirect missing location|public HTTPS Git URL|blocked host|exceeds the safe limit|no stable SemVer tag|ambiguous|too many stable SemVer tags/iu.test(
+      error.message,
+    )
+  ) {
+    return false;
+  }
+  return (
+    error instanceof TypeError ||
+    /fetch failed|network|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|temporarily unavailable|service unavailable|timed?\s*out/iu.test(
+      error.message,
+    )
+  );
+}
+
+function jitteredRetryDelayMs(
+  baseMs: number,
+  attempt: number,
+  random: () => number,
+): number {
+  const cap = baseMs * 3 ** Math.max(0, attempt);
+  const raw = random();
+  const sample = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0.5;
+  return Math.max(1, Math.round(cap * (0.5 + 0.5 * sample)));
+}
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("Aborted", "AbortError"),
+    );
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new DOMException("Aborted", "AbortError"),
+      );
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function parseValidatedPublicHttpsGitUrl(raw: string): URL {

@@ -188,6 +188,9 @@ export interface CapsuleInterfaceMaterializationDrainResult {
   readonly leaseLost: number;
 }
 
+export const MATERIALIZATION_MAX_RETRY_ATTEMPTS = 20;
+export const MATERIALIZATION_MAX_RETRY_AGE_MS = 24 * 60 * 60 * 1000;
+
 export interface CapsuleInterfaceMaterializationIntentDrainerOptions {
   readonly store: OpenTofuControlStore;
   readonly coordination: CapsuleCoordination;
@@ -199,6 +202,7 @@ export interface CapsuleInterfaceMaterializationIntentDrainerOptions {
   readonly retryBaseMs?: number;
   readonly maxItemsPerClaim?: number;
   readonly monotonicNow?: () => number;
+  readonly random?: () => number;
   readonly activity?: ActivityRecorder;
   readonly observability?: Pick<ObservabilitySink, "recordMetric">;
 }
@@ -236,6 +240,7 @@ export class CapsuleInterfaceMaterializationIntentDrainer {
   readonly #retryBaseMs: number;
   readonly #maxItemsPerClaim: number;
   readonly #monotonicNow: () => number;
+  readonly #random: () => number;
   readonly #activity: ActivityRecorder;
   readonly #observability?: Pick<ObservabilitySink, "recordMetric">;
 
@@ -270,6 +275,7 @@ export class CapsuleInterfaceMaterializationIntentDrainer {
       "maxItemsPerClaim",
     );
     this.#monotonicNow = options.monotonicNow ?? (() => Date.now());
+    this.#random = options.random ?? Math.random;
     this.#activity = options.activity ?? NOOP_ACTIVITY_RECORDER;
     this.#observability = options.observability;
   }
@@ -545,11 +551,20 @@ export class CapsuleInterfaceMaterializationIntentDrainer {
                   kind: "completed",
                   disposition: "materialized",
                 } as const;
+                const settlement = await this.#settle(
+                  cursor,
+                  leaseToken,
+                  outcome,
+                );
+                const settled = settlementKind(settlement, outcome);
+                if (
+                  settlement.kind === "updated" &&
+                  settled === "completed"
+                ) {
+                  await this.#reportCompleted(settlement.intent);
+                }
                 return {
-                  kind: settlementKind(
-                    await this.#settle(cursor, leaseToken, outcome),
-                    outcome,
-                  ),
+                  kind: settled,
                   workItemsCompleted,
                 };
               }
@@ -725,8 +740,17 @@ export class CapsuleInterfaceMaterializationIntentDrainer {
     const settledAt = requiredTimestamp(this.#now(), "now");
     const normalizedCode = errorCode(code);
     const detailDigest = await stableJsonDigest({ code: normalizedCode });
+    const ageMs = Date.parse(settledAt) - Date.parse(intent.createdAt);
+    // Dead-letter ceiling: stop infinite background retry loops after 20
+    // attempts or 24h elapsed age since intent creation.
+    const effectiveKind: "retry" | "dead-letter" =
+      kind === "retry" &&
+      (intent.attempts >= MATERIALIZATION_MAX_RETRY_ATTEMPTS ||
+        (Number.isFinite(ageMs) && ageMs > MATERIALIZATION_MAX_RETRY_AGE_MS))
+        ? "dead-letter"
+        : kind;
     const outcome: SettleCapsuleInterfaceMaterializationIntentOutcome =
-      kind === "retry"
+      effectiveKind === "retry"
         ? {
             kind: "retry",
             code: normalizedCode,
@@ -743,7 +767,7 @@ export class CapsuleInterfaceMaterializationIntentDrainer {
     const settlement = await this.#settle(intent, leaseToken, outcome);
     const settled = settlementKind(settlement, outcome);
     if (
-      kind === "dead-letter" &&
+      effectiveKind === "dead-letter" &&
       settlement.kind === "updated" &&
       settled === "dead-lettered"
     ) {
@@ -753,6 +777,30 @@ export class CapsuleInterfaceMaterializationIntentDrainer {
       throw new TypeError("non-completion settlement returned completed");
     }
     return settled;
+  }
+
+  async #reportCompleted(
+    intent: CapsuleInterfaceMaterializationIntent,
+  ): Promise<void> {
+    try {
+      await this.#activity.record({
+        workspaceId: intent.workspaceId,
+        action: "interface_materialization.completed",
+        targetType: "capsule_interface_materialization_intent",
+        targetId: intent.id,
+        metadata: {
+          capsuleId: intent.capsuleId,
+          stateVersionId: intent.stateVersionId,
+          stateGeneration: intent.stateGeneration,
+          blueprintsDigest: intent.blueprintsDigest,
+        },
+      });
+    } catch (error) {
+      log.warn("interface_materialization.activity_record_failed", {
+        action: "interface_materialization.completed",
+        errorName: error instanceof Error ? error.name : "unknown",
+      });
+    }
   }
 
   async #reportDeadLetter(
@@ -818,7 +866,12 @@ export class CapsuleInterfaceMaterializationIntentDrainer {
 
   #retryDelay(attempts: number): number {
     const exponent = Math.max(0, Math.min(attempts - 1, 10));
-    return Math.min(this.#retryBaseMs * 2 ** exponent, MAX_RETRY_MS);
+    const base = Math.min(this.#retryBaseMs * 2 ** exponent, MAX_RETRY_MS);
+    const raw = this.#random();
+    const sample = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0.5;
+    // Equal jitter in [0.5 * base, base] spreads concurrent retries without
+    // collapsing to 0ms or exceeding MAX_RETRY_MS.
+    return Math.max(1, Math.round(base * (0.5 + 0.5 * sample)));
   }
 }
 

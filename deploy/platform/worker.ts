@@ -130,8 +130,10 @@ import { recordWorkerMetric } from "../../worker/src/metrics.ts";
 import {
   type CapsuleSweepOperations,
   type CapsuleSweepResult,
+  type CapsuleSweepRun,
   sweepCapsules,
 } from "../../worker/src/scheduled/drift.ts";
+import { reapIdleDraftCapsules } from "../../worker/src/scheduled/idle_draft_reap.ts";
 import { constantTimeEqualsString } from "../../core/shared/constant_time.ts";
 import { TAKOSUMI_METRICS_PATH } from "../../core/api/metrics_routes.ts";
 import {
@@ -1015,6 +1017,10 @@ const platformWorker = {
     );
     await schedulePlatformSideEffect(
       runScheduledCapsuleUninstallFinalize(env),
+      context,
+    );
+    await schedulePlatformSideEffect(
+      runScheduledIdleDraftReap(env),
       context,
     );
     // Takosumi Mobile notifications: enqueue new Activity and send it in the
@@ -5317,6 +5323,23 @@ export interface ScheduledCapsuleSweepOperations {
   readonly appOwnership?: Pick<import("../../core/domains/app-ownership/store.ts").AppOwnershipStore, "getOwnership">;
   readonly controller: {
     listCapsulesForScheduledSweep(limit: number): Promise<readonly Capsule[]>;
+    getLatestSourceSnapshotIdForCapsule?(capsuleId: string): Promise<string | undefined>;
+    listCapsuleSweepRuns?(
+      capsuleId: string,
+      options: {
+        readonly workspaceId: string;
+        readonly limit?: number;
+        readonly types: readonly ("plan" | "drift_check")[];
+      },
+    ): Promise<readonly CapsuleSweepRun[]>;
+    createCapsulePlan?(
+      capsuleId: string,
+      context?: { readonly actor?: string; readonly actorOwnershipEpoch?: number },
+      internal?: {
+        readonly origin?: { readonly kind: "update" };
+        readonly staleAutoPlan?: true;
+      },
+    ): Promise<unknown>;
   };
   listCapsuleRunsPage(
     capsuleId: string,
@@ -5484,6 +5507,32 @@ export function autoPlanStaleCapsulesEnabled(
   return typeof flag === "string" && flag === "1";
 }
 
+async function runScheduledIdleDraftReap(
+  env: DeployControlEnv,
+): Promise<void> {
+  try {
+    const operations = await deployControlSeam(env).operations();
+    const result = await reapIdleDraftCapsules({
+      listIdleDraftCapsulesForReap: (cutoffIso, limit) =>
+        operations.controller.listIdleDraftCapsulesForReap(cutoffIso, limit),
+      abandonUnappliedCapsule: (capsuleId, reason) =>
+        operations.capsules.abandonUnappliedCapsule(capsuleId, reason),
+    });
+    if (result.abandoned > 0 || result.skipped > 0) {
+      console.log(
+        JSON.stringify({ event: "idle_draft_auto_reap", ...result }),
+      );
+    }
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: "idle_draft_auto_reap_failed",
+        errorName: error instanceof Error ? error.name : "unknown",
+      }),
+    );
+  }
+}
+
 async function runScheduledCapsuleSweep(
   env: CloudflareWorkerEnv & DeployControlEnv,
 ): Promise<void> {
@@ -5515,16 +5564,39 @@ export async function runCapsuleSweep(
     ...(appOwnership
       ? { getOwnership: (capsuleId: string) => appOwnership.getOwnership(capsuleId) }
       : {}),
+    ...(operations.controller.getLatestSourceSnapshotIdForCapsule
+      ? {
+          getLatestSourceSnapshotId: (capsule) =>
+            operations.controller.getLatestSourceSnapshotIdForCapsule!(capsule.id),
+        }
+      : {}),
     listCapsuleRuns: async (capsule, { types, limit }) =>
-      (await operations.listCapsuleRunsPage(capsule.id, {
-        // The store matches the app's own Workspace column with its id; the
-        // read never widens past this one app.
-        workspaceId: capsule.workspaceId,
-        limit,
-        types,
-      })).runs,
+      operations.controller.listCapsuleSweepRuns
+        ? await operations.controller.listCapsuleSweepRuns(capsule.id, {
+            workspaceId: capsule.workspaceId,
+            limit,
+            types,
+          })
+        : (await operations.listCapsuleRunsPage(capsule.id, {
+            // The store matches the app's own Workspace column with its id; the
+            // read never widens past this one app.
+            workspaceId: capsule.workspaceId,
+            limit,
+            types,
+          })).runs,
     createCapsulePlan: (capsuleId, planOptions) =>
-      operations.createCapsulePlan(capsuleId, planOptions),
+      planOptions.staleAutoPlan && operations.controller.createCapsulePlan
+        ? operations.controller.createCapsulePlan(
+            capsuleId,
+            {
+              actor: planOptions.actor,
+              ...(planOptions.actorOwnershipEpoch !== undefined
+                ? { actorOwnershipEpoch: planOptions.actorOwnershipEpoch }
+                : {}),
+            },
+            { origin: planOptions.origin, staleAutoPlan: true },
+          )
+        : operations.createCapsulePlan(capsuleId, planOptions),
     createCapsuleDriftCheck: (capsuleId, driftOptions) =>
       operations.createCapsuleDriftCheck(capsuleId, driftOptions),
     recordStaleAutoPlan: async (capsule) => {

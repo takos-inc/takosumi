@@ -24,6 +24,7 @@ export {
 import type { StoredSecretBlob } from "../../shared/sealed-material.ts";
 export type { StoredSecretBlob, StoredSecretBlobKind } from "../../shared/sealed-material.ts";
 import {
+  isPlatformFaultRunErrorCode,
   parseRunCreatedAtMs,
   type FreeTierResourceCounts,
   type RunQuotaCountWindow,
@@ -3921,6 +3922,15 @@ export interface OpenTofuControlStore
     readonly workspaceId?: string;
     readonly ownerAccountId?: string;
   }): Promise<FreeTierResourceCounts>;
+  /**
+   * Bounded list of untouched unapplied draft Capsules (`status === "pending"`,
+   * `!currentStateVersionId`, ZERO `apply`/`destroy`/`restore` runs ever created,
+   * `updatedAt < cutoffIso`) eligible for scheduled idle-draft auto-reap.
+   */
+  listIdleDraftCapsulesForReap?(
+    cutoffIso: string,
+    limit: number,
+  ): Promise<readonly Capsule[]>;
   /** Keyset-paged Source listing for a Workspace (spec §30 source list route). */
   listSourcesPage(
     workspaceId: string,
@@ -8125,11 +8135,43 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       if (record.status === "queued" || record.status === "running") {
         active += 1;
       }
+      if (isRunExemptFromRollingQuota(record)) continue;
       const createdAtMs = parseRunCreatedAtMs(record.createdAt);
       if (createdAtMs >= windows.daySinceMs) lastDay += 1;
       if (createdAtMs >= windows.monthSinceMs) lastMonth += 1;
     }
     return { active, lastDay, lastMonth };
+  }
+
+  #capsuleHasMutatingRun(capsuleId: string): boolean {
+    for (const record of this.#runs.values()) {
+      const recordCapsuleId =
+        "capsuleId" in record ? record.capsuleId : undefined;
+      if (recordCapsuleId !== capsuleId) continue;
+      const rawType: string | undefined =
+        "type" in record && typeof record.type === "string"
+          ? record.type
+          : undefined;
+      if (
+        isApplyRunRecord(record) ||
+        isRestoreRunRecord(record) ||
+        rawType === "apply" ||
+        rawType === "destroy_apply" ||
+        rawType === "destroy" ||
+        rawType === "restore"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  #isUntouchedUnappliedDraftCapsule(capsule: Capsule): boolean {
+    return (
+      capsule.status === "pending" &&
+      !capsule.currentStateVersionId &&
+      !this.#capsuleHasMutatingRun(capsule.id)
+    );
   }
 
   async countWorkspaceRunQuotaUsage(
@@ -8159,6 +8201,9 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     let capsules = 0;
     for (const capsule of this.#capsules.values()) {
       if (capsule.status === "destroyed") continue;
+      // Exclude untouched unapplied drafts (`pending`, no state, no apply/destroy/restore run).
+      // Drafts that have attempted apply/destroy/restore STILL count!
+      if (this.#isUntouchedUnappliedDraftCapsule(capsule)) continue;
       const capsuleOwner = this.#capsuleOwnership.get(capsule.id)?.ownerAccountId;
       if (
         workspaceIds.has(capsule.workspaceId) ||
@@ -8194,6 +8239,33 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       }
     }
     return { capsules, sources, connections };
+  }
+
+  async listIdleDraftCapsulesForReap(
+    cutoffIso: string,
+    limit: number,
+  ): Promise<readonly Capsule[]> {
+    const boundedLimit = Number.isFinite(limit)
+      ? Math.max(0, Math.floor(limit))
+      : 0;
+    if (boundedLimit === 0) return [];
+    const results: Capsule[] = [];
+    for (const capsule of this.#capsules.values()) {
+      if (
+        this.#isUntouchedUnappliedDraftCapsule(capsule) &&
+        (capsule.currentStateGeneration ?? 0) === 0 &&
+        capsule.updatedAt < cutoffIso &&
+        !this.#capsuleRuntimeSafety(capsule.id)
+      ) {
+        results.push(structuredClone(capsule));
+      }
+    }
+    results.sort(
+      (left, right) =>
+        left.updatedAt.localeCompare(right.updatedAt) ||
+        left.id.localeCompare(right.id),
+    );
+    return results.slice(0, boundedLimit);
   }
 
   async listSourcesPage(
@@ -9639,4 +9711,30 @@ function readEnvMap(): { get(name: string): string | undefined } | undefined {
     return undefined;
   }
   return runtime.env;
+}
+
+function isRunExemptFromRollingQuota(record: StoredRunRecord): boolean {
+  if (isPlanRunRecord(record) && record.driftCheck === true) return true;
+  if (isPublicRunRecord(record) && record.type === "drift_check") return true;
+  if (isSourceSyncRunRecord(record) && record.intent === "observe") return true;
+  if (record.status === "failed") {
+    const code = storedRunFailureCode(record);
+    if (isPlatformFaultRunErrorCode(code)) return true;
+  }
+  return false;
+}
+
+function storedRunFailureCode(record: StoredRunRecord): string | undefined {
+  if ("errorCode" in record && typeof record.errorCode === "string") {
+    return record.errorCode;
+  }
+  if (
+    "diagnostics" in record &&
+    Array.isArray(record.diagnostics) &&
+    record.diagnostics.length > 0
+  ) {
+    const first = record.diagnostics[0];
+    if (first && typeof first.code === "string") return first.code;
+  }
+  return undefined;
 }

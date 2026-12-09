@@ -185,7 +185,20 @@ function runnerInfrastructureErrorFromPayload(
   ) {
     return new OpenTofuRunnerInfrastructureError(
       runnerFailureMessage(RUN_DEADLINE_EXCEEDED_REASON),
-      { reason: RUN_DEADLINE_EXCEEDED_REASON },
+      { reason: RUN_DEADLINE_EXCEEDED_REASON, preDispatch: true },
+    );
+  }
+  if (
+    payload.retryable === true &&
+    (errorCode === "capacity_exhausted" ||
+      errorCode === "container_unavailable")
+  ) {
+    return new OpenTofuRunnerInfrastructureError(
+      runnerFailureMessage(errorCode),
+      {
+        reason: errorCode,
+        ...(payload.preDispatch === true ? { preDispatch: true } : {}),
+      },
     );
   }
   return undefined;

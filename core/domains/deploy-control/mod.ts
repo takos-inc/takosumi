@@ -1,4 +1,10 @@
-import { capsuleWithOwnershipForAdmission, sourceSyncAutoUpdateTarget, type SourceSyncAutoUpdateTarget, type SourceSyncPlanAdmission } from "./store.ts";
+import {
+  capsuleWithOwnershipForAdmission,
+  isPlanRunRecord,
+  sourceSyncAutoUpdateTarget,
+  type SourceSyncAutoUpdateTarget,
+  type SourceSyncPlanAdmission,
+} from "./store.ts";
 /**
  * OpenTofu-native deployment-control-plane domain.
  *
@@ -692,6 +698,34 @@ export class OpenTofuController {
           internal,
         ),
       recordActivity: (event) => this.#runEngine.recordActivity(event),
+      hadPriorDrift: async (capsuleId, workspaceId, currentRunId) => {
+        const page = await this.#store.listRunsByCapsulePage(capsuleId, {
+          workspaceId,
+          kinds: ["drift_check"],
+          limit: 10,
+        });
+        const priorDriftRuns = page.rows
+          .filter(
+            (row): row is PlanRun =>
+              isPlanRunRecord(row) &&
+              row.id !== currentRunId &&
+              row.driftCheck === true &&
+              row.status === "succeeded",
+          )
+          .sort(
+            (left, right) =>
+              (right.finishedAt ?? right.updatedAt ?? right.createdAt) -
+              (left.finishedAt ?? left.updatedAt ?? left.createdAt),
+          );
+        const latestPrior = priorDriftRuns[0];
+        if (!latestPrior?.summary) return false;
+        return (
+          (latestPrior.summary.add ?? 0) +
+            (latestPrior.summary.change ?? 0) +
+            (latestPrior.summary.destroy ?? 0) >
+          0
+        );
+      },
     });
     this.#credentials = new RunCredentialBroker({
       store: this.#store,
@@ -1210,6 +1244,113 @@ export class OpenTofuController {
    */
   async listCapsulesForScheduledSweep(limit: number): Promise<readonly Capsule[]> {
     return await this.#capsules.listCapsulesForScheduledSweep(limit);
+  }
+
+  /**
+   * Lists up to `limit` untouched unapplied draft Capsules (`status ===
+   * "pending"`, no committed state, no apply/destroy/restore run, idle past
+   * `cutoffIso`) for the bounded scheduled idle-draft reaper.
+   */
+  async listIdleDraftCapsulesForReap(
+    cutoffIso: string,
+    limit: number,
+  ): Promise<readonly Capsule[]> {
+    if (!this.#store.listIdleDraftCapsulesForReap) return [];
+    return await this.#store.listIdleDraftCapsulesForReap(cutoffIso, limit);
+  }
+
+  /**
+   * Resolves the newest SourceSnapshot id for a Capsule's Source lane so the
+   * scheduled `stale_auto_plan` sweep can deduplicate by
+   * `(sourceSnapshotId, installConfigId, baseStateGeneration)`.
+   */
+  async getLatestSourceSnapshotIdForCapsule(
+    capsuleId: string,
+  ): Promise<string | undefined> {
+    const capsule = await this.#store.getCapsule(capsuleId);
+    if (!capsule?.sourceId) return undefined;
+    const source = await this.#store.getSource(capsule.sourceId);
+    if (!source) return undefined;
+    const latest = await this.#store.getLatestSourceSnapshotForLane({
+      workspaceId: capsule.workspaceId,
+      sourceId: source.id,
+      url: source.url,
+      ref: source.defaultRef,
+      path: source.defaultPath,
+    });
+    return latest?.id;
+  }
+
+  /**
+   * Projects recent `plan` / `drift_check` runs for one Capsule with the
+   * `(sourceSnapshotId, installConfigId, baseStateGeneration)` tuple needed by
+   * the scheduled sweep without widening past the single Capsule index lookup.
+   */
+  async listCapsuleSweepRuns(
+    capsuleId: string,
+    options: {
+      readonly workspaceId: string;
+      readonly limit?: number;
+      readonly types: readonly ("plan" | "drift_check")[];
+    },
+  ): Promise<
+    readonly {
+      readonly id: string;
+      readonly type: "plan" | "drift_check";
+      readonly status: RunStatus;
+      readonly sourceSnapshotId?: string;
+      readonly installConfigId?: string;
+      readonly baseStateGeneration?: number;
+      readonly createdAt: string;
+      readonly finishedAt?: string;
+    }[]
+  > {
+    const page = await this.#store.listRunsByCapsulePage(capsuleId, {
+      workspaceId: options.workspaceId,
+      kinds: options.types,
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+    });
+    const out: {
+      readonly id: string;
+      readonly type: "plan" | "drift_check";
+      readonly status: RunStatus;
+      readonly sourceSnapshotId?: string;
+      readonly installConfigId?: string;
+      readonly baseStateGeneration?: number;
+      readonly createdAt: string;
+      readonly finishedAt?: string;
+    }[] = [];
+    for (const row of page.rows) {
+      if (!isPlanRunRecord(row)) continue;
+      const type = row.driftCheck ? "drift_check" : "plan";
+      if (!options.types.includes(type)) continue;
+      let installConfigId: string | undefined;
+      for (const event of row.auditEvents) {
+        if (
+          event.type === "plan.requested" &&
+          typeof event.data?.installConfigId === "string" &&
+          event.data.installConfigId.length > 0
+        ) {
+          installConfigId = event.data.installConfigId;
+          break;
+        }
+      }
+      out.push({
+        id: row.id,
+        type,
+        status: row.status,
+        ...(row.sourceSnapshotId ? { sourceSnapshotId: row.sourceSnapshotId } : {}),
+        ...(installConfigId ? { installConfigId } : {}),
+        ...(row.baseStateGeneration !== undefined
+          ? { baseStateGeneration: row.baseStateGeneration }
+          : {}),
+        createdAt: new Date(row.createdAt).toISOString(),
+        ...(row.finishedAt !== undefined
+          ? { finishedAt: new Date(row.finishedAt).toISOString() }
+          : {}),
+      });
+    }
+    return out;
   }
 
   async listStateVersions(

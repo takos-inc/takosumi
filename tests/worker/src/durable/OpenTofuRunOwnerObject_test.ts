@@ -156,6 +156,7 @@ test("OpenTofu run owner leaves a controller retry to the next alarm and its fre
   let owner!: OpenTofuRunOwnerObject;
   owner = new OpenTofuRunOwnerObject({ storage }, {} as CloudflareWorkerEnv, {
     now: () => now,
+    random: () => 1,
     dispatch: async (_dispatch, _env, control) => {
       controls.push(control);
       if (controls.length === 1) {
@@ -191,11 +192,13 @@ test("OpenTofu run owner leaves a controller retry to the next alarm and its fre
   assert.deepEqual(controls, [
     { deadlineAt: alarmStartedAt + RUN_OWNER_DISPATCH_BUDGET_MS },
   ]);
-  const retryAt = now;
+  // Controller-managed retries back off instead of firing at 0ms.
+  const retryAt = now + 5_000;
   assert.equal(storage.alarmAt, retryAt);
   const scheduled = await storage.get<Record<string, unknown>>("run");
   assert.equal(scheduled?.status, "scheduled");
 
+  now = retryAt;
   await owner.alarm();
 
   assert.deepEqual(controls[1], {
@@ -300,16 +303,17 @@ test("OpenTofu run owner maps asynchronous destroy work to apply dispatch", asyn
   ]);
 });
 
-test("OpenTofu run owner immediately reschedules controller-managed retries", async () => {
+test("OpenTofu run owner backs off controller-managed retries exponentially (5s -> 15s -> 45s)", async () => {
   const storage = new FakeDoStorage();
   let now = Date.parse("2026-06-22T08:00:00.000Z");
   let calls = 0;
   let owner!: OpenTofuRunOwnerObject;
   owner = new OpenTofuRunOwnerObject({ storage }, {} as CloudflareWorkerEnv, {
     now: () => now,
+    random: () => 1,
     dispatch: async () => {
       calls += 1;
-      if (calls === 1) {
+      if (calls <= 3) {
         const response = await owner.fetch(
           new Request("https://run-owner/start", {
             method: "POST",
@@ -319,7 +323,7 @@ test("OpenTofu run owner immediately reschedules controller-managed retries", as
               runId: "run_1",
               workspaceId: "space_1",
               cause: "controller_retry",
-              messageId: "retry_msg_1",
+              messageId: `retry_msg_${calls}`,
             }),
           }),
         );
@@ -336,20 +340,35 @@ test("OpenTofu run owner immediately reschedules controller-managed retries", as
 
   await start(owner, "apply");
   await owner.alarm();
-
-  // The retry is re-armed for now and runs in the next alarm, under its own
-  // fresh deadline, rather than inside the invocation that just spent part of
-  // its wall.
   assert.equal(calls, 1);
-  assert.equal(storage.alarmAt, now);
+  assert.equal(storage.alarmAt, now + 5_000);
   assert.equal(
     (await storage.get<Record<string, unknown>>("run"))?.status,
     "scheduled",
   );
 
+  // An early alarm before backoff expires must NOT dispatch early.
+  now += 2_000;
   await owner.alarm();
+  assert.equal(calls, 1);
+  assert.equal(storage.alarmAt, Date.parse("2026-06-22T08:00:05.000Z"));
 
+  // Second failure backs off to 15s.
+  now = storage.alarmAt!;
+  await owner.alarm();
   assert.equal(calls, 2);
+  assert.equal(storage.alarmAt, now + 15_000);
+
+  // Third failure backs off to 45s.
+  now = storage.alarmAt!;
+  await owner.alarm();
+  assert.equal(calls, 3);
+  assert.equal(storage.alarmAt, now + 45_000);
+
+  // Fourth attempt succeeds.
+  now = storage.alarmAt!;
+  await owner.alarm();
+  assert.equal(calls, 4);
   const record = await storage.get<Record<string, unknown>>("run");
   assert.equal(record?.status, "succeeded");
   assert.equal(record?.attempts, 1);
@@ -713,7 +732,7 @@ test("OpenTofu run owner recovers stuck running records quickly", async () => {
 test("OpenTofu run owner accepts controller retry over a terminal owner record", async () => {
   const storage = new FakeDoStorage();
   const old = Date.parse("2026-06-22T08:00:00.000Z");
-  const now = old + 120_000;
+  let now = old + 120_000;
   await storage.put("run", {
     kind: "takosumi.opentofu-run-owner@v1",
     action: "source_sync",
@@ -734,6 +753,7 @@ test("OpenTofu run owner accepts controller retry over a terminal owner record",
     {} as CloudflareWorkerEnv,
     {
       now: () => now,
+      random: () => 1,
       dispatch: (dispatch) => {
         calls.push(dispatch);
         return Promise.resolve();
@@ -761,8 +781,9 @@ test("OpenTofu run owner accepts controller retry over a terminal owner record",
   assert.equal(record?.status, "scheduled");
   assert.equal(record?.lastScheduleCause, "controller_retry");
   assert.equal(record?.finishedAt, undefined);
-  assert.equal(storage.alarmAt, now);
+  assert.equal(storage.alarmAt, now + 5_000);
 
+  now = storage.alarmAt!;
   await owner.alarm();
 
   assert.deepEqual(calls, [
@@ -772,6 +793,61 @@ test("OpenTofu run owner accepts controller retry over a terminal owner record",
   assert.equal(record?.status, "succeeded");
   assert.equal(record?.lastScheduleCause, undefined);
   assert.equal(storage.alarmAt, undefined);
+});
+
+test("OpenTofu run owner scheduled_repair does not accelerate active controller-requeue backoff", async () => {
+  const storage = new FakeDoStorage();
+  let now = Date.parse("2026-06-22T08:00:00.000Z");
+  let calls = 0;
+  let owner!: OpenTofuRunOwnerObject;
+  owner = new OpenTofuRunOwnerObject({ storage }, {} as CloudflareWorkerEnv, {
+    now: () => now,
+    random: () => 1,
+    dispatch: async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw new OpenTofuControllerError(
+          "failed_precondition",
+          "retryable runner infrastructure error: apply run run_1 requeued",
+          { reason: RUNNER_INFRASTRUCTURE_REQUEUED_REASON },
+        );
+      }
+    },
+    readRunStatus: () => Promise.resolve("succeeded"),
+  });
+
+  await start(owner, "apply");
+  await owner.alarm();
+  assert.equal(calls, 1);
+  const scheduledRetryAt = now + 5_000;
+  assert.equal(storage.alarmAt, scheduledRetryAt);
+
+  // Even if the alarm was lost and scheduled-run-repair pokes /start, it must
+  // restore the alarm to `nextAttemptAt` instead of waking immediately.
+  storage.alarmAt = undefined;
+  now += 1_000;
+  const repairRes = await owner.fetch(
+    new Request("https://run-owner/start", {
+      method: "POST",
+      body: JSON.stringify({
+        kind: "takosumi.opentofu-run-owner.start@v1",
+        action: "apply",
+        runId: "run_1",
+        workspaceId: "space_1",
+        cause: "scheduled_repair",
+      }),
+    }),
+  );
+  assert.equal(repairRes.status, 202);
+  assert.equal(storage.alarmAt, scheduledRetryAt);
+
+  // Even an alarm firing now must not dispatch before scheduledRetryAt.
+  await owner.alarm();
+  assert.equal(calls, 1);
+
+  now = scheduledRetryAt;
+  await owner.alarm();
+  assert.equal(calls, 2);
 });
 
 test("OpenTofu run owner reschedules a terminal owner record when the ledger is still queued", async () => {

@@ -1934,3 +1934,87 @@ test("successful pre-destroy cleanup cannot authorize a new provider destroy aft
   expect(await h.finalize()).toMatchObject({ blocked: 1 });
   await expect(h.capsules.cancelCapsuleUninstall(h.capsuleId)).rejects.toThrow();
 });
+
+test("destroy-plan retry attempts honor 15m -> 60m backoff before blocking at attempt 3", async () => {
+  const h = await appliedCapsule();
+  await h.capsules.scheduleCapsuleUninstall(h.capsuleId, {
+    requester: { subject: "user_test" },
+  });
+  await jumpToDue(h);
+  let planCreations = 0;
+  const failingPlanController = {
+    createCapsuleDestroyPlan: async (
+      capsuleId: string,
+      _context: { readonly actor?: string },
+      internal: { readonly planRunId?: string },
+    ) => {
+      planCreations += 1;
+      const runId = internal.planRunId ?? `plan_fail_${planCreations}`;
+      const capsule = (await h.store.getCapsule(capsuleId))!;
+      const failedPlan = {
+        id: runId,
+        workspaceId: capsule.workspaceId,
+        capsuleId: capsule.id,
+        operation: "destroy",
+        status: "failed",
+        source: { kind: "git", url: "https://github.com/a/b.git", ref: "main" },
+        sourceDigest: "sha256:" + "1".repeat(64),
+        variablesDigest: "sha256:" + "2".repeat(64),
+        runnerProfileId: "default",
+        requiredProviders: [],
+        baseStateGeneration: capsule.currentStateGeneration,
+        policy: { status: "passed", checkedAt: h.clock.ms, reasons: [] },
+        policyDecisionDigest: "sha256:" + "3".repeat(64),
+        auditEvents: [],
+        createdAt: h.clock.ms,
+        updatedAt: h.clock.ms,
+        finishedAt: h.clock.ms,
+      } as unknown as import("@takosumi/internal/deploy-control-api").PlanRun;
+      await h.store.putPlanRun(failedPlan);
+      return { planRun: failedPlan };
+    },
+    approveRun: (id: string, input: { approvedBy?: string; reason?: string }) =>
+      h.controller.approveRun(id, input),
+    createApplyRun: () => Promise.reject(new Error("unused")),
+  };
+
+  // Attempt 1 runs immediately and fails -> attempt 2 waits 15m.
+  expect(
+    await h.finalize({ controller: failingPlanController }),
+  ).toMatchObject({ destroyPlansCreated: 1, waiting: 1 });
+  expect(planCreations).toBe(1);
+  expect((await h.store.getCapsule(h.capsuleId))?.uninstall?.destroyAttempts).toBe(1);
+
+  // Tick 10m later is still inside the 15m backoff window.
+  h.clock.ms += 10 * 60 * 1000;
+  expect(
+    await h.finalize({ controller: failingPlanController }),
+  ).toMatchObject({ destroyPlansCreated: 0, waiting: 1 });
+  expect(planCreations).toBe(1);
+
+  // Past 15m -> attempt 2 runs and fails -> attempt 3 waits 60m.
+  h.clock.ms += 6 * 60 * 1000;
+  expect(
+    await h.finalize({ controller: failingPlanController }),
+  ).toMatchObject({ destroyPlansCreated: 1, waiting: 1 });
+  expect(planCreations).toBe(2);
+  expect((await h.store.getCapsule(h.capsuleId))?.uninstall?.destroyAttempts).toBe(2);
+
+  // Tick 45m later is still inside the 60m backoff window.
+  h.clock.ms += 45 * 60 * 1000;
+  expect(
+    await h.finalize({ controller: failingPlanController }),
+  ).toMatchObject({ destroyPlansCreated: 0, waiting: 1 });
+  expect(planCreations).toBe(2);
+
+  // Past 60m -> attempt 3 runs and fails -> finalizer exhausts attempts and blocks!
+  h.clock.ms += 20 * 60 * 1000;
+  expect(
+    await h.finalize({ controller: failingPlanController }),
+  ).toMatchObject({ destroyPlansCreated: 1, blocked: 1 });
+  expect(planCreations).toBe(3);
+  expect((await h.store.getCapsule(h.capsuleId))?.uninstall).toMatchObject({
+    destroyAttempts: 3,
+    blockedReason: "destroy_plan_failed",
+  });
+});

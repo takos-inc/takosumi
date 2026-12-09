@@ -66,6 +66,16 @@ export const SCHEDULED_UNINSTALL_ACTOR = "system:scheduled-uninstall";
 /** Destroy Plan attempts per uninstall request before it is left to the owner. */
 export const MAX_SCHEDULED_DESTROY_ATTEMPTS = 3;
 
+/**
+ * Exponential backoff before retrying a failed/expired/missing destroy Plan:
+ * attempt 1 runs immediately; attempt 2 waits 15m; attempt 3 waits 60m.
+ */
+export const DESTROY_PLAN_RETRY_BACKOFF_MS = [
+  0,
+  15 * 60 * 1000,
+  60 * 60 * 1000,
+] as const;
+
 /** Unexpected finalizer errors per request before it is left to the owner. */
 export const MAX_UNINSTALL_FINALIZE_FAILURES = 6;
 
@@ -295,7 +305,7 @@ async function advanceOnce(
     return "blocked";
   }
   if (plan.status === "failed" || plan.status === "expired") {
-    return await createTeardownPlan(deps, capsule, uninstall, now);
+    return await createTeardownPlan(deps, capsule, uninstall, now, plan);
   }
   if (plan.status === "queued" || plan.status === "running") return "waiting";
   if (plan.appliedApplyRunId !== undefined) {
@@ -454,6 +464,7 @@ async function createTeardownPlan(
   capsule: Capsule,
   uninstall: CapsuleUninstall,
   now: () => Date,
+  previousPlan?: PlanRun,
 ): Promise<StepOutcome> {
   // Legacy Capsules created before ownership backfill have no app owner row.
   // Keep their scheduled system actor so their teardown can finish; once an
@@ -472,6 +483,19 @@ async function createTeardownPlan(
         : SCHEDULED_DESTROY_BLOCKED_REASONS.planFailed,
     );
     return "blocked";
+  }
+  if (attempt >= 2) {
+    const backoffMs = destroyPlanRetryBackoffMs(attempt);
+    const previousAtMs = previousDestroyPlanAttemptAtMs(
+      uninstall,
+      previousPlan,
+    );
+    if (
+      previousAtMs !== undefined &&
+      now().getTime() - previousAtMs < backoffMs
+    ) {
+      return "waiting";
+    }
   }
   const planRunId = scheduledDestroyRunId("plan", uninstall.id, attempt);
   // Marker first: once this commits, other ticks wait for this exact Plan id
@@ -513,6 +537,29 @@ async function createTeardownPlan(
     );
   }
   return "plan_created";
+}
+
+function destroyPlanRetryBackoffMs(attempt: number): number {
+  const index = Math.max(
+    0,
+    Math.min(DESTROY_PLAN_RETRY_BACKOFF_MS.length - 1, attempt - 1),
+  );
+  return DESTROY_PLAN_RETRY_BACKOFF_MS[index]!;
+}
+
+function previousDestroyPlanAttemptAtMs(
+  uninstall: CapsuleUninstall,
+  previousPlan: PlanRun | undefined,
+): number | undefined {
+  if (previousPlan) {
+    const ts = previousPlan.finishedAt ?? previousPlan.updatedAt;
+    if (typeof ts === "number" && Number.isFinite(ts)) return ts;
+  }
+  if (uninstall.destroyPlanRequestedAt) {
+    const parsed = Date.parse(uninstall.destroyPlanRequestedAt);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
 }
 
 async function startTeardown(

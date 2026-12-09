@@ -61,6 +61,16 @@ export interface DriftServiceDependencies {
   ) => Promise<PlanRunResponse>;
   /** Shared Activity recorder wrapper (swallows recorder errors, logs a warning). */
   readonly recordActivity: (event: RecordActivityInput) => Promise<void>;
+  /**
+   * Returns true when the most recent prior succeeded `drift_check` for
+   * `capsuleId` (excluding `currentRunId`) detected drift, so a subsequent
+   * clean check can emit the settling `capsule.drift_cleared` Activity event.
+   */
+  readonly hadPriorDrift?: (
+    capsuleId: string,
+    workspaceId: string,
+    currentRunId: string,
+  ) => Promise<boolean>;
 }
 
 /**
@@ -71,10 +81,12 @@ export interface DriftServiceDependencies {
 export class DriftService {
   readonly #createPlanRun: DriftServiceDependencies["createPlanRun"];
   readonly #recordActivity: DriftServiceDependencies["recordActivity"];
+  readonly #hadPriorDrift?: DriftServiceDependencies["hadPriorDrift"];
 
   constructor(dependencies: DriftServiceDependencies) {
     this.#createPlanRun = dependencies.createPlanRun;
     this.#recordActivity = dependencies.recordActivity;
+    this.#hadPriorDrift = dependencies.hadPriorDrift;
   }
 
   /**
@@ -122,9 +134,25 @@ export class DriftService {
     const add = summary?.add ?? 0;
     const change = summary?.change ?? 0;
     const destroy = summary?.destroy ?? 0;
-    if (add + change + destroy <= 0) return;
-    const classification = classifyDriftResourceChanges(changes);
     const capsuleId = planRun.capsuleContext?.capsuleId ?? planRun.capsuleId;
+    if (add + change + destroy <= 0) {
+      if (
+        capsuleId &&
+        this.#hadPriorDrift &&
+        (await this.#hadPriorDrift(capsuleId, planRun.workspaceId, planRun.id))
+      ) {
+        await this.#recordActivity({
+          workspaceId: planRun.workspaceId,
+          action: "capsule.drift_cleared",
+          targetType: "capsule",
+          targetId: capsuleId,
+          runId: planRun.id,
+          metadata: { capsuleId },
+        });
+      }
+      return;
+    }
+    const classification = classifyDriftResourceChanges(changes);
     const targetId = capsuleId ?? planRun.id;
     await this.#recordActivity({
       workspaceId: planRun.workspaceId,
