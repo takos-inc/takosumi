@@ -315,7 +315,7 @@ export const en: Record<keyof typeof ja, string> = {
   "common.unknown": "Unknown",
   "common.dismiss": "Dismiss",
   "common.details": "Details",
-  "common.fetchFailed": "Failed to load — {message}",
+  "common.fetchFailed": "Failed to load: {message}",
   "common.fetchFailedGeneric": "Couldn't load. Please try again in a moment.",
   "common.ok": "OK",
   "common.justNow": "just now",
@@ -426,7 +426,7 @@ export const en: Record<keyof typeof ja, string> = {
 
   // --- 404 --------------------------------------------------------------
   "notFound.title": "Page not found",
-  "notFound.message": "Check the URL — this page may have moved.",
+  "notFound.message": "Check the URL. This page may have moved.",
   "notFound.goHome": "Go home",
 
   // --- errors / error boundary ------------------------------------------
@@ -528,7 +528,7 @@ export const en: Record<keyof typeof ja, string> = {
   "app.notFound": "App not found",
   "app.loadFailedTitle": "Couldn't load this app",
   "app.refreshFailed":
-    "Couldn't fetch the latest state — showing the last loaded version.",
+    "Couldn't fetch the latest state. Showing the last loaded version.",
   "app.notFoundMessage": "It may have been uninstalled, or the link may be wrong.",
   "app.pageTitle": "App",
   "app.backHome": "Back to Home",
@@ -619,6 +619,15 @@ export const en: Record<keyof typeof ja, string> = {
   "app.problem.title": "Needs attention",
   "app.problem.installIncomplete": "The install hasn't finished",
   "app.problem.installIncompleteHint": "Continue to review the install with its saved settings. Nothing is created until you allow it.",
+  "app.problem.healthyStillRunning": "This app is still running and can be opened as usual.",
+  "app.problem.dismissPlan": "Dismiss this check",
+  "app.problem.dismissingPlan": "Dismissing...",
+  "app.problem.discardDraft": "Discard draft",
+  "app.problem.connectionOwnerOnly": "Only the app owner can update this connection. Ask the owner to reconnect it.",
+  "app.problem.driftDetected": "Configuration differences were found in the cloud",
+  "app.problem.driftDetectedHint": "This app is still running and can be opened as usual. You can review changes to bring it back in sync.",
+  "app.problem.driftDetectedSummary": "+{add} / ~{change} / -{destroy}",
+  "app.problem.driftCheckReview": "Review changes",
   "app.problem.continueInstall": "Continue installing",
   "app.problem.applyFailed": "The last change couldn't be applied",
   "app.problem.reviewFailed": "The last review failed",
@@ -670,7 +679,7 @@ export const en: Record<keyof typeof ja, string> = {
   "app.reAdoption.reread": "Read current inputs again",
   "app.reAdoption.replacement": "This replaces the complete set of user inputs. Keep optional values to retain them; choosing unset removes the saved value and lets the target default apply, if any. Managed and secret values are not edited here.",
   "app.reAdoption.mode": "How to use {name}",
-  "app.reAdoption.unavailable": "Current value unavailable — choose explicitly",
+  "app.reAdoption.unavailable": "Current value unavailable. Choose explicitly.",
   "app.reAdoption.keep": "Keep current value",
   "app.reAdoption.set": "Enter a value",
   "app.reAdoption.unset": "Unset / use target default",
@@ -862,6 +871,7 @@ export const en: Record<keyof typeof ja, string> = {
   "app.problem.connectionRevoked": "was revoked",
   "app.problem.connectionExpired": "has expired",
   "app.problem.connectionError": "has an error",
+  "app.problem.connectionPending": "is not verified yet",
   "app.problem.policyBlocked": "A policy stopped the last change",
   "app.problem.policyBlockedHint": "Check the reasons below, adjust settings or connections, then review again.",
   "app.problem.reasonsLoadFailed": "Couldn't load the reasons. Open the details to see them.",
@@ -947,7 +957,7 @@ export const en: Record<keyof typeof ja, string> = {
   "run.accessDeniedMessage": "Open this run with an account that has access.",
   "run.loadFailedTitle": "Couldn't load this run",
   "run.refreshFailed":
-    "Couldn't fetch the latest status — showing the last loaded state.",
+    "Couldn't fetch the latest status. Showing the last loaded state.",
   "run.summary.planning": "Reviewing the changes…",
   "run.summary.queued": "Waiting to run…",
   "run.summary.waitingApproval":
@@ -1209,6 +1219,14 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.remove.keepsResources":
     "The saved keys are deleted and can't be recovered. Resources your apps created are not deleted.",
   "conn.expiresAt": "Expires: {date}",
+  "conn.expiringSoon": "Expires in {days}d",
+  "conn.expiringToday": "Expiring soon",
+  "conn.reconnect.cta": "Reconnect",
+  "conn.reconnect.busy": "Reconnecting...",
+  "conn.reconnect.success": "Reconnected \"{name}\". Existing apps stay attached.",
+  "conn.reconnect.directLoginPrompt": "Finish approving in the sign-in window. This connection will update automatically.",
+  "conn.policy.providerDisallowedTitle": "This provider is not allowed on this server",
+  "conn.policy.providerDisallowedBody": "Operator policy restricts creating new connections for this provider. Use an allowed provider or contact your administrator.",
   "conn.oauth.manual": "Connect with a key instead",
   "conn.oauth.connected": "Connection saved.",
   "conn.oauth.connect": "Connect {provider}",
@@ -1245,6 +1263,7 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.uninstall.backToApp": "Back to app",
   "conn.saved.returnCta": "Back to install",
   "conn.add.provider": "Cloud to connect",
+  "conn.add.method": "Connection method",
   "conn.add.genericEnvOption": "Connect a cloud that isn't listed",
   "conn.add.title": "Connect account",
   "conn.add.open": "Add a connection",
@@ -1314,9 +1333,9 @@ export const en: Record<keyof typeof ja, string> = {
     "The cloud state of “{name}” differs from its record",
   "notif.event.driftDetail":
     "The live state may have drifted from its settings",
-  "notif.event.stale": "An app this one uses changed — an update is available",
+  "notif.event.stale": "An app this one uses changed. An update is available.",
   "notif.event.staleNamed":
-    "An app it uses changed — an update is available for “{name}”",
+    "An app it uses changed. An update is available for “{name}”.",
   "notif.event.staleDetail": "Updated by: {producer}",
   "notif.event.staleSource": "A new version of this app is available",
   "notif.event.staleSourceNamed": "A new version of “{name}” is available",
@@ -1357,6 +1376,16 @@ export const en: Record<keyof typeof ja, string> = {
   "notif.event.interfaceDeadLetteredNamed":
     "The screen for “{name}” couldn't be set up",
   "notif.event.interfaceDeadLetteredDetail": "Try again from the app's page",
+  "notif.event.planSucceeded": "Check completed",
+  "notif.event.planSucceededNamed": "Check completed for {name}",
+  "notif.event.planDismissed": "Dismissed failed check",
+  "notif.event.planDismissedNamed": "Dismissed failed check for {name}",
+  "notif.event.driftCleared": "Configuration differences cleared",
+  "notif.event.driftClearedNamed": "Configuration differences cleared for {name}",
+  "notif.event.interfaceCompleted": "App screen is ready",
+  "notif.event.interfaceCompletedNamed": "Screen ready for {name}",
+  "notif.event.restoreSucceeded": "Restore completed",
+  "notif.event.restoreSucceededNamed": "Restore completed for {name}",
   "notif.event.interfaceRetryRequested": "Retrying an app's screen setup",
   "notif.event.interfaceRetryRequestedNamed":
     "Retrying the screen setup for “{name}”",
@@ -1383,7 +1412,7 @@ export const en: Record<keyof typeof ja, string> = {
   "runGroup.groupId": "Update ID",
   "runGroup.progressStatus": "{done} of {total} complete",
   "runGroup.refreshFailed":
-    "Couldn't fetch the latest status — showing the last loaded state.",
+    "Couldn't fetch the latest status. Showing the last loaded state.",
 
   // --- account ---------------------------------------------------------------------
   "account.title": "Account",

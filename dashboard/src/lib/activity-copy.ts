@@ -54,7 +54,7 @@ export function describeActivityEvent(
   const name = serviceName;
   switch (event.action) {
     case "capsule.created": {
-      const name = metaString(m, "name") ?? "—";
+      const name = metaString(m, "name") ?? "-";
       const env = metaString(m, "environment");
       return {
         title: t("notif.event.installCreated", { name }),
@@ -164,6 +164,41 @@ export function describeActivityEvent(
           ? t("notif.event.driftNamed", { name })
           : t("notif.event.drift"),
         detail: t("notif.event.driftDetail"),
+      };
+    }
+    case "capsule.drift_cleared": {
+      return {
+        title: name
+          ? t("notif.event.driftClearedNamed", { name })
+          : t("notif.event.driftCleared"),
+      };
+    }
+    case "run.plan_succeeded": {
+      return {
+        title: name
+          ? t("notif.event.planSucceededNamed", { name })
+          : t("notif.event.planSucceeded"),
+      };
+    }
+    case "run.plan_dismissed": {
+      return {
+        title: name
+          ? t("notif.event.planDismissedNamed", { name })
+          : t("notif.event.planDismissed"),
+      };
+    }
+    case "restore.succeeded": {
+      return {
+        title: name
+          ? t("notif.event.restoreSucceededNamed", { name })
+          : t("notif.event.restoreSucceeded"),
+      };
+    }
+    case "interface_materialization.completed": {
+      return {
+        title: name
+          ? t("notif.event.interfaceCompletedNamed", { name })
+          : t("notif.event.interfaceCompleted"),
       };
     }
     case "capsule.stale": {

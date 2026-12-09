@@ -20,7 +20,9 @@ import {
   attentionCount,
   attentionEvents,
   type FeedEntry,
+  isNotificationAcknowledged,
   notificationFeed,
+  readAcknowledgedAt,
   refreshNotificationFeed,
 } from "../../lib/notifications.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
@@ -150,6 +152,7 @@ export default function NotificationsView() {
           feed() === undefined
             ? ((personalApps.error ?? refreshed.error) as ControlApiError | undefined)
             : undefined;
+        const seenBefore = () => readAcknowledgedAt();
         const failureCount = () =>
           attentionCount(feed(), selectedWorkspaceId());
         const openFailures = createMemo(() => attentionEvents(feed()));
@@ -230,7 +233,10 @@ export default function NotificationsView() {
                               serviceName={serviceNameFor(entry.event)}
                               workspaceName={workspaceNameFor(entry)}
                               showWorkspace={multipleWorkspaces()}
-                              attention={openFailures().has(entry.event)}
+                              attention={
+                                openFailures().has(entry.event) &&
+                                !isNotificationAcknowledged(entry, seenBefore())
+                              }
                             />
                           )}
                         </For>

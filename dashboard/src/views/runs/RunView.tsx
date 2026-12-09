@@ -108,7 +108,11 @@ import {
 } from "../../lib/labels.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
-import { runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.ts";
+import {
+  runApplyRequiresRecovery,
+  runFailureHint,
+  runFailureShowsHealthyStillRunning,
+} from "../../lib/run-errors.ts";
 import { clearInstallConfigListCache } from "../../lib/install-config-list.ts";
 import { installReturnPathFromPrefill } from "../../lib/install-return-context.ts";
 import { createCompletedRunLaunch } from "./run-completed-launch.ts";
@@ -503,7 +507,7 @@ function ProviderResolutionTable(props: {
               <span class="wa-provider-resolution-label">
                 {t("run.connections.connection")}
               </span>
-              <span>{row.connectionName ?? "—"}</span>
+              <span>{row.connectionName ?? "-"}</span>
             </div>
             <div>
               <span class="wa-provider-resolution-label">
@@ -1620,12 +1624,17 @@ function Inner(props: { readonly session: SessionRecord }) {
               sub: accessSummary.sub,
             };
           }
+          const inst = capsuleLatest();
+          const healthyRunning = runFailureShowsHealthyStillRunning(r, inst);
+          const failureHint = runFailureHint(r.errorCode);
           return {
             kind: "error",
             text: t("run.summary.failed", {
               operation: operationLabel(r.type),
             }),
-            sub: runFailureHint(r.errorCode),
+            sub: healthyRunning
+              ? `${t("app.problem.healthyStillRunning")} ${failureHint}`
+              : failureHint,
           };
         default:
           return {
@@ -1681,7 +1690,7 @@ function Inner(props: { readonly session: SessionRecord }) {
             tone={policyTone}
           />
         ) : (
-          <span class="muted">—</span>
+          <span class="muted">-</span>
         ),
       },
     ];

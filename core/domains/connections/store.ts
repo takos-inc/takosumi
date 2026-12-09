@@ -100,9 +100,27 @@ export function prepareConnectionTestResult(
     !["pending", "verified", "expired"].includes(replacement.status)) {
     throw new TypeError("Connection test requires an operational result");
   }
+  if (
+    replacement.expiresAt !== undefined &&
+    finiteConnectionTimestamp(replacement.expiresAt) === undefined
+  ) {
+    throw new TypeError("Connection expiry must be a finite timestamp");
+  }
   const identity = (connection: ProviderConnection) => {
     const { status: _status, updatedAt: _updatedAt, verifiedAt: _verifiedAt,
       credentialVerification: _verification, scopeHints: _scopeHints, ...rest } = connection;
+    if (renewed && expectedConnection.scope !== "operator") {
+      // Secret-blob CAS rotation (runtime refresh / in-place reconnect) may
+      // update expiry, env names, and recipe metadata within the SAME recipe id
+      // while keeping id, workspaceId, ownerAccountId, provider, providerSource,
+      // secretPartition, kind, scope, materialization, displayName, and createdAt
+      // strictly immutable.
+      const { expiresAt: _expiresAt, envNames: _envNames, credentialRecipe, ...immutable } = rest;
+      return stableStringify(JSON.parse(JSON.stringify({
+        ...immutable,
+        ...(credentialRecipe ? { credentialRecipeId: credentialRecipe.id } : {}),
+      })));
+    }
     return stableStringify(JSON.parse(JSON.stringify(rest)));
   };
   if (identity(expectedConnection) !== identity(replacement)) {

@@ -7,8 +7,11 @@ import {
 } from "takosumi-contract/capsules";
 import {
   CAPSULE_APP_INSTALL_STALL_AFTER_MS,
+  CAPSULE_APP_LIFECYCLE_RUN_TYPES,
   deriveCapsuleAppStatus,
+  isDismissibleReadOnlyPlanFailure,
   liveCapsuleUninstall,
+  reviewablePlan,
   type CapsuleAppFacts,
   type CapsuleAppLatestRun,
 } from "../../../../core/domains/capsules/app_view.ts";
@@ -301,13 +304,35 @@ const ROWS: readonly Row[] = [
     problems: ["run_failed"],
   },
   {
-    name: "a policy-denied plan",
+    name: "a policy-denied first install plan",
     facts: facts({
+      capsule: UNAPPLIED,
       latestRun: run({ type: "plan", status: "failed", policyStatus: "deny", errorCode: "policy_denied" }),
     }),
     state: "needs_attention",
     action: "review",
     problems: ["policy_blocked"],
+  },
+  {
+    name: "a policy-denied update plan on a healthy running app warns without demoting Open",
+    facts: facts({
+      screenCount: 1,
+      latestRun: run({ type: "plan", status: "failed", policyStatus: "deny", errorCode: "policy_denied" }),
+    }),
+    state: "installed",
+    action: "open",
+    problems: ["policy_blocked"],
+  },
+  {
+    name: "drift detected on a running app warns without blocking Open",
+    facts: facts({
+      screenCount: 1,
+      latestRun: run({ type: "apply", status: "succeeded" }),
+      driftDetected: { runId: "run_drift_1", summary: { add: 0, change: 1, destroy: 0 } },
+    }),
+    state: "installed",
+    action: "open",
+    problems: ["drift_detected"],
   },
   {
     name: "a revoked connection outranks a failed run",
@@ -388,14 +413,14 @@ const ROWS: readonly Row[] = [
     problems: ["uninstall_scheduled"],
   },
   {
-    name: "the grace period reports a missing bound connection even before the finalizer runs",
+    name: "the grace period reports a missing bound connection as needs_attention before the finalizer runs",
     facts: facts({
       capsule: uninstalled(SCHEDULED),
       uninstallCancellable: true,
       connectionIssues: [{ provider: "test/provider", connectionId: "conn_removed", status: "missing" }],
     }),
-    state: "uninstall_scheduled",
-    action: "cancel_uninstall",
+    state: "needs_attention",
+    action: "fix_connection",
     problems: ["connection_unavailable", "uninstall_scheduled"],
   },
   {
@@ -812,4 +837,246 @@ test("an uninstall record is live only while uninstalled or right after a failed
       undefined,
     ),
   ).toBeUndefined();
+});
+
+test("healthy running app demotes failed read-only plan/destroy_plan to dismissible warning", () => {
+  for (const runType of ["plan", "destroy_plan"] as const) {
+    const failed = run({ id: `run_${runType}`, type: runType, status: "failed", errorCode: "plan_failed" });
+    const appFacts = facts({ latestRun: failed, screenCount: 1 });
+    expect(isDismissibleReadOnlyPlanFailure(appFacts.capsule, appFacts.latestRun)).toBe(true);
+    const derived = deriveCapsuleAppStatus(appFacts);
+    expect(derived.state).toBe("installed");
+    expect(derived.primaryAction).toBe("open");
+    expect(derived.problems).toEqual([
+      {
+        code: "run_failed",
+        severity: "warning",
+        runId: failed.id,
+        runType,
+        errorCode: "plan_failed",
+        dismissible: true,
+      },
+    ]);
+
+    const dismissed = deriveCapsuleAppStatus(facts({
+      latestRun: failed,
+      screenCount: 1,
+      dismissedPlanRunId: failed.id,
+    }));
+    expect(dismissed.state).toBe("installed");
+    expect(dismissed.primaryAction).toBe("open");
+    expect(dismissed.problems).toEqual([]);
+  }
+
+  // Policy-blocked read-only plan on a healthy running app is also a dismissible warning.
+  const policyFailed = run({
+    id: "run_policy_plan",
+    type: "plan",
+    status: "failed",
+    policyStatus: "deny",
+    errorCode: "policy_denied",
+  });
+  const policyDerived = deriveCapsuleAppStatus(facts({ latestRun: policyFailed, screenCount: 1 }));
+  expect(policyDerived.state).toBe("installed");
+  expect(policyDerived.primaryAction).toBe("open");
+  expect(policyDerived.problems[0]).toMatchObject({
+    code: "policy_blocked",
+    severity: "warning",
+    dismissible: true,
+  });
+  expect(
+    deriveCapsuleAppStatus(facts({ latestRun: policyFailed, screenCount: 1, dismissedPlanRunId: policyFailed.id })).problems,
+  ).toEqual([]);
+});
+
+test("zero-change succeeded plans are suppressed from review on applied apps but kept when unapplied or requiring approval", () => {
+  const zeroPlan = run({
+    id: "run_zero",
+    type: "plan",
+    status: "succeeded",
+    summary: { add: 0, change: 0, destroy: 0 },
+  });
+  expect(reviewablePlan(zeroPlan, true)).toBeUndefined();
+
+  const nonZeroPlan = run({
+    id: "run_change",
+    type: "plan",
+    status: "succeeded",
+    summary: { add: 0, change: 1, destroy: 0 },
+  });
+  expect(reviewablePlan(nonZeroPlan, true)?.id).toBe("run_change");
+
+  const approvalZeroPlan = run({
+    id: "run_approval",
+    type: "plan",
+    status: "waiting_approval",
+    summary: { add: 0, change: 0, destroy: 0 },
+  });
+  expect(reviewablePlan(approvalZeroPlan, true)?.id).toBe("run_approval");
+
+  // Unapplied initial install keeps a zero-change plan reviewable so the user can finish setup.
+  expect(reviewablePlan(zeroPlan, false)?.id).toBe("run_zero");
+});
+
+test("restore runs are lifecycle runs: succeeded restore clears failure, failed restore stays needs_attention", () => {
+  expect(CAPSULE_APP_LIFECYCLE_RUN_TYPES).toContain("restore");
+  const restored = deriveCapsuleAppStatus(facts({
+    latestRun: run({ id: "run_restore_ok", type: "restore", status: "succeeded" }),
+    screenCount: 1,
+  }));
+  expect(restored.state).toBe("installed");
+  expect(restored.primaryAction).toBe("open");
+  expect(restored.problems).toEqual([]);
+
+  const restoreFailed = deriveCapsuleAppStatus(facts({
+    latestRun: run({ id: "run_restore_fail", type: "restore", status: "failed", errorCode: "restore_failed" }),
+    screenCount: 1,
+  }));
+  expect(restoreFailed.state).toBe("needs_attention");
+  expect(restoreFailed.primaryAction).toBe("retry");
+  expect(restoreFailed.problems[0]).toMatchObject({
+    code: "run_failed",
+    severity: "error",
+    runType: "restore",
+  });
+});
+
+test("unused connection bindings warn without triggering needs_attention, while required bindings stay error", () => {
+  const unused = deriveCapsuleAppStatus(facts({
+    screenCount: 1,
+    connectionIssues: [
+      { provider: "registry.opentofu.org/hashicorp/aws", connectionId: "conn_unused", status: "expired", required: false },
+    ],
+  }));
+  expect(unused.state).toBe("installed");
+  expect(unused.primaryAction).toBe("open");
+  expect(unused.problems).toEqual([
+    {
+      code: "connection_unavailable",
+      severity: "warning",
+      provider: "registry.opentofu.org/hashicorp/aws",
+      connectionId: "conn_unused",
+      connectionStatus: "expired",
+    },
+  ]);
+
+  const unusedDuringUninstall = deriveCapsuleAppStatus(facts({
+    capsule: uninstalled(SCHEDULED),
+    uninstallCancellable: true,
+    connectionIssues: [
+      { provider: "registry.opentofu.org/hashicorp/aws", connectionId: "conn_unused", status: "expired", required: false },
+    ],
+  }));
+  expect(unusedDuringUninstall.state).toBe("uninstall_scheduled");
+  expect(unusedDuringUninstall.primaryAction).toBe("cancel_uninstall");
+
+  const requiredPending = deriveCapsuleAppStatus(facts({
+    screenCount: 1,
+    connectionIssues: [
+      { provider: "registry.opentofu.org/hashicorp/aws", connectionId: "conn_req", status: "pending", required: true },
+    ],
+  }));
+  expect(requiredPending.state).toBe("needs_attention");
+  expect(requiredPending.primaryAction).toBe("fix_connection");
+  expect(requiredPending.problems[0]).toMatchObject({
+    code: "connection_unavailable",
+    severity: "error",
+    connectionStatus: "pending",
+  });
+});
+
+test("untouched unapplied drafts downgrade 30m install_incomplete to warning instead of needs_attention", () => {
+  const untouched = deriveCapsuleAppStatus(facts({
+    capsule: { ...UNAPPLIED, updatedAt: OLD },
+    untouchedDraft: true,
+  }));
+  expect(untouched.state).toBe("installing");
+  expect(untouched.primaryAction).toBe("continue_install");
+  expect(untouched.problems).toEqual([{ code: "install_incomplete", severity: "warning" }]);
+
+  // An errored draft or a draft with a failed apply stays needs_attention.
+  const erroredDraft = deriveCapsuleAppStatus(facts({
+    capsule: { ...UNAPPLIED, status: "error", updatedAt: OLD },
+    untouchedDraft: true,
+  }));
+  expect(erroredDraft.state).toBe("needs_attention");
+  expect(erroredDraft.problems[0]?.code).toBe("capsule_error");
+});
+
+test("honesty red lines are NEVER demoted or dismissible", () => {
+  const redLineCases: readonly { readonly name: string; readonly input: CapsuleAppFacts; readonly code: string }[] = [
+    {
+      name: "failed apply",
+      input: facts({ latestRun: run({ id: "r1", type: "apply", status: "failed", errorCode: "apply_failed" }), screenCount: 1 }),
+      code: "run_failed",
+    },
+    {
+      name: "runner_mutation_indeterminate",
+      input: facts({ latestRun: run({ id: "r2", type: "apply", status: "failed", errorCode: "runner_mutation_indeterminate" }), screenCount: 1 }),
+      code: "run_failed",
+    },
+    {
+      name: "apply_output_projection_failed even on plan code",
+      input: facts({ latestRun: run({ id: "r3", type: "plan", status: "failed", errorCode: "apply_output_projection_failed" }), screenCount: 1 }),
+      code: "run_failed",
+    },
+    {
+      name: "capsule_lifecycle_action_failed",
+      input: facts({ latestRun: run({ id: "r4", type: "plan", status: "failed", errorCode: "capsule_lifecycle_action_failed" }), screenCount: 1 }),
+      code: "run_failed",
+    },
+    {
+      name: "capsule.status === error with failed plan",
+      input: facts({ capsule: { ...APPLIED, status: "error" }, latestRun: run({ id: "r5", type: "plan", status: "failed", errorCode: "plan_failed" }), screenCount: 1 }),
+      code: "run_failed",
+    },
+    {
+      name: "failed destroy_plan during uninstall_scheduled",
+      input: facts({ capsule: uninstalled(SCHEDULED), latestRun: run({ id: "r6", type: "destroy_plan", status: "failed", errorCode: "plan_failed" }), uninstallCancellable: true }),
+      code: "uninstall_failed",
+    },
+    {
+      name: "uninstall_blocked",
+      input: facts({ capsule: uninstalled(advance(WITH_PLAN, { blockedReason: SCHEDULED_DESTROY_BLOCKED_REASONS.finalizeFailed })), uninstallCancellable: true }),
+      code: "uninstall_blocked",
+    },
+    {
+      name: "failed destroy_apply",
+      input: facts({ capsule: TEARDOWN_FAILED, latestRun: run({ id: "r7", type: "destroy_apply", status: "failed", errorCode: "destroy_failed" }) }),
+      code: "uninstall_failed",
+    },
+    {
+      name: "broken required connection",
+      input: facts({ connectionIssues: [{ provider: "test/p", connectionId: "c1", status: "revoked", required: true }], screenCount: 1 }),
+      code: "connection_unavailable",
+    },
+    {
+      name: "screen_unavailable",
+      input: facts({
+        screenCount: 1,
+        screenFailure: {
+          id: "intent_1",
+          failureDigest: `sha256:${"b".repeat(64)}`,
+          stateVersionId: "sv_1",
+          stateGeneration: 1,
+          errorCode: "materialization_failed",
+        },
+      }),
+      code: "screen_unavailable",
+    },
+    {
+      name: "interface_link_unavailable (provider_removed)",
+      input: facts({ interfaceLinks: [{ ...LINK, health: "provider_removed" }], screenCount: 1 }),
+      code: "interface_link_unavailable",
+    },
+  ];
+
+  for (const tc of redLineCases) {
+    expect(isDismissibleReadOnlyPlanFailure(tc.input.capsule, tc.input.latestRun), tc.name).toBe(false);
+    const derived = deriveCapsuleAppStatus(tc.input);
+    expect(derived.state, tc.name).toBe("needs_attention");
+    const problem = derived.problems.find((p) => p.code === tc.code);
+    expect(problem?.severity, tc.name).toBe("error");
+    expect(problem?.dismissible, tc.name).toBeUndefined();
+  }
 });

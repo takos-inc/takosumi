@@ -626,6 +626,12 @@ export interface ControlPlaneOperations {
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null,
   ): Promise<ConnectionResponse>;
+  reconnectConnection?(
+    connectionId: string,
+    request: CreateConnectionRequest,
+    expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
+    actorAccountId: string | null,
+  ): Promise<ConnectionResponse>;
   /**
    * Re-verifies a Provider Connection's stored credential with the provider (§30
    * `POST /internal/v1/connections/:id/test`). The control surface resolves the

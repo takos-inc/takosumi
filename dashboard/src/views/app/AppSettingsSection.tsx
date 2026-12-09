@@ -682,7 +682,7 @@ function variableRowHint(row: ConfigVariableRow): string | undefined {
   }
   if (rowPresentsDefault(row)) {
     return row.helper
-      ? `${row.helper} — ${t("app.config.defaultBadge")}`
+      ? `${row.helper} (${t("app.config.defaultBadge")})`
       : t("app.config.defaultBadge");
   }
   return row.helper;

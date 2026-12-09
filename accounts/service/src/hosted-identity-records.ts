@@ -1,3 +1,4 @@
+import { stableJsonDigest } from "../../../core/shared/runtime/digest.ts";
 import { consumeFinancialSourcePrecommitCheckpoint } from "./financial-source.ts";
 import type * as FS from "./identity-state.ts";
 import type { FinancialSourceRegistration, FinancialSourceReceiptRecord } from "./financial-source-contract.ts";
@@ -22,6 +23,8 @@ import type {
 import type {
   IdentityOperationReceiptRecord,
   AccountEmailProofRecord,
+  ConnectionReconnectIntentRecord,
+  DismissedCapsulePlanRecord,
   HostedIdentityStore,
   HostedOidcGrantRecord,
   IdentityMergeRetryCheckpoint,
@@ -34,7 +37,18 @@ import type {
   UpstreamLoginTransactionRecord,
 } from "./identity-state.ts";
 import { upstreamIdentityKey } from "./identity-state.ts";
-import { connectionOAuthAttemptBucket, validConnectionOAuthAttempt, type ConnectionOAuthAttemptRecord, type ConnectionOAuthAttemptSweepInput, type ConnectionOAuthAttemptSweepResult } from "./connection-oauth-attempt.ts";
+import {
+  autoConnectPresetAttemptBucket,
+  autoConnectPresetAttemptPurpose,
+  connectionOAuthAttemptBucket,
+  connectionReconnectIntentBucket,
+  connectionReconnectIntentPurpose,
+  RECONNECT_INTENT_TOMBSTONE_TTL_MS,
+  validConnectionOAuthAttempt,
+  type ConnectionOAuthAttemptRecord,
+  type ConnectionOAuthAttemptSweepInput,
+  type ConnectionOAuthAttemptSweepResult,
+} from "./connection-oauth-attempt.ts";
 import type { OwnerOperationContextEvidence, OwnerOperationReceiptEvidence } from "./owner-operation-contract.ts";
 import type { ReviewedRecoveryApprovalRecord, ReviewedRecoveryApprovalPointer, ReviewedRecoveryApprovalMutation } from "./reviewed-recovery-state.ts";
 import { ownerContextBucket, ownerReceiptBucket, ownerContextKey, ownerReceiptKey, reviewedApprovalBucket, reviewedApprovalCurrentBucket, reviewedApprovalRefBucket, reviewedApprovalRefKey, canonicalOwnerJson, digest, boundedText, validOwnerTarget, validOwnerContextEvidence, validOwnerReceiptEvidence, OwnerOperationEvidenceConflict, type OwnerOperationContextEvidenceLookup, type OwnerOperationReceiptEvidenceLookup } from "./owner-operation-evidence.ts";
@@ -42,6 +56,8 @@ import { validReviewedRecoveryMutation, validReviewedRecoveryRecord } from "./re
 
 export interface IdentityRecordRepository {
   pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult>;
+  pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult>;
+  pruneAutoConnectPresetAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult>;
   registerFinancialSourceRegistration(registration: import("./financial-source-contract.ts").FinancialSourceRegistration): Promise<boolean>;
   findFinancialSourceRegistration(registrationRef: string): Promise<import("./financial-source-contract.ts").FinancialSourceRegistration | undefined>;
   findFinancialSourceParent(scope: import("./identity-state.ts").FinancialSourceParentScope): Promise<import("./identity-state.ts").FinancialSourceParentHead | undefined>;
@@ -63,6 +79,13 @@ export interface IdentityRecordRepository {
   get<T>(bucket: string, key: string): Promise<T | undefined>;
   put(bucket: string, key: string, record: unknown): Promise<void>;
   create(bucket: string, key: string, record: unknown): Promise<boolean>;
+  claimTimedRecord(
+    bucket: string,
+    key: string,
+    purpose: string,
+    record: unknown,
+    now: number,
+  ): Promise<boolean>;
   consume<T>(
     bucket: string,
     key: string,
@@ -105,8 +128,19 @@ export class HostedIdentityRecords implements HostedIdentityStore {
     readonly repository: IdentityRecordRepository,
     readonly accounts: Pick<AccountsStore, "findAccount">,
   ) {}
-  pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
-    return this.repository.pruneConnectionOAuthAttempts(input);
+  async pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    const result = await this.repository.pruneConnectionOAuthAttempts(input);
+    // Keep expired/tombstoned reconnect intents and auto-connect claims bounded
+    // on the same scheduled sweep without disturbing OAuth attempt sweep counts.
+    await this.repository.pruneConnectionReconnectIntents(input).catch(() => undefined);
+    await this.repository.pruneAutoConnectPresetAttempts(input).catch(() => undefined);
+    return result;
+  }
+  pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    return this.repository.pruneConnectionReconnectIntents(input);
+  }
+  pruneAutoConnectPresetAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> {
+    return this.repository.pruneAutoConnectPresetAttempts(input);
   }
   async createConnectionOAuthAttempt(record: ConnectionOAuthAttemptRecord): Promise<boolean> {
     if (!await validConnectionOAuthAttempt(record)) return false;
@@ -118,6 +152,227 @@ export class HostedIdentityRecords implements HostedIdentityStore {
     if (!await validConnectionOAuthAttempt(record) || record!.id !== id ||
       record!.browserBindingHash !== browserBindingHash || record!.createdAt > now || record!.expiresAt <= now) return undefined;
     return record;
+  }
+  async getDismissedCapsulePlan(capsuleId: string): Promise<DismissedCapsulePlanRecord | undefined> {
+    if (!boundedText(capsuleId)) return undefined;
+    const record = await this.repository.get<DismissedCapsulePlanRecord>("capsule_dismissed_plans_v1", capsuleId);
+    if (
+      !record ||
+      record.capsuleId !== capsuleId ||
+      !boundedText(record.runId) ||
+      !boundedText(record.dismissedAt) ||
+      !boundedText(record.actorAccountId)
+    ) {
+      return undefined;
+    }
+    return structuredClone(record);
+  }
+  async saveDismissedCapsulePlan(record: DismissedCapsulePlanRecord): Promise<void> {
+    if (
+      !boundedText(record.capsuleId) ||
+      !boundedText(record.runId) ||
+      !Number.isFinite(Date.parse(record.dismissedAt)) ||
+      !boundedText(record.actorAccountId)
+    ) {
+      throw new TypeError("invalid_dismissed_capsule_plan");
+    }
+    await this.repository.put("capsule_dismissed_plans_v1", record.capsuleId, {
+      capsuleId: record.capsuleId,
+      runId: record.runId,
+      dismissedAt: new Date(Date.parse(record.dismissedAt)).toISOString(),
+      actorAccountId: record.actorAccountId,
+    } satisfies DismissedCapsulePlanRecord);
+  }
+  async getNotificationAcknowledgedAt(subject: string): Promise<string | undefined> {
+    if (!boundedText(subject)) return undefined;
+    const record = await this.repository.get<{ acknowledgedAt?: unknown }>("notification_acknowledgements_v1", subject);
+    if (!record || typeof record.acknowledgedAt !== "string" || !Number.isFinite(Date.parse(record.acknowledgedAt))) {
+      return undefined;
+    }
+    return record.acknowledgedAt;
+  }
+  async saveNotificationAcknowledgedAt(subject: string, acknowledgedAt: string): Promise<string> {
+    const nextMs = Date.parse(acknowledgedAt);
+    if (!boundedText(subject) || !Number.isFinite(nextMs)) {
+      throw new TypeError("invalid_notification_acknowledgement");
+    }
+    const normalized = new Date(nextMs).toISOString();
+    const existing = await this.getNotificationAcknowledgedAt(subject);
+    if (existing && Date.parse(existing) >= nextMs) {
+      return existing;
+    }
+    await this.repository.put("notification_acknowledgements_v1", subject, {
+      acknowledgedAt: normalized,
+      updatedAt: new Date().toISOString(),
+    });
+    return normalized;
+  }
+  async isAutoConnectPresetDismissed(subject: string, presetId: string): Promise<boolean> {
+    if (!boundedText(subject) || !boundedText(presetId)) return false;
+    const key = await stableJsonDigest(["dismissed_auto_connect_preset", subject, presetId]);
+    const record = await this.repository.get<{
+      actorAccountId?: unknown;
+      presetId?: unknown;
+      dismissedAt?: unknown;
+    }>("dismissed_auto_connect_presets_v1", key);
+    return Boolean(
+      record &&
+        record.actorAccountId === subject &&
+        record.presetId === presetId &&
+        typeof record.dismissedAt === "string" &&
+        Number.isFinite(Date.parse(record.dismissedAt)),
+    );
+  }
+  async markAutoConnectPresetDismissed(
+    subject: string,
+    presetId: string,
+    dismissedAt: string,
+  ): Promise<void> {
+    const parsed = Date.parse(dismissedAt);
+    if (!boundedText(subject) || !boundedText(presetId) || !Number.isFinite(parsed)) {
+      throw new TypeError("invalid_auto_connect_preset_dismissal");
+    }
+    const key = await stableJsonDigest(["dismissed_auto_connect_preset", subject, presetId]);
+    await this.repository.put("dismissed_auto_connect_presets_v1", key, {
+      actorAccountId: subject,
+      presetId,
+      dismissedAt: new Date(parsed).toISOString(),
+    });
+  }
+  async claimAutoConnectPresetAttempt(
+    subject: string,
+    presetId: string,
+    claimId: string,
+    now: number,
+    ttlMs: number,
+  ): Promise<boolean> {
+    if (
+      !boundedText(subject) ||
+      !boundedText(presetId) ||
+      !boundedText(claimId) ||
+      !Number.isSafeInteger(now) ||
+      now < 0 ||
+      !Number.isSafeInteger(ttlMs) ||
+      ttlMs <= 0
+    ) {
+      return false;
+    }
+    const key = await stableJsonDigest(["auto_connect_preset_attempt", subject, presetId]);
+    return this.repository.claimTimedRecord(
+      autoConnectPresetAttemptBucket,
+      key,
+      autoConnectPresetAttemptPurpose,
+      {
+        purpose: autoConnectPresetAttemptPurpose,
+        actorAccountId: subject,
+        presetId,
+        browserBindingHash: claimId,
+        state: "in_flight",
+        createdAt: now,
+        expiresAt: now + ttlMs,
+      },
+      now,
+    );
+  }
+  async releaseAutoConnectPresetAttempt(
+    subject: string,
+    presetId: string,
+    claimId: string,
+  ): Promise<void> {
+    if (!boundedText(subject) || !boundedText(presetId) || !boundedText(claimId)) {
+      return;
+    }
+    const key = await stableJsonDigest(["auto_connect_preset_attempt", subject, presetId]);
+    // Conditional delete: only releases if this claimId still owns the row.
+    await this.repository.consume(autoConnectPresetAttemptBucket, key, claimId, 0);
+  }
+  async markAutoConnectPresetCooldown(
+    subject: string,
+    presetId: string,
+    now: number,
+    cooldownMs: number,
+  ): Promise<void> {
+    if (
+      !boundedText(subject) ||
+      !boundedText(presetId) ||
+      !Number.isSafeInteger(now) ||
+      now < 0 ||
+      !Number.isSafeInteger(cooldownMs) ||
+      cooldownMs <= 0
+    ) {
+      return;
+    }
+    const key = await stableJsonDigest(["auto_connect_preset_attempt", subject, presetId]);
+    await this.repository.put(autoConnectPresetAttemptBucket, key, {
+      purpose: autoConnectPresetAttemptPurpose,
+      actorAccountId: subject,
+      presetId,
+      browserBindingHash: "__cooldown__",
+      state: "cooldown",
+      createdAt: now,
+      expiresAt: now + cooldownMs,
+    });
+  }
+  async createConnectionReconnectIntent(record: ConnectionReconnectIntentRecord): Promise<boolean> {
+    if (
+      !boundedText(record.id) ||
+      record.purpose !== connectionReconnectIntentPurpose ||
+      (record.flow !== "oauth" && record.flow !== "takoform_v1") ||
+      !boundedText(record.connectionId) ||
+      !boundedText(record.actorAccountId) ||
+      record.browserBindingHash !== record.actorAccountId ||
+      !boundedText(record.providerSource) ||
+      !Number.isSafeInteger(record.createdAt) ||
+      !Number.isSafeInteger(record.expiresAt) ||
+      record.expiresAt <= record.createdAt ||
+      record.consumedAt !== undefined
+    ) {
+      return false;
+    }
+    return this.repository.create(connectionReconnectIntentBucket, record.id, structuredClone(record));
+  }
+  async findConnectionReconnectIntent(id: string): Promise<ConnectionReconnectIntentRecord | undefined> {
+    if (!boundedText(id)) return undefined;
+    const record = await this.repository.get<ConnectionReconnectIntentRecord>(connectionReconnectIntentBucket, id);
+    if (!record || record.id !== id || record.purpose !== connectionReconnectIntentPurpose) return undefined;
+    return structuredClone(record);
+  }
+  async consumeConnectionReconnectIntent(
+    id: string,
+    actorAccountId: string,
+    now: number,
+  ): Promise<ConnectionReconnectIntentRecord | undefined> {
+    if (!boundedText(id) || !boundedText(actorAccountId) || !Number.isSafeInteger(now) || now < 0) {
+      return undefined;
+    }
+    const record = await this.repository.consume<ConnectionReconnectIntentRecord>(
+      connectionReconnectIntentBucket,
+      id,
+      actorAccountId,
+      now,
+    );
+    if (
+      !record ||
+      record.id !== id ||
+      record.purpose !== connectionReconnectIntentPurpose ||
+      record.actorAccountId !== actorAccountId ||
+      record.browserBindingHash !== actorAccountId ||
+      record.consumedAt !== undefined ||
+      record.createdAt > now ||
+      record.expiresAt <= now
+    ) {
+      return undefined;
+    }
+    // Leave a short-lived consumed tombstone (non-matching browserBindingHash so
+    // repository.consume can never return it again) so any replay/poll fails closed
+    // instead of looking like an absent intent.
+    await this.repository.put(connectionReconnectIntentBucket, id, {
+      ...record,
+      browserBindingHash: "__consumed__",
+      consumedAt: now,
+      expiresAt: Math.max(record.expiresAt, now + RECONNECT_INTENT_TOMBSTONE_TTL_MS),
+    } satisfies ConnectionReconnectIntentRecord).catch(() => undefined);
+    return structuredClone(record);
   }
   registerFinancialSourceRegistration(value: FinancialSourceRegistration) { return this.repository.registerFinancialSourceRegistration(value); }
   findFinancialSourceRegistration(value: string) { return this.repository.findFinancialSourceRegistration(value); }

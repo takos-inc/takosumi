@@ -665,6 +665,8 @@ export type CapsuleAppAction = (typeof CAPSULE_APP_ACTIONS)[number];
  *   (error) or its Interface is temporarily not ready (warning).
  * - `interface_link_degraded`: an active link's provider is scheduled for removal.
  * - `interface_link_unset`: a requirement has no active, approved app link.
+ * - `drift_detected`: warning only; the latest drift check observed live
+ *   cloud differences from the last applied state without blocking Open.
  * - `interface_link_approval_pending`: info only, on the provider app; another
  *   app's link to this app's Interface waits for the caller's approval
  *   (`review_interface_link`). Never decides the primary action.
@@ -696,6 +698,7 @@ export const CAPSULE_APP_PROBLEM_CODES = [
   "screen_unavailable",
   "interface_link_degraded",
   "interface_link_unset",
+  "drift_detected",
   "interface_link_approval_pending",
   "uninstall_scheduled",
 ] as const;
@@ -705,7 +708,8 @@ export type CapsuleAppConnectionStatus =
   | "missing"
   | "revoked"
   | "expired"
-  | "error";
+  | "error"
+  | "pending";
 
 /** Value-free identity of one dead-lettered screen materialization. */
 export interface CapsuleAppScreenFailure {
@@ -723,6 +727,14 @@ export interface CapsuleAppProblem {
   readonly runId?: string;
   readonly runType?: RunType;
   readonly errorCode?: string;
+  /** True only for warning-level read-only plan failures on healthy applied apps. */
+  readonly dismissible?: true;
+  /** `drift_detected`: public-safe aggregate resource change counts from the latest drift check. */
+  readonly driftSummary?: {
+    readonly add: number;
+    readonly change: number;
+    readonly destroy: number;
+  };
   /** `uninstall_blocked`: the finalizer's stable `blockedReason` token. */
   readonly reason?: string;
   /** `connection_unavailable`: the provider source the binding serves. */

@@ -6,16 +6,36 @@ import {
   type ProviderConnection,
 } from "./control-api.ts";
 
+/**
+ * Validates an external Direct Login verification URL strictly (`https:` only,
+ * no embedded credentials) before opening a popup or rendering a fallback link.
+ */
+export function parseHttpsVerificationUrl(raw: string): string | undefined {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      return undefined;
+    }
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 /** The install form stays mounted; credentials and draft values never enter storage. */
 export async function connectProviderWithPopup(input: {
   readonly helper: ConnectionOAuthSetup;
   readonly workspaceId?: string;
   readonly displayName?: string;
   readonly scopeHints?: import("./control-api.ts").ConnectionScopeHints;
+  readonly reconnectConnectionId?: string;
   readonly signal: AbortSignal;
   readonly popup: Window;
 }): Promise<ProviderConnection> {
-  const before = new Set((await listProviderConnections(input.workspaceId)).map((row) => row.id));
+  const isReconnect = Boolean(input.reconnectConnectionId);
+  const before = isReconnect
+    ? new Set<string>()
+    : new Set((await listProviderConnections(input.workspaceId)).map((row) => row.id));
   input.signal.throwIfAborted();
   const started = await startConnectionOAuth({ ...input, helperId: input.helper.id });
   input.signal.throwIfAborted();
@@ -60,12 +80,16 @@ export async function connectProviderWithPopup(input: {
     }
     const connections = started.legacyWorkspaceId
       ? await listLegacyProviderConnectionsWithSignal(started.legacyWorkspaceId, input.signal)
-      : await listProviderConnections();
+      : await listProviderConnections(isReconnect ? input.workspaceId : undefined);
     input.signal.throwIfAborted();
-    const created = connections.find((row) => row.id === completedId && !before.has(row.id) &&
-      (started.legacyWorkspaceId
-        ? row.workspaceId === started.legacyWorkspaceId && row.scope === "workspace"
-        : !row.workspaceId && row.scope !== "operator") &&
+    const created = connections.find((row) =>
+      row.id === completedId &&
+      (isReconnect ? row.id === input.reconnectConnectionId : !before.has(row.id)) &&
+      (isReconnect
+        ? row.scope !== "operator"
+        : (started.legacyWorkspaceId
+          ? row.workspaceId === started.legacyWorkspaceId && row.scope === "workspace"
+          : !row.workspaceId && row.scope !== "operator")) &&
       row.credentialRecipe?.id === input.helper.credentialRecipe.id &&
       row.credentialRecipe.authMode === input.helper.credentialRecipe.authMode &&
       (row.status === "verified" || (row.status === "pending" && completedStatus === "pending")));

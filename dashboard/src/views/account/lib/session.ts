@@ -42,6 +42,7 @@ import { beginControlSessionVerification, clearControlSessionProjections, type W
 import {
   clearNotificationFeeds,
   primeHomeNotificationFeed,
+  setNotificationSubject,
   shareHomeNotificationRefresh,
   shouldShareHomeNotificationRead,
 } from "../../../lib/notifications.ts";
@@ -194,6 +195,8 @@ interface SessionProbeResult {
   readonly session: SessionRecord | null;
   readonly workspaces?: readonly Workspace[];
   readonly notifications?: DashboardBootstrapResponse["notifications"];
+  readonly notificationsAcknowledgedAt?: DashboardBootstrapResponse["notificationsAcknowledgedAt"];
+  readonly liveAttention?: DashboardBootstrapResponse["liveAttention"];
 }
 
 function clearSessionProjections(): void {
@@ -241,7 +244,14 @@ async function fetchSessionMe(
         const dashboard = await withSessionDeadline(SESSION_READ_DEADLINE_MS, freshSignal =>
           fetchDashboardBootstrap({ includeNotifications: true, initialHealthTicket: initialHealth?.ticket, freshSignal }));
         const session = dashboard && pickResponseRecord(dashboard);
-        if (session) return { session, notifications: dashboard.notifications };
+        if (session) {
+          return {
+            session,
+            notifications: dashboard.notifications,
+            notificationsAcknowledgedAt: dashboard.notificationsAcknowledgedAt,
+            liveAttention: dashboard.liveAttention,
+          };
+        }
       } catch (error) {
         if (error instanceof DashboardBootstrapError && error.status === 401) return { session: null };
         if (error instanceof SharedAuthSessionPreflightError ||
@@ -447,7 +457,7 @@ function startSessionRefresh(
     return cachedSession;
   }
   const request = read()
-    .then(({ session: s, workspaces, notifications }) => {
+    .then(({ session: s, workspaces, notifications, notificationsAcknowledgedAt, liveAttention }) => {
       verification?.finish();
       if (epoch !== sessionEpoch || inflight !== request || verification?.signal?.aborted) return replacement();
       // A refresh can observe revocation before the sign-out response arrives.
@@ -460,10 +470,16 @@ function startSessionRefresh(
       cachedError = null;
       cachedAt = Date.now();
       initialized = true;
+      setNotificationSubject(s?.subject);
       // Prime only the new authenticated identity's projection, after clearing
       // the previous identity. Preserve the legacy combined bootstrap sharing.
       if (s && workspaces) primeWorkspaceListCache(workspaces);
-      if (sameSession && Array.isArray(notifications)) primeHomeNotificationFeed(notifications);
+      if (sameSession && Array.isArray(notifications)) {
+        primeHomeNotificationFeed(notifications, {
+          ...(notificationsAcknowledgedAt ? { acknowledgedAt: notificationsAcknowledgedAt } : {}),
+          ...(liveAttention ? { liveAttention } : {}),
+        });
+      }
       notify(s);
       notifyState(
         s ? { kind: "authenticated", session: s } : { kind: "unauthenticated", preserveReturn },

@@ -1,0 +1,163 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { runFailureShowsHealthyStillRunning } from "../../../../../dashboard/src/lib/run-errors.ts";
+import { parseHttpsVerificationUrl } from "../../../../../dashboard/src/lib/connection-oauth-popup.ts";
+
+const DASHBOARD = resolve(import.meta.dir, "../../../../../dashboard/src");
+const read = (rel: string) => readFileSync(resolve(DASHBOARD, rel), "utf8");
+
+describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Japanese copy", () => {
+  test("[P0-1] runFailureShowsHealthyStillRunning allows only read-only plans on healthy running apps and never masks mutation or red-line failures", () => {
+    const healthyApp = {
+      status: "active",
+      currentStateVersionId: "sv_1",
+      currentStateGeneration: 1,
+    };
+    // Read-only runs on healthy applied app show calm reassurance.
+    expect(runFailureShowsHealthyStillRunning({ type: "plan", status: "failed", errorCode: "plan_failed" }, healthyApp)).toBe(true);
+    expect(runFailureShowsHealthyStillRunning({ type: "destroy_plan", status: "failed", errorCode: "plan_failed" }, healthyApp)).toBe(true);
+    expect(runFailureShowsHealthyStillRunning({ type: "drift_check", status: "failed", errorCode: "plan_failed" }, healthyApp)).toBe(true);
+
+    // Mutating runs NEVER claim the app is healthy and still running.
+    for (const type of ["apply", "destroy_apply", "restore"] as const) {
+      expect(
+        runFailureShowsHealthyStillRunning({ type, status: "failed", errorCode: "apply_failed" }, healthyApp),
+        type,
+      ).toBe(false);
+    }
+
+    // Honesty red-line error codes NEVER claim healthy running even on plan runs.
+    for (const errorCode of [
+      "runner_mutation_indeterminate",
+      "apply_output_projection_failed",
+      "capsule_lifecycle_action_failed",
+    ] as const) {
+      expect(
+        runFailureShowsHealthyStillRunning({ type: "plan", status: "failed", errorCode }, healthyApp),
+        errorCode,
+      ).toBe(false);
+    }
+
+    // Disabled / errored / uninstalled / destroyed / unapplied apps NEVER claim healthy running.
+    for (const status of ["error", "uninstalled", "destroyed", "disabled"] as const) {
+      expect(
+        runFailureShowsHealthyStillRunning(
+          { type: "plan", status: "failed", errorCode: "plan_failed" },
+          { ...healthyApp, status },
+        ),
+        status,
+      ).toBe(false);
+    }
+    expect(
+      runFailureShowsHealthyStillRunning(
+        { type: "plan", status: "failed", errorCode: "plan_failed" },
+        { status: "pending", currentStateGeneration: 0 },
+      ),
+    ).toBe(false);
+
+    // Scheduled/destroying uninstall + failed destroy_plan NEVER claims healthy running.
+    for (const phase of ["scheduled", "destroying"] as const) {
+      expect(
+        runFailureShowsHealthyStillRunning(
+          { type: "destroy_plan", status: "failed", errorCode: "plan_failed" },
+          { ...healthyApp, uninstall: { phase } },
+        ),
+        phase,
+      ).toBe(false);
+    }
+
+    // RunView delegates directly to runFailureShowsHealthyStillRunning.
+    const runSrc = read("views/runs/RunView.tsx");
+    expect(runSrc).toContain("runFailureShowsHealthyStillRunning(r, inst)");
+  });
+
+  test("[P0-2b & P0-2c] ConnectionsTab validates Direct Login verificationUrl strictly, handles timeout as error, and closes popup cleanly", () => {
+    // Strict HTTPS validation with no embedded credentials.
+    expect(parseHttpsVerificationUrl("https://host.example/device/verify?code=ABCD")).toBe(
+      "https://host.example/device/verify?code=ABCD",
+    );
+    for (const bad of [
+      "javascript:alert(1)",
+      "http://host.example/device/verify",
+      "data:text/html,<script>alert(1)</script>",
+      "https://user:pass@host.example/device/verify",
+      "https://user@host.example/device/verify",
+      "not-a-url",
+      "",
+    ]) {
+      expect(parseHttpsVerificationUrl(bad), bad).toBeUndefined();
+    }
+
+    const tabSrc = read("views/workspace/tabs/ConnectionsTab.tsx");
+    // Validates verificationUrl BEFORE popup.location.replace and uses validated URL on fallback button.
+    expect(tabSrc).toContain("const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);");
+    expect(tabSrc).toContain("popup.location.replace(safeVerificationUrl);");
+    expect(tabSrc).toContain("href={pending().verificationUrl}");
+    expect(tabSrc).not.toContain("href={pending().started.verificationUrl}");
+    // Polling timeout fails closed instead of falling through to the green success toast.
+    expect(tabSrc).toContain("let approved = false;");
+    expect(tabSrc).toContain("if (!approved) {");
+    // Popup is tracked and closed in cancelReconnect and finally.
+    expect(tabSrc).toContain("closeReconnectPopup();");
+    expect(tabSrc).toContain("if (openedPopup && !openedPopup.closed)");
+  });
+  test("AppAttentionSection shows healthy reassurance, dismissible plan button, draft discard, drift_detected, and non-owner connection guidance", () => {
+    const src = read("views/app/AppAttentionSection.tsx");
+    expect(src).toContain('t("app.problem.healthyStillRunning")');
+    expect(src).toContain('t("app.problem.dismissPlan")');
+    expect(src).toContain('t("app.problem.discardDraft")');
+    expect(src).toContain('problem().code === "drift_detected"');
+    expect(src).toContain("props.canFixConnection === false");
+    expect(src).toContain('t("app.problem.connectionOwnerOnly")');
+  });
+
+  test("AppManagePage wires dismissCapsulePlan (owner-gated), discard draft, canFixConnection, and return URL on scheduled-uninstall /connections link", () => {
+    const src = read("views/app/AppManagePage.tsx");
+    expect(src).toContain("dismissCapsulePlan(");
+    expect(src).toContain("canFixConnection={isOwner()}");
+    expect(src).toContain("if (!forApp || !isOwner() || dismissBusy()) return;");
+    expect(src).toContain("uninstallConnectionsHref");
+    expect(src).toContain("dismissPlan:");
+    expect(src).toContain("discardDraft:");
+  });
+
+  test("AppListView routes needs_attention tiles to /apps/:id#attention and only overwrites live count on complete page 1", () => {
+    const src = read("views/apps/AppListView.tsx");
+    expect(src).toContain('props.app.state === "needs_attention"');
+    expect(src).toContain('appPageHref(props.app.id, "attention")');
+    expect(src).toContain("firstPage()?.nextCursor");
+    expect(src).toContain("syncLiveNeedsAttentionAppsCount");
+  });
+
+  test("NotificationsView clears red 要対応 badge on acknowledged rows", () => {
+    const src = read("views/notifications/NotificationsView.tsx");
+    expect(src).toContain("isNotificationAcknowledged(");
+    expect(src).toContain("readAcknowledgedAt()");
+  });
+
+  test("TopBar bell badge reads live attention count while preserving PR #1433 steady shell layout", () => {
+    const src = read("views/account/components/shell/TopBar.tsx");
+    expect(src).toContain("liveAttentionBadgeCount");
+    // Steady shell chrome: bell & profile remain in header without introducing workspace selectors or jitter.
+    expect(src).toContain('href="/notifications"');
+  });
+
+  test("InstallExecution and RunView show healthy reassurance for failed review runs on running apps", () => {
+    const installSrc = read("views/new/InstallExecution.tsx");
+    const runSrc = read("views/runs/RunView.tsx");
+    expect(installSrc).toContain('t("app.problem.healthyStillRunning")');
+    expect(installSrc).toContain("{discardButton()}");
+    expect(runSrc).toContain('t("app.problem.healthyStillRunning")');
+    expect(runSrc).toContain("capsuleLatest()");
+  });
+
+  test("Japanese dictionary always uses バージョン and never ヴァージョン", () => {
+    const ja = read("i18n/ja.ts");
+    expect(ja).not.toContain("ヴァージョン");
+    expect(ja).toContain("アプリは稼働中です（このまま開けます）");
+    expect(ja).toContain("この確認を取り下げる");
+    expect(ja).toContain("下書きを破棄");
+    expect(ja).toContain("再接続");
+  });
+});

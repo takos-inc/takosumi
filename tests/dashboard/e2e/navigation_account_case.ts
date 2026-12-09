@@ -620,7 +620,7 @@ export function registerNavigationAccountCases(mode: string): void {
 
       await page.goto("/connections", { waitUntil: "domcontentloaded" });
       await page.getByRole("button", { name: "Add a connection" }).click();
-      await page.getByLabel("Cloud to connect").selectOption("recipe:takoform-v1:token");
+      await page.getByLabel("Cloud to connect").selectOption("takoform-v1");
       const form = page.getByTestId("takoform-v1-direct-login");
       const connect = form.getByRole("button", { name: "Connect to Fixture Host", exact: true });
       const code = form.getByTestId("direct-login-user-code");
@@ -677,8 +677,8 @@ export function registerNavigationAccountCases(mode: string): void {
         route.fulfill({ json: { connections: [token, oauth, legacy] } }));
       await page.goto("/connections", { waitUntil: "domcontentloaded" });
       const rowNote = (name: string) => page.locator(".conn-details").filter({ hasText: name }).locator(".tg-settings-note");
-      await expect(rowNote(token.displayName)).toHaveText("Cloudflare — API トークン");
-      await expect(rowNote(oauth.displayName)).toHaveText("Cloudflare — OAuth");
+      await expect(rowNote(token.displayName)).toHaveText("Cloudflare (API トークン)");
+      await expect(rowNote(oauth.displayName)).toHaveText("Cloudflare (OAuth)");
       await expect(rowNote(legacy.displayName)).toHaveText("Cloudflare");
       expect(fixture.mutations).toEqual([]);
     });

@@ -445,8 +445,67 @@ export interface FinancialSourceReceiptMutation {
   readonly receipt: FinancialSourceReceiptRecord;
 }
 
+export interface DismissedCapsulePlanRecord {
+  readonly capsuleId: string;
+  readonly runId: string;
+  readonly dismissedAt: string;
+  readonly actorAccountId: string;
+}
+
+export interface ConnectionReconnectIntentRecord {
+  /** SHA-256 hex digest of the OAuth / direct-login state token (never raw state). */
+  readonly id: string;
+  /** Bound atomically by `consume`; stores the initiating `actorAccountId`. */
+  readonly browserBindingHash: string;
+  readonly purpose: "connection_reconnect";
+  readonly flow: "oauth" | "takoform_v1";
+  readonly helperId?: string;
+  readonly connectionId: string;
+  readonly workspaceId?: string;
+  readonly actorAccountId: string;
+  readonly providerSource: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  /** Set on tombstone written after atomic consumption so replays fail closed. */
+  readonly consumedAt?: number;
+}
+
 /** Optional ports keep ordinary self-host Accounts independent of hosted mode. */
 export interface HostedIdentityStore {
+  getDismissedCapsulePlan?(capsuleId: string): Promise<DismissedCapsulePlanRecord | undefined>;
+  saveDismissedCapsulePlan?(record: DismissedCapsulePlanRecord): Promise<void>;
+  getNotificationAcknowledgedAt?(subject: string): Promise<string | undefined>;
+  saveNotificationAcknowledgedAt?(subject: string, acknowledgedAt: string): Promise<string>;
+  isAutoConnectPresetDismissed?(subject: string, presetId: string): Promise<boolean>;
+  markAutoConnectPresetDismissed?(subject: string, presetId: string, dismissedAt: string): Promise<void>;
+  claimAutoConnectPresetAttempt?(
+    subject: string,
+    presetId: string,
+    claimId: string,
+    now: number,
+    ttlMs: number,
+  ): Promise<boolean>;
+  releaseAutoConnectPresetAttempt?(
+    subject: string,
+    presetId: string,
+    claimId: string,
+  ): Promise<void>;
+  markAutoConnectPresetCooldown?(
+    subject: string,
+    presetId: string,
+    now: number,
+    cooldownMs: number,
+  ): Promise<void>;
+  pruneAutoConnectPresetAttempts?(
+    input: ConnectionOAuthAttemptSweepInput,
+  ): ConnectionOAuthAttemptSweepResult | Promise<ConnectionOAuthAttemptSweepResult>;
+  createConnectionReconnectIntent?(record: ConnectionReconnectIntentRecord): Promise<boolean>;
+  findConnectionReconnectIntent?(id: string): Promise<ConnectionReconnectIntentRecord | undefined>;
+  consumeConnectionReconnectIntent?(
+    id: string,
+    actorAccountId: string,
+    now: number,
+  ): Promise<ConnectionReconnectIntentRecord | undefined>;
   /** Read the live grant and generation at one storage snapshot. A missing,
    * aliased or fenced account, or a revoked session/client, yields no result. */
   findHostedGrantAuthority?(
@@ -458,6 +517,7 @@ export interface HostedIdentityStore {
     token: string,
   ): Promise<{ record: TokenRecord; authority: HostedGrantAuthoritySnapshot | undefined } | undefined>;
   pruneConnectionOAuthAttempts?(input: ConnectionOAuthAttemptSweepInput): ConnectionOAuthAttemptSweepResult | Promise<ConnectionOAuthAttemptSweepResult>;
+  pruneConnectionReconnectIntents?(input: ConnectionOAuthAttemptSweepInput): ConnectionOAuthAttemptSweepResult | Promise<ConnectionOAuthAttemptSweepResult>;
   createConnectionOAuthAttempt?(record: ConnectionOAuthAttemptRecord): boolean | Promise<boolean>;
   consumeConnectionOAuthAttempt?(id: string, browserBindingHash: string, now: number):
     ConnectionOAuthAttemptRecord | undefined | Promise<ConnectionOAuthAttemptRecord | undefined>;

@@ -1226,6 +1226,9 @@ export default function InstallExecution(props: Props) {
             <Show when={failed()}>
               {placeStatus(<div class="iv-error" role="alert">
                 <strong>{t(copy().failed)}</strong>
+                <Show when={!isInstall() && isReviewRun(current().type) && !applyRequiresRecovery() && current().errorCode !== "capsule_lifecycle_action_failed"}>
+                  <p>{t("app.problem.healthyStillRunning")}</p>
+                </Show>
                 <p>{runFailureHint(current().errorCode)}</p>
                 <div class="iv-action-row">
                   <Show when={!applyRequiresRecovery() && isInstall() && isApplyRun(current().type) && canRetryApply()}>
@@ -1260,6 +1263,9 @@ export default function InstallExecution(props: Props) {
                   >
                     {t("installStore.runDetails")}
                   </Button>
+                  <Show when={isInstall() && isReviewRun(current().type)}>
+                    {discardButton()}
+                  </Show>
                   {closeButton()}
                 </div>
               </div>)}

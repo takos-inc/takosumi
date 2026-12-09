@@ -201,6 +201,15 @@ export interface ControlDispatchContext {
    * passphrase; Activity paging fails closed without it.
    */
   readonly activityCursorSealer?: ActivityCursorSealer;
+  /**
+   * Signs short-lived ES256 federated login assertions using Accounts' OIDC
+   * signing key for operator-configured `autoConnect` presets.
+   */
+  readonly issueFederatedAssertion?: (
+    claims: Record<string, unknown>,
+  ) => Promise<string>;
+  /** Optional outbound fetch override for federated preset auto-connect. */
+  readonly federatedLoginFetch?: typeof fetch;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

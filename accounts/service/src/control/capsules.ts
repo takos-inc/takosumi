@@ -134,6 +134,10 @@ import { handleCapsuleInstallConfigReAdoption } from "./install-config-re-adopti
 import { handleCapsuleConfigurationPlans, readCapsuleConfigurationPlanContext } from "./configuration-plans.ts";
 import { handleCapsuleInterfaceLinks } from "./interface-links.ts";
 import { handleCapsuleApp, handleCapsuleRuns } from "./capsule-app.ts";
+import {
+  CAPSULE_APP_LIFECYCLE_RUN_TYPES,
+  isDismissibleReadOnlyPlanFailure,
+} from "../../../../core/domains/capsules/app_view.ts";
 import { handleCapsuleActivity } from "./app-activity.ts";
 import {
   getCapsuleOutput,
@@ -416,6 +420,105 @@ export async function handleCapsules(
         201,
       );
     }
+    if (leaf === "dismiss-plan" && segments.length === 3) {
+      if (method !== "POST") return methodNotAllowed("POST");
+      if (ctx.session.credential === "oauth-access-token" || ctx.session.appIds !== undefined) {
+        return errorJson(
+          "app_access_denied",
+          "Dismissing a plan warning requires an account session or personal access token.",
+          403,
+        );
+      }
+      if (auth.authority === "app" && auth.access.role !== "owner") {
+        return errorJson(
+          "app_owner_only",
+          "Only the app owner can dismiss a failed plan warning.",
+          403,
+        );
+      }
+      if (
+        typeof operations.listCapsuleRunsPage !== "function" ||
+        typeof store.saveDismissedCapsulePlan !== "function"
+      ) {
+        return controlPlaneUnavailable();
+      }
+      const body = await readOptionalJsonObject(request);
+      if (body === null) {
+        return errorJson("invalid_request", "Request body must be a JSON object.", 400);
+      }
+      const expectedRunId = body ? stringValue(body.runId) : undefined;
+      if (body && Object.hasOwn(body, "runId") && !expectedRunId) {
+        return errorJson("invalid_request", "runId must be a non-empty string.", 400);
+      }
+      const page = await operations.listCapsuleRunsPage.call(operations, capsule.id, {
+        workspaceId: capsule.workspaceId,
+        limit: 1,
+        types: CAPSULE_APP_LIFECYCLE_RUN_TYPES,
+      });
+      const latestRun = page.runs[0];
+      if (!latestRun) {
+        return errorJson(
+          "failed_precondition",
+          "There is no failed read-only plan to dismiss for this app.",
+          409,
+          undefined,
+          {},
+          { reason: "plan_not_dismissible" },
+        );
+      }
+      if (expectedRunId && latestRun.id !== expectedRunId) {
+        return errorJson(
+          "failed_precondition",
+          "The specified plan is no longer the latest lifecycle run for this app.",
+          409,
+          undefined,
+          {},
+          { reason: "plan_not_current" },
+        );
+      }
+      if (!isDismissibleReadOnlyPlanFailure(capsule, latestRun)) {
+        return errorJson(
+          "failed_precondition",
+          "Only a failed read-only plan on a healthy running app can be dismissed.",
+          409,
+          undefined,
+          {},
+          { reason: "plan_not_dismissible" },
+        );
+      }
+      const dismissedAt = new Date().toISOString();
+      await store.saveDismissedCapsulePlan({
+        capsuleId: capsule.id,
+        runId: latestRun.id,
+        dismissedAt,
+        actorAccountId: actor,
+      });
+      if (typeof operations.activity?.record === "function") {
+        await operations.activity.record({
+          workspaceId: capsule.workspaceId,
+          action: "run.plan_dismissed",
+          targetType: "capsule",
+          targetId: capsule.id,
+          runId: latestRun.id,
+          actorId: actor,
+          metadata: {
+            capsuleId: capsule.id,
+            runId: latestRun.id,
+            runType: latestRun.type,
+          },
+        }).catch(() => undefined);
+      }
+      return json(
+        {
+          dismissed: true,
+          capsuleId: capsule.id,
+          runId: latestRun.id,
+          dismissedAt,
+        },
+        200,
+        { "cache-control": "no-store" },
+      );
+    }
     if (leaf === "configuration-plans" && segments.length === 3) {
       return await handleCapsuleConfigurationPlans(ctx, capsule, method);
     }
@@ -570,6 +673,7 @@ async function capsuleRouteAppAction(
     case "destroy-plan":
       return "uninstall";
     case "plan":
+    case "dismiss-plan":
     case "retry-initial-plan":
     case "revision-plans":
     case "drift-check":

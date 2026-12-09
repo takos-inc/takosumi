@@ -97,7 +97,8 @@ describe("ConnectionsTab guided-first add flow", () => {
   test("installed recipes are the default surface; keys for an unlisted cloud are the other path", () => {
     expect(source).toContain("<ConnectionCreateForm");
     expect(formSource).toContain("providerSetupOptionsFromCredentialRecipes");
-    expect(formSource).toContain("setProvider(options[0].id)");
+    expect(formSource).toContain("groupProviderSetupOptions");
+    expect(formSource).toContain("setProvider(groups[0].id)");
     for (const current of [source, formSource]) {
       expect(current).not.toContain("PROVIDERS");
       expect(current).not.toContain("providerDescriptor");
@@ -160,11 +161,22 @@ describe("ConnectionsTab create-form wiring", () => {
     expect(saved).not.toContain("disposed");
   });
 
-  test("typed-credential paths verify; the OAuth path arrives checked", () => {
+  test("typed-credential paths verify; the OAuth path arrives checked and ConnectionsTab only uses OAuth popup for in-place reconnect", () => {
     expect(formSource.match(/await connectionSaved\(connection, true\);/g)).toHaveLength(2);
     expect(formSource).toContain("await connectionSaved(connection, false, connection.workspaceId);");
     expect(formSource).toContain("connectProviderWithPopup");
-    expect(source).not.toContain("connectProviderWithPopup");
+    // ConnectionsTab delegates creating new OAuth connections to ConnectionCreateForm,
+    // and invokes connectProviderWithPopup only with reconnectConnectionId for in-place reconnect.
+    const tabOAuthCalls = source.match(/connectProviderWithPopup\([\s\S]*?\)/g) ?? [];
+    expect(tabOAuthCalls).toHaveLength(1);
+    expect(tabOAuthCalls[0]).toContain("reconnectConnectionId: connection.id");
+    expect(source).toContain("EXPIRING_SOON_WINDOW_MS");
+    expect(source).toContain('t("conn.reconnect.cta")');
+  });
+
+  test("disallowed providers show a clear policy notice instead of an empty create form", () => {
+    expect(formSource).toContain("providerDisallowedByPolicy");
+    expect(formSource).toContain('t("conn.policy.providerDisallowedTitle")');
   });
 
   test("the OAuth callback relay stays on the Connections route", () => {

@@ -23,11 +23,13 @@ import {
   errorJson,
   json,
   methodNotAllowed,
+  readOptionalJsonObject,
   stringValue,
 } from "../http-helpers.ts";
 import {
   type ControlDispatchContext,
   type ControlSession,
+  controlPlaneUnavailable,
   publicCapsule,
   publicStateVersion,
   canAccessWorkspace,
@@ -35,6 +37,8 @@ import {
 } from "./shared.ts";
 import { visibleActivityEvents, workspaceListReads } from "./app-authorization.ts";
 import { listAccountActivity } from "./app-activity.ts";
+import { readCapsuleAppLiveAttentionCounts } from "./capsule-app.ts";
+import { ensureAutoConnectedTakoformPresets } from "./connections.ts";
 import {
   appendServerTiming,
   measureServerTiming,
@@ -82,7 +86,74 @@ export async function handleDashboard(
     );
     return appendServerTiming(response, timings);
   }
+  if (
+    segments.length === 3 &&
+    segments[0] === "dashboard" &&
+    segments[1] === "notifications" &&
+    segments[2] === "acknowledge"
+  ) {
+    if (method !== "GET" && method !== "POST") {
+      return methodNotAllowed("GET, POST");
+    }
+    return await handleNotificationAcknowledgement(ctx, method);
+  }
   return undefined;
+}
+
+async function handleNotificationAcknowledgement(
+  ctx: ControlDispatchContext,
+  method: "GET" | "POST",
+): Promise<Response> {
+  const { request, store, session } = ctx;
+  if (session.appIds !== undefined || session.workspaceId !== undefined) {
+    return errorJson(
+      "forbidden",
+      "App- or workspace-scoped credentials cannot manage account notification acknowledgements.",
+      403,
+    );
+  }
+  if (method === "GET") {
+    if (typeof store.getNotificationAcknowledgedAt !== "function") {
+      return json({ acknowledgedAt: null }, 200, { "cache-control": "no-store" });
+    }
+    const acknowledgedAt = (await store.getNotificationAcknowledgedAt(session.subject)) ?? null;
+    return json({ acknowledgedAt }, 200, { "cache-control": "no-store" });
+  }
+  if (typeof store.saveNotificationAcknowledgedAt !== "function") {
+    return controlPlaneUnavailable();
+  }
+  const body = await readOptionalJsonObject(request);
+  if (body === null) {
+    return errorJson("invalid_request", "Request body must be a JSON object.", 400);
+  }
+  const nowMs = Date.now();
+  let targetIso = new Date(nowMs).toISOString();
+  if (body && Object.hasOwn(body, "acknowledgedAt")) {
+    const raw = stringValue(body.acknowledgedAt);
+    const parsed = raw ? Date.parse(raw) : Number.NaN;
+    if (!raw || !Number.isFinite(parsed)) {
+      return errorJson(
+        "invalid_request",
+        "acknowledgedAt must be a valid ISO-8601 timestamp.",
+        400,
+      );
+    }
+    // Reject far-future timestamps (>60s clock skew) to prevent a permanent
+    // client/caller self-DoS that hides all future notifications forever.
+    if (parsed > nowMs + 60_000) {
+      return errorJson(
+        "invalid_request",
+        "acknowledgedAt cannot be in the future.",
+        400,
+      );
+    }
+    targetIso = new Date(Math.min(parsed, nowMs)).toISOString();
+  }
+  const acknowledgedAt = await store.saveNotificationAcknowledgedAt(
+    session.subject,
+    targetIso,
+  );
+  return json({ acknowledgedAt }, 200, { "cache-control": "no-store" });
 }
 
 async function dashboardBootstrap(
@@ -105,9 +176,32 @@ async function dashboardBootstrap(
   // Notifications come from the caller's apps. Only a host without the
   // app-ownership read ports (or a legacy Workspace-scoped credential) still
   // builds them from its Workspaces.
-  const appNotifications = includeNotifications
-    ? await listAppDashboardNotifications(ctx)
+  const canReadAccountWatermark =
+    includeNotifications &&
+    session.appIds === undefined &&
+    session.workspaceId === undefined &&
+    typeof store.getNotificationAcknowledgedAt === "function";
+  const shouldAutoConnectPresets =
+    session.credential === "session" &&
+    session.appIds === undefined &&
+    session.workspaceId === undefined &&
+    Boolean(ctx.issuer && ctx.issueFederatedAssertion) &&
+    (operations.takoformV1DirectLogin?.autoConnectPresets?.().length ?? 0) > 0;
+  const autoConnectPromise = shouldAutoConnectPresets
+    ? ensureAutoConnectedTakoformPresets(ctx).catch(() => false)
     : undefined;
+  const [appNotifications, notificationsAcknowledgedAt, liveAttention] = includeNotifications
+    ? await Promise.all([
+        listAppDashboardNotifications(ctx),
+        canReadAccountWatermark
+          ? store.getNotificationAcknowledgedAt!(session.subject).catch(() => undefined)
+          : Promise.resolve(undefined),
+        readDashboardLiveAttention(ctx),
+      ])
+    : [undefined, undefined, undefined];
+  if (autoConnectPromise) {
+    await autoConnectPromise;
+  }
   const legacyNotifications = includeNotifications && appNotifications === undefined;
   const workspaceList =
     includeWorkspaces || legacyNotifications
@@ -138,6 +232,8 @@ async function dashboardBootstrap(
         }
       : {}),
     ...(notifications ? { notifications } : {}),
+    ...(notificationsAcknowledgedAt ? { notificationsAcknowledgedAt } : {}),
+    ...(liveAttention ? { liveAttention } : {}),
   });
 }
 
@@ -372,6 +468,65 @@ interface DashboardBootstrapResponse {
   readonly workspaces?: readonly Workspace[];
   readonly workspaceList?: DashboardWorkspaceListMeta;
   readonly notifications?: readonly DashboardNotificationFeedEntry[];
+  readonly notificationsAcknowledgedAt?: string;
+  readonly liveAttention?: {
+    readonly needsAttentionApps: number;
+    readonly pendingApprovals: number;
+  };
+}
+
+/** Keep every SQL `IN (...)` batch safely below Cloudflare D1's 100-parameter limit. */
+const D1_ID_CHUNK_SIZE = 40;
+/** Cap live attention fan-out per bootstrap so one request never blasts hundreds of D1 reads. */
+const DASHBOARD_LIVE_ATTENTION_APP_LIMIT = 40;
+
+async function getCapsulesByIdsChunked(
+  getCapsulesByIds: ControlPlaneOperations["capsules"]["getCapsulesByIds"],
+  ids: readonly string[],
+): Promise<readonly Capsule[]> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  if (unique.length <= D1_ID_CHUNK_SIZE) {
+    return await getCapsulesByIds(unique);
+  }
+  const results: Capsule[] = [];
+  for (let i = 0; i < unique.length; i += D1_ID_CHUNK_SIZE) {
+    const batch = await getCapsulesByIds(unique.slice(i, i + D1_ID_CHUNK_SIZE));
+    results.push(...batch);
+  }
+  return results;
+}
+
+async function readDashboardLiveAttention(
+  ctx: ControlDispatchContext,
+): Promise<{ readonly needsAttentionApps: number; readonly pendingApprovals: number } | undefined> {
+  const { operations, session } = ctx;
+  if (
+    !operations.appAccess ||
+    typeof operations.capsules?.getCapsulesByIds !== "function" ||
+    typeof operations.listCapsuleRunsPage !== "function"
+  ) {
+    return undefined;
+  }
+  if (session.workspaceId !== undefined && session.appIds === undefined) return undefined;
+  const deadline = Date.now() + DASHBOARD_OPTIONAL_PROJECTION_TIMEOUT_MS;
+  return await optionalDashboardProjection(
+    (async () => {
+      const accessible = await operations.appAccess!.listAccessibleApps(session.subject, {
+        limit: DASHBOARD_LIVE_ATTENTION_APP_LIMIT,
+        ...(session.appIds !== undefined ? { appIds: session.appIds } : {}),
+      });
+      const ids = accessible.apps.map((entry) => entry.capsuleId);
+      if (ids.length === 0) return { needsAttentionApps: 0, pendingApprovals: 0 };
+      const capsules = (await getCapsulesByIdsChunked(
+        operations.capsules.getCapsulesByIds.bind(operations.capsules),
+        ids,
+      )).filter((capsule) => capsule.status !== "destroyed");
+      return await readCapsuleAppLiveAttentionCounts(ctx, capsules, Date.now());
+    })(),
+    undefined,
+    remainingDashboardProjectionMs(deadline),
+  );
 }
 
 interface DashboardNotificationFeedEntry {
@@ -477,7 +632,10 @@ function readDashboardNotificationCapsules(
   return capsuleIds.length === 0 || remainingMs === 0
     ? undefined
     : optionalDashboardProjection(
-        operations.capsules.getCapsulesByIds(capsuleIds),
+        getCapsulesByIdsChunked(
+          operations.capsules.getCapsulesByIds.bind(operations.capsules),
+          capsuleIds,
+        ),
         [],
         remainingMs,
       );
@@ -567,6 +725,11 @@ const DASHBOARD_ACTIVITY_METADATA_KEYS = [
   "outputCount",
   "stateVersionId",
   "applyRunId",
+  "runId",
+  "runType",
+  "add",
+  "change",
+  "destroy",
   "operation",
   "phase",
   "policyStatus",

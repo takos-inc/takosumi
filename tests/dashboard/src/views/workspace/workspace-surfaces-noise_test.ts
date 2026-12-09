@@ -56,7 +56,7 @@ describe("workspace and account surfaces", () => {
   });
 
   test("connections never render raw ids, sources, or env names", () => {
-    expect(connectionsTabSource).toContain("providerConnectionProviderLabel");
+    expect(connectionsTabSource).toContain("providerConnectionLabels");
     expect(connectionsTabSource).toContain("providerConnectionDisplayName");
     expect(connectionsTabSource).not.toContain("managedProvider");
     expect(connectionsTabSource).not.toContain("{connection.id}");

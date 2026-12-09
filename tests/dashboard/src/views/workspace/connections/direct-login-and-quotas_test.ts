@@ -67,13 +67,15 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     expect(form).not.toContain("takoserver.com");
   });
 
-  test("ConnectionCreateForm keeps #connection-provider select synchronized when options resolve asynchronously", () => {
+  test("ConnectionCreateForm keeps #connection-provider and #connection-auth-method selects synchronized when options resolve asynchronously", () => {
     const form = readDashboard(
       "views/workspace/connections/ConnectionCreateForm.tsx",
     );
     const uiForm = readDashboard("components/ui/Form.tsx");
-    expect(form).toContain("selected={option.id === provider()}");
+    expect(form).toContain("selected={group.id === provider()}");
+    expect(form).toContain("selected={option.id === setupOption()?.id}");
     expect(form).toContain("ref={setProviderSelectEl}");
+    expect(form).toContain("ref={setMethodSelectEl}");
     expect(form).toContain("el.value = current;");
     expect(uiForm).toContain("ref={local.ref}");
   });

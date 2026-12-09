@@ -14,6 +14,7 @@ import WorkspaceSwitcher from "./WorkspaceSwitcher.tsx";
 import PrimaryNavigation from "./Sidebar.tsx";
 import {
   attentionCount,
+  liveAttentionBadgeCount,
   notificationFeed,
   onNotificationsAcknowledged,
   refreshNotificationFeed,
@@ -59,7 +60,10 @@ function AccountActions() {
   onCleanup(onNotificationsAcknowledged(() => setAckTick((n) => n + 1)));
   const badge = createMemo(() => {
     void ackTick();
-    if (appNotifications()) return attentionCount(notificationFeed());
+    if (appNotifications()) {
+      const live = liveAttentionBadgeCount();
+      return live !== undefined ? live : attentionCount(notificationFeed());
+    }
     const workspaceId = legacyNotifications() ? currentWorkspaceId() : "";
     if (!workspaceId) return 0;
     return attentionCount(workspaceNotificationFeed(workspaceId), workspaceId);

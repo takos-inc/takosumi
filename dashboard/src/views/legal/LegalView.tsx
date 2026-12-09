@@ -172,7 +172,7 @@ function buildCopy(
         {
           heading: "2. Accounts and Acceptable Use",
           paragraphs: [
-            "You sign in through an OAuth/OIDC identity provider such as Google and are responsible for activity under your account. Abuse of execution infrastructure—including unauthorized resource consumption, cryptocurrency mining, denial-of-service activity, or attempting to run unapproved provider binaries—is prohibited.",
+            "You sign in through an OAuth/OIDC identity provider such as Google and are responsible for activity under your account. Abuse of execution infrastructure, including unauthorized resource consumption, cryptocurrency mining, denial-of-service activity, or attempting to run unapproved provider binaries, is prohibited.",
             "The operator may rate-limit, pause, or suspend accounts that violate these terms or pose a security risk.",
           ],
         },

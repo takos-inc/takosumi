@@ -57,6 +57,7 @@ import type {
   ProviderConnection,
 } from "takosumi-contract/connections";
 import { isWorkspaceBindableOperatorConnection } from "takosumi-contract/connections";
+import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { bearerAppAllows } from "../account-session.ts";
 import type {
   ProviderResolution,
@@ -144,6 +145,13 @@ import {
   providerBindingSetTargetsCapsule,
   type WorkspaceManagementAuthority,
 } from "../../../../core/domains/deploy-control/store.ts";
+import {
+  resolveTakoformV1EnvNamesForRecipe,
+  TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
+  TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID,
+  validateTakoformV1Origin,
+  type TakoformV1PresetHost,
+} from "../../../../core/api/takoform_v1_direct_login.ts";
 
 export async function handleConnections(
   ctx: ControlDispatchContext,
@@ -154,7 +162,7 @@ export async function handleConnections(
   // /api/v1/connections?workspaceId=  (GET list / POST create)
   if (segments.length === 1 && segments[0] === "connections") {
     if (method === "GET") {
-      return await listControlConnections(operations, store, ctx.session, url);
+      return await listControlConnections(ctx);
     }
     if (method === "POST") {
       return await createControlConnection(
@@ -243,11 +251,9 @@ export async function handleConnections(
 }
 
 async function listControlConnections(
-  operations: ControlPlaneOperations,
-  store: AccountsStore,
-  session: ControlSession,
-  url: URL,
+  ctx: ControlDispatchContext,
 ): Promise<Response> {
+  const { operations, store, session, url } = ctx;
   const capsuleId = stringValue(url.searchParams.get("capsuleId") ?? undefined);
   if (url.searchParams.get("projection") === "labels") {
     if (!capsuleId || url.searchParams.has("workspaceId")) return errorJson("invalid_request", "capsuleId is required", 400);
@@ -260,21 +266,49 @@ async function listControlConnections(
     if (session.workspaceId !== undefined || session.appIds !== undefined) return errorJson("app_access_denied", "An account credential is required.", 403);
     const page = parseControlPageParams(url);
     if (!page.ok) return page.response;
-    const connections = new Map<string, ProviderConnection>();
-    let personalNextCursor: string | undefined;
-    if (operations.accountResources) {
-      let result;
-      try {
-        result = await operations.accountResources.listConnections(session.subject, page.params);
-      } catch (error) {
-        if (error instanceof Error && /(?:no such column.*owner_account_id|column .*owner_account_id.*does not exist)/iu.test(error.message)) return controlPlaneUnavailable();
-        throw error;
+    const readPersonalConnections = async (): Promise<{
+      readonly connections: Map<string, ProviderConnection>;
+      readonly personalNextCursor?: string;
+    }> => {
+      const map = new Map<string, ProviderConnection>();
+      let nextCursor: string | undefined;
+      if (operations.accountResources) {
+        const result = await operations.accountResources.listConnections(session.subject, page.params);
+        for (const connection of result.items) map.set(connection.id, connection);
+        nextCursor = result.nextCursor;
+      } else {
+        for (const connection of await ownerConnectionsWithoutReader(operations, session.subject, true)) {
+          map.set(connection.id, connection);
+        }
       }
-      for (const connection of result.items) connections.set(connection.id, connection);
-      personalNextCursor = result.nextCursor;
-    } else {
-      for (const connection of await ownerConnectionsWithoutReader(operations, session.subject, true)) connections.set(connection.id, connection);
+      return { connections: map, ...(nextCursor ? { personalNextCursor: nextCursor } : {}) };
+    };
+    let personalRead: {
+      readonly connections: Map<string, ProviderConnection>;
+      readonly personalNextCursor?: string;
+    };
+    try {
+      personalRead = await readPersonalConnections();
+    } catch (error) {
+      if (error instanceof Error && /(?:no such column.*owner_account_id|column .*owner_account_id.*does not exist)/iu.test(error.message)) return controlPlaneUnavailable();
+      throw error;
     }
+    if (!page.params.cursor) {
+      const created = await ensureAutoConnectedTakoformPresets(
+        ctx,
+        personalRead.personalNextCursor === undefined
+          ? [...personalRead.connections.values()]
+          : undefined,
+      );
+      if (created) {
+        try {
+          personalRead = await readPersonalConnections();
+        } catch {
+          // Fail-soft: preserve the already-loaded list if re-read transiently fails.
+        }
+      }
+    }
+    const { connections, personalNextCursor } = personalRead;
     const operatorConnections = [
       ...(await operations.listOperatorConnections()).connections,
       ...await operations.connections.listReleaseOwnedProviderConnections(),
@@ -677,7 +711,7 @@ async function createControlConnection(
  */
 async function connectionItemOp(
   operations: ControlPlaneOperations,
-  _store: AccountsStore,
+  store: AccountsStore,
   session: ControlSession,
   connectionId: string,
   op: "test" | "revoke",
@@ -704,6 +738,7 @@ async function connectionItemOp(
     if (connection.scope === "personal" && connection.ownerAccountId === session.subject && session.workspaceId === undefined) {
       if (op === "test") return json(await operations.testConnection(rawConnectionId, undefined, session.subject));
       await operations.revokeConnection(rawConnectionId, undefined, session.subject);
+      await recordAutoConnectPresetDismissals(operations, store, session.subject, connection);
       return new Response(null, { status: 204 });
     }
     return errorJson("connection_not_found", "connection not found", 404);
@@ -747,6 +782,7 @@ async function connectionItemOp(
     managementAuthority(),
     session.subject,
   );
+  await recordAutoConnectPresetDismissals(operations, store, session.subject, connection);
   return new Response(null, { status: 204 });
 }
 
@@ -771,6 +807,156 @@ async function resolveConnectionItemTarget(
     if (controllerErrorCode(error) !== "not_found") throw error;
     return undefined;
   }
+}
+
+function isSourceGitConnection(connection: ProviderConnection): boolean {
+  return (
+    connection.kind === "source_git_https_token" ||
+    connection.kind === "source_git_ssh_key"
+  );
+}
+
+/**
+/**
+ * Reserved internal prefix placed in the HMAC/AEAD-signed OAuth & Direct Login
+ * state (`displayName`) when a flow was started with `reconnectConnectionId`.
+ * Because `ConnectionVault.reconnect` keeps the existing connection's
+ * `displayName` immutable, this marker is never persisted to a connection row,
+ * while guaranteeing callbacks/polls can NEVER fall through to `createConnection`
+ * even if the reconnect intent row expired, was consumed, or ran cross-isolate.
+ */
+const RECONNECT_SIGNED_DISPLAY_NAME_PREFIX = "__takosumi_reconnect_v1__:";
+
+function encodeSignedReconnectDisplayName(connectionId: string): string {
+  return `${RECONNECT_SIGNED_DISPLAY_NAME_PREFIX}${connectionId}`;
+}
+
+function parseSignedReconnectConnectionId(
+  displayName: string | undefined,
+): string | undefined {
+  if (!displayName || !displayName.startsWith(RECONNECT_SIGNED_DISPLAY_NAME_PREFIX)) {
+    return undefined;
+  }
+  const id = displayName.slice(RECONNECT_SIGNED_DISPLAY_NAME_PREFIX.length).trim();
+  return id.length > 0 ? id : undefined;
+}
+
+/**
+ * Strictly validates that `reconnectConnectionId` refers to an existing,
+ * non-operator, non-revoked provider Connection owned by `subject` in the
+ * expected workspace and provider before starting OR completing a reconnect.
+ *
+ * Intentionally does NOT block on `TAKOSUMI_ALLOWED_PROVIDERS`: operator
+ * allowlists restrict creating *new* connections, whereas in-place reconnect
+ * only rotates credentials on an already-existing owned connection (keeping its
+ * ID, provider, owner, and scope immutable) so users can still recover or tear
+ * down pre-existing legacy provider apps cleanly.
+ */
+async function validateReconnectTarget(input: {
+  readonly operations: ControlPlaneOperations;
+  readonly subject: string;
+  readonly session?: ControlSession;
+  readonly reconnectConnectionId: string;
+  readonly expectedProviderSource?: string;
+  readonly expectedRecipeId?: string;
+  readonly expectedWorkspaceId?: string;
+}): Promise<
+  | { readonly ok: true; readonly connection: ProviderConnection }
+  | { readonly ok: false; readonly response: Response }
+> {
+  const { operations, subject, session, reconnectConnectionId } = input;
+  let target: ProviderConnection;
+  try {
+    target = await operations.getConnection(reconnectConnectionId);
+  } catch (error) {
+    if (controllerErrorCode(error) === "not_found") {
+      return { ok: false, response: errorJson("connection_not_found", "connection not found", 404) };
+    }
+    throw error;
+  }
+  if (target.scope === "operator") {
+    return {
+      ok: false,
+      response: errorJson(
+        "forbidden",
+        "Operator-scoped connections cannot be reconnected in place.",
+        403,
+      ),
+    };
+  }
+  const owner = await connectionOwnerAccountId(operations, target);
+  if (owner !== subject) {
+    return { ok: false, response: errorJson("connection_not_found", "connection not found", 404) };
+  }
+  if (target.scope === "personal") {
+    if (session?.workspaceId !== undefined) {
+      return { ok: false, response: errorJson("app_access_denied", "An account credential is required.", 403) };
+    }
+    if (input.expectedWorkspaceId !== undefined) {
+      return { ok: false, response: errorJson("connection_not_found", "connection not found", 404) };
+    }
+  } else {
+    if (!target.workspaceId) {
+      return { ok: false, response: errorJson("connection_not_found", "connection not found", 404) };
+    }
+    if (session && !bearerWorkspaceAllows(session, target.workspaceId)) {
+      return { ok: false, response: errorJson("connection_not_found", "connection not found", 404) };
+    }
+    if (
+      input.expectedWorkspaceId !== undefined &&
+      target.workspaceId !== input.expectedWorkspaceId
+    ) {
+      return { ok: false, response: errorJson("connection_not_found", "connection not found", 404) };
+    }
+  }
+  if (target.status === "revoked") {
+    return {
+      ok: false,
+      response: errorJson(
+        "failed_precondition",
+        "Revoked connections cannot be reconnected in place.",
+        409,
+      ),
+    };
+  }
+  if (isSourceGitConnection(target)) {
+    return {
+      ok: false,
+      response: errorJson(
+        "invalid_request",
+        "Git source connections cannot be reconnected through provider reconnect.",
+        400,
+      ),
+    };
+  }
+  if (
+    input.expectedProviderSource &&
+    !sameProviderSource(target.providerSource, input.expectedProviderSource)
+  ) {
+    return {
+      ok: false,
+      response: errorJson(
+        "invalid_request",
+        "The selected connection belongs to a different provider.",
+        400,
+      ),
+    };
+  }
+  if (
+    input.expectedRecipeId &&
+    target.credentialRecipe?.id &&
+    target.credentialRecipe.id !== input.expectedRecipeId
+  ) {
+    return {
+      ok: false,
+      response: errorJson(
+        "invalid_request",
+        "The selected connection uses a different credential recipe.",
+        400,
+      ),
+    };
+  }
+  return { ok: true, connection: target };
 }
 
 /**
@@ -798,21 +984,52 @@ async function startConnectionOAuth(
   const body = (await readJsonObject(request)) ?? {};
   // Legacy-route telemetry: the request still named a Workspace.
   if (body.workspaceId !== undefined) markWorkspaceBody?.();
-  // The OAuth state never carries a Workspace (TASK-0118 P9.1-d), and the
-  // callback authorizes the signed subject and, for browser-bound helpers,
-  // the consumed server attempt: the minted connection
-  // is always the initiator's own. A legacy request that still names a
-  // Workspace asks for a Workspace-scoped connection (some credential recipes
-  // need one); the Workspace it names is not read, checked or recorded, and
-  // the callback fills the retained Workspace column with the initiator's own
-  // namespace, ensured here while the session is at hand. A Workspace-bound
-  // credential cannot start either kind.
   if (session.workspaceId !== undefined) return errorJson("app_access_denied", "An account credential is required.", 403);
-  const workspaceScoped = stringValue(body.workspaceId) !== undefined ||
-    stringValue(url.searchParams.get("workspaceId") ?? undefined) !== undefined;
+  const reconnectConnectionId = stringValue(body.reconnectConnectionId);
+  if (Object.hasOwn(body, "reconnectConnectionId") && !reconnectConnectionId) {
+    return errorJson("invalid_request", "reconnectConnectionId must be a non-empty string.", 400);
+  }
+  let reconnectTarget: ProviderConnection | undefined;
+  if (reconnectConnectionId) {
+    if (
+      typeof operations.reconnectConnection !== "function" ||
+      typeof store.createConnectionReconnectIntent !== "function" ||
+      typeof store.consumeConnectionReconnectIntent !== "function"
+    ) {
+      return errorJson(
+        "feature_unavailable",
+        "In-place connection reconnect is not available on this host.",
+        501,
+      );
+    }
+    const checked = await validateReconnectTarget({
+      operations,
+      subject: session.subject,
+      session,
+      reconnectConnectionId,
+      ...(helper.providerSource ? { expectedProviderSource: helper.providerSource } : {}),
+      ...(helper.credentialRecipe?.id ? { expectedRecipeId: helper.credentialRecipe.id } : {}),
+    });
+    if (!checked.ok) return checked.response;
+    reconnectTarget = checked.connection;
+    if (reconnectTarget.workspaceId) {
+      await operations.workspaces.captureManagementAuthority(reconnectTarget.workspaceId);
+    }
+  }
+  const workspaceScoped = reconnectTarget
+    ? reconnectTarget.scope === "workspace"
+    : stringValue(body.workspaceId) !== undefined ||
+      stringValue(url.searchParams.get("workspaceId") ?? undefined) !== undefined;
   if (workspaceScoped && !(await personalResourceNamespace(operations, store, session))) {
     return errorJson("feature_unavailable", "Connections are temporarily unavailable.", 503);
   }
+  const requestedDisplayName = stringValue(body.displayName);
+  if (!reconnectTarget && requestedDisplayName?.startsWith(RECONNECT_SIGNED_DISPLAY_NAME_PREFIX)) {
+    return errorJson("invalid_request", "displayName uses a reserved prefix.", 400);
+  }
+  const signedDisplayName = reconnectTarget
+    ? encodeSignedReconnectDisplayName(reconnectTarget.id)
+    : requestedDisplayName;
   const started = await helper.start({
     // Bind the OAuth state to the authenticated subject so the cross-site
     // callback can authorize without depending on a session cookie.
@@ -820,10 +1037,32 @@ async function startConnectionOAuth(
     scope: workspaceScoped ? "workspace" : "personal",
     ownerAccountId: session.subject,
     ...(connectionScopeHints(body.scopeHints) ? { scopeHints: connectionScopeHints(body.scopeHints) } : {}),
-    ...(stringValue(body.displayName)
-      ? { displayName: stringValue(body.displayName) }
-      : {}),
+    ...(signedDisplayName ? { displayName: signedDisplayName } : {}),
   });
+  if (reconnectTarget) {
+    const stateDigest = await stableJsonDigest(started.state);
+    const createdAt = Date.now();
+    const parsedExpiry = Date.parse(started.expiresAt ?? "");
+    const expiresAt = Number.isFinite(parsedExpiry) && parsedExpiry > createdAt
+      ? parsedExpiry
+      : createdAt + 600_000;
+    const saved = await store.createConnectionReconnectIntent!({
+      id: stateDigest,
+      browserBindingHash: session.subject,
+      purpose: "connection_reconnect",
+      flow: "oauth",
+      helperId,
+      connectionId: reconnectTarget.id,
+      ...(reconnectTarget.workspaceId ? { workspaceId: reconnectTarget.workspaceId } : {}),
+      actorAccountId: session.subject,
+      providerSource: reconnectTarget.providerSource,
+      createdAt,
+      expiresAt,
+    }).catch(() => false);
+    if (!saved) {
+      return errorJson("feature_unavailable", "Connections are temporarily unavailable.", 503);
+    }
+  }
   const response = json(started);
   if (helper.browserBindingRequired) {
     const binding = await connectionOAuthBrowserAttempt(url, helperId, started.state);
@@ -950,6 +1189,76 @@ export async function completeConnectionOAuth(
   if (!await store.findAccount(subject as TakosumiSubject)) {
     return redirectToConnections(url, { error: "forbidden" });
   }
+  const stateDigest = await stableJsonDigest(state);
+  const signedReconnectId = parseSignedReconnectConnectionId(createRequest.displayName);
+  const existingReconnectIntent = await store.findConnectionReconnectIntent?.(stateDigest);
+  const isReconnectFlow = signedReconnectId !== undefined || existingReconnectIntent !== undefined;
+  if (isReconnectFlow) {
+    if (existingReconnectIntent?.consumedAt !== undefined) {
+      return redirectToConnections(url, { error: "oauth_failed" });
+    }
+    const reconnectIntent = await store.consumeConnectionReconnectIntent?.(
+      stateDigest,
+      subject,
+      Date.now(),
+    );
+    if (
+      !reconnectIntent ||
+      reconnectIntent.flow !== "oauth" ||
+      reconnectIntent.helperId !== helperId ||
+      reconnectIntent.actorAccountId !== subject ||
+      (signedReconnectId !== undefined && reconnectIntent.connectionId !== signedReconnectId) ||
+      typeof operations.reconnectConnection !== "function"
+    ) {
+      return redirectToConnections(url, { error: "oauth_failed" });
+    }
+    try {
+      const checked = await validateReconnectTarget({
+        operations,
+        subject,
+        reconnectConnectionId: reconnectIntent.connectionId,
+        expectedProviderSource: reconnectIntent.providerSource,
+        ...(reconnectIntent.workspaceId
+          ? { expectedWorkspaceId: reconnectIntent.workspaceId }
+          : {}),
+      });
+      if (
+        !checked.ok ||
+        !sameProviderSource(checked.connection.providerSource, createRequest.provider)
+      ) {
+        return redirectToConnections(url, { error: "oauth_failed" });
+      }
+      const target = checked.connection;
+      const authority = target.workspaceId
+        ? await operations.workspaces.captureManagementAuthority(target.workspaceId)
+        : undefined;
+      const updated = await operations.reconnectConnection(
+        target.id,
+        {
+          ...createRequest,
+          ...(target.displayName !== undefined ? { displayName: target.displayName } : {}),
+          scope: target.scope,
+          ownerAccountId: subject,
+          ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
+        },
+        authority,
+        subject,
+      );
+      let connectionStatus: TestConnectionResponse["status"] | undefined;
+      try {
+        connectionStatus = (await operations.testConnection(updated.connection.id, authority, subject)).status;
+      } catch {
+        connectionStatus = "pending";
+      }
+      return redirectToConnections(url, {
+        connected: subject,
+        connectionId: updated.connection.id,
+        connectionStatus,
+      });
+    } catch {
+      return redirectToConnections(url, { error: "oauth_failed" });
+    }
+  }
   if (createRequest.scope === "workspace") {
     // A Workspace-scoped connection is still the initiator's own: its retained
     // Workspace column is the initiator's own namespace (ensured at start),
@@ -1018,40 +1327,91 @@ async function startTakoformV1DirectLogin(
   }
   const body = await readJsonObject(request);
   if (!body) return errorJson("invalid_request", "invalid request", 400);
-  const personal = body.workspaceId === undefined;
-  if (!personal) markWorkspaceBody?.();
-  if (session.appIds !== undefined || (personal && session.workspaceId !== undefined)) {
+  const reconnectConnectionId = stringValue(body.reconnectConnectionId);
+  if (Object.hasOwn(body, "reconnectConnectionId") && !reconnectConnectionId) {
+    return errorJson("invalid_request", "reconnectConnectionId must be a non-empty string.", 400);
+  }
+  const requestedWorkspaceId = stringValue(body.workspaceId);
+  const requestedPersonal = body.workspaceId === undefined;
+  if (!requestedPersonal) markWorkspaceBody?.();
+  if (session.appIds !== undefined) {
     return errorJson("app_access_denied", "An account credential is required.", 403);
   }
-  const workspaceId = stringValue(body.workspaceId);
-  if (!personal && !workspaceId) {
+  if (!requestedPersonal && !requestedWorkspaceId) {
     return errorJson("invalid_request", "workspaceId is required", 400);
   }
+  const presetId = stringValue(body.presetId);
+  let endpoint = stringValue(body.endpoint);
+  let provider = stringValue(body.provider);
+  const displayName = stringValue(body.displayName);
+  const allowanceLimit = stringValue(body.allowanceLimit);
+  let reconnectTarget: ProviderConnection | undefined;
+  if (reconnectConnectionId) {
+    if (
+      typeof operations.reconnectConnection !== "function" ||
+      typeof store.createConnectionReconnectIntent !== "function" ||
+      typeof store.consumeConnectionReconnectIntent !== "function"
+    ) {
+      return errorJson(
+        "feature_unavailable",
+        "In-place connection reconnect is not available on this host.",
+        501,
+      );
+    }
+    const checked = await validateReconnectTarget({
+      operations,
+      subject: session.subject,
+      session,
+      reconnectConnectionId,
+      ...(provider ? { expectedProviderSource: provider } : {}),
+      ...(requestedWorkspaceId ? { expectedWorkspaceId: requestedWorkspaceId } : {}),
+    });
+    if (!checked.ok) return checked.response;
+    reconnectTarget = checked.connection;
+    if (!provider) provider = reconnectTarget.providerSource;
+    if (!presetId && !endpoint) {
+      const hinted =
+        reconnectTarget.scopeHints?.providerSettings?.endpoint ??
+        reconnectTarget.scopeHints?.providerConfig?.endpoint;
+      if (typeof hinted === "string" && hinted.trim()) endpoint = hinted.trim();
+    }
+  }
+  const personal = reconnectTarget ? reconnectTarget.scope === "personal" : requestedPersonal;
+  const workspaceId = reconnectTarget ? reconnectTarget.workspaceId : requestedWorkspaceId;
+  if (personal && session.workspaceId !== undefined) {
+    return errorJson("app_access_denied", "An account credential is required.", 403);
+  }
   if (!personal) {
+    if (!workspaceId) {
+      return errorJson("invalid_request", "workspaceId is required", 400);
+    }
     const auth = await requireWorkspaceAccess({
       operations,
       store,
-      workspaceId: workspaceId!,
+      workspaceId,
       session,
     });
     if (!auth.ok) return auth.response;
-    if ((await operations.workspaces.getWorkspace(workspaceId!)).ownerUserId !== session.subject) {
+    if ((await operations.workspaces.getWorkspace(workspaceId)).ownerUserId !== session.subject) {
       return errorJson("app_owner_only", "Only the connection owner can create this connection.", 403);
     }
   }
-  const presetId = stringValue(body.presetId);
-  const endpoint = stringValue(body.endpoint);
-  const provider = stringValue(body.provider);
-  const displayName = stringValue(body.displayName);
-  const allowanceLimit = stringValue(body.allowanceLimit);
   if (!presetId && !endpoint) {
     return errorJson("invalid_request", "presetId or endpoint is required", 400);
   }
-  await operations.assertCanCreateConnection?.({
-    scope: personal ? "personal" : "workspace",
-    ownerAccountId: session.subject,
-    ...(workspaceId ? { workspaceId } : {}),
-  });
+  if (!reconnectTarget) {
+    await operations.assertCanCreateConnection?.({
+      scope: personal ? "personal" : "workspace",
+      ownerAccountId: session.subject,
+      ...(workspaceId ? { workspaceId } : {}),
+    });
+  }
+  if (!reconnectTarget && displayName?.startsWith(RECONNECT_SIGNED_DISPLAY_NAME_PREFIX)) {
+    return errorJson("invalid_request", "displayName uses a reserved prefix.", 400);
+  }
+  const signedDisplayName = reconnectTarget
+    ? encodeSignedReconnectDisplayName(reconnectTarget.id)
+    : displayName;
   const started = await operations.takoformV1DirectLogin.start({
     subject: session.subject,
     scope: personal ? "personal" : "workspace",
@@ -1059,9 +1419,32 @@ async function startTakoformV1DirectLogin(
     ...(presetId ? { presetId } : {}),
     ...(endpoint ? { endpoint } : {}),
     ...(provider ? { provider } : {}),
-    ...(displayName ? { displayName } : {}),
+    ...(signedDisplayName ? { displayName: signedDisplayName } : {}),
     ...(allowanceLimit ? { allowanceLimit } : {}),
   });
+  if (reconnectTarget) {
+    const stateDigest = await stableJsonDigest(started.state);
+    const createdAt = Date.now();
+    const parsedExpiry = Date.parse(started.expiresAt);
+    const expiresAt = Number.isFinite(parsedExpiry) && parsedExpiry > createdAt
+      ? parsedExpiry
+      : createdAt + 600_000;
+    const saved = await store.createConnectionReconnectIntent!({
+      id: stateDigest,
+      browserBindingHash: session.subject,
+      purpose: "connection_reconnect",
+      flow: "takoform_v1",
+      connectionId: reconnectTarget.id,
+      ...(reconnectTarget.workspaceId ? { workspaceId: reconnectTarget.workspaceId } : {}),
+      actorAccountId: session.subject,
+      providerSource: reconnectTarget.providerSource,
+      createdAt,
+      expiresAt,
+    }).catch(() => false);
+    if (!saved) {
+      return errorJson("feature_unavailable", "Connections are temporarily unavailable.", 503);
+    }
+  }
   return json(started, 200, { "cache-control": "no-store" });
 }
 
@@ -1118,11 +1501,30 @@ async function pollTakoformV1DirectLogin(
       return errorJson("app_owner_only", "Only the connection owner can create this connection.", 403);
     }
   }
-  await operations.assertCanCreateConnection?.({
-    scope: stateMeta.scope,
-    ownerAccountId: session.subject,
-    ...(workspaceId ? { workspaceId } : {}),
-  });
+  const stateDigest = await stableJsonDigest(state);
+  const pendingReconnect = await store.findConnectionReconnectIntent?.(stateDigest);
+  if (pendingReconnect !== undefined) {
+    if (
+      pendingReconnect.consumedAt !== undefined ||
+      pendingReconnect.expiresAt <= Date.now() ||
+      pendingReconnect.flow !== "takoform_v1" ||
+      pendingReconnect.actorAccountId !== session.subject
+    ) {
+      return errorJson(
+        "conflict",
+        "This Direct Login reconnect session has expired or was already used.",
+        409,
+      );
+    }
+  }
+  const isReconnectFlow = pendingReconnect !== undefined;
+  if (!isReconnectFlow) {
+    await operations.assertCanCreateConnection?.({
+      scope: stateMeta.scope,
+      ownerAccountId: session.subject,
+      ...(workspaceId ? { workspaceId } : {}),
+    });
+  }
   const result = await operations.takoformV1DirectLogin.poll({
     subject: session.subject,
     state,
@@ -1130,6 +1532,7 @@ async function pollTakoformV1DirectLogin(
   if (result.status !== "approved") {
     return json(result, 200, { "cache-control": "no-store" });
   }
+  const signedReconnectId = parseSignedReconnectConnectionId(result.request.displayName);
   if (store.createConnectionOAuthAttempt) {
     const nowMs = Date.now();
     const nonceDigest = await stableJsonDigest([
@@ -1162,6 +1565,91 @@ async function pollTakoformV1DirectLogin(
         409,
       );
     }
+  }
+  if (isReconnectFlow || signedReconnectId !== undefined) {
+    if (typeof operations.reconnectConnection !== "function") {
+      return errorJson(
+        "feature_unavailable",
+        "In-place connection reconnect is not available on this host.",
+        501,
+      );
+    }
+    const reconnectIntent = await store.consumeConnectionReconnectIntent?.(
+      stateDigest,
+      session.subject,
+      Date.now(),
+    );
+    if (
+      !reconnectIntent ||
+      reconnectIntent.flow !== "takoform_v1" ||
+      reconnectIntent.actorAccountId !== session.subject ||
+      (signedReconnectId !== undefined && reconnectIntent.connectionId !== signedReconnectId)
+    ) {
+      return errorJson(
+        "conflict",
+        "This Direct Login reconnect session has expired or was already used.",
+        409,
+      );
+    }
+    const checked = await validateReconnectTarget({
+      operations,
+      subject: session.subject,
+      session,
+      reconnectConnectionId: reconnectIntent.connectionId,
+      expectedProviderSource: reconnectIntent.providerSource,
+      ...(reconnectIntent.workspaceId
+        ? { expectedWorkspaceId: reconnectIntent.workspaceId }
+        : {}),
+    });
+    if (!checked.ok) return checked.response;
+    if (!sameProviderSource(checked.connection.providerSource, result.request.provider)) {
+      return errorJson(
+        "invalid_request",
+        "The returned credential provider does not match the reconnected connection.",
+        400,
+      );
+    }
+    const target = checked.connection;
+    const targetAuthority = target.workspaceId
+      ? (authority ?? (await operations.workspaces.captureManagementAuthority(target.workspaceId)))
+      : undefined;
+    const updated = await operations.reconnectConnection(
+      target.id,
+      {
+        ...result.request,
+        ...(target.displayName !== undefined ? { displayName: target.displayName } : {}),
+        scope: target.scope,
+        ownerAccountId: session.subject,
+        ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
+      },
+      targetAuthority,
+      session.subject,
+    );
+    let connection = updated.connection;
+    try {
+      const tested = await operations.testConnection(
+        updated.connection.id,
+        targetAuthority,
+        session.subject,
+      );
+      try {
+        connection = await operations.getConnection(updated.connection.id);
+      } catch {
+        connection = { ...updated.connection, status: tested.status };
+      }
+    } catch {
+      // Keep the saved connection projection if verification transiently fails.
+    }
+    return json(
+      {
+        status: "approved",
+        connection: publicProviderConnection(connection),
+        reconnected: true,
+        ...(result.allowanceId ? { allowanceId: result.allowanceId } : {}),
+      },
+      200,
+      { "cache-control": "no-store" },
+    );
   }
   const created = await operations.createConnection(
     {
@@ -1240,4 +1728,546 @@ async function redirectToConnections(
     headers: { location: target.toString(), "cache-control": "no-store", "referrer-policy": "no-referrer",
       ...(flow ? { "set-cookie": `${url.protocol === "https:" ? "__Host-" : ""}takosumi_oauth_${flow.slice(7)}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${url.protocol === "https:" ? "; Secure" : ""}` } : {}) },
   });
+}
+
+const FEDERATED_AUTO_CONNECT_TIMEOUT_MS = 4_000;
+const FEDERATED_AUTO_CONNECT_MAX_RESPONSE_BYTES = 256 * 1024;
+const FEDERATED_AUTO_CONNECT_ASSERTION_TTL_SECONDS = 60;
+const FEDERATED_AUTO_CONNECT_OWNED_PAGE_LIMIT = 20;
+const FEDERATED_AUTO_CONNECT_CLAIM_TTL_MS = 30_000;
+const FEDERATED_AUTO_CONNECT_COOLDOWN_MS = 5 * 60_000;
+const autoConnectInflightByOperations = new WeakMap<
+  ControlPlaneOperations,
+  Map<string, Promise<boolean>>
+>();
+
+function autoConnectInflightMap(
+  operations: ControlPlaneOperations,
+): Map<string, Promise<boolean>> {
+  let map = autoConnectInflightByOperations.get(operations);
+  if (!map) {
+    map = new Map<string, Promise<boolean>>();
+    autoConnectInflightByOperations.set(operations, map);
+  }
+  return map;
+}
+
+function normalizedEndpointOrigin(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === "https:" ? parsed.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function connectionMatchesAutoConnectPreset(
+  connection: ProviderConnection,
+  preset: TakoformV1PresetHost,
+): boolean {
+  if (connection.scope === "operator") return false;
+  const settingsEndpoint = normalizedEndpointOrigin(
+    connection.scopeHints?.providerSettings?.endpoint,
+  );
+  if (settingsEndpoint && settingsEndpoint === preset.endpoint) return true;
+  if (connection.scopeHints?.providerSettings?.presetId === preset.id) {
+    return true;
+  }
+  const configEndpoint = normalizedEndpointOrigin(
+    connection.scopeHints?.providerConfig?.endpoint,
+  );
+  if (configEndpoint && configEndpoint === preset.endpoint) return true;
+  return (
+    connection.credentialRecipe?.id === TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID &&
+    connection.displayName === preset.label
+  );
+}
+
+async function readOwnedConnectionsForAutoConnect(
+  operations: ControlPlaneOperations,
+  subject: string,
+): Promise<readonly ProviderConnection[]> {
+  if (operations.accountResources) {
+    const rows: ProviderConnection[] = [];
+    let cursor: string | undefined;
+    for (
+      let page = 0;
+      page < FEDERATED_AUTO_CONNECT_OWNED_PAGE_LIMIT;
+      page += 1
+    ) {
+      const result = await operations.accountResources.listConnections(
+        subject,
+        {
+          limit: MAX_PAGE_LIMIT,
+          ...(cursor ? { cursor } : {}),
+        },
+      );
+      rows.push(...result.items);
+      if (!result.nextCursor || result.nextCursor === cursor) break;
+      cursor = result.nextCursor;
+    }
+    return rows;
+  }
+  return await ownerConnectionsWithoutReader(operations, subject, true);
+}
+
+async function recordAutoConnectPresetDismissals(
+  operations: ControlPlaneOperations,
+  store: AccountsStore,
+  subject: string,
+  connection: ProviderConnection,
+): Promise<void> {
+  const presets = operations.takoformV1DirectLogin?.autoConnectPresets?.();
+  if (
+    !presets?.length ||
+    typeof store.markAutoConnectPresetDismissed !== "function"
+  ) {
+    return;
+  }
+  const dismissedAt = new Date().toISOString();
+  for (const preset of presets) {
+    if (!connectionMatchesAutoConnectPreset(connection, preset)) continue;
+    try {
+      await store.markAutoConnectPresetDismissed(
+        subject,
+        preset.id,
+        dismissedAt,
+      );
+    } catch {
+      // Best-effort dismissal recording must never fail a completed revoke.
+    }
+  }
+}
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string | undefined> {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  if (!response.body) {
+    const text = await response.text();
+    return encoder.encode(text).byteLength <= maxBytes ? text : undefined;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return decoder.decode(merged);
+}
+
+function parseFederatedLoginResponse(jsonBody: unknown):
+  | {
+      readonly token: string;
+      readonly allowanceId?: string;
+      readonly expiresAt?: string;
+    }
+  | undefined {
+  if (!isRecord(jsonBody)) return undefined;
+  const credential = isRecord(jsonBody.credential)
+    ? jsonBody.credential
+    : undefined;
+  if (
+    credential &&
+    credential.scheme !== undefined &&
+    credential.scheme !== "Bearer"
+  ) {
+    return undefined;
+  }
+  const rawToken =
+    typeof credential?.token === "string"
+      ? credential.token.trim()
+      : typeof jsonBody.token === "string"
+        ? jsonBody.token.trim()
+        : "";
+  if (!rawToken || rawToken.length > 16_384) return undefined;
+  const allowanceObj = isRecord(jsonBody.allowance)
+    ? jsonBody.allowance
+    : undefined;
+  const rawAllowanceId =
+    typeof jsonBody.allowanceId === "string"
+      ? jsonBody.allowanceId.trim()
+      : typeof allowanceObj?.id === "string"
+        ? allowanceObj.id.trim()
+        : "";
+  const allowanceId =
+    rawAllowanceId && rawAllowanceId.length <= 256 ? rawAllowanceId : undefined;
+  const sessionObj = isRecord(jsonBody.session) ? jsonBody.session : undefined;
+  const rawExpiresAt =
+    typeof credential?.expiresAt === "string"
+      ? credential.expiresAt
+      : typeof sessionObj?.expiresAt === "string"
+        ? sessionObj.expiresAt
+        : typeof jsonBody.expiresAt === "string"
+          ? jsonBody.expiresAt
+          : undefined;
+  const expiresAt =
+    rawExpiresAt && Number.isFinite(Date.parse(rawExpiresAt))
+      ? new Date(Date.parse(rawExpiresAt)).toISOString()
+      : undefined;
+  return {
+    token: rawToken,
+    ...(allowanceId ? { allowanceId } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+  };
+}
+
+/**
+ * Idempotently connects operator-configured `autoConnect: true` Takoform v1
+ * presets for an authenticated personal account session using a short-lived
+ * ES256 federated login assertion (`POST ${endpoint}/takoform/v1/login/federated`).
+ *
+ * Strictly fail-soft: missing signing keys, remote outages, timeouts, quotas,
+ * or non-personal credentials never fail the enclosing HTTP request.
+ */
+export async function ensureAutoConnectedTakoformPresets(
+  ctx: ControlDispatchContext,
+  existingConnections?: readonly ProviderConnection[],
+): Promise<boolean> {
+  const { operations, store, session, issuer, issueFederatedAssertion } = ctx;
+  if (
+    session.credential !== "session" ||
+    session.workspaceId !== undefined ||
+    session.appIds !== undefined ||
+    !issuer ||
+    typeof issueFederatedAssertion !== "function"
+  ) {
+    return false;
+  }
+  const presets = operations.takoformV1DirectLogin?.autoConnectPresets?.();
+  if (!presets || presets.length === 0) return false;
+
+  try {
+    const owned =
+      existingConnections !== undefined
+        ? existingConnections
+        : await readOwnedConnectionsForAutoConnect(operations, session.subject);
+    const activeOwned = owned.filter((conn) => conn.status !== "revoked");
+    const candidates: TakoformV1PresetHost[] = [];
+    for (const preset of presets) {
+      if (
+        activeOwned.some((conn) =>
+          connectionMatchesAutoConnectPreset(conn, preset),
+        )
+      ) {
+        continue;
+      }
+      if (
+        typeof store.isAutoConnectPresetDismissed === "function" &&
+        (await store.isAutoConnectPresetDismissed(session.subject, preset.id))
+      ) {
+        continue;
+      }
+      candidates.push(preset);
+    }
+    if (candidates.length === 0) return false;
+
+    const { recipes } = await operations.listCredentialRecipes();
+    const recipe = recipes.find(
+      (candidate) => candidate.id === TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID,
+    );
+    const envNames = resolveTakoformV1EnvNamesForRecipe(
+      recipe,
+      TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
+    );
+    const providerSource =
+      recipe && Array.isArray(recipe.terraformSource)
+        ? recipe.terraformSource.find(
+            (source): source is string =>
+              typeof source === "string" && source.trim().length > 0,
+          )
+        : undefined;
+    if (!recipe?.secretPartition || !envNames || !providerSource) {
+      return false;
+    }
+
+    // Respect operator provider allowlist before issuing any federated login.
+    if (
+      operations.allowedProviders !== undefined &&
+      !operations.allowedProviders.includes("*")
+    ) {
+      const recipeSources = Array.isArray(recipe.terraformSource)
+        ? recipe.terraformSource
+        : [providerSource];
+      const providerAllowed = recipeSources.some((source) =>
+        operations.allowedProviders!.some((allowed) =>
+          sameProviderSource(source, allowed),
+        ),
+      );
+      if (!providerAllowed) return false;
+    }
+
+    // Pre-check account connection quota before minting any remote session.
+    if (typeof operations.getRunQuotaStatus === "function") {
+      const quota = await operations
+        .getRunQuotaStatus({ accountId: session.subject })
+        .catch(() => undefined);
+      if (
+        quota?.resources?.maxConnections !== undefined &&
+        quota.resources.connections >= quota.resources.maxConnections
+      ) {
+        return false;
+      }
+    }
+    if (typeof operations.assertCanCreateConnection === "function") {
+      try {
+        await operations.assertCanCreateConnection({
+          scope: "personal",
+          ownerAccountId: session.subject,
+        });
+      } catch {
+        return false;
+      }
+    }
+
+    const fetchImpl = ctx.federatedLoginFetch ?? fetch;
+    const inflight = autoConnectInflightMap(operations);
+    const results = await Promise.all(
+      candidates.map((preset) => {
+        const key = `${session.subject}\u0000${preset.id}`;
+        const existingTask = inflight.get(key);
+        if (existingTask) return existingTask;
+
+        let task!: Promise<boolean>;
+        task = (async (): Promise<boolean> => {
+          const claimId = crypto.randomUUID();
+          let durableClaimHeld = false;
+          let succeeded = false;
+          let shouldCooldown = false;
+          try {
+            if (typeof store.claimAutoConnectPresetAttempt === "function") {
+              const claimed = await store.claimAutoConnectPresetAttempt(
+                session.subject,
+                preset.id,
+                claimId,
+                Date.now(),
+                FEDERATED_AUTO_CONNECT_CLAIM_TTL_MS,
+              );
+              if (!claimed) {
+                // Another isolate holds an active claim or a 5-minute failure
+                // cooldown is active; fail fast without remote traffic.
+                return false;
+              }
+              durableClaimHeld = true;
+            }
+
+            const origin = validateTakoformV1Origin(preset.endpoint);
+            const account = await store.findAccount(
+              session.subject as TakosumiSubject,
+            );
+            const trimmedEmail =
+              typeof account?.email === "string" ? account.email.trim() : "";
+            const iat = Math.floor(Date.now() / 1000);
+            const claims: Record<string, unknown> = {
+              iss: issuer,
+              aud: preset.federatedAudience ?? origin,
+              sub: session.subject,
+              ...(trimmedEmail ? { email: trimmedEmail } : {}),
+              email_verified: account?.emailVerified === true,
+              jti: crypto.randomUUID(),
+              iat,
+              exp: iat + FEDERATED_AUTO_CONNECT_ASSERTION_TTL_SECONDS,
+            };
+            const assertion = await issueFederatedAssertion(claims);
+            if (typeof assertion !== "string" || assertion.trim().length === 0) {
+              shouldCooldown = true;
+              return false;
+            }
+            // Only emit `allowance` when `defaultAllowanceLimit` is configured;
+            // omitting `allowance` lets the Host apply its default free-tier policy.
+            const allowance =
+              preset.defaultAllowanceLimit !== undefined
+                ? {
+                    limit: preset.defaultAllowanceLimit,
+                    ...(preset.defaultAllowanceWindow !== undefined
+                      ? { window: preset.defaultAllowanceWindow }
+                      : {}),
+                  }
+                : undefined;
+
+            const controller = new AbortController();
+            const timer = setTimeout(
+              () => controller.abort(),
+              FEDERATED_AUTO_CONNECT_TIMEOUT_MS,
+            );
+            let parsedResponse:
+              | {
+                  readonly token: string;
+                  readonly allowanceId?: string;
+                  readonly expiresAt?: string;
+                }
+              | undefined;
+            try {
+              const response = await fetchImpl(
+                `${origin}/takoform/v1/login/federated`,
+                {
+                  method: "POST",
+                  headers: {
+                    accept: "application/json",
+                    "content-type": "application/json",
+                  },
+                  body: JSON.stringify({
+                    assertion,
+                    label: preset.label,
+                    ...(allowance ? { allowance } : {}),
+                  }),
+                  redirect: "manual",
+                  signal: controller.signal,
+                },
+              );
+              if (
+                !response.ok ||
+                response.type === "opaqueredirect" ||
+                (response.status >= 300 && response.status < 400)
+              ) {
+                shouldCooldown = true;
+                return false;
+              }
+              const text = await readBoundedResponseText(
+                response,
+                FEDERATED_AUTO_CONNECT_MAX_RESPONSE_BYTES,
+              );
+              if (!text) {
+                shouldCooldown = true;
+                return false;
+              }
+              let body: unknown;
+              try {
+                body = JSON.parse(text);
+              } catch {
+                shouldCooldown = true;
+                return false;
+              }
+              parsedResponse = parseFederatedLoginResponse(body);
+            } finally {
+              clearTimeout(timer);
+            }
+            if (!parsedResponse) {
+              shouldCooldown = true;
+              return false;
+            }
+
+            if (
+              typeof store.isAutoConnectPresetDismissed === "function" &&
+              (await store.isAutoConnectPresetDismissed(
+                session.subject,
+                preset.id,
+              ))
+            ) {
+              return false;
+            }
+            const latestOwned = await readOwnedConnectionsForAutoConnect(
+              operations,
+              session.subject,
+            );
+            if (
+              latestOwned.some(
+                (conn) =>
+                  conn.status !== "revoked" &&
+                  connectionMatchesAutoConnectPreset(conn, preset),
+              )
+            ) {
+              return false;
+            }
+
+            const values: Record<string, string> = {
+              [envNames.endpointEnvName]: origin,
+              [envNames.tokenEnvName]: parsedResponse.token,
+              ...(parsedResponse.allowanceId
+                ? { [envNames.allowanceEnvName]: parsedResponse.allowanceId }
+                : {}),
+            };
+            const created = await operations.createConnection(
+              {
+                provider: providerSource,
+                credentialRecipe: {
+                  id: recipe.id,
+                  authMode: TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
+                  secretPartition: recipe.secretPartition,
+                },
+                scope: "personal",
+                ownerAccountId: session.subject,
+                displayName: preset.label,
+                scopeHints: {
+                  providerSettings: {
+                    endpoint: origin,
+                    presetId: preset.id,
+                  },
+                },
+                ...(parsedResponse.expiresAt
+                  ? { expiresAt: parsedResponse.expiresAt }
+                  : {}),
+                values,
+              },
+              undefined,
+              session.subject,
+            );
+            succeeded = true;
+            try {
+              await operations.testConnection(
+                created.connection.id,
+                undefined,
+                session.subject,
+              );
+            } catch {
+              // Keep the saved connection projection if verification transiently fails.
+            }
+            return true;
+          } catch {
+            shouldCooldown = true;
+            return false;
+          } finally {
+            if (durableClaimHeld) {
+              if (!succeeded && shouldCooldown && typeof store.markAutoConnectPresetCooldown === "function") {
+                await store
+                  .markAutoConnectPresetCooldown(
+                    session.subject,
+                    preset.id,
+                    Date.now(),
+                    FEDERATED_AUTO_CONNECT_COOLDOWN_MS,
+                  )
+                  .catch(() => undefined);
+              } else if (typeof store.releaseAutoConnectPresetAttempt === "function") {
+                await store
+                  .releaseAutoConnectPresetAttempt(
+                    session.subject,
+                    preset.id,
+                    claimId,
+                  )
+                  .catch(() => undefined);
+              }
+            }
+            if (inflight.get(key) === task) {
+              inflight.delete(key);
+            }
+          }
+        })();
+        inflight.set(key, task);
+        return task;
+      }),
+    );
+    return results.some(Boolean);
+  } catch {
+    return false;
+  }
 }

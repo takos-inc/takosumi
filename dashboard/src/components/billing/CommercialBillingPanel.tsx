@@ -176,7 +176,7 @@ export default function CommercialBillingPanel(props: Props) {
     {
       header: t("billing.commercial.payment.date"),
       cell: (payment) =>
-        payment.createdAt ? formatDate(payment.createdAt) : "—",
+        payment.createdAt ? formatDate(payment.createdAt) : "-",
     },
     {
       header: t("billing.commercial.payment.status"),
@@ -193,7 +193,7 @@ export default function CommercialBillingPanel(props: Props) {
       header: t("billing.commercial.payment.action"),
       align: "right",
       cell: (payment) => (
-        <Show when={payment.receiptUrl} fallback="—">
+        <Show when={payment.receiptUrl} fallback="-">
           {(href) => (
             <Button
               href={href()}
@@ -858,7 +858,7 @@ function formatPaymentAmount(payment: CommercialBillingPayment): string {
   if (payment.amountUsdMicros !== undefined) {
     return formatUsdMicros(payment.amountUsdMicros);
   }
-  if (payment.amountMinor === undefined) return "—";
+  if (payment.amountMinor === undefined) return "-";
   try {
     const formatter = new Intl.NumberFormat(intlLocale(), {
       style: "currency",

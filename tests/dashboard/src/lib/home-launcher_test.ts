@@ -20,24 +20,24 @@ const row = (name: string, state: AppState, withScreen = false): Row => ({
 });
 
 describe("Home launcher tiles", () => {
-  test("a tile opens the app only with an authorized screen and a usable state", () => {
+  test("a tile opens the app only with an authorized screen and a healthy usable state", () => {
     expect(homeAppOpens(row("Office", "ready", true))).toBe(true);
     expect(homeAppOpens(row("Blog", "update_available", true))).toBe(true);
-    // A failed apply keeps the previous screen usable.
-    expect(homeAppOpens(row("Mail", "needs_attention", true))).toBe(true);
+    // Apps needing attention route to /apps/:id#attention instead of opening the external URL directly.
+    expect(homeAppOpens(row("Mail", "needs_attention", true))).toBe(false);
     for (const state of ["installing", "uninstalling", "stopped"] as const) {
       expect(homeAppOpens(row("App", state, true)), state).toBe(false);
     }
     expect(homeAppOpens(row("Storage", "ready"))).toBe(false);
   });
 
-  test("apps that cannot be used yet wait; an installed app without a screen does not", () => {
+  test("apps that cannot be used yet or need attention wait; an installed app without a screen does not", () => {
     for (const state of ["installing", "needs_attention", "uninstalling", "stopped"] as const) {
       expect(homeAppWaiting(row("App", state)), state).toBe(true);
     }
     expect(homeAppWaiting(row("Storage", "ready"))).toBe(false);
     expect(homeAppWaiting(row("Blog", "update_available"))).toBe(false);
-    expect(homeAppWaiting(row("Mail", "needs_attention", true))).toBe(false);
+    expect(homeAppWaiting(row("Mail", "needs_attention", true))).toBe(true);
   });
 
   test("usable apps come first in name order, then waiting apps by what needs the person", () => {

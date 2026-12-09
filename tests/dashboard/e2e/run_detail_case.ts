@@ -58,7 +58,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       await expect(pending).toHaveCount(0);
       readStatus = 503;
       await returnToRunTab(page);
-      await expect(page.getByText(/showing the last loaded state/)).toBeVisible();
+      await expect(page.getByText(/showing the last loaded state/i)).toBeVisible();
       await expect(counts).toHaveText(["0", "0", "0"]);
       readStatus = 403;
       await returnToRunTab(page);
@@ -502,7 +502,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
 
         readStatus = 503;
         await returnToRunTab(page);
-        await expect(page.getByText(/showing the last loaded state/)).toBeVisible();
+        await expect(page.getByText(/showing the last loaded state/i)).toBeVisible();
         await expect(app).toBeVisible();
 
         readStatus = unavailable;
@@ -2192,12 +2192,12 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         expect(launcherReads).toEqual([`?capsuleId=${capsuleId}`, `?capsuleId=${capsuleId}`]);
         await page.getByText("Reference info", { exact: true }).click();
         const finished = page.locator("dt").filter({ hasText: /^Finished$/ }).locator("+ dd");
-        await expect(finished).toHaveText("—");
+        await expect(finished).toHaveText("-");
         finishedAt = "2026-11-14T00:01:00Z";
         const beforeReturn = requests.length;
         const runPath = `/api/v1/runs/${runId}`;
         await returnToRunTab(page);
-        await expect(finished).not.toHaveText("—");
+        await expect(finished).not.toHaveText("-");
         await expect(open).toHaveAttribute("href", launchUrl);
         expect(requests.slice(beforeReturn).filter(({ path }) => path.startsWith("/api/v1/"))
           .map(({ path }) => path)).toEqual([runPath]);

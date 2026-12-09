@@ -7,7 +7,12 @@ import type { Source } from "takosumi-contract";
 import { json, methodNotAllowed } from "../http-helpers.ts";
 import { type ControlDispatchContext } from "./shared.ts";
 import { requireAppAccess, sourceCapsuleIds, workspaceAppVisibility } from "./app-authorization.ts";
-import { readCapsuleAppSummaries, staleCapsuleAppUpdateAvailable } from "./capsule-app.ts";
+import {
+  isUntouchedUnappliedDraft,
+  readCapsuleAppSummaries,
+  staleCapsuleAppUpdateAvailable,
+} from "./capsule-app.ts";
+import { capsuleIsApplied } from "../../../../core/domains/capsules/app_view.ts";
 
 function storeState(capsule: { status: string; currentStateVersionId?: string; currentStateGeneration: number }): InstalledAppSummary["state"] {
   if (!capsule.currentStateVersionId && capsule.currentStateGeneration === 0) return "installing";
@@ -65,6 +70,21 @@ function projectInstalledApp(
   };
 }
 
+/** Exclude untouched unapplied drafts so Store keeps showing "Install" instead of hijacking into Manage. */
+async function filterOutUntouchedDrafts(
+  ctx: ControlDispatchContext,
+  capsules: readonly Capsule[],
+): Promise<readonly Capsule[]> {
+  const checked = await Promise.all(
+    capsules.map(async (capsule) => {
+      if (capsuleIsApplied(capsule) || capsule.status !== "pending") return capsule;
+      const untouched = await isUntouchedUnappliedDraft(ctx.operations, capsule).catch(() => false);
+      return untouched ? undefined : capsule;
+    }),
+  );
+  return checked.filter((capsule): capsule is Capsule => capsule !== undefined);
+}
+
 /** Only used after the account list authorizes these exact Capsules. */
 export async function readAccountInstalledApps(
   ctx: ControlDispatchContext,
@@ -73,10 +93,12 @@ export async function readAccountInstalledApps(
   const getConfigs = ctx.operations.capsules.getInstallConfigsByIds;
   if (!capsules.length) return { installedApps: [], complete: true };
   if (!getConfigs) return undefined;
+  const eligible = await filterOutUntouchedDrafts(ctx, capsules);
+  if (!eligible.length) return { installedApps: [], complete: true };
   let configs: ReadonlyMap<string, InstallConfig>;
   try {
     configs = new Map((await getConfigs.call(ctx.operations.capsules, [
-      ...new Set(capsules.map((capsule) => capsule.installConfigId)),
+      ...new Set(eligible.map((capsule) => capsule.installConfigId)),
     ])).map((config) => [config.id, config]));
   } catch {
     // The entire page depends on this read. Report an outage to the caller.
@@ -85,9 +107,9 @@ export async function readAccountInstalledApps(
 
   const sourceReads = new Map<string, Promise<Source>>();
   const summaries = await readCapsuleAppSummaries(ctx,
-    capsules.filter((capsule) => configs.has(capsule.installConfigId)), Date.now(), configs);
+    eligible.filter((capsule) => configs.has(capsule.installConfigId)), Date.now(), configs);
   const byId = new Map(summaries.map((summary) => [summary.capsuleId, summary]));
-  const rows = await Promise.all(capsules.map(async (capsule) => {
+  const rows = await Promise.all(eligible.map(async (capsule) => {
     try {
       const config = configs.get(capsule.installConfigId);
       const summary = byId.get(capsule.id);
@@ -132,7 +154,7 @@ export async function readAccountInstalledApps(
     }
   }));
   const installedApps = rows.filter((app) => app !== undefined);
-  return { installedApps, complete: installedApps.length === capsules.length };
+  return { installedApps, complete: installedApps.length === eligible.length };
 }
 
 /** The caller has already enforced the ordinary Workspace read boundary. */
@@ -148,7 +170,10 @@ export async function handleWorkspaceInstalledApps(
   const visibility = await workspaceAppVisibility({
     operations: ctx.operations, session: ctx.session, capsuleIds: workspaceLive.map((capsule) => capsule.id),
   });
-  const live = workspaceLive.filter((capsule) => visibility.allows([capsule.id]));
+  const live = await filterOutUntouchedDrafts(
+    ctx,
+    workspaceLive.filter((capsule) => visibility.allows([capsule.id])),
+  );
   const configIds = [...new Set(live.map((capsule) => capsule.installConfigId))];
   // One batch read avoids per-app D1 requests. Missing or unusable configs omit
   // only their own rows and make the summary explicitly incomplete.

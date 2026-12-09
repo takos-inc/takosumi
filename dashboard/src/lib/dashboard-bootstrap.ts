@@ -47,6 +47,11 @@ export interface DashboardBootstrapResponse {
     readonly event: ActivityEvent;
     readonly workspaceHandle: string;
   }[];
+  readonly notificationsAcknowledgedAt?: string;
+  readonly liveAttention?: {
+    readonly needsAttentionApps: number;
+    readonly pendingApprovals: number;
+  };
 }
 
 export type DashboardBootstrapFailureKind = "maintenance" | "error";

@@ -62,10 +62,10 @@ export function t(
   );
 }
 
-/** Set the document title in the canonical "<page> — product" pattern. */
+/** Set the document title in the canonical "<page> | product" pattern. */
 export function setDocumentTitle(page: string): void {
   if (typeof document !== "undefined") {
-    document.title = `${page} — ${dashboardProductName()}`;
+    document.title = `${page} | ${dashboardProductName()}`;
   }
 }
 
@@ -81,7 +81,7 @@ export function intlLocale(): string {
 
 /** Absolute date+time for the active locale; falls back to the raw value. */
 export function formatDateTime(iso: string | undefined): string {
-  if (!iso) return "—";
+  if (!iso) return "-";
   const time = Date.parse(iso);
   if (Number.isNaN(time)) return iso;
   return new Intl.DateTimeFormat(INTL_LOCALE[locale()], {
@@ -93,12 +93,12 @@ export function formatDateTime(iso: string | undefined): string {
 /**
  * `formatDateTime` for epoch milliseconds. `new Date(ms).toISOString()` throws
  * a RangeError for an out-of-range value, so an unexpected server number reads
- * as "—" instead of crashing the screen.
+ * as "-" instead of crashing the screen.
  */
 export function formatEpochDateTime(ms: number | undefined): string {
-  if (ms === undefined || !Number.isFinite(ms)) return "—";
+  if (ms === undefined || !Number.isFinite(ms)) return "-";
   const date = new Date(ms);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "-";
   return formatDateTime(date.toISOString());
 }
 

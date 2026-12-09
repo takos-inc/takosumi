@@ -21,6 +21,7 @@ import type { AppAccess } from "takosumi-contract/app-access";
  */
 import {
   CAPSULE_APP_VIEW_KIND,
+  type CapsuleAppConnectionStatus,
   type CapsuleAppIncompleteSection,
   type CapsuleAppLink,
   type CapsuleAppLinkHealth,
@@ -34,6 +35,11 @@ import {
   type CapsuleAppResponse,
   type CapsuleAdoptedSourceRevision,
 } from "takosumi-contract/capsules";
+import {
+  isWorkspaceBindableOperatorConnection,
+  type ProviderConnection,
+} from "takosumi-contract/connections";
+import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import type { Capsule, InstallConfig } from "takosumi-contract/install-configs";
 import type { CapsuleRequiredInterface, Interface, InterfaceLink } from "takosumi-contract/interfaces";
 import type { Source, SourceSnapshot } from "takosumi-contract/sources";
@@ -75,9 +81,11 @@ import {
   CAPSULE_APP_LIFECYCLE_RUN_TYPES,
   capsuleIsApplied,
   deriveCapsuleAppStatus,
+  isDismissibleReadOnlyPlanFailure,
   liveCapsuleUninstall,
   reviewablePlan,
   type CapsuleAppConnectionIssue,
+  type CapsuleAppDriftDetected,
   type CapsuleAppLatestRun,
 } from "../../../../core/domains/capsules/app_view.ts";
 import { linkedAppDisplay, safeImageUrl, text } from "./app-display.ts";
@@ -184,12 +192,33 @@ function appReadInventory(operations: ControlPlaneOperations, screenScope: "work
     };
   }
   const connections = once((workspace: string) => operations.connections.listProviderConnections(workspace));
+  const operatorConnections = once(async (_key: "all"): Promise<readonly ProviderConnection[]> => {
+    const [stored, releaseOwned] = await Promise.all([
+      typeof operations.listOperatorConnections === "function"
+        ? operations.listOperatorConnections().then((page) => page.connections).catch(() => [] as readonly ProviderConnection[])
+        : Promise.resolve([] as readonly ProviderConnection[]),
+      typeof operations.connections.listReleaseOwnedBindableProviderConnections === "function"
+        ? operations.connections.listReleaseOwnedBindableProviderConnections().catch(() => [] as readonly ProviderConnection[])
+        : Promise.resolve([] as readonly ProviderConnection[]),
+    ]);
+    return [...stored, ...releaseOwned];
+  });
+  const workspaceOwner = once(async (workspaceId: string): Promise<string | undefined> => {
+    if (typeof operations.workspaces?.getWorkspace !== "function") return undefined;
+    try {
+      return (await operations.workspaces.getWorkspace(workspaceId))?.ownerUserId;
+    } catch {
+      return undefined;
+    }
+  });
   const listAppScreenFailures = screenScope === "app" ? operations.listCapsuleInterfaceMaterializationFailures : undefined;
   const screenFailures = once((key: string) => listAppScreenFailures
     ? listAppScreenFailures.call(operations, key, { limit: APP_SCREEN_FAILURE_LIMIT })
     : operations.listInterfaceMaterializationFailures(key, { limit: APP_SCREEN_FAILURE_LIMIT }));
   return {
     connections,
+    operatorConnections,
+    workspaceOwner,
     screenFailures: (capsule: Pick<Capsule, "id" | "workspaceId">) =>
       screenFailures(listAppScreenFailures ? capsule.id : capsule.workspaceId),
     ownerConnections: once(async (owner: string) => {
@@ -231,7 +260,12 @@ export async function readCapsuleAppSummaries(
   const batch = preloadedConfigs
     ? Promise.resolve({ value: preloadedConfigs, failed: false })
     : configs.getInstallConfigsByIds && capsules.length > 0
-    ? optional(async () => new Map((await configs.getInstallConfigsByIds!([...new Set(capsules.map((app) => app.installConfigId))])).map((row) => [row.id, row])))
+    ? optional(() =>
+        getInstallConfigsByIdsChunked(
+          configs.getInstallConfigsByIds!.bind(configs),
+          capsules.map((app) => app.installConfigId),
+        ),
+      )
     : undefined;
   return await Promise.all(capsules.map(async (capsule) => {
     const config = batch
@@ -252,6 +286,67 @@ export async function readCapsuleAppSummaries(
   }));
 }
 
+/** Keep SQL `IN (...)` parameter counts safely below Cloudflare D1's 100-param ceiling. */
+const D1_INSTALL_CONFIG_IN_CHUNK_SIZE = 40;
+/** Bound simultaneous per-app overview reads in live shell attention counts. */
+const LIVE_ATTENTION_CONCURRENCY = 8;
+
+async function getInstallConfigsByIdsChunked(
+  getInstallConfigsByIds: NonNullable<ControlPlaneOperations["capsules"]["getInstallConfigsByIds"]>,
+  ids: readonly string[],
+): Promise<Map<string, InstallConfig>> {
+  const unique = [...new Set(ids)];
+  const map = new Map<string, InstallConfig>();
+  for (let i = 0; i < unique.length; i += D1_INSTALL_CONFIG_IN_CHUNK_SIZE) {
+    const chunk = await getInstallConfigsByIds(unique.slice(i, i + D1_INSTALL_CONFIG_IN_CHUNK_SIZE));
+    for (const row of chunk) map.set(row.id, row);
+  }
+  return map;
+}
+
+/**
+ * Live shell badge counts derived from the caller's actual app states and
+ * pending approvals (plan runs waiting approval + incoming interface link
+ * requests), rather than guessing from historical Activity logs.
+ */
+export async function readCapsuleAppLiveAttentionCounts(
+  ctx: ControlDispatchContext,
+  capsules: readonly Capsule[],
+  now: number,
+): Promise<{ readonly needsAttentionApps: number; readonly pendingApprovals: number }> {
+  if (capsules.length === 0) return { needsAttentionApps: 0, pendingApprovals: 0 };
+  const configs = ctx.operations.capsules;
+  const inventory = appReadInventory(ctx.operations, "workspace");
+  const batch = configs.getInstallConfigsByIds
+    ? optional(() =>
+        getInstallConfigsByIdsChunked(
+          configs.getInstallConfigsByIds!.bind(configs),
+          capsules.map((app) => app.installConfigId),
+        ),
+      )
+    : undefined;
+  let needsAttentionApps = 0;
+  let pendingApprovals = 0;
+  for (let i = 0; i < capsules.length; i += LIVE_ATTENTION_CONCURRENCY) {
+    const slice = capsules.slice(i, i + LIVE_ATTENTION_CONCURRENCY);
+    await Promise.all(slice.map(async (capsule) => {
+      const config = batch
+        ? batch.then((result) => ({
+            value: result.value?.get(capsule.installConfigId),
+            failed: result.failed || !result.value?.has(capsule.installConfigId),
+          }))
+        : optional(() => configs.getInstallConfig(capsule.installConfigId));
+      const { view } = await readAppOverview(ctx, capsule, now, config, inventory);
+      if (view.state === "needs_attention") needsAttentionApps += 1;
+      pendingApprovals += view.problems.filter((problem) => problem.code === "interface_link_approval_pending").length;
+      if (view.latestRun?.status === "waiting_approval" && view.progress.review?.runId === view.latestRun.id) {
+        pendingApprovals += 1;
+      }
+    }));
+  }
+  return { needsAttentionApps, pendingApprovals };
+}
+
 /** The app page adds version history and linked-app display to the same state facts. */
 export async function readCapsuleAppView(
   ctx: ControlDispatchContext,
@@ -262,7 +357,10 @@ export async function readCapsuleAppView(
   const { operations } = ctx;
   const config = optional(() => operations.capsules.getInstallConfig(capsule.installConfigId));
   const [overview, source, adopted, installConfig] = await Promise.all([
-    readAppOverview(ctx, capsule, now, config, appReadInventory(operations, "app")),
+    readAppOverview(ctx, capsule, now, config, appReadInventory(operations, "app"), {
+      owner,
+      includeDrift: true,
+    }),
     capsule.status === "destroyed"
       ? Promise.resolve<Optional<Source>>({ failed: false })
       : optional(async () => (await operations.getSource(capsule.sourceId)).source),
@@ -286,9 +384,11 @@ export async function readCapsuleAppView(
     }),
     optional(async () => new Map(await Promise.all([...overview.linkedApps.values()].map(async (app) =>
       [app.id, await linkedAppDisplay(readInstallConfigPort, app)] as const)))),
-    readDestroyIds && needsDestroyIds
-      ? optional(() => readDestroyIds.call(operations, capsule, owner))
-      : undefined,
+    overview.destroyIds
+      ? Promise.resolve(overview.destroyIds)
+      : readDestroyIds && needsDestroyIds
+        ? optional(() => readDestroyIds.call(operations, capsule, owner))
+        : undefined,
   ]);
   if (source.failed || adopted.failed) incomplete.add("version");
   if (displays.failed) incomplete.add("links");
@@ -314,7 +414,18 @@ async function readAppOverview(
   now: number,
   config: Promise<Optional<InstallConfig>>,
   inventory: AppReadInventory,
-): Promise<{ view: Omit<CapsuleAppView, "version">; linkedApps: ReadonlyMap<string, Capsule> }> {
+  options?: { readonly owner?: AppAccess; readonly includeDrift?: boolean },
+): Promise<{
+  view: Omit<CapsuleAppView, "version">;
+  linkedApps: ReadonlyMap<string, Capsule>;
+  destroyIds?: Optional<
+    Awaited<
+      ReturnType<
+        NonNullable<ControlPlaneOperations["listCapsuleAppliedDestroyConnectionIds"]>
+      >
+    >
+  >;
+}> {
   const { operations } = ctx;
   const destroyed = capsule.status === "destroyed";
   const applied = capsuleIsApplied(capsule);
@@ -323,8 +434,8 @@ async function readAppOverview(
 
   // Facts that decide the state are required: a failed read fails the request
   // instead of answering with a state the control plane did not establish.
-  const [latestRun, coordinator, connectionIssues, admission] = destroyed
-    ? [undefined, undefined, [], { schedule: false, cancel: false }] as const
+  const [latestRun, coordinator, rawConnectionIssues, admission, untouchedDraft] = destroyed
+    ? [undefined, undefined, [], { schedule: false, cancel: false }, false] as const
     : await Promise.all([
         readLatestLifecycleRun(operations, capsule),
         // A coordinator row counts only until it creates its Plan Run (the
@@ -344,11 +455,26 @@ async function readAppOverview(
         ),
         readConnectionIssues(operations, capsule, inventory, now),
         readUninstallAdmission(operations, capsule, applied),
+        !applied && capsule.status === "pending"
+          ? isUntouchedUnappliedDraft(operations, capsule)
+          : Promise.resolve(false),
       ]);
+  const readDestroyIds = operations.listCapsuleAppliedDestroyConnectionIds;
+  const destroyIds = rawConnectionIssues.length > 0 && applied && !destroyed && readDestroyIds
+    ? await optional(() => readDestroyIds.call(operations, capsule, options?.owner))
+    : undefined;
+  const requiredConnectionIds = destroyIds?.value?.requiredConnectionIds;
+  const requiredSet = requiredConnectionIds ? new Set(requiredConnectionIds) : undefined;
+  const connectionIssues: readonly CapsuleAppConnectionIssue[] = requiredSet
+    ? rawConnectionIssues.map((issue) => ({
+        ...issue,
+        required: issue.connectionId !== undefined && requiredSet.has(issue.connectionId),
+      }))
+    : rawConnectionIssues;
   const preparation = coordinatorPreparation(coordinator, ctx.session.subject, now);
   const revisionPreparing = preparation.preparing;
 
-  const [installConfig, screens, screenFailure] = await Promise.all([
+  const [installConfig, screens, screenFailure, dismissedPlan, driftDetected] = await Promise.all([
     config,
     managed &&
       (capsule.status === "active" || capsule.status === "stale")
@@ -361,6 +487,18 @@ async function readAppOverview(
       ? optional(() => readScreenFailure(inventory, capsule))
       : Promise.resolve<Optional<ScreenFailureRead>>({
           value: { complete: true },
+          failed: false,
+        }),
+    isDismissibleReadOnlyPlanFailure(capsule, latestRun) && ctx.store.getDismissedCapsulePlan
+      ? optional(() => ctx.store.getDismissedCapsulePlan!(capsule.id))
+      : Promise.resolve<Optional<{ readonly runId: string } | undefined>>({
+          value: undefined,
+          failed: false,
+        }),
+    options?.includeDrift && managed && (capsule.status === "active" || capsule.status === "stale")
+      ? optional(() => readDriftDetected(operations, capsule, latestRun))
+      : Promise.resolve<Optional<CapsuleAppDriftDetected | undefined>>({
+          value: undefined,
           failed: false,
         }),
   ]);
@@ -383,7 +521,7 @@ async function readAppOverview(
   // presenting it as an owner review that would hide uninstall recovery.
   const finalizerPlan = capsule.status === "uninstalled" && latestRun?.type === "destroy_plan" &&
     latestRun.id === capsule.uninstall?.destroyPlanRunId;
-  const review = finalizerPlan ? undefined : reviewablePlan(latestRun);
+  const review = finalizerPlan ? undefined : reviewablePlan(latestRun, applied);
   const guard = latestRun?.applyExpected;
   const changedReviewBase = review?.type === "plan" && guard?.planId === review.id &&
     guard.capsuleId === capsule.id && guard.currentStateVersionId !== undefined &&
@@ -414,6 +552,9 @@ async function readAppOverview(
     }),
     ...(failure ? { screenFailure: failure } : {}),
     ...(screens.failed ? {} : { screenCount: screenList.length }),
+    ...(dismissedPlan.value?.runId ? { dismissedPlanRunId: dismissedPlan.value.runId } : {}),
+    ...(untouchedDraft ? { untouchedDraft: true } : {}),
+    ...(driftDetected.value ? { driftDetected: driftDetected.value } : {}),
     uninstallCancellable: admission.cancel,
     now,
   });
@@ -461,7 +602,11 @@ async function readAppOverview(
     ...(incomplete.size > 0 ? { incomplete: [...incomplete].sort() } : {}),
     observedAt: new Date(now).toISOString(),
   };
-  return { view, linkedApps: links.value?.apps ?? new Map() };
+  return {
+    view,
+    linkedApps: links.value?.apps ?? new Map(),
+    ...(destroyIds ? { destroyIds } : {}),
+  };
 }
 
 // --- app links -----------------------------------------------------------------
@@ -687,6 +832,70 @@ export function coordinatorPreparation(
   };
 }
 
+/**
+ * True only for untouched unapplied drafts: never applied, still `pending`,
+ * and ZERO mutation runs (`apply` / `destroy_apply` / `restore`) ever started
+ * (which also guarantees `runtimeSafety === undefined`).
+ */
+export async function isUntouchedUnappliedDraft(
+  operations: ControlPlaneOperations,
+  capsule: Pick<Capsule, "id" | "workspaceId" | "status" | "currentStateVersionId" | "currentStateGeneration">,
+): Promise<boolean> {
+  if (capsuleIsApplied(capsule) || capsule.status !== "pending") return false;
+  if (typeof operations.listCapsuleRunsPage !== "function") return false;
+  const page = await operations.listCapsuleRunsPage.call(operations, capsule.id, {
+    workspaceId: capsule.workspaceId,
+    limit: 1,
+    types: ["apply", "destroy_apply", "restore"],
+  });
+  return page.runs.length === 0;
+}
+
+async function readDriftDetected(
+  operations: ControlPlaneOperations,
+  capsule: Capsule,
+  latestRun: CapsuleAppLatestRun | undefined,
+): Promise<CapsuleAppDriftDetected | undefined> {
+  if (typeof operations.listCapsuleRunsPage !== "function") return undefined;
+  const page = await operations.listCapsuleRunsPage.call(operations, capsule.id, {
+    workspaceId: capsule.workspaceId,
+    limit: 1,
+    types: ["drift_check"],
+  });
+  const driftRun = page.runs[0];
+  if (!driftRun || driftRun.status !== "succeeded" || !driftRun.summary) return undefined;
+  const add = driftRun.summary.add ?? 0;
+  const change = driftRun.summary.change ?? 0;
+  const destroy = driftRun.summary.destroy ?? 0;
+  if (add + change + destroy <= 0) return undefined;
+  const driftAt = Date.parse(driftRun.finishedAt ?? driftRun.createdAt);
+  if (
+    latestRun &&
+    (latestRun.type === "apply" || latestRun.type === "restore") &&
+    latestRun.status === "succeeded"
+  ) {
+    const latestAt = Date.parse(latestRun.finishedAt ?? latestRun.createdAt);
+    if (Number.isFinite(latestAt) && Number.isFinite(driftAt) && latestAt >= driftAt) {
+      return undefined;
+    }
+  }
+  if (typeof operations.getPlanRun === "function" && capsule.currentStateVersionId !== undefined) {
+    try {
+      const { planRun } = await operations.getPlanRun(driftRun.id);
+      if (
+        planRun.capsuleId === capsule.id &&
+        planRun.capsuleCurrentStateVersionId !== undefined &&
+        planRun.capsuleCurrentStateVersionId !== capsule.currentStateVersionId
+      ) {
+        return undefined;
+      }
+    } catch {
+      // Keep drift visibility if plan detail lookup fails.
+    }
+  }
+  return { runId: driftRun.id, summary: { add, change, destroy } };
+}
+
 async function readLatestLifecycleRun(
   operations: ControlPlaneOperations,
   capsule: Capsule,
@@ -706,6 +915,7 @@ async function readLatestLifecycleRun(
     ...(run.origin ? { origin: run.origin } : {}),
     ...(run.planRunId ? { planRunId: run.planRunId } : {}),
     ...(run.policyStatus ? { policyStatus: run.policyStatus } : {}),
+    ...(run.summary ? { summary: run.summary } : {}),
     ...(run.applyExpected ? { applyExpected: run.applyExpected } : {}),
   };
 }
@@ -772,9 +982,19 @@ function runSummary(run: Run | CapsuleAppRunSummary): CapsuleAppRunSummary {
   };
 }
 
+function isSourceGitConnection(connection: ProviderConnection): boolean {
+  return (
+    connection.kind === "source_git_https_token" ||
+    connection.kind === "source_git_ssh_key"
+  );
+}
+
 /**
  * Bindings whose ProviderConnection is missing from the connections this
- * Workspace can bind, or is no longer usable.
+ * app can bind, or is no longer usable. Mirrors runtime `#resolveBinding` so
+ * DB-stored `scope: "operator"` and pre-backfill personal connections do not
+ * false-alarm, while `pending`, wrong-owner, post-transfer, and mismatched
+ * connections are caught accurately.
  */
 async function readConnectionIssues(
   operations: ControlPlaneOperations,
@@ -788,16 +1008,24 @@ async function readConnectionIssues(
   );
   const bindings = bindingSet?.bindings ?? [];
   if (bindings.length === 0) return [];
-  const connections = new Map((await inventory.connections(capsule.workspaceId)).map((connection) => [connection.id, connection]));
+  const [workspaceConnections, operatorConnections, ownership] = await Promise.all([
+    inventory.connections(capsule.workspaceId),
+    inventory.operatorConnections("all"),
+    operations.appOwnership?.getOwnership(capsule.id) ?? Promise.resolve(undefined),
+  ]);
+  const byId = new Map<string, ProviderConnection>();
+  for (const connection of operatorConnections) byId.set(connection.id, connection);
+  for (const connection of workspaceConnections) byId.set(connection.id, connection);
   // The Workspace list intentionally excludes personal connections. Resolve
-  // the owner from the canonical ownership ledger, never the legacy Capsule
-  // projection, then include that account's own connection inventory.
-  const ownership = await operations.appOwnership?.getOwnership(capsule.id);
-  const owner = ownership?.ownerAccountId;
-  if (owner) {
-    for (const connection of await inventory.ownerConnections(owner)) connections.set(connection.id, connection);
+  // the owner from the canonical ownership ledger first, falling back to the
+  // pre-backfill Workspace owner just like `#resolveBinding`.
+  const effectiveOwner =
+    ownership?.ownerAccountId ?? (await inventory.workspaceOwner(capsule.workspaceId));
+  if (effectiveOwner) {
+    for (const connection of await inventory.ownerConnections(effectiveOwner)) {
+      byId.set(connection.id, connection);
+    }
   }
-  const byId = connections;
   const issues: CapsuleAppConnectionIssue[] = [];
   const seen = new Set<string>();
   for (const binding of bindings) {
@@ -805,13 +1033,50 @@ async function readConnectionIssues(
     if (seen.has(key)) continue;
     seen.add(key);
     const connection = byId.get(binding.connectionId);
-    const recorded = connection?.status ?? "missing";
-    // The key can age out before a credential check updates its stored status.
-    const status = recorded === "missing" || recorded === "revoked" || recorded === "expired" || recorded === "error"
-      ? recorded
-      : connection?.expiresAt !== undefined && Date.parse(connection.expiresAt) <= now
-        ? "expired"
-        : undefined;
+    let status: CapsuleAppConnectionStatus | undefined;
+    if (!connection) {
+      status = "missing";
+    } else if (
+      isSourceGitConnection(connection) ||
+      !sameProviderSource(binding.provider, connection.providerSource)
+    ) {
+      status = "missing";
+    } else if (
+      connection.scope === "personal" ||
+      (ownership !== undefined && connection.scope !== "operator")
+    ) {
+      if (!effectiveOwner || connection.ownerAccountId !== effectiveOwner) {
+        status = "missing";
+      }
+    } else if (
+      connection.scope === "workspace" &&
+      connection.workspaceId !== capsule.workspaceId &&
+      ownership === undefined
+    ) {
+      status = "missing";
+    }
+    if (!status && connection) {
+      const recorded = connection.status;
+      if (
+        recorded === "revoked" ||
+        recorded === "expired" ||
+        recorded === "error" ||
+        recorded === "pending"
+      ) {
+        status = recorded;
+      } else if (
+        connection.expiresAt !== undefined &&
+        Date.parse(connection.expiresAt) <= now
+      ) {
+        // The key can age out before a credential check updates its stored status.
+        status = "expired";
+      } else if (
+        connection.scope === "operator" &&
+        !isWorkspaceBindableOperatorConnection(connection)
+      ) {
+        status = "missing";
+      }
+    }
     if (status) {
       issues.push({
         provider: binding.provider,

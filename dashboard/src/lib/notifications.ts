@@ -11,9 +11,9 @@
  */
 import { createSignal, untrack } from "solid-js";
 import {
+  acknowledgeNotificationsOnServer,
   type ActivityEvent,
   listActivity,
-  type Workspace,
 } from "./control-api.ts";
 import { clearDashboardBootstrapCache, fetchDashboardBootstrap } from "./dashboard-bootstrap.ts";
 
@@ -70,14 +70,16 @@ const APP_REMOVED_ACTIONS: ReadonlySet<string> = new Set([
   "run.destroyed",
 ]);
 
-/** Failures a later successful apply of the same app replaces. A failed
+/** Failures a later successful apply or restore of the same app replaces. A failed
  * removal (destroy plan or destroy apply) is not replaced by an apply. */
 function appliedRunSettles(event: ActivityEvent): boolean {
   const metadata = event.metadata ?? {};
   switch (event.action) {
     case "run.failed":
       return (
-        metadata.operation !== "destroy" && metadata.phase !== "destroy_apply"
+        metadata.operation !== "destroy" &&
+        metadata.phase !== "destroy_apply" &&
+        metadata.phase !== "destroy_plan"
       );
     case "capsule.drift_detected":
     case "resource.drift_detected":
@@ -89,24 +91,80 @@ function appliedRunSettles(event: ActivityEvent): boolean {
   }
 }
 
+const NON_DISMISSIBLE_PLAN_ERROR_CODES: ReadonlySet<string> = new Set([
+  "runner_mutation_indeterminate",
+  "apply_output_projection_failed",
+  "capsule_lifecycle_action_failed",
+]);
+
+/** Failures a later succeeded plan or explicit plan dismissal settles (read-only plan failures only). */
+function planEventSettles(event: ActivityEvent, allowDestroyPlan: boolean): boolean {
+  const metadata = event.metadata ?? {};
+  if (
+    typeof metadata.errorCode === "string" &&
+    NON_DISMISSIBLE_PLAN_ERROR_CODES.has(metadata.errorCode)
+  ) {
+    return false;
+  }
+  if (event.action === "capsule.auto_update_failed") return true;
+  if (event.action !== "run.failed") return false;
+  const phase = metadata.phase ?? metadata.runType;
+  if (phase === "apply" || phase === "destroy_apply" || phase === "restore") return false;
+  if (phase === "destroy_plan" || metadata.operation === "destroy") {
+    return allowDestroyPlan;
+  }
+  return phase === "plan" || metadata.policyStatus === "deny" || metadata.errorCode === "policy_denied";
+}
+
+function isRemovalFailure(event: ActivityEvent): boolean {
+  if (event.action === "capsule.uninstall_blocked") return true;
+  if (event.action !== "run.failed") return false;
+  const metadata = event.metadata ?? {};
+  return (
+    metadata.operation === "destroy" ||
+    metadata.phase === "destroy_plan" ||
+    metadata.phase === "destroy_apply" ||
+    metadata.runType === "destroy_plan" ||
+    metadata.runType === "destroy_apply"
+  );
+}
+
+function isSuppressedConnectionRevocation(
+  event: ActivityEvent,
+  currentSubject: string | undefined,
+): boolean {
+  if (event.action !== "connection.revoked") return false;
+  if (event.actorId === "dashboard-session") return true;
+  if (currentSubject && event.actorId === currentSubject) return true;
+  const metadata = event.metadata ?? {};
+  if (metadata.unused === true || metadata.affectedCapsuleCount === 0) return true;
+  // Standalone connection revocations without an affected app are suppressed;
+  // any affected app surfaces `connection_unavailable` directly on its own state.
+  return eventAppKey(event) === undefined;
+}
+
 /**
  * The failures in a feed that still need someone to act, as a set of the
  * feed's own events.
  *
  * A failure stops needing attention once later Activity of the same app
- * settles it: the app was removed (uninstalled, discarded or destroyed — the
- * event is about an app that no longer exists), a later successful apply
- * replaced a failed review, apply, drift or auto-update, or the owner
- * cancelled an uninstall that had stopped. Settled failures stay in the feed
- * as history; they only stop counting as 要対応. Only events in the feed are
- * consulted: a feed is the newest N events, so any later event of an app whose
- * failure is shown is in the same feed.
+ * settles it: the app was removed (uninstalled, discarded or destroyed), a
+ * later successful apply or restore replaced a failed review/apply/drift, a
+ * succeeded or dismissed read-only plan settled an earlier plan failure,
+ * screen materialization completed, drift cleared, or the owner cancelled an
+ * uninstall. Self-deleted or unused `connection.revoked` events are suppressed.
  */
 export function attentionEvents(
   entries: readonly FeedEntry[] | undefined,
+  options?: { readonly currentSubject?: string },
 ): ReadonlySet<ActivityEvent> {
+  const subject = options?.currentSubject ?? currentNotificationSubject;
   const removed = new Set<string>();
   const lastApplied = new Map<string, number>();
+  const lastPlanSucceeded = new Map<string, number>();
+  const lastPlanDismissed = new Map<string, number>();
+  const lastMaterialized = new Map<string, number>();
+  const lastDriftCleared = new Map<string, number>();
   const lastUninstallCancelled = new Map<string, number>();
   const latest = (times: Map<string, number>, key: string, at: number) => {
     if (at > (times.get(key) ?? Number.NEGATIVE_INFINITY)) times.set(key, at);
@@ -114,22 +172,57 @@ export function attentionEvents(
   for (const { event } of entries ?? []) {
     const key = eventAppKey(event);
     if (!key) continue;
+    const at = eventTime(event);
     if (APP_REMOVED_ACTIONS.has(event.action)) removed.add(key);
-    else if (event.action === "run.applied") latest(lastApplied, key, eventTime(event));
-    else if (event.action === "capsule.uninstall_cancelled") {
-      latest(lastUninstallCancelled, key, eventTime(event));
+    else if (event.action === "run.applied" || event.action === "restore.succeeded") {
+      latest(lastApplied, key, at);
+    } else if (event.action === "run.plan_succeeded") {
+      latest(lastPlanSucceeded, key, at);
+    } else if (event.action === "run.plan_dismissed") {
+      latest(lastPlanDismissed, key, at);
+    } else if (event.action === "interface_materialization.completed") {
+      latest(lastMaterialized, key, at);
+    } else if (event.action === "capsule.drift_cleared") {
+      latest(lastDriftCleared, key, at);
+    } else if (event.action === "capsule.uninstall_cancelled") {
+      latest(lastUninstallCancelled, key, at);
     }
   }
   const open = new Set<ActivityEvent>();
   for (const { event } of entries ?? []) {
     if (!isFailureAction(event.action)) continue;
+    if (isSuppressedConnectionRevocation(event, subject)) continue;
     const key = eventAppKey(event);
     if (key) {
       if (removed.has(key)) continue;
       const at = eventTime(event);
       if (appliedRunSettles(event) && (lastApplied.get(key) ?? Number.NEGATIVE_INFINITY) > at) continue;
       if (
-        event.action === "capsule.uninstall_blocked" &&
+        planEventSettles(event, false) &&
+        (lastPlanSucceeded.get(key) ?? Number.NEGATIVE_INFINITY) > at
+      ) {
+        continue;
+      }
+      if (
+        planEventSettles(event, true) &&
+        (lastPlanDismissed.get(key) ?? Number.NEGATIVE_INFINITY) > at
+      ) {
+        continue;
+      }
+      if (
+        event.action === "interface_materialization.dead_lettered" &&
+        (lastMaterialized.get(key) ?? Number.NEGATIVE_INFINITY) > at
+      ) {
+        continue;
+      }
+      if (
+        (event.action === "capsule.drift_detected" || event.action === "resource.drift_detected") &&
+        (lastDriftCleared.get(key) ?? Number.NEGATIVE_INFINITY) > at
+      ) {
+        continue;
+      }
+      if (
+        isRemovalFailure(event) &&
         (lastUninstallCancelled.get(key) ?? Number.NEGATIVE_INFINITY) > at
       ) {
         continue;
@@ -186,11 +279,46 @@ export function shareHomeNotificationRefresh(sessionRefresh: Promise<unknown>): 
   void request.catch(() => undefined);
 }
 
-export function primeHomeNotificationFeed(entries: readonly FeedEntry[]): void {
+export interface LiveAttentionSummary {
+  readonly needsAttentionApps: number;
+  readonly pendingApprovals: number;
+}
+
+const [liveAttention, setLiveAttention] = createSignal<LiveAttentionSummary | undefined>(undefined);
+
+/** Live TopBar badge count from actual needs_attention apps + pending approvals. */
+export function liveAttentionBadgeCount(): number | undefined {
+  const current = liveAttention();
+  return current ? current.needsAttentionApps + current.pendingApprovals : undefined;
+}
+
+/** Update the live needs_attention app count immediately when Home loads apps. */
+export function syncLiveNeedsAttentionAppsCount(needsAttentionApps: number): void {
+  const count = Math.max(0, needsAttentionApps);
+  const previous = untrack(liveAttention);
+  // When the server did not provide `liveAttention` (older hosts or minimal mocks)
+  // and Home reports 0 apps needing attention, keep `liveAttention` undefined so
+  // TopBar preserves its legacy `attentionCount` fallback.
+  if (previous === undefined && count === 0) return;
+  setLiveAttention({
+    needsAttentionApps: count,
+    pendingApprovals: previous?.pendingApprovals ?? 0,
+  });
+}
+
+export function primeHomeNotificationFeed(
+  entries: readonly FeedEntry[],
+  meta?: {
+    readonly acknowledgedAt?: string;
+    readonly liveAttention?: LiveAttentionSummary;
+  },
+): void {
   if (requestedSharedFeedScope !== "") return;
   sharedFeedFetchedAt = Date.now();
   sharedFeedScope = "";
   setSharedFeed(entries.slice(0, NOTIF_FEED_LIMIT));
+  if (meta?.acknowledgedAt) syncServerNotificationAcknowledgedAt(meta.acknowledgedAt);
+  if (meta?.liveAttention) setLiveAttention(meta.liveAttention);
 }
 
 /** Discard the previous session's snapshots and fence its pending reads. */
@@ -198,6 +326,9 @@ export function clearNotificationFeeds(): void {
   notificationEpoch++;
   clearDashboardBootstrapCache();
   setSharedFeed(undefined);
+  setLiveAttention(undefined);
+  currentNotificationSubject = undefined;
+  serverAcknowledgedAt = 0;
   sharedFeedFetchedAt = 0;
   sharedFeedScope = "";
   requestedSharedFeedScope = "";
@@ -206,6 +337,7 @@ export function clearNotificationFeeds(): void {
   setWorkspaceFeedSnapshot(undefined);
   requestedWorkspaceId = "";
   workspaceFeedInflight.clear();
+  notifyAcknowledged();
 }
 
 /** Reactive last-loaded cross-Workspace feed (`undefined` before first load). */
@@ -243,40 +375,126 @@ export function attentionCount(
 
 const ACK_STORAGE_KEY = "takosumi.notifications.acknowledgedAt";
 const [acknowledgedVersion, setAcknowledgedVersion] = createSignal(0);
+let currentNotificationSubject: string | undefined;
+let serverAcknowledgedAt = 0;
+let storageListenerInstalled = false;
+
+function ackStorageKey(): string {
+  return currentNotificationSubject
+    ? `${ACK_STORAGE_KEY}:${currentNotificationSubject}`
+    : ACK_STORAGE_KEY;
+}
+
+function ensureStorageListener(): void {
+  if (storageListenerInstalled) return;
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  storageListenerInstalled = true;
+  window.addEventListener("storage", (event) => {
+    if (event.key === null || event.key === ackStorageKey() || event.key === ACK_STORAGE_KEY) {
+      notifyAcknowledged();
+    }
+  });
+}
+
+/** Scope the local acknowledgement watermark to the signed-in account subject. */
+export function setNotificationSubject(subject: string | undefined): void {
+  const normalized = subject?.trim() || undefined;
+  if (currentNotificationSubject === normalized) return;
+  currentNotificationSubject = normalized;
+  serverAcknowledgedAt = 0;
+  notifyAcknowledged();
+}
+
+/** Merge a server-persisted acknowledgement watermark monotonically. */
+export function syncServerNotificationAcknowledgedAt(iso: string | undefined): void {
+  if (!iso) return;
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return;
+  let changed = false;
+  if (parsed > serverAcknowledgedAt) {
+    serverAcknowledgedAt = parsed;
+    changed = true;
+  }
+  if (typeof localStorage !== "undefined") {
+    try {
+      const key = ackStorageKey();
+      const existing = localStorage.getItem(key);
+      const existingMs = existing ? Date.parse(existing) : Number.NaN;
+      if (!Number.isFinite(existingMs) || parsed > existingMs) {
+        localStorage.setItem(key, new Date(parsed).toISOString());
+        changed = true;
+      }
+    } catch {
+      // Ignore restricted storage environments; in-memory server watermark still applies.
+    }
+  }
+  if (changed) notifyAcknowledged();
+}
 
 /**
  * Read the "everything up to here has been seen" mark.
  *
- * Without it the bell badge could never be cleared: it counted every failure in
- * the last 50 activity events, so one failed deploy kept the badge red for days
- * — long enough that users learn to ignore it and miss the next real failure.
+ * Scoped per account subject in `localStorage` and merged monotonically with
+ * the server-persisted watermark so clearing notifications persists across
+ * tabs and devices without leaking between accounts.
  */
 export function readAcknowledgedAt(): number {
+  ensureStorageListener();
   void acknowledgedVersion();
-  if (typeof localStorage === "undefined") return 0;
-  const raw = localStorage.getItem(ACK_STORAGE_KEY);
-  const value = raw ? Date.parse(raw) : Number.NaN;
-  return Number.isFinite(value) ? value : 0;
+  let localMs = 0;
+  if (typeof localStorage !== "undefined") {
+    try {
+      const raw = localStorage.getItem(ackStorageKey());
+      const value = raw ? Date.parse(raw) : Number.NaN;
+      if (Number.isFinite(value)) localMs = value;
+    } catch {
+      // Storage unavailable.
+    }
+  }
+  return Math.max(serverAcknowledgedAt, localMs);
 }
 
-function isAcknowledged(entry: FeedEntry, seenBefore: number): boolean {
+export function isNotificationAcknowledged(entry: FeedEntry, seenBefore: number): boolean {
   if (seenBefore === 0) return false;
   const at = Date.parse(entry.event.createdAt);
   return Number.isFinite(at) && at <= seenBefore;
 }
 
-/** Mark every currently-known event as seen. */
+function isAcknowledged(entry: FeedEntry, seenBefore: number): boolean {
+  return isNotificationAcknowledged(entry, seenBefore);
+}
+
+/** Mark every currently-known event as seen (locally + persisted on server). */
 export function acknowledgeNotifications(
   entries: readonly FeedEntry[] | undefined,
 ): void {
-  if (typeof localStorage === "undefined") return;
   const newest = (entries ?? []).reduce((max, entry) => {
     const at = Date.parse(entry.event.createdAt);
     return Number.isFinite(at) && at > max ? at : max;
   }, 0);
-  const mark = newest > 0 ? newest : Date.now();
-  localStorage.setItem(ACK_STORAGE_KEY, new Date(mark).toISOString());
+  const currentMark = readAcknowledgedAt();
+  const mark = Math.max(currentMark, newest > 0 ? newest : Date.now());
+  const iso = new Date(mark).toISOString();
+  let storedLocally = false;
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(ackStorageKey(), iso);
+      storedLocally = true;
+    } catch {
+      // Ignore storage failures; server persistence and in-memory state still update.
+    }
+  }
+  if (currentNotificationSubject || !storedLocally) {
+    serverAcknowledgedAt = mark;
+  }
   notifyAcknowledged();
+  if (currentNotificationSubject && typeof fetch === "function") {
+    void acknowledgeNotificationsOnServer(iso)
+      .then((saved) => {
+        if (saved?.acknowledgedAt) syncServerNotificationAcknowledgedAt(saved.acknowledgedAt);
+      })
+      .catch(() => undefined);
+  }
 }
 
 const ackListeners = new Set<() => void>();
@@ -331,6 +549,15 @@ export async function refreshNotificationFeed(
       sharedFeedFetchedAt = Date.now();
       sharedFeedScope = scope;
       setSharedFeed(entries);
+      if (bootstrap.session?.subject) {
+        setNotificationSubject(bootstrap.session.subject);
+      }
+      if (bootstrap.notificationsAcknowledgedAt) {
+        syncServerNotificationAcknowledgedAt(bootstrap.notificationsAcknowledgedAt);
+      }
+      if (bootstrap.liveAttention) {
+        setLiveAttention(bootstrap.liveAttention);
+      }
     }
     return entries;
   })().finally(() => {

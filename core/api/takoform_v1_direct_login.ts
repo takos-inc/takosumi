@@ -64,6 +64,17 @@ export interface TakoformV1PresetHost {
   readonly endpoint: string;
   readonly defaultAllowanceLimit?: string;
   readonly defaultAllowanceWindow?: TakoformV1AllowanceWindow;
+  /**
+   * When true, authenticated personal sessions that do not yet have a
+   * connection to this preset endpoint (and have not dismissed it) can
+   * auto-connect via federated login (`POST /takoform/v1/login/federated`).
+   */
+  readonly autoConnect?: boolean;
+  /**
+   * Optional HTTPS `aud` claim override for federated auto-connect JWT
+   * assertions. Defaults to `endpoint` when omitted.
+   */
+  readonly federatedAudience?: string;
 }
 
 export interface TakoformV1DirectLoginDescriptor {
@@ -121,6 +132,11 @@ export type TakoformV1DirectLoginPollResult =
 
 export interface TakoformV1DirectLoginService {
   descriptor(): TakoformV1DirectLoginDescriptor;
+  /**
+   * Server-side operator presets configured with `autoConnect: true`.
+   * Not exposed in public `descriptor()` payloads.
+   */
+  autoConnectPresets?(): readonly TakoformV1PresetHost[];
   start(
     input: TakoformV1DirectLoginStartInput,
   ): Promise<TakoformV1DirectLoginStartResponse>;
@@ -455,6 +471,51 @@ export function validateTakoformV1Origin(raw: string): string {
   return url.origin;
 }
 
+function validateHttpsFederatedAudience(raw: unknown, label: string): string {
+  if (typeof raw !== "string") {
+    throw new TypeError(`${label} must be a string`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512 || /[\s\0]/u.test(trimmed)) {
+    throw new TypeError(`${label} must be a valid public HTTPS URL`);
+  }
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new TypeError(`${label} must be a valid public HTTPS URL`);
+  }
+  if (url.protocol !== "https:") {
+    throw new TypeError(`${label} must use HTTPS`);
+  }
+  if (url.username || url.password) {
+    throw new TypeError(`${label} must not include credentials`);
+  }
+  if (url.hash) {
+    throw new TypeError(`${label} must not include a fragment`);
+  }
+  const host = url.hostname.toLowerCase();
+  if (
+    host.length === 0 ||
+    host.endsWith(".") ||
+    isDisallowedInternalHostname(host)
+  ) {
+    throw new TypeError(`${label} must be a public HTTPS host`);
+  }
+  try {
+    assertHostNotBlocked(host, label);
+  } catch (error) {
+    if (error instanceof BlockedHostError) {
+      throw new TypeError(`${label} must be a public HTTPS host`);
+    }
+    throw error;
+  }
+  if ((url.pathname === "" || url.pathname === "/") && !url.search) {
+    return url.origin;
+  }
+  return url.toString();
+}
+
 function isDisallowedInternalHostname(hostname: string): boolean {
   return (
     !hostname.includes(".") ||
@@ -564,6 +625,22 @@ export function parseTakoformV1PresetHosts(
       }
       defaultAllowanceWindow = entry.defaultAllowanceWindow;
     }
+    let autoConnect: boolean | undefined;
+    if (entry.autoConnect !== undefined) {
+      if (typeof entry.autoConnect !== "boolean") {
+        throw new TypeError(
+          `${TAKOFORM_V1_PRESET_HOSTS_ENV} preset ${id} autoConnect must be a boolean`,
+        );
+      }
+      autoConnect = entry.autoConnect;
+    }
+    let federatedAudience: string | undefined;
+    if (entry.federatedAudience !== undefined) {
+      federatedAudience = validateHttpsFederatedAudience(
+        entry.federatedAudience,
+        `${TAKOFORM_V1_PRESET_HOSTS_ENV} preset ${id} federatedAudience`,
+      );
+    }
     seenIds.add(id);
     presets.push({
       id,
@@ -576,6 +653,8 @@ export function parseTakoformV1PresetHosts(
       ...(defaultAllowanceWindow !== undefined
         ? { defaultAllowanceWindow }
         : {}),
+      ...(autoConnect !== undefined ? { autoConnect } : {}),
+      ...(federatedAudience !== undefined ? { federatedAudience } : {}),
     });
   }
   return presets;
@@ -719,11 +798,28 @@ export function createTakoformV1DirectLoginService(
         recipeId: mapping.recipe.id,
         authMode: TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
         providerSources: [...mapping.providerSources],
-        presets: presets.map((preset) => ({
+        presets: presets.map(
+          ({
+            autoConnect: _autoConnect,
+            federatedAudience: _federatedAudience,
+            ...publicPreset
+          }) => ({
+            ...publicPreset,
+            ...(publicPreset.labels
+              ? { labels: { ...publicPreset.labels } }
+              : {}),
+          }),
+        ),
+      };
+    },
+
+    autoConnectPresets(): readonly TakoformV1PresetHost[] {
+      return presets
+        .filter((preset) => preset.autoConnect === true)
+        .map((preset) => ({
           ...preset,
           ...(preset.labels ? { labels: { ...preset.labels } } : {}),
-        })),
-      };
+        }));
     },
 
     async start(

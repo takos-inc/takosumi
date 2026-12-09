@@ -20,6 +20,7 @@ export function homeAppOpens(app: HomeLauncherApp): boolean {
   return (
     app.surfaces.length > 0 &&
     app.state !== "installing" &&
+    app.state !== "needs_attention" &&
     app.state !== "uninstalling" &&
     app.state !== "stopped"
   );

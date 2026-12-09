@@ -628,7 +628,7 @@ export function InstallScreen(props: {
             >
               <option value="" disabled selected={selectedValue() === ""}>{t("installStore.interfaces.choose")}</option>
               <For each={requirement().candidates}>
-                {(candidate) => <option value={candidate.id} selected={selectedValue() === candidate.id}>{candidate.capsuleName} — {candidate.name}</option>}
+                {(candidate) => <option value={candidate.id} selected={selectedValue() === candidate.id}>{candidate.capsuleName} ({candidate.name})</option>}
               </For>
               <option value="later" selected={selectedValue() === "later"}>{t("installStore.interfaces.later")}</option>
             </Select>
