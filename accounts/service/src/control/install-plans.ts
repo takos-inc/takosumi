@@ -1384,8 +1384,12 @@ async function runTransientCreation(
   try {
     outcome = await createCapsule(claimed, ctx, variables);
   } catch (error) {
+    const permanentControllerDiagnostic =
+      permanentInstallControllerDiagnostic(error);
     outcome = error instanceof PermanentInstallPlanError
       ? failedPlan(claimed, error.diagnostic)
+      : permanentControllerDiagnostic
+        ? failedPlan(claimed, permanentControllerDiagnostic)
       // The outcome of the atomic creation is unknown. The values are gone
       // with this request, so the next attempt must bring them again; a
       // committed Capsule is adopted by its deterministic id first.
@@ -4050,7 +4054,7 @@ function permanentInstallControllerDiagnostic(
       return {
         code: reason,
         message:
-          error instanceof Error && error.message.trim()
+          error instanceof OpenTofuControllerError && error.message.trim()
             ? error.message.trim()
             : reason,
       };

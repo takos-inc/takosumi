@@ -467,6 +467,7 @@ describe("words", () => {
     expect(attemptProblemKey("something_new")).toBe("installStore.problem.generic");
     expect(attemptProblemKey(undefined)).toBe("installStore.problem.generic");
     expect(attemptProblemKey("capsule_name_conflict")).toBe("installStore.problem.nameTaken");
+    expect(attemptProblemKey("run_quota_concurrency_exceeded")).toBe("controlError.runQuotaConcurrency");
     expect(attemptProblemKey("run_quota_daily_exceeded")).toBe("controlError.runQuotaDaily");
     expect(attemptProblemKey("run_quota_monthly_exceeded")).toBe("controlError.runQuotaMonthly");
     expect(attemptProblemKey("free_quota_capsules_exceeded")).toBe("controlError.freeQuotaCapsules");
