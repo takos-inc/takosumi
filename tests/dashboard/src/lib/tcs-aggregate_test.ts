@@ -86,11 +86,13 @@ describe("tcs aggregate", () => {
     const [server] = SERVERS;
     prefetchDefaultTcsPage(server!.base);
     expect(requests).toEqual([
-      { url: "https://a.test/tcs/v2/listings?sort=updated&limit=24", credentials: "omit" },
+      { url: "https://a.test/tcs/v2/listings?sort=recommended&limit=24", credentials: "omit" },
     ]);
-    const initial = initTcsState([server!], { sort: "updated", locale: "ja" });
+    const initial = initTcsState([server!], { sort: "recommended", locale: "ja" });
     const first = await loadMoreTcs(initial);
     expect(first.items.map((item) => item.id)).toEqual(["welcome"]);
+    expect(first.items[0]?.serverRank).toBe(0);
+    expect(first.items[0]?.serverRecommended).toBe(true);
     expect(requests).toHaveLength(1);
     await loadMoreTcs(first);
     expect(requests.at(-1)?.url).toEndWith("&cursor=second");
@@ -103,9 +105,60 @@ describe("tcs aggregate", () => {
     stub(() => ++calls === 1 ? json({}, 503) : json({ items: [W("recovered")] }));
     const [server] = SERVERS;
     prefetchDefaultTcsPage(server!.base);
-    const result = await loadMoreTcs(initTcsState([server!], { sort: "updated", locale: "ja" }));
+    const result = await loadMoreTcs(initTcsState([server!], { sort: "recommended", locale: "ja" }));
     expect(result.items.map((item) => item.id)).toEqual(["recovered"]);
     expect(calls).toBe(2);
+  });
+
+  test("preserves server recommended rank across pages and remembers 400 fallback per server", async () => {
+    const seenUrls: string[] = [];
+    stub((url) => {
+      seenUrls.push(`${url.host}${url.pathname}${url.search}`);
+      const cursor = url.searchParams.get("cursor");
+      if (url.host === "a.test") {
+        // Modern server supporting sort=recommended: returns older item first!
+        return cursor
+          ? json({ items: [W("rec-3", undefined, "2026-03-01T00:00:00.000Z")] })
+          : json({
+            items: [
+              W("rec-1", undefined, "2026-01-01T00:00:00.000Z"),
+              W("rec-2", undefined, "2026-02-01T00:00:00.000Z"),
+            ],
+            nextCursor: "p2",
+          });
+      }
+      // Older server rejecting sort=recommended with 400 -> falls back to updated and remembers on page 2.
+      if (url.searchParams.get("sort") === "recommended") {
+        return json({ error: "invalid_argument" }, 400);
+      }
+      return cursor
+        ? json({ items: [W("legacy-2", undefined, "2026-01-05T00:00:00.000Z")] })
+        : json({ items: [W("legacy-1", undefined, "2026-04-01T00:00:00.000Z")], nextCursor: "lp2" });
+    });
+
+    let state = await loadMoreTcs(initTcsState(SERVERS, { sort: "recommended", locale: "ja" }));
+    expect(state.serverSortFallbacks?.["https://b.test"]).toBe("updated");
+    expect(state.items.map((i) => [i.id, i.serverRank, i.serverRecommended])).toEqual([
+      ["rec-1", 0, true],
+      ["rec-2", 1, true],
+      ["legacy-1", 0, false],
+    ]);
+
+    state = await loadMoreTcs(state);
+    expect(state.done).toBe(true);
+    expect(state.items.map((i) => [i.id, i.serverRank, i.serverRecommended])).toEqual([
+      ["rec-1", 0, true],
+      ["rec-2", 1, true],
+      ["rec-3", 2, true],
+      ["legacy-1", 0, false],
+      ["legacy-2", 1, false],
+    ]);
+    // Page 2 for b.test went straight to sort=updated without retrying sort=recommended.
+    expect(seenUrls.filter((u) => u.startsWith("b.test/"))).toEqual([
+      "b.test/tcs/v2/listings?sort=recommended&limit=24",
+      "b.test/tcs/v2/listings?sort=updated&limit=24",
+      "b.test/tcs/v2/listings?sort=updated&limit=24&cursor=lp2",
+    ]);
   });
 
   test("merges + de-dups shared Capsules with seenOn", async () => {

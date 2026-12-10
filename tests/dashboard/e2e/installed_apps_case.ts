@@ -395,13 +395,45 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(h.errors).toEqual([]);
     });
 
-    test("Store renders App Store spotlight and curated category shelves without top category chips, opens installed apps directly, and shows real app detail metadata", async ({ page }) => {
+    test("Store renders deduplicated algorithmic spotlight and flat category shelves with singleton consolidation, opens installed apps directly, and shows real app detail metadata", async ({ page }) => {
       const h = await fixture(page, [app("cap_repository_office", "office-personal")]);
       const officeListing = {
         ...listing,
         category: "productivity",
-        publisher: { handle: "takos-office", displayName: "Office Studio" },
+        badges: ["featured", "official"],
+        publisher: { handle: "takos", displayName: "Takos" },
       };
+      const notesListing = {
+        ...listing,
+        id: "example/team-notes",
+        category: "productivity",
+        publisher: { handle: "takos", displayName: "Takos" },
+        source: { git: "https://github.com/example/team-notes" },
+        suggestedName: "team-notes",
+        name: { ja: "チームノート", en: "Team Notes" },
+        description: { ja: "共同編集できる軽量ドキュメントアプリ。", en: "Lightweight collaborative notes app." },
+      };
+      const devToolListing = {
+        ...listing,
+        id: "example/dev-tool",
+        category: "developer",
+        publisher: { handle: "takos", displayName: "Takos" },
+        source: { git: "https://github.com/example/dev-tool" },
+        suggestedName: "dev-tool",
+        name: { ja: "開発ツール", en: "Dev Tool" },
+        description: { ja: "ルートモジュールの開発アプリ。", en: "Root-module developer app." },
+      };
+      const apiStubListing = {
+        ...listing,
+        id: "example/api-workbench",
+        category: "developer",
+        publisher: { handle: "takos", displayName: "Takos" },
+        source: { git: "https://github.com/example/api-workbench" },
+        suggestedName: "api-workbench",
+        name: { ja: "APIワークベンチ", en: "API Workbench" },
+        description: { ja: "ブラウザからAPIを試せる開発ユーティリティ。", en: "Browser utility for testing APIs." },
+      };
+      // Singleton categories (`social` x1, `starter` x1). `yuru-community` is featured & uninstalled -> enters algorithmic Spotlight.
       const communityListing = {
         ...listing,
         id: "example/yuru-community",
@@ -413,42 +445,39 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
         name: { ja: "ゆるコミュニティ", en: "Yuru Community" },
         description: { ja: "仲間とつながるオープンなコミュニティアプリ。", en: "An open community app for friends and groups." },
       };
-      const devToolListing = {
+      const starterListing = {
         ...listing,
-        id: "example/dev-tool",
-        category: "developer",
-        publisher: { handle: "devlabs", displayName: "Dev Labs" },
-        source: { git: "https://github.com/example/dev-tool" },
-        suggestedName: "dev-tool",
-        name: { ja: "開発ツール", en: "Dev Tool" },
-        description: { ja: "ルートモジュールの開発アプリ。", en: "Root-module developer app." },
+        id: "example/starter-site",
+        category: "starter",
+        publisher: { handle: "takos", displayName: "Takos" },
+        source: { git: "https://github.com/example/starter-site" },
+        suggestedName: "starter-site",
+        name: { ja: "スターターサイト", en: "Starter Site" },
+        description: { ja: "最小構成のサンプルスターター。", en: "Minimal starter site template." },
       };
-      const storageListing = {
-        ...listing,
-        id: "example/cloud-vault",
-        category: "storage",
-        publisher: { handle: "vault", displayName: "Vault Team" },
-        source: { git: "https://github.com/example/cloud-vault" },
-        suggestedName: "cloud-vault",
-        name: { ja: "クラウドストレージ", en: "Cloud Vault" },
-        description: { ja: "ファイルを安全に整理するストレージアプリ。", en: "Organize files in your own cloud storage." },
-      };
-      const meetListing = {
-        ...listing,
-        id: "example/yuru-meet",
-        category: "social",
-        publisher: { handle: "yuru", displayName: "Yuru Team" },
-        source: { git: "https://github.com/example/yuru-meet" },
-        suggestedName: "yuru-meet",
-        name: { ja: "ゆるミーティング", en: "Yuru Meet" },
-        description: { ja: "ブラウザだけで始められるビデオ会議アプリ。", en: "Browser-based video meetings for teams." },
-      };
-      const allListings = [officeListing, communityListing, meetListing, devToolListing, storageListing];
+      const allListings = [
+        officeListing,
+        notesListing,
+        devToolListing,
+        apiStubListing,
+        communityListing,
+        starterListing,
+      ];
+      const requestedSorts: (string | null)[] = [];
+      const recordedEvents: { path: string; body: unknown }[] = [];
       await page.route(
         (url) => url.origin === "https://store.example.test" && url.pathname.startsWith("/tcs/v2/listings"),
         (route) => {
-          const pathname = new URL(route.request().url()).pathname;
-          if (pathname === "/tcs/v2/listings") return route.fulfill({ json: { items: allListings } });
+          const url = new URL(route.request().url());
+          const pathname = url.pathname;
+          if (pathname === "/tcs/v2/listings") {
+            requestedSorts.push(url.searchParams.get("sort"));
+            return route.fulfill({ json: { items: allListings } });
+          }
+          if (pathname.endsWith("/events") && route.request().method() === "POST") {
+            recordedEvents.push({ path: pathname, body: route.request().postDataJSON() });
+            return route.fulfill({ status: 204 });
+          }
           if (pathname.endsWith("/reviews")) return route.fulfill({ json: { items: [] } });
           const matched = allListings.find((item) => pathname === `/tcs/v2/listings/${item.id}`);
           return route.fulfill({ json: matched ?? officeListing });
@@ -467,35 +496,45 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
         }] } });
       });
       await page.goto("/new");
-      // Top category chip filter bar is completely removed.
+      // Default discovery requests `sort=recommended`.
+      await expect.poll(() => requestedSorts[0]).toBe("recommended");
+      // Top category chip filter bar and old gradient Featured Spotlight are absent.
       await expect(page.getByTestId("store-category-chips")).toHaveCount(0);
       await expect(page.locator(".tcs-filters")).toHaveCount(0);
-      // Editorial Featured Spotlight renders up to 2 cards prioritizing `featured`,
-      // without duplicating canonical `[data-tcs-listing-id]` locators.
-      const featured = page.getByTestId("tcs-featured");
-      await expect(featured).toBeVisible();
-      const featuredCards = featured.getByTestId("tcs-featured-card");
-      await expect(featuredCards).toHaveCount(2);
-      await expect(featuredCards.first()).toHaveAttribute("data-tcs-featured-id", "example/yuru-community");
-      await expect(featured.locator("[data-tcs-listing-id]")).toHaveCount(0);
-      // Spotlight footer bottom-left stays clickable via `.tcs-featured-open::after` (no dead-zone).
-      await featuredCards.first().scrollIntoViewIfNeeded();
-      expect(await featuredCards.first().evaluate((card) => {
-        const { left, bottom } = card.getBoundingClientRect();
-        return Boolean(document.elementFromPoint(left + 12, bottom - 12)?.closest(".tcs-featured-open"));
-      }), "Featured spotlight footer bottom-left must hit .tcs-featured-open").toBe(true);
-      // Every listing appears exactly once in curated category shelves ordered by priority.
+      await expect(page.getByTestId("tcs-featured")).toHaveCount(0);
+      await expect(page.getByTestId("tcs-featured-card")).toHaveCount(0);
+      // Algorithmic Spotlight (`注目`) selects top 2 distinct-category uninstalled apps
+      // (demoting installed `共有オフィス` even though it carries featured+official badges!).
+      const spotlight = page.getByTestId("tcs-spotlight");
+      await expect(spotlight).toBeVisible();
+      await expect(spotlight.locator(".tcs-shelf-heading")).toHaveText("注目");
+      await expect(spotlight.locator("[data-tcs-listing-id]")).toHaveCount(2);
+      await expect(spotlight.locator('[data-tcs-listing-id="example/installed-app"]')).toHaveCount(0);
+      await expect(spotlight.locator('[data-tcs-listing-id="example/yuru-community"]')).toHaveCount(1);
+      await expect(spotlight.locator('[data-tcs-listing-id="example/team-notes"]')).toHaveCount(1);
+      await expect(spotlight.locator('[data-tcs-listing-id="example/yuru-community"] .tcs-card-cat')).toHaveText("コミュニティ");
+      await expect(spotlight.locator('[data-tcs-listing-id="example/team-notes"] .tcs-card-cat')).toHaveText("仕事・文書");
+
+      // Remaining 4 items consolidate cleanly into `開発` (2) + `その他` (2: installed office + starter).
       const shelves = page.getByTestId("tcs-shelf");
-      await expect(shelves).toHaveCount(4);
+      await expect(shelves).toHaveCount(2);
       await expect(shelves.locator(".tcs-shelf-heading")).toHaveText([
-        "コミュニティ",
-        "仕事・文書",
         "開発",
-        "ストレージ",
+        "その他",
       ]);
+      // Strict deduplication: every listing appears EXACTLY ONCE across Spotlight + all shelves!
+      await expect(page.locator("[data-tcs-listing-id]")).toHaveCount(allListings.length);
       for (const item of allListings) {
         await expect(page.locator(`[data-tcs-listing-id="${item.id}"]`)).toHaveCount(1);
       }
+      // Consolidated `その他` cards show subtle inline category labels; named `開発` omits them;
+      // single-store cards do not spam repetitive publisher bylines.
+      const otherShelf = page.locator('[data-tcs-shelf-category="other"]');
+      await expect(otherShelf.locator('[data-tcs-listing-id="example/installed-app"] .tcs-card-cat')).toHaveText("仕事・文書");
+      await expect(otherShelf.locator('[data-tcs-listing-id="example/starter-site"] .tcs-card-cat')).toHaveText("スターター");
+      await expect(page.locator('[data-tcs-shelf-category="developer"] .tcs-card-cat')).toHaveCount(0);
+      await expect(page.locator(".tcs-card-by")).toHaveCount(0);
+
       const officeCard = page.locator('[data-tcs-listing-id="example/installed-app"]');
       const devCard = page.locator('[data-tcs-listing-id="example/dev-tool"]');
       // Installed app's primary CTA is 開く pointing directly at its launch URL!
@@ -506,38 +545,81 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       // Root-module listing shows direct インストール (never 詳細を見る or 入手)!
       await expect(devCard.getByRole("button", { name: "インストール: 開発ツール" })).toBeVisible();
       await expect(devCard.getByText(/詳細を見る|入手/u)).toHaveCount(0);
-      await capture(page, "store-app-store-catalog");
-      // Searching hides Spotlight and category shelf headings, showing flat rows.
+      await capture(page, "store-calm-catalog");
+
+      // Switching Sort to `更新順` hides Spotlight and renders all 3 pure category shelves.
+      await page.locator(".tcs-display-options").click();
+      await page.getByLabel("並び順").selectOption("updated");
+      await expect(spotlight).toHaveCount(0);
+      await expect(shelves).toHaveCount(3);
+      await expect(shelves.locator(".tcs-shelf-heading")).toHaveText([
+        "仕事・文書",
+        "開発",
+        "その他",
+      ]);
+      await expect(page.locator("[data-tcs-listing-id]")).toHaveCount(allListings.length);
+      await page.getByLabel("並び順").selectOption("recommended");
+      await page.locator(".tcs-display-options").click();
+      await expect(spotlight).toBeVisible();
+
+      // Searching hides Spotlight and shelf headings, showing flat rows.
       const search = page.getByRole("searchbox", { name: "アプリを検索…" });
       await search.fill("開発ツール");
-      await expect(featured).toHaveCount(0);
       await expect(page.getByTestId("tcs-search-results-bar")).toBeVisible();
+      await expect(spotlight).toHaveCount(0);
       await expect(devCard).toBeVisible();
       await expect(officeCard).toHaveCount(0);
       await search.fill("");
-      await expect(featured).toBeVisible();
-      await expect(shelves).toHaveCount(4);
-      // Verify 5 widths fit with zero horizontal overflow on rich App Store layout.
-      for (const width of [320, 375, 414, 768, 1440]) {
+      await expect(spotlight).toBeVisible();
+      await expect(shelves).toHaveCount(2);
+      // Verify 5 widths fit with zero horizontal overflow on calm flat spotlight + shelves.
+      for (const width of [320, 375, 414, 768, 1280]) {
         await page.setViewportSize({ width, height: 844 });
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
-          `Store App Store shelves must not overflow at ${width}px`,
+          `Store flat shelves must not overflow at ${width}px`,
         ).toBeLessThanOrEqual(1);
       }
-      // Opening from a Spotlight card shows real metadata and restores focus back to that Spotlight card on return.
-      await featuredCards.first().getByRole("button", { name: "ゆるコミュニティ", exact: true }).click();
+      // Opening a Spotlight card fires best-effort `view` telemetry, shows real detail metadata,
+      // and restores focus back to that Spotlight card on return.
+      await page.locator('[data-tcs-listing-id="example/yuru-community"]').getByRole("button", { name: "ゆるコミュニティ", exact: true }).click();
       await expect(page.getByRole("heading", { level: 1 })).toHaveText("ゆるコミュニティ");
+      await expect.poll(() => recordedEvents).toContainEqual({
+        path: "/tcs/v2/listings/example/yuru-community/events",
+        body: { event: "view" },
+      });
       const metaStrip = page.getByTestId("install-app-meta-strip");
       await expect(metaStrip).toBeVisible();
       await expect(metaStrip).toContainText("コミュニティ");
       await expect(metaStrip).toContainText("Yuru Team");
       await expect(metaStrip).toContainText("github.com");
-      await capture(page, "store-app-store-detail");
+      await capture(page, "store-calm-detail");
       await page.getByRole("link", { name: "ストアに戻る" }).click();
       await expect(
-        page.locator('[data-tcs-featured-id="example/yuru-community"] .tcs-featured-open'),
+        page.locator('[data-tcs-listing-id="example/yuru-community"] .tcs-card-open'),
       ).toBeFocused();
+      expect(h.mutations).toEqual([]);
+      expect(h.errors).toEqual([]);
+    });
+
+    test("Store falls back seamlessly to sort=updated when an older TCS server rejects sort=recommended", async ({ page }) => {
+      const h = await fixture(page, []);
+      const sorts: (string | null)[] = [];
+      await page.route("https://store.example.test/tcs/v2/listings**", (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/tcs/v2/listings") {
+          const sort = url.searchParams.get("sort");
+          sorts.push(sort);
+          if (sort === "recommended") {
+            return route.fulfill({ status: 400, json: { error: "invalid_argument" } });
+          }
+          return route.fulfill({ json: { items: [listing] } });
+        }
+        return route.fulfill({ json: listing });
+      });
+      await page.goto("/new");
+      await expect(page.locator('[data-tcs-listing-id="example/installed-app"]')).toBeVisible();
+      expect(sorts).toEqual(["recommended", "updated"]);
       expect(h.mutations).toEqual([]);
       expect(h.errors).toEqual([]);
     });

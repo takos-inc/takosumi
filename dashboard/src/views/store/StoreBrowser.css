@@ -46,14 +46,14 @@
     border-color var(--tg-dur, 140ms) var(--tg-ease, ease);
 }
 .tcs-page-list .tcs-search input {
-  background: var(--c-panel2);
-  border-color: transparent;
-  border-radius: var(--tg-r-full, 999px);
-  padding-inline-start: 42px;
-  padding-inline-end: 44px;
+  background: var(--c-panel);
+  border-color: var(--c-border);
+  border-radius: 12px;
+  padding-inline-start: 40px;
+  padding-inline-end: 42px;
 }
 .tcs-page-list .tcs-search input:hover {
-  border-color: var(--c-border);
+  border-color: var(--tg-line-strong, var(--c-border));
 }
 .tcs-page-list .tcs-search input:focus {
   background: var(--c-panel);
@@ -82,7 +82,7 @@
   width: 40px;
   height: 40px;
   border: 0;
-  border-radius: var(--tg-r-full, 999px);
+  border-radius: 10px;
   background: transparent;
   color: var(--c-muted);
   cursor: pointer;
@@ -144,8 +144,10 @@
   white-space: nowrap;
 }
 .tcs-page-list .tcs-controls .tcs-display-options {
-  border-radius: var(--tg-r-full, 999px);
-  padding-inline: var(--tg-s-4, 16px);
+  background: var(--c-panel);
+  border-color: var(--c-border);
+  border-radius: 12px;
+  padding-inline: 14px;
   font-size: var(--tg-fs-sm, 0.88rem);
 }
 .tcs-controls .tcs-display-options:hover {
@@ -341,7 +343,7 @@
   color: var(--tg-k-default-fg, var(--c-muted));
 }
 .tcs-app-icon:has(> img) {
-  background: transparent;
+  background: var(--c-panel2);
   box-shadow: none;
 }
 .tcs-app-icon::after {
@@ -349,7 +351,7 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-fg) 9%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-fg) 10%, transparent);
   pointer-events: none;
 }
 .tcs-app-mono {
@@ -434,34 +436,33 @@
   margin-top: 0;
   flex: none;
 }
-.tcs-page-list .tcs-card-actions .tcs-btn,
-.tcs-featured-actions .tcs-btn {
+.tcs-page-list .tcs-card-actions .tcs-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-height: 34px;
-  min-width: 88px;
-  padding: 0 var(--tg-s-4, 16px);
-  font-size: 0.84rem;
-  font-weight: 650;
+  min-width: 84px;
+  padding: 0 15px;
+  font-size: 0.82rem;
+  font-weight: 600;
   line-height: 1;
   text-decoration: none;
   white-space: nowrap;
 }
-.tcs-page-list .tcs-btn.tcs-install,
-.tcs-featured-actions .tcs-btn.tcs-install {
+.tcs-page-list .tcs-btn.tcs-install {
   border-radius: var(--tg-r-full, 999px);
-  background: var(--c-accent);
-  border-color: transparent;
-  color: var(--c-accent-fg);
+  background: var(--tg-bg-hi, var(--c-panel2));
+  border-color: var(--tg-line-strong, var(--c-border));
+  color: var(--c-fg);
   transition:
     background-color var(--tg-dur, 140ms) var(--tg-ease, ease),
-    border-color var(--tg-dur, 140ms) var(--tg-ease, ease);
+    border-color var(--tg-dur, 140ms) var(--tg-ease, ease),
+    color var(--tg-dur, 140ms) var(--tg-ease, ease);
 }
-.tcs-page-list .tcs-btn.tcs-install:hover:not(:disabled),
-.tcs-featured-actions .tcs-btn.tcs-install:hover:not(:disabled) {
-  background: var(--tg-accent-emphasis-hover, var(--c-accent));
+.tcs-page-list .tcs-btn.tcs-install:hover:not(:disabled) {
+  background: var(--c-fg);
   border-color: transparent;
+  color: var(--tg-bg, #ffffff);
 }
 .tcs-btn.tcs-open-btn {
   display: inline-flex;
@@ -469,11 +470,11 @@
   justify-content: center;
   text-decoration: none;
   border-radius: var(--tg-r-full, 999px);
-  padding: 0 var(--tg-s-4, 16px);
-  background: var(--c-panel2);
-  border: 1px solid var(--tg-line-strong, var(--c-border));
+  padding: 0 15px;
+  background: var(--tg-accent-soft, var(--c-panel2));
+  border: 1px solid color-mix(in srgb, var(--tg-accent, var(--c-accent)) 32%, transparent);
   color: var(--tg-accent-text, var(--c-accent));
-  font-weight: 650;
+  font-weight: 600;
   white-space: nowrap;
   transition:
     background-color var(--tg-dur, 140ms) var(--tg-ease, ease),
@@ -485,8 +486,8 @@
   text-decoration: none;
 }
 .tcs-btn.tcs-open-btn:hover {
-  background: var(--tg-accent-soft, var(--c-panel2));
-  border-color: color-mix(in srgb, var(--tg-accent, var(--c-accent)) 45%, var(--c-border));
+  background: color-mix(in srgb, var(--tg-accent, var(--c-accent)) 13%, var(--c-panel));
+  border-color: color-mix(in srgb, var(--tg-accent, var(--c-accent)) 48%, transparent);
   color: var(--tg-accent-text, var(--c-accent));
 }
 .tcs-root a.tcs-btn.tcs-open-btn:hover {
@@ -494,8 +495,7 @@
   text-decoration: none;
 }
 .tcs-btn.tcs-open-btn:focus-visible,
-.tcs-page-list .tcs-btn.tcs-install:focus-visible,
-.tcs-featured-actions .tcs-btn.tcs-install:focus-visible {
+.tcs-page-list .tcs-btn.tcs-install:focus-visible {
   outline: 2px solid var(--tg-accent, var(--c-accent));
   outline-offset: 2px;
 }
@@ -513,8 +513,8 @@
   color: var(--c-muted);
   font-size: var(--tg-fs-xs, 0.78rem);
 }
-/* Card-level install: quiet by default in standalone drawer mode; filled accent
-   in the Store page list and detail header. */
+/* Card-level install: outlined accent in standalone drawer mode; calm elevated
+   neutral pill in the Store page list (filled accent reserved for detail CTA). */
 .tcs-btn.tcs-install {
   background: transparent;
   border-color: var(--c-accent);
@@ -772,188 +772,7 @@
   line-height: 1.6;
 }
 
-/* ===== Apple App Store-inspired editorial discovery & shelves (host page mode) ===== */
-
-.tcs-featured {
-  margin-bottom: var(--tg-s-6, 32px);
-  min-width: 0;
-}
-.tcs-featured-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--tg-s-4, 16px);
-  min-width: 0;
-}
-.tcs-featured-grid[data-count="1"] {
-  grid-template-columns: minmax(0, 34rem);
-}
-.tcs-featured-card {
-  position: relative;
-  isolation: isolate;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--c-border);
-  border-radius: 20px;
-  background: var(--c-panel);
-  box-shadow: var(--tg-shadow-xs, none);
-  transition:
-    border-color var(--tg-dur, 140ms) var(--tg-ease, ease),
-    box-shadow var(--tg-dur, 140ms) var(--tg-ease, ease);
-}
-.tcs-featured-card:hover {
-  border-color: var(--tg-line-strong, var(--c-border));
-  box-shadow: var(--tg-shadow-card-hover, none);
-}
-.tcs-featured-tone-accent {
-  background:
-    radial-gradient(
-      115% 95% at 100% 0%,
-      color-mix(in srgb, var(--tg-accent, #f5483d) 12%, transparent) 0%,
-      transparent 62%
-    ),
-    var(--c-panel);
-}
-.tcs-featured-tone-site {
-  background:
-    radial-gradient(
-      115% 95% at 100% 0%,
-      color-mix(in srgb, var(--tg-k-site-fg, var(--tg-info, #2563eb)) 12%, transparent) 0%,
-      transparent 62%
-    ),
-    var(--c-panel);
-}
-.tcs-featured-tone-worker {
-  background:
-    radial-gradient(
-      115% 95% at 100% 0%,
-      color-mix(in srgb, var(--tg-k-worker-fg, var(--tg-info, #2563eb)) 12%, transparent) 0%,
-      transparent 62%
-    ),
-    var(--c-panel);
-}
-.tcs-featured-tone-storage {
-  background:
-    radial-gradient(
-      115% 95% at 100% 0%,
-      color-mix(in srgb, var(--tg-k-storage-fg, var(--tg-warn, #b26a09)) 13%, transparent) 0%,
-      transparent 62%
-    ),
-    var(--c-panel);
-}
-.tcs-featured-tone-default {
-  background:
-    radial-gradient(
-      115% 95% at 100% 0%,
-      color-mix(in srgb, var(--tg-info, #6ea8ff) 11%, transparent) 0%,
-      transparent 62%
-    ),
-    var(--c-panel);
-}
-.tcs-featured-body {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  padding: 20px 22px 18px;
-}
-.tcs-featured-eyebrow {
-  margin: 0;
-  color: var(--tg-accent-text, var(--c-accent));
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-.tcs-featured-title {
-  margin: 0;
-  min-width: 0;
-  font-size: clamp(1.25rem, 2.2vw, 1.55rem);
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.2;
-  overflow-wrap: anywhere;
-}
-.tcs-featured-open {
-  background: none;
-  border: 0;
-  padding: 0;
-  width: 100%;
-  text-align: left;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.tcs-featured-open::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  border-radius: 20px;
-}
-.tcs-featured-open:focus-visible {
-  outline: none;
-}
-.tcs-featured-open:focus-visible::after {
-  outline: 2px solid var(--c-accent);
-  outline-offset: -2px;
-}
-.tcs-featured-desc {
-  margin: 0;
-  color: var(--c-muted);
-  font-size: var(--tg-fs-sm, 0.88rem);
-  line-height: 1.52;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.tcs-featured-footer {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  padding: 12px 18px;
-  border-top: 1px solid color-mix(in srgb, var(--c-border) 82%, transparent);
-  background: color-mix(in srgb, var(--c-panel2) 84%, var(--c-panel));
-}
-.tcs-featured-footer .tcs-app-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
-}
-.tcs-featured-footer .tcs-app-mono {
-  font-size: 1.05rem;
-}
-.tcs-featured-meta {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-.tcs-featured-name {
-  font-size: 0.92rem;
-  font-weight: 650;
-  line-height: 1.25;
-  color: var(--c-fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tcs-featured-sub {
-  font-size: var(--tg-fs-xs, 0.78rem);
-  color: var(--c-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tcs-featured-actions {
-  position: relative;
-  z-index: 2;
-  flex: none;
-}
+/* ===== Calm, flat hairline store shelves & cards (host page mode) ===== */
 
 .tcs-search-summary {
   display: flex;
@@ -988,33 +807,27 @@
 
 .tcs-shelves {
   display: grid;
-  gap: var(--tg-s-5, 24px);
+  gap: var(--tg-s-6, 32px);
   min-width: 0;
 }
 .tcs-shelf {
   min-width: 0;
 }
-.tcs-shelf + .tcs-shelf,
-.tcs-featured + .tcs-shelves > .tcs-shelf:first-child {
-  padding-top: var(--tg-s-5, 24px);
-  border-top: 1px solid var(--c-border);
-}
 .tcs-shelf-heading {
-  margin: 0 0 var(--tg-s-2, 8px);
-  color: var(--c-fg);
-  font-size: 1.22rem;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.25;
+  margin: 0 0 var(--tg-s-3, 12px);
+  color: var(--c-muted);
+  font-size: 0.92rem;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
-/* Curated App Store shelves: sleek hairline-divided horizontal rows. */
+/* Flat, restrained 2-column hairline cards (no gradients, no divider hacks). */
 .tcs-page-list .tcs-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: var(--tg-s-6, 32px);
-  row-gap: 0;
+  gap: 12px;
   min-width: 0;
 }
 .tcs-page-list .tcs-card {
@@ -1022,39 +835,20 @@
   justify-content: center;
   min-height: 0;
   min-width: 0;
-  padding: 13px 10px;
-  background: transparent;
-  border: 0;
+  padding: 14px 16px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
   border-radius: var(--tg-r-lg, 14px);
   box-shadow: none;
   gap: 0;
-  transition: background-color var(--tg-dur, 140ms) var(--tg-ease, ease);
-}
-.tcs-page-list .tcs-card::before {
-  content: "";
-  position: absolute;
-  inset-inline: 84px 10px;
-  bottom: 0;
-  height: 1px;
-  background: var(--c-border);
-  pointer-events: none;
-  transition: opacity var(--tg-dur, 140ms) var(--tg-ease, ease);
-}
-.tcs-page-list .tcs-card:last-child::before {
-  display: none;
-}
-@media (min-width: 721px) {
-  .tcs-page-list .tcs-card:nth-last-child(2)::before {
-    display: none;
-  }
+  transition:
+    background-color var(--tg-dur, 140ms) var(--tg-ease, ease),
+    border-color var(--tg-dur, 140ms) var(--tg-ease, ease);
 }
 .tcs-page-list .tcs-card:not(.tcs-card-skeleton):hover {
-  background: color-mix(in srgb, var(--c-fg) 4.5%, transparent);
-  border-color: transparent;
+  background: var(--c-panel2);
+  border-color: var(--tg-line-strong, var(--c-border));
   box-shadow: none;
-}
-.tcs-page-list .tcs-card:not(.tcs-card-skeleton):hover::before {
-  opacity: 0;
 }
 
 .tcs-page-list .tcs-card-top {
@@ -1064,48 +858,61 @@
 }
 
 .tcs-page-list .tcs-app-icon {
-  width: 60px;
-  height: 60px;
-  border-radius: 15px;
+  width: 52px;
+  height: 52px;
+  border-radius: 13px;
+}
+
+.tcs-page-list .tcs-app-mono {
+  font-size: 1.12rem;
 }
 
 .tcs-page-list .tcs-card-main {
-  gap: 3px;
+  gap: 4px;
+}
+
+.tcs-page-list .tcs-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
 }
 
 .tcs-page-list .tcs-card-title {
   margin: 0;
   min-width: 0;
-  font-size: 0.98rem;
-  font-weight: 650;
+  font-size: 0.95rem;
+  font-weight: 620;
   letter-spacing: -0.015em;
   line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
-.tcs-page-list .tcs-card-desc {
-  font-size: 0.85rem;
-  line-height: 1.42;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
-
-.tcs-page-list .tcs-card-sub {
-  margin-top: 1px;
-  gap: 6px;
+.tcs-page-list .tcs-card-open {
+  width: auto;
+  max-width: 100%;
 }
 
 .tcs-page-list .tcs-card-cat {
   padding: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--c-muted);
-  font-size: var(--tg-fs-xs, 0.76rem);
+  color: var(--tg-fg-subtle, var(--c-muted));
+  font-size: 0.74rem;
   font-weight: 500;
+  line-height: 1.3;
 }
-.tcs-page-list .tcs-card-by + .tcs-card-cat::before {
-  content: "·";
-  margin-inline-end: 6px;
+
+.tcs-page-list .tcs-card-desc {
+  font-size: 0.82rem;
+  line-height: 1.45;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.tcs-page-list .tcs-card-by {
+  font-size: 0.74rem;
   color: var(--tg-fg-subtle, var(--c-muted));
 }
 
@@ -1126,35 +933,23 @@
 }
 
 .tcs-page-list .tcs-card-skeleton {
-  min-height: 84px;
-  margin-bottom: var(--tg-s-2, 8px);
-  background: var(--c-panel2);
+  min-height: 82px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
   border-radius: var(--tg-r-lg, 14px);
   animation: none;
 }
-.tcs-page-list .tcs-card-skeleton::before {
-  display: none;
-}
 
 @media (max-width: 720px) {
-  .tcs-featured-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .tcs-page-list .tcs-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-  }
-  .tcs-page-list .tcs-card:last-child::before {
-    display: none;
+    gap: 10px;
   }
 }
 
 @media (max-width: 520px) {
   .tcs-page-list .tcs-card {
-    padding: 12px 4px;
-  }
-  .tcs-page-list .tcs-card::before {
-    inset-inline: 72px 4px;
+    padding: 12px 14px;
   }
   .tcs-page-list .tcs-card-top {
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -1162,9 +957,9 @@
     align-items: center;
   }
   .tcs-page-list .tcs-app-icon {
-    width: 56px;
-    height: 56px;
-    border-radius: 14px;
+    width: 48px;
+    height: 48px;
+    border-radius: 12px;
   }
   .tcs-page-list .tcs-card-desc {
     -webkit-line-clamp: 1;
@@ -1172,15 +967,9 @@
   }
   .tcs-page-list .tcs-card-actions .tcs-btn {
     width: auto;
-    min-width: 82px;
-    padding-inline: 14px;
+    min-width: 78px;
+    padding-inline: 13px;
     min-height: 36px;
-  }
-  .tcs-featured-body {
-    padding: 18px 18px 14px;
-  }
-  .tcs-featured-footer {
-    padding: 11px 14px;
   }
 }
 
@@ -1204,39 +993,23 @@
 
 @media (max-width: 359px) {
   .tcs-page-list .tcs-card {
-    padding: 11px 2px;
-  }
-  .tcs-page-list .tcs-card::before {
-    inset-inline: 60px 2px;
+    padding: 11px 12px;
   }
   .tcs-page-list .tcs-card-top {
     gap: 10px;
   }
   .tcs-page-list .tcs-app-icon {
-    width: 48px;
-    height: 48px;
-    border-radius: 12px;
+    width: 44px;
+    height: 44px;
+    border-radius: 11px;
   }
   .tcs-page-list .tcs-app-mono {
-    font-size: 1.05rem;
+    font-size: 1rem;
   }
-  .tcs-page-list .tcs-card-actions .tcs-btn,
-  .tcs-featured-actions .tcs-btn {
-    min-width: 74px;
+  .tcs-page-list .tcs-card-actions .tcs-btn {
+    min-width: 72px;
     padding-inline: 11px;
     font-size: 0.78rem;
-  }
-  .tcs-featured-body {
-    padding: 16px 16px 14px;
-  }
-  .tcs-featured-footer {
-    padding: 10px 12px;
-    gap: 10px;
-  }
-  .tcs-featured-footer .tcs-app-icon {
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
   }
 }
 
@@ -1248,8 +1021,7 @@
   .tcs-btn.tcs-sm,
   .tcs-active-chip,
   .tcs-select-label .tcs-sort,
-  .tcs-page-list .tcs-card-actions .tcs-btn,
-  .tcs-featured-actions .tcs-btn {
+  .tcs-page-list .tcs-card-actions .tcs-btn {
     min-height: 44px;
   }
   .tcs-search-reset {

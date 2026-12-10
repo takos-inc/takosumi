@@ -6,7 +6,10 @@ import {
   fetchTcsReviewsPage,
   mergeTcsListingRepoMetadata,
   parseTcsRepoMetadata,
+  recordTcsListingEvent,
+  splitTcsListingId,
   tcsListingPageHref,
+  tcsServerSupportsCapability,
   type TcsListing,
 } from "../../../../dashboard/src/lib/tcs-client.ts";
 
@@ -155,7 +158,7 @@ describe("TCS repo metadata", () => {
     expect(requested[0]).toContain("/tcs/v2/listings");
   });
 
-  test("emits only the TCS v2 updated/created sort values", async () => {
+  test("emits only the TCS v2 recommended/updated/created sort values", async () => {
     const requested: URL[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       requested.push(new URL(String(input)));
@@ -164,23 +167,122 @@ describe("TCS repo metadata", () => {
       });
     }) as typeof fetch;
 
-    await fetchTcsListingsPage("https://store.example.test", {
+    const rec = await fetchTcsListingsPage("https://store.example.test", {
+      sort: "recommended",
+    });
+    const upd = await fetchTcsListingsPage("https://store.example.test", {
       sort: "updated",
     });
-    await fetchTcsListingsPage("https://store.example.test", {
+    const cre = await fetchTcsListingsPage("https://store.example.test", {
       sort: "created",
     });
     // Simulate a stale v1 caller at the runtime boundary. The v2 request must
     // omit the retired value rather than sending `sort=name`.
-    await fetchTcsListingsPage("https://store.example.test", {
+    const stale = await fetchTcsListingsPage("https://store.example.test", {
       sort: "name" as never,
     });
 
     expect(requested.map((url) => url.searchParams.get("sort"))).toEqual([
+      "recommended",
       "updated",
       "created",
       null,
     ]);
+    expect([rec.appliedSort, upd.appliedSort, cre.appliedSort, stale.appliedSort]).toEqual([
+      "recommended",
+      "updated",
+      "created",
+      undefined,
+    ]);
+  });
+
+  test("falls back from sort=recommended to updated on older v2 (400/422), v1 (404), or serverInfo without sort.recommended", async () => {
+    // 1. serverInfo lacking sort.recommended skips straight to sort=updated.
+    const capRequested: URL[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      capRequested.push(new URL(String(input)));
+      return Response.json({ items: [wireListing()] });
+    }) as typeof fetch;
+    const withoutCap = { spec: { version: "2.0", capabilities: ["search"] } };
+    const withCap = { spec: { version: "2.0", capabilities: ["sort.recommended"] } };
+    expect(tcsServerSupportsCapability(withoutCap, "sort.recommended")).toBe(false);
+    expect(tcsServerSupportsCapability(withCap, "sort.recommended")).toBe(true);
+    const downgraded = await fetchTcsListingsPage("https://store.example.test", {
+      sort: "recommended",
+      serverInfo: withoutCap,
+    });
+    expect(downgraded.appliedSort).toBe("updated");
+    expect(capRequested.map((u) => u.searchParams.get("sort"))).toEqual(["updated"]);
+
+    // 2. Older v2 rejecting sort=recommended with 400 falls back cleanly to sort=updated.
+    const fallbackRequested: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      fallbackRequested.push(`${url.pathname}${url.search}`);
+      if (url.searchParams.get("sort") === "recommended") {
+        return new Response(JSON.stringify({ error: "invalid_argument" }), { status: 400 });
+      }
+      return Response.json({ items: [wireListing()] });
+    }) as typeof fetch;
+    const recovered = await fetchTcsListingsPage("https://store.example.test", {
+      sort: "recommended",
+      limit: 24,
+    });
+    expect(recovered.appliedSort).toBe("updated");
+    expect(recovered.items).toHaveLength(1);
+    expect(fallbackRequested).toEqual([
+      "/tcs/v2/listings?sort=recommended&limit=24",
+      "/tcs/v2/listings?sort=updated&limit=24",
+    ]);
+
+    // 3. Legacy v1-only server (404 on v2) falls back to v1 with sort=updated.
+    const v1Requested: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      v1Requested.push(`${url.pathname}${url.search}`);
+      if (url.pathname.startsWith("/tcs/v2/")) {
+        return new Response("not found", { status: 404 });
+      }
+      return Response.json({ items: [wireListing()] });
+    }) as typeof fetch;
+    const legacy = await fetchTcsListingsPage("https://store.example.test", {
+      sort: "recommended",
+    });
+    expect(legacy.appliedSort).toBe("updated");
+    expect(v1Requested).toEqual([
+      "/tcs/v2/listings?sort=recommended",
+      "/tcs/v1/listings?sort=updated",
+    ]);
+  });
+
+  test("records best-effort listing engagement events safely without blocking or throwing", async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      if (calls.length === 2) throw new Error("network down");
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+
+    expect(splitTcsListingId("tako/example")).toEqual({ scope: "tako", slug: "example" });
+    expect(splitTcsListingId("bad/id/extra")).toBeUndefined();
+    expect(splitTcsListingId("../escape")).toBeUndefined();
+
+    recordTcsListingEvent("https://store.example.test", "tako", "example", "view");
+    recordTcsListingEvent("https://store.example.test/", "tako", "example", "install_start");
+    // Unsafe URLs and malformed ids are silently ignored without issuing requests.
+    recordTcsListingEvent("http://insecure.example.test", "tako", "example", "view");
+    recordTcsListingEvent("https://store.example.test", "..", "example", "view");
+    recordTcsListingEvent(undefined, "tako", "example", "view");
+    await Promise.resolve();
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.url).toBe("https://store.example.test/tcs/v2/listings/tako/example/events");
+    expect(calls[0]?.init?.method).toBe("POST");
+    expect(calls[0]?.init?.credentials).toBe("omit");
+    expect(calls[0]?.init?.referrerPolicy).toBe("no-referrer");
+    expect(calls[0]?.init?.keepalive).toBe(true);
+    expect(calls[0]?.init?.body).toBe(JSON.stringify({ event: "view" }));
+    expect(calls[1]?.init?.body).toBe(JSON.stringify({ event: "install_start" }));
   });
 
   test("uses the canonical v2 scope/slug detail path before the legacy id path", async () => {
@@ -388,6 +490,8 @@ describe("TCS repo metadata", () => {
       primaryServer: "https://attacker.example.test",
       primaryDefault: true,
       seenOn: ["https://attacker.example.test"],
+      serverRank: 0,
+      serverRecommended: true,
     });
     const safePresentation = wireListing({
       id: "tako/safe-icon",
@@ -404,6 +508,8 @@ describe("TCS repo metadata", () => {
     expect(page.items[0]).not.toHaveProperty("primaryServer");
     expect(page.items[0]).not.toHaveProperty("primaryDefault");
     expect(page.items[0]).not.toHaveProperty("seenOn");
+    expect(page.items[0]).not.toHaveProperty("serverRank");
+    expect(page.items[0]).not.toHaveProperty("serverRecommended");
     expect(page.items[1]?.iconUrl).toBe("https://assets.example.test/icon.svg");
   });
 
