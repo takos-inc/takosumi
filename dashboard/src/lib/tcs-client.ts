@@ -99,11 +99,14 @@ export interface TcsRepoMetadata {
 }
 
 /** Sort values accepted by the canonical TCS 2.0 listing routes. */
-export type TcsSort = "updated" | "created";
+export type TcsSort = "recommended" | "updated" | "created";
+
+export type TcsListingEvent = "view" | "install_start";
 
 export interface TcsListingsPage {
   readonly items: readonly TcsListing[];
   readonly nextCursor?: string;
+  readonly appliedSort?: TcsSort;
 }
 
 export interface TcsServerInfo {
@@ -135,6 +138,14 @@ export interface TcsPageQuery {
   readonly cursor?: string;
   readonly limit?: number;
   readonly signal?: AbortSignal;
+  readonly serverInfo?: Pick<TcsServerInfo, "spec">;
+}
+
+export function tcsServerSupportsCapability(
+  info: Pick<TcsServerInfo, "spec"> | undefined,
+  capability: string,
+): boolean {
+  return Boolean(info?.spec.capabilities.includes(capability));
 }
 
 function joinBase(base: string, path: string): string {
@@ -182,28 +193,82 @@ export async function fetchTcsServerInfo(
   return (await res.json()) as TcsServerInfo;
 }
 
-export async function fetchTcsListingsPage(
-  base: string,
-  query: TcsPageQuery = {},
-): Promise<TcsListingsPage> {
+function buildListingsPath(
+  prefix: "/tcs/v2/listings" | "/tcs/v1/listings",
+  query: TcsPageQuery,
+  sort: TcsSort | undefined,
+): string {
   const params = new URLSearchParams();
-  // TCS 2.0 deliberately dropped the v1 name sort. Keep the runtime guard in
-  // addition to the narrow type because the browser select is DOM data at the
-  // boundary and stale callers may still pass an old value.
-  if (query.sort === "updated" || query.sort === "created") {
-    params.set("sort", query.sort);
+  if (sort === "recommended" || sort === "updated" || sort === "created") {
+    params.set("sort", sort);
   }
   if (query.limit) params.set("limit", String(query.limit));
   if (query.cursor) params.set("cursor", query.cursor);
   const queryString = params.toString();
+  return `${prefix}${queryString ? `?${queryString}` : ""}`;
+}
+
+export async function fetchTcsListingsPage(
+  base: string,
+  query: TcsPageQuery = {},
+): Promise<TcsListingsPage> {
+  // TCS 2.0 deliberately dropped the v1 name sort. Keep the runtime guard in
+  // addition to the narrow type because the browser select is DOM data at the
+  // boundary and stale callers may still pass an old value.
+  let requestedSort: TcsSort | undefined =
+    query.sort === "recommended" ||
+      query.sort === "updated" ||
+      query.sort === "created"
+      ? query.sort
+      : undefined;
+  if (
+    requestedSort === "recommended" &&
+    query.serverInfo &&
+    !tcsServerSupportsCapability(query.serverInfo, "sort.recommended")
+  ) {
+    requestedSort = "updated";
+  }
+
+  const options = readOptions(query.signal);
+  if (requestedSort === "recommended") {
+    const primary = await fetch(
+      joinBase(base, buildListingsPath("/tcs/v2/listings", query, "recommended")),
+      options,
+    );
+    if (primary.status === 404 && !query.cursor) {
+      // Legacy v1-only servers never supported sort=recommended.
+      const legacy = await fetch(
+        joinBase(base, buildListingsPath("/tcs/v1/listings", query, "updated")),
+        options,
+      );
+      if (!legacy.ok) throw new Error(`listings ${legacy.status}`);
+      const body: unknown = await legacy.json();
+      return { ...sanitizeTcsListingsPage(body, base), appliedSort: "updated" };
+    }
+    if ((primary.status === 400 || primary.status === 422) && !query.cursor) {
+      // Older v2 servers reject sort=recommended on initial page; fall back cleanly.
+      const fallback = await fetch(
+        joinBase(base, buildListingsPath("/tcs/v2/listings", query, "updated")),
+        options,
+      );
+      if (!fallback.ok) throw new Error(`listings ${fallback.status}`);
+      const body: unknown = await fallback.json();
+      return { ...sanitizeTcsListingsPage(body, base), appliedSort: "updated" };
+    }
+    if (!primary.ok) throw new Error(`listings ${primary.status}`);
+    const body: unknown = await primary.json();
+    return { ...sanitizeTcsListingsPage(body, base), appliedSort: "recommended" };
+  }
+
   const res = await fetchTcsRead(
     base,
-    `/tcs/v2/listings${queryString ? `?${queryString}` : ""}`,
-    readOptions(query.signal),
+    buildListingsPath("/tcs/v2/listings", query, requestedSort),
+    options,
   );
   if (!res.ok) throw new Error(`listings ${res.status}`);
   const body: unknown = await res.json();
-  return sanitizeTcsListingsPage(body, base);
+  const sanitized = sanitizeTcsListingsPage(body, base);
+  return requestedSort ? { ...sanitized, appliedSort: requestedSort } : sanitized;
 }
 
 export async function fetchTcsListing(
@@ -269,12 +334,54 @@ export function tcsListingPageHref(
   return url.href;
 }
 
-function tcsListingPath(id: string): string | undefined {
+export function splitTcsListingId(
+  id: string,
+): { readonly scope: string; readonly slug: string } | undefined {
   const segments = id.split("/");
-  if (segments.length !== 2 || segments.some((part) =>
-    !/^[A-Za-z0-9_@.-]+$/u.test(part) || part === "." || part === ".."
-  )) return undefined;
-  return `/${segments.map(encodeURIComponent).join("/")}`;
+  if (
+    segments.length !== 2 ||
+    segments.some(
+      (part) => !/^[A-Za-z0-9_@.-]+$/u.test(part) || part === "." || part === "..",
+    )
+  ) {
+    return undefined;
+  }
+  return { scope: segments[0]!, slug: segments[1]! };
+}
+
+/**
+ * Best-effort, privacy-preserving Store engagement telemetry. Never carries
+ * credentials or referrer, never rejects, and never blocks browsing or install.
+ */
+export function recordTcsListingEvent(
+  base: string | undefined,
+  scope: string,
+  slug: string,
+  event: TcsListingEvent,
+): void {
+  if (!base) return;
+  const store = safeStoreUrl(base);
+  const path = tcsListingPath(`${scope}/${slug}`);
+  if (!store || !path) return;
+  if (event !== "view" && event !== "install_start") return;
+  try {
+    void fetch(joinBase(store.href, `/tcs/v2/listings${path}/events`), {
+      method: "POST",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      keepalive: true,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event }),
+    }).catch(() => {});
+  } catch {
+    // Ignore synchronous runtime/network errors in restricted environments.
+  }
+}
+
+function tcsListingPath(id: string): string | undefined {
+  const parsed = splitTcsListingId(id);
+  if (!parsed) return undefined;
+  return `/${encodeURIComponent(parsed.scope)}/${encodeURIComponent(parsed.slug)}`;
 }
 
 function sanitizeTcsListing(listing: unknown, base: string): TcsListing {
@@ -286,6 +393,8 @@ function sanitizeTcsListing(listing: unknown, base: string): TcsListing {
     primaryServer: _primaryServer,
     primaryDefault: _primaryDefault,
     seenOn: _seenOn,
+    serverRank: _serverRank,
+    serverRecommended: _serverRecommended,
     iconUrl: unsafeIconUrl,
     gallery: unsafeGallery,
     rating: unsafeRating,

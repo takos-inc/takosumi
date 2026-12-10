@@ -1008,7 +1008,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const installRequests: string[] = [];
       page.on("request", (request) => {
         const { pathname } = new URL(request.url());
-        if (request.method() === "POST" || pathname.includes("/source-ref-resolutions")) {
+        if ((request.method() === "POST" && !pathname.startsWith("/tcs/")) || pathname.includes("/source-ref-resolutions")) {
           installRequests.push(`${request.method()} ${pathname}`);
         }
       });

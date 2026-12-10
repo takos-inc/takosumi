@@ -38,7 +38,13 @@ import {
   appHandoffProductLabel,
   createAppHandoffConnectHref,
 } from "../../lib/app-handoff.ts";
-import { fetchTcsListing, tcsListingIdentity, type TcsListing } from "../../lib/tcs-client.ts";
+import {
+  fetchTcsListing,
+  recordTcsListingEvent,
+  splitTcsListingId,
+  tcsListingIdentity,
+  type TcsListing,
+} from "../../lib/tcs-client.ts";
 import { listAuthorizedUiSurfaces } from "../../lib/ui-surface-interfaces.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { providerConnectionDisplayName } from "../../lib/provider-connections.ts";
@@ -560,6 +566,18 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
   );
   const storeGit = createMemo(() => prefill()?.git);
   const fromStore = () => Boolean(store()) && !gitInstallEntry();
+  let recordedViewKey: string | undefined;
+  let skipFirstDirectInstallEvent = Boolean(matchedDirectInstall);
+  createEffect(() => {
+    const source = store();
+    if (!source || attemptId() || matchedDirectInstall) return;
+    const key = `${source.base}\0${source.listingId}`;
+    if (recordedViewKey === key) return;
+    const parsed = splitTcsListingId(source.listingId);
+    if (!parsed) return;
+    recordedViewKey = key;
+    recordTcsListingEvent(source.base, parsed.scope, parsed.slug, "view");
+  });
   // The listing is presentation only (name, icon, description, its module).
   const [listing, { refetch: refetchListing }] = createResource(
     () => {
@@ -878,6 +896,17 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     }
     const selected = selectedSourceAuth();
     const choosing = choosingStoreConfiguration();
+    const storeSource = store();
+    if (storeSource) {
+      if (skipFirstDirectInstallEvent) {
+        skipFirstDirectInstallEvent = false;
+      } else {
+        const parsed = splitTcsListingId(storeSource.listingId);
+        if (parsed) {
+          recordTcsListingEvent(storeSource.base, parsed.scope, parsed.slug, "install_start");
+        }
+      }
+    }
     void attempt.start(
       {
         url: gitUrl(),
@@ -906,6 +935,7 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
       installedApps.error ||
       (installedApps.state === "ready" && (installedApps()?.complete === false || existingApps().length > 0))
     ) {
+      skipFirstDirectInstallEvent = false;
       setDirectInstallPending(false);
       return;
     }

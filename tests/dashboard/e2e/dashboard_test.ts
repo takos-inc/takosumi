@@ -1322,6 +1322,7 @@ test.describe("Takosumi dashboard browser surface", () => {
       entry.startsWith(`POST ${mutationOrigin}/`) ||
       entry.startsWith(`PATCH ${mutationOrigin}/api/v1/install-plans/gip_`) ||
       entry.startsWith("GET https://store.example.test/") ||
+      /^POST https:\/\/store\.example\.test\/tcs\/v2\/listings\/[^/]+\/[^/]+\/events$/u.test(entry) ||
       entry.startsWith("GET https://service.example.test/"),
     )).toBe(true);
   });
@@ -1999,6 +2000,9 @@ test.describe("Takosumi dashboard browser surface", () => {
       );
       await page.route("https://store.example.test/tcs/v2/listings/example/service/reviews**", async (route) => {
         await route.fulfill({ json: { items: [] } });
+      });
+      await page.route("https://store.example.test/tcs/v2/listings/example/service/events", async (route) => {
+        await route.fulfill({ status: 204 });
       });
     }
     await page.setViewportSize({ width: 1180, height: 757 });

@@ -105,8 +105,9 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("data-kind");
     expect(storeBrowserSource).not.toContain("tcsKindLabel");
     expect(storeBrowserSource).toContain("tcsCategoryLabel");
-    // Category filter chip bar is retired in favor of App Store editorial
-    // spotlight and curated category shelves.
+    // Category filter chips and old gradient Featured Spotlight cards are retired;
+    // algorithmic Spotlight reuses the same calm flat hairline rows with strict
+    // deduplication so every listing renders once.
     expect(storeBrowserSource).not.toContain('data-testid="store-category-chips"');
     expect(storeBrowserSource).not.toContain('class="tcs-filters"');
     expect(storeBrowserSource).not.toContain('class="tcs-chip"');
@@ -115,17 +116,25 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("categoryFilterAria");
     expect(storeBrowserCss).not.toContain(".tcs-filters");
     expect(storeBrowserCss).not.toContain(".tcs-chip");
-    expect(storeBrowserSource).toContain('data-testid="tcs-featured"');
-    expect(storeBrowserSource).toContain('data-testid="tcs-featured-card"');
-    expect(storeBrowserSource).toContain("data-tcs-featured-id={listing.id}");
+    expect(storeBrowserSource).not.toContain('data-testid="tcs-featured"');
+    expect(storeBrowserSource).not.toContain('data-testid="tcs-featured-card"');
+    expect(storeBrowserSource).not.toContain("data-tcs-featured-id");
+    expect(storeBrowserCss).not.toContain(".tcs-featured");
+    expect(storeBrowserCss).not.toContain("radial-gradient(");
+    expect(storeBrowserSource).toContain('data-testid="tcs-spotlight"');
+    expect(storeBrowserSource).toContain("selectAlgorithmicSpotlight(");
+    expect(storeBrowserSource).toContain("rankStoreListings(");
+    expect(storeBrowserSource).toContain("spotlightKeys");
+    expect(storeBrowserSource).toContain("recordTcsListingEvent(");
     expect(storeBrowserSource).toContain('data-testid="tcs-shelf"');
     expect(storeBrowserSource).toContain("SHELF_CATEGORY_ORDER");
+    expect(storeBrowserSource).toContain("singletonKeys");
     expect(storeBrowserSource).not.toContain("tcsProviderLabel");
     expect(storeBrowserSource).not.toContain("tcs-badge");
     expect(storeBrowserSource).not.toContain("showKindFilters");
     expect(storeBrowserSource).not.toContain("localListings");
-    // Catalog rows and spotlight cards show direct App Store pill actions:
-    // Install for uninstalled apps (including root-module listings), Open for
+    // Catalog cards show direct pill actions: calm neutral Install for
+    // uninstalled apps (including root-module listings), accent-tinted Open for
     // installed apps (linking directly when launchable), and a quiet muted pill
     // for in-development listings.
     expect(storeBrowserSource).toContain('"tcs-btn tcs-primary tcs-install"');
@@ -146,10 +155,10 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('aria-label={s("installAria", props.locale).replace');
     expect(storeBrowserCss).toContain(".tcs-btn.tcs-install");
     expect(storeBrowserCss).toContain(".tcs-btn.tcs-open-btn");
-    // Publisher byline and category label, presentation only.
+    // Publisher byline (drawer/multi-store only) and subtle inline category label.
     expect(storeBrowserSource).toContain("const publisherLabel = (");
     expect(storeBrowserSource).toContain('class="tcs-card-by"');
-    expect(storeBrowserSource).toContain('class="tcs-tag tcs-card-cat"');
+    expect(storeBrowserSource).toContain('class="tcs-card-cat"');
     expect(storeBrowserCss).toContain(".tcs-card-by");
     expect(storeBrowserCss).toContain(".tcs-card-cat");
     expect(storeBrowserSource).toContain('name="storeSource"');
@@ -163,12 +172,12 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain('s("settings"');
     expect(storeBrowserSource).not.toContain('s("inputs"');
     expect(storeBrowserSource).not.toContain("inputId");
-    // App detail page carries the elevated App Store header and real metadata strip.
+    // App detail page carries the elevated header and real metadata strip.
     expect(storeHostSource).toContain("iv-app-head");
     expect(storeHostSource).toContain('data-testid="install-app-meta-strip"');
   });
 
-  test("keeps App Store shelves compact on desktop and mobile without horizontal overflow", () => {
+  test("keeps flat hairline Store cards calm on desktop and mobile without horizontal overflow", () => {
     expect(storeBrowserCss).toContain(".tcs-card-top");
     expect(storeBrowserCss).toContain(
       "grid-template-columns: auto minmax(0, 1fr)",
@@ -180,16 +189,15 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserCss).toContain("grid-template-columns: 1fr");
     expect(storeBrowserCss).toContain("width: 100%");
     expect(storeBrowserCss).toContain(".tcs-page-list .tcs-card-actions .tcs-btn");
-    expect(storeBrowserCss).toContain("min-width: 88px");
+    expect(storeBrowserCss).toContain("min-width: 84px");
     expect(storeBrowserCss).toContain("min-height: 44px");
     expect(storeBrowserCss).toContain("z-index: 1");
-    expect(storeBrowserCss).toContain("z-index: 2");
-    expect(storeBrowserCss).toContain(".tcs-featured-card");
-    expect(storeBrowserCss).toContain("isolation: isolate;");
     expect(storeBrowserCss).not.toContain("backdrop-filter:");
     expect(storeBrowserCss).toContain(".tcs-shelf-heading");
-    expect(storeBrowserCss).toContain(".tcs-page-list .tcs-card:nth-last-child(2)::before");
-    expect(storeBrowserCss).not.toContain(":nth-last-child(2):nth-child(odd)::before");
+    expect(storeBrowserCss).not.toContain(".tcs-page-list .tcs-card::before");
+    expect(storeBrowserCss).toMatch(/\.tcs-app-icon:has\(> img\)\s*\{\s*background:\s*var\(--c-panel2\);/u);
+    expect(storeBrowserCss).toContain("background: var(--tg-bg-hi, var(--c-panel2));");
+    expect(storeBrowserCss).toContain("background: var(--tg-accent-soft, var(--c-panel2));");
     expect(storeBrowserCss).toContain("outline: 2px solid transparent;");
     expect(storeBrowserCss).not.toMatch(/\.tcs-search input,[^}]*box-shadow/u);
     expect(storeBrowserCss.lastIndexOf("@media (pointer: coarse)")).toBeGreaterThan(
@@ -199,9 +207,6 @@ describe("StoreBrowser install UI", () => {
       storeBrowserCss.lastIndexOf("@media (max-width: 359px)"),
     );
     expect(storeBrowserCss).toContain(".tcs-search-reset");
-    expect(storeBrowserSource).toContain("const featuredButtons = new Map<string, HTMLButtonElement>();");
-    expect(storeBrowserSource).toContain('origin: "featured" | "row"');
-    expect(storeBrowserSource).toContain("focusOrigin");
   });
 
   test("the Store tab is store-driven, not a hardcoded template list", () => {
@@ -218,6 +223,7 @@ describe("StoreBrowser install UI", () => {
   });
 
   test("offers only TCS v2 sort choices", () => {
+    expect(storeBrowserSource).toContain('option value="recommended"');
     expect(storeBrowserSource).toContain('option value="updated"');
     expect(storeBrowserSource).toContain('option value="created"');
     expect(storeBrowserSource).not.toContain('option value="name"');

@@ -21,6 +21,8 @@ export interface AggregatedTcsListing extends TcsListing {
   readonly seenOn: string[];
   readonly primaryServer: string;
   readonly primaryDefault: boolean;
+  readonly serverRank?: number;
+  readonly serverRecommended?: boolean;
 }
 
 export interface TcsServerStatus {
@@ -36,6 +38,8 @@ export interface TcsAggregateState {
   readonly locale: TcsLocale;
   readonly limitPerServer: number;
   readonly cursors: Record<string, string | null | undefined>;
+  readonly serverPageCounts?: Readonly<Record<string, number>>;
+  readonly serverSortFallbacks?: Readonly<Record<string, "updated">>;
   readonly items: readonly AggregatedTcsListing[];
   readonly status: readonly TcsServerStatus[];
   readonly done: boolean;
@@ -56,6 +60,8 @@ export function initTcsState(
     locale: opts.locale,
     limitPerServer: opts.limitPerServer ?? DEFAULT_PAGE_LIMIT,
     cursors: {},
+    serverPageCounts: {},
+    serverSortFallbacks: {},
     items: [],
     status: servers.map((s) => ({
       base: s.base,
@@ -87,6 +93,8 @@ export interface TcsListingBatch {
   readonly base: string;
   readonly isDefault: boolean;
   readonly items: readonly TcsListing[];
+  readonly rankOffset?: number;
+  readonly recommended?: boolean;
 }
 
 export function mergeTcsListingBatches(
@@ -95,17 +103,23 @@ export function mergeTcsListingBatches(
 ): AggregatedTcsListing[] {
   const map = new Map<string, AggregatedTcsListing>();
   for (const item of existing) map.set(tcsListingIdentity(item.source), item);
-  for (const { base, isDefault, items } of incoming) {
-    for (const item of items) {
-      const listing = item;
+  for (const { base, isDefault, items, rankOffset, recommended } of incoming) {
+    const offset = rankOffset ?? 0;
+    for (let idx = 0; idx < items.length; idx++) {
+      const listing = items[idx]!;
       const key = tcsListingIdentity(listing.source);
       const prev = map.get(key);
+      const rankFields = {
+        serverRank: offset + idx,
+        ...(recommended !== undefined ? { serverRecommended: recommended } : {}),
+      };
       if (!prev) {
         map.set(key, {
           ...listing,
           seenOn: [base],
           primaryServer: base,
           primaryDefault: isDefault,
+          ...rankFields,
         });
         continue;
       }
@@ -117,6 +131,7 @@ export function mergeTcsListingBatches(
         seenOn,
         primaryServer: base,
         primaryDefault: isDefault,
+        ...rankFields,
       };
       map.set(
         key,
@@ -133,6 +148,20 @@ export function sortTcsItems(
   _locale: TcsLocale,
 ): AggregatedTcsListing[] {
   const copy = [...items];
+  if (sort === "recommended") {
+    copy.sort((a, b) => {
+      const aRec = a.serverRecommended === true ? 1 : 0;
+      const bRec = b.serverRecommended === true ? 1 : 0;
+      if (aRec !== bRec) return bRec - aRec;
+      const aRank = a.serverRank ?? Number.POSITIVE_INFINITY;
+      const bRank = b.serverRank ?? Number.POSITIVE_INFINITY;
+      if (aRank !== bRank) return aRank - bRank;
+      if (a.primaryDefault !== b.primaryDefault) return a.primaryDefault ? -1 : 1;
+      if (a.updatedAt !== b.updatedAt) return a.updatedAt < b.updatedAt ? 1 : -1;
+      return a.id.localeCompare(b.id);
+    });
+    return copy;
+  }
   copy.sort((a, b) => {
     const af = sort === "created" ? a.createdAt : a.updatedAt;
     const bf = sort === "created" ? b.createdAt : b.updatedAt;
@@ -187,6 +216,7 @@ interface PageResult {
   readonly ok: boolean;
   readonly items: readonly TcsListing[];
   readonly nextCursor: string | null;
+  readonly appliedSort?: TcsSort;
   readonly error?: string;
 }
 
@@ -201,7 +231,7 @@ let earlyCatalog: {
 export function prefetchDefaultTcsPage(base: string): void {
   if (!base || (earlyCatalog?.base === base && earlyCatalog.expires > Date.now())) return;
   const server = { base, isDefault: true };
-  const state = initTcsState([server], { sort: "updated", locale: "en" });
+  const state = initTcsState([server], { sort: "recommended", locale: "en" });
   earlyCatalog = {
     base,
     expires: Date.now() + EARLY_CATALOG_WINDOW_MS,
@@ -211,7 +241,7 @@ export function prefetchDefaultTcsPage(base: string): void {
 
 async function readPage(state: TcsAggregateState, server: TcsServer, timeoutMs: number): Promise<PageResult> {
   const early = earlyCatalog;
-  if (early && server.isDefault && early.base === server.base && state.sort === "updated" &&
+  if (early && server.isDefault && early.base === server.base && state.sort === "recommended" &&
       state.limitPerServer === DEFAULT_PAGE_LIMIT && state.cursors[server.base] === undefined) {
     earlyCatalog = undefined;
     if (early.expires > Date.now()) {
@@ -224,15 +254,25 @@ async function readPage(state: TcsAggregateState, server: TcsServer, timeoutMs: 
 
 async function fetchPage(state: TcsAggregateState, server: TcsServer, timeoutMs: number): Promise<PageResult> {
   const cursor = state.cursors[server.base];
+  const effectiveSort: TcsSort =
+    state.sort === "recommended" && state.serverSortFallbacks?.[server.base] === "updated"
+      ? "updated"
+      : state.sort;
   const query: TcsPageQuery = {
-    sort: state.sort,
+    sort: effectiveSort,
     limit: state.limitPerServer,
     ...(typeof cursor === "string" ? { cursor } : {}),
   };
   const { signal, cancel } = withTimeout(timeoutMs);
   try {
     const page = await fetchTcsListingsPage(server.base, { ...query, signal });
-    return { server, ok: true, items: page.items, nextCursor: page.nextCursor ?? null };
+    return {
+      server,
+      ok: true,
+      items: page.items,
+      nextCursor: page.nextCursor ?? null,
+      ...(page.appliedSort ? { appliedSort: page.appliedSort } : {}),
+    };
   } catch (err) {
     return {
       server, ok: false, items: [], nextCursor: null,
@@ -249,18 +289,30 @@ function applyPages(
   loading: boolean,
 ): TcsAggregateState {
   const cursors = { ...state.cursors };
-  for (const r of settled) cursors[r.server.base] = r.nextCursor;
-
-  const merged = mergeTcsListingBatches(
-    state.items,
-    settled
-      .filter((r) => r.items.length > 0)
-      .map((r) => ({
+  const serverPageCounts = { ...state.serverPageCounts };
+  const serverSortFallbacks = { ...state.serverSortFallbacks };
+  const batches: TcsListingBatch[] = [];
+  for (const r of settled) {
+    cursors[r.server.base] = r.nextCursor;
+    if (state.sort === "recommended" && r.ok && r.appliedSort === "updated") {
+      serverSortFallbacks[r.server.base] = "updated";
+    }
+    if (r.items.length > 0) {
+      const rankOffset = serverPageCounts[r.server.base] ?? 0;
+      serverPageCounts[r.server.base] = rankOffset + r.items.length;
+      batches.push({
         base: r.server.base,
         isDefault: r.server.isDefault,
         items: r.items,
-      })),
-  );
+        rankOffset,
+        ...(state.sort === "recommended"
+          ? { recommended: r.appliedSort === "recommended" }
+          : {}),
+      });
+    }
+  }
+
+  const merged = mergeTcsListingBatches(state.items, batches);
 
   const statusByBase = new Map<string, TcsServerStatus>();
   for (const s of state.status) statusByBase.set(s.base, s);
@@ -277,6 +329,8 @@ function applyPages(
   return {
     ...state,
     cursors,
+    serverPageCounts,
+    serverSortFallbacks,
     items: sortTcsItems(merged, state.sort, state.locale),
     status: [...statusByBase.values()],
     done,

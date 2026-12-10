@@ -24,13 +24,19 @@ import {
   type TcsAggregateState,
   type TcsLocale,
 } from "../../lib/tcs-aggregate.ts";
-import { tcsListingIdentity } from "../../lib/tcs-client.ts";
+import {
+  recordTcsListingEvent,
+  splitTcsListingId,
+  tcsListingIdentity,
+  type TcsListing,
+  type TcsListingEvent,
+  type TcsSort,
+} from "../../lib/tcs-client.ts";
 import {
   addTcsServer,
   getTcsServers,
   removeTcsServer,
 } from "../../lib/tcs-servers.ts";
-import type { TcsListing, TcsSort } from "../../lib/tcs-client.ts";
 import { Search, SlidersHorizontal, X } from "lucide-solid";
 import { openModalDialog } from "../../lib/modal-dialog.ts";
 import { isImeComposing } from "../../lib/ime.ts";
@@ -41,6 +47,7 @@ import type { OpenRoute } from "../../lib/open-routing.ts";
 import { matchingInstalledApps, type InstalledAppSummary } from "takosumi-contract";
 import { appPageHref } from "../../lib/app-links.ts";
 import { tcsCategoryLabel } from "./store-labels.ts";
+import { rankStoreListings, selectAlgorithmicSpotlight } from "./store-ranking.ts";
 import "./StoreBrowser.css";
 
 const STR = {
@@ -52,10 +59,11 @@ const STR = {
   clearSearch: { ja: "検索をクリア", en: "Clear search" },
   clearFilters: { ja: "絞り込みを解除", en: "Clear filters" },
   clearStoreFilterAria: { ja: "ストアの絞り込みを解除: {store}", en: "Remove store filter: {store}" },
-  featured: { ja: "注目", en: "Featured" },
+  spotlight: { ja: "注目", en: "Recommended" },
   allApps: { ja: "すべてのアプリ", en: "All apps" },
   otherCategory: { ja: "その他", en: "More apps" },
   searchResults: { ja: "検索結果 ({n})", en: "Results ({n})" },
+  sortRecommended: { ja: "おすすめ順", en: "Recommended" },
   sortUpdated: { ja: "更新順", en: "Recently updated" },
   sortCreated: { ja: "作成順", en: "Recently added" },
   storeFilter: { ja: "表示ストア", en: "Store" },
@@ -194,7 +202,7 @@ interface StoreShelf {
 
 const EMPTY: TcsAggregateState = {
   servers: [],
-  sort: "updated",
+  sort: "recommended",
   locale: "ja",
   limitPerServer: 24,
   cursors: {},
@@ -217,7 +225,6 @@ export interface StoreCatalogCache {
     readonly store: string;
     readonly sort: TcsSort;
     readonly focusListing?: string;
-    readonly focusOrigin?: "featured" | "row";
   };
 }
 
@@ -238,7 +245,10 @@ export interface StoreBrowserProps {
 }
 
 export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
-  const [sort, setSort] = createSignal<TcsSort>(props.catalogCache?.browse?.sort ?? "updated");
+  const [sort, setSort] = createSignal<TcsSort>(
+    props.catalogCache?.browse?.sort ?? "recommended",
+  );
+  const [rankingNow, setRankingNow] = createSignal(Date.now());
   const [searchInput, setSearchInput] = createSignal(props.catalogCache?.browse?.search ?? "");
   const [activeStore, setActiveStore] = createSignal(props.catalogCache?.browse?.store ?? "");
   const [agg, setAgg] = createSignal<TcsAggregateState>(EMPTY);
@@ -252,7 +262,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   // Associates the invalid-server alert text with the URL input for AT.
   const serverErrorId = createUniqueId();
   const displayOptionsId = createUniqueId();
-  const featuredHeadingId = createUniqueId();
   const showSourceControls = () => props.showSourceControls ?? true;
   const showSortControl = () => props.showSortControl ?? true;
 
@@ -290,6 +299,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   }
 
   async function rebuild(reuse = false) {
+    setRankingNow(Date.now());
     const base = initTcsState(getTcsServers(), {
       sort: sort(),
       locale: props.locale,
@@ -374,9 +384,16 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   // Store nodes are the single source of installable listings; the dashboard
   // no longer hardcodes a built-in template list.
-  const allItems = createMemo(() =>
-    sortTcsItems(agg().items, sort(), props.locale),
-  );
+  const allItems = createMemo(() => {
+    if (sort() === "recommended") {
+      return rankStoreListings(agg().items, {
+        locale: props.locale,
+        nowMs: rankingNow(),
+        useServerOrder: true,
+      });
+    }
+    return sortTcsItems(agg().items, sort(), props.locale);
+  });
 
   const storeChoices = createMemo(() => agg().status.map((st) => st.base));
 
@@ -437,14 +454,19 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     return s(state.done ? "none" : "noneUnfetched", props.locale);
   };
 
+  const sendListingEvent = (listing: TcsListing, event: TcsListingEvent) => {
+    const parsed = splitTcsListingId(listing.id);
+    if (!parsed) return;
+    recordTcsListingEvent(listing.primaryServer, parsed.scope, parsed.slug, event);
+  };
+  const configureListing = (listing: TcsListing) => {
+    sendListingEvent(listing, "install_start");
+    props.onConfigure(listing);
+  };
   const listingKey = (listing: AggregatedTcsListing) =>
     JSON.stringify([listing.primaryServer, listing.id, tcsListingIdentity(listing.source)]);
   const listingButtons = new Map<string, HTMLButtonElement>();
-  const featuredButtons = new Map<string, HTMLButtonElement>();
-  const selectListing = (
-    listing: AggregatedTcsListing,
-    origin: "featured" | "row" = "row",
-  ) => {
+  const selectListing = (listing: AggregatedTcsListing) => {
     if (props.onSelectListing) {
       if (props.catalogCache) {
         props.catalogCache.browse = {
@@ -452,35 +474,27 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           store: activeStore(),
           sort: sort(),
           focusListing: listingKey(listing),
-          focusOrigin: origin,
         };
       }
       props.onSelectListing(listing);
     } else {
+      sendListingEvent(listing, "view");
       setSelected(listing);
     }
   };
   createEffect(() => {
     const target = props.catalogCache?.browse?.focusListing;
     if (!target || !catalogStarted()) return;
-    const origin = props.catalogCache?.browse?.focusOrigin;
     const present = displayed().some((listing) => listingKey(listing) === target);
     if (!present && (agg().loading || !agg().done)) return;
     queueMicrotask(() => {
       const cache = props.catalogCache;
       if (cache?.browse?.focusListing !== target) return;
-      const featuredButton =
-        present && origin === "featured" ? featuredButtons.get(target) : undefined;
-      const rowButton = present ? listingButtons.get(target) : undefined;
-      const button = featuredButton?.isConnected ? featuredButton : rowButton;
+      const button = present ? listingButtons.get(target) : undefined;
       if (document.activeElement === document.body || document.activeElement === document.documentElement) {
         (button?.isConnected ? button : searchEl)?.focus();
       }
-      cache.browse = {
-        ...cache.browse,
-        focusListing: undefined,
-        focusOrigin: undefined,
-      };
+      cache.browse = { ...cache.browse, focusListing: undefined };
     });
   });
 
@@ -537,7 +551,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         type="button"
         class="tcs-btn tcs-primary tcs-install"
         aria-label={s("installAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
-        onClick={() => props.onConfigure(listing)}
+        onClick={() => configureListing(listing)}
       >
         {s("install", props.locale)}
       </button>
@@ -563,7 +577,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             "{name}",
             pick(listing.name, props.locale),
           )}
-          onClick={() => props.onConfigure(listing)}
+          onClick={() => configureListing(listing)}
         >
           {s("install", props.locale)}
         </button>
@@ -575,7 +589,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
               type="button"
               class={prominent ? "tcs-btn tcs-primary" : "tcs-btn tcs-install"}
               aria-label={s("installAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
-              onClick={() => props.onConfigure(listing)}
+              onClick={() => configureListing(listing)}
             >
               {s("install", props.locale)}
             </button>
@@ -606,7 +620,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             type="button"
             class="tcs-btn"
             aria-label={`${s("installAnother", props.locale)}: ${pick(listing.name, props.locale)}`}
-            onClick={() => props.onConfigure(listing)}
+            onClick={() => configureListing(listing)}
           >
             {s("installAnother", props.locale)}
           </button>
@@ -622,46 +636,36 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     );
   };
 
-  const isBrowsingDiscovery = createMemo(
-    () => Boolean(props.onSelectListing) && !searchInput().trim() && !activeStore(),
-  );
+  const isBrowsingRecommendedDiscovery = () =>
+    Boolean(props.onSelectListing) &&
+    !searchInput().trim() &&
+    !activeStore() &&
+    sort() === "recommended";
 
-  const featuredListings = createMemo<readonly AggregatedTcsListing[]>(() => {
-    if (!isBrowsingDiscovery()) return [];
-    const items = displayed();
-    if (items.length < 2) return [];
-    const ready = items.filter((item) => !isInDevelopment(item));
-    if (ready.length === 0) return [];
-    const explicit = ready.filter((item) => item.badges?.includes("featured") === true);
-    if (items.length < 3) {
-      return explicit.slice(0, 1);
-    }
-    const picked: AggregatedTcsListing[] = [...explicit.slice(0, 2)];
-    if (picked.length < 2) {
-      const pickedKeys = new Set(picked.map((item) => listingKey(item)));
-      const remaining = ready.filter((item) => !pickedKeys.has(listingKey(item)));
-      const rich = remaining.filter((item) =>
-        Boolean(item.iconUrl?.trim() || pick(item.description, props.locale).trim()),
-      );
-      const richKeys = new Set(rich.map((item) => listingKey(item)));
-      const pool = [
-        ...rich,
-        ...remaining.filter((item) => !richKeys.has(listingKey(item))),
-      ];
-      for (const candidate of pool) {
-        if (picked.length >= 2) break;
-        picked.push(candidate);
-      }
-    }
-    return picked;
+  const spotlight = createMemo<readonly AggregatedTcsListing[]>(() => {
+    if (!isBrowsingRecommendedDiscovery()) return [];
+    return selectAlgorithmicSpotlight(displayed(), {
+      locale: props.locale,
+      nowMs: rankingNow(),
+      useServerOrder: true,
+      isInstalled: (listing) => installedFor(listing).length > 0,
+      minReadyCount: 6,
+      limit: 2,
+    });
   });
 
   const shelves = createMemo<readonly StoreShelf[]>(() => {
-    const items = displayed();
-    if (!props.onSelectListing || items.length === 0) return [];
+    const visible = displayed();
+    if (!props.onSelectListing || visible.length === 0) return [];
     if (searchInput().trim()) {
-      return [{ key: "search", namedCategory: false, items }];
+      return [{ key: "search", namedCategory: false, items: visible }];
     }
+    const spotlightItems = spotlight();
+    const spotlightKeys = new Set(spotlightItems.map(listingKey));
+    const items = spotlightKeys.size > 0
+      ? visible.filter((item) => !spotlightKeys.has(listingKey(item)))
+      : visible;
+    if (items.length === 0) return [];
     const groups = new Map<string, AggregatedTcsListing[]>();
     for (const item of items) {
       const key = item.category?.trim().toLowerCase() ?? "";
@@ -669,25 +673,48 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       if (bucket) bucket.push(item);
       else groups.set(key, [item]);
     }
-    if (items.length >= 4 && groups.size >= 2) {
-      const orderedKeys = [...groups.keys()].sort((a, b) => {
-        if (!a && b) return 1;
-        if (a && !b) return -1;
-        const rankDiff = categorySortRank(a) - categorySortRank(b);
-        if (rankDiff !== 0) return rankDiff;
-        return tcsCategoryLabel(a, props.locale).localeCompare(
-          tcsCategoryLabel(b, props.locale),
-          props.locale,
-        );
-      });
-      return orderedKeys.map((key) => ({
-        key: key || "other",
-        label: key
-          ? tcsCategoryLabel(key, props.locale)
-          : s("otherCategory", props.locale),
-        namedCategory: Boolean(key),
-        items: groups.get(key)!,
-      }));
+    const compareCategoryKeys = (a: string, b: string) => {
+      const rankDiff = categorySortRank(a) - categorySortRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      return tcsCategoryLabel(a, props.locale).localeCompare(
+        tcsCategoryLabel(b, props.locale),
+        props.locale,
+      );
+    };
+    if (items.length >= 4) {
+      const namedKeys: string[] = [];
+      const singletonKeys: string[] = [];
+      for (const [key, bucket] of groups) {
+        if (!key) continue;
+        if (bucket.length >= 2) namedKeys.push(key);
+        else singletonKeys.push(key);
+      }
+      if (namedKeys.length >= 1) {
+        namedKeys.sort(compareCategoryKeys);
+        singletonKeys.sort(compareCategoryKeys);
+        const result: StoreShelf[] = namedKeys.map((key) => ({
+          key,
+          label: tcsCategoryLabel(key, props.locale),
+          namedCategory: true,
+          items: groups.get(key)!,
+        }));
+        const overflowItems: AggregatedTcsListing[] = [
+          ...singletonKeys.flatMap((key) => groups.get(key)!),
+          ...(groups.get("") ?? []),
+        ];
+        if (overflowItems.length > 0) {
+          result.push({
+            key: "other",
+            label: s("otherCategory", props.locale),
+            namedCategory: false,
+            items: overflowItems,
+          });
+        }
+        return result;
+      }
+    }
+    if (spotlightItems.length > 0) {
+      return [{ key: "other", label: s("otherCategory", props.locale), namedCategory: false, items }];
     }
     if (items.length >= 2) {
       return [{ key: "all", label: s("allApps", props.locale), namedCategory: false, items }];
@@ -717,7 +744,8 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     namedCategoryShelf: boolean,
   ) => {
     const showCategory = () => !namedCategoryShelf && Boolean(listing.category);
-    const publisher = () => publisherLabel(listing);
+    const showMultiStoreMeta = () =>
+      (storeChoices().length > 1 || listing.seenOn.length > 1) && Boolean(publisherLabel(listing));
     return (
       <div class="tcs-card" data-tcs-listing-id={listing.id}>
         <div class="tcs-card-top">
@@ -727,23 +755,21 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                 presentational, so an <h2>/<h3> nested in it vanishes from
                 the document outline. The button (named by the title
                 only) opens the detail view; description is a sibling. */}
-            {renderCardTitle(listing, headingLevel)}
+            <div class="tcs-card-head">
+              {renderCardTitle(listing, headingLevel)}
+              <Show when={showCategory() ? listing.category : undefined}>
+                {(category) => (
+                  <span class="tcs-card-cat">
+                    {tcsCategoryLabel(category(), props.locale)}
+                  </span>
+                )}
+              </Show>
+            </div>
             <Show when={pick(listing.description, props.locale)}>
               {(description) => <p class="tcs-card-desc">{description()}</p>}
             </Show>
-            <Show when={showCategory() || publisher()}>
-              <div class="tcs-card-sub">
-                <Show when={publisher()}>
-                  {(name) => <p class="tcs-card-by">{name()}</p>}
-                </Show>
-                <Show when={showCategory() ? listing.category : undefined}>
-                  {(category) => (
-                    <span class="tcs-tag tcs-card-cat">
-                      {tcsCategoryLabel(category(), props.locale)}
-                    </span>
-                  )}
-                </Show>
-              </div>
+            <Show when={showMultiStoreMeta()}>
+              <p class="tcs-card-by">{publisherLabel(listing)}</p>
             </Show>
           </div>
           <div class="tcs-card-actions">
@@ -854,6 +880,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                 value={sort()}
                 onChange={(e) => onSort(e.currentTarget.value as TcsSort)}
               >
+                <option value="recommended">{s("sortRecommended", props.locale)}</option>
                 <option value="updated">{s("sortUpdated", props.locale)}</option>
                 <option value="created">{s("sortCreated", props.locale)}</option>
               </select>
@@ -1091,85 +1118,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             </div>
           }
         >
-          <Show when={featuredListings().length > 0}>
-            <section
-              class="tcs-featured"
-              data-testid="tcs-featured"
-              aria-labelledby={featuredHeadingId}
-            >
-              <h2 id={featuredHeadingId} class="tcs-shelf-heading">
-                {s("featured", props.locale)}
-              </h2>
-              <div
-                class="tcs-featured-grid"
-                data-count={String(featuredListings().length)}
-              >
-                <For each={featuredListings()}>
-                  {(listing, index) => {
-                    const tone = () =>
-                      listing.badges?.includes("featured") && index() === 0
-                        ? "accent"
-                        : appMonogramTone(listing.category);
-                    const categoryText = () =>
-                      listing.category
-                        ? tcsCategoryLabel(listing.category, props.locale)
-                        : "";
-                    const eyebrow = () =>
-                      categoryText()
-                        ? `${s("featured", props.locale)} · ${categoryText()}`
-                        : s("featured", props.locale);
-                    const subtitle = () =>
-                      publisherLabel(listing) || categoryText();
-                    return (
-                      <article
-                        class={`tcs-featured-card tcs-featured-tone-${tone()}`}
-                        data-testid="tcs-featured-card"
-                        data-tcs-featured-id={listing.id}
-                      >
-                        <div class="tcs-featured-body">
-                          <p class="tcs-featured-eyebrow">{eyebrow()}</p>
-                          <h3 class="tcs-featured-title">
-                            <button
-                              type="button"
-                              class="tcs-featured-open"
-                              ref={(button) =>
-                                featuredButtons.set(listingKey(listing), button)
-                              }
-                              onClick={() => selectListing(listing, "featured")}
-                            >
-                              {pick(listing.name, props.locale)}
-                            </button>
-                          </h3>
-                          <Show when={pick(listing.description, props.locale)}>
-                            {(description) => (
-                              <p class="tcs-featured-desc">{description()}</p>
-                            )}
-                          </Show>
-                        </div>
-                        <div class="tcs-featured-footer">
-                          {listingIcon(listing, props.locale)}
-                          <div class="tcs-featured-meta" aria-hidden="true">
-                            <span class="tcs-featured-name">
-                              {pick(listing.name, props.locale)}
-                            </span>
-                            <Show when={subtitle()}>
-                              {(text) => (
-                                <span class="tcs-featured-sub">{text()}</span>
-                              )}
-                            </Show>
-                          </div>
-                          <div class="tcs-featured-actions">
-                            {storeCardAction(listing)}
-                          </div>
-                        </div>
-                      </article>
-                    );
-                  }}
-                </For>
-              </div>
-            </section>
-          </Show>
-
           <Show when={searchInput().trim()}>
             <div class="tcs-search-summary" data-testid="tcs-search-results-bar">
               <span>
@@ -1189,6 +1137,19 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           </Show>
 
           <div class="tcs-shelves">
+            <Show when={spotlight().length > 0}>
+              <section
+                class="tcs-shelf tcs-spotlight"
+                data-testid="tcs-spotlight"
+              >
+                <h2 class="tcs-shelf-heading">{s("spotlight", props.locale)}</h2>
+                <div class="tcs-grid">
+                  <For each={spotlight()}>
+                    {(listing) => renderPageRow(listing, 3, false)}
+                  </For>
+                </div>
+              </section>
+            </Show>
             <For each={shelves()}>
               {(shelf) => (
                 <section
