@@ -405,7 +405,7 @@ export function registerNavigationAccountCases(mode: string): void {
               });
               const columns = expect.poll(async () => (await layout()).columns, `${label} Home columns`);
               if (width <= 414) {
-                await columns.toBe(width === 320 ? 3 : 4);
+                await columns.toBe(3);
               } else if (width === 768) {
                 await columns.toBeGreaterThanOrEqual(previousColumns);
               } else {

@@ -172,8 +172,8 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     expect(storeBrowser).toContain('inDevelopment: { ja: "開発中", en: "In development" }');
     expect(storeBrowser).toContain('data-testid="tcs-in-development"');
     expect(storeBrowser).toContain('class="tcs-status-pill"');
-    expect(storeBrowser).toContain("disabled={disabled}");
-    expect(storeBrowser).toContain("disabled={disabled()}");
+    expect(storeBrowser).toContain("const disabled = () => isInDevelopment(listing);");
+    expect(storeBrowser).toContain("<Show when={!disabled()} fallback={");
     expect(storeBrowser).toContain('s("openRepo", props.locale)');
     expect(storeBrowserCss).toContain(".tcs-status-pill");
     expect(installView).toContain("listingInDevelopment");

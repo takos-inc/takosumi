@@ -256,6 +256,12 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
   );
 
   // Stream + bounded 3s fallback polling for active runs.
+  // A destroy_plan already in waiting_approval is either auto-approved right
+  // away by this component or held closed; opening an SSE stream for it only
+  // produces an immediate abort when runId advances to destroy_apply.
+  const needsRunStream = (latest: Run | undefined) =>
+    installRunNeedsFallbackRead(latest) &&
+    !(latest?.type === "destroy_plan" && latest.status === "waiting_approval");
   createEffect(() => {
     const scope = readScope();
     let close: (() => void) | undefined;
@@ -267,7 +273,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
     createEffect(() => {
       const latest = runLatest();
       if (stopped || !latest || authorizedRunScope !== scope || !ownsRead(scope)) return;
-      if (!installRunNeedsFallbackRead(latest)) {
+      if (!needsRunStream(latest)) {
         stopStream();
         return;
       }
@@ -282,7 +288,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
           ) {
             return;
           }
-          if (!installRunNeedsFallbackRead(next)) {
+          if (!needsRunStream(next)) {
             terminalFrame = { scope, run: next };
             stopStream();
           }
@@ -293,7 +299,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
     });
     const timer = globalThis.setInterval(() => {
       const latest = runLatest();
-      if (ownsRead(scope) && !run.loading && installRunNeedsFallbackRead(latest)) {
+      if (ownsRead(scope) && !run.loading && needsRunStream(latest)) {
         void refetch();
       }
     }, 3_000);

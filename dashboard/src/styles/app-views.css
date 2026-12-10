@@ -1286,3 +1286,6 @@
 @media (max-width: 480px) {
   .av-launcher { --home-column-min: 100px; }
 }
+@media (max-width: 360px) {
+  .av-launcher { --home-column-min: 88px; }
+}

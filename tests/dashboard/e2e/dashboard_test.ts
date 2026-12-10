@@ -1885,7 +1885,7 @@ test.describe("Takosumi dashboard browser surface", () => {
         await tap({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
       };
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
-      const menu = tile.getByRole("menuitem");
+      const menu = tile.getByRole("menuitem", { name: "Manage & settings", exact: true });
       await expect(menu).toHaveAttribute("href", appPath);
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await expect(menu).toBeVisible();

@@ -285,9 +285,9 @@
   font-variant-numeric: tabular-nums;
 }
 .iv-progress-step[data-step-state="active"] .iv-progress-dot {
-  border-color: var(--tg-accent);
-  background: var(--tg-accent);
-  color: #fff;
+  border-color: var(--tg-accent-emphasis);
+  background: var(--tg-accent-emphasis);
+  color: var(--tg-accent-fg);
 }
 .iv-progress-step[data-step-state="done"] .iv-progress-dot {
   border-color: transparent;

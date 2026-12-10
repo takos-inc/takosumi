@@ -168,8 +168,11 @@ describe("installed app page", () => {
     expect(allAppSources.replace(uninstallReceipt!, "")).not.toContain("sessionStorage");
     expect(allAppSources).not.toContain("createApplyRun");
     expect(allAppSources).not.toContain("approveRun");
-    // The shared review applies only from its one Allow button.
-    expect([...execution.matchAll(/void install\(\)/gu)]).toHaveLength(1);
+    // The shared review applies from its explicit Allow click, plus an install-only
+    // click-armed auto-apply path that installed app pages never arm.
+    expect([...execution.matchAll(/void install\(\)/gu)]).toHaveLength(2);
+    expect(execution).toContain("onClick={() => void install()}");
+    expect(execution).toContain("if (!props.autoApplyArmed || !isInstall()) return;");
     for (const key of ["app.review.allowUpdate", "app.review.allowApply", "app.review.allowUninstall"]) {
       expect(execution).toContain(`"${key}"`);
     }

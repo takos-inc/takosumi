@@ -706,6 +706,7 @@ export default function InstallExecution(props: Props) {
     if (!ownsApply(attempt)) return;
     // Observing an exact Apply locks the answers/discard path before its
     // separate Run read starts. Its status is never taken from the listing.
+    props.onAutoApplyDisarm?.();
     batch(() => {
       setHasSeenApply(true);
       mutate(undefined);
@@ -966,6 +967,8 @@ export default function InstallExecution(props: Props) {
     (awaitingAutoApplyCost() ||
       (applying() && !isApplyRun(runLatest()?.type)) ||
       (autoApplyCandidate() && costSafeForAutoApply()));
+  let lastInstallApplyActive: ((active: boolean) => void) | undefined;
+  let lastInstallProgressOwned: ((owned: boolean) => void) | undefined;
   createEffect(() => {
     const current = runLatest();
     const applyingNow = Boolean(
@@ -976,12 +979,17 @@ export default function InstallExecution(props: Props) {
       isInstall() &&
         ((run.loading && !run.error && !current) || applyingNow),
     );
-    props.onInstallApplyActive?.(applyingNow);
-    props.onInstallProgressOwned?.(progressOwned);
+    lastInstallApplyActive = props.onInstallApplyActive;
+    lastInstallProgressOwned = props.onInstallProgressOwned;
+    lastInstallApplyActive?.(applyingNow);
+    lastInstallProgressOwned?.(progressOwned);
   });
   onCleanup(() => {
-    props.onInstallApplyActive?.(false);
-    props.onInstallProgressOwned?.(false);
+    // Never read the reactive `props` proxy during disposal: callers inside a
+    // non-keyed `<Show>` with spread props throw "Stale read from <Show>." when
+    // an unpassed prop traverses the spread getters on unmount.
+    lastInstallApplyActive?.(false);
+    lastInstallProgressOwned?.(false);
   });
   const executionTitle = (current: Run) => {
     if (!isApplyRun(current.type)) return t(copy().title);
