@@ -49,11 +49,17 @@ export function isPasskeyProviderAdvertised(
 export async function readPasskeyEnrollmentAvailability(
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const response = await apiFetch<TakosumiAccountsAuthProvidersResponse>(
-    TAKOSUMI_ACCOUNTS_AUTH_PROVIDERS_PATH,
-    { auth: false, signal },
-  );
-  return isPasskeyProviderAdvertised(response);
+  try {
+    const response = await apiFetch<TakosumiAccountsAuthProvidersResponse>(
+      TAKOSUMI_ACCOUNTS_AUTH_PROVIDERS_PATH,
+      { auth: false, signal, redirect: "error" },
+    );
+    return isPasskeyProviderAdvertised(response);
+  } catch (error) {
+    // Older account hosts may omit this optional discovery route entirely.
+    if (error instanceof ApiError && error.status === 404) return false;
+    throw error;
+  }
 }
 
 export function passkeyEnrollmentErrorKey(error: unknown): MessageKey {
