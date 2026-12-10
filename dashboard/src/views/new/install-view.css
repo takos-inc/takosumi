@@ -57,23 +57,42 @@
   .iv-action-row .tg-btn, .iv-form > .tg-btn { width: 100%; justify-content: center; }
 }
 
-/* The Store page and its unfinished installs. */
+/* The Store page and its quiet Git footer link. */
 .iv-browse-page .iv-page-heading {
   flex-flow: row wrap;
   align-items: center;
   margin-bottom: var(--tg-s-4);
 }
-.iv-git-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  margin-inline-start: auto;
-  font-size: var(--tg-fs-sm);
-}
-.app-shell .iv-git-link { color: var(--tg-fg-muted); }
-.app-shell .iv-git-link:is(:hover, :focus-visible) { color: var(--tg-accent-text); }
 .iv-browse-page .iv-page-heading h1 { font-size: var(--tg-page-heading); line-height: 1.2; }
 .iv-page .iv-catalogue.iv-catalogue-browse { border: 0; border-radius: 0; background: transparent; box-shadow: none; padding: 0; }
+.iv-store-footer {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: var(--tg-s-6);
+  padding-top: var(--tg-s-4);
+  border-top: 1px solid var(--tg-line);
+}
+.iv-git-footer-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-2);
+  min-height: 44px;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  font-weight: 500;
+  text-decoration: none;
+  transition: color var(--tg-dur) var(--tg-ease);
+}
+.iv-git-footer-link:is(:hover, :focus-visible) {
+  color: var(--tg-fg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.iv-git-footer-link:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 2px;
+  border-radius: var(--tg-r-sm);
+}
 
 /* One app before it is installed: its identity, provenance and one Install. */
 .iv-muted { color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); line-height: 1.6; }
@@ -146,7 +165,25 @@
 /* App-first install: the version and chosen configuration stay in view;
    editors and infrastructure inventories are deliberate disclosures. */
 .iv-disclosure { min-width: 0; border-top: 1px solid var(--tg-line); }
-.iv-disclosure > summary { min-height: 2.75rem; padding-block: var(--tg-s-3); cursor: pointer; font-size: var(--tg-fs-sm); font-weight: 600; overflow-wrap: anywhere; }
+.iv-disclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tg-s-2);
+  min-height: 2.75rem;
+  padding-block: var(--tg-s-3);
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--tg-fs-sm);
+  font-weight: 600;
+  color: var(--tg-fg-muted);
+  overflow-wrap: anywhere;
+  transition: color var(--tg-dur) var(--tg-ease);
+}
+.iv-disclosure > summary::-webkit-details-marker { display: none; }
+.iv-disclosure > summary > svg { flex: none; color: var(--tg-fg-muted); transition: transform var(--tg-dur) var(--tg-ease); }
+.iv-disclosure[open] > summary > svg { transform: rotate(180deg); }
+.iv-disclosure > summary:hover { color: var(--tg-fg); }
 .iv-disclosure > summary:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
 .iv-disclosure > :not(summary) { margin-top: var(--tg-s-3); }
 .iv-disclosure-value { display: block; margin-top: var(--tg-s-1); color: var(--tg-fg-muted); font-weight: 400; overflow-wrap: anywhere; }
@@ -158,26 +195,198 @@
 .iv-sheet .iv-advanced { margin-top: 0; padding-top: var(--tg-s-3); }
 .iv-sheet .iv-review-head { flex-direction: row; flex-wrap: wrap; }
 .iv-sheet .iv-review-head p { font-size: var(--tg-fs-sm); }
-.iv-sheet .iv-disclosure > summary:hover { color: var(--tg-accent); }
+.iv-sheet .iv-disclosure > summary:hover { color: var(--tg-fg); }
 .iv-sheet .iv-disclosure > summary:active { color: var(--tg-fg); }
+
+/* Unified collapsed disclosure for install screen details. */
+.iv-unified-details {
+  margin-top: var(--tg-s-3);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  background: var(--tg-bg-elev);
+}
+.iv-unified-details > summary {
+  padding: var(--tg-s-3) var(--iv-inset, var(--tg-s-4));
+  border-radius: var(--tg-r-lg);
+}
+@media (hover: hover) { .iv-unified-details > summary:hover { background: var(--tg-bg-subtle); } }
+.iv-unified-details[open] > summary { background: var(--tg-bg-subtle); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.iv-unified-details > .iv-unified-details-body {
+  margin-top: 0;
+  padding: var(--iv-inset, var(--tg-s-4));
+  display: grid;
+  gap: var(--tg-s-4);
+  border-top: 1px solid var(--tg-line);
+}
+.iv-details-portal { display: grid; gap: var(--tg-s-4); min-width: 0; }
+.iv-details-portal:empty { display: none; }
+.iv-details-provenance { display: grid; gap: var(--tg-s-1); min-width: 0; }
+.iv-details-label {
+  margin: 0;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
+  font-weight: 600;
+}
+.iv-sub-disclosure {
+  border-top: 1px solid var(--tg-line);
+  padding-top: var(--tg-s-1);
+}
+.iv-sub-disclosure > .iv-sub-disclosure-body {
+  margin-top: 0;
+  padding-top: var(--tg-s-2);
+  display: grid;
+  gap: var(--tg-s-3);
+}
+
+/* Calm 3-stage install progress card. */
+.iv-progress-card {
+  display: grid;
+  gap: var(--tg-s-4);
+  min-width: 0;
+  padding: var(--tg-s-5);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  background: var(--tg-bg-elev);
+}
+.iv-progress-card-complete {
+  border-color: color-mix(in srgb, var(--tg-success) 35%, var(--tg-line));
+}
+.iv-progress-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--tg-s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.iv-progress-step {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-2);
+  min-width: 0;
+  font-size: var(--tg-fs-xs);
+  font-weight: 600;
+  color: var(--tg-fg-muted);
+}
+.iv-progress-step[data-step-state="active"] { color: var(--tg-fg); }
+.iv-progress-step[data-step-state="done"] { color: var(--tg-success-text); }
+.iv-progress-dot {
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  display: grid;
+  place-items: center;
+  border-radius: var(--tg-r-full);
+  border: 1px solid var(--tg-line-strong);
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.iv-progress-step[data-step-state="active"] .iv-progress-dot {
+  border-color: var(--tg-accent);
+  background: var(--tg-accent);
+  color: #fff;
+}
+.iv-progress-step[data-step-state="done"] .iv-progress-dot {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--tg-success) 16%, transparent);
+  color: var(--tg-success-text);
+}
+.iv-progress-step-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.iv-progress-track {
+  width: 100%;
+  height: 0.375rem;
+  overflow: hidden;
+  border-radius: var(--tg-r-full);
+  background: var(--tg-bg-subtle);
+}
+.iv-progress-fill {
+  height: 100%;
+  border-radius: var(--tg-r-full);
+  background: var(--tg-accent);
+  transition: width 320ms var(--tg-ease);
+}
+.iv-progress-fill-complete {
+  background: var(--tg-success);
+}
+@media (prefers-reduced-motion: reduce) {
+  .iv-progress-fill { transition: none; }
+}
+.iv-progress-body {
+  display: grid;
+  gap: var(--tg-s-1);
+  min-width: 0;
+}
+.iv-progress-headline {
+  margin: 0;
+  font-size: var(--tg-fs-lg);
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--tg-fg);
+}
+.iv-progress-hint {
+  margin: 0;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  line-height: 1.55;
+}
+.iv-progress-actions .iv-action-row {
+  margin-top: 0;
+}
+.iv-complete-section {
+  min-height: 0;
+}
 
 /* One app page. The same action area holds preparation, cost and consent. */
 .iv-visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px !important; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .iv-configure-page { width: min(100%, 46rem); margin-inline: auto; --iv-inset: var(--tg-s-4); }
 .iv-back-link { display: inline-flex; align-items: center; gap: var(--tg-s-2); min-height: 2.75rem; margin-bottom: var(--tg-s-2); color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); text-decoration: none; transition: color var(--tg-dur) var(--tg-ease); }
-.iv-back-link:hover { color: var(--tg-accent-text); }
+.iv-back-link:hover { color: var(--tg-fg); }
 .iv-app-surface { min-width: 0; }
 .iv-app-surface > .iv-workbench { width: 100%; border: 0; border-radius: 0; box-shadow: none; background: transparent; padding: 0; }
-.iv-app-detail { display: grid; gap: var(--tg-s-3); min-width: 0; margin-bottom: var(--tg-s-5); }
+.iv-app-detail { display: grid; gap: var(--tg-s-3); min-width: 0; margin-bottom: var(--tg-s-4); }
 .iv-app-identity { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--tg-s-4); align-items: start; min-width: 0; }
 .iv-app-icon { width: 4.5rem; aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; border: 0 solid transparent; border-radius: var(--tg-r-xl); background: var(--tg-tile-face); box-shadow: var(--tg-tile-shadow); font-size: 1.75rem; font-weight: 700; }
 .iv-app-icon:has(> img) { background: transparent; border-color: transparent; box-shadow: none; }
 .iv-app-icon img { width: 100%; height: 100%; object-fit: cover; }
-.iv-app-monogram { background: var(--tg-accent-soft); color: var(--tg-accent-text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tg-accent) 22%, transparent); }
+.iv-app-monogram { background: var(--tg-k-default-bg); color: var(--tg-k-default-fg); box-shadow: var(--tg-tile-shadow); }
+.iv-app-tone-worker { background: var(--tg-k-worker-bg); color: var(--tg-k-worker-fg); }
+.iv-app-tone-site { background: var(--tg-k-site-bg); color: var(--tg-k-site-fg); }
+.iv-app-tone-storage { background: var(--tg-k-storage-bg); color: var(--tg-k-storage-fg); }
+.iv-app-tone-default { background: var(--tg-k-default-bg); color: var(--tg-k-default-fg); }
 .iv-app-intro { display: grid; min-width: 0; gap: var(--tg-s-1); }
 .iv-app-intro h1 { margin: 0; font-size: var(--tg-page-heading); font-weight: 680; line-height: 1.18; letter-spacing: -0.025em; overflow-wrap: anywhere; }
+.iv-app-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); min-width: 0; }
+.iv-app-category {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.55rem;
+  border-radius: var(--tg-r-full);
+  background: var(--tg-bg-subtle);
+  border: 1px solid var(--tg-line);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.iv-app-summary { margin: var(--tg-s-4) 0 0; }
 .iv-app-description { max-width: 58ch; margin: 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); line-height: 1.65; overflow-wrap: anywhere; }
-.iv-app-detail > p.iv-app-badge {
+.iv-install-another {
+  display: grid;
+  justify-items: start;
+  gap: var(--tg-s-1);
+  padding-top: var(--tg-s-3);
+  border-top: 1px solid var(--tg-line);
+}
+.iv-install-another .iv-start-hint { margin: 0; }
+.iv-app-detail p.iv-app-badge {
   display: inline-flex;
   align-items: center;
   justify-self: start;
@@ -251,17 +460,56 @@
 .iv-module-option[aria-pressed="true"] .iv-module-mark { border-color: var(--tg-accent); background: var(--tg-accent); }
 .iv-module-providers { display: block; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
 .iv-public-url { display: grid; gap: var(--tg-s-2); min-width: 0; }
-.iv-public-url-options > summary { display: list-item; width: fit-content; padding: var(--tg-s-2) 0; color: var(--tg-fg-muted); cursor: pointer; font-size: var(--tg-fs-sm); }
+.iv-public-url-options > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-1);
+  width: fit-content;
+  padding: var(--tg-s-2) 0;
+  color: var(--tg-fg-muted);
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--tg-fs-sm);
+}
+.iv-public-url-options > summary::-webkit-details-marker { display: none; }
+.iv-public-url-options > summary > svg { flex: none; transition: transform var(--tg-dur) var(--tg-ease); }
+.iv-public-url-options[open] > summary > svg { transform: rotate(180deg); }
+.iv-public-url-options > summary:hover { color: var(--tg-fg); }
 .iv-public-url-options > summary:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
 .iv-public-url-options[open] > summary { margin-bottom: var(--tg-s-2); }
-.iv-start-version > summary { padding-inline: 0; }
+.iv-start-version {
+  margin-top: var(--tg-s-6);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  background: var(--tg-bg-elev);
+}
+.iv-start-version > summary {
+  padding: var(--tg-s-3) var(--iv-inset);
+}
+.iv-start-version > .iv-choice-content {
+  margin-top: 0;
+  display: grid;
+  gap: var(--tg-s-4);
+  border-top: 1px solid var(--tg-line);
+}
 
 .iv-public-url-modes, .iv-public-url-pending { display: flex; gap: var(--tg-s-2); flex-wrap: wrap; align-items: center; }
 .iv-public-url-modes .tg-btn[aria-pressed="true"] { color: var(--tg-accent-text); border-color: var(--tg-accent); background: var(--tg-bg-subtle); }
 .iv-public-url-value { display: block; padding: var(--tg-s-3); border-radius: var(--tg-r-md); background: var(--tg-bg-subtle); overflow-wrap: anywhere; }
 .iv-public-url > .tg-btn { justify-self: start; }
 .iv-public-url-pending { color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
-.iv-recommendation { margin-inline-start: var(--tg-s-2); color: var(--tg-accent-text); font-size: var(--tg-fs-sm); }
+.iv-recommendation {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: var(--tg-s-2);
+  padding: 0.1rem 0.5rem;
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-full);
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
+  font-weight: 600;
+}
 
 
 .iv-configure-page .iv-form, .iv-configure-page .iv-sheet, .iv-configure-page .iv-execution { gap: var(--tg-s-3); }
@@ -305,20 +553,16 @@
 }
 
 
-/* Let the apps form the catalogue. Each full row remains a single hit area. */
-.iv-browse-page .tcs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 0 var(--tg-s-6); }
-.iv-browse-page .tcs-page-list .tcs-card { min-width: 0; min-height: 6rem; margin: 0; padding: var(--tg-s-4) var(--tg-s-3); border: 0; border-bottom: 1px solid var(--tg-hairline-soft); border-radius: var(--tg-r-md); background: transparent; box-shadow: none; transform: none; transition: background-color var(--tg-dur) var(--tg-ease); }
-@media (hover: hover) { .iv-browse-page .tcs-page-list .tcs-card:hover { background: var(--tg-bg-subtle); } }
+/* Elevated Google Play-simple app cards on `/new`. */
+.iv-browse-page .tcs-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: var(--tg-s-4); }
 .iv-browse-page .tcs-card-open::after { border-radius: inherit; }
-.iv-browse-page .tcs-page-list .tcs-card:active { background: var(--tg-bg-subtle); }
-.iv-browse-page .tcs-page-list .tcs-card-skeleton { background: var(--tg-bg-subtle); }
 .iv-browse-page .tcs-app-icon { width: 3.5rem; height: 3.5rem; border-radius: var(--tg-r-lg); }
-.iv-browse-page .tcs-card-title { font-size: var(--tg-fs-base); line-height: 1.4; }
+.iv-browse-page .tcs-card-title { font-size: var(--tg-fs-base); line-height: 1.35; }
 .iv-browse-page .tcs-card-by { color: var(--tg-fg-muted); }
-.iv-browse-page .tcs-card-desc { -webkit-line-clamp: 2; line-clamp: 2; }
+.iv-browse-page .tcs-card-desc { -webkit-line-clamp: 1; line-clamp: 1; }
 .iv-page :is(.iv-status, .iv-error, .iv-review-warning) { min-width: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
 .iv-page :is(.iv-status, .iv-error, .iv-review-warning) > div { min-width: 0; }
 @media (max-width: 24rem) {
   .iv-configure-page { --iv-inset: var(--tg-s-3); }
-  .iv-browse-page .tcs-page-list .tcs-card { padding: var(--tg-s-3); }
+  .iv-progress-card { padding: var(--tg-s-4); }
 }

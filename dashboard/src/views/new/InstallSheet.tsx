@@ -16,9 +16,9 @@
  * Nothing here asks for a "next" click: the attempt controller confirms a
  * complete sheet on its own and prepares the install again after a change.
  */
-import { createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, Show, Suspense, Switch, type JSX } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Suspense, Switch, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
-import { ChevronDown, ExternalLink, PlugZap } from "lucide-solid";
+import { ChevronDown, ExternalLink, PlugZap, X } from "lucide-solid";
 import type {
   GitInstallPlanConnectionRequirement,
   GitInstallPlanInterfaceRequirement,
@@ -47,6 +47,7 @@ import { currentSessionCheck } from "../account/lib/session.ts";
 import ConnectionCreateForm from "../workspace/connections/ConnectionCreateForm.tsx";
 import { PlannedResources } from "../app/PlannedResources.tsx";
 import InstallExecution from "./InstallExecution.tsx";
+import InstallProgressCard from "./InstallProgressCard.tsx";
 import {
   appNameValue,
   attemptPastInputs,
@@ -71,11 +72,11 @@ type ReviewRun = Extract<GitInstallPlanUserAction, { kind: "review_run" }>;
 /** The working progress lines (a spinner and words). */
 type WorkingProgress = Exclude<InstallProgress, "paused" | "replanPaused" | "failed">;
 
-const PROGRESS_TEXT: Readonly<Record<WorkingProgress, MessageKey>> = {
-  reading: "installStore.progress.reading",
-  analyzing: "installStore.progress.analyzing",
-  planning: "installStore.progress.planning",
-  replanning: "installStore.progress.replanning",
+const PROGRESS_PERCENT: Readonly<Record<WorkingProgress, number>> = {
+  reading: 18,
+  analyzing: 28,
+  planning: 38,
+  replanning: 32,
 };
 
 /** The id that ties 「インストール」 to why it waits. */
@@ -136,12 +137,36 @@ function StopButton(props: { readonly attempt: InstallAttempt }) {
 }
 
 /**
- * What is under way, in one line. A paused install, a preparation that did
- * not go through and a Plan that failed continue from here.
+ * True when the coordinator is actively advancing (reading, confirming,
+ * planning, replanning) or gliding along an untouched 1-tap auto-apply path.
+ * Stays false while the person is still interacting with `provide_inputs`
+ * (including the brief post-edit settle window) so fields never vanish mid-edit.
  */
-function ProgressLine(props: { readonly attempt: InstallAttempt }) {
+function isActivelyWorking(attempt: InstallAttempt): boolean {
+  const current = attempt.view();
+  const progress = current.progress;
+  if (current.stage === "provide_inputs") {
+    return Boolean(
+      attempt.confirming() ||
+        attempt.mutating() === "continue" ||
+        (attempt.autoApplyArmed() && current.readyToConfirm),
+    );
+  }
+  return (
+    progress === "reading" ||
+    progress === "analyzing" ||
+    progress === "planning" ||
+    progress === "replanning"
+  );
+}
+
+/**
+ * Calm 3-stage progress card while preparing, or a concise action bar when
+ * paused or failed. Suppressed while InstallExecution owns live progress.
+ */
+function ProgressLine(props: { readonly attempt: InstallAttempt; readonly hidden?: boolean }) {
   const view = () => props.attempt.view();
-  const needsInput = () => !view().progress &&
+  const needsInput = () => !props.hidden && !view().progress &&
     (view().stage === "choose_module" ||
       (view().stage === "provide_inputs" && !view().readyToConfirm));
   const stoppedText = (kind: InstallProgress) => {
@@ -160,6 +185,8 @@ function ProgressLine(props: { readonly attempt: InstallAttempt }) {
   };
   const working = (kind: InstallProgress): kind is WorkingProgress =>
     kind !== "paused" && kind !== "replanPaused" && kind !== "failed";
+  const showProgressCard = (kind: InstallProgress) =>
+    !working(kind) || isActivelyWorking(props.attempt);
   return (
     <>
     <Show when={needsInput()}>
@@ -168,44 +195,52 @@ function ProgressLine(props: { readonly attempt: InstallAttempt }) {
         <span>{t("installStore.actionRequiredHint")}</span>
       </div>
     </Show>
-    <Show when={view().progress}>
+    <Show when={!props.hidden && view().progress && showProgressCard(view().progress!) ? view().progress : undefined}>
       {(kind) => (
-        <div
-          class="iv-progress"
-          id={APPLY_REASON_ID}
-          role={kind() === "failed" ? "alert" : "status"}
-          aria-live="polite"
-          data-testid="install-progress"
-          data-progress={kind()}
-        >
-          <Show when={working(kind()) ? kind() as WorkingProgress : undefined} fallback={<span>{stoppedText(kind())}</span>}>
-            {(progress) => (
-              <>
-                <span aria-hidden="true"><Spinner size={16} /></span>
-                <span>{t(PROGRESS_TEXT[progress()])}</span>
-              </>
-            )}
-          </Show>
-          <Show when={!working(kind())}>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={props.attempt.mutating() !== undefined}
-              onClick={() => props.attempt.resume()}
+        <Show
+          when={working(kind()) ? kind() as WorkingProgress : undefined}
+          fallback={
+            <div
+              class="iv-progress"
+              id={APPLY_REASON_ID}
+              role={kind() === "failed" ? "alert" : "status"}
+              aria-live="polite"
+              data-testid="install-progress"
+              data-progress={kind()}
             >
-              {kind() === "failed" ? t("installStore.problem.retry") : t("installStore.continue")}
-            </Button>
-          </Show>
-          {/* A failed Plan's reason and logs are on its run's page. */}
-          <Show when={kind() === "failed" ? props.attempt.response()?.installPlan.planRunId : undefined}>
-            {(runId) => (
-              <Button variant="ghost" size="sm" href={`/runs/${encodeURIComponent(runId())}`} icon={<ExternalLink size={16} />}>
-                {t("installStore.runDetails")}
+              <span>{stoppedText(kind())}</span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={props.attempt.mutating() !== undefined}
+                onClick={() => props.attempt.resume()}
+              >
+                {kind() === "failed" ? t("installStore.problem.retry") : t("installStore.continue")}
               </Button>
-            )}
-          </Show>
-        </div>
+              {/* A failed Plan's reason and logs are on its run's page. */}
+              <Show when={kind() === "failed" ? props.attempt.response()?.installPlan.planRunId : undefined}>
+                {(runId) => (
+                  <Button variant="ghost" size="sm" href={`/runs/${encodeURIComponent(runId())}`} icon={<ExternalLink size={16} />}>
+                    {t("installStore.runDetails")}
+                  </Button>
+                )}
+              </Show>
+            </div>
+          }
+        >
+          {(progress) => (
+            <InstallProgressCard
+              stage="preparing"
+              percent={PROGRESS_PERCENT[progress()]}
+              statusText={t("installStore.progress.preparingHuman")}
+              id={APPLY_REASON_ID}
+              testId="install-progress"
+              dataProgress={progress()}
+              actions={<StopButton attempt={props.attempt} />}
+            />
+          )}
+        </Show>
       )}
     </Show>
     </>
@@ -249,11 +284,7 @@ function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action
                 <strong>{module.path === "." ? t("installStore.rootConfiguration") : module.path}</strong>
                 <Show when={module.recommended}><span class="iv-recommendation">{t("installStore.moduleRecommended")}</span></Show>
                 <Show when={module.providers.length > 0}>
-                  <span class="iv-module-providers">{[...new Set(module.providers.map((source) => {
-                    const label = readableProviderSourceLabel(source);
-                    const version = module.providerVersions?.[source];
-                    return version ? `${label} ${version}` : label;
-                  }))].join(", ")}</span>
+                  <span class="iv-module-providers">{[...new Set(module.providers.map(readableProviderSourceLabel))].join(", ")}</span>
                 </Show>
               </span>
             </button>
@@ -264,63 +295,96 @@ function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action
   );
 }
 
-/** Keep the next input or progress in view until the actual review is ready. */
-function PlanPreview(props: { readonly attempt: InstallAttempt }) {
-  const block = () => props.attempt.view().applyBlock;
+/** Keep the next input or install action in view until the Plan is ready. */
+function PlanPreview(props: { readonly attempt: InstallAttempt; readonly detailsMount?: HTMLElement }) {
+  const view = () => props.attempt.view();
+  const block = () => view().applyBlock;
+  const isWorking = () => isActivelyWorking(props.attempt);
+  const showSubmitInstall = () =>
+    view().stage === "provide_inputs" && !isWorking();
+  const planned = () => (
+    <details class="iv-disclosure iv-resource-disclosure" data-testid="install-planned-resources" ref={(element) => revealWhen(element, () => props.attempt.sheet()?.resources.some((resource) => !resource.allowed))}>
+      <summary>{t("installStore.resourceDetails")}<ChevronDown size={16} aria-hidden="true" /></summary>
+      <Show when={props.attempt.sheet()} fallback={<p class="iv-muted">{t("installStore.plannedPending")}</p>}>
+        {(sheet) => (
+          <>
+            <PlannedResources resources={sheet().resources} />
+            <p class="iv-muted">{t("installStore.plannedHint")}</p>
+          </>
+        )}
+      </Show>
+    </details>
+  );
   return (
     <section class="iv-execution" data-testid="install-plan-preview" data-apply-block={block() ?? ""} aria-label={t("installStore.reviewTitle")}>
-
-      <div class="iv-preparing-actions">
-        <Show when={!props.attempt.view().progress ? block() : undefined}>
-          {(reason) => (
-            <p class="iv-apply-reason" role="status" id={APPLY_REASON_ID} data-testid="install-apply-reason">
-              {t(APPLY_WAIT_TEXT[reason()])}
-            </p>
-          )}
-        </Show>
-        <StopButton attempt={props.attempt} />
-      </div>
-      <details class="iv-disclosure iv-resource-disclosure" data-testid="install-planned-resources" ref={(element) => revealWhen(element, () => props.attempt.sheet()?.resources.some((resource) => !resource.allowed))}>
-        <summary>{t("installStore.resourceDetails")}<ChevronDown size={16} aria-hidden="true" /></summary>
-        <Show when={props.attempt.sheet()} fallback={<p class="iv-muted">{t("installStore.plannedPending")}</p>}>
-          {(sheet) => (
-            <>
-              <PlannedResources resources={sheet().resources} />
-              <p class="iv-muted">{t("installStore.plannedHint")}</p>
-            </>
-          )}
-        </Show>
-      </details>
+      <Show when={!isWorking()}>
+        <div class="iv-preparing-actions">
+          <Show when={!view().progress ? block() : undefined}>
+            {(reason) => (
+              <p class="iv-apply-reason" role="status" id={APPLY_REASON_ID} data-testid="install-apply-reason">
+                {t(APPLY_WAIT_TEXT[reason()])}
+              </p>
+            )}
+          </Show>
+          <div class="iv-action-row">
+            <Show when={showSubmitInstall()}>
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                busy={props.attempt.confirming() || props.attempt.mutating() === "continue"}
+                disabled={!view().readyToConfirm || props.attempt.mutating() !== undefined}
+                onClick={() => void props.attempt.submitInstall()}
+              >
+                {t("installStore.allowInstall")}
+              </Button>
+            </Show>
+            <StopButton attempt={props.attempt} />
+          </div>
+        </div>
+      </Show>
+      <Show when={props.detailsMount} fallback={planned()}>
+        {(mount) => <Portal mount={mount()}>{planned()}</Portal>}
+      </Show>
     </section>
   );
 }
 
 /**
  * The Plan is ready: what the app creates, its cost, policy reasons and the
- * one apply click. A reopened review first asks the app where it stands
- * (GET /capsules/:id/app): an apply already running is followed instead of
- * offering the click again. A saved state can also belong to a failed or
- * removed app, which must be opened in its own management page.
+ * one apply click (or click-armed auto-apply on clean free installs).
+ * A reopened review first asks the app where it stands (GET /capsules/:id/app);
+ * a fresh attempt started in this session skips that redundant flash.
  */
 function PlanReview(props: {
   readonly attempt: InstallAttempt;
   readonly action: ReviewRun;
   readonly fromStore: boolean;
   readonly statusMount?: HTMLElement;
+  readonly detailsMount?: HTMLElement;
   readonly onApplyActive: (active: boolean) => void;
+  readonly onProgressOwned: (owned: boolean) => void;
   readonly onDone: (capsuleId: string) => void;
 }) {
+  const fresh = () => props.attempt.isFreshSession();
   // The coordinator owns the saved Plan ID. Capsule-wide latest work is not
   // retry lineage: only an actual Apply's exact planRunId can replace it.
-  let releaseHold: (() => void) | undefined = props.attempt.holdReview();
+  let releaseHold: (() => void) | undefined = fresh() ? undefined : props.attempt.holdReview();
   let disposed = false;
   let readEpoch = 0;
   onCleanup(() => { disposed = true; readEpoch += 1; releaseHold?.(); });
   // Replacing a response object with the same canonical binding must not
   // remount execution and roll back a Retry's locally retained Plan ID.
-  const binding = createMemo(() => [props.action.capsuleId, props.action.planRunId] as const, undefined, {
-    equals: (previous, next) => previous[0] === next[0] && previous[1] === next[1],
-  });
+  const binding = createMemo(
+    () => fresh() ? false as const : ([props.action.capsuleId, props.action.planRunId] as const),
+    undefined,
+    {
+      equals: (previous, next) =>
+        previous === next ||
+        (Array.isArray(previous) && Array.isArray(next) &&
+          previous[0] === next[0] && previous[1] === next[1]),
+    },
+  );
   const [entry, { refetch }] = createResource(
     binding,
     async ([capsuleId, planRunId]) => {
@@ -350,6 +414,11 @@ function PlanReview(props: {
   );
   const resolved = () => entry.error ? undefined : entry.latest;
   createEffect(() => {
+    if (fresh()) {
+      releaseHold?.();
+      releaseHold = undefined;
+      return;
+    }
     const value = resolved();
     if (entry.loading || !value?.verified) {
       releaseHold ??= props.attempt.holdReview();
@@ -380,77 +449,86 @@ function PlanReview(props: {
   const placeStatus = (content: JSX.Element) => props.statusMount
     ? <Portal mount={props.statusMount}>{content}</Portal>
     : content;
+  const executionElement = (initialRunId?: string) => (
+    <InstallExecution
+      showPolicyReasons
+      statusMount={props.statusMount}
+      detailsMount={props.detailsMount}
+      autoApplyArmed={props.attempt.autoApplyArmed()}
+      onAutoApplyDisarm={props.attempt.disarmAutoApply}
+      onInstallApplyActive={props.onApplyActive}
+      onInstallProgressOwned={props.onProgressOwned}
+      installTarget={<Show when={committedTarget()}>{(target) => (
+        <dl class="iv-install-target" data-testid="install-plan-target">
+          <Show when={target().destinations.length > 0}>
+            <dt>{t("installStore.planTarget")}</dt><dd>{target().destinations.join(locale() === "ja" ? "、" : ", ")}</dd>
+          </Show>
+          <Show when={target().url}>{(url) => <><dt>{t("installStore.planUrl")}</dt><dd>{url()}</dd></>}</Show>
+        </dl>
+      )}</Show>}
+      planRunId={props.action.planRunId}
+      initialRunId={initialRunId}
+      capsuleId={props.action.capsuleId}
+      blockedReason={block() ? t(APPLY_WAIT_TEXT[block()!]) : undefined}
+      blockedReasonId={props.attempt.view().progress ? APPLY_REASON_ID : undefined}
+      onApplyStarted={() => props.attempt.lockAnswers()}
+      onDone={() => props.onDone(props.action.capsuleId)}
+      restartLabel={t("installStore.problem.restart")}
+      onRestart={async () => {
+        if (!(await props.attempt.restart())) {
+          throw new Error(props.attempt.error() ?? t("installStore.error.unavailable"));
+        }
+      }}
+      onDiscard={async () => {
+        await props.attempt.discard();
+      }}
+    />
+  );
   return (
     <section class="iv-plan-review" data-testid="install-review" data-apply-block={block() ?? ""}>
-      <Show when={entry.error}>
-        {placeStatus(<div class="iv-error" role="alert" data-testid="install-review-read-error">
-          <span>{friendlyError(entry.error, t).message}</span>
-          <Button type="button" variant="secondary" busy={entry.loading} onClick={() => void refetch()}>{t("common.retry")}</Button>
-        </div>)}
-      </Show>
-      <Show when={!entry.error}>
-      <Show
-        when={!entry.loading}
-        fallback={placeStatus(<div class="iv-status" role="status" data-testid="install-review-reading">
-          <Spinner size={18} decorative />
-          <div><strong>{t("installStore.checkingSavedApp")}</strong><span>{t("installStore.checkingSavedAppHint")}</span></div>
-        </div>)}
-      >
-        <Show when={!resolved()?.existing} fallback={
-          <Show when={resolved()?.existing === "manage" ? resolved()?.app : undefined}>
-            {(app) => (
-              placeStatus(<div class="iv-status" role="status" data-testid="install-existing-app">
-                <p>{t(app().state === "needs_attention"
-                  ? "installStore.existingNeedsAttention"
-                  : appStateSentence(app()))}</p>
-                <Button variant="primary" href={appPageHref(app().capsuleId)}>
-                  {t("installStore.manageApp")}
-                </Button>
-              </div>)
-            )}
-          </Show>
-        }>
-          <Show when={resolved()?.verified} fallback={
-            placeStatus(<div class="iv-error" role="alert" data-testid="install-review-unverified">
-              <p>{t("installStore.recoveryUnverifiedHint")}</p>
-              <Button type="button" variant="secondary" onClick={() => void refetch()}>{t("common.retry")}</Button>
-              <Show when={resolved()?.initialRunId}>{(id) =>
-                <Button href={`/runs/${encodeURIComponent(id())}`} variant="ghost">{t("installStore.runDetails")}</Button>
-              }</Show>
-            </div>)
+      <Show when={!fresh()} fallback={executionElement()}>
+        <Show when={entry.error}>
+          {placeStatus(<div class="iv-error" role="alert" data-testid="install-review-read-error">
+            <span>{friendlyError(entry.error, t).message}</span>
+            <Button type="button" variant="secondary" busy={entry.loading} onClick={() => void refetch()}>{t("common.retry")}</Button>
+          </div>)}
+        </Show>
+        <Show when={!entry.error}>
+        <Show
+          when={!entry.loading}
+          fallback={placeStatus(<div class="iv-status" role="status" data-testid="install-review-reading">
+            <Spinner size={18} decorative />
+            <div><strong>{t("installStore.checkingSavedApp")}</strong><span>{t("installStore.checkingSavedAppHint")}</span></div>
+          </div>)}
+        >
+          <Show when={!resolved()?.existing} fallback={
+            <Show when={resolved()?.existing === "manage" ? resolved()?.app : undefined}>
+              {(app) => (
+                placeStatus(<div class="iv-status" role="status" data-testid="install-existing-app">
+                  <p>{t(app().state === "needs_attention"
+                    ? "installStore.existingNeedsAttention"
+                    : appStateSentence(app()))}</p>
+                  <Button variant="primary" href={appPageHref(app().capsuleId)}>
+                    {t("installStore.manageApp")}
+                  </Button>
+                </div>)
+              )}
+            </Show>
           }>
-          <InstallExecution
-            showPolicyReasons
-            statusMount={props.statusMount}
-            onInstallApplyActive={props.onApplyActive}
-            installTarget={<Show when={committedTarget()}>{(target) => (
-              <dl class="iv-install-target" data-testid="install-plan-target">
-                <Show when={target().destinations.length > 0}>
-                  <dt>{t("installStore.planTarget")}</dt><dd>{target().destinations.join(locale() === "ja" ? "、" : ", ")}</dd>
-                </Show>
-                <Show when={target().url}>{(url) => <><dt>{t("installStore.planUrl")}</dt><dd>{url()}</dd></>}</Show>
-              </dl>
-            )}</Show>}
-            planRunId={props.action.planRunId}
-            initialRunId={resolved()?.initialRunId}
-            capsuleId={props.action.capsuleId}
-            blockedReason={block() ? t(APPLY_WAIT_TEXT[block()!]) : undefined}
-            blockedReasonId={props.attempt.view().progress ? APPLY_REASON_ID : undefined}
-            onApplyStarted={() => props.attempt.lockAnswers()}
-            onDone={() => props.onDone(props.action.capsuleId)}
-            restartLabel={t("installStore.problem.restart")}
-            onRestart={async () => {
-              if (!(await props.attempt.restart())) {
-                throw new Error(props.attempt.error() ?? t("installStore.error.unavailable"));
-              }
-            }}
-            onDiscard={async () => {
-              await props.attempt.discard();
-            }}
-          />
+            <Show when={resolved()?.verified} fallback={
+              placeStatus(<div class="iv-error" role="alert" data-testid="install-review-unverified">
+                <p>{t("installStore.recoveryUnverifiedHint")}</p>
+                <Button type="button" variant="secondary" onClick={() => void refetch()}>{t("common.retry")}</Button>
+                <Show when={resolved()?.initialRunId}>{(id) =>
+                  <Button href={`/runs/${encodeURIComponent(id())}`} variant="ghost">{t("installStore.runDetails")}</Button>
+                }</Show>
+              </div>)
+            }>
+              {executionElement(resolved()?.initialRunId)}
+            </Show>
           </Show>
         </Show>
-      </Show>
+        </Show>
       </Show>
     </section>
   );
@@ -462,12 +540,15 @@ export function InstallScreen(props: {
   /** The install started from a Store listing (an empty version means its newest release). */
   readonly fromStore: boolean;
   readonly storeModulePath?: string | undefined;
+  readonly provenance?: JSX.Element;
   readonly onDone: (capsuleId: string) => void;
 }) {
   let disposed = false;
   onCleanup(() => { disposed = true; });
   const [statusMount, setStatusMount] = createSignal<HTMLElement>();
+  const [detailsMount, setDetailsMount] = createSignal<HTMLElement>();
   const [applyActive, setApplyActive] = createSignal(false);
+  const [progressOwned, setProgressOwned] = createSignal(false);
   const attempt = () => props.attempt;
   const view = () => props.attempt.view();
   const plan = () => props.attempt.response()?.installPlan;
@@ -490,6 +571,17 @@ export function InstallScreen(props: {
   // The provider row whose connection form is open inside the screen.
   const [connecting, setConnecting] = createSignal<string>();
   const [rowErrors, setRowErrors] = createSignal<Readonly<Record<string, string>>>({});
+  // Rows that started unresolved on screen stay in place after the person
+  // resolves them so keyboard focus and ✓ Connected confirmation never jump.
+  const [resolvedInPlace, setResolvedInPlace] = createSignal<ReadonlySet<string>>(new Set());
+  const currentPlanId = createMemo(() => plan()?.id);
+  createEffect(on(currentPlanId, () => {
+    setResolvedInPlace(new Set<string>());
+  }, { defer: true }));
+  const keepProminent = (key: string) => {
+    if (!prominentConnectionKeys().includes(key)) return;
+    setResolvedInPlace((current) => current.has(key) ? current : new Set(current).add(key));
+  };
 
   const formId = (requirement: GitInstallPlanConnectionRequirement) =>
     `install-connect-${connectionKey(requirement).replace(/[^A-Za-z0-9_-]/gu, "-")}`;
@@ -513,6 +605,7 @@ export function InstallScreen(props: {
 
   const toggleConnect = (requirement: GitInstallPlanConnectionRequirement) => {
     const key = connectionKey(requirement);
+    keepProminent(key);
     if (connecting() === key) {
       setConnecting(undefined);
       focusToggleIfLost(requirement);
@@ -660,7 +753,11 @@ export function InstallScreen(props: {
             {requirement().childAlias ? ` (${requirement().childAlias})` : ""}
           </strong>
           <Badge tone={selected() ? "ok" : "warn"}>
-            {selected() ? `✓ ${t("installStore.connectionReady")}` : t("installStore.connectionMissing")}
+            {selected()
+              ? `✓ ${t("installStore.connectionReady")}`
+              : requirement().candidates.length > 0
+                ? t("installStore.connectionUnselected")
+                : t("installStore.connectionMissing")}
           </Badge>
         </div>
         <Show
@@ -677,6 +774,7 @@ export function InstallScreen(props: {
               disabled={busy() || !connectionsEditable()}
               onChange={async (event) => {
                 const element = event.currentTarget;
+                keepProminent(connectionKey(requirement()));
                 // A refused choice must not stay shown: return to the
                 // current selection.
                 if (!(await attempt().chooseConnection(requirement(), element.value))) {
@@ -701,7 +799,7 @@ export function InstallScreen(props: {
               type="button"
               variant="secondary"
               size="sm"
-              icon={<PlugZap size={16} />}
+              icon={open() ? <X size={16} /> : <PlugZap size={16} />}
               aria-expanded={open()}
               aria-controls={formId(requirement())}
               onClick={() => toggleConnect(requirement())}
@@ -837,7 +935,7 @@ export function InstallScreen(props: {
                 }>{(url) => <output class="iv-public-url-value" data-variable-name={variable().name}>{url()}</output>}</Show>
               </Show>
               <details class="iv-public-url-options" data-testid="install-public-url-options">
-                <summary>{t("installStore.changePublicUrl")}</summary>
+                <summary>{t("installStore.changePublicUrl")}<ChevronDown size={14} aria-hidden="true" /></summary>
                 <div class="iv-public-url-modes" role="group" aria-label={localizedText(variable().label, variable().name)}>
                   <Button size="sm" variant="secondary" aria-pressed={standardUrl()} disabled={fieldLocked() || resubmitting()}
                     onClick={() => attempt().useStandardPublicUrl(variable().name)}>{t("installStore.standardUrl")}</Button>
@@ -956,6 +1054,44 @@ export function InstallScreen(props: {
     const action = props.attempt.response()?.userAction;
     return view().stage === "choose_module" && action?.kind === "choose_module" ? action : undefined;
   };
+  const workingNow = () =>
+    applyActive() || progressOwned() || isActivelyWorking(props.attempt);
+  const prominentConnectionKeys = createMemo(() => {
+    if (applyActive() || progressOwned()) return [];
+    const pinned = resolvedInPlace();
+    if (workingNow() && pinned.size === 0) return [];
+    return rowKeys().filter((key) => {
+      const req = requirementFor(key);
+      if (!req) return false;
+      return !selectedCandidate(req) || pinned.has(key);
+    });
+  }, [], { equals: sameKeys });
+  const tuckedConnectionKeys = createMemo(
+    () => rowKeys().filter((key) => !prominentConnectionKeys().includes(key)),
+    [],
+    { equals: sameKeys },
+  );
+  const showPrimaryConnections = () =>
+    prominentConnectionKeys().length > 0 ||
+    (!workingNow() && (summary()?.connections.length ?? 0) > 0);
+  const showPrimaryInterfaces = () =>
+    !workingNow() && (interfaces().length > 0 || (summary()?.interfaces.length ?? 0) > 0);
+  const showPrimarySettings = () =>
+    !workingNow() && !summary() && requiredNames().length > 0;
+  const hasTuckedRowError = () => {
+    const errors = rowErrors();
+    return tuckedConnectionKeys().some((key) => Boolean(errors[key]));
+  };
+  const detailsNeedsReveal = () => {
+    const check = settingsCheck();
+    return Boolean(
+      nameError() ||
+        proposedName() ||
+        hasTuckedRowError() ||
+        (check && !check.ok && check.invalid.some((name) => optionalNames().includes(name))) ||
+        props.attempt.sheet()?.resources.some((resource) => !resource.allowed),
+    );
+  };
 
   return (
     <section
@@ -970,86 +1106,133 @@ export function InstallScreen(props: {
       </div>
       <ScreenError attempt={props.attempt} />
       <div class="iv-install-live" data-testid="install-live-status" ref={setStatusMount} />
-      <ProgressLine attempt={props.attempt} />
+      <ProgressLine attempt={props.attempt} hidden={progressOwned()} />
 
-      <details class="iv-configuration-lock" data-testid="install-saved-settings"
-        data-apply-active={applyActive() ? "true" : undefined} open={!applyActive()}>
-        <summary>{t("installStore.showInstallSettings")}<ChevronDown size={16} aria-hidden="true" /></summary>
       <div class="iv-configuration-content" id="iv-configuration-editor">
-          <Show when={resubmitting()}>
-            <aside class="iv-setup-note" role="status" data-testid="install-resubmit">
-              <strong>{t("installStore.resubmitTitle")}</strong>
-              <p>{t("installStore.resubmitHint")}</p>
-            </aside>
-          </Show>
-          <Show when={moduleAction()}>{(action) => <ModuleChoice attempt={props.attempt} action={action()} />}</Show>
-          <Show when={rows().length > 0 || (summary()?.connections.length ?? 0) > 0}>
-            <section class="iv-settings iv-connections" data-testid="install-connections" aria-labelledby="iv-connections-title">
-              <h3 id="iv-connections-title">{t("installStore.cloudConnection")}</h3>
-              <Show when={missingRows() > 0}>
-                <p class="iv-muted">{t("installStore.providerHint")}</p>
-              </Show>
-              <For each={rowKeys()}>
-                {(key) => (
-                  <Show when={requirementFor(key)}>
-                    {(requirement) => <ConnectionRow requirement={requirement()} />}
-                  </Show>
-                )}
+        <Show when={resubmitting()}>
+          <aside class="iv-setup-note" role="status" data-testid="install-resubmit">
+            <strong>{t("installStore.resubmitTitle")}</strong>
+            <p>{t("installStore.resubmitHint")}</p>
+          </aside>
+        </Show>
+        <Show when={moduleAction()}>{(action) => <ModuleChoice attempt={props.attempt} action={action()} />}</Show>
+        <Show when={showPrimaryConnections()}>
+          <section class="iv-settings iv-connections" data-testid="install-connections" aria-labelledby="iv-connections-title">
+            <h3 id="iv-connections-title">{t("installStore.cloudConnection")}</h3>
+            <Show when={missingRows() > 0}>
+              <p class="iv-muted">{t("installStore.providerHint")}</p>
+            </Show>
+            <For each={prominentConnectionKeys()}>
+              {(key) => (
+                <Show when={requirementFor(key)}>
+                  {(requirement) => <ConnectionRow requirement={requirement()} />}
+                </Show>
+              )}
+            </For>
+            <For each={summary()?.connections}>
+              {(connection) => (
+                <article class="iv-connection-row" data-testid="install-required-connection"
+                  data-provider-source={connection.provider} data-module-local-name={connection.moduleLocalName}
+                  data-child-alias={connection.childAlias ?? ""} data-connection-state="selected">
+                  <div class="iv-connection-head">
+                    <strong>{readableProviderSourceLabel(connection.provider)}{connection.childAlias ? ` (${connection.childAlias})` : ""}</strong>
+                    <Show when={connection.autoSelected === true}>
+                      <Badge>{t("installStore.interfaces.automatic")}</Badge>
+                    </Show>
+                  </div>
+                  <p class="iv-connection-name">{connection.displayName}</p>
+                </article>
+              )}
+            </For>
+          </section>
+        </Show>
+
+        <Show when={showPrimaryInterfaces()}>
+          <section class="iv-sheet-block" aria-labelledby="iv-interfaces-title" data-testid="install-interfaces">
+            <h3 id="iv-interfaces-title">{t("installStore.interfaces.title")}</h3>
+            <For each={interfaceKeys()}>
+              {(key, index) => <Show when={interfaceFor(key)}>{(requirement) => <InterfaceRow requirement={requirement()} index={index()} />}</Show>}
+            </For>
+            <For each={summary()?.interfaces}>
+              {(link) => (
+                <article class="iv-connection-row" data-testid="install-required-interface" data-requirement-key={link.requirementKey}>
+                  <div class="iv-connection-head">
+                    <strong>{interfaceLabel(link.requirementKey)}</strong>
+                    <Show when={link.autoSelected}><Badge>{t("installStore.interfaces.automatic")}</Badge></Show>
+                  </div>
+                  <p class="iv-connection-name">{link.choice.kind === "interface" ? link.displayName || link.choice.interfaceId : t("installStore.interfaces.later")}</p>
+                </article>
+              )}
+            </For>
+          </section>
+        </Show>
+
+        <Show when={showPrimarySettings()}>
+          <section class="iv-settings" aria-label={t("installStore.setupTitle")} data-testid="install-settings">
+            <h3>{t("installStore.setupTitle")}</h3>
+            <div class="iv-fields">
+              <For each={requiredNames()}>
+                {(name) => <Show when={variableFor(name)}>{(variable) => <VariableField variable={variable()} />}</Show>}
               </For>
-              <For each={summary()?.connections}>
-                {(connection) => (
-                  <article class="iv-connection-row" data-testid="install-required-connection"
-                    data-provider-source={connection.provider} data-module-local-name={connection.moduleLocalName}
-                    data-child-alias={connection.childAlias ?? ""} data-connection-state="selected">
-                    <div class="iv-connection-head">
-                      <strong>{readableProviderSourceLabel(connection.provider)}{connection.childAlias ? ` (${connection.childAlias})` : ""}</strong>
-                      <Show when={connection.autoSelected === true}>
-                        <Badge>{t("installStore.interfaces.automatic")}</Badge>
+            </div>
+          </section>
+        </Show>
+      </div>
+
+      <Show when={reviewAction()} fallback={<PlanPreview attempt={props.attempt} detailsMount={detailsMount()} />}>
+        {(action) => (
+          <PlanReview
+            attempt={props.attempt}
+            action={action()}
+            fromStore={props.fromStore}
+            statusMount={statusMount()}
+            detailsMount={detailsMount()}
+            onApplyActive={setApplyActive}
+            onProgressOwned={setProgressOwned}
+            onDone={props.onDone}
+          />
+        )}
+      </Show>
+
+      <details
+        class="iv-disclosure iv-unified-details"
+        data-testid="install-details"
+        ref={(element) => revealWhen(element, detailsNeedsReveal)}
+      >
+        <summary>
+          <span>{t("installStore.showDetails")}</span>
+          <ChevronDown size={16} aria-hidden="true" />
+        </summary>
+        <div class="iv-unified-details-body">
+          <div class="iv-details-portal" ref={setDetailsMount} />
+          <Show when={props.provenance}>
+            {(content) => <div class="iv-details-provenance">{content()}</div>}
+          </Show>
+
+          <details
+            class="iv-disclosure iv-sub-disclosure"
+            data-testid="install-customization"
+            ref={(element) => revealWhen(element, () => {
+              const check = settingsCheck();
+              return nameError() || proposedName() || hasTuckedRowError() || (check && !check.ok && check.invalid.some((name) => optionalNames().includes(name)));
+            })}
+          >
+            <summary>
+              <span>{t("installStore.optionalSettings")}</span>
+              <ChevronDown size={16} aria-hidden="true" />
+            </summary>
+            <div class="iv-sub-disclosure-body">
+              <Show when={tuckedConnectionKeys().length > 0}>
+                <section class="iv-settings iv-connections" data-testid="install-resolved-connections" aria-label={t("installStore.cloudConnection")}>
+                  <For each={tuckedConnectionKeys()}>
+                    {(key) => (
+                      <Show when={requirementFor(key)}>
+                        {(requirement) => <ConnectionRow requirement={requirement()} />}
                       </Show>
-                    </div>
-                    <p class="iv-connection-name">{connection.displayName}</p>
-                  </article>
-                )}
-              </For>
-            </section>
-          </Show>
-
-          <Show when={interfaces().length > 0 || (summary()?.interfaces.length ?? 0) > 0}>
-            <section class="iv-sheet-block" aria-labelledby="iv-interfaces-title" data-testid="install-interfaces">
-              <h3 id="iv-interfaces-title">{t("installStore.interfaces.title")}</h3>
-              <For each={interfaceKeys()}>
-                {(key, index) => <Show when={interfaceFor(key)}>{(requirement) => <InterfaceRow requirement={requirement()} index={index()} />}</Show>}
-              </For>
-              <For each={summary()?.interfaces}>
-                {(link) => (
-                  <article class="iv-connection-row" data-testid="install-required-interface" data-requirement-key={link.requirementKey}>
-                    <div class="iv-connection-head">
-                      <strong>{interfaceLabel(link.requirementKey)}</strong>
-                      <Show when={link.autoSelected}><Badge>{t("installStore.interfaces.automatic")}</Badge></Show>
-                    </div>
-                    <p class="iv-connection-name">{link.choice.kind === "interface" ? link.displayName || link.choice.interfaceId : t("installStore.interfaces.later")}</p>
-                  </article>
-                )}
-              </For>
-            </section>
-          </Show>
-
-          <Show when={!summary() && requiredNames().length > 0}>
-            <section class="iv-settings" aria-label={t("installStore.setupTitle")} data-testid="install-settings">
-              <h3>{t("installStore.setupTitle")}</h3>
-              <div class="iv-fields">
-                  <For each={requiredNames()}>
-                    {(name) => <Show when={variableFor(name)}>{(variable) => <VariableField variable={variable()} />}</Show>}
+                    )}
                   </For>
-              </div>
-            </section>
-          </Show>
-
-          <details class="iv-disclosure" data-testid="install-customization" ref={(element) => revealWhen(element, () => {
-            const check = settingsCheck();
-            return nameError() || proposedName() || (check && !check.ok && check.invalid.some((name) => optionalNames().includes(name)));
-          })}>
-            <summary>{t("installStore.optionalSettings")}</summary>
+                </section>
+              </Show>
               <div class="iv-choices" data-testid="install-basics" role="group" aria-label={t("installStore.basicsTitle")}>
                 <details class="iv-choice iv-version-choice" data-testid="install-version-choice">
                   <summary><span>{t("installStore.versionLabel")}</span><strong>{versionText() ? versionLabel(versionText()) ?? t("installStore.defaultBranch") : t(props.fromStore ? "installStore.latest" : "installStore.defaultBranch")}</strong><ChevronDown size={16} aria-hidden="true" /></summary>
@@ -1086,91 +1269,87 @@ export function InstallScreen(props: {
                   </span>
                 </div>
               </div>
-            <section data-testid="install-name-settings">
-              <FormField label={t("installStore.name")} hint={t("installStore.nameHint")} error={nameError()} required>
-                <Input
-                  value={nameText()}
-                  spellcheck={false}
-                  disabled={!sheet() || resubmitting() || locked()}
-                  data-testid="install-app-name"
-                  onInput={(event) => attempt().setNameDraft(event.currentTarget.value)}
-                  onBlur={() => void attempt().saveName()}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !isImeComposing(event)) {
-                      event.preventDefault();
-                      void attempt().saveName();
-                    }
-                  }}
-                />
-              </FormField>
-              <Show when={proposedName()}>
-                {(proposed) => (
-                  <div class="iv-action-row iv-name-proposal">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={busy()}
-                      onClick={() => {
-                        attempt().setNameDraft(proposed());
+              <section data-testid="install-name-settings">
+                <FormField label={t("installStore.name")} hint={t("installStore.nameHint")} error={nameError()} required>
+                  <Input
+                    value={nameText()}
+                    spellcheck={false}
+                    disabled={!sheet() || resubmitting() || locked()}
+                    data-testid="install-app-name"
+                    onInput={(event) => attempt().setNameDraft(event.currentTarget.value)}
+                    onBlur={() => void attempt().saveName()}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !isImeComposing(event)) {
+                        event.preventDefault();
                         void attempt().saveName();
-                      }}
-                    >
-                      {t("installStore.useProposedName", { name: proposed() })}
-                    </Button>
+                      }
+                    }}
+                  />
+                </FormField>
+                <Show when={proposedName()}>
+                  {(proposed) => (
+                    <div class="iv-action-row iv-name-proposal">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={busy()}
+                        onClick={() => {
+                          attempt().setNameDraft(proposed());
+                          void attempt().saveName();
+                        }}
+                      >
+                        {t("installStore.useProposedName", { name: proposed() })}
+                      </Button>
+                    </div>
+                  )}
+                </Show>
+              </section>
+              <Show when={summary()}>
+                <div class="iv-action-row">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busy() || locked()}
+                    data-testid="install-review-edit"
+                    onClick={() => void attempt().editReviewSummary()}
+                  >
+                    {t("installStore.reviewEdit")}
+                  </Button>
+                  <p class="iv-muted">{t("installStore.reviewEditHint")}</p>
+                </div>
+              </Show>
+              <Show when={summary()}>
+                {(review) => (
+                  <div class="iv-fields">
+                    <For each={review().settings}>
+                      {(setting) => (
+                        <FormField label={setting.name}>
+                          <output data-variable-name={setting.name}>
+                            {setting.sensitive || setting.value === undefined
+                              ? t(setting.set ? "installStore.reviewSet" : "installStore.reviewNotSet")
+                              : typeof setting.value === "string" ? setting.value : JSON.stringify(setting.value)}
+                          </output>
+                        </FormField>
+                      )}
+                    </For>
                   </div>
                 )}
               </Show>
-            </section>
-            <Show when={summary()}>
-              <div class="iv-action-row">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={busy() || locked()}
-                  data-testid="install-review-edit"
-                  onClick={() => void attempt().editReviewSummary()}
-                >
-                  {t("installStore.reviewEdit")}
-                </Button>
-                <p class="iv-muted">{t("installStore.reviewEditHint")}</p>
-              </div>
-            </Show>
-            <Show when={summary()}>
-              {(review) => (
-                <div class="iv-fields">
-                  <For each={review().settings}>
-                    {(setting) => (
-                      <FormField label={setting.name}>
-                        <output data-variable-name={setting.name}>
-                          {setting.sensitive || setting.value === undefined
-                            ? t(setting.set ? "installStore.reviewSet" : "installStore.reviewNotSet")
-                            : typeof setting.value === "string" ? setting.value : JSON.stringify(setting.value)}
-                        </output>
-                      </FormField>
-                    )}
-                  </For>
-                </div>
-              )}
-            </Show>
-            <Show when={!summary() && optionalNames().length > 0}>
-              <section data-testid="install-optional-settings">
-                <p class="iv-muted">{t("installStore.optionalSettingsHint")}</p>
-                <div class="iv-fields">
-                  <For each={optionalNames()}>
-                    {(name) => <Show when={variableFor(name)}>{(variable) => <VariableField variable={variable()} />}</Show>}
-                  </For>
-                </div>
-              </section>
-            </Show>
+              <Show when={!summary() && optionalNames().length > 0}>
+                <section data-testid="install-optional-settings">
+                  <p class="iv-muted">{t("installStore.optionalSettingsHint")}</p>
+                  <div class="iv-fields">
+                    <For each={optionalNames()}>
+                      {(name) => <Show when={variableFor(name)}>{(variable) => <VariableField variable={variable()} />}</Show>}
+                    </For>
+                  </div>
+                </section>
+              </Show>
+            </div>
           </details>
-
-      </div>
+        </div>
       </details>
-
-      <Show when={reviewAction()} fallback={<PlanPreview attempt={props.attempt} />}>
-        {(action) => <PlanReview attempt={props.attempt} action={action()} fromStore={props.fromStore} statusMount={statusMount()} onApplyActive={setApplyActive} onDone={props.onDone} />}
-      </Show>
     </section>
   );
 }

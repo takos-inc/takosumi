@@ -55,6 +55,7 @@ import {
 } from "./install-run-polling.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { recoverApplyRun } from "../../lib/apply-run-recovery.ts";
+import InstallProgressCard from "./InstallProgressCard.tsx";
 
 /**
  * Why this Plan is being reviewed. Every purpose shares the same review and
@@ -130,8 +131,19 @@ interface Props {
   readonly onDone: () => void;
   /** The install page's status position before its retained settings. */
   readonly statusMount?: HTMLElement;
+  /** Unified collapsed details disclosure mount on the install screen. */
+  readonly detailsMount?: HTMLElement;
+  /**
+   * In-memory only click-armed fast path: automatically invokes Apply when
+   * the Plan passes policy with no approval, destructive changes, or paid estimate.
+   */
+  readonly autoApplyArmed?: boolean;
+  /** Disarms the fast path after a pause or refusal so it never loops. */
+  readonly onAutoApplyDisarm?: () => void;
   /** Only a verified active Apply Run may collapse the saved settings. */
   readonly onInstallApplyActive?: (active: boolean) => void;
+  /** Tells the install screen when execution owns the top-level progress card. */
+  readonly onInstallProgressOwned?: (owned: boolean) => void;
   readonly onRestart?: () => Promise<void>;
   readonly restartLabel?: string;
   /** Discards a never-applied attempt; omitted where the app is already installed. */
@@ -636,6 +648,11 @@ export default function InstallExecution(props: Props) {
   const summary = () => reviewSummary(runLatest());
   // A removal always needs the explicit confirmation, whatever its counts say.
   const destructive = () => reviewNeedsConfirmation(runLatest(), props.purpose);
+  const hasReplace = () =>
+    (runLatest()?.planResources ?? []).some((resource) =>
+      resource.actions?.includes("replace") ||
+      (resource.actions?.includes("delete") && resource.actions?.includes("create")),
+    );
   const planReady = () => {
     const latest = runLatest();
     return (
@@ -736,6 +753,7 @@ export default function InstallExecution(props: Props) {
       identifyApply(envelope.run.id, attempt);
     } catch (cause) {
       if (!sameOwner(attempt)) return;
+      props.onAutoApplyDisarm?.();
       if (cause instanceof ControlApiIndeterminateError && cause.operation === "apply") {
         // Read denial can retire the projection after the Apply was sent.
         // Its unknown outcome still prevents a second Apply.
@@ -771,15 +789,17 @@ export default function InstallExecution(props: Props) {
     }
   };
 
-  // Apply starts only from the final "Install" click on the reviewed Plan.
-  // Nothing applies automatically, and no consent survives a reload or URL.
-  // Unknown POSTs are held.
+  // A fresh click-armed install applies automatically only when the Plan passes
+  // policy cleanly with zero deletions/replacements, no approval, and no paid
+  // estimate. Reloads and URL reopens always have autoApplyArmed=false.
+  let autoAppliedPlanId: string | undefined;
   let observedInitialRun = executionScope();
   createEffect(() => {
     const id = props.initialRunId ?? props.planRunId;
     const scope = executionScope();
     if (scope === observedInitialRun) return;
     observedInitialRun = scope;
+    autoAppliedPlanId = undefined;
     executionEpoch += 1;
     recoveryController?.abort();
     approvalConfirmation?.abort();
@@ -851,16 +871,62 @@ export default function InstallExecution(props: Props) {
     const read = planCost();
     return read ? runCostDisplayState(read) : undefined;
   };
+  const isInstall = () => (props.purpose ?? "install") === "install";
   const costLine = (state: RunCostDisplayState): string | undefined => {
     if (runCostDisplayHasContent(state)) return undefined;
-    return state.kind === "rated_zero"
-      ? t("installStore.costRatedZero", { amount: formatUsdMicros(0) })
-      : t("installStore.costNotApplicable");
+    if (state.kind === "rated_zero") {
+      return t("installStore.costRatedZero", { amount: formatUsdMicros(0) });
+    }
+    return isInstall() ? undefined : t("installStore.costNotApplicable");
   };
   const costIsBlocked = () => {
     const state = costState();
     return state && state.kind !== "unavailable" && state.cost.blocked;
   };
+  const costSafeForAutoApply = () => {
+    const state = costState();
+    if (!state) return false;
+    return (
+      (state.kind === "rated_zero" || state.kind === "not_applicable") &&
+      !state.cost.blocked
+    );
+  };
+  const autoApplyCandidate = () =>
+    Boolean(
+      props.autoApplyArmed &&
+        isInstall() &&
+        planReady() &&
+        runLatest()?.type === "plan" &&
+        !destructive() &&
+        !hasReplace() &&
+        !props.blockedReason &&
+        !stalePlan() &&
+        !refusedConnectionPlan() &&
+        !applyUnconfirmed() &&
+        !hasSeenApply() &&
+        !discarding(),
+    );
+  const awaitingAutoApplyCost = () =>
+    autoApplyCandidate() && planCost.loading;
+
+  createEffect(() => {
+    if (!props.autoApplyArmed || !isInstall()) return;
+    const current = runLatest();
+    if (!current || isApplyRun(current.type)) return;
+    if (current.status === "queued" || current.status === "running") return;
+    if (!autoApplyCandidate()) {
+      props.onAutoApplyDisarm?.();
+      return;
+    }
+    if (planCost.loading) return;
+    if (!costSafeForAutoApply()) {
+      props.onAutoApplyDisarm?.();
+      return;
+    }
+    if (applying() || autoAppliedPlanId === current.id) return;
+    autoAppliedPlanId = current.id;
+    void install();
+  });
 
   const [discarding, setDiscarding] = createSignal(false);
   const discard = async () => {
@@ -895,9 +961,27 @@ export default function InstallExecution(props: Props) {
     (current.status === "queued" || current.status === "running" ||
       (current.type === "apply" && current.status === "succeeded" &&
         !readinessFailure() && !readinessPaused() && !readinessState()));
+  const autoApplyingTransition = () =>
+    isInstall() &&
+    (awaitingAutoApplyCost() ||
+      (applying() && !isApplyRun(runLatest()?.type)) ||
+      (autoApplyCandidate() && costSafeForAutoApply()));
   createEffect(() => {
     const current = runLatest();
-    props.onInstallApplyActive?.(Boolean(current?.type === "apply" && applyProgressVisible(current)));
+    const applyingNow = Boolean(
+      (current?.type === "apply" && applyProgressVisible(current)) ||
+        autoApplyingTransition(),
+    );
+    const progressOwned = Boolean(
+      isInstall() &&
+        ((run.loading && !run.error && !current) || applyingNow),
+    );
+    props.onInstallApplyActive?.(applyingNow);
+    props.onInstallProgressOwned?.(progressOwned);
+  });
+  onCleanup(() => {
+    props.onInstallApplyActive?.(false);
+    props.onInstallProgressOwned?.(false);
   });
   const executionTitle = (current: Run) => {
     if (!isApplyRun(current.type)) return t(copy().title);
@@ -915,7 +999,6 @@ export default function InstallExecution(props: Props) {
 
   // The first install retries against its reviewed source or retained partial
   // state. Other reviews retry via the request that created them.
-  const isInstall = () => (props.purpose ?? "install") === "install";
   const canRetryApply = () => isInstall();
   const canRestart = () => Boolean(props.onRestart) && (!isInstall() || !hasSeenApply());
   const closeButton = () => (
@@ -942,6 +1025,9 @@ export default function InstallExecution(props: Props) {
   const placeStatus = (content: JSX.Element) => props.statusMount
     ? <Portal mount={props.statusMount}>{content}</Portal>
     : content;
+  const placeDetails = (content: JSX.Element) => isInstall() && props.detailsMount
+    ? <Portal mount={props.detailsMount}>{content}</Portal>
+    : content;
 
   const changeCounts = () => (
     <Show when={summary()}>
@@ -966,22 +1052,49 @@ export default function InstallExecution(props: Props) {
     </details>
   );
 
+  const showInstallCostBlock = () => {
+    if (!reviewedPlanRunId()) return false;
+    if (!isInstall()) return true;
+    const state = costState();
+    if (!state) return !autoApplyingTransition();
+    return Boolean(runCostDisplayHasContent(state) || costLine(state));
+  };
+
   return (
     <section class="iv-execution" aria-labelledby="iv-review-title">
-      <Show when={isInstall() && applying() && !isApplyRun(runLatest()?.type)}>
-        {placeStatus(<div class="iv-status" role="status" data-testid="install-apply-starting">
-          <Spinner size={18} decorative />
-          <div><strong>{t("installStore.startingApply")}</strong><span>{t("installStore.startingApplyHint")}</span></div>
-        </div>)}
+      <Show when={autoApplyingTransition()}>
+        {placeStatus(
+          <InstallProgressCard
+            stage={applying() ? "installing" : "preparing"}
+            percent={applying() ? 55 : 38}
+            statusText={t(applying() ? "installStore.progress.installingHuman" : "installStore.progress.preparingHuman")}
+            hint={applying() ? t("installStore.installAcceptedHint") : undefined}
+            testId="install-apply-starting"
+          />,
+        )}
       </Show>
       <Show when={run.loading && !run.error && !runLatest()}>
-        {placeStatus(<div class="iv-status" role="status">
-          <Spinner size={18} />
-          <div>
-            <strong>{t(copy().loading)}</strong>
-            <span>{t(copy().loadingHint)}</span>
-          </div>
-        </div>)}
+        {placeStatus(
+          <Show
+            when={isInstall()}
+            fallback={
+              <div class="iv-status" role="status">
+                <Spinner size={18} />
+                <div>
+                  <strong>{t(copy().loading)}</strong>
+                  <span>{t(copy().loadingHint)}</span>
+                </div>
+              </div>
+            }
+          >
+            <InstallProgressCard
+              stage="preparing"
+              percent={38}
+              statusText={t("installStore.progress.preparingHuman")}
+              testId="install-plan-loading"
+            />
+          </Show>,
+        )}
       </Show>
 
       {/* First read failed: say so and offer a retry. The fallback read keeps
@@ -1041,115 +1154,134 @@ export default function InstallExecution(props: Props) {
             </Show>
 
             <Show when={applyProgressVisible(current())}>
-              {placeStatus(<div class="iv-status" role="status" aria-live="polite" data-testid="install-apply-progress">
-                <Spinner size={18} decorative />
-                <div>
-                  <strong>{current().status === "succeeded" ? t("installStore.finalizing") : t(copy().applying)}</strong>
-                  <span>{isInstall() ? t("installStore.installAcceptedHint") : current().status === "succeeded" ? t("installStore.finalizingHint") : t(copy().applyingHint)}</span>
-                </div>
-              </div>)}
+              {placeStatus(
+                <Show
+                  when={isInstall()}
+                  fallback={
+                    <div class="iv-status" role="status" aria-live="polite" data-testid="install-apply-progress">
+                      <Spinner size={18} decorative />
+                      <div>
+                        <strong>{current().status === "succeeded" ? t("installStore.finalizing") : t(copy().applying)}</strong>
+                        <span>{current().status === "succeeded" ? t("installStore.finalizingHint") : t(copy().applyingHint)}</span>
+                      </div>
+                    </div>
+                  }
+                >
+                  <InstallProgressCard
+                    stage="installing"
+                    percent={current().status === "succeeded" ? 88 : current().status === "queued" ? 55 : 72}
+                    statusText={t(current().status === "succeeded" ? "installStore.progress.finalizingHuman" : "installStore.progress.installingHuman")}
+                    hint={t("installStore.installAcceptedHint")}
+                    testId="install-apply-progress"
+                  />
+                </Show>,
+              )}
             </Show>
 
-            <div classList={{
-              "iv-decision": isInstall() && (Boolean(reviewedPlanRunId()) || current().status === "waiting_approval"),
-              "iv-decision-ordinary": isInstall() && planReady() && !destructive() && !costIsBlocked(),
-              "iv-execution-contents": true,
-            }}>
-              <Show when={isInstall() && isReviewRun(current().type)}>
-                {props.installTarget}
-              </Show>
-              <Show when={props.reviewContext && isReviewRun(current().type) &&
-                (reviewedPlanRunId() || current().status === "waiting_approval")}>
-                {props.reviewContext?.(current())}
-              </Show>
-              <Show when={reviewedPlanRunId()}>
-                <section classList={{ "iv-cost-fact": isInstall(), "iv-sheet-block": !isInstall() }} data-testid="install-plan-cost" aria-labelledby="iv-cost-title">
-                  <h3 classList={{ "iv-visually-hidden": isInstall() }} id="iv-cost-title">{t("installStore.costTitle")}</h3>
-                  <Show when={costState()} fallback={isInstall() ? <p class="iv-muted">{t("installStore.costChecking")}</p> : <Spinner size={16} />}>
-                    {(state) => (
-                      <>
-                        <CostSummary state={state()} />
-                        <Show when={costLine(state())}>{(line) => <p class="iv-muted">{line()}</p>}</Show>
-                      </>
-                    )}
-                  </Show>
-                </section>
-              </Show>
-
-              <Show when={isReviewRun(current().type) && (summary() || reviewedPlanRunId()) && (!isInstall() || destructive() || (summary()?.change ?? 0) > 0)}>{resourceDetails(current)}</Show>
-              <Show when={current().status === "waiting_approval" && !props.blockedReasonId ? props.blockedReason : undefined}>
-                {(reason) => (
-                  <p class="iv-apply-reason" id="iv-approve-outdated" role="status">{reason()}</p>
-                )}
-              </Show>
-              <Show when={current().status === "waiting_approval"}>
-                <div class="iv-action-row">
-                  <Button
-                    type="button"
-                    variant="primary"
-                    busy={approving()}
-                    aria-disabled={props.blockedReason ? "true" : undefined}
-                    aria-describedby={props.blockedReason ? props.blockedReasonId ?? "iv-approve-outdated" : undefined}
-                    onClick={() => void approve()}
-                  >
-                    {t("installStore.approve")}
-                  </Button>
-                  {runDetailsButton(current().id)}
-                  <Show when={isRemoval() && props.blockedReason}>{closeButton()}</Show>
-                </div>
-              </Show>
-
-              <Show when={current().type === "destroy_plan" && current().status === "waiting_approval" &&
-                current().policyStatus === "pass" && current().origin?.kind !== "scheduled_uninstall"
-                ? current().id : undefined} keyed>
-                {(runId) => props.uninstallConnectionRecovery?.(runId, "before_approval", approving)}
-              </Show>
-
-              <Show when={planReady() && !refusedConnectionPlan() && !stalePlan()}>
-                <Show when={destructive()}>
-                  <div class="iv-review-warning">
-                    <ShieldAlert size={20} aria-hidden="true" />
-                    <div>
-                      <strong>{t("installStore.confirmTitle")}</strong>
-                      <p>{t("installStore.confirmHint")}</p>
-                      <Checkbox
-                        checked={confirmed()}
-                        onChange={(event) => setConfirmed(event.currentTarget.checked)}
-                        label={t("installStore.confirm")}
-                      />
-                    </div>
-                  </div>
+            <Show when={!autoApplyingTransition()}>
+              <div classList={{
+                "iv-decision": isInstall() && (Boolean(reviewedPlanRunId()) || current().status === "waiting_approval"),
+                "iv-decision-ordinary": isInstall() && planReady() && !destructive() && !costIsBlocked(),
+                "iv-execution-contents": true,
+              }}>
+                <Show when={isInstall() && isReviewRun(current().type)}>
+                  {props.installTarget}
                 </Show>
-                <Show when={!props.blockedReasonId ? props.blockedReason : undefined}>
+                <Show when={props.reviewContext && isReviewRun(current().type) &&
+                  (reviewedPlanRunId() || current().status === "waiting_approval")}>
+                  {props.reviewContext?.(current())}
+                </Show>
+                <Show when={showInstallCostBlock()}>
+                  <section classList={{ "iv-cost-fact": isInstall(), "iv-sheet-block": !isInstall() }} data-testid="install-plan-cost" aria-labelledby="iv-cost-title">
+                    <h3 classList={{ "iv-visually-hidden": isInstall() }} id="iv-cost-title">{t("installStore.costTitle")}</h3>
+                    <Show when={costState()} fallback={isInstall() ? <p class="iv-muted">{t("installStore.costChecking")}</p> : <Spinner size={16} />}>
+                      {(state) => (
+                        <>
+                          <CostSummary state={state()} />
+                          <Show when={costLine(state())}>{(line) => <p class="iv-muted">{line()}</p>}</Show>
+                        </>
+                      )}
+                    </Show>
+                  </section>
+                </Show>
+
+                <Show when={isReviewRun(current().type) && (summary() || reviewedPlanRunId()) && (!isInstall() || destructive() || (summary()?.change ?? 0) > 0)}>{resourceDetails(current)}</Show>
+                <Show when={current().status === "waiting_approval" && !props.blockedReasonId ? props.blockedReason : undefined}>
                   {(reason) => (
-                    <p class="iv-apply-reason" id="iv-plan-outdated" data-testid="install-plan-outdated" role="status">{reason()}</p>
+                    <p class="iv-apply-reason" id="iv-approve-outdated" role="status">{reason()}</p>
                   )}
                 </Show>
-                <div class="iv-action-row">
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="lg"
-                    busy={applying()}
-                    disabled={applyUnconfirmed() || discarding() || (destructive() && !confirmed())}
-                    // Held, not disabled, while the screen changed under it:
-                    // still focusable so the reason is read out; the click
-                    // does nothing (install() refuses).
-                    aria-disabled={props.blockedReason ? "true" : undefined}
-                    aria-describedby={props.blockedReason ? props.blockedReasonId ?? "iv-plan-outdated" : undefined}
-                    onClick={() => void install()}
-                  >
-                    {t(copy().allow)}
-                  </Button>
-                  {discardButton()}
-                  <Show when={(props.purpose ?? "install") !== "install"}>
+                <Show when={current().status === "waiting_approval"}>
+                  <div class="iv-action-row">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      busy={approving()}
+                      aria-disabled={props.blockedReason ? "true" : undefined}
+                      aria-describedby={props.blockedReason ? props.blockedReasonId ?? "iv-approve-outdated" : undefined}
+                      onClick={() => void approve()}
+                    >
+                      {t("installStore.approve")}
+                    </Button>
                     {runDetailsButton(current().id)}
-                  </Show>
-                </div>
-              </Show>
+                    <Show when={isRemoval() && props.blockedReason}>{closeButton()}</Show>
+                  </div>
+                </Show>
 
-            </div>
-            <Show when={isReviewRun(current().type) && (summary() || reviewedPlanRunId()) && isInstall() && !destructive() && (summary()?.change ?? 0) === 0}>{resourceDetails(current)}</Show>
+                <Show when={current().type === "destroy_plan" && current().status === "waiting_approval" &&
+                  current().policyStatus === "pass" && current().origin?.kind !== "scheduled_uninstall"
+                  ? current().id : undefined} keyed>
+                  {(runId) => props.uninstallConnectionRecovery?.(runId, "before_approval", approving)}
+                </Show>
+
+                <Show when={planReady() && !refusedConnectionPlan() && !stalePlan()}>
+                  <Show when={destructive()}>
+                    <div class="iv-review-warning">
+                      <ShieldAlert size={20} aria-hidden="true" />
+                      <div>
+                        <strong>{t("installStore.confirmTitle")}</strong>
+                        <p>{t("installStore.confirmHint")}</p>
+                        <Checkbox
+                          checked={confirmed()}
+                          onChange={(event) => setConfirmed(event.currentTarget.checked)}
+                          label={t("installStore.confirm")}
+                        />
+                      </div>
+                    </div>
+                  </Show>
+                  <Show when={!props.blockedReasonId ? props.blockedReason : undefined}>
+                    {(reason) => (
+                      <p class="iv-apply-reason" id="iv-plan-outdated" data-testid="install-plan-outdated" role="status">{reason()}</p>
+                    )}
+                  </Show>
+                  <div class="iv-action-row">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="lg"
+                      busy={applying()}
+                      disabled={applyUnconfirmed() || discarding() || (destructive() && !confirmed())}
+                      // Held, not disabled, while the screen changed under it:
+                      // still focusable so the reason is read out; the click
+                      // does nothing (install() refuses).
+                      aria-disabled={props.blockedReason ? "true" : undefined}
+                      aria-describedby={props.blockedReason ? props.blockedReasonId ?? "iv-plan-outdated" : undefined}
+                      onClick={() => void install()}
+                    >
+                      {t(copy().allow)}
+                    </Button>
+                    {discardButton()}
+                    <Show when={(props.purpose ?? "install") !== "install"}>
+                      {runDetailsButton(current().id)}
+                    </Show>
+                  </div>
+                </Show>
+
+              </div>
+            </Show>
+            <Show when={isReviewRun(current().type) && (summary() || reviewedPlanRunId()) && isInstall() && !destructive() && (summary()?.change ?? 0) === 0}>
+              {placeDetails(resourceDetails(current))}
+            </Show>
 
             <Show
               when={
@@ -1278,21 +1410,23 @@ export default function InstallExecution(props: Props) {
       </Show>
 
       <Show when={runLatest()}>
-        <details class="iv-advanced" classList={{ "iv-resource-disclosure": isInstall() }} onToggle={(event) => {
-          if (event.currentTarget.isConnected) setLogsOpen(event.currentTarget.open);
-        }}>
-          <summary>{t("installStore.logs")}<Show when={isInstall()}><ChevronDown size={16} aria-hidden="true" /></Show></summary>
-          <Show when={isInstall() && planReady() ? runLatest() : undefined}>
-            {(current) => <Button href={`/runs/${encodeURIComponent(current().id)}`} variant="ghost" icon={<ExternalLink size={16} />}>{t("installStore.runDetails")}</Button>}
-          </Show>
-          <Show when={logsOpen()}>
-            <Show when={logs.loading && !logLatest()}><Spinner size={16} /></Show>
-            <Show when={logs.error}><p role="alert">{fetchFailedMessage(logs.error, t)}</p></Show>
-            <Show when={!logs.error && logLatest()}>{(value) => <pre class="iv-log-lines" data-testid="install-run-logs">{
-              formatRunLogDisplay(value().logs) || t("installStore.noLogs")
-            }</pre>}</Show>
-          </Show>
-        </details>
+        {placeDetails(
+          <details class="iv-advanced" classList={{ "iv-disclosure iv-resource-disclosure": isInstall() }} onToggle={(event) => {
+            if (event.currentTarget.isConnected) setLogsOpen(event.currentTarget.open);
+          }}>
+            <summary>{t("installStore.logs")}<Show when={isInstall()}><ChevronDown size={16} aria-hidden="true" /></Show></summary>
+            <Show when={isInstall() && planReady() ? runLatest() : undefined}>
+              {(current) => <Button href={`/runs/${encodeURIComponent(current().id)}`} variant="ghost" icon={<ExternalLink size={16} />}>{t("installStore.runDetails")}</Button>}
+            </Show>
+            <Show when={logsOpen()}>
+              <Show when={logs.loading && !logLatest()}><Spinner size={16} /></Show>
+              <Show when={logs.error}><p role="alert">{fetchFailedMessage(logs.error, t)}</p></Show>
+              <Show when={!logs.error && logLatest()}>{(value) => <pre class="iv-log-lines" data-testid="install-run-logs">{
+                formatRunLogDisplay(value().logs) || t("installStore.noLogs")
+              }</pre>}</Show>
+            </Show>
+          </details>,
+        )}
       </Show>
 
       {/* The keyed value must be the message itself; `error() && …` passed

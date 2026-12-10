@@ -49,18 +49,21 @@ export function registerInstallReopenCases(
       });
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.goto(sourceUrl);
-      await page.getByRole("button", { name: "Review settings", exact: true }).click();
+      await page.getByRole("button", { name: "Install", exact: true }).click();
 
       const sheet = page.getByTestId("install-configuration");
       await expect(sheet.getByTestId("install-settings")).toBeVisible();
+      const details = sheet.getByTestId("install-details");
       const settings = sheet.getByTestId("install-customization");
       const optional = settings.locator(":scope > summary");
       const secretField = sheet.getByLabel(/^API token/u);
       await expect(secretField).toBeVisible();
+      await expect(details).not.toHaveAttribute("open", "");
       await expect(settings).not.toHaveAttribute("open", "");
       await expect(page.getByRole("dialog")).toHaveCount(0);
+      await details.locator(":scope > summary").click();
       await optional.click();
-      const nameField = sheet.getByLabel(/^Internal name/u);
+      const nameField = sheet.getByLabel(/^App name/u);
       await expect(nameField).toHaveValue(fixtureAttemptName(1));
       const publicField = sheet.getByRole("textbox", { name: "Domain", exact: true });
       await publicField.fill(publicSetting);
@@ -96,6 +99,7 @@ export function registerInstallReopenCases(
       await expect(page.getByTestId("install-app-name")).not.toBeVisible();
       await expect(page.getByTestId("install-connections")).toContainText("Takosumi account · account-42");
       await expect(page.getByRole("dialog")).toHaveCount(0);
+      await details.locator(":scope > summary").click();
       await optional.click();
       await expect(sheet.getByTestId("install-app-name")).toHaveValue(fixtureAttemptName(1));
       await expect(settings.locator('[data-variable-name="domain"]')).toHaveText(publicSetting);

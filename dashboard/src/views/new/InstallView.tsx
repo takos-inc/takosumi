@@ -2,31 +2,34 @@
  * `/new`: the Store and an app's page while it is not installed yet
  * (TASK-0115).
  *
- * - `/new` lists the Store.
+ * - `/new` lists the Store with Google Play-simple cards and 1-tap install.
  * - `/new?tcsBase&tcsListing…`, `/new?git=…` (and `/install`, `/store`, which
  *   forward here) show one app, not installed. Opening it creates nothing.
- * - 「設定を確認」 starts one install attempt and opens the one install
- *   screen: everything the install needs, visible at once, while the
- *   coordinator reads the repository and makes the Plan. Its id joins the
- *   URL (`installPlan=gip_…`) so a reload reopens the same attempt, read-only
- *   until the person acts again.
- * - Nothing applies before 「インストール」; the install then finishes
- *   on the same screen, which offers 「開く」 and the app's own page.
+ * - Clicking 「インストール」 starts an install attempt with an in-memory-only
+ *   auto-apply arm; its id joins the URL (`installPlan=gip_…`) so a reload
+ *   reopens the same attempt strictly read-only until the person acts again.
+ * - Safe, free, zero-input installs complete in one tap and offer 「開く」
+ *   plus the app's own management page.
  */
 import { createEffect, createMemo, createResource, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
 import { type Location, Navigate, useLocation, useNavigate } from "@solidjs/router";
-import { ArrowLeft, ChevronDown, ExternalLink } from "lucide-solid";
+import { ArrowLeft, ArrowRight, ChevronDown, ExternalLink } from "lucide-solid";
 import { matchingInstalledApps, normalizeInstallConfigSourceUrl, type GitInstallPlan } from "takosumi-contract";
 import Page from "../account/components/auth/Page.tsx";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import AppFace from "../../components/AppFace.tsx";
+import { appMonogramTone } from "../../lib/app-face.ts";
 import { Button, FormField, Input, Select, Spinner } from "../../components/ui/index.ts";
 import { StoreBrowser, type StoreCatalogCache } from "../store/StoreBrowser.tsx";
 import { StoreGallery, StoreOfferDetails, StoreRating } from "../store/StoreListingDetails.tsx";
-import { tcsProviderLabel } from "../store/store-labels.ts";
+import { tcsCategoryLabel, tcsProviderLabel } from "../store/store-labels.ts";
 import { buildNewQuery } from "../store/store-link.ts";
 import { locale, setDocumentTitle, t } from "../../i18n/index.ts";
-import { listConnections, listInstalledApps } from "../../lib/control-api.ts";
+import { listAccessibleApps, listConnections, listInstalledApps } from "../../lib/control-api.ts";
+import { openableScreens } from "../../lib/app-page.ts";
+import { screenOpenRoute } from "../../lib/open-choice-state.ts";
+import { openRouteAnchor } from "../../lib/app-launch-link.ts";
+import type { OpenRoute } from "../../lib/open-routing.ts";
 import { capsuleNameFromUrl, GIT_INSTALL_ENTRY, hasInstallPrefillParams, isSafeHttpsGitUrl, parseInstallPrefill } from "../../lib/install-link.ts";
 import { installReturnPathFromPrefill, PROVIDER_CONNECTIONS_PATH, providerConnectionsHrefForInstallReturn } from "../../lib/install-return-context.ts";
 import {
@@ -60,6 +63,7 @@ import {
   useInstallAttempt,
   type InstallAttempt,
 } from "./use-install-attempt.ts";
+import InstallProgressCard from "./InstallProgressCard.tsx";
 import "./install-view.css";
 
 const InstallScreen = lazy(() => import("./InstallSheet.tsx").then((module) => ({ default: module.InstallScreen })));
@@ -108,6 +112,60 @@ interface StoreInstalledProjectionHandoff {
 // One verified, read-only projection may cross one explicit Store -> detail
 // SPA navigation. A deep link, reload, or different actor reads fresh.
 let pendingStoreInstalledProjection: StoreInstalledProjectionHandoff | undefined;
+
+interface StoreDirectInstallHandoff {
+  readonly route: string;
+  readonly base: string;
+  readonly listingId: string;
+  readonly sourceIdentity: string;
+  readonly principalId: string;
+  readonly accountId: string;
+  readonly workspaceId?: string;
+  readonly sessionIsCurrent: () => boolean;
+}
+
+// Strictly in-memory one-shot handoff set ONLY when the user explicitly clicks
+// the Store card's primary Install button. Never written to URL or web storage.
+let pendingStoreDirectInstall: StoreDirectInstallHandoff | undefined;
+
+const NON_LAUNCHABLE_STATES = new Set([
+  "installing",
+  "needs_attention",
+  "uninstalling",
+  "uninstall_scheduled",
+  "uninstalled",
+  "stopped",
+]);
+
+function useInstalledOpenRoutes(
+  enabled: () => boolean,
+  principalId: () => string,
+  accountId: () => string,
+): () => ReadonlyMap<string, OpenRoute> {
+  const [accessibleApps] = createResource(
+    () =>
+      enabled()
+        ? {
+          principalId: principalId(),
+          accountId: accountId(),
+          workspaceId: currentWorkspaceId() || undefined,
+        }
+        : false,
+    () => listAccessibleApps().catch(() => undefined),
+  );
+  return createMemo(() => {
+    const routes = new Map<string, OpenRoute>();
+    const apps = readyOrUndefined(accessibleApps);
+    if (!apps) return routes;
+    for (const app of apps) {
+      if (NON_LAUNCHABLE_STATES.has(app.state)) continue;
+      const first = openableScreens(app.screens ?? [])[0];
+      if (!first) continue;
+      routes.set(app.capsuleId, screenOpenRoute(app.capsuleId, first));
+    }
+    return routes;
+  });
+}
 
 type StoreHandoff = NonNullable<ReturnType<typeof storeHandoff>>;
 
@@ -307,6 +365,11 @@ function StorePage(props: {
     }),
     ({ workspaceId }) => listInstalledApps(workspaceId),
   );
+  const openRoutes = useInstalledOpenRoutes(
+    () => (readyOrUndefined(installedApps)?.installedApps.length ?? 0) > 0,
+    () => props.principalId,
+    () => props.accountId,
+  );
   onCleanup(() => {
     // A cancelled navigation must never make a later direct detail visit look
     // like the Store click that created this one-document handoff.
@@ -314,13 +377,15 @@ function StorePage(props: {
     if (pending) setTimeout(() => {
       if (pendingStoreInstalledProjection === pending) pendingStoreInstalledProjection = undefined;
     }, 0);
+    const pendingDirect = pendingStoreDirectInstall;
+    if (pendingDirect) setTimeout(() => {
+      if (pendingStoreDirectInstall === pendingDirect) pendingStoreDirectInstall = undefined;
+    }, 0);
   });
   createEffect(() => {
     setDocumentTitle(t("installStore.title"));
   });
-  // Selecting a listing reflects it into the URL, so back and share work.
-  // Opening a Store app is strictly read-only until the user confirms install.
-  const choose = (listing: TcsListing) => {
+  const openStoreListing = (listing: TcsListing, directInstall: boolean) => {
     const target = `/new?${buildNewQuery(listing)}`;
     const projection = readyOrUndefined(installedApps);
     const base = storeBase(listing.primaryServer);
@@ -330,23 +395,34 @@ function StorePage(props: {
     } catch {
       // The destination will perform its normal source and installed reads.
     }
+    const workspaceId = currentWorkspaceId() || undefined;
+    const sessionIsCurrent = currentSessionCheck();
     pendingStoreInstalledProjection = projection?.complete === true &&
       installedApps.state === "ready" && base && listing.id && sourceIdentity
       ? {
         route: target, base, listingId: listing.id, sourceIdentity,
         principalId: props.principalId, accountId: props.accountId,
-        workspaceId: currentWorkspaceId() || undefined,
-        sessionIsCurrent: currentSessionCheck(), projection,
+        workspaceId, sessionIsCurrent, projection,
+      }
+      : undefined;
+    pendingStoreDirectInstall = directInstall && base && listing.id && sourceIdentity
+      ? {
+        route: target, base, listingId: listing.id, sourceIdentity,
+        principalId: props.principalId, accountId: props.accountId,
+        workspaceId, sessionIsCurrent,
       }
       : undefined;
     pickedListing = listing;
     navigate(target);
   };
+  // Selecting a listing card opens its read-only detail page.
+  const choose = (listing: TcsListing) => openStoreListing(listing, false);
+  // Clicking the card's primary Install button arms a 1-tap direct install.
+  const installFromStore = (listing: TcsListing) => openStoreListing(listing, true);
   return (
     <div class="iv-page iv-browse-page">
       <header class="iv-hero iv-page-heading">
         <h1>{t("installStore.title")}</h1>
-        <a class="iv-git-link" href={GIT_INSTALL_ENTRY}>{t("installStore.fromGit")}</a>
       </header>
       <Show when={props.rejectedInstallLink}>
         <div class="iv-error" role="alert" data-testid="install-link-refusal">
@@ -360,12 +436,19 @@ function StorePage(props: {
           installedApps={readyOrUndefined(installedApps)?.installedApps}
           installedAppsLoading={installedApps.loading}
           installedAppsComplete={installedApps.state === "ready" && installedApps()?.complete === true}
-          onConfigure={choose}
+          openRoutes={openRoutes()}
+          onConfigure={installFromStore}
           onSelectListing={choose}
           showSourceControls={true}
           showSortControl={true}
         />
       </section>
+      <footer class="iv-store-footer">
+        <a class="iv-git-footer-link" href={GIT_INSTALL_ENTRY}>
+          <span>{t("installStore.fromGitFooter")}</span>
+          <ArrowRight size={15} aria-hidden="true" />
+        </a>
+      </footer>
     </div>
   );
 }
@@ -407,7 +490,7 @@ function GitInstallPage(props: { readonly principalId: string; readonly accountI
             spellcheck={false}
           />
         </FormField>
-        <Button type="submit">{t("installStore.continue")}</Button>
+        <Button type="submit" variant="primary">{t("installStore.continue")}</Button>
       </form>
       <p class="iv-muted iv-git-example">
         <a href={PROVIDER_CONNECTIONS_PATH}>{t("installStore.connectFirst")}</a>
@@ -427,6 +510,8 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
   const candidateRoute = `${location.pathname}${location.search}`;
   const entryProjection = pendingStoreInstalledProjection;
   pendingStoreInstalledProjection = undefined;
+  const entryDirectInstall = pendingStoreDirectInstall;
+  pendingStoreDirectInstall = undefined;
   const handoffStore = storeHandoff(location.search);
   const transferredProjection = !installAttemptId(location.search) &&
     !hasGitInstallEntry(new URLSearchParams(location.search)) &&
@@ -441,6 +526,20 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     storeBase(pickedListing.primaryServer) === entryProjection.base &&
     tcsListingIdentity(pickedListing.source) === entryProjection.sourceIdentity
       ? entryProjection : undefined;
+  const matchedDirectInstall = !installAttemptId(location.search) &&
+    !hasGitInstallEntry(new URLSearchParams(location.search)) &&
+    entryDirectInstall?.route === candidateRoute &&
+    entryDirectInstall.principalId === props.principalId &&
+    entryDirectInstall.accountId === props.accountId &&
+    entryDirectInstall.workspaceId === (currentWorkspaceId() || undefined) &&
+    entryDirectInstall.sessionIsCurrent() &&
+    entryDirectInstall.base === handoffStore?.base &&
+    entryDirectInstall.listingId === handoffStore?.listingId &&
+    pickedListing?.id === entryDirectInstall.listingId &&
+    storeBase(pickedListing.primaryServer) === entryDirectInstall.base &&
+    tcsListingIdentity(pickedListing.source) === entryDirectInstall.sourceIdentity
+      ? entryDirectInstall : undefined;
+  const [directInstallPending, setDirectInstallPending] = createSignal(Boolean(matchedDirectInstall));
   const attemptId = createMemo(() => installAttemptId(location.search));
   const handoff = createMemo(() => appHandoffFromSearch(location.search));
   const prefill = createMemo(() => parseInstallPrefill(withoutInstallContext(location.search)));
@@ -593,6 +692,11 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
   const installedLabel = () => existingApps().length === 1
     ? t("installStore.installed")
     : t("installStore.installedCount", { count: existingApps().length });
+  const openRoutes = useInstalledOpenRoutes(
+    () => existingApps().length > 0,
+    () => props.principalId,
+    () => props.accountId,
+  );
 
   // Private repositories may use a verified Git connection from the current
   // account list, or the existing legacy Workspace list on older servers.
@@ -775,12 +879,32 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
       },
       {
         fromStore: fromStore(),
+        autoApply: true,
         isCurrent: () => choosingStoreConfiguration() === choosing &&
           (!selected || (ownsConnections(selected.owner) &&
             selected.owner.route === browserCandidateRoute() && !installAttemptId(window.location.search))),
       },
     );
   };
+
+  createEffect(() => {
+    if (!directInstallPending()) return;
+    if (
+      listingReadFailed() ||
+      listingUnavailable() ||
+      listingInDevelopment() ||
+      sourceMismatch() ||
+      installedApps.error ||
+      (installedApps.state === "ready" && (installedApps()?.complete === false || existingApps().length > 0))
+    ) {
+      setDirectInstallPending(false);
+      return;
+    }
+    if (canStartInstall() && !attempt.mutating() && !verifyingInstalled() && attempt.view().stage === "candidate") {
+      setDirectInstallPending(false);
+      install();
+    }
+  });
 
   const readCompletionScreen = async (target: InstallCompletionTarget, tries: number) => {
     const ownsTarget = () => {
@@ -875,6 +999,17 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     });
   }, { defer: true }));
 
+  const versionSummary = () =>
+    ref() === "HEAD" && fromStore()
+      ? t("installStore.developmentPreview")
+      : ref()
+        ? versionLabel(ref()) ?? t("installStore.defaultBranch")
+        : t(fromStore() ? "installStore.latest" : "installStore.defaultBranch");
+
+  const startingDirect = () =>
+    stage() === "starting" ||
+    (stage() === "candidate" && (directInstallPending() || verifyingInstalled()));
+
   return (
     <div class="iv-page iv-configure-page" data-install-state={stage()}>
       <a class="iv-back-link" href={fromStore() ? "/new" : GIT_INSTALL_ENTRY}>
@@ -883,17 +1018,26 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
       <article class="iv-app-surface" aria-labelledby="iv-app-title">
         <header class="iv-app-detail" data-testid="install-app-header">
           <div class="iv-app-identity">
-            <AppFace name={title()} iconUrl={listed()?.iconUrl} class="iv-app-icon" monogramFrameClass="iv-app-monogram" />
+            <AppFace
+              name={title()}
+              iconUrl={listed()?.iconUrl}
+              class="iv-app-icon"
+              monogramFrameClass={`iv-app-monogram iv-app-tone-${appMonogramTone(listed()?.category)}`}
+            />
             <div class="iv-app-intro">
               <h1 id="iv-app-title">{title() || t("app.pageTitle")}</h1>
+              <div class="iv-app-meta">
+                <Show when={publisher()}>{(name) => <span class="iv-app-publisher">{name()}</span>}</Show>
+                <Show when={fromStore() && listed()?.category}>
+                  {(cat) => <span class="iv-app-category">{tcsCategoryLabel(cat(), locale())}</span>}
+                </Show>
+                <Show when={fromStore()}><StoreRating rating={listed()?.rating} locale={locale()} /></Show>
+              </div>
               <Show when={listingInDevelopment()}>
                 <p class="iv-app-badge" data-testid="install-in-development">{t("installStore.inDevelopment")}</p>
               </Show>
-              <Show when={publisher()}>{(name) => <span class="iv-app-publisher">{name()}</span>}</Show>
-              <Show when={fromStore()}><StoreRating rating={listed()?.rating} locale={locale()} showEmpty /></Show>
             </div>
           </div>
-          <Show when={description()}>{(text) => <p class="iv-app-description">{text()}</p>}</Show>
           <Show when={listingBadge()}>{(text) => <p class="iv-app-badge">{text()}</p>}</Show>
         </header>
 
@@ -928,132 +1072,108 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
                 </Button>
               </section>
             </Match>
-            <Match when={stage() === "candidate" || stage() === "starting"}>
+            <Match when={startingDirect()}>
+              <section class="iv-workbench iv-start-progress">
+                <InstallProgressCard
+                  stage="preparing"
+                  percent={15}
+                  statusText={t("installStore.progress.preparingHuman")}
+                  testId="install-starting-progress"
+                  dataProgress="starting"
+                />
+              </section>
+            </Match>
+            <Match when={stage() === "candidate"}>
               <section class="iv-workbench iv-start" data-testid="install-start">
                 <Show when={attempt.error()}>{(message) => <div class="iv-error" role="alert">{message()}</div>}</Show>
                 <form
+                  id="install-start-form"
                   class="iv-form"
                   onSubmit={(event) => {
                     event.preventDefault();
                     install();
                   }}
                 >
-                  <Show when={existingApps().length > 0}>
+                  <Show
+                    when={existingApps().length > 0}
+                    fallback={
+                      <div class="iv-decision">
+                        <div class="iv-action-row">
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            size="lg"
+                            busy={attempt.mutating() === "start"}
+                            disabled={!canStartInstall() || verifyingInstalled()}
+                          >
+                            {t("installStore.prepare")}
+                          </Button>
+                        </div>
+                      </div>
+                    }
+                  >
                     <div class="iv-existing-apps" data-testid="install-existing-apps">
                       <p class="iv-muted">{installedLabel()}</p>
                       <div class="iv-action-row">
                         <For each={existingApps()}>{(app) => {
                           const multiple = () => existingApps().length > 1;
                           const label = () => multiple() ? app.name : app.displayName?.[locale()] || title();
-                          const versionAction = () => t(app.updateAvailable ? "app.version.update" : "installStore.manageVersion");
+                          const route = () => openRoutes().get(app.capsuleId);
+                          const anchor = () => {
+                            const resolved = route();
+                            return resolved ? openRouteAnchor(resolved) : { href: appPageHref(app.capsuleId) };
+                          };
                           return (
                             <>
-                              <Button variant="primary" href={appPageHref(app.capsuleId)} aria-label={`${t("installStore.manageApp")}: ${label()}`}>
+                              <Button
+                                variant="primary"
+                                size="lg"
+                                href={anchor().href}
+                                target={anchor().target}
+                                rel={anchor().rel}
+                                icon={route()?.kind === "web" ? <ExternalLink size={16} /> : undefined}
+                                aria-label={`${t("installStore.open")}: ${label()}`}
+                              >
+                                {t("installStore.open")}<Show when={multiple()}> · {label()}</Show>
+                              </Button>
+                              <Button
+                                variant="secondary"
+                                href={appPageHref(app.capsuleId)}
+                                aria-label={`${t("installStore.manageApp")}: ${label()}`}
+                              >
                                 {t("installStore.manageApp")}<Show when={multiple()}> · {label()}</Show>
                               </Button>
-                              <Button variant="secondary" href={appPageHref(app.capsuleId, "version")} aria-label={`${versionAction()}: ${label()}`}>
-                                {versionAction()}<Show when={multiple()}> · {label()}</Show>
-                              </Button>
+                              <Show when={app.updateAvailable}>
+                                <Button
+                                  variant="secondary"
+                                  href={appPageHref(app.capsuleId, "version")}
+                                  aria-label={`${t("app.version.update")}: ${label()}`}
+                                >
+                                  {t("app.version.update")}<Show when={multiple()}> · {label()}</Show>
+                                </Button>
+                              </Show>
                             </>
                           );
                         }}</For>
                       </div>
+                    </div>
+                    <div class="iv-install-another">
+                      <Button
+                        type="submit"
+                        variant="ghost"
+                        size="sm"
+                        busy={attempt.mutating() === "start"}
+                        disabled={!canStartInstall() || verifyingInstalled()}
+                      >
+                        {t("installStore.prepareAnother")}
+                      </Button>
+                      <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
                     </div>
                   </Show>
                   <Show when={installedApps.error || (!installedApps.loading && installedApps()?.complete === false)}>
                     <p class="iv-error" role="alert">{t("installStore.installedReadFailed")}</p>
                     <Button type="button" variant="secondary" onClick={() => void refetchInstalledApps()}>{t("common.retry")}</Button>
                   </Show>
-                  <Show when={connectionOwner()}>
-                    <details class="iv-disclosure" data-testid="install-private-source" onToggle={(event) => {
-                      if (event.currentTarget.open) setConnectionsDisclosureOpened(true);
-                    }}>
-                      <summary>{t("installStore.privateSourceOptions")}<ChevronDown size={16} aria-hidden="true" /></summary>
-                      <Show when={connections.loading}>
-                        <p class="iv-muted" role="status">{t("common.loading")}</p>
-                      </Show>
-                      <Show when={connections.error && !connections.loading}>
-                        <p class="iv-error" role="alert">{t("installStore.sourceConnectionsLoadFailed")}</p>
-                        <Button type="button" variant="secondary" onClick={retryConnections}>{t("common.retry")}</Button>
-                      </Show>
-                      <Show when={sourceConnections().length > 0}>
-                        <FormField label={t("installStore.sourceAuth")}>
-                          <Select value={selectedSourceAuth()?.id ?? ""} onChange={(event) => setSourceAuth(event.currentTarget.value)}>
-                            <option value="">{t("installStore.publicSource")}</option>
-                            <For each={sourceConnections()}>
-                              {(connection) => <option value={connection.id}>{providerConnectionDisplayName(connection)}</option>}
-                            </For>
-                          </Select>
-                        </FormField>
-                      </Show>
-                      <Button variant="secondary" size="sm" href={gitConnectionHref()}>{t("installStore.connectGit")}</Button>
-                    </details>
-                  </Show>
-                  <div class="iv-decision">
-                    <div class="iv-action-row">
-                      <Button
-                        type="submit"
-                        variant={existingApps().length > 0 ? "secondary" : "primary"}
-                        size="lg"
-                        busy={attempt.mutating() === "start"}
-                        disabled={!canStartInstall() || verifyingInstalled()}
-                      >
-                        {existingApps().length > 0 ? t("installStore.prepareAnother") : t("installStore.prepare")}
-                      </Button>
-                    </div>
-                    <Show when={existingApps().length > 0}>
-                      <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
-                    </Show>
-                  </div>
-                  <details class="iv-disclosure iv-choice iv-version-choice iv-start-version" data-testid="install-source-fields">
-                    <summary>
-                      <span>{t("installStore.provenance")}</span>
-                      <strong>{ref() === "HEAD" && fromStore() ? t("installStore.developmentPreview") : ref() ? versionLabel(ref()) ?? t("installStore.defaultBranch") : t(fromStore() ? "installStore.latest" : "installStore.defaultBranch")}</strong>
-                      <ChevronDown size={16} aria-hidden="true" />
-                    </summary>
-                    <div class="iv-choice-content">
-                      <Show when={gitUrl()}>{sourceProvenance()}</Show>
-                      <Show when={fromStore()}>
-                        <div class="iv-action-row" role="group" aria-label={t("installStore.versionLabel")}>
-                          <Button type="button" size="sm" variant={ref().trim() ? "ghost" : "secondary"} aria-pressed={!ref().trim()}
-                            onClick={() => setRef("")}>{t("installStore.latest")}</Button>
-                          <Button type="button" size="sm" variant={ref() === "HEAD" ? "secondary" : "ghost"} aria-pressed={ref() === "HEAD"}
-                            onClick={() => setRef("HEAD")}>{t("installStore.developmentPreview")}</Button>
-                        </div>
-                      </Show>
-                      <FormField
-                        label={t("installStore.sourceRef")}
-                        hint={fromStore() ? undefined : t("installStore.sourceRefHint")}
-                      >
-                        <Input
-                          id="install-source-ref"
-                          name="ref"
-                          value={ref()}
-                          placeholder={fromStore() ? t("installStore.sourceRefStable") : undefined}
-                          spellcheck={false}
-                          onInput={(event) => setRef(event.currentTarget.value)}
-                        />
-                      </FormField>
-                      <Show when={canChooseStoreConfiguration() || choosingStoreConfiguration()}>
-                        <FormField
-                          label={t("installStore.configuration")}
-                          error={choosingStoreConfiguration() && !listing.loading && !canChooseStoreConfiguration()
-                            ? t("installStore.configurationChoiceUnavailable") : undefined}
-                        >
-                          <Select
-                            id="install-source-configuration"
-                            name="configuration"
-                            value={choosingStoreConfiguration() ? "choose" : "store"}
-                            disabled={attempt.mutating() === "start"}
-                            onChange={(event) => setChooseStoreConfiguration(event.currentTarget.value === "choose")}
-                          >
-                            <option value="store" selected={!choosingStoreConfiguration()}>{t("installStore.configurationStoreDefault")}</option>
-                            <option value="choose" selected={choosingStoreConfiguration()}>{t("installStore.configurationChooseFromSource")}</option>
-                          </Select>
-                        </FormField>
-                      </Show>
-                    </div>
-                  </details>
                 </form>
               </section>
             </Match>
@@ -1070,6 +1190,7 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
                   workspaceId={plan()?.workspaceId || currentWorkspaceId() || undefined}
                   fromStore={fromStore()}
                   storeModulePath={(plan()?.source.path ?? candidateSourcePath()) === "." ? listed()?.source.path : undefined}
+                  provenance={gitUrl() ? sourceProvenance() : undefined}
                   onDone={(capsuleId) => void finish(capsuleId)}
                 />
               </Suspense>
@@ -1089,70 +1210,190 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
           </Switch>
         }>
           {(done) => (<>
-            <section class="iv-workbench iv-centered" role="status" data-testid="install-complete">
-              <h2 data-stage-heading tabindex="-1">{t("installStore.completeTitle")}</h2>
-              <Show when={done().screen !== "empty"}>
-                <p>{done().screen === "unavailable" ? t("app.incomplete.screens") :
-                  handoff() ? t("installStore.completeHint") : t("installStore.completeOpenHint")}</p>
-              </Show>
-              <div class="iv-action-row">
-                <Show
-                  when={handoff()}
-                  fallback={
-                    <Show when={done().url} fallback={<Show when={done().screen === "reading"}><Spinner size={18} /></Show>}>
-                      {(url) => (
-                        <Button
-                          href={url()}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          variant="primary"
-                          icon={<ExternalLink size={16} />}
-                        >
-                          {t("installStore.open")}
-                        </Button>
-                      )}
+            <section class="iv-workbench iv-complete-section" data-testid="install-complete">
+              <InstallProgressCard
+                stage="complete"
+                percent={100}
+                statusText={t("installStore.completeTitle")}
+                hint={done().screen === "empty"
+                  ? undefined
+                  : done().screen === "unavailable"
+                    ? t("app.incomplete.screens")
+                    : handoff()
+                      ? t("installStore.completeHint")
+                      : t("installStore.completeOpenHint")}
+                headingFocusable
+                testId="install-complete-progress"
+                actions={
+                  <div class="iv-action-row">
+                    <Show
+                      when={handoff()}
+                      fallback={
+                        <Show when={done().url} fallback={<Show when={done().screen === "reading"}><Spinner size={18} /></Show>}>
+                          {(url) => (
+                            <Button
+                              href={url()}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              variant="primary"
+                              size="lg"
+                              icon={<ExternalLink size={16} />}
+                            >
+                              {t("installStore.open")}
+                            </Button>
+                          )}
+                        </Show>
+                      }
+                    >
+                      <Show when={createAppHandoffConnectHref(handoff(), done().url)} fallback={
+                        <Show when={done().screen === "reading"}><Spinner size={18} /></Show>
+                      }>
+                        {(href) => (
+                          <Button href={href()} variant="primary" size="lg">
+                            {t("run.appHandoff.open", { app: appHandoffProductLabel(handoff()!.product) })}
+                          </Button>
+                        )}
+                      </Show>
                     </Show>
-                  }
-                >
-                  <Show when={createAppHandoffConnectHref(handoff(), done().url)} fallback={
-                    <Show when={done().screen === "reading"}><Spinner size={18} /></Show>
-                  }>
-                    {(href) => (
-                      <Button href={href()} variant="primary">
-                        {t("run.appHandoff.open", { app: appHandoffProductLabel(handoff()!.product) })}
+                    <Show when={done().screen === "unavailable"}>
+                      <Button type="button" variant="secondary" onClick={reloadCompletionScreen}>
+                        {t("app.open.reload")}
                       </Button>
-                    )}
-                  </Show>
-                </Show>
-                <Show when={done().screen === "unavailable"}>
-                  <Button type="button" variant="secondary" onClick={reloadCompletionScreen}>
-                    {t("app.open.reload")}
-                  </Button>
-                </Show>
-                <Button
-                  href={appPageHref(done().capsuleId)}
-                  variant={done().screen !== "reading" && !done().url ? "primary" : "secondary"}
-                >
-                  {t("installStore.manageApp")}
-                </Button>
-              </div>
+                    </Show>
+                    <Button
+                      href={appPageHref(done().capsuleId)}
+                      variant={done().screen !== "reading" && !done().url ? "primary" : "ghost"}
+                    >
+                      {t("installStore.manageApp")}
+                    </Button>
+                  </div>
+                }
+              />
             </section>
             <Show when={!handoff() && done().url}>
               {(url) => <Suspense><AppPhoneSection url={url()} appName={title()} /></Suspense>}
             </Show>
           </>)}
         </Show>
-        <Show when={fromStore() && (stage() === "candidate" || stage() === "starting") && listed()}>
-          {(item) => (
-            <div class="iv-store-product">
-              <StoreGallery gallery={item().gallery} appName={title()} locale={locale()} />
-              <StoreOfferDetails listing={item()} locale={locale()} />
+
+        <Show when={stage() === "candidate" && !startingDirect() && !sourceMismatch() && !completed()}>
+          <Show when={fromStore() && listed()}>
+            {(item) => (
+              <div class="iv-store-product">
+                <StoreGallery gallery={item().gallery} appName={title()} locale={locale()} />
+                <Show when={description()}>
+                  {(text) => (
+                    <section class="iv-app-summary">
+                      <p class="iv-app-description">{text()}</p>
+                    </section>
+                  )}
+                </Show>
+                <StoreOfferDetails listing={item()} locale={locale()} />
+              </div>
+            )}
+          </Show>
+          <details class="iv-disclosure iv-choice iv-version-choice iv-start-version" data-testid="install-source-fields">
+            <summary>
+              <span>{t("installStore.detailsDisclosure")}</span>
+              <strong>{versionSummary()}</strong>
+              <ChevronDown size={16} aria-hidden="true" />
+            </summary>
+            <div class="iv-choice-content">
+              <Show when={gitUrl()}>
+                <div class="iv-details-provenance">
+                  <p class="iv-details-label">{t("installStore.provenance")}</p>
+                  {sourceProvenance()}
+                </div>
+              </Show>
+              <Show when={fromStore()}>
+                <div class="iv-action-row" role="group" aria-label={t("installStore.versionLabel")}>
+                  <Button type="button" size="sm" variant={ref().trim() ? "ghost" : "secondary"} aria-pressed={!ref().trim()}
+                    onClick={() => setRef("")}>{t("installStore.latest")}</Button>
+                  <Button type="button" size="sm" variant={ref() === "HEAD" ? "secondary" : "ghost"} aria-pressed={ref() === "HEAD"}
+                    onClick={() => setRef("HEAD")}>{t("installStore.developmentPreview")}</Button>
+                </div>
+              </Show>
+              <FormField
+                label={t("installStore.sourceRef")}
+                hint={fromStore() ? undefined : t("installStore.sourceRefHint")}
+              >
+                <Input
+                  id="install-source-ref"
+                  name="ref"
+                  form="install-start-form"
+                  value={ref()}
+                  placeholder={fromStore() ? t("installStore.sourceRefStable") : undefined}
+                  spellcheck={false}
+                  onInput={(event) => setRef(event.currentTarget.value)}
+                />
+              </FormField>
+              <Show when={canChooseStoreConfiguration() || choosingStoreConfiguration()}>
+                <FormField
+                  label={t("installStore.configuration")}
+                  error={choosingStoreConfiguration() && !listing.loading && !canChooseStoreConfiguration()
+                    ? t("installStore.configurationChoiceUnavailable") : undefined}
+                >
+                  <Select
+                    id="install-source-configuration"
+                    name="configuration"
+                    form="install-start-form"
+                    value={choosingStoreConfiguration() ? "choose" : "store"}
+                    disabled={attempt.mutating() === "start"}
+                    onChange={(event) => setChooseStoreConfiguration(event.currentTarget.value === "choose")}
+                  >
+                    <option value="store" selected={!choosingStoreConfiguration()}>{t("installStore.configurationStoreDefault")}</option>
+                    <option value="choose" selected={choosingStoreConfiguration()}>{t("installStore.configurationChooseFromSource")}</option>
+                  </Select>
+                </FormField>
+              </Show>
+              <Show when={connectionOwner()}>
+                <details
+                  class="iv-disclosure iv-sub-disclosure"
+                  data-testid="install-private-source"
+                  onToggle={(event) => {
+                    if (event.currentTarget.open) setConnectionsDisclosureOpened(true);
+                  }}
+                >
+                  <summary>
+                    <span>{t("installStore.privateSourceOptions")}</span>
+                    <ChevronDown size={16} aria-hidden="true" />
+                  </summary>
+                  <div class="iv-sub-disclosure-body">
+                    <Show when={connections.loading}>
+                      <p class="iv-muted" role="status">{t("common.loading")}</p>
+                    </Show>
+                    <Show when={connections.error && !connections.loading}>
+                      <p class="iv-error" role="alert">{t("installStore.sourceConnectionsLoadFailed")}</p>
+                      <Button type="button" variant="secondary" onClick={retryConnections}>{t("common.retry")}</Button>
+                    </Show>
+                    <Show when={sourceConnections().length > 0}>
+                      <FormField label={t("installStore.sourceAuth")}>
+                        <Select
+                          form="install-start-form"
+                          value={selectedSourceAuth()?.id ?? ""}
+                          onChange={(event) => setSourceAuth(event.currentTarget.value)}
+                        >
+                          <option value="">{t("installStore.publicSource")}</option>
+                          <For each={sourceConnections()}>
+                            {(connection) => <option value={connection.id}>{providerConnectionDisplayName(connection)}</option>}
+                          </For>
+                        </Select>
+                      </FormField>
+                    </Show>
+                    <Button variant="secondary" size="sm" href={gitConnectionHref()}>{t("installStore.connectGit")}</Button>
+                  </div>
+                </details>
+              </Show>
             </div>
-          )}
+          </details>
         </Show>
-        <Show when={gitUrl() && (sourceMismatch() || completed() || (stage() !== "candidate" && stage() !== "starting"))}>
+
+        <Show when={gitUrl() && (sourceMismatch() || completed() || (stage() !== "candidate" && stage() !== "starting" && !onScreen()))}>
           <details class="iv-app-about">
-            <summary>{t("installStore.provenance")}<ChevronDown size={16} aria-hidden="true" /></summary>
+            <summary>
+              <span>{t("installStore.detailsDisclosure")}</span>
+              <ChevronDown size={16} aria-hidden="true" />
+            </summary>
             {sourceProvenance()}
           </details>
         </Show>

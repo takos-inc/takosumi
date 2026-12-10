@@ -10,20 +10,93 @@
 import { isUrlString } from "./capsules-ui.ts";
 
 /**
- * Initials for an app with no icon. Word-aware first (`photo-blog` → PB) so
- * unrelated services do not collapse onto the same two letters; a single word
- * gives up its first two (`yurucommu` → YU) rather than one lonely letter.
+ * Classify a Unicode letter/number character into a broad script bucket so
+ * mixed-script names like `共有オフィス` or `ゆるMeet` split naturally without
+ * requiring an explicit space or hyphen.
+ */
+function charScript(ch: string): "han" | "hiragana" | "katakana" | "latin" | "other" {
+  if (/[\p{Script=Han}]/u.test(ch)) return "han";
+  if (/[\p{Script=Hiragana}]/u.test(ch)) return "hiragana";
+  if (/[\p{Script=Katakana}]/u.test(ch)) return "katakana";
+  if (/[A-Za-z0-9]/u.test(ch)) return "latin";
+  return "other";
+}
+
+/** Prolonged sound mark and small kana that make poor secondary monogram letters. */
+const KANA_MODIFIER = /^[ーぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ]$/u;
+
+/**
+ * Initials for an app with no icon. Word-aware first (`photo-blog` → PB,
+ * `YuruCommu` → YC, `共有オフィス` → 共オ) so unrelated apps do not collapse
+ * onto the same two letters. For longer same-script kana names with shared
+ * prefixes (`ゆるこみゅ` / `ゆるみーと`), pair the opening character with the
+ * first distinguishing character after the prefix (`ゆこ` / `ゆみ`).
  */
 export function appMonogram(name: string): string {
   const trimmed = name.trim();
-  const segments = trimmed.split(/[-_\s./]+/u).filter(Boolean);
+  const segments = trimmed
+    .split(/[-_\s./]+/u)
+    .map((segment) => Array.from(segment.replace(/[^\p{L}\p{N}]+/gu, "")))
+    .filter((chars) => chars.length > 0);
   if (segments.length >= 2) {
     return (segments[0]![0]! + segments[1]![0]!).toUpperCase();
   }
-  // Punctuation and separators are not initials: a name of only those has no
-  // monogram at all, and "?" beats rendering "-" as the app's face.
-  const compact = trimmed.replace(/[^\p{L}\p{N}]+/gu, "");
-  return compact ? compact.slice(0, 2).toUpperCase() : "?";
+  const chars = segments[0] ?? [];
+  if (chars.length === 0) return "?";
+  if (chars.length === 1) return chars[0]!.toUpperCase();
+
+  // Split a single token at script transitions (e.g. `共有オフィス` → `共オ`,
+  // `ゆるMeet` → `ゆM`) or camelCase boundaries (`YuruCommu` → `YC`).
+  const firstScript = charScript(chars[0]!);
+  for (let i = 1; i < chars.length; i += 1) {
+    const ch = chars[i]!;
+    if (KANA_MODIFIER.test(ch)) continue;
+    const script = charScript(ch);
+    if (script !== firstScript) {
+      return (chars[0]! + ch).toUpperCase();
+    }
+    if (
+      firstScript === "latin" &&
+      /[a-z]/u.test(chars[i - 1]!) &&
+      /[A-Z]/u.test(ch)
+    ) {
+      return (chars[0]! + ch).toUpperCase();
+    }
+  }
+
+  // Longer hiragana/katakana brand names often share a 2-char prefix
+  // (`ゆるこみゅ` vs `ゆるみーと`): pick the first distinguishing character at
+  // index >= 2 (skipping prolonged sound marks and small kana) so they stay distinct.
+  if ((firstScript === "hiragana" || firstScript === "katakana") && chars.length >= 4) {
+    const distinguishing = chars.slice(2).find((ch) => !KANA_MODIFIER.test(ch));
+    if (distinguishing) return chars[0]! + distinguishing;
+  }
+
+  return (chars[0]! + chars[1]!).toUpperCase();
+}
+
+export type AppMonogramTone = "worker" | "site" | "storage" | "default";
+
+/**
+ * Shared neutral/category monogram palette token across Store, Detail, and Home
+ * so the same app wears a consistent face on every screen.
+ */
+export function appMonogramTone(category?: string): AppMonogramTone {
+  switch (category?.trim().toLowerCase()) {
+    case "site":
+    case "social":
+    case "community":
+      return "site";
+    case "storage":
+      return "storage";
+    case "worker":
+    case "developer":
+    case "tools":
+    case "building_block":
+      return "worker";
+    default:
+      return "default";
+  }
 }
 
 /**

@@ -35,8 +35,12 @@ import { Search, SlidersHorizontal, X } from "lucide-solid";
 import { openModalDialog } from "../../lib/modal-dialog.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import AppFace from "../../components/AppFace.tsx";
+import { appMonogramTone } from "../../lib/app-face.ts";
+import { openRouteAnchor } from "../../lib/app-launch-link.ts";
+import type { OpenRoute } from "../../lib/open-routing.ts";
 import { matchingInstalledApps, type InstalledAppSummary } from "takosumi-contract";
 import { appPageHref } from "../../lib/app-links.ts";
+import { tcsCategoryLabel } from "./store-labels.ts";
 import "./StoreBrowser.css";
 
 const STR = {
@@ -48,6 +52,8 @@ const STR = {
   clearSearch: { ja: "検索をクリア", en: "Clear search" },
   clearFilters: { ja: "絞り込みを解除", en: "Clear filters" },
   clearStoreFilterAria: { ja: "ストアの絞り込みを解除: {store}", en: "Remove store filter: {store}" },
+  allCategories: { ja: "すべて", en: "All" },
+  categoryFilterAria: { ja: "カテゴリーで絞り込む", en: "Filter by category" },
   sortUpdated: { ja: "更新順", en: "Recently updated" },
   sortCreated: { ja: "作成順", en: "Recently added" },
   storeFilter: { ja: "表示ストア", en: "Store" },
@@ -116,13 +122,10 @@ const STR = {
   installed: { ja: "インストール済み", en: "Installed" },
   installedCount: { ja: "{count}件インストール済み", en: "{count} installed" },
   open: { ja: "開く", en: "Open" },
-  get: { ja: "入手", en: "Get" },
-  getAria: { ja: "入手: {name}", en: "Get {name}" },
+  openAria: { ja: "開く: {name}", en: "Open {name}" },
   inDevelopment: { ja: "開発中", en: "In development" },
-  details: { ja: "詳細を見る", en: "View details" },
-  detailsAria: { ja: "詳細を見る: {name}", en: "View details: {name}" },
   manage: { ja: "管理", en: "Manage" },
-  manageAria: { ja: "管理: {name}", en: "Manage: {name}" },
+  manageAria: { ja: "管理: {name}", en: "Manage {name}" },
   checking: { ja: "確認中…", en: "Checking…" },
   installAnother: { ja: "もう1つ入れる", en: "Install another" },
   installAnotherHint: {
@@ -155,6 +158,7 @@ function listingIcon(listing: TcsListing, locale: TcsLocale) {
   return (
     <AppFace
       class="tcs-app-icon"
+      monogramFrameClass={`tcs-app-tone-${appMonogramTone(listing.category)}`}
       monogramClass="tcs-app-mono"
       name={pick(listing.name, locale)}
       iconUrl={listing.iconUrl}
@@ -185,6 +189,7 @@ export interface StoreCatalogCache {
   browse?: {
     readonly search: string;
     readonly store: string;
+    readonly category?: string;
     readonly sort: TcsSort;
     readonly focusListing?: string;
   };
@@ -196,6 +201,8 @@ export interface StoreBrowserProps {
   readonly installedApps?: readonly InstalledAppSummary[];
   readonly installedAppsLoading?: boolean;
   readonly installedAppsComplete?: boolean;
+  /** Authorized direct launch routes keyed by installed app capsuleId. */
+  readonly openRoutes?: ReadonlyMap<string, OpenRoute>;
   /** Hosts with their own persistent detail view can skip this component's drawer. */
   readonly onSelectListing?: (listing: TcsListing) => void;
   readonly showSourceControls?: boolean;
@@ -208,6 +215,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const [sort, setSort] = createSignal<TcsSort>(props.catalogCache?.browse?.sort ?? "updated");
   const [searchInput, setSearchInput] = createSignal(props.catalogCache?.browse?.search ?? "");
   const [activeStore, setActiveStore] = createSignal(props.catalogCache?.browse?.store ?? "");
+  const [activeCategory, setActiveCategory] = createSignal(props.catalogCache?.browse?.category ?? "");
   const [agg, setAgg] = createSignal<TcsAggregateState>(EMPTY);
   const [catalogStarted, setCatalogStarted] = createSignal(false);
   const [selected, setSelected] = createSignal<AggregatedTcsListing | null>(
@@ -230,6 +238,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       ...props.catalogCache.browse,
       search: searchInput(),
       store: activeStore(),
+      category: activeCategory(),
       sort: sort(),
     };
   });
@@ -300,6 +309,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const clearFilters = () => {
     setSearchInput("");
     setActiveStore("");
+    setActiveCategory("");
     searchEl?.focus();
   };
   const activeStoreLabel = () => {
@@ -376,15 +386,41 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     };
   };
 
+  const storeScopedItems = createMemo(() =>
+    allItems().filter(
+      (l) => !activeStore() || l.seenOn.includes(activeStore()),
+    ),
+  );
+
+  const categories = createMemo(() => {
+    const seen = new Set<string>();
+    for (const item of storeScopedItems()) {
+      const cat = item.category?.trim();
+      if (cat) seen.add(cat);
+    }
+    return [...seen].sort((a, b) =>
+      tcsCategoryLabel(a, props.locale).localeCompare(
+        tcsCategoryLabel(b, props.locale),
+        props.locale,
+      ),
+    );
+  });
+
+  createEffect(() => {
+    const selectedCat = activeCategory();
+    if (!selectedCat || agg().loading) return;
+    if (categories().length > 0 && !categories().includes(selectedCat)) {
+      setActiveCategory("");
+    }
+  });
+
   // Search is deliberately local. Store discovery only needs the canonical
   // paginated listings interface; an optional server-side search route must
   // never become an availability dependency for adding an app by Git URL.
   const displayed = createMemo(() => {
-    return filterTcsItems(allItems(), searchInput())
-      .filter(
-        (l) =>
-          !activeStore() || l.seenOn.includes(activeStore()),
-      )
+    const category = activeCategory();
+    return filterTcsItems(storeScopedItems(), searchInput())
+      .filter((l) => !category || l.category?.trim() === category)
       .map((listing) => listingForActiveStore(listing));
   });
   const catalogAnnouncement = () => {
@@ -407,7 +443,10 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     if (props.onSelectListing) {
       if (props.catalogCache) {
         props.catalogCache.browse = {
-          search: searchInput(), store: activeStore(), sort: sort(),
+          search: searchInput(),
+          store: activeStore(),
+          category: activeCategory(),
+          sort: sort(),
           focusListing: listingKey(listing),
         };
       }
@@ -451,56 +490,45 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const isInDevelopment = (listing: TcsListing): boolean =>
     listing.badges?.includes("in_development") === true;
 
-  // Keep the Store entry action compact and distinct from the later Install
-  // confirmation. Hosts without a persistent detail route retain the richer
-  // installed/resume handling below.
-  const getButton = (listing: TcsListing) => {
-    const disabled = isInDevelopment(listing);
-    return (
-      <button
-        type="button"
-        class="tcs-btn tcs-install tcs-get"
-        disabled={disabled}
-        aria-label={s("getAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
-        onClick={() => {
-          if (!disabled) props.onConfigure(listing);
-        }}
-      >
-        {s("get", props.locale)}
-      </button>
-    );
+  const openAnchorFor = (app: InstalledAppSummary) => {
+    const route = props.openRoutes?.get(app.capsuleId);
+    return route ? openRouteAnchor(route) : { href: appPageHref(app.capsuleId) };
   };
 
-  const detailsButton = (listing: AggregatedTcsListing) => (
-    <button
-      type="button"
-      class="tcs-btn tcs-install tcs-get"
-      aria-label={s("detailsAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
-      onClick={() => selectListing(listing)}
-    >
-      {s("details", props.locale)}
-    </button>
-  );
-
   const storeCardAction = (listing: AggregatedTcsListing) => {
-    const matches = installedFor(listing);
+    if (isInDevelopment(listing)) {
+      return (
+        <span class="tcs-status-pill tcs-card-dev" data-testid="tcs-in-development">
+          {s("inDevelopment", props.locale)}
+        </span>
+      );
+    }
     if (props.installedAppsLoading) {
       return <span class="tcs-card-state" role="status">{s("checking", props.locale)}</span>;
     }
-    if (!listing.source.path || props.installedAppsComplete !== true) return detailsButton(listing);
+    const matches = installedFor(listing);
     if (matches.length > 0) {
+      const primary = matches.find((app) => props.openRoutes?.has(app.capsuleId)) ?? matches[0]!;
       return (
-        <button
-          type="button"
-          class="tcs-btn tcs-install tcs-get"
-          aria-label={s("manageAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
-          onClick={() => selectListing(listing)}
+        <a
+          class="tcs-btn tcs-open-btn"
+          {...openAnchorFor(primary)}
+          aria-label={s("openAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
         >
-          {s("manage", props.locale)}
-        </button>
+          {s("open", props.locale)}
+        </a>
       );
     }
-    return getButton(listing);
+    return (
+      <button
+        type="button"
+        class="tcs-btn tcs-primary tcs-install"
+        aria-label={s("installAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
+        onClick={() => props.onConfigure(listing)}
+      >
+        {s("install", props.locale)}
+      </button>
+    );
   };
 
   const installButton = (listing: TcsListing, prominent = false) => {
@@ -508,22 +536,21 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     const disabled = () => isInDevelopment(listing);
     return (
       <Show when={props.installedAppsLoading} fallback={
+      <Show when={!disabled()} fallback={
+        <span class="tcs-status-pill" data-testid="tcs-in-development">
+          {s("inDevelopment", props.locale)}
+        </span>
+      }>
       <Show when={installed().length > 0} fallback={
         <Show when={props.installedAppsComplete === false} fallback={
         <button
           type="button"
           class={prominent ? "tcs-btn tcs-primary" : "tcs-btn tcs-install"}
-          disabled={disabled()}
-          // Every card repeats the same visible verb; the accessible name
-          // carries the listing so the buttons are distinguishable. Install
-          // opens the host's flow; applying still requires its explicit review.
           aria-label={s("installAria", props.locale).replace(
             "{name}",
             pick(listing.name, props.locale),
           )}
-          onClick={() => {
-            if (!disabled()) props.onConfigure(listing);
-          }}
+          onClick={() => props.onConfigure(listing)}
         >
           {s("install", props.locale)}
         </button>
@@ -534,11 +561,8 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             <button
               type="button"
               class={prominent ? "tcs-btn tcs-primary" : "tcs-btn tcs-install"}
-              disabled={disabled()}
               aria-label={s("installAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
-              onClick={() => {
-                if (!disabled()) props.onConfigure(listing);
-              }}
+              onClick={() => props.onConfigure(listing)}
             >
               {s("install", props.locale)}
             </button>
@@ -555,24 +579,27 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           <For each={installed()}>{(app) => {
             const label = () => pick(app.displayName ?? listing.name, props.locale);
             return (
-              <a class="tcs-btn tcs-primary" href={appPageHref(app.capsuleId)} aria-label={`${s("manage", props.locale)}: ${label()}`}>
-                {s("manage", props.locale)}<Show when={installed().length > 1}> · {label()}</Show>
-              </a>
+              <>
+                <a class="tcs-btn tcs-primary" {...openAnchorFor(app)} aria-label={s("openAria", props.locale).replace("{name}", label())}>
+                  {s("open", props.locale)}<Show when={installed().length > 1}> · {label()}</Show>
+                </a>
+                <a class="tcs-btn tcs-quiet" href={appPageHref(app.capsuleId)} aria-label={s("manageAria", props.locale).replace("{name}", label())}>
+                  {s("manage", props.locale)}
+                </a>
+              </>
             );
           }}</For>
           <button
             type="button"
             class="tcs-btn"
-            disabled={disabled()}
             aria-label={`${s("installAnother", props.locale)}: ${pick(listing.name, props.locale)}`}
-            onClick={() => {
-              if (!disabled()) props.onConfigure(listing);
-            }}
+            onClick={() => props.onConfigure(listing)}
           >
             {s("installAnother", props.locale)}
           </button>
           <p class="tcs-installed-hint">{s("installAnotherHint", props.locale)}</p>
         </div>
+      </Show>
       </Show>
       }>
         <div class="tcs-installed-choice" data-testid="store-installed-loading" role="status">
@@ -635,6 +662,33 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           </button>
         </Show>
       </div>
+
+      <Show when={categories().length > 0}>
+        <div class="tcs-filters" role="group" aria-label={s("categoryFilterAria", props.locale)} data-testid="store-category-chips">
+          <button
+            type="button"
+            class="tcs-chip"
+            classList={{ active: !activeCategory() }}
+            aria-pressed={!activeCategory()}
+            onClick={() => setActiveCategory("")}
+          >
+            {s("allCategories", props.locale)}
+          </button>
+          <For each={categories()}>
+            {(category) => (
+              <button
+                type="button"
+                class="tcs-chip"
+                classList={{ active: activeCategory() === category }}
+                aria-pressed={activeCategory() === category}
+                onClick={() => setActiveCategory((current) => current === category ? "" : category)}
+              >
+                {tcsCategoryLabel(category, props.locale)}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
 
       <Show when={activeStore()}>
         <div class="tcs-active-filters">
@@ -836,13 +890,13 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                           ? s("none", props.locale)
                           : s("noneUnfetched", props.locale)}
                       </p>
-                      <Show when={searchInput().trim() || activeStore()}>
+                      <Show when={searchInput().trim() || activeStore() || activeCategory()}>
                         <button
                           type="button"
                           class="tcs-btn"
                           onClick={clearFilters}
                         >
-                          {s(activeStore() ? "clearFilters" : "clearSearch", props.locale)}
+                          {s(activeStore() || activeCategory() ? "clearFilters" : "clearSearch", props.locale)}
                         </button>
                       </Show>
                     </div>
@@ -892,10 +946,21 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                         {pick(listing.name, props.locale)}
                       </button>
                     </h2>
-                    <Show when={publisherLabel(listing)}>
-                      {(publisher) => <p class="tcs-card-by">{publisher()}</p>}
+                    <Show when={listing.category || publisherLabel(listing)}>
+                      <div class="tcs-card-sub">
+                        <Show when={listing.category}>
+                          {(category) => (
+                            <span class="tcs-tag tcs-card-cat">
+                              {tcsCategoryLabel(category(), props.locale)}
+                            </span>
+                          )}
+                        </Show>
+                        <Show when={publisherLabel(listing)}>
+                          {(publisher) => <p class="tcs-card-by">{publisher()}</p>}
+                        </Show>
+                      </div>
                     </Show>
-                    <Show when={isInDevelopment(listing)}>
+                    <Show when={!props.onSelectListing && isInDevelopment(listing)}>
                       <span class="tcs-status-pill" data-testid="tcs-in-development">
                         {s("inDevelopment", props.locale)}
                       </span>
