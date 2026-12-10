@@ -1,34 +1,34 @@
-# Root CA install + DNS split (Linux native)
+# Root CA install and DNS split (Linux native)
 
-`https://*.takosumi.test` を Pebble-issued cert で local termination するため、 host に 2 つの設定を一回だけ入れる:
+To terminate `https://*.takosumi.test` locally with Pebble-issued certificates,
+apply two one-time host settings after `bash scripts/up.sh`:
 
-1. Pebble issuance root を host trust store に追加 (curl / chrome / firefox が緑鍵で verify するため)
-2. systemd-resolved を `*.takosumi.test → 127.0.0.1` で per-domain split (host から CoreDNS に流すため)
-
-両方とも対応 script があるので、 `up.sh` 後に下記を一回流せばよい:
+1. Add the Pebble issuance root to the host trust store (so `curl`, Chrome, and
+   Firefox verify certificates cleanly).
+2. Configure `systemd-resolved` per-domain split DNS (`*.takosumi.test -> 127.0.0.1`)
+   to route `.test` lookups to CoreDNS.
 
 ```bash
 sudo bash scripts/ca-install.sh
 sudo bash scripts/configure-dns.sh
 ```
 
-## 手で確認したい場合
+## Manual steps
 
-### Pebble issuance root の install
+### Install Pebble issuance root
 
 ```bash
-# up.sh が capture した root を確認
 file caddy/runtime/pebble-issuance-root.pem
 
-# host trust store に install
 sudo cp caddy/runtime/pebble-issuance-root.pem \
   /usr/local/share/ca-certificates/takos-local-substrate-pebble.crt
 sudo update-ca-certificates
 ```
 
-Pebble は restart のたびに issuance root を regenerate するので、 stack を完全に tear down (`docker compose down -v`) した後に再起動した場合は `ca-install.sh` を再実行する。既存の `.crt` は上書きされる。
+Pebble regenerates its issuance root after a full reset (`docker compose down -v`);
+re-run `ca-install.sh` afterward to overwrite the `.crt` file.
 
-### systemd-resolved per-domain split
+### Configure `systemd-resolved` per-domain split DNS
 
 ```bash
 sudo tee /etc/systemd/resolved.conf.d/takos-local-substrate.conf <<'EOF'
@@ -40,27 +40,18 @@ EOF
 sudo systemctl restart systemd-resolved
 ```
 
-`~takosumi.test` の leading tilde は「`takosumi.test` で終わるクエリ **のみ** この DNS server に送る」の意。他の DNS 解決は通常の path を踏むので WAN 解決が壊れない。
-
-設定を解除する場合は config を消して resolved を再起動する:
+The leading `~` sends only queries ending in `takosumi.test` to CoreDNS without
+affecting general internet resolution. To revert:
 
 ```bash
 sudo rm /etc/systemd/resolved.conf.d/takos-local-substrate.conf
 sudo systemctl restart systemd-resolved
 ```
 
-## 検証
+## Verify
 
 ```bash
-# CoreDNS が答えているか
 dig hello.takosumi.test @127.0.0.1 +short
-# → 127.0.0.1 が返る
-
-# Pebble-issued cert で TLS termination されているか
 curl -v https://hello.takosumi.test/ 2>&1 | grep "subject"
-# → CN=hello.takosumi.test とその chain が表示される
-
-# trust が通っているか (curl が -k 無しで成功するか)
-curl https://hello.takosumi.test/
-# → "hello from local-substrate (Phase 0)" が返る
+curl -fsS https://hello.takosumi.test/
 ```

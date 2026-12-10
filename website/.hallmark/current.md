@@ -8,7 +8,7 @@ website/src/styles/tokens.css holds the website's subset of those tokens.
 The homepage begins with the actual dashboard launcher. Each featured app then
 shows its own demo screen beside what it does, what it needs, its add link and
 its pinned source, in normal flow; nothing real is hidden behind a disclosure.
-The add page's review and a workload's 「更新」 tab follow. Section headings are
+The add page's review and a workload's Updates tab follow. Section headings are
 plain phrases well below the product name's size, and captions use the body
 face. The product captures and their provenance live in
 website/src/content/captures.ts and website/scripts/capture-product-ui-provenance.md.

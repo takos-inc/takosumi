@@ -1,4 +1,4 @@
-# Takosumi Account Plane — Bun + Postgres substrate
+# Takosumi Account Plane: Bun + Postgres substrate
 
 Substrate-neutral counterpart to `deploy/accounts-cloudflare/`. The account-plane handler runs on Bun against a Postgres database, fronted by Caddy for TLS. Use this when the composed Takosumi origin is hosted on a VM, container host, or Kubernetes pod instead of Cloudflare.
 
@@ -213,18 +213,18 @@ redirect and scopes and select it with the non-secret
 
 ## Files
 
-- `src/server.ts` — Bun entry point. Uses `Bun.serve` and wires the shared accounts handler against `PostgresAccountsStore`.
-- `src/handler.ts` — env parsing, mirrors the Cloudflare worker's config shape.
-- `Dockerfile` — multi-stage build that installs the Bun workspace and ships a minimal Bun runtime image.
-- `docker-compose.yml` — Postgres + accounts + Caddy stack.
-- `Caddyfile.example` — reverse proxy + automatic HTTPS template.
+- `src/server.ts`: Bun entry point. Uses `Bun.serve` and wires the shared accounts handler against `PostgresAccountsStore`.
+- `src/handler.ts`: env parsing, mirrors the Cloudflare worker's config shape.
+- `Dockerfile`: multi-stage build that installs the Bun workspace and ships a minimal Bun runtime image.
+- `docker-compose.yml`: Postgres + accounts + Caddy stack.
+- `Caddyfile.example`: reverse proxy + automatic HTTPS template.
 
 ## Listener vs. public hostname
 
 The Caddy site label and the Bun listener bind address are intentionally separate env vars:
 
-- `TAKOSUMI_ACCOUNTS_PUBLIC_HOSTNAME` — the hostname of the composed Takosumi origin your users dial (e.g. `app.example.com`). Caddy uses this as the site label in `Caddyfile.example` and obtains an ACME certificate for it. Do not point this at a separate accounts subdomain unless that subdomain is the entire composed Takosumi origin for the deployment.
-- `TAKOSUMI_ACCOUNTS_BIND_HOST` — the in-container Bun listener bind address. Defaults to `0.0.0.0`. Caddy reverse-proxies to `accounts:8787` on the docker-compose network, so this address is private to the container.
+- `TAKOSUMI_ACCOUNTS_PUBLIC_HOSTNAME`: the hostname of the composed Takosumi origin your users dial (e.g. `app.example.com`). Caddy uses this as the site label in `Caddyfile.example` and obtains an ACME certificate for it. Do not point this at a separate accounts subdomain unless that subdomain is the entire composed Takosumi origin for the deployment.
+- `TAKOSUMI_ACCOUNTS_BIND_HOST`: the in-container Bun listener bind address. Defaults to `0.0.0.0`. Caddy reverse-proxies to `accounts:8787` on the docker-compose network, so this address is private to the container.
 
 ## Billing configuration boundary
 
@@ -266,7 +266,7 @@ a commercial host extension and are not part of this public distribution.
 - Operator composition remains explicit: `operatorInstallConfigs` is forwarded
   unchanged, while provider recipe drivers, the actual extension handler, and
   hostname/origin policy are supplied by the operator closure. Environment
-  descriptors alone cannot create handler functions—the platform helper looks
+  descriptors alone cannot create handler functions: the platform helper looks
   up the handler object at `env[handlerKey]`. The stock CLI and env-only
   reference profile therefore does not claim an end-to-end extension flow.
 - A host that composes manifest-gated runtime `identity.oidc` bindings passes
@@ -310,7 +310,7 @@ If you bind-mount additional directories into the `accounts` container, make sur
 ## Backup and restore
 
 - **Postgres**: stop Accounts and take a custom-format dump of the shared Accounts/control-plane database. Restore it only into a separate empty Compose project/database with `pg_restore`; do not pipe a dump into an already populated database. See the canonical [backup and recovery procedure](../../docs/self-host/backup-restore.md) for the commands, isolation checks, and verification steps. If you started Compose with a named project or extra `-f` files, use those same arguments for every backup command.
-- **Caddy data** (issued certificates, OCSP staples): the `caddy-data` and `caddy-config` volumes hold ACME account state. Backing them up avoids Let's Encrypt rate-limit hits during disaster recovery, but losing them is non-fatal — Caddy will re-provision certificates on next start.
+- **Caddy data** (issued certificates, OCSP staples): the `caddy-data` and `caddy-config` volumes hold ACME account state. Backing them up avoids Let's Encrypt rate-limit hits during disaster recovery, but losing them is non-fatal because Caddy will re-provision certificates on next start.
 
 ## Why two substrate references
 

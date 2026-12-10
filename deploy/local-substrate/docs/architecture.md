@@ -2,51 +2,59 @@
 
 ## Scope
 
-Takosumi (service + Accounts + cloud worker + dashboard SPA) の integration test 専用。 Takos product (`takos-app` / `takos-git`) と yurucommu の direct service は外してあり、各 product の動作確認は各 repo 内の test に委ねる。詳細は [README.md "Scope — Takosumi-only"](../README.md#scope--takosumi-only) を参照。
+Integration test bed for Takosumi (service, Accounts, cloud worker, and
+dashboard SPA) only. Direct Takos (`takos-app`, `takos-git`) and Yurucommu
+services stay out of this Compose stack and run in their own repositories (see
+[README.md "Scope: Takosumi-only"](../README.md#scope-takosumi-only)).
 
-## 三層の責務
+## Three ingress layers
 
-| 層                | 担当 container | 役割                                                                                                                                |
-| ----------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| **ingress**       | `caddy`        | `*.takosumi.test` の TLS termination + reverse proxy。 Caddy admin API (`:2019`) で動的に route 追加可能                            |
-| **TLS authority** | `pebble`       | ACME staging server。 Caddy に対して cert を issue。 ACME directory は `https://pebble:14000/dir`、 management API は `:15000`      |
-| **DNS**           | `coredns`      | `*.takosumi.test → 127.0.0.1` の wildcard zone。 `CoreDNS gateway` provider が動的に zone file へ append 可能な形に揃える (Phase 3) |
+| Layer | Container | Role |
+| --- | --- | --- |
+| **Ingress** | `caddy` | `*.takosumi.test` TLS termination and reverse proxy; dynamic routes via Caddy admin API (`:2019`) |
+| **TLS authority** | `pebble` | Local ACME staging server issuing certs to Caddy (ACME directory `https://pebble:14000/dir`, management API `:15000`) |
+| **DNS** | `coredns` | Wildcard zone `*.takosumi.test -> 127.0.0.1` with dynamic zone updates in Phase 3 |
 
 ## TLS chain of trust
 
-```
+```text
 host trust store
-  └── pebble issuance root          (up.sh が capture, ca-install.sh が install)
-        └── certs Pebble issues to Caddy   (browser/curl が verify)
+  └── pebble issuance root          (captured by up.sh, installed by ca-install.sh)
+        └── certs Pebble issues to Caddy   (verified by browser/curl)
 
-caddy/runtime/pebble.minica.pem      (up.sh が pebble container から cp)
-  └── Pebble HTTPS endpoint cert     (Caddy が ACME directory を信頼する根)
+caddy/runtime/pebble.minica.pem      (copied from pebble container by up.sh)
+  └── Pebble HTTPS endpoint cert     (root Caddy trusts for the ACME directory)
 ```
 
-Pebble は restart のたびに issuance root を regenerate するので、 stack を tear down してから再起動した場合は `up.sh` 後に `ca-install.sh` を再実行する。
+Pebble regenerates its issuance root on every full volume reset (`down -v`), so
+re-run `ca-install.sh` after `up.sh`.
 
 ## DNS path
 
-```
+```text
 host curl                     container (e.g. Pebble)
-   │                                │
-   ▼                                ▼
- systemd-resolved              docker embedded DNS (127.0.0.11)
-   │ ~takosumi.test                    │ hello.takosumi.test → caddy IP (alias)
-   ▼                                ▼
- CoreDNS @127.0.0.1:53        (Phase 1+ で CoreDNS を upstream にもする)
-   │ takosumi.test zone
-   ▼
- 127.0.0.1 → published port → caddy:443
+   |                                |
+   v                                v
+ systemd-resolved              Docker embedded DNS (127.0.0.11)
+   | ~takosumi.test                    | hello.takosumi.test -> caddy IP (alias)
+   v                                v
+ CoreDNS @127.0.0.1:53        (Phase 1+ also uses CoreDNS upstream)
+   | takosumi.test zone
+   v
+ 127.0.0.1 -> published port -> caddy:443
 ```
 
-host のクエリは systemd-resolved の per-domain split で CoreDNS に流す。 container 内のクエリは Docker network alias を最優先で解決する。 Phase 3 で動的 subdomain を扱う際は CoreDNS を Docker network の upstream DNS にも据える。
+Host queries route to CoreDNS through `systemd-resolved` per-domain split DNS.
+Container queries resolve Docker network aliases first, with CoreDNS as
+upstream DNS for dynamic subdomains in Phase 3.
 
-## Docker network 設計
+## Docker network design
 
-Phase 0–2 では単一 bridge network `takos-local-internal`。 Phase 3 で:
+Phases 0 to 2 use a single bridge network `takos-local-internal`. In Phase 3:
 
-- `takos-local-internal` — emulator / Caddy / CoreDNS / Pebble / service / accounts / Miniflare Worker mirrors。 `internal: true` で外向き禁止
-- `takos-local-egress` — source fetch と provider API を実行する OpenTofu Runner のみ join。default gateway 経由で外向き可
+- `takos-local-internal`: emulators, Caddy, CoreDNS, Pebble, service, Accounts,
+  and Miniflare Worker mirrors (`internal: true`, no outbound internet).
+- `takos-local-egress`: joined only by the OpenTofu Runner for source fetch and
+  provider APIs via the default gateway.
 
-これにより「実 cloud に出る execution path は Runner からだけ」を物理層で保証する。
+This physically enforces that only the Runner can reach external cloud APIs.

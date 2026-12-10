@@ -114,5 +114,5 @@ Postgres tables and any generated SQL must be folded into the checksumed `Storag
 
 ## See also
 
-- `docs/reference/cli.md` — operator CLI
-- `docs/reference/api.md` — public `/api` surface
+- `docs/reference/cli.md`: operator CLI
+- `docs/reference/api.md`: public `/api` surface

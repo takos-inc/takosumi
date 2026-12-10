@@ -1,6 +1,6 @@
 # cloudflare-hello-worker (example Capsule module)
 
-A runnable Cloudflare Worker with **no build step** — the Worker source is
+A runnable Cloudflare Worker with **no build step**: the Worker source is
 baked inline, so an OpenTofu apply creates a real Worker script without a
 separate build. This sample also enables the script's workers.dev subdomain, so
 a fresh install produces a browser-openable URL.
