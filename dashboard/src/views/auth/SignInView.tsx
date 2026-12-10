@@ -4,10 +4,8 @@
  *
  * A shared-account RP exposes one server-owned login action. Only explicit
  * route absence uses `GET /api/v1/auth/providers` (operator config); unknown
- * health fails closed. The permanently-disabled
- * passkey placeholder of the old screen is intentionally NOT carried over:
- * the dashboard ships no WebAuthn client yet, and a control that can never
- * work reads as broken. It returns together with the client.
+ * health fails closed. Passkey appears only when the issuer advertises it and
+ * this browser can request a WebAuthn assertion.
  */
 import {
   createEffect,
@@ -43,6 +41,14 @@ import LogoMark from "../account/components/brand/LogoMark.tsx";
 import { setDocumentTitle, t } from "../../i18n/index.ts";
 import PasswordSignIn from "./PasswordSignIn.tsx";
 import type { PasswordCapability } from "../account/lib/password-auth.ts";
+import { safeOAuthReturnTo } from "../account/lib/auth.ts";
+import {
+  PasskeyCancelledError,
+  PasskeyUnavailableError,
+  passkeyBrowserAvailable,
+  signInWithPasskey,
+  type PasskeySignInResult,
+} from "./passkey-sign-in.ts";
 
 type Provider = string;
 
@@ -64,6 +70,7 @@ const THEME_ICON: Record<ThemePreference, () => JSX.Element> = {
 // that session belongs to - including someone who just signed out, and
 // including a different account than the one the visitor expected.
 export function SignInPanel() {
+  const nav = useNavigate();
   const [platformContributions] = createResource(loadPlatformContributions);
   const termsContribution = () =>
     platformContributionsForSlot(platformContributions(), "legal.terms")[0];
@@ -89,8 +96,25 @@ export function SignInPanel() {
   const [sharedAuth, setSharedAuth] = createSignal(false);
   const [password, setPassword] = createSignal<PasswordCapability>();
   const [passwordPending, setPasswordPending] = createSignal(false);
+  const [oauthPending, setOauthPending] = createSignal(false);
+  const [passkeyAdvertised, setPasskeyAdvertised] = createSignal(false);
+  const [passkeyPending, setPasskeyPending] = createSignal(false);
+  const [passkeyError, setPasskeyError] = createSignal<MessageKey>();
+  const [passkeyResult, setPasskeyResult] = createSignal<PasskeySignInResult>();
+  let passkeyController: AbortController | undefined;
   let providerCheck = 0;
-  onCleanup(() => { providerCheck += 1; });
+  const restoreSignInChoices = (event: PageTransitionEvent) => {
+    if (!event.persisted) return;
+    passkeyController?.abort();
+    setPasskeyPending(false);
+    setPasskeyResult(undefined);
+    setOauthPending(false);
+  };
+  onCleanup(() => {
+    providerCheck += 1;
+    passkeyController?.abort();
+    window.removeEventListener("pageshow", restoreSignInChoices);
+  });
 
   const loadProviders = () => {
     const check = ++providerCheck;
@@ -99,6 +123,7 @@ export function SignInPanel() {
     setProviders([]);
     setSharedAuth(false);
     setPassword(undefined);
+    setPasskeyAdvertised(false);
     void probeInitialSharedAuthSession(undefined, {
       capabilityDeclaredAbsent: isSharedAuthSessionExplicitlyAbsent(),
     })
@@ -112,6 +137,7 @@ export function SignInPanel() {
           const res = await rpc.auth.listProviders();
           if (check !== providerCheck) return;
           setProviders(res.providers.filter(isDashboardOAuthProvider));
+          setPasskeyAdvertised(res.providers.some(isEnabledDashboardPasskey));
           setPassword(res.password?.enabled === true ? res.password : undefined);
         }
         setProvidersLoaded(true);
@@ -125,14 +151,18 @@ export function SignInPanel() {
       });
   };
 
-  onMount(loadProviders);
+  onMount(() => {
+    window.addEventListener("pageshow", restoreSignInChoices);
+    loadProviders();
+  });
 
   const isEnabled = (p: Provider): boolean =>
     providers().some((provider) => provider.id === p && provider.enabled);
   const enabledProviders = (): readonly TakosumiAccountsAuthProvider[] =>
     providers().filter((provider) => provider.enabled);
+  const canUsePasskey = () => passkeyAdvertised() && passkeyBrowserAvailable();
   const hasEnabledProvider = (): boolean =>
-    sharedAuth() || password()?.enabled === true || providers().some((provider) => provider.enabled);
+    sharedAuth() || password()?.enabled === true || canUsePasskey() || providers().some((provider) => provider.enabled);
   const providerSubText = (p: Provider): string | undefined => {
     if (!providersLoaded()) return t("auth.providerChecking");
     if (providersLoadFailed()) return t("auth.providerRetryNeeded");
@@ -144,9 +174,11 @@ export function SignInPanel() {
   // offers no crypto.subtle for PKCE). Say so instead of a dead button.
   const [startError, setStartError] = createSignal<string | null>(null);
   const select = (p: Provider) => {
-    if (!isEnabled(p) || passwordPending()) return;
+    if (!isEnabled(p) || passwordPending() || passkeyPending() || oauthPending()) return;
     setStartError(null);
+    setOauthPending(true);
     rpc.auth.startUpstreamOAuth(p).catch(() => {
+      setOauthPending(false);
       setStartError(
         globalThis.isSecureContext === false
           ? t("auth.startInsecureContext")
@@ -156,6 +188,45 @@ export function SignInPanel() {
   };
 
   const returnParam = () => params.return || params.return_to;
+  const startPasskey = async () => {
+    if (!canUsePasskey() || passkeyPending() || passwordPending() || oauthPending()) return;
+    const controller = new AbortController();
+    passkeyController = controller;
+    setPasskeyPending(true);
+    setPasskeyError(undefined);
+    const destination = safeOAuthReturnTo(returnParam());
+    let navigating = false;
+    try {
+      // If the assertion already set its HttpOnly cookie, retry only the
+      // session read. Repeating complete would consume the challenge twice.
+      const result = passkeyResult() ?? await signInWithPasskey(controller.signal);
+      if (controller.signal.aborted) return;
+      setPasskeyResult(result);
+      const session = await refreshSession();
+      if (controller.signal.aborted) return;
+      if (!session || session.subject !== result.subject) {
+        setPasskeyResult(undefined);
+        setPasskeyError("auth.passkeySessionFailed");
+        return;
+      }
+      if (requiresDocumentNavigation(destination)) {
+        location.assign(destination);
+        navigating = true;
+      } else {
+        nav(destination, { replace: true });
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setPasskeyError(error instanceof PasskeyCancelledError
+        ? "auth.passkeyCancelled"
+        : error instanceof PasskeyUnavailableError
+          ? "auth.passkeyUnavailable"
+          : "auth.passkeyFailed");
+    } finally {
+      if (!controller.signal.aborted && !navigating) setPasskeyPending(false);
+      if (passkeyController === controller) passkeyController = undefined;
+    }
+  };
   const sharedSignInHref = () => {
     const destination = returnParam();
     return destination
@@ -238,12 +309,27 @@ export function SignInPanel() {
             </svg>
           </a>
         </Show>
+        <Show when={canUsePasskey()}>
+          <button
+            type="button"
+            class="sign-in-btn"
+            data-provider="passkey"
+            disabled={passkeyPending() || passwordPending() || oauthPending()}
+            onClick={() => void startPasskey()}
+          >
+            <span class="sign-in-icon"><LogIn size={20} aria-hidden="true" /></span>
+            <span class="sign-in-text">
+              <span class="sign-in-label">{t(passkeyPending() ? "auth.processing" : "auth.passkeySignIn")}</span>
+              <span class="sign-in-sub-text">{t("auth.passkeyExistingOnly")}</span>
+            </span>
+          </button>
+        </Show>
         {providers().map((p) => (
           <button
             type="button"
             class="sign-in-btn"
             data-provider={p.id}
-            disabled={!isEnabled(p.id) || passwordPending()}
+            disabled={!isEnabled(p.id) || passwordPending() || passkeyPending() || oauthPending()}
             onClick={() => select(p.id)}
           >
             <span class="sign-in-icon">
@@ -277,7 +363,13 @@ export function SignInPanel() {
         ))}
       </div>
       <Show when={password()}>
-        <PasswordSignIn returnTo={returnParam()} onPending={setPasswordPending} />
+        <PasswordSignIn returnTo={returnParam()} disabled={passkeyPending() || oauthPending()} onPending={setPasswordPending} />
+      </Show>
+      <Show when={passkeyAdvertised() && !passkeyBrowserAvailable()}>
+        <p class="sign-in-sub-text">{t("auth.passkeyUnsupported")}</p>
+      </Show>
+      <Show when={passkeyError()}>
+        {(key) => <p class="sign-in-error" role="alert">{t(key())}</p>}
       </Show>
       <Show when={startError()}>
         {(message) => (
@@ -495,4 +587,8 @@ function isDashboardOAuthProvider(
   provider: TakosumiAccountsAuthProvider,
 ): boolean {
   return provider.protocol.trim().toLowerCase() !== "webauthn";
+}
+
+function isEnabledDashboardPasskey(provider: TakosumiAccountsAuthProvider): boolean {
+  return provider.id === "passkey" && provider.enabled && provider.protocol.trim().toLowerCase() === "webauthn";
 }

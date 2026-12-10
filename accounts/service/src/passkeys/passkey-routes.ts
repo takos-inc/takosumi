@@ -1,4 +1,5 @@
 import { authenticatePasskey, registerPasskeyCredential } from "../identity.ts";
+import { constantTimeEqualsBytes } from "takosumi-contract/internal/crypto";
 import {
   createPasskeyAuthenticationOptions,
   createPasskeyRegistrationOptions,
@@ -42,6 +43,9 @@ import {
   PASSKEY_SESSION_MAX_BYTES,
   passkeyComponentWithinBytes,
 } from "./passkey-challenge-policy.ts";
+
+const discoverableSubject = "discoverable";
+const textEncoder = new TextEncoder();
 
 /**
  * Server-minted passkey challenge handling. Browsers must NOT pick their own
@@ -133,7 +137,7 @@ async function consumeChallenge(input: {
   // either way we fail closed.
   const now = Date.now();
   const current = await input.store.consumePasskeyChallenge(key, now);
-  const stored = current === undefined
+  const stored = current === undefined && input.intent !== "authenticate-discoverable"
     ? await input.store.consumePasskeyChallenge(legacyPasskeyChallengeKey(context), now)
     : current;
   if (stored === undefined || stored !== input.presented) {
@@ -155,6 +159,7 @@ export async function handlePasskeyRegisterOptions(input: {
   const body = await readJsonObject(input.request);
   if (!body) return errorJson("invalid_request", "invalid request", 400);
   const subject = session.subject;
+  const discoverable = body.discoverable === true;
 
   const account = await input.store.findAccount(subject);
   if (!account) return errorJson("invalid_session", "invalid session", 401);
@@ -175,7 +180,7 @@ export async function handlePasskeyRegisterOptions(input: {
         name: input.passkeys.rpName,
       },
       user: {
-        id: subject,
+        id: discoverable ? textEncoder.encode(subject) : subject,
         name: stringValue(body.userName) ?? account.email ?? subject,
         displayName:
           stringValue(body.displayName) ??
@@ -184,6 +189,7 @@ export async function handlePasskeyRegisterOptions(input: {
           subject,
       },
       challenge,
+      discoverable,
     }),
   );
 }
@@ -312,7 +318,11 @@ export async function handlePasskeyAuthenticateOptions(input: {
 }): Promise<Response> {
   const body = await readJsonObject(input.request);
   if (!body) return errorJson("invalid_request", "invalid request", 400);
-  const subject = takosumiSubjectValue(body.subject);
+  const discoverable = body.discoverable === true;
+  if (discoverable && Object.hasOwn(body, "subject")) {
+    return errorJson("invalid_request", "invalid request", 400);
+  }
+  const subject = discoverable ? discoverableSubject : takosumiSubjectValue(body.subject);
   if (!subject || !passkeyComponentWithinBytes(subject, PASSKEY_SUBJECT_MAX_BYTES)) {
     return errorJson("invalid_request", "invalid request", 400);
   }
@@ -326,7 +336,7 @@ export async function handlePasskeyAuthenticateOptions(input: {
     store: input.store,
     subject,
     sessionId,
-    intent: "authenticate",
+    intent: discoverable ? "authenticate-discoverable" : "authenticate",
   });
   if (!issued.ok) return issued.response;
   const challenge = issued.challenge;
@@ -338,6 +348,7 @@ export async function handlePasskeyAuthenticateOptions(input: {
       // and unknown subjects. Returning a subject-specific credential list is
       // an account/passkey enumeration oracle.
       allowCredentials: [],
+      requireUserVerification: discoverable,
     }),
   );
 }
@@ -356,12 +367,15 @@ export async function handlePasskeyAuthenticateComplete(input: {
   const authenticatorData = base64UrlBytesValue(body.authenticatorData);
   const clientDataJSON = base64UrlBytesValue(body.clientDataJSON);
   const signature = base64UrlBytesValue(body.signature);
+  const discoverable = body.discoverable === true;
+  const userHandle = discoverable ? base64UrlBytesValue(body.userHandle) : undefined;
   if (
     !credentialId ||
     !expectedChallenge ||
     !authenticatorData ||
     !clientDataJSON ||
-    !signature
+    !signature ||
+    (discoverable && (!userHandle?.length || Object.hasOwn(body, "subject")))
   ) {
     return errorJson("invalid_request", "invalid request", 400);
   }
@@ -373,7 +387,8 @@ export async function handlePasskeyAuthenticateComplete(input: {
   // pre-login (no session) the consume key is the same as issue.
   const existingCredential =
     await input.store.findPasskeyCredential(credentialId);
-  if (!existingCredential) {
+  if (!existingCredential ||
+    (userHandle && !constantTimeEqualsBytes(userHandle, textEncoder.encode(existingCredential.subject)))) {
     return errorJson(
       "passkey_authentication_failed",
       "passkey authentication failed",
@@ -383,9 +398,9 @@ export async function handlePasskeyAuthenticateComplete(input: {
   const presentingSessionId = extractAccountSessionId(input.request);
   const consumed = await consumeChallenge({
     store: input.store,
-    subject: existingCredential.subject,
+    subject: discoverable ? discoverableSubject : existingCredential.subject,
     sessionId: presentingSessionId,
-    intent: "authenticate",
+    intent: discoverable ? "authenticate-discoverable" : "authenticate",
     presented: expectedChallenge,
   });
   if (!consumed.ok) {
@@ -396,12 +411,14 @@ export async function handlePasskeyAuthenticateComplete(input: {
     const result = await authenticatePasskey({
       store: input.store,
       credentialId,
+      expectedSubject: existingCredential.subject,
       expectedChallenge: consumed.challenge,
       expectedOrigin: input.passkeys.origin,
       rpId: input.passkeys.rpId,
       authenticatorData,
       clientDataJSON,
       signature,
+      requireUserVerification: discoverable,
     });
     if (result.account.disabledAt !== undefined) {
       if (presentingSessionId?.startsWith("sess_")) {
