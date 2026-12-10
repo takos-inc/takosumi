@@ -1,57 +1,59 @@
 # Takosumi hosted service
 
-Takosumi hosted service は、Git repository の OpenTofu module を実行し、必要なクラウドサービスに
-接続する Takosumi のホスティングサービスです。plan、apply、state、output、監査、利用量、クレジットを
-一つの Workspace で確認できます。
+The Takosumi hosted service runs OpenTofu modules from Git and connects them to
+the cloud services they need. A Workspace keeps the plan,
+apply, state, outputs, audit, usage, and prepaid credit together.
 
-> **提供状態:** `app.takosumi.com` は**無料枠ローンチ（Free tier）**として提供中です。
-> カード不要の無料 Run クォータと Takoserver 個人組織の毎月 `$1.50` 無料クレジットを組み合わせて利用できます。
-> 有料プランおよび商用請求は後日提供予定です。Dashboard と認証済み Takosumi catalog に表示される `available` が現在の提供状態です。
+> **Availability:** `app.takosumi.com` is live as a **free-tier-only launch**.
+> No credit card is required: use `app.takosumi.com` free Run quotas together with Takoserver's `$1.50/month` personal-organization free credit.
+> Paid plans and commercial billing are planned for a later GA release. The Dashboard and the authenticated Takosumi catalog expose the current `available` state.
 
-## 最初のインストール
+## Your first install
 
-1. [ダッシュボード](https://app.takosumi.com/) にサインインします（ワークスペースを切り替える必要がある場合だけ選択します）。
-2. **ストア** でアプリを選びます。Git URL やアプリのインストールリンクからも同じアプリの画面を開けます。
-3. アプリの説明と公開元を確認して **設定を確認** を押します。この時点ではクラウドに何も作りません。
-   このあとも同じアプリのページで進みます。取得元と固定された版は **このアプリについて** から確認でき、
-   **バージョン** で tag・branch・commit、**構成** で接続先・アプリ名・任意設定を変更できます。
-   必須入力や接続が不足しているとき、入力に問題があるときは、その欄が開きます。
-4. 接続が足りないときは、その接続の行の **接続する** から、同じ画面で接続を作成・確認します。
-   候補が 1 つだけの接続と、ストアで指定された構成または候補が 1 つだけの構成は自動で選び、設定の初期値も入力済みです。
-   複数の候補から構成を特定できないときだけ、同じ画面で使う構成を選びます。
-5. 足りないものがなくなると、Takosumi が「作られるものを確認しています」と表示して料金の目安を出します（見積もれないときは「不明」）。
-   この確認ではクラウドに何も作りません。作成するものの一覧は **リソースの詳細** から確認でき、既存リソースの変更や削除を含むときは詳細も開きます。
-   準備中は、必要な入力や進行状況が表示されます。変更の確認ができると、作成・変更・削除の件数や料金の目安とともに **インストール** が表示されます。
-   内容を確かめて **インストール** を押したときだけ適用します（削除や置き換えを含む変更は確認のチェックが必要）。自動で適用することはなく、再読み込みや URL で適用が承認されることもありません。
-6. インストールが終わると、同じ画面で **開く**（アプリが認可済みの画面を持っていれば）と
-   **アプリを管理**（そのアプリのページ）を表示します。失敗したときは原因と次の操作が出て、
-   新しい内容の確認から再試行できます。部分的に作成された状態は捨てません。
-7. **アンインストール** では **削除内容を確認** を押し、このアプリとクラウドのリソースへの影響を確認します。
-   必要な承認と確認欄を済ませ、**許可してアンインストール** を押すと削除が始まります。予約が使える場合は、猶予中に **アンインストールを取り消す** こともできます。
+1. Sign in to the [dashboard](https://app.takosumi.com/) (switch workspaces only if needed).
+2. Choose an app in the **Store**. Git URLs and app install links open the same app page.
+3. Check the description and source, then press **Review settings**. Nothing is created in your cloud yet.
+   Stay on this app page throughout. **About this app** shows its repository and pinned version;
+   open **Version** to choose a tag, branch or commit, and **Configuration** to change connections, the app name or optional settings.
+   Missing required inputs, missing connections and invalid answers open their fields automatically.
+4. If a connection is missing, use **Connect** on that connection's row to create and verify it on the same screen.
+   A connection with only one candidate, declared setting defaults, and the configuration named by the Store (or the only available configuration) are chosen automatically.
+   Choose a configuration only when the repository has no unambiguous selection.
+5. Once nothing is missing, Takosumi says **Checking what will be created** and shows a cost estimate (or says when the cost can't be estimated).
+   This check creates nothing in your cloud. Open **Resource details** to see what will be created; details open automatically for changes to existing resources or deletions.
+   While preparing, Takosumi shows the next input or the current progress. When the review is ready, it shows **Install** with the numbers of resources to create, change, or delete and the cost estimate.
+   Nothing is applied until you press **Install** (changes that delete or replace something need an extra confirmation). Nothing applies automatically, and reloading or opening a URL never grants consent.
+6. When the install finishes, the same screen offers **Open** (when the app has an authorized screen)
+   and **Manage app** (the app's own page). Failures show the reason and the next step, and can be
+   retried with a new review without discarding partially created state.
+7. In **Uninstall**, choose **Review removal** to see which cloud resources and other apps are affected.
+   Complete any required approval and confirmation, then choose **Allow and uninstall** to start removal. If scheduling is available, **Cancel uninstall** cancels scheduled removal during the grace period.
 
-### 途中で変更・再開・中断するとき
+### Changing inputs, resuming, or canceling
 
-- **版の扱いと入力の反映**: ストアで版を指定しないときは **最新** と表示し、開始時点の最新の安定版を使います。保存済みの試行を開いたときはその試行の版を表示し、自動で新しい版へ切り替わることはありません。入力した設定・アプリ名・版は、欄を離れる（または Enter を押す）と反映し、入力中は確認も許可も待ちます。
-- **確認後の変更と再確認**: 確認が出た後にアプリ名・版・接続・設定を変えると、表示中の内容は古くなったものとして押せなくなり、「内容を作り直しています」と表示して、変えた内容で自動的に確認し直します。
-- **途中でやめる**: **やめる** を押すと、このインストールの試みを丸ごと捨て、未適用のアプリも片付けます。
-- **離れた後に再開する**: 保存したインストールのURLから同じ試行を開けます。同じブラウザで同じストア掲載を開き、未完了の試行を確認できたときは **続きから** が表示されます。開き直しただけでインストールが実行されることはありません。
-- **秘密情報の扱い**: 秘密の設定値は保存せず、作られるものを確認するときにだけ送ります。接続の秘密値やインストール入力をブラウザの保存領域へ記録することはありません。
+- **Versions and input timing**: An unspecified Store version displays **Latest** and resolves the latest stable release when you start. Reopening a saved attempt shows its saved version; it does not automatically switch to a newer release. Typed settings, the name and the version count once you leave the field (or press Enter); while you type, checking and allowing wait.
+- **Re-planning after edits**: Changing the name, version, a connection or a setting after the check marks the shown result out of date (it can no longer be allowed) and checks again with your change, saying **Preparing the install again with your change**.
+- **Stopping an install**: **Stop installing** throws the whole install attempt away, including the unapplied app it created.
+- **Resuming later**: You can reopen a saved attempt using its URL. Reopening an attempt is read-only and never starts the installation automatically.
+- **Secret handling**: Secret settings are never saved: they are sent only to check what will be created. Provider secrets and install inputs are not saved to browser storage.
 
-## インストールしたアプリを保つ
+## Keeping an installed app
 
-ホームには、インストールしたアプリがすべて並びます（画面のないアプリ、インストール中のアプリも含みます）。
-要対応・更新あり・インストール中は各アプリに表示し、画面のあるアプリは **開く** から起動できます。
-アプリ名を押すとアプリのページを開きます。
+Home lists every installed app, including apps without a screen and apps still installing. Each app
+shows when it needs attention, has an update, or is installing; apps with a screen can be started
+with **Open**. Select an app's name to open its page.
 
-- **要対応**: 失敗した変更、開けなかった画面、予約中のアンインストールを、そのアプリの問題として表示します。
-- **版**: 現在の版（tag・commit）と新しい版、**更新**、自動更新、前の版に戻す、版の指定。
-- **設定**: 値と、クラウドごとに使う接続を変えられます。接続はその場で作れます。
-- **作られたもの**: 最後に適用した変更があなたのクラウドに作ったリソースをクラウドごとに数え、料金を表示します。
-  料金が分からないときは「不明」と表示します。
-- **連携しているアプリ**、**履歴**（各出来事から理由とログを開けます）、**アンインストール**。
+- **Needs attention**: a failed change, a screen that could not be opened, or a scheduled uninstall.
+- **Version**: the installed version (tag and commit), a newer version, **Update**, automatic
+  updates, going back to a previous version, and choosing a version.
+- **Settings**: change its values and the connection it uses for each cloud; connect in place.
+- **What it created**: the resources the last applied change created in your cloud, counted per
+  cloud, and the cost. An unknown cost is shown as unknown.
+- **Linked apps**, **History** (each event opens its reason and logs), and **Uninstall**.
 
-更新・版の変更・設定の変更は、どれも同じページで **内容を確認** → 作られるものと料金の目安 →
-**許可して更新** / **許可して適用** の順に進みます。自動で適用することはありません。
+Updating, changing the version, and changing settings all follow the same steps on the page:
+**Review** → what will be created and the cost estimate → **Allow and update** / **Allow and apply**.
+Nothing applies automatically.
 
 ```text
 Git repository
@@ -61,39 +63,40 @@ Git repository
   → authorized Interface
 ```
 
-Cloudflare、AWS、Takoform などは runner から見ると同じ通常の provider です。各 provider
-の control plane が作成した object の lifecycle を所有し、Takosumi は同じ object を別の
-resource ledger に複製しません。
+Cloudflare, AWS, Takoform, and other providers are ordinary peers from the
+runner's point of view. Each provider control plane owns the lifecycle of the
+objects it creates. Takosumi does not duplicate those objects into a second
+resource ledger.
 
-## Takosumi hosted service の役割
+## What the Takosumi hosted service owns
 
-Takosumi hosted service は次を提供します。
+The Takosumi hosted service provides:
 
-- hosted dashboard、Accounts、runner、state、Output、audit
-- provider connection と credential を、実行する runner の中にだけ実体として用意する仕組み
-- prepaid credit、利用量、quota、spend guard
-- 利用可能な hosted service と標準 protocol endpoint
-- deployed service へ安全に接続する Interface / InterfaceBinding
+- the hosted dashboard, Accounts, runner, state, outputs, and audit;
+- provider connections and runner-only credential materialization;
+- prepaid credit, usage, quota, and spend guards;
+- available hosted services and standard protocol endpoints; and
+- Interface and InterfaceBinding authorization for deployed services.
 
-Takosumi hosted service 独自の提供可否、価格、容量、請求、support は Takoform の Form maturity とは別です。
-provider や schema が公開されただけでは hosted service は有効になりません。
+Hosted-service availability, price, capacity, billing, and support are separate from
+Takoform Form maturity. Publishing a provider or schema alone does not enable
+a hosted service.
 
-## Takoform と Takoserver
+## Takoform and Takoserver
 
-[Takoform](https://takoform.com/) は移植可能な Form 定義と Host API・OpenTofu provider（`takos-inc/edge` `1.0.1`・`takos-inc/takoform` `1.0.1`）の仕様です。
-[Takoserver](https://takoserver.com/) は、独立して運用できるクラウド制御基盤・Takoform Host です。
-`app.takosumi.com` からは Direct Login を使って Takoserver（`takoform.com/v1`）へカード不要で接続でき、個人組織の毎月 `$1.50` 無料クレジットですぐにアプリを試せます。
+[Takoform](https://takoform.com/) owns the portable Form specification, Host API, and OpenTofu providers (`takos-inc/edge` `1.0.1` and `takos-inc/takoform` `1.0.1`).
+[Takoserver](https://takoserver.com/) is an independent, self-hostable cloud control plane and Takoform Host.
+From `app.takosumi.com`, you can connect Takoserver (`takoform.com/v1`) via Direct Login without a credit card and start with its `$1.50/month` personal-organization free credit.
 
-Takoform は hidden runner mode にはなりません。hosted service の既定接続も通常の
-ProviderConnection / ProviderBinding を使い、利用者は自分の互換 Host 接続や外部クラウド接続（Cloudflare、AWS、Google Cloud、GitHub 等）へ差し替えられます。
+Takoform is still an ordinary provider rather than a hidden runner mode. The hosted-service default uses ProviderConnection and ProviderBinding, and users may replace it with their own compatible Host connection or external cloud providers (Cloudflare, AWS, Google Cloud, GitHub, and more).
 
-## データエンドポイント
+## Data endpoints
 
-`app.takosumi.com` の無料枠ローンチ時点では、管理画面・Accounts・OpenTofu Runner のコントロールプレーンを提供しており、S3 互換オブジェクトゲートウェイや OpenAI 互換 AI ゲートウェイはマウントしていません。service の lifecycle は常に repository の provider graph が管理し、アプリやリソースの endpoint と権限は Run の Output または authorized Interface から取得します。
+During the free-tier launch, `app.takosumi.com` provides the control plane (dashboard, Accounts, OpenTofu runner, state, and audit) and does not mount S3-compatible object gateway or OpenAI-compatible AI gateway endpoints. Data paths, when offered by a hosted service, are never creation APIs: the repository's provider graph always owns lifecycle, and outputs and Interfaces provide the endpoint and authorization.
 
-- [リソースとプロバイダー](./resources.md)
-- [データエンドポイント](./endpoints.md)
-- [料金](./pricing.md)
-- [サポート](./support.md)
+- [Resources and providers](./resources.md)
+- [Data endpoints](./endpoints.md)
+- [Pricing](./pricing.md)
+- [Support](./support.md)
 - [SLA](./sla.md)
-- [Takosumi ソフトウェアのドキュメント](https://takosumi.com/docs/)
+- [Takosumi software docs](https://takosumi.com/docs/)

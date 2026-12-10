@@ -98,7 +98,7 @@ PAT app/Workspace restrictions, installed-app token restrictions, and the
 operation's other guards still apply; a role does not bypass them. A
 shared-account composition that requires current membership retains the
 intersection of the app role and its Workspace decision. The
-[public API reference](../reference/api.md#アプリ管理の権限) defines the actions,
+[public API reference](../reference/api.md#app-management-permissions) defines the actions,
 credential intersections, and ownership-change refusals.
 
 While expansion/backfill is incomplete, routes that permit compatibility
@@ -855,7 +855,7 @@ Worker. That is its `generatedSecrets[].binding` entries, plus the four
 `oidcClient` binding names whenever the profile also delivers `identity.oidc` by
 bindings. Both the Worker's Host and the provider require the delivered map to
 equal the Worker Version's declared sensitive names exactly, so a partial map is
-refused before any Host mutation — a name set that carried only the generated
+refused before any Host mutation: a name set that carried only the generated
 secrets would make an OIDC-requesting Capsule unappliable rather than
 under-configured.
 
@@ -870,14 +870,14 @@ generation would let the other drift away from it with no drift signal. A
 derived value depends only on the host key and that binding's own derivation
 parts (Workspace, Capsule and binding name, plus the InstallConfig id under the
 v1 profile contract), so adding or removing another binding moves no derived
-value and there is nothing to carry. A change of those parts themselves — a v1
+value and there is nothing to carry. A change of those parts themselves (a v1
 profile recompiled as v2, a new InstallConfig id under v1, or a change of the
-Capsule's Workspace identity — does move every derived value.
+Capsule's Workspace identity) does move every derived value.
 
 The OIDC values have no such lane and are never sealed or minted here. An OIDC
-client is one registration under the Capsule's Accounts authority — the same
+client is one registration under the Capsule's Accounts authority (the same
 public client the private runtime-binding lane registers, derived from the same
-host key — so the host injects that authority as a port and Core carries only
+host key), so the host injects that authority as a port and Core carries only
 what it returns: the issuer origin, the derived client id, the pairwise owner
 subject, and the redirect URI. Minting a second client, or sealing a copy of the
 first, would put two identities under one Capsule. The port also answers a
@@ -885,8 +885,8 @@ value-free generation identity, which is folded into the nonce so a moved
 registration rotates it exactly like re-sealed material. A profile that declares
 OIDC bindings and a host with no such port fail closed.
 
-A profile change — the Capsule's manifest adds, removes or renames a generated
-secret, changes its profile contract, or changes its OIDC grant — seals a new
+A profile change (when the Capsule's manifest adds, removes or renames a generated
+secret, changes its profile contract, or changes its OIDC grant) seals a new
 generation that carries the previous one's values forward, and no value is
 discarded by it. A binding whose name and shape (`bytes` and `encoding`) are
 unchanged keeps its exact value. A binding the profile no longer declares (or
@@ -894,7 +894,7 @@ declares in another shape) is retained: it stays in the sealed generation, is
 never delivered, and comes back unchanged when a later profile declares the same
 binding in the same shape again. Only a binding the row has never held in that
 shape receives fresh randomness, so renaming a binding gives the new name a new
-value — renaming `ENCRYPTION_KEY` is a rotation of that key — while the old
+value (renaming `ENCRYPTION_KEY` is a rotation of that key) while the old
 name's value stays retained. Renaming is the only way to rotate one generated
 value until an explicit operator rotation exists. Retained values leave the row
 only when the Capsule's runtime-input material is retired after destroy
@@ -903,7 +903,7 @@ only when the Capsule's runtime-input material is retired after destroy
 all (an OIDC-only profile) leaves the row untouched, which retains every value
 in it the same way. A workload has usually encrypted data under these values, so
 minting over them would be silent data loss; retaining them also means a profile
-that moves and moves back — at Plan alone, or between Plan and Apply — never
+that moves and moves back (at Plan alone, or between Plan and Apply) never
 leaves the workload holding a value the row has lost.
 
 The previous generation is opened under its own stored AAD, and only after the
@@ -929,9 +929,9 @@ same happens if an earlier release handles that Plan during a mixed-version
 rollout. Neither a rollback nor a mixed-version deployment may run while a
 profile change is pending.
 
-A previous generation that cannot be carried forward — it does not open (a
-changed or missing key, a damaged row), its stored AAD is not the canonical one
-for this owner and Capsule, or its document is not one this lane wrote — is
+A previous generation that cannot be carried forward (it does not open because of a
+changed or missing key or damaged row, its stored AAD is not the canonical one
+for this owner and Capsule, or its document is not one this lane wrote) is
 refused, not replaced. Plan and Apply of the live Capsule fail with
 `failed_precondition` / `runtime_inputs_previous_generation_unreadable`; the
 message names the Capsule and the failure class, never a value or anything about
@@ -949,7 +949,7 @@ generation, provider instance). It is never random per Run: a provider derives
 its apply-idempotency identity from the nonce and that identity forces
 replacement, so a per-Run nonce would propose a replacement on every plan and
 could deadlock a rename-free resource. `installConfigId` is deliberately not part
-of the preimage — a repository re-sync can repoint a Capsule at a
+of the preimage: a repository re-sync can repoint a Capsule at a
 content-identical InstallConfig under a new id, and rotating there would force a
 replacement of resources whose content never changed. The material generation is
 a digest of the sealed ciphertext (or, on the derived lane, of the derivation
@@ -982,8 +982,8 @@ committed Outputs, state, Run or audit records, credential-mint evidence, or the
 Durable Object's mutation record, which projects only the variable name, the
 declared binding names, and one-way value digests.
 
-Plan pins a value-free descriptor — variable, provider instance, nonce, names,
-profile digest — into the private run-inputs sidecar. Apply re-derives the nonce
+Plan pins a value-free descriptor (variable, provider instance, nonce, names,
+profile digest) into the private run-inputs sidecar. Apply re-derives the nonce
 and the name set and fails closed with `runtime_inputs_nonce_changed`,
 `runtime_inputs_name_set_changed`, `runtime_inputs_variable_changed`, or
 `runtime_inputs_wiring_missing`, so a rotated generation, a moved variable, or a
@@ -1002,7 +1002,7 @@ through `-var-file=<pipe>`, at plan (empty) and again at apply (exact). The pipe
 is a 0600 FIFO inside a 0700 directory created beside the run workspace: the
 runner opens the write end only once OpenTofu holds the read end, writes the body
 once, closes, and removes the pipe and its directory immediately. Standard input
-is deliberately never used — OpenTofu launches every provider plugin with the
+is deliberately never used: OpenTofu launches every provider plugin with the
 runner's own fd 0, so a var-file body on standard input would be readable by
 every plugin in the root, including third-party providers that are not the
 declaring instance. `-var` and `TF_VAR_*` are never used either, so no value
@@ -1018,8 +1018,8 @@ declare nothing: no variable file, no dispatch field, and a byte-identical
 generated root.
 
 Known gaps. Takosumi does not extract the module's own `required_sensitive_vars`
-from HCL — the compatibility scan reads root variables, outputs, and provider
-requirements only — so a Capsule can be wired with a name set the module does not
+from HCL (the compatibility scan reads root variables, outputs, and provider
+requirements only), so a Capsule can be wired with a name set the module does not
 declare, and the mismatch is caught by the provider at apply rather than at plan.
 Rollout is also opt-in per Connection: the protocol descriptor is resolved only
 when a Provider Connection is registered, so existing Connections stay completely

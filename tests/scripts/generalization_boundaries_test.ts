@@ -823,7 +823,7 @@ describe("generalization boundary scanner", () => {
   test("keeps CredentialRecipe auth modes open", () => {
     const violations = findGeneralizationBoundaryViolations([
       {
-        path: "docs/en/reference/api.md",
+        path: "docs/reference/api.md",
         content:
           "Credentials use `static` / `oidc` / `agent` / `managed` modes.",
       },

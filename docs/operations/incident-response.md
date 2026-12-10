@@ -1,45 +1,31 @@
 # Operations: Incident Response Runbook
 
-> このページでわかること: Takosumi operated environments で incident を宣言し、 war
-> room を立て、mitigation / affected-user communications / RCA / postmortem を進める
-> 標準手順。
+> Scope: post-SEV declaration response workflow, war room setup, mitigation
+> priorities, communications, RCA template, and postmortem cadence for Takosumi
+> operated environments.
 
-> **Scope**: この runbook は SEV 宣言後の **response フェーズ** を扱います。
-> trigger 条件と SEV 定義 (SEV-1 / SEV-2 / SEV-3 の基準、ack target、update
-> cadence) は
-> [`./oncall.md § SEV Classification`](./oncall.md#sev-classification)
-> を参照してください。 paging path と escalation matrix も `oncall.md`
-> 側にあります。
-
-この runbook は [On-call and SEV Policy](./oncall.md) の実行手順です。 SEV
-判断、paging、escalation は on-call policy を正本 (正とする情報) とし、このページでは incident
-開始後の進め方、記録形式、RCA template、postmortem cadence を固定 します。
+SEV definitions, paging paths, and escalation live in
+[On-call and SEV Policy](./oncall.md#sev-classification). This runbook covers
+execution once an incident is triggered.
 
 ## Trigger
 
-Incident response を開始する条件 (SEV definitions は
-[`./oncall.md § SEV Classification`](./oncall.md#sev-classification) を参照):
+Open an incident when:
 
-- SEV-1 / SEV-2 が宣言された
-- tenant data exposure / data loss / secret exposure の疑いがある
-- deploy rollback が失敗し、user/tenant impact が継続している
-- operator が設定した service SLO breach が検知され、誤検知と断定できない
-- authenticated user/tenant report が monitoring と矛盾し、影響範囲が不明
+- SEV-1 or SEV-2 is declared
+- Tenant data exposure, data loss, or secret exposure is suspected
+- A deploy rollback fails with ongoing user impact
+- A configured service SLO breach occurs and cannot be confirmed as a false
+  positive
+- An authenticated user report contradicts monitoring with unknown blast radius
 
-不明な場合は incident として開始します。false positive は postmortem ではなく
-alert tuning action として閉じます。
+When unsure, open the incident; close confirmed false positives as alert-tuning
+actions rather than full postmortems.
 
-## War Room Setup
+## War room setup
 
-Incident commander は operator が SEV policy に設定した response target 内に war room を作ります。
-
-Naming:
-
-```text
-#inc-YYYYMMDD-short-slug
-```
-
-Pinned header:
+The incident commander opens `#inc-YYYYMMDD-short-slug` within the configured
+SEV response target and pins:
 
 ```text
 SEV: SEV-<1|2|3>
@@ -55,181 +41,106 @@ Current mitigation owner:
 Next update due:
 ```
 
-War room の operator-configured initial response window で決めること:
-
-1. SEV level と scope
-2. user/tenant-visible impact の有無
-3. writes / deploy / background jobs を止めるか
-4. rollback / traffic shift / feature flag / credential disablement の候補
-5. affected-user update の初回時刻
+Within the initial response window, decide SEV and scope, user impact, whether
+to freeze writes/deploys/background jobs, mitigation candidates, and initial
+communication time.
 
 ## Lifecycle
 
-| State        | Entry condition                                 | Exit condition                                     |
-| ------------ | ----------------------------------------------- | -------------------------------------------------- |
-| detecting    | alert or report received                        | incident commander が SEV / scope を確認           |
-| acknowledged | operator が実インシデントとして扱う             | mitigation owner が決まり、行動開始                |
-| mitigating   | active mitigation in progress                   | recovery signal が出る、または別 mitigation に切替 |
-| monitoring   | user/tenant impact は止まったが再発監視中       | configured observation window green                |
-| resolved     | impact が解消し、follow-up owner が割り当て済み | postmortem / action tracking へ移行                |
+| State | Entry condition | Exit condition |
+| --- | --- | --- |
+| `detecting` | Alert or report received | IC confirms SEV and scope |
+| `acknowledged` | Confirmed real incident | Mitigation owner assigned and acting |
+| `mitigating` | Active mitigation in progress | Recovery signal observed or mitigation switched |
+| `monitoring` | User impact stopped; watching for recurrence | Configured observation window green |
+| `resolved` | Impact cleared and follow-up owners assigned | Handed off to postmortem / action tracking |
 
-State transition は timeline に残します。Takosumi incident tracking が使える
-環境では同じ state を incident record に反映します。
+## Initial response window
 
-## Initial Response Window
+1. Acknowledge the page, open the war room, declare initial SEV/scope, and
+   freeze non-essential deploys to affected services.
+2. Assign incident commander, mitigation owner, investigation owner, and
+   communications owner.
+3. Gather signals: HTTP 5xx/latency, deploy/rollback metrics, runner adapter
+   health and stale queued Runs, database/DO/object-storage status, recent
+   CredentialRecipe/allowlist/egress/connection changes, and recent deploys or
+   secret rotations.
+4. Pick the lowest-risk mitigation and record the decision before executing.
 
-1. page を ack し、war room を開く。
-2. 初期 SEV と影響範囲を宣言する。
-3. 影響 service set への非必須 deploy を freeze する。
-4. 以下を任命する:
-   - incident commander
-   - mitigation owner
-   - investigation owner
-   - communications owner
-5. 現在の signal を収集する:
-   - HTTP 5xx / latency
-   - deploy success / rollback metric
-   - selected Runner adapter health / stale queued Runs / RunOwner state
-   - database / Durable Object / object storage の状態
-   - CredentialRecipe seed changes、provider allowlist changes、Provider Connection changes、
-     egress policy changes、Connection driver deploy
-   - 直近の deploy、config / secret rotation
-6. 最もリスクの低い mitigation を選び、実行前に judgement を channel に書く。
+## Mitigation priority
 
-## Mitigation Priority
+Prefer reversible actions in order:
 
-reversible なアクションを以下の順で優先する:
+1. Halt new writes or deploys on the affected path
+2. Roll back to the last known healthy platform version
+3. Shift traffic away from degraded runtime or failure domain
+4. Disable the affected feature flag or integration
+5. Drain or restart affected runner queues, adapters, or pools
+6. Rotate or revoke suspected compromised credentials
+7. Ship a forward fix (allowed in SEV-1 only when rollback is impossible or a
+   small reviewed fix is clearly faster; record reviewer and rollback plan)
 
-1. 影響 path への新規 write / deploy を停止
-2. 既知の healthy platform version へ rollback
-3. 不調な runtime / failure domain から traffic を逃がす
-4. feature flag や integration を無効化する
-5. 影響を受けた runner queue / selected Runner adapter or pool を drain / restart する
-6. 漏洩疑いの credential を rotate / revoke する
-7. forward fix を適用する
+## Affected-user communications and evidence
 
-forward fix は SEV-1 では rollback 不可、または小規模 reviewed fix のほうが
-明らかに速い場合のみ許可します。ship 前に reviewer と rollback plan
-を記録します。
+Initial notice targets, update cadence, and channels follow operator policy
+(and hosted SLA/status contributions where applicable). Include user impact and
+next update time; never include raw stack traces, secret names, provider
+account IDs, private links, or unconfirmed root causes. Record synthetic alert,
+ack, update, and postmortem references in private operator evidence.
 
-## Affected-user Communications
-
-SEV ごとの初回通知 target、更新 cadence、通知 channel は operator policy が定義します。
-external status provider、official support escalation、contractual SLA cadence は host-owned
-readiness contribution と runbook が追加します。汎用手順では、通知対象がある場合に initial
-update、material change update、final update を記録します。
-
-affected-user update には impact と次回 update 予定時刻を含めます。raw stack trace、
-secret 名、provider account id、private channel link、未確定の root cause を
-含めてはいけません。
-
-## Readiness Evidence
-
-汎用 baseline では synthetic alert、ack、status update、postmortem / mitigation
-reference を private evidence として記録します。hosted/commercial deployment が
-追加で要求する drill、status provider、support/SLA evidence は、その host が
-readiness contribution と host-owned runbook で宣言します。OSS runbook は特定の
-host、incident vendor、private evidence path を要求しません。
-
-## Timeline Format
-
-material な event はすべて以下の形式で記録します:
+## Timeline format
 
 ```text
 HH:mm TZ - actor - event - evidence/link - decision/next action
 ```
 
-Examples:
+## RCA template
 
-```text
-10:03 JST - primary - page acknowledged - alert deploy-success-rate-low - SEV-2 declared
-10:09 JST - mitigation owner - rollback started - platform version pv_123 -> pv_120 - monitoring apply latency
-10:18 JST - comms - status update posted - status page incident inc_456 - next update 10:33
-```
-
-## RCA Template
-
-SEV-1 と該当する SEV-2 incident には以下のテンプレートを使う。
+Use for SEV-1 and qualifying SEV-2 incidents:
 
 ```md
 # Incident RCA: <title>
 
 ## Summary
-
-- SEV:
-- Start:
-- End:
-- Duration:
-- Affected services:
-- Affected users / tenants:
-- User/tenant impact:
+- SEV / Start / End / Duration / Affected services / Impact
 
 ## Detection
-
-- How was it detected:
-- Detection time:
-- Ack time:
-- Detection gap:
+- How detected / Detection time / Ack time / Detection gap
 
 ## Timeline
-
 | Time | Actor | Event | Evidence | Decision |
 | ---- | ----- | ----- | -------- | -------- |
 
 ## Root Cause
-
-What failed:
-
-Why it failed:
-
-Why existing controls did not prevent it:
+- What failed / Why it failed / Why existing controls did not prevent it
 
 ## Mitigation and Recovery
-
-- Mitigation actions:
-- Rollback / forward-fix details:
-- Recovery signal:
-- Time to recovery:
+- Actions / Rollback or forward-fix details / Recovery signal / TTR
 
 ## Customer Communication
-
-- Initial update time:
-- Update cadence:
-- Final update:
+- Initial update / Cadence / Final update
 
 ## Action Items
-
 | Action | Owner | Due | Severity | Verification |
 | ------ | ----- | --- | -------- | ------------ |
 
 ## Classification Review
-
-- Was SEV correct:
-- Should alerts / thresholds change:
-- Should runbooks change:
+- SEV accuracy / Alert changes / Runbook changes
 ```
 
-## Postmortem Cadence
+## Postmortem cadence and closure
 
-| Incident                           | Draft/review policy                        | Action review                          |
-| ---------------------------------- | ------------------------------------------ | -------------------------------------- |
-| SEV-1                              | operator-configured mandatory timeline     | until critical actions are closed      |
-| SEV-2 with material user impact    | operator-configured impact timeline        | configured follow-up cadence           |
-| SEV-2 rollback failure / data risk | operator-configured elevated-risk timeline | until elevated-risk actions are closed |
-| SEV-3                              | required when policy or recurrence demands | normal backlog or configured cadence   |
+| Incident | Draft/review policy | Action review |
+| --- | --- | --- |
+| SEV-1 | Operator-configured mandatory timeline | Until critical actions close |
+| SEV-2 with material user impact | Operator-configured impact timeline | Configured follow-up cadence |
+| SEV-2 rollback failure / data risk | Operator-configured elevated-risk timeline | Until elevated-risk actions close |
+| SEV-3 | When policy or recurrence requires | Normal backlog |
 
-postmortem review は blameless で、system 変更にフォーカスします。 action item
-には単一の owner、due date、verification method を必ず付けます。
+Postmortems are blameless and focus on system fixes; every action item carries
+one owner, a due date, and a verification method.
 
-## Closure Checklist
-
-- incident state が `resolved`
-- 影響 metric が 2 observation window 連続で green
-- deploy freeze を解除、または明示的に延長済み
-- 必要なら affected-user final update を送付済み
-- RCA owner を任命済み
-- action item を起票しリンク済み
-- monitoring / alert tuning の gap を記録済み
-- runbook の gap を記録済み
-
-SEV-1 は RCA owner と postmortem 日程が決まらないうちは close しないこと。
+Closure checklist: state `resolved`, two consecutive green observation windows,
+deploy freeze lifted or explicitly extended, final user update sent, RCA owner
+assigned, action items filed, and monitoring/runbook gaps logged. Never close a
+SEV-1 without an RCA owner and postmortem date.

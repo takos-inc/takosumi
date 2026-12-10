@@ -1,100 +1,113 @@
-# 追加したサービスの更新・戻す・削除
+# Update, restore, or delete a service
 
-ダッシュボードで追加したアプリを開きます。同じページに **版**、**設定**、**履歴**、
-所有者向けの **アンインストール** があります。
+Open an app you added from the dashboard. The same page contains **Version**, **Settings**,
+**History**, and **Uninstall** for the owner.
 
-更新・設定変更・前の版に戻す操作は、まず変更の確認（plan）を作ります。
-作成・変更・削除されるものと料金の目安を確かめ、**許可して更新** または **許可して適用**
-を押すまでクラウドへの変更は適用されません。ページを開き直しても、許可したことにはなりません。
-削除の予約と取り消し、自動更新のオンとオフは、それぞれの操作で反映されます。
+Updating, changing settings, and going back to an earlier version first create a plan.
+Check what will be created, changed, or deleted and the estimated cost. Nothing is applied to
+your cloud until you press **Allow and update** or **Allow and apply**. Reopening the page does
+not give consent. Scheduling or cancelling an uninstall and switching automatic updates on or
+off take effect through their own actions.
 
-## 新しい版に更新する
+## Update to a new version
 
-**版** で **更新** を押します。新しい版をまだ検出していない場合は **新しい版を確認** で、
-追跡中のブランチやタグの最新の内容を確認できます。どちらも変更内容の表示で止まります。
-内容を確かめて **許可して更新** を押すと適用を始めます。
+Press **Update** under **Version**. If no newer version has been detected, **Check for updates**
+reads the latest content of the tracked branch or tag. Both stop at a review of the changes.
+Check them, then press **Allow and update** to begin applying.
 
-削除・作り直しを含む変更では追加の確認欄があり、承認が必要な計画では **この変更を承認**
-も必要です。承認やポリシー・料金の条件で止まっている間は、適用できません。
+Changes with deletes or replacements have an extra confirmation checkbox. Plans that need
+approval also require **Approve this change**. A plan held by approval, policy, or billing
+conditions cannot be applied.
 
-Git の新しい commit の検出は、Cloudflare 構成では毎時の確認か Source webhookで行います。
-Bun と PostgreSQL の標準構成には、この定期確認も webhookもありません。
-commitを指定したアプリには新しいcommitが現れず、タグも別のcommitへ付け直されない限り変わりません。
-別のブランチ、タグ、commitへ切り替えるときは、**版を指定** の **tag・branch・commit** に
-入力して **内容を確認** を押します。ここでも許可するまで適用しません。
+The Cloudflare build detects new Git commits through the hourly check or Source webhook.
+The standard Bun and PostgreSQL build has neither the periodic check nor the webhook.
+An app pinned to a commit does not acquire newer commits; a tag stays unchanged unless it is
+moved to another commit. To switch to a different branch, tag, or commit, enter it in
+**Tag, branch, or commit** under **Choose a version** and press **Review**. This also waits for
+your permission before applying.
 
-設定値や接続を変えるときは、**設定** の値や **使う接続** を変更して **内容を確認** を押します。
-変更内容を確かめて **許可して適用** を押すまで、今の設定で動き続けます。
+To change settings or connections, edit the values or **Connections it uses** under **Settings**
+and press **Review**. The app keeps using its current settings until you review the changes and
+press **Allow and apply**.
 
-### 自動で更新する
+### Update automatically
 
-**版** の **自動更新** で **新しい版が見つかったら自動で更新する** をオンにすると、
-Takosumiが新しいcommitを見つけるたびに、更新用のplanを1回作ります。
-自動で適用まで進むのは、削除・作り直しがなく、承認・ポリシー・料金の条件にかからず、
-変わるリソースの一覧が分かっている変更だけです。それ以外は人の確認を待ちます。
-止まったり失敗したりしても、同じcommitで自動ではやり直しません。既定はオフです
-（[Source と Capsule](../concepts/sources.md)）。手動の **更新** ボタンは、この自動更新とは別です。
+Under **Version**, turn on **Update automatically when a newer version is found** in
+**Automatic updates**. Takosumi creates one update plan for each new commit it detects.
+Only a change with no deletes or replacements, no approval, policy, or billing gate, and a
+known list of resource changes is applied automatically. Other changes wait for someone to
+review them. A stopped or failed automatic update is not retried for the same commit.
+Automatic updates are off by default ([Sources and Capsules](../concepts/sources.md)).
+The manual **Update** button is separate from this setting.
 
-## 失敗したとき
+## When something fails
 
-アプリページの **要対応** に問題が表示されます。**理由とログを見る**、または **履歴** の
-**詳細** から、その実行の結果・理由・ログを確認できます。
+The app page shows problems under **Needs attention**. Open **See reason and logs**, or
+**Details** under **History**, to inspect the Run's result, reason, and logs.
 
-1. 接続の問題なら **設定** の **使う接続** を、moduleの問題ならGitリポジトリを直します。
-2. **もう一度確認** で新しいplanを作り、内容を見てから許可します。
-   **今の版で確認し直す** と表示される場合は、失敗した変更の再試行ではなく、今の版を現在の設定で確認します。
+1. For a connection problem, fix **Connections it uses** under **Settings**; for a module problem,
+   fix the Git repository.
+2. **Review again** creates a new plan to check before allowing it. If the action says
+   **Review the installed version again**, it plans the installed version with the current
+   settings instead of retrying the failed change.
 
-適用の応答が失われると、実行結果を確認できないと表示されます。この場合は繰り返し適用せず、
-**履歴** からRunの結果と現在の状態を読み直します。失敗したRunでも、クラウド側への変更や
-新しいStateVersionが残ることがあります。[実行モデル](../concepts/run-model.md#失敗したとき)を参照してください。
-サーバー自体が動かない、runnerに届かない場合は、運用する人向けの
-[トラブルシューティング](../self-host/troubleshooting.md)も参照できます。
+If the apply response is lost, the page says the result could not be confirmed. Do not repeat
+apply: read the Run result and current state through **History** first. Even a failed Run can
+leave cloud changes or a new StateVersion. See [Run model](../concepts/run-model.md#when-a-run-fails).
+If the server itself does not respond or cannot reach the runner, the people who run it should
+also see [Troubleshooting](../self-host/troubleshooting.md).
 
-## 前の版に戻す（ロールバック）
+## Go back to an earlier version (roll back)
 
-**版** の **前の版に戻す** に以前に適用した版が並びます。対象の **この版に戻す** を押すと、
-その版の取得元（commit）を使うplanが作られます。内容を確かめて **許可して適用** を押して初めて戻ります。
+**Go back to a previous version** under **Version** lists earlier applied versions. Press
+**Go back to this version** on the one you want to create a plan using its source commit.
+It takes effect only after you review it and press **Allow and apply**.
 
-戻す前に知っておくこと:
+Before you restore:
 
-- 戻した結果は、新しいStateVersionとして履歴に積まれます。履歴を巻き戻したり消したりしません。
-- 前の版の取得元を使って変更する操作です。データベースのレコードや保存したファイルは復元しません。
-  planに削除・作り直しがあれば、中のデータを失う可能性があります。
-- 設定値と接続は戻りません。planには現在の設定値と接続を使います。
-- 戻す先のcommitがリポジトリに残っている必要があります。無いとplanが失敗します。
+- The result is added as a new StateVersion. History is never rewound or erased.
+- This applies changes using the earlier version's source. It does not restore database rows
+  or stored files. Deletes or replacements in the plan can lose the data inside resources.
+- Settings and connections do not go back. The plan uses the current settings and connections.
+- The target commit must still exist in the repository; otherwise the plan fails.
 
-詳しくは[状態と出力](../concepts/state-and-outputs.md)を参照してください。
+See [State and outputs](../concepts/state-and-outputs.md) for details.
 
-## 削除する
+## Delete
 
-所有者は **アンインストール** から削除できます。ほかのアプリが使っている場合は、
-影響する連携先が表示されます。削除はこのアプリがクラウド側に作ったリソースを取り除き、
-その中のデータも失われる可能性があります。
+The owner can remove the app under **Uninstall**. If other apps use it, the affected links
+are shown. Uninstall removes the resources this app created in the cloud and can lose the
+data inside them.
 
-- **削除内容を確認** を押し、削除されるリソースを確かめます。この手順ではデータを書き出さないため、必要なデータは先に保存してください。
-  承認と確認欄を済ませて **許可してアンインストール** を押すと、猶予期間を設けずに削除が始まります。
-- **削除を予約** が表示される場合は、期限を確認して予約できます。
-  OSSの既定は7日で、運用する人が変更できます。猶予中はアプリとデータが残り、課金も続きます。
-  **アンインストールを取り消す** で取り消せます。期限が来ると書き出しを試みてから削除します。
-  書き出しの失敗だけでは削除は止まりませんが、予約した人の権限、書き出しの不明な結果、
-  削除のplanやapplyを安全に確認できない場合は止まります
-  （[削除の予約](../concepts/scheduled-uninstall.md)）。
-  猶予が0日に設定されている環境では、**次の自動処理で削除** と表示されます。
+- Select **Review removal** to see which resources will be removed. This flow does not export data,
+  so save any data you need first.
+  Complete the required approval and confirmation, then select **Allow and uninstall** to start
+  the removal without a grace period.
+- If **Schedule removal** is available, you can confirm a later removal instead. The OSS
+  default is 7 days; the people who run Takosumi can change it. The app and data stay and billing
+  continues during that period. **Cancel uninstall** cancels it. At the deadline, Takosumi tries
+  to export the data before deleting. An export failure alone does not stop deletion, but it
+  stops if the scheduler's authority, an unknown export result, or the deletion plan or apply
+  cannot be confirmed safe ([Scheduled deletion](../concepts/scheduled-uninstall.md)).
+  If the operator sets a zero-day grace period, the option is labeled **Queue automatic removal**.
 
-まだ一度も適用していないアプリでは、**アンインストール** の確認後、その場で取り除きます。
-クラウドに作ったものがあるか不明な場合は、先に実行結果と現在の状態を確かめてください。
+For an app that has never been applied, confirming **Uninstall** removes it right away.
+If you do not know whether it created cloud resources, check the Run result and current state first.
 
-### 別のキーで削除を再開する
+### Resume an uninstall with another key
 
-削除に使ったキーが失効した場合は、同じクラウドアカウントに接続する別のキーを使えます。
-候補がなければ、ダッシュボードの **接続** で別のキーを使った接続を追加し、接続を確認してからアプリに戻ります。
+If the original key is no longer usable, you can use another key for the same cloud account.
+If no connection is available, add and verify one using the new key under **Connections** in the dashboard.
+Then return to the app.
 
-1. **要対応** または削除の確認画面で **削除に使う接続を選ぶ** を押し、確認済みの接続を選びます。
-2. **削除内容を確認** を押します。元のクラウドアカウントと、アプリに適用した接続設定の両方が一致する必要があります。
-3. 取り除くものを確かめ、**この変更を承認** と確認欄を済ませて **許可してアンインストール** を押します。
+1. Under **Needs attention** or in the removal review, press **Choose connection for uninstall** and select a verified connection.
+2. Press **Review removal**. The connection must match the original cloud account and the settings applied to the app.
+3. Review what will be removed, press **Approve this change**, check the confirmation box, and press **Allow and uninstall**.
 
-選択した接続はこの削除にだけ使われます。前回の操作で何が削除されたか分からない場合は、やり直す前に **履歴** で確認してください。
+The selected connection is used only for this uninstall. If you are unsure what an earlier attempt removed,
+check **History** before trying again.
 
-別の接続を選んで削除レビューを送信した後に保存を確認できなければ、**送信した削除レビューを確認** が表示される場合があります。
-この操作で、送信したPlanが保存されていれば、そのRun画面を開けます。まだ確認できない場合は、少し待ってから同じボタンで確認できます。
-Runが未開始で **この実行をキャンセル** が表示されていれば、キャンセルしてからアプリに戻り、新しい削除レビューを作れます。
+If saving cannot be confirmed after you submit a removal review using another connection, you may see
+**Check submitted removal review**. This opens the Run page when the Plan you submitted has been saved.
+If it cannot yet be confirmed, wait a moment and use the same button again. If the Run has not started
+and shows **Cancel this run**, cancel it before returning to the app to create a new removal review.

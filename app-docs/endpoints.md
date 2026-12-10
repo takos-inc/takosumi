@@ -1,44 +1,48 @@
-# データエンドポイント
+# Data endpoints
 
-Takosumi hosted service は既存の service instance に標準 protocol で接続する data endpoint を提供
-できます。endpoint は object の lifecycle API ではありません。作成、更新、削除は Git
-repository の OpenTofu provider graph で行います。
+The Takosumi hosted service can expose standard-protocol data endpoints for existing service
+instances. An endpoint is not an object lifecycle API. Create, update, and
+delete through the OpenTofu provider graph in the Git repository.
 
-## エンドポイントの確認
+## Endpoint discovery
 
-endpoint URL、audience、必要な permission は Run の Output または authorized Interface
-から取得します。base URL や tenant hostname を推測しないでください。
+Read the endpoint URL, audience, and required permission from Run outputs or an
+authorized Interface. Do not guess a base URL or tenant hostname.
 
-認証済み Takosumi catalog は現在利用できる protocol family を返します。この catalog endpoint は
-hosted service owner が定義する外部 surface です。Takosumi OSS platform worker は廃止済みの
-`/v1/cloud/catalog` を mount せず、`/api/v1/cloud/catalog` という互換 alias も提供しません。
-実際の URL は hosted service owner の契約または authorized Interface から取得してください。
+The authenticated Takosumi catalog reports currently available protocol families.
+The hosted-service owner defines this external catalog surface. The Takosumi OSS
+platform worker does not mount the retired `/v1/cloud/catalog` path and does not
+provide an `/api/v1/cloud/catalog` compatibility alias. Obtain the actual URL
+from the hosted-service owner's contract or an authorized Interface.
 
-通常の Takosumi API key、S3 access key、runtime Interface credential は別の authority です。
-相互に使い回しません。
+A normal Takosumi API key, an S3 access key, and a runtime Interface credential
+are separate authorities and are not interchangeable.
 
-## 無料枠ローンチ時の提供範囲
+## Free-tier launch scope
 
-`app.takosumi.com` の無料枠ローンチ時点では、管理 API（コントロールプレーン）と OIDC Accounts を提供しています。S3 互換オブジェクトゲートウェイおよび OpenAI 互換 AI ゲートウェイはマウントしていません。
+During the free-tier launch, `app.takosumi.com` exposes the control-plane API and OIDC Accounts surface. It does not mount S3-compatible object gateway or OpenAI-compatible AI gateway endpoints.
 
-将来、ホスト側がデータプレーンエンドポイントを提供する場合でも、それらは既存インスタンスのデータを扱うための経路であり、バケットやモデル等の作成・削除 API にはなりません。リソースのライフサイクルは常に Git リポジトリの OpenTofu provider graph が所有し、エンドポイント URL と権限は Run の Output または authorized Interface から取得します。
+When a hosted deployment exposes data endpoints in the future, they are data paths, not creation APIs: the repository's OpenTofu provider graph always owns resource lifecycle, and endpoint URLs and credentials come from Run outputs or an authorized Interface rather than being guessed.
 
-## Takosumi API キー
+## Takosumi API keys
 
-ダッシュボードの **アカウント** → **CLI・APIから使う** で Takosumi API キーを作成し、表示された secret を一度だけ保存します。
-automation では最小 scope と一つの Workspace を選びます。secret は repository、OpenTofu
-state、Output、Interface document に書きません。
+Create a Takosumi API key in the dashboard under **Account** → **CLI & API** and save the secret when it is shown
+once. Choose the smallest scope and one Workspace for automation. Never write
+the secret to a repository, OpenTofu state, output, or Interface document.
 
-data endpoint 固有の credential は、対応する service の Interface / credential flow から
-取得します。Takosumi API key を data-plane credential へ変換しません。
+Obtain data-endpoint credentials from the corresponding service's Interface or
+credential flow. A Takosumi API key is not converted into a data-plane credential.
 
-## 課金とエラー時の挙動
+## Billing and failure behavior
 
-有料 request は backend call 前に Workspace、permission、availability、credit、quota を確認
-します。未構成、権限不足、残高不足は fail closed し、別 service へ自動 fallback しません。
+A paid request checks the Workspace, permission, availability, credit, and quota
+before the backend call. An unavailable service, missing permission, or
+insufficient credit fails closed and never falls back to another service.
 
-retryable error でも、同じ logical request を重複課金・重複 mutation しない fence が必要です。
-backend outcome が不明な場合は成功を返さず、同じ request identity で recovery します。
+A retryable error still needs a fence against duplicate charging or mutation.
+When the backend outcome is unknown, the service does not report success and
+recovers with the same request identity.
 
-問題が続く場合は response の request ID を [Support](./support.md) へ添えてください。secret、
-access key、Authorization header は送らないでください。
+If a problem persists, include the response request ID when contacting
+[Support](./support.md). Do not send secrets, access keys, or Authorization
+headers.

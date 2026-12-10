@@ -1,32 +1,33 @@
-# 運用ガイド
+# Operations guide
 
-自分の環境に置いた Takosumi の更新、バックアップ、障害切り分けをまとめます。
-構成の境界と初回起動は[自分で動かす](../concepts/self-host.md)を参照してください。
-Bun と PostgreSQL の標準の構成を手元で試す場合は、[Bun と PostgreSQL に置く](./bun-postgres.md)の
-[ローカルで安全に起動して確認する](./bun-postgres.md#ローカルで安全に起動して確認する)
-の一時的な上書き設定（`compose.local-test.yml`）を使います。
+These pages cover updating, backing up, and troubleshooting your own Takosumi deployment.
+Start with [Running it yourself](../concepts/self-host.md) for deployment boundaries and
+installation. To try the standard Bun and PostgreSQL composition on your own machine, use the
+temporary override file (`compose.local-test.yml`) from
+[Local loopback check](./bun-postgres.md#local-loopback-check) in
+[Putting it on Bun and PostgreSQL](./bun-postgres.md).
 
-- [Cloudflare に置く](./cloudflare.md)
-- [Bun と PostgreSQL に置く](./bun-postgres.md)
-- [Takosumi 本体を更新する](./upgrade.md)
-- [バックアップと復旧](./backup-restore.md)
-- [トラブルシューティング](./troubleshooting.md)
+- [Putting it on Cloudflare](./cloudflare.md)
+- [Putting it on Bun and PostgreSQL](./bun-postgres.md)
+- [Updating Takosumi itself](./upgrade.md)
+- [Backup and recovery](./backup-restore.md)
+- [Troubleshooting](./troubleshooting.md)
 
-監視の出発点は `deploy/observability/grafana/takosumi-deploy-overview.json` です。
-`/metrics` は `TAKOSUMI_METRICS_SCRAPE_TOKEN` の bearer で保護されます。
-Workspace/Capsule ID は scrape ラベルに含めません。個別の記録は認可された API で確認します。
+Start monitoring with `deploy/observability/grafana/takosumi-deploy-overview.json`.
+`/metrics` requires the `TAKOSUMI_METRICS_SCRAPE_TOKEN` bearer. Scrape labels omit
+Workspace/Capsule IDs; inspect individual records through authorized APIs.
 
-dashboard の **ストア** に並ぶサービスは、TCS 2.0 互換の次の Store から読みます。サーバーに
-設定した Store と、利用者がブラウザーで追加した Store です。サーバーに設定するには、
-使う Store の公開 HTTP(S) URL を環境変数 `TAKOSUMI_TCS_STORE_URL` に入れ、サーバーを再起動
-します（Cloudflare では Worker を再デプロイします）。Takosumi は `/.well-known/takosumi` の
-`endpoints.extensions["takosumi.tcs-store.v1"]` でその URL を dashboard に知らせるため、
-dashboard の再ビルドは要りません。反映されたかは `curl https://<公開hostname>/.well-known/takosumi`
-で確かめます。URL に username、password、query、fragment を含めると、その値は無視されて
-何も知らされません。サーバーに設定がなければ dashboard のビルド時の
-`VITE_TAKOSUMI_TCS_STORE_URL` を使い、どちらもなければ既定の Store はありません。Store との
-連携の境界は [Store API](../reference/store-api.md) にあります。
+The services listed in the dashboard's **Store** come from TCS 2.0 compatible Stores: the one
+set on the server, and any a user adds in the browser. To set one on the server, put the public
+HTTP(S) URL of the Store in the environment variable `TAKOSUMI_TCS_STORE_URL` and restart the
+server (on Cloudflare, redeploy the Worker). Takosumi then tells the dashboard about it through
+`endpoints.extensions["takosumi.tcs-store.v1"]` in `/.well-known/takosumi`, so the dashboard
+needs no rebuild. Check that it took effect with
+`curl https://<public-hostname>/.well-known/takosumi`. A URL with a username, password, query
+string, or fragment is ignored, and nothing is advertised. Without the server setting, the
+dashboard uses the build-time `VITE_TAKOSUMI_TCS_STORE_URL`; with neither, there is no default
+Store. The integration boundary is in [Store API](../reference/store-api.md).
 
-Store の URL を設定しても、Bun と PostgreSQL の標準の構成に runner と runner の成果物の
-保存先は加わりません。control / pre-destroy export の保存先は
-[バックアップと復旧](./backup-restore.md)を参照してください。
+Setting a Store URL does not add a runner or a runner artifact store to the standard Bun and
+PostgreSQL composition. See [Backup and recovery](./backup-restore.md)
+for control and pre-destroy export storage.

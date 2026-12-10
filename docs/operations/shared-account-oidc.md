@@ -1,50 +1,55 @@
-# Shared-account OIDC の導入
+# Shared-Account OIDC Rollout
 
-これは明示 opt-in 構成の operator runbook です。実装契約は
-[shared-account OIDC](../internal/shared-account-oidc.md) にあります。live 登録、
-schema 変更、secret 変更、staging 公開はそれぞれ対象 owner の操作です。
-production `auth.takos.jp` の公開をこの文書で許可しません。
+Operator runbook for the opt-in shared-account OIDC configuration defined in
+[shared-account OIDC](../internal/shared-account-oidc.md). Live registration,
+schema migrations, secret updates, and staging/production rollout remain
+separate owner-authorized operations; this document does not authorize
+publishing `auth.takos.jp`.
 
-Accounts の canonical account と、既存 Control の Workspace/member 保存先を
-使用します。別の Workspace directory、共有 session cookie、重複 wallet は作りません。
-Workspace→Takoserver Organization の初回 binding は既存 opaque reference とともに
-固定し、launch では付け替えません。
+Shared-account OIDC reuses Accounts canonical identities and existing Control
+Workspace/membership storage without adding a second Workspace directory,
+shared session cookie, or duplicate wallet. Initial Workspace -> Takoserver
+Organization bindings stay pinned with their opaque references.
 
-1. 対象 artifact、現在の Accounts ledger/closure、既存 Control binding、backup と
-   restore/forward-repair を private evidence へ記録します。保護データを disposable と
-   見なさず、DB を初期化しません。
-2. shared profile が無効な v4/v5 compatible bridge を先に導入・readback します。
-   現在の exact-v4-only artifact は v5 を拒否するため、v5 後の rollback floor は
-   この bridge です。旧 migration 名/checksum を変更しません。
-3. 独立した protected migration review と明示 mutation 許可の後、owner CLI で
-   Accounts D1 v5（PostgreSQL は045）を反映し、exact closure と既存 ID/FK/履歴の保持を
-   確認します。shared mode は `predeployed` のみで、request 時 DDL を拒否します。
-4. environment ごとに issuer、各 client ID、callback を exact 登録します。staging
-   issuer は `https://auth-staging.takos.jp`、提案 client ID は
-   `takosumi-hosted-staging-v1` と `takoserver-console-staging-v1` です。実際の callback
-   origin は各 RP owner の private preflight で確認し、wildcard や prod callback を
-   混ぜません。secret 値、private JWK、session salt と実現 config は public repo 外です。
-5. descriptor の `profile:"shared-account"`, `enabled:true`, HTTPS redirect allowlist,
-   `client_secret_basic`, identity scope allowlist と個別 `clientSecretEnv` を検証します。
-   `TAKOSUMI_ACCOUNTS_HOSTED_SESSION_POLICY=true` は exact-v5 検証後に有効化します。
-   stable ES256 key、pairwise secret、session hash salt を維持し、欠落時は公開しません。
-6. same Control operations facade、immutable billing resolver、owner reconciliation
-   を composition へ渡します。reconciler は membership、ledger、RP grant/session、
-   external binding、元の pending/unknown billing operation key の custody を確認します。
-   no-op ACK や別 DB の role union で代用しません。未設定なら merge activation は拒否します。
-   部分 ACK 後は issuer session が失効するため、browser `/activate` に retry を任せません。
-   永続 operation ID を owner service が保持し、5分以内に trusted activation seam を再実行
-   するか、期限後は reviewed recovery を実施します。専用 staging entry は consent と
-   毎分 cron に同じ retry service を渡します。実 owner readiness、有限 queue capacity、
-   残りの proof 時間を reservation 前に確認し、不足時は session を保持して拒否します。
-   実際の owner adapter が未構成なら merge を有効化しません。
-7. final exact-head full CI と独立 QA の後、parent の publish 割当・staging flock で
-   owning deploy lane を使います。readback は discovery/JWKS、実 social login、両 RP の
-   同一 canonical sub、current membership、bootstrap の一意性、refresh replay/revoke、
-   same-browser dual proof、original intent/ledger保持を確認します。
+## Rollout steps
 
-失敗時は raw request/body/token/secret を log に出しません。schema 後は互換 bridge を
-rollback floor にして feature を無効化し、追加 metadata と audit は保持します。
-予約済み merge の部分 ACK は自動 retry で完了扱いにせず、owner-reviewed forward repair
-へ回します。disabled client は durable tombstone なので、再開は新しい versioned client ID
-を独立登録します。production route switch は別の operator approval が必要です。
+1. **Snapshot baseline**: record candidate artifact, Accounts schema/ledger
+   closure, existing Control bindings, backup, and forward-repair plan in
+   private evidence. Treat protected data as durable; never reset the DB.
+2. **Deploy v4/v5-compatible bridge (disabled)**: deploy and verify a bridge
+   build with the shared profile disabled. Because exact-v4-only builds reject
+   v5, this bridge becomes the post-v5 rollback floor.
+3. **Apply Accounts v5 / PostgreSQL 045**: after independent protected
+   migration review and explicit approval, run the owner CLI and verify exact
+   closure and preserved IDs/FKs/history. Shared mode requires `predeployed`
+   schema mode (zero request-time DDL).
+4. **Register exact per-environment clients**: register exact issuer, client
+   IDs (for example staging `https://auth-staging.takos.jp`,
+   `takosumi-hosted-staging-v1`, `takoserver-console-staging-v1`), and verified
+   HTTPS callbacks without wildcards or cross-environment mixing. Keep secrets,
+   private JWKs, and session salts outside public repos.
+5. **Validate descriptors and enable policy**: confirm
+   `profile: "shared-account"`, `enabled: true`, HTTPS redirect allowlist,
+   `client_secret_basic`, identity scope allowlist, and per-client
+   `clientSecretEnv`. Enable `TAKOSUMI_ACCOUNTS_HOSTED_SESSION_POLICY=true`
+   only after exact-v5 verification with stable ES256 key, pairwise secret, and
+   session hash salt.
+6. **Wire real owner reconciliation**: inject the Control operations facade,
+   immutable billing resolver, and owner reconciler (checking membership,
+   ledger, RP grant/session, external binding, and pending billing operation
+   custody; never substitute no-op ACKs). Keep merge disabled when no real
+   owner adapter is configured. On partial ACK after issuer session expiry,
+   retry via the trusted owner activation seam within 5 minutes (shared by
+   consent and the per-minute cron) or hand off to reviewed recovery.
+7. **Deploy and verify**: after full CI and independent QA, deploy via the
+   owning deploy lane and verify discovery/JWKS, social login, shared canonical
+   `sub` across both RPs, membership, bootstrap uniqueness, refresh
+   replay/revoke, same-browser dual proof, and preserved billing intent/ledger.
+
+## Failure handling
+
+Never log raw request bodies, tokens, or secrets. After v5 commits, roll back
+only to the v4/v5 bridge with the shared feature disabled while retaining
+additive metadata and audit rows. Disabled clients are durable tombstones;
+re-enabling requires registering a new versioned client ID. Production route
+cutover requires separate operator approval.

@@ -112,23 +112,23 @@ The destination is inside this envelope:
 
 Evidence is layered so a lower layer cannot impersonate a higher one:
 
-1. **Contract and boundary evidence** — Core Spec, Core Conformance,
+1. **Contract and boundary evidence**: Core Spec, Core Conformance,
    generalization checks, source/static tests, and docs-boundary tests prove
    repository-owned behavior and vocabulary. They do not prove a live service.
-2. **Portable product evidence** — `bun run check`,
+2. **Portable product evidence**: `bun run check`,
    `bun run test:critical-journeys`, focused tests, and docs builds prove the
    exact OSS candidate tree. They do not prove operator credentials, capacity,
    billing, support, or production availability.
-3. **Self-host live evidence** — an operator-owned deployment runs the
+3. **Self-host live evidence**: an operator-owned deployment runs the
    provider-neutral control-plane loop and records private readback, recovery,
    and reversal evidence. Self-host evidence is not official Cloud evidence.
-4. **Hosted Cloud evidence** — the Cloud repository owns the hosted smoke,
+4. **Hosted Cloud evidence**: the Cloud repository owns the hosted smoke,
    catalog, capacity, billing, support, incident, recovery, and production
    readiness records. Start from its [operator runbook index](https://github.com/tako0614/takosumi-cloud/blob/main/docs/operations/README.md)
    and [hosted readiness profile](https://github.com/tako0614/takosumi-cloud/blob/main/docs/operations/hosted-readiness-profile.md).
    OSS docs link to those records instead of copying their service matrix or
    private evidence.
-5. **Human acceptance** — only the named owner decisions below can
+5. **Human acceptance**: only the named owner decisions below can
    close the final launch decision after every machine-checkable layer is
    green and the evidence references match the exact candidate.
 
@@ -156,12 +156,12 @@ gate, or this document never authorizes production mutation.
 
 ## Read this with
 
-- [Core Spec](./core-spec.md) — current OSS contract and ownership boundary.
-- [Core Conformance](./core-conformance.md) — current repository evidence map;
+- [Core Spec](./core-spec.md): current OSS contract and ownership boundary.
+- [Core Conformance](./core-conformance.md): current repository evidence map;
   gaps remain gaps rather than roadmap completion.
-- [Takosumi v1 release procedure](../operations/takosumi-v1-release.md) — OSS
+- [Takosumi v1 release procedure](../operations/takosumi-v1-release.md): OSS
   provenance and release obligations.
-- [Takoform published contract](https://github.com/tako0614/terraform-provider-takoform/blob/main/README.md)
-  — external portable semantics and publication status.
-- [Takosumi hosted service operator runbooks](https://github.com/tako0614/takosumi-cloud/blob/main/docs/operations/README.md)
-  — hosted evidence and release authority.
+- [Takoform published contract](https://github.com/tako0614/terraform-provider-takoform/blob/main/README.md):
+  external portable semantics and publication status.
+- [Takosumi hosted service operator runbooks](https://github.com/tako0614/takosumi-cloud/blob/main/docs/operations/README.md):
+  hosted evidence and release authority.

@@ -64,8 +64,8 @@ perform those checks in the same atomic operation that publishes the pointer
 and receipt.
 
 `commitId` is immutable within its exact slot scope. Repeating the same ID,
-expected version and bytes returns the original receipt—even if a later commit
-has since advanced the slot—and must not create another blob. Reusing the ID
+expected version and bytes returns the original receipt (even if a later commit
+has since advanced the slot) and must not create another blob. Reusing the ID
 with different content or a different expected version conflicts. A competing
 write to an occupied expected version also conflicts. A repository result of
 `unknown` is not retried by the service: the caller can explicitly query the

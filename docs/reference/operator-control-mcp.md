@@ -1,41 +1,43 @@
-# MCP から Takosumi を操作する
+# Control Takosumi from MCP
 
-Operator control MCP adapter を使うと、Takos や別の MCP client から Takosumi の
-Git install-plan、アプリ、Run を操作できます。新しい Git Source から reviewable
-Plan Run まで準備し、アプリの一覧、plan、Run の確認、承認、apply を行えます。
-MCP 自身のアプリの所有者として、その人が所有するアプリだけを操作します。
+The Operator control MCP adapter lets Takos and other MCP clients work with
+Takosumi Git install plans, apps, and Runs. It can prepare a reviewable Plan
+Run from a new Git Source, list apps, inspect a Run, approve it, and apply its
+saved plan. It acts for the person who owns the MCP's own app, on that
+person's own apps.
 
-この adapter は任意機能です。Takos 専用の tool を組み込むのではなく、通常の
-`mcp.server` Interface として `/mcp/operator-control/v1` に公開します。client は
-MCP の `tools/list` から、その endpoint が提供する tool を読み取ります。
+This adapter is optional. It does not add Takos-specific built-in tools.
+Instead, it publishes an ordinary `mcp.server` Interface at
+`/mcp/operator-control/v1`. Clients discover the tools exposed by that endpoint
+through MCP `tools/list`.
 
-## 前提条件
+## Prerequisites
 
-- Takosumi Accounts と dashboard が動いている
-- 外から到達できる HTTPS の Takosumi origin がある
-- operator が MCP adapter を有効にできる
-- 利用者が MCP の module を install し、そのアプリの所有者である
+- Takosumi Accounts and the dashboard are running.
+- The Takosumi origin is reachable over HTTPS.
+- The operator can enable the MCP adapter.
+- The user installs the MCP module and stays the owner of that app.
 
-## 接続する
+## Connect
 
-### 1. adapter を有効にする
+### 1. Enable the adapter
 
-stock platform worker に次を設定します。
+Set the following values on the stock platform worker:
 
 ```text
 TAKOSUMI_OPERATOR_CONTROL_MCP_ENABLED=1
 TAKOSUMI_ACCOUNTS_ISSUER=https://<takosumi-origin>
 ```
 
-flag がない場合、MCP route は `404` を返します。Accounts issuer は scheme と path を
-含む Takosumi origin に合わせてください。
+Without the feature flag, the MCP route returns `404`. Set the Accounts issuer
+to the same Takosumi origin, including its scheme and path.
 
-host が `TAKOSUMI_INSTALL_CONFIG_COMPOSITION` を独自の runtime object で置き換えている
-場合は、`OPERATOR_CONTROL_MCP_INSTALL_CONFIG` もその配列へ追加します。
+If the host replaces `TAKOSUMI_INSTALL_CONFIG_COMPOSITION` with its own runtime
+object, add `OPERATOR_CONTROL_MCP_INSTALL_CONFIG` to that array as well.
 
-### 2. Git module をデプロイする
+### 2. Deploy the Git module
 
-dashboard の **サービスを追加**（`/new`）で次を指定します。
+In **Add service** (`/new`) on the dashboard, enter:
 
 ```text
 Git URL:     https://github.com/takos-inc/takosumi.git
@@ -44,90 +46,95 @@ variables:
   takosumi_origin = https://<takosumi-origin>
 ```
 
-plan を確認して apply すると、module の `endpoint` Output から `mcp.server`
-Interface が作られます。install した本人には `mcp.invoke` permission を持つ
-OAuth Binding が提案されます。
+Review the plan and apply it. The module's `endpoint` Output creates an
+`mcp.server` Interface. Takosumi proposes an OAuth Binding with the
+`mcp.invoke` permission for the user who installed it.
 
-この module は公開 Takosumi API だけを使います。Takoform provider は不要です。
+The module uses only the public Takosumi API. It does not require the Takoform
+provider.
 
-### 3. MCP client から接続する
+### 3. Connect an MCP client
 
-Interface の接続情報を dashboard で開き、MCP client に渡します。transport は
-Streamable HTTP です。
+Open the Interface connection details in the dashboard and give them to the MCP
+client. The transport is Streamable HTTP.
 
 ```text
 https://<takosumi-origin>/mcp/operator-control/v1
 ```
 
-認証には Interface Binding から取得した OAuth token を使います。operator token や
-module の provider credential は client へ渡しません。
+Authenticate with the OAuth token obtained through the Interface Binding. Do
+not give the client an operator token or a module provider credential.
 
-## 提供する tool
+## Tools
 
-| Tool                                | 用途                                                 |
-| ----------------------------------- | ---------------------------------------------------- |
-| `takosumi_install_plan_create`      | Git Source から durable install-plan を作成・再生する |
-| `takosumi_install_plan_get`         | install-plan の現在状態を副作用なしで読む             |
-| `takosumi_install_plan_reconcile`   | install-plan を明示的に一段だけ進める                  |
-| `takosumi_capsules_list`            | 所有者のアプリの一覧を読む（次は `cursor`）           |
-| `takosumi_capsule_plan`             | 既存のアプリの plan を開始する                         |
-| `takosumi_capsule_destroy_plan`     | 既存のアプリの destroy plan を作り review で停止する   |
-| `takosumi_run_get`                  | Run の状態と plan の要約を読む                         |
-| `takosumi_run_approve`              | 確認済みの Run を承認する                              |
-| `takosumi_run_apply`                | 承認済みの保存済み plan を apply する                  |
+| Tool                                | Purpose                                             |
+| ----------------------------------- | --------------------------------------------------- |
+| `takosumi_install_plan_create`      | Create or replay a durable plan from a Git Source   |
+| `takosumi_install_plan_get`         | Read an install plan without advancing it           |
+| `takosumi_install_plan_reconcile`   | Explicitly advance one install-plan phase           |
+| `takosumi_capsules_list`            | List the owner's apps (`cursor` for the next page)  |
+| `takosumi_capsule_plan`             | Start a plan for an existing app                    |
+| `takosumi_capsule_destroy_plan`     | Create a destroy plan and stop for review           |
+| `takosumi_run_get`                  | Read Run status and the plan summary                |
+| `takosumi_run_approve`              | Approve a reviewed Run                              |
+| `takosumi_run_apply`                | Apply an approved saved plan                        |
 
-install-plan create には client が再試行でも維持する `idempotencyKey` が必須です。
-`nextAction: reconcile` の間だけ reconcile を繰り返し、`review_run` になったら返された
-Run を確認します。install-plan 自体は approve/apply しません。destroy-plan tool も
-review 待ち Run を作るだけで、approve/apply は行いません。`list` と `get` は
-読み取り専用です。`approve` と `apply` は変更を伴うため、MCP client は実行前に
-利用者へ確認する必要があります。
+Install-plan creation requires an `idempotencyKey` that the client preserves
+across retries. Reconcile only while `nextAction` is `reconcile`; when it
+becomes `review_run`, review the returned Run. The install plan never approves
+or applies that Run. The destroy-plan tool also only creates a reviewable Run;
+it never approves or applies it. `list` and `get` are read-only. `approve` and `apply`
+change state, so an MCP client should ask the user before calling them.
 
-tool の一覧と入力 schema は adapter が `tools/list` で返します。client 側に固定の
-Takosumi tool catalog を持たせないでください。
+The adapter returns the current tool list and input schemas through
+`tools/list`. Do not keep a fixed Takosumi tool catalog in the client.
 
-## 認証と安全性
+## Authentication and safety
 
-各 MCP request では、Takosumi が OAuth token、Interface、Binding、`mcp.invoke`
-permission を確認します。token は MCP 自身のアプリ（Interface を持つ Capsule）を
-示します。adapter が動くのは、token の利用者がいまそのアプリの所有者であるあいだ
-だけで、対象もその利用者が所有するアプリ（そのアプリの install-plan、アプリが
-できる前なら本人が始めた install、アプリ自体、そのアプリの Run）に限ります。
-メンバーであるだけのアプリには MCP から届きません。MCP のアプリを他の人へ譲渡
-したあとは何もできません。新しいアプリは `POST /api/v1/install-plans` で利用者の
-個人の場所に入り、利用者が所有者になります。Workspace の route は使いません。
+For every MCP request, Takosumi validates the OAuth token, Interface, Binding,
+and `mcp.invoke` permission. The token names the MCP's own app (the Capsule that
+owns the Interface). The adapter acts only while the token's user is that app's
+current owner, and only on apps that user owns: an install plan of such an app
+(or, before its app exists, the user's own install), the app itself, or one of
+its Runs. Apps the user is only a member of are never reachable through the
+MCP, and nothing is reachable after the MCP's app is transferred to someone
+else. New apps are installed through `POST /api/v1/install-plans` in the user's
+own namespace and are owned by the user. The adapter uses no Workspace route.
 
-POST の本文は UTF-8 JSON、上限は **1 MiB（1,048,576 bytes）** です。
-上限超過は HTTP `413`／JSON-RPC `-32600`、不正な UTF-8 または JSON 構文は
-HTTP `400`／JSON-RPC `-32700` で拒否し、tool を実行しません。
+POST bodies must be UTF-8 JSON and are limited to **1 MiB (1,048,576 bytes)**.
+An oversized body returns HTTP `413` with JSON-RPC `-32600`; invalid UTF-8 or
+JSON syntax returns HTTP `400` with `-32700`. Rejected bodies do not execute tools.
 
-Interface token に Workspace が含まれているあいだは、
-その Workspace を先に適用する制限として扱います。対象のアプリもその Workspace に
-ある必要があり、新しいアプリがその外に入る install は断ります。同じ
-idempotencyKey の再送が利用者の別の場所にある install を返すときも、それは返し
-ません。Workspace が何かを許可することはありません。plan が記録する前にアプリが
-作られていた install は、公開 handler と同じくそのアプリで判定します。
+While Interface tokens still carry a Workspace, that
+Workspace is a restriction applied first: the target app must also be in it,
+a new install is refused when it would land outside it, and an idempotent
+replay that returns an install from another of the user's namespaces is not
+returned. It never grants anything. An install plan whose app was committed
+before the plan recorded it is decided by that app, as the public handler
+decides it.
 
-install-plan tool は公開 `/api/v1` の bounded request だけを転送します。variable 値、
-credential、provider token、任意の control-plane path は受け付けません。Git credential
-が必要な場合は、事前に作成した `authConnectionId` だけを参照します。
+Install-plan tools forward only the bounded public `/api/v1` request. They do
+not accept variable values, credentials, provider tokens, or an arbitrary
+control-plane path. A private Git Source may reference a pre-existing
+`authConnectionId`; credential material never enters the tool arguments.
 
-adapter は確認済みの利用者だけを、Workspace なしで既存の Takosumi API handler に
-渡します。元の bearer token を Run、state、Output、audit、log へ保存しません。
-利用者のアプリでの現在の役割、policy、plan 承認、保存済み plan の digest 検証も
-そのまま適用されます。
+The adapter passes only the verified user to the existing Takosumi API
+handlers, without a Workspace. It does not store the raw bearer token in Runs,
+state, Outputs, audit events, or logs. The user's live per-app role, policy
+checks, plan approval, and saved-plan digest checks still apply.
 
-`takosumi_run_apply` は MCP request から apply guard を上書きできません。server が
-保存済み plan、state、provider connection をもう一度検証してから実行します。
+`takosumi_run_apply` cannot override an apply guard from MCP arguments. The
+server revalidates the saved plan, state, and provider connection before
+running it.
 
-## うまく接続できないとき
+## Troubleshooting
 
-| 症状                              | 確認すること                                                                |
-| --------------------------------- | --------------------------------------------------------------------------- |
-| route が `404`                    | `TAKOSUMI_OPERATOR_CONTROL_MCP_ENABLED=1` が実行環境に反映されているか      |
-| OAuth Binding が Ready にならない | Accounts issuer、公開 origin、module の `takosumi_origin` が一致しているか  |
-| `401` / `403`                     | token の audience、`mcp.invoke` permission、利用者が MCP のアプリの所有者かを確認する |
-| アプリや Run が見つからない       | 利用者が対象のアプリの所有者か（メンバーだけでは届かない）                  |
-| tool が古い                       | client の固定一覧ではなく、接続先で `tools/list` を再取得する               |
+| Symptom                            | Check                                                                                |
+| ---------------------------------- | ------------------------------------------------------------------------------------ |
+| The route returns `404`            | Confirm that `TAKOSUMI_OPERATOR_CONTROL_MCP_ENABLED=1` reached the running worker.   |
+| The OAuth Binding is not Ready     | Confirm that the Accounts issuer, public origin, and module `takosumi_origin` match. |
+| The request returns `401` or `403` | Check the token audience, `mcp.invoke` permission, and that the user owns the MCP app. |
+| An app or Run is missing           | Confirm that the user owns the target app (being a member is not enough).            |
+| The tool list is stale             | Fetch `tools/list` from the endpoint instead of using a client-side fixed list.      |
 
-運用ログへ bearer token や provider credential を出さないでください。
+Never write bearer tokens or provider credentials to operational logs.

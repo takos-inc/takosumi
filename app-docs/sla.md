@@ -1,61 +1,69 @@
 # Takosumi hosted service SLA
 
-> **無料枠ローンチ（AS-IS 提供）:** 現在の無料枠ローンチ期間中、`app.takosumi.com` は現状有姿（AS-IS）で提供され、稼働保証（SLA）は適用されません。以下の数値は将来の GA（有料プラン提供開始）に向けた運用目標であり、GA 開始時点から `sla://takosumi-cloud/official-sla-v1` を適用します。この技術識別子は互換性のため変更しません。
+> **Free-tier launch (AS-IS):** During the current free-tier-only launch, `app.takosumi.com` is provided as-is without a binding uptime SLA. The targets below are planned GA operating targets; `sla://takosumi-cloud/official-sla-v1` takes effect only once GA and paid plans open. The technical identifier remains unchanged for compatibility.
 
-## 月間可用性目標（将来の GA 目標）
+## Monthly availability targets (planned GA targets)
 
-| 対象 | 目標 |
+| Scope | Target |
 | --- | ---: |
-| Control plane API、サインイン、Dashboard、Run受付・参照 | 99.9% |
-| Stable として提供する公式 hosted capacity | 99.9% |
+| Control-plane API, sign-in, Dashboard, and Run submission and reads | 99.9% |
+| Official hosted capacity offered as Stable | 99.9% |
 
-可用性は UTC の暦月単位で測定します。Takosumi hosted service が原因の5xxと、
-5分間隔のproduction synthetic probe失敗を対象にします。顧客コードのエラー、
-4xx、顧客が設定した上限、spend guard、AUPに基づく停止、外部providerの障害は
-Takosumi hosted service の停止時間に含めません。
+Availability is measured by UTC calendar month. It counts 5xx responses caused
+by the Takosumi hosted service and failures of the five-minute production synthetic probe.
+Customer-code errors, 4xx responses, customer-configured budgets, spend guards,
+AUP enforcement, and failures of external providers are not Takosumi hosted service
+downtime.
 
-## 計画メンテナンス
+## Planned maintenance
 
-可用性に影響する計画メンテナンスは、原則として48時間前までに
-[status.takosumi.com](https://status.takosumi.com/) で告知します。告知した
-メンテナンス時間は月間可用性の算定から除外します。
+We normally announce planned maintenance that can affect availability at least
+48 hours in advance on
+[status.takosumi.com](https://status.takosumi.com/). Announced maintenance
+windows are excluded from monthly availability.
 
-緊急のセキュリティ対応や、利用者データを守るために即時対応が必要な場合は、
-事前告知より安全性を優先し、開始後できるだけ早くstatus pageへ掲載します。
+Urgent security or data-protection work can take precedence over advance
+notice. In that case we publish an update as soon as practical after work
+starts.
 
-## インシデント通知
+## Incident communications
 
-サービス状況の正本 (正とする情報) は
-[status.takosumi.com](https://status.takosumi.com/) です。
+[status.takosumi.com](https://status.takosumi.com/) is the authoritative public
+service-status page.
 
-| 重大度 | 初報の目標 | 継続更新 |
+| Severity | Initial-update target | Continuing updates |
 | --- | --- | --- |
-| SEV-1: 広範な利用不能、重大なデータ・セキュリティ影響 | 検知から60分以内 | 原則60分ごと |
-| SEV-2: 一部機能や一部利用者への重大な影響 | 検知から4時間以内 | 原則1日2回 |
-| SEV-3: 限定的な影響 | 必要に応じて掲載 | 必要に応じて更新 |
+| SEV-1: broad outage or material data or security impact | Within 60 minutes of detection | Normally every 60 minutes |
+| SEV-2: material impact to a feature or subset of customers | Within 4 hours of detection | Normally twice per day |
+| SEV-3: limited impact | When useful | As needed |
 
-SEV-1は復旧後に公開可能な範囲で原因と再発防止策をまとめます。公開情報には
-Workspace、Resource、provider object、secretなどの顧客識別情報を含めません。
+After a SEV-1 incident, we publish a safe summary of cause and corrective
+actions. Public updates never include customer Workspace or Resource
+identifiers, provider object identifiers, secrets, or raw logs.
 
-## サポート応答
+## Support response
 
-公式窓口と受付内容は[サポート](./support.md)を参照してください。
+See [Support](./support.md) for the official channel and request scope.
 
-- 通常の問い合わせ: 2営業日以内の受付確認
-- productionのサインイン、請求、データexport障害: 1営業日以内の受付確認
-- 営業日: 日本の祝日を除く月曜日から金曜日、JST 09:00–18:00
+- General requests: acknowledgement within two business days.
+- Production sign-in, billing, or data-export incidents: acknowledgement within
+  one business day.
+- Business hours: Monday through Friday, 09:00–18:00 JST, excluding Japanese
+  public holidays.
 
-ここで定めるのは受付確認と状況通知の目標です。解決時間は障害の内容や
-外部providerへの依存によって変わるため、固定値を約束しません。
+These are acknowledgement and communication targets. Resolution time is not
+fixed because it depends on the incident and external-provider involvement.
 
-## Service credit
+## Service credits
 
-本SLAは可用性とコミュニケーションの公開目標です。可用性目標を下回った場合の
-金銭返金、利用料減額、または自動的なservice creditは提供しません。
-個別の誤請求や重複請求はSLA creditではなく、通常の請求調査として扱います。
+This SLA publishes availability and communication targets. Falling below a
+target does not create a monetary refund, fee reduction, or automatic service
+credit. We investigate incorrect or duplicate charges through the ordinary
+billing-support process rather than as SLA credits.
 
-## 対象外
+## Exclusions
 
-このSLAは公式のTakosumi hosted serviceだけに適用します。Takosumi OSS、
-self-host環境、顧客自身のProvider Connection、顧客コード、previewまたは
-experimentalと明示した機能には適用しません。
+This SLA applies only to the official Takosumi hosted service. It does
+not apply to Takosumi OSS, self-hosted environments, customer Provider
+Connections, customer code, or features explicitly marked preview or
+experimental.

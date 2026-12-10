@@ -43,80 +43,40 @@ const REQUIRED_DOC_CLAIMS: Readonly<
   "docs/index.md": [
     {
       pattern:
-        /Takosumi は first-party Terraform\/OpenTofu provider を同梱しません/u,
-      message:
-        "Japanese index must state that Takosumi ships no first-party provider",
-    },
-  ],
-  "docs/en/index.md": [
-    {
-      pattern:
         /Takosumi does not ship a first-party Terraform\/OpenTofu provider/u,
       message:
-        "English index must state that Takosumi ships no first-party provider",
+        "Docs index must state that Takosumi ships no first-party provider",
     },
   ],
   "docs/concepts/boundaries.md": [
     {
       pattern:
-        /provider 側の resource は必ずしも\s+Takosumi の Resource ledger には入りません/u,
-      message:
-        "Japanese product boundary must distinguish direct providers from the Resource ledger",
-    },
-  ],
-  "docs/en/concepts/boundaries.md": [
-    {
-      pattern:
         /Provider-side objects do not\s+necessarily enter Takosumi's Resource ledger/u,
       message:
-        "English product boundary must distinguish direct providers from the Resource ledger",
+        "Product boundary docs must distinguish direct providers from the Resource ledger",
     },
   ],
   "docs/concepts/interfaces.md": [
     {
       pattern:
-        /provider credential、account id、native resource id、bearer token は\s+渡しません/u,
-      message:
-        "Japanese Interface docs must keep managed runtime provider authority private",
-    },
-  ],
-  "docs/en/concepts/interfaces.md": [
-    {
-      pattern:
         /does not receive provider credentials, account ids, native resource ids, or bearer\s+tokens/u,
       message:
-        "English Interface docs must keep managed runtime provider authority private",
+        "Interface docs must keep managed runtime provider authority private",
     },
   ],
   "docs/reference/repository-manifest.md": [
     {
       pattern:
-        /将来 metadata\s+section を追加するときは新しい `apiVersion` を定義し、未知 field は\s+fail closed/u,
-      message:
-        "Japanese Repository manifest docs must keep versioned closed extensibility",
-    },
-  ],
-  "docs/en/reference/repository-manifest.md": [
-    {
-      pattern:
         /A future metadata\s+section requires a new `apiVersion`; unknown fields continue to fail closed/u,
       message:
-        "English Repository manifest docs must keep versioned closed extensibility",
+        "Repository manifest docs must keep versioned closed extensibility",
     },
   ],
   "docs/reference/api.md": [
     {
       pattern:
-        /Cloudflare 固有の import\/deploy compatibility profile は廃止済み/u,
-      message:
-        "Japanese API reference must keep the Cloudflare profile retired",
-    },
-  ],
-  "docs/en/reference/api.md": [
-    {
-      pattern:
         /Cloudflare-specific import\/deploy compatibility profile is retired/u,
-      message: "English API reference must keep the Cloudflare profile retired",
+      message: "API reference must keep the Cloudflare profile retired",
     },
   ],
   "docs/internal/final-plan.md": [
@@ -267,7 +227,7 @@ export function findAuthoritativeDocViolations(
     }
   }
 
-  for (const path of ["app-docs/index.md", "app-docs/en/index.md"]) {
+  for (const path of ["app-docs/index.md"]) {
     const source = byPath.get(path);
     if (!source) continue;
     if (

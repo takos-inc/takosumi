@@ -1,25 +1,26 @@
-# Source と Capsule
+# Sources and Capsules
 
-Takosumi は Git を正とします。デプロイされているものの内容は、必ずどこかの
-リポジトリのどこかの commit に対応します。
+Git is the single source of truth for Takosumi. Whatever is running corresponds to some
+commit in some repository.
 
 ## Source
 
-Source は「このリポジトリのこのディレクトリを、この ref で追う」という宣言です。
+Each new install creates a Source owned exclusively by its app. Installing the same repository
+again creates a different Source and sync Run. `ownerCapsuleId` identifies the owning app and
+cannot be changed or removed once assigned. Install-plan-derived IDs let retries recover the
+same Source after a lost acknowledgement.
 
-新しいインストールは、アプリごとに専用の Source を作ります。同じリポジトリをもう一度
-インストールしても、Source と同期 Run を共有しません。`ownerCapsuleId` は所有するアプリを
-表し、一度設定されると変更・解除できません。インストール計画から作る ID は固定されるため、
-応答が失われても同じ Source を採用して再開できます。
+A Source registered through `POST /sources` for preflight starts unowned. Initial app creation
+claims it atomically; a Source owned or referenced by another app cannot be assigned to a new
+app. Both install modes enable automatic polling when their plan becomes reviewable.
 
-`POST /sources` で事前確認用に作った Source は所有者未設定で、最初のアプリ作成と同時に
-所有が確定します。他のアプリが所有・参照する Source を新しいアプリへ割り当てることはできません。
-自動同期は、通常のインストールと事前確認からのインストールのどちらも、計画の確認が可能に
-なった段階で有効になります。
+A Source declares that you want to follow this directory of this repository at this ref.
 
-必須は Workspace、名前、URL の 3 つだけです。
+Only three things are required: the Workspace, a name, and a URL.
 
-例の `$TAKOSUMI_DEPLOY_CONTROL_TOKEN` には、`read` と `write` を持つ[発行した token](../reference/cli.md#トークンを発行する)を入れます。
+For the Source creation, sync, and Capsule listing examples below, set
+`$TAKOSUMI_DEPLOY_CONTROL_TOKEN` to a [token you created](../reference/cli.md#creating-a-token)
+with `read` and `write`.
 
 ```bash
 curl -X POST "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/sources" \
@@ -34,45 +35,46 @@ curl -X POST "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/sources" \
   }'
 ```
 
-| フィールド         | 省略時        | 意味                                                |
-| ------------------ | ------------- | --------------------------------------------------- |
-| `defaultRef`       | Git の `HEAD` | 追跡する branch / tag / commit                      |
-| `defaultPath`      | `.`           | sync/archive/scan の対象にする repository subtree  |
-| `authConnectionId` | なし          | 非公開リポジトリを読むための Connection             |
-| `autoSync`         | `false`（インストール計画を確認できる段階で `true` にします） | operator の scheduler が Git ref を定期的に確認する |
+| Field              | When omitted | Meaning                                                  |
+| ------------------ | ------------ | -------------------------------------------------------- |
+| `defaultRef`       | Git `HEAD`   | The branch, tag, or commit to track                      |
+| `defaultPath`      | `.`          | Repository subtree captured, archived, and scanned       |
+| `authConnectionId` | none         | The Connection used to read a private repository         |
+| `autoSync`         | `false` (installs enable it when their plan is reviewable) | The operator's scheduler checks the Git ref periodically |
 
-アプリ所有の `defaultRef` / `defaultPath` は、採用中の snapshot の lane を表します。
-Apply・Restore・state recovery の後、版の変更計画の作成時、自動同期の開始時に、
-所有アプリと state を確認する CAS で収束させます。公開 PATCH での変更は
-`source_lane_owned_by_app` で拒否します。アプリの版の変更を使ってください。
-同期はこの lane だけを観測し、更新判定も所有アプリだけを対象にします。backup も採用中の snapshot を使います。
+For an owned Source, `defaultRef` and `defaultPath` follow the app's adopted snapshot.
+Apply, Restore, state recovery, revision creation, and reconciliation converge this lane
+with an owner-and-state CAS. Public PATCH refuses lane changes with
+`source_lane_owned_by_app`; use the app's revision flow. Reconciliation observes one lane
+and settlement can mark only its owner stale. Backups also use the adopted snapshot.
 
-インストールの「やめる」、アンインストール、abandon は専用 Source を退役させます。
-同期と polling を停止し、進行中の同期が終わってから専用 archive を削除し、最後に
-snapshot 行・Source 行と `source.retired` Activity を同じ書き込みで確定します。
-途中失敗は毎日の回収ジョブで再開します。退役後も destroyed アプリは表示できます。
+Discarding an install attempt, uninstalling, or abandoning its app retires the Source.
+Retirement stops sync admission and polling, waits for in-flight syncs, deletes its owned
+archives, then atomically removes snapshot rows and the Source with `source.retired` Activity.
+A daily sweep resumes interrupted cleanup. Destroyed apps remain readable after retirement.
 
-Git URL、ref、source subtree が Source の取得座標です。専用の source catalog はありません。
-`defaultPath` は取得範囲を狭めますが、実行 module を選びません。Source sync は exact
-commit の source subtree 配下に
-ある tracked regular file を走査し、実在する OpenTofu root module と provider source を
-`SourceSnapshot` に固定します。この file-derived scan だけが module/provider 候補を作れます。
-追加できる module の条件は[追加できるリポジトリを用意する](../getting-started/prepare-repository.md)
-にまとめています。
+The Git URL, ref, and source subtree are the Source acquisition coordinate.
+There is no Takosumi-specific source catalog. `defaultPath` narrows the captured
+tree but does not select an executable module. Source sync scans tracked regular
+files under the source subtree at the exact commit and records the real OpenTofu
+root modules and provider sources in the `SourceSnapshot`. Only this file-derived scan
+creates module or provider candidates. What a module needs in order to be added is in
+[Prepare a repository](../getting-started/prepare-repository.md).
 
-作成の応答には `hookSecret` が含まれます。**これは作成時に 1 度だけ平文で返り、
-以降は取得できません。** Source レコードにはハッシュだけを保存します。Git ホストの
-webhook には `Authorization: Bearer <hookSecret>` として設定します。値を失った場合も
-Source を削除・再作成せず、同じ Source の secret をローテーションできます。
+The creation response carries a `hookSecret`. **It is returned in the clear exactly once,
+at creation, and cannot be retrieved afterwards.** The Source record stores only a hash.
+Configure the Git host webhook with `Authorization: Bearer <hookSecret>`. If you lose the
+value, rotate the secret on the same Source; you do not need to delete and recreate it.
 
-### webhook secret のローテーション
+### Rotating a webhook secret
 
-漏えいが疑われる場合や値を失った場合は、Git ホストの webhook 設定を更新できる状態で
-次の API を呼び出します。対象 Workspace の owner/admin として認証する必要があります。
-この例でも、Takosumi の origin を `TAKOSUMI_DEPLOY_CONTROL_URL` に、その owner/admin が発行した、
-読み取りと書き込みを持つ API キーを `TAKOSUMI_DEPLOY_CONTROL_TOKEN` に入れます。PAT の Workspace 制限も対象と一致する必要があります。
-要求本文はありません。成功すると `200` と `Cache-Control: no-store` を返し、応答の
-`hookSecret` はこのときだけ平文で見えます。
+If leakage is suspected or the value is lost, prepare to update the Git host's webhook and
+call this endpoint authenticated as an owner/admin of the Source's Workspace. This example also
+uses `TAKOSUMI_DEPLOY_CONTROL_URL` for the Takosumi origin and puts an API key that
+owner/admin created, with Read and Write, in `TAKOSUMI_DEPLOY_CONTROL_TOKEN`.
+Any Workspace restriction on the PAT must also match the target Workspace. The
+request has no body. On success it returns `200` and `Cache-Control: no-store`; the response's
+`hookSecret` is shown in clear text only for this rotation.
 
 ```bash
 curl --silent --show-error --fail-with-body -X POST \
@@ -80,36 +82,36 @@ curl --silent --show-error --fail-with-body -X POST \
   -H "authorization: Bearer $TAKOSUMI_DEPLOY_CONTROL_TOKEN"
 ```
 
-ローテーションには **grace window（旧 secret の猶予期間）がありません**。応答を受け取ったら、
-管理された端末上で値を一度だけ確認し、forge（GitHub 等）の該当 webhook の secret /
-Authorization bearer を新しい値に置き換えます。secret を URL や query string に入れず、
-ログ、shell history、Issue/PR/chat、ファイルへ出力・保存しないでください。コマンドの出力を
-`tee`、ファイル、ログ収集へ流さず、端末録画や共有画面にも載せないでください。Git ホストの
-設定変更後、新しい secret で webhook が受理され、古い secret では `401` になることを確認します。
+Rotation has **no grace window for the old secret**. Read the response once on a controlled
+terminal, then immediately update the forge (GitHub or another Git host) webhook's secret /
+Authorization bearer with the new value. Never put the secret in a URL or query string, or write
+it to logs, shell history, an Issue/PR/chat, or a file. Do not pipe the command through `tee`,
+file capture, or log collection, and keep it out of terminal recording and screen sharing. After
+updating the Git host, confirm that the new secret is accepted and the old one receives `401`.
 
-forge 側の設定は rotate 後 **即時に更新**してください。更新までの間に旧 secret で届いた
-webhook は `401` となり、変更を取りこぼす可能性があります。取りこぼしがあれば、下の
-[SourceSnapshot の手動同期](#sourcesnapshot-ref-と-commit-は別物)で `POST /api/v1/sources/{sourceId}/sync`
-を `intent: manual_plan` で実行し、同期 Run の成功と対応する snapshot を確認してから plan に進みます。
+Deliveries using the old secret between rotation and the forge update receive `401`, so changes
+may be missed. If any were missed, follow the [manual SourceSnapshot sync](#sourcesnapshot-a-ref-is-not-a-commit)
+below: call `POST /api/v1/sources/{sourceId}/sync` with `intent: manual_plan`, then confirm the
+sync Run succeeded and produced a new snapshot before starting a plan.
 
-ローテーションの commit 後に検証される webhook request では、旧 secret は直ちに無効です。
-すでに認証済みの webhook や進行中の webhook/Run は取り消されません。並行するローテーションは
-元の Source と Workspace の active authority に対して原子的に競合し、勝者だけが secret を受け取り、
-敗者は `409` で secret の変更も受けません。POST は毎回新しい secret を発行するため、失敗時に
-自動再試行しないでください。成功応答を失った場合、secret の再取得はできません。状態を確認したうえで
-手動でもう一度ローテーションし、新しい応答を Git ホストへ設定します。ローテーション履歴には actor、
-Source、Workspace のみを記録し、secret は記録しません。
+The old secret is invalid for webhook requests verified after the rotation commits. A webhook
+already authenticated, or a webhook/Run already in progress, is not canceled. Concurrent
+rotations compare and commit atomically against the original Source and the Workspace's active
+authority: only the winner receives a secret, and the loser gets `409` with no secret or mutation.
+Each POST issues a fresh secret, so clients must never retry it automatically. If a success
+response is lost, the secret cannot be retrieved; check the state and manually rotate again, then
+configure the newly returned value at the Git host. The rotation activity records only the actor,
+Source, and Workspace, never the secret.
 
-## SourceSnapshot: ref と commit は別物
+## SourceSnapshot: a ref is not a commit
 
-`defaultRef` は「どこを追うか」であって「何を実行したか」ではありません。実際に
-実行されるのは、ref を解決した結果の commit です。これを SourceSnapshot として
-保存します。
+`defaultRef` says where to look, not what was executed. What actually runs is the commit
+the ref resolved to, and that is stored as a SourceSnapshot.
 
-branch を指定していれば ref は動きますが、**過去の Run が指す SourceSnapshot は
-動きません**。「あのとき何を流したか」は常に確定しています。
+If you point at a branch, the ref moves. **The SourceSnapshot a past Run points at does
+not.** What you ran back then is always determined.
 
-同期は明示的に起こします。
+Synchronization is explicit.
 
 ```bash
 curl -X POST "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/sources/src_example/sync" \
@@ -118,88 +120,93 @@ curl -X POST "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/sources/src_example/sync" \
   -d '{ "intent": "manual_plan" }'
 ```
 
-`intent` は 2 つあります。
+There are two values for `intent`.
 
-- `observe` (省略時) — webhook や scheduler による観測。Capsule が opt-in して
-  いれば自動更新の判定材料になります
-- `manual_plan` — 人が確認する計画のための同期。この同期自体が別の自動更新を
-  始めることはありません
+- `observe` (the default): observation driven by a webhook or the scheduler. If a
+  Capsule has opted in, this feeds the decision to update automatically
+- `manual_plan`: a sync for a plan a person is going to read. The sync itself starts no
+  other automatic update
 
-同期 Run が `succeeded` になり、その Run の `snapshotId` が
-`/api/v1/sources/{sourceId}/snapshots` に現れてから、互換性確認と計画に進みます。
-同じ Source の ref/path ごとの最新 snapshot と解決した commit が同じなら、その snapshot ID を
-再利用します。archive と取得元の記録は維持し、未記録または無効だった観測だけを補完します。
-有効な manifest や module の観測が変わった場合は、元の snapshot を変更せず新しい snapshot を作ります。
-再利用によって不要になった今回の archive は、保存先の custody 経路で削除します。
-別の Source の archive は流用しません。
-Run が返した ID を使い、独自に古い snapshot を選び直さないでください。
+Wait until the sync Run reaches `succeeded` and that Run's `snapshotId` appears
+under `/api/v1/sources/{sourceId}/snapshots`, then move on to the compatibility check and
+the plan. When the resolved commit matches the newest snapshot in the same Source ref/path
+lane, the sync reuses that snapshot ID. Archive bytes and fetch provenance stay fixed;
+only missing or invalid observations may be repaired. Valid manifest and module observations
+remain fixed; a changed valid observation creates a new snapshot instead. An unused archive
+uploaded for the current Run is deleted through its storage owner's custody path.
+Archives are never reused across Sources. Use the ID returned by the Run.
 
-自動同期は、最後の試行または source_sync Run が古い Source から順に処理します。
-Run 作成前の失敗も試行として記録します。未試行が先で、既定では 1 回 25 件です。
-Workspace が active でない Source と、すでに観測済みの固定 commit は除外します。恒久的に不正な取得座標や適用履歴の
-Source は `error` となり、設定を修復して `active` に戻すまで自動同期の対象から外れます。
-アプリが所有する Source は、同じ Workspace の所有アプリに適用済み state がある間だけ
-自動同期の対象です。未適用、アンインストール済み、削除済みの所有アプリは対象外です。
-所有者未設定の事前確認用 Source は、未完了のインストール計画が参照していなければ 24 時間後に回収します。
+Automatic polling orders Sources by their latest attempt or source_sync Run creation time,
+including attempts that fail before creating a Run. Never-attempted Sources come first, with
+a default batch of 25. Sources outside active Workspaces and already observed commit pins are
+excluded. Permanently invalid Git coordinates or applied lineage mark the Source `error`; repair its configuration
+and restore `active` to resume automatic polling.
+An app-owned Source is eligible only while its owner in the same Workspace has applied
+state and remains enabled. Missing, uninstalled, destroyed, disabled, and never-applied owners are
+excluded. Ownerless preflight Sources are collected after 24 hours unless a non-terminal install plan references them.
 
-dashboard はこの scan 結果を読み、利用者が実在する module を選びます。同じ path の
-`.well-known/takosumi.json` entry は input の表示 hint と generic Host API/service request
-を追加できますが、module path、provider、Connection、Plan、Run の authority ではありません。
+The dashboard reads that scan result and lets the user select a real module. A matching
+entry in `.well-known/takosumi.json` may add input presentation hints and requests for
+generic Host APIs or services, but it is not authority for the module path, providers,
+Connections, Plans, or Runs.
 
 ## Capsule
 
-Capsule はデプロイされた 1 つのまとまりです。Source が「どこから」なら、Capsule は
-「何が動いているか」です。
+A Capsule is one deployed unit. Where a Source says where the code comes from, a Capsule
+says what is running right now.
 
-新しいアプリはそれぞれ専用の Source を持ち、同じリポジトリから追加しても共有しません。
-既存の共有 Source は operator の移行ツールで分割します。移行前の ownerless Source では、既存アプリの採用 lane の観測と `stale` / 自動更新を維持します。commit 固定の採用 lane は定期 polling の対象外です。module は認証情報も環境の区別も持たないので、
-開発用と本番用は「別の Capsule に別の Source と Connection を割り当てる」ことで表します
-([認証情報](./credentials.md))。
+Each new app owns a separate Source, including apps added from the same repository.
+Existing shared Sources must be split with the operator migration. Until ownership backfill, ownerless Sources retain observation of existing apps' adopted lanes and stale/auto-update behavior. Commit-pinned adopted lanes are excluded from scheduled polling. Modules carry no credentials and no notion of
+environment, so development and production use separate Capsules with their own Sources
+and Connections (see [Credentials](./credentials.md)).
 
 ```bash
 curl -s "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/workspaces/ws_example/capsules" \
   -H "authorization: Bearer $TAKOSUMI_DEPLOY_CONTROL_TOKEN"
 ```
 
-Capsule が追跡している Source に新しい commit が来ると、Capsule は `stale` に
-なります。**stale は状態であって動作ではありません。** 通常はそこで止まり、次の
-plan とデプロイは人が始めます。
+When a new commit arrives on the Source a Capsule tracks, the Capsule becomes `stale`.
+**`stale` is a state, not an action.** The default is to stop there; a person starts the
+next plan and apply.
 
-Capsule で `autoUpdate` を明示的に有効にした場合だけ、新しい snapshot ごとに 1 回、
-更新用の plan を作ります。削除や置き換えがなく、承認や policy の gate にもかからず、
-変更されるリソースの一覧が分かっている plan だけが、自動でデプロイまで進みます。
-それ以外は Run 画面で停止します。単なる `stale`、drift の検出、古い snapshot の
-再通知が無条件にデプロイを始めることはありません。
+Only a Capsule with `autoUpdate` explicitly enabled creates one update plan for each new
+snapshot. Only a plan with no deletion or replacement, no approval or policy gate, and a
+known list of resource changes continues to apply on its own. Any other plan stops on the
+Run page. A `stale` marker, drift detection, or a repeat notification for an old snapshot
+never starts an apply unconditionally.
 
-## 画面と外部リンク
+## The screen, and links from outside
 
-標準の入口は dashboard の `/new` です。Git URL を入れると scan で実在 module を求め、
-必要な変数と provider を提示します。ref は必要に応じて指定できます。
+The standard entrance is `/new` in the dashboard. Give it a Git URL and it discovers
+real modules from the scan, then shows the variables and providers they need. A ref may
+be supplied when needed.
 
-Connection の選択が必要な項目は画面に表示されます。provider source だけでは区別できないため、
-項目ごとに表示される module 名と alias を確認して、それぞれに Connection を選びます。
-認証情報が不要な provider に Connection は必要ありません。
+Connection requirements appear on screen. Since a provider source alone may not
+distinguish them, check the module name and alias shown for each requirement and select a
+Connection for each one. Providers that do not require credentials need no Connection.
 
-外部のアプリから利用者をこの画面へ送るためのリンクがあります。
+There is a link form for sending users into that screen from another application.
 
 ```text
 https://takosumi.example.com/install?git=https://github.com/example/app.git&ref=v1.2.0&sourcePath=infra&path=deploy/opentofu
 ```
 
-`sourcePath` は sync/archive/scan する Git subtree で、省略時は `.` です。`path` は追加する
-module のフォルダで、`sourcePath` からの相対パスです。subtree の Snapshot を scan した結果と
-照合し、見つからなければ使いません。この 2 つを結合・推測せず、それぞれ Source の取得座標と
-module の選択座標として扱います。
-`path` を省略した場合は1候補だけを自動選択し、複数候補なら利用者が選びます。`/install` は
-`/new` の入力欄を埋めるだけです。**リンクを開いた時点では何も作られません。**
-利用者は互換性の確認結果、使う認証情報、計画の内容を見てから自分で承認します。
+`sourcePath` is the Git subtree captured, archived, and scanned; it defaults to `.`.
+`path` is the folder of the module to add, relative to `sourcePath`. It is checked against
+the resulting Snapshot scan and ignored if the scan does not find it. Takosumi does not join or guess between these coordinates: one scopes
+Source acquisition and the other selects a module. With no `path`, exactly one candidate
+is auto-selected and multiple candidates require a user choice. `/install` only fills in
+the fields of `/new`. **Opening the link creates nothing.** The
+user sees the compatibility result, the credentials that would be used, and the plan
+before approving anything.
 
-README などに置くリンクの作り方は[追加リンクを配る](../getting-started/install-link.md)に、
-戻り先 URI の規則は [App Handoff](../reference/app-handoff.md) にあります。クエリ文字列はブラウザの
-履歴やログに残るため、リンクに秘密を入れないでください。
+How to build a link for a README or website is in
+[Share an install link](../getting-started/install-link.md), and the rules for the return URI
+are in [App Handoff](../reference/app-handoff.md). Query strings end up in browser history and
+in logs, so keep secrets out of the link.
 
-## 関連
+## Related
 
-- [実行モデル](./run-model.md)
-- [認証情報](./credentials.md)
-- [API リファレンス](../reference/api.md)
+- [Run model](./run-model.md)
+- [Credentials](./credentials.md)
+- [API reference](../reference/api.md)

@@ -5,50 +5,25 @@ const COMPLETE_BASELINE = [
   {
     path: "docs/index.md",
     content:
-      "Takosumi は first-party Terraform/OpenTofu provider を同梱しません。",
-  },
-  {
-    path: "docs/en/index.md",
-    content:
       "Takosumi does not ship a first-party Terraform/OpenTofu provider.",
   },
   {
     path: "docs/concepts/boundaries.md",
-    content:
-      "provider 側の resource は必ずしも\nTakosumi の Resource ledger には入りません。",
-  },
-  {
-    path: "docs/en/concepts/boundaries.md",
     content:
       "Provider-side objects do not\nnecessarily enter Takosumi's Resource ledger.",
   },
   {
     path: "docs/concepts/interfaces.md",
     content:
-      "provider credential、account id、native resource id、bearer token は\n渡しません。",
-  },
-  {
-    path: "docs/en/concepts/interfaces.md",
-    content:
       "The runtime does not receive provider credentials, account ids, native resource ids, or bearer\ntokens.",
   },
   {
     path: "docs/reference/repository-manifest.md",
     content:
-      "将来 metadata\nsection を追加するときは新しい `apiVersion` を定義し、未知 field は\nfail closed のままです。",
-  },
-  {
-    path: "docs/en/reference/repository-manifest.md",
-    content:
       "A future metadata\nsection requires a new `apiVersion`; unknown fields continue to fail closed.",
   },
   {
     path: "docs/reference/api.md",
-    content:
-      "Cloudflare 固有の import/deploy compatibility profile は廃止済みです。",
-  },
-  {
-    path: "docs/en/reference/api.md",
     content:
       "The Cloudflare-specific import/deploy compatibility profile is retired.",
   },
@@ -68,11 +43,6 @@ const COMPLETE_BASELINE = [
   },
   {
     path: "app-docs/index.md",
-    content:
-      "認証済み Takosumi catalog の `available` が現在の提供状態です。",
-  },
-  {
-    path: "app-docs/en/index.md",
     content:
       "The authenticated Takosumi catalog exposes the current `available` state.",
   },
@@ -100,15 +70,15 @@ test("authoritative docs reject retired Cloudflare compatibility identities and 
   }
 });
 
-test("authoritative docs require matching Japanese and English retirement claims", () => {
+test("authoritative docs require retirement claims on reference docs", () => {
   const violations = findAuthoritativeDocViolations(
-    COMPLETE_BASELINE.filter(({ path }) => path !== "docs/en/reference/api.md"),
+    COMPLETE_BASELINE.filter(({ path }) => path !== "docs/reference/api.md"),
   );
 
   expect(violations).toContainEqual(
     expect.objectContaining({
       ruleId: "missing-authoritative-doc",
-      path: "docs/en/reference/api.md",
+      path: "docs/reference/api.md",
     }),
   );
 });
@@ -146,7 +116,7 @@ test("authoritative docs reject a split Cloud GA availability contract", () => {
 test("hosted docs use the authenticated catalog instead of a hard-coded service matrix", () => {
   const violations = findAuthoritativeDocViolations(
     COMPLETE_BASELINE.map((source) =>
-      source.path === "app-docs/en/index.md"
+      source.path === "app-docs/index.md"
         ? { ...source, content: "Every service is always available." }
         : source,
     ),
@@ -155,7 +125,7 @@ test("hosted docs use the authenticated catalog instead of a hard-coded service 
   expect(violations).toContainEqual(
     expect.objectContaining({
       ruleId: "hosted-docs-catalog-authority-missing",
-      path: "app-docs/en/index.md",
+      path: "app-docs/index.md",
     }),
   );
 });

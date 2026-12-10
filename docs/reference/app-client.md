@@ -1,66 +1,70 @@
-# Takosumi App の互換条件
+# Takosumi App compatibility requirements
 
-Takosumi App は、選んだ Takosumi をホームとして、そこに導入した Web アプリを使うためのブラウザです。
-たとえば Yurucommu を開くと、投稿一覧も投稿フォームも、その接続先に導入した Yurucommu 自身が配信します。
-Takosumi App が提供するのは、その画面を表示する場所と、そこから移動する操作です。
+Takosumi App is a browser for the web apps installed on a Takosumi site. The site you choose is its home.
+When you open Yurucommu, for example, your installed Yurucommu serves the feed and the post editor.
+Takosumi App displays those pages and provides the controls for moving between them.
 
-## 利用者の操作と結果
+## What each action does
 
-| 操作 | Takosumi App の振る舞い |
+| Action | Result in Takosumi App |
 | --- | --- |
-| 初めて開く | 公式の `https://app.takosumi.com` を既定の選択肢として表示し、URL の入力なしで進めます。「別の接続先」では自分の Takosumi の HTTPS オリジンを指定できます。選択後はそのサイトの `/` を開き、必要ならそこでログインします。 |
-| ホームのアプリアイコンを押す | 開ける画面があるときは、同じプロフィールのまま App 内でその Web アプリを開きます。起動画面がないアプリでは Takosumi の管理ページを開きます。導入・設定・更新も接続先の Web 画面を使います。 |
-| 閲覧中に「戻る」を選ぶ | 今の画面の閲覧履歴を一つ戻ります。履歴が空なら、元の接続先のホームへ戻ります。「ホーム」を選べば、何ページ進んでいても直接そのホームへ戻れます。 |
-| 今いるサイトを確かめる | App 自身の操作部で現在のオリジンを確認できます。たとえば投稿画面では Yurucommu のオリジン、ログイン先に移ればログイン先のオリジンを示します。外部ブラウザや専用アプリで開くときは、利用者がその移動を選びます。 |
-| 別のアプリから戻る・接続先を再び開く | 画面が生きていれば、そのまま続きを表示します。作り直す必要がある場合は、その接続先・プロフィールで最後に正常に開いた復元可能なページを使い、該当するページがなければホームを開きます。ログインのコールバックや送信操作は再実行しません。 |
-| 接続や読み込みに失敗する | 開けなかったことを表示し、同じプロフィールで再試行する操作と、元のホームへ戻る操作を提供します。権限を失ったときは保護された内容を閉じます。 |
+| Open the App for the first time | Offer `https://app.takosumi.com` as the default choice so the person can continue without typing a URL. “Another site” accepts a self-hosted HTTPS origin. After selection, open that site’s `/` and use its sign-in flow if needed. |
+| Tap an app icon on Home | Open the authorized web screen inside the App in the same profile. For an app without a launch screen, open its Takosumi management page. Installation, settings, and updates use the connected site's web UI. |
+| Go back while browsing | Go back one entry in the current view's history. If history is empty, return to the originating site's home. Home takes the person directly there from any depth. |
+| Check which site is open | Show the current origin in the App's own controls. On the feed this is Yurucommu's origin. On a sign-in page it is the sign-in site's origin. Opening an external browser or dedicated app is a user choice. |
+| Return from another app or reopen a connection | Keep the current page if the view is still alive. If the view must be recreated, restore the last successfully opened, resumable page for that connection and profile, falling back to its home. Never replay a sign-in callback or form submission. |
+| Encounter a connection or page-load failure | Show that the page could not open. Offer retry in the same profile and a way home. Close protected content when access is revoked. |
 
-スマホのジェスチャー、デスクトップのウィンドウやメニューなど、操作の置き場所は OS に合わせられます。
-接続先がホームのデザインや URL 構成を変えても、通常の Web リンクとログインで利用できます。
-以下はこの体験を成立させるための条件です。各 OS の対応状況は別途検証します。
+Gestures on phones and menus or windows on desktops can place these controls differently.
+A connected site can change its home design and routes and still work through ordinary web links and sign-in.
+The requirements below specify this experience. Support on each OS is verified separately.
 
-## 接続先が実装する最小 API
+## Minimum API for a connected site
 
-ホーム、ログイン、導入、管理の各画面は接続先が配信します。公式サイトを選んだときだけ公式の画面を使います。
-自前の接続先ではロゴ、文言、レイアウト、ページのパスを変えられます。Web ホームの入口は選択したオリジンの `/` です。
-以下はそのサイトを Takosumi App の接続先として実装するための HTTP 契約です。
+The selected site serves its own home, sign-in, installation, and management pages. Choosing the official site opens the official UI.
+A self-hosted site can change the branding, text, layout, and page routes. Its web home starts at `/` on the selected origin.
+The following HTTP contract lets a site serve as a Takosumi App connection.
 
-| 読み取り | 必須の応答と意味 |
+| Read | Required response and meaning |
 | --- | --- |
-| `GET /.well-known/takosumi` | ログイン前に 200 JSON を返します。`product` は `takosumi`、`api_versions` は `takosumi.dev/v1alpha1` を含み、`apiBaseUrl` と `endpoints.api` はどちらも選択したオリジンの `/api/v1` を指します。 |
-| `GET /api/v1/capabilities` | discovery の `endpoints.capabilities` が指す公開文書です。`apiVersion` は上記バージョンで、`adapters` と `extensions` は提供中の機能を表します。 |
-| `GET /api/v1/apps` | 本人が所有者またはメンバーであるアプリを `apps` 配列で返します。空でも正常です。各項目には `capsuleId`、`state`、`primaryAction` と、認可済みの `screens`（`interfaceId` と `url`）が入ります。`incomplete` は取得できなかった補助情報を示します。`nextCursor` があれば続きがあります。 |
-| `GET /api/v1/capsules/{capsuleId}/app` | 詳細は `app.state`、`app.primaryAction`、`app.screens` を返します。特定の画面を開き直すときは、現在の応答の `screens[].interfaceId` と `url` を使います。一致する画面が消えたら保存済み URL では起動しません。 |
+| `GET /.well-known/takosumi` | Before sign-in, return HTTP 200 and JSON with `product` set to `takosumi` and `takosumi.dev/v1alpha1` in `api_versions`. Both `apiBaseUrl` and `endpoints.api` point to `/api/v1` on the selected origin. |
+| `GET /api/v1/capabilities` | Publish the document identified by discovery’s `endpoints.capabilities`. It has the above `apiVersion` and advertises available features in `adapters` and `extensions`. |
+| `GET /api/v1/apps` | Return apps the signed-in person owns or belongs to in the `apps` array. An empty array is valid. Each app includes `capsuleId`, `state`, `primaryAction`, and the authorized `screens` with `interfaceId` and `url`. Use `incomplete` to mark unavailable supplemental data. A `nextCursor` indicates another page. |
+| `GET /api/v1/capsules/{capsuleId}/app` | Return `app.state`, `app.primaryAction`, and `app.screens`. To reopen a specific screen, use its `screens[].interfaceId` and `url` from the current response. If the matching screen is gone, do not launch a saved URL. |
 
-公開の discovery は接続先の識別に使います。本人のアプリを読む際は、その接続先が本人を認証し、リクエストごとに認可します。
-別の接続先や公式サイトのセッションへの切替で失敗を補いません。ログインの画面と経路は接続先が決めます。
-Hosted 固有のセッション API、Store、Runner、ネイティブ用の `oidcClientId` は任意です。
-discovery の `endpoints.openapi` は運用者用の API 文書を指し、App はこの文書へのアクセスを要求しません。
-通常のページ表示にこれらの API の一括照会は不要です。応答全体と任意機能は [API リファレンス](./api.md#エンドポイントの探索)に従います。
+Public discovery identifies the site. For personal app reads, the site authenticates the person and authorizes each request.
+Never switch to an official or other site's session to recover from failure. The selected site owns the sign-in UI and routes.
+Hosted-specific session APIs, the Store, a Runner, and a native `oidcClientId` are optional for this browsing experience.
+Discovery’s `endpoints.openapi` points to the operator's API document. The App does not require access to that document.
+Rendering an ordinary web page does not require polling all these APIs. See the [API reference](./api.md#discovery) for the full response schemas and optional features.
 
-## 必須の動作
+## Required behavior
 
-| 項目 | 最低条件 |
+| Area | Minimum requirement |
 | --- | --- |
-| 接続と移動 | 利用者が選んだ HTTPS の接続先を開き、接続先とプロフィールを選び直せるようにします。開いているサイトは Web ページとは別のアプリ操作部で確認でき、選んだ接続先のホームへ戻れます。 |
-| 認証と保存状態 | 接続先の通常の Web ログインを使います。同じ接続先を複数のプロフィールで使う場合も、Cookie と Web の保存状態をプロフィールごとに分離します。各プロフィール内は Web のオリジンや Cookie の規則に従います。 |
-| アプリを開く | Takosumi が現在の利用者に許可した画面を使います。起動できない場合は理由を表示し、ホームへ戻る操作を提供します。接続先の管理操作と、起動したアプリ内のアクセス権は、それぞれのサービスで判定します。 |
-| 端末との連携 | ファイル、カメラ、マイクなどは Web と OS の権限に従います。Web から呼べる Takosumi 固有の端末操作は、機能ごとに定義した範囲と利用者が選んだ操作に限定します。資格情報は元の Web セッションで扱います。 |
+| Connections and navigation | Open the HTTPS site the person selected and let them switch sites and profiles. Show the current site in the App's own controls, separate from the page, and provide a way back to the selected site's home. |
+| Sign-in and storage | Use the site's regular web sign-in. Keep cookies and web storage separate between profiles, including profiles connected to the same site. Inside each profile, follow the browser's origin and cookie rules. |
+| Opening an app | Use a screen Takosumi currently authorizes the person to open. If it cannot open, show the reason and provide a way back home. The Takosumi site authorizes management actions, and the opened app authorizes access to its own features. |
+| Device access | Follow web and OS permissions for files, cameras, microphones, and similar capabilities. Limit Takosumi-specific device actions to the scope of each operation the person chooses to invoke. Keep credentials in their original web session. |
 
-利用者が開く画面を提供するアプリは [ホームにアプリを出す](../getting-started/home-launcher.md) の
-`interface.ui.surface` と `ui.open` を使います。画面を提供しないアプリも、通常の管理ページで管理できます。
+Apps that offer a screen use `interface.ui.surface` and `ui.open`, as described in
+[Show your app on the home screen](../getting-started/home-launcher.md). Apps without a screen remain
+accessible from their management page.
 
-## 任意の連携
+## Optional integrations
 
-端末との追加連携は機能ごとに対応バージョンを確認します。未対応や未知のバージョンでも通常の Web 利用を続けます。
-対応を示す情報は機能の表示に使います。実行時の認可と端末側の確認は、その操作を受けた時点で行います。
+Check the supported version of each optional device integration. Regular web use continues when a
+feature is absent or its version is unknown. Use the capability signal to decide what to show.
+The receiving side checks authorization and device permissions when people invoke the operation.
 
-### ホーム画面のショートカット
+### Home Screen shortcuts
 
-対応クライアントは、元の接続先・プロフィールと、アプリおよび画面の識別子を使います。
+A supporting client uses the original connection and profile together with the app and screen IDs.
 
-1. 追加を受け付けるのは、接続先自身の対象アプリ画面で利用者が選んだときです。端末の追加手順に従って確認します。
-2. アイコンを押すたびに元の接続先にアクセスし、現在の権限で指定した画面の HTTPS URL を取得します。
-3. アプリや画面が消えた場合、または利用権限を失った場合は起動を止め、ホームに戻れるようにします。
+1. Accept an add request when the person chooses it on the matching app page of the connected site.
+   Follow the device's confirmation flow.
+2. On every tap, ask that same site for the current HTTPS URL of the requested screen with the
+   profile's current access.
+3. If the app or screen is gone or access has been revoked, stop the launch and offer a way home.
 
-専用ネイティブアプリも提供する場合は [`clients` 宣言](../getting-started/home-launcher.md#スマホの専用アプリを宣言する)を使います。
+If your screen also has a dedicated native app, see the [`clients` declaration](../getting-started/home-launcher.md#declare-your-phone-app).

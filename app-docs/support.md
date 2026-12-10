@@ -1,44 +1,48 @@
-# Takosumi サポート
+# Takosumi support
 
-Takosumi hosted service の問い合わせ窓口と、連絡の前に確認する内容です。
+How to reach the Takosumi hosted service support channel and what to
+include in a request.
 
-## 公式窓口
+## Official channel
 
-Takosumi hosted service の公式サポート窓口は
-[support@takos.jp](mailto:support@takos.jp) です。電話、チャット、
-SNSのDMは公式受付として扱いません。
+The official Takosumi hosted service support channel is
+[support@takos.jp](mailto:support@takos.jp). Phone, chat, and social
+media direct messages are not official support channels.
 
-サービス全体の障害や計画メンテナンスは
-[status.takosumi.com](https://status.takosumi.com/) で確認できます。
+Check [status.takosumi.com](https://status.takosumi.com/) for broad incidents
+and planned maintenance.
 
-## 対応できる内容
+## What we support
 
-- サインイン、Workspace、Dashboard、Runの不具合
-- Takosumi hosted service のリソースと hosted service URL
-- 使用量、請求、支払い方法、重複または誤った請求の調査
-- データexport、アカウント削除、privacyに関する依頼
-- セキュリティ上の問題
+- Sign-in, Workspace, Dashboard, and Run failures
+- Takosumi hosted service resources and hosted-service URLs
+- Usage, billing, payment methods, and incorrect or duplicate charges
+- Data export, account deletion, and privacy requests
+- Security concerns
 
-自分のProvider Connectionで接続した外部providerの契約、請求、quota、
-provider側障害は、そのproviderのサポート対象です。顧客独自のResource定義や
-アプリコードの開発代行は通常サポートに含みません。
+Contracts, billing, quotas, and outages for an external provider connected
+through your own Provider Connection belong to that provider. General
+development of customer-specific Resource definitions or application code is
+not included in standard support.
 
-## 問い合わせに含めるもの
+## What to include
 
-- Takosumiアカウントのメールアドレス
-- Workspace IDと、分かる場合はResource、Capsule、Run ID
-- 発生日時とタイムゾーン
-- 期待した動作と実際の動作
-- 画面に表示されたrequest IDまたはerror code
+- The email address of the Takosumi account
+- Workspace ID and, when available, Resource, Capsule, or Run ID
+- Time of the event and timezone
+- Expected and actual behavior
+- A request ID or error code shown by the product
 
-API key、provider token、秘密鍵、カード番号、cookie、providerのstate exportは
-送らないでください。必要な調査情報は、secretを除いて追加で案内します。
+Do not send API keys, provider tokens, private keys, card numbers, cookies, or
+raw provider state exports. We will ask for additional non-secret evidence
+when needed.
 
-## 応答目標
+## Response targets
 
-通常の問い合わせは2営業日以内、productionのサインイン・請求・データexport
-障害は1営業日以内に受付を確認します。営業日は日本の祝日を除く月曜日から
-金曜日、JST 09:00–18:00です。詳細は[SLA](./sla.md)を参照してください。
+We acknowledge general requests within two business days and production
+sign-in, billing, or data-export incidents within one business day. Business
+hours are Monday through Friday, 09:00–18:00 JST, excluding Japanese public
+holidays. See the [SLA](./sla.md) for details.
 
-受付確認は解決の約束ではありません。緊急障害は影響と安全性を優先して調査し、
-広範な影響がある場合はstatus pageで案内します。
+Acknowledgement is not a fixed resolution-time promise. We prioritize impact
+and safety, and publish broad incidents on the status page.

@@ -1,23 +1,23 @@
-# リソースとプロバイダー
+# Resources and providers
 
-Takosumi hosted service で使う cloud resource は、Git repository の OpenTofu module が宣言し、
-選択した provider が作成します。Takosumi は provider を置き換えず、Run と state の境界を
-提供します。
+A Git repository's OpenTofu module declares the cloud resources used with
+the Takosumi hosted service. The selected provider creates them. Takosumi supplies the Run
+and state boundary; it does not replace the provider.
 
-## どの provider を使えるか
+## Provider choices
 
-module の `required_providers` が選択の正本 (正とする情報) です。例えば次の経路を同じ Workspace で
-利用できます。
+The module's `required_providers` is authoritative. A Workspace can use:
 
-- 自分の Cloudflare、AWS、Google Cloud、GitHub その他の cloud account
-- self-host または third-party provider endpoint
-- Takoserver（`takoform.com/v1`、対応 provider `takos-inc/edge` `1.0.1`・`takos-inc/takoform` `1.0.1`）
+- a user's Cloudflare, AWS, Google Cloud, GitHub, or other cloud account;
+- a self-hosted or third-party provider endpoint; or
+- Takoserver (`takoform.com/v1`, supporting `takos-inc/edge` `1.0.1` and `takos-inc/takoform` `1.0.1`).
 
-Takosumi hosted service は provider 名から account、region、secret、価格を推測しません。
-Connection を作り、module の provider requirement へ Binding します。credential は Run の
-間だけ runner の中に実体として用意され、plan 表示、Output、Interface、ログへ書きません。
+The Takosumi hosted service does not infer accounts, regions, secrets, or prices from a
+provider name. Create a Connection and bind it to the module's provider
+requirement. Credentials are materialized only inside the runner for the Run;
+they are not written to plan displays, outputs, Interfaces, or logs.
 
-## ライフサイクル
+## Lifecycle
 
 ```text
 repository commit
@@ -27,48 +27,52 @@ repository commit
   → versioned state and Output
 ```
 
-更新と削除も同じ graph で行います。Dashboard の別操作や data endpoint から同じ object を
-作り直しません。provider が失敗した場合は Run に診断を残し、別 backend へ勝手に迂回せず
-fail closed します。
+Updates and deletion use the same graph. A Dashboard action or data endpoint
+does not create a second copy of the object. If a provider fails, the Run keeps
+the diagnostic and fails closed instead of silently choosing another backend.
 
 ## Takosumi catalog
 
-認証済み Takosumi catalog（hosted service owner が提供する外部 surface）は、現在の Workspace で
-利用できる hosted service、価格、protocol、availability を返します。catalog は discovery と
-表示のための情報で、OpenTofu state や provider graph の authority ではありません。
-Takosumi OSS platform worker は legacy `/v1/cloud/catalog` を mount せず、
-`/api/v1/cloud/catalog` という新しい alias も定義しません。実際の catalog endpoint は
-hosted service owner の契約から取得してください。
+The authenticated Takosumi catalog, provided by the hosted-service owner as an
+external surface, reports hosted services, prices, protocols, and availability
+for the current Workspace. The catalog is for discovery and presentation. It is
+not the authority for OpenTofu state or the provider graph. The Takosumi OSS
+platform worker does not mount the legacy `/v1/cloud/catalog` path and does not
+define an `/api/v1/cloud/catalog` alias; obtain the actual catalog endpoint from
+the hosted-service owner's contract.
 
-次は別々に判定されます。
+These facts are checked independently:
 
-- provider / protocol が公開済みか
-- hosted-service backend と容量が構成済みか
-- commercial offering が有効か
-- Workspace の credit、quota、permission が足りるか
+- the provider or protocol is released;
+- the hosted-service backend and capacity are configured;
+- the commercial offering is enabled; and
+- the Workspace has enough credit, quota, and permission.
 
-いずれかが欠ける場合は、provider や billing backend を呼ぶ前に停止します。
+If any check fails, execution stops before a provider or billing backend call.
 
-## Output と Interface
+## Outputs and Interfaces
 
-provider が返した typed Output は Run と state に記録されます。アプリが利用する接続情報は
-generic Interface として projection できます。
+Typed provider outputs are recorded with the Run and state. Connection
+information used by an app can be projected into a generic Interface.
 
-Interface は endpoint や protocol document を表し、InterfaceBinding は誰が利用できるかを
-表します。bearer token、private key、provider credential を public Output や Interface
-document に入れません。表示された endpoint を利用し、hostname を推測しないでください。
+An Interface describes an endpoint or protocol document. InterfaceBinding
+decides who may use it. Do not put bearer tokens, private keys, or provider
+credentials in public outputs or Interface documents. Use the returned
+endpoint instead of guessing a hostname.
 
-## Takoform の提供状態
+## Takoform availability
 
-Takoform は portable contract と OpenTofu/Terraform provider（`takos-inc/edge` `1.0.1`・`takos-inc/takoform` `1.0.1`）を所有します。`app.takosumi.com` の無料枠ローンチでは Takoserver（`takoform.com/v1`）を Direct Login で接続できます。未公開 candidate Form は catalog に available として出さず、公開済みの exact contract、production adapter、staging evidence がそろった後にだけ利用可能になります。
+Takoform owns the portable contract and OpenTofu/Terraform providers (`takos-inc/edge` `1.0.1` and `takos-inc/takoform` `1.0.1`). During the free-tier launch, `app.takosumi.com` connects to Takoserver (`takoform.com/v1`) via Direct Login. An unpublished candidate is never marked available in the catalog: availability requires an exact released contract, production adapter, and staging evidence.
 
-VM のような未対応 compute family は、対応済みと推測しません。現在の truth は hard-coded
-resource list ではなく認証済み catalog です。
+Unsupported compute families such as VMs are not inferred. The authenticated
+catalog, rather than a hard-coded resource list, is the current truth.
 
-## 課金と削除
+## Billing and deletion
 
-有料 operation は実行前に quote、credit、spend limit を確認します。使用量は発生元
-Workspace と支払い owner に紐づきます。価格は [Pricing](./pricing.md) を参照してください。
+Paid operations check the quote, credit, and spend limit before execution.
+Usage records both the source Workspace and the paying owner. See
+[Pricing](./pricing.md).
 
-既存 object の削除は、作成に使った provider graph から行います。残高不足を理由に cleanup
-を不可能にせず、曖昧な backend outcome は成功扱いしません。
+Delete existing objects through the same provider graph that created them.
+Insufficient credit must not make cleanup impossible, and an ambiguous backend
+outcome is never reported as success.

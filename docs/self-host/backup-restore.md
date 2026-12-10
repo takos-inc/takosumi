@@ -1,34 +1,33 @@
-# バックアップと復旧
+# Backup and recovery
 
-復旧できるよう、データベース、暗号・署名鍵、実際に使う artifact/source/state store、
-配置情報を一組として保全します。
+Preserve the database, encryption and signing keys, the artifact/source/state stores you
+actually use, and deployment records together.
 
-Bun/PostgreSQL の参照 Docker Compose は PostgreSQL、Caddy と `takosumi-runtime` volume を
-永続化します。control / pre-destroy export は `TAKOSUMI_BACKUP_ARTIFACTS_DIR`
-(既定 `/var/lib/takosumi/backups`) に保存します。directory は実行ユーザー所有の 0700、
-file は 0600 で、bundle は既存の secret-store の鍵で暗号化して（sealed）保存します。public artifact
-manifest だけは平文です。保存名は、中身を表さない参照名（opaque ref）の SHA-256 hex に `.artifact` を付けたものです。
-runner は同梱されません。独自の runner/state/artifact store の保存先も backup 対象に加えます。
+The reference Bun/PostgreSQL Compose persists PostgreSQL, Caddy and `takosumi-runtime`
+volumes. Control and pre-destroy exports use `TAKOSUMI_BACKUP_ARTIFACTS_DIR`
+(default `/var/lib/takosumi/backups`), with owner-only 0700 directories and 0600 files.
+Bundles use the existing secret-store encryption key; only public artifact manifests
+stay plain. Filenames are the SHA-256 hex of the opaque ref followed by `.artifact`.
+No runner is bundled. Include the actual durable paths of any custom runner/state/artifact
+store in the backup as well.
 
-`TAKOSUMI_BACKUP_ARTIFACTS_DIR` は destroy 前の export を保存するために事実上必須です。
-参照 Docker Compose は既定値を渡しますが、Docker Compose を使わずに起動する場合も永続化した保存先を
-明示してください。未設定だと export は `skipped` (`backups_unavailable`) と記録され、
-export が無いまま destroy に進みます。
+Treat `TAKOSUMI_BACKUP_ARTIFACTS_DIR` as required to preserve exports before destroy.
+The reference Compose supplies a default; when starting without Compose, explicitly
+configure a durable directory too. If unset, export is recorded as `skipped`
+(`backups_unavailable`) and destroy proceeds without an export.
 
 ## PostgreSQL Compose
 
-Accounts と control plane の schema は同じ PostgreSQL database
-`takosumi_accounts` にあります。以下の例は `deploy/node-postgres` から追加の `-p` / `-f`
-なしで起動した既存の default Docker Compose project を対象にします。別 project や Docker Compose file で
-起動した場合は、その起動時と同じ project/file 引数を全操作に使ってください。backup は checkout
-の外に保存します。
+Accounts and control-plane schemas share the `takosumi_accounts` PostgreSQL database. The
+commands below target the existing default Compose project started from `deploy/node-postgres`
+without extra `-p` or `-f` arguments. If it was started with a named project or extra Compose
+files, pass those exact arguments on every operation. Keep the backup outside the checkout.
 
-このページのコマンドは、失敗したらそこで止まるよう `set -euo pipefail` で始まります。対話中の
-shell で失敗すると、その shell が閉じます。先に `bash` で新しい shell を開いてから貼り付けます。
-`accounts` を止めている間にコマンドが失敗した場合は、`accounts` を起動し直してから終わります。
-Ctrl-C で中断したり terminal を閉じたりした場合は起動し直さないので、自分で `docker compose up -d --wait accounts` を実行
-します。失敗したときに残った `$backup_file` は確かめていないファイルです。
-`/var/backups` に書き込むには、その場所への書き込み権限が要ります。
+The commands on this page start with `set -euo pipefail` so they stop at the first failure.
+A failure in your interactive shell closes that shell, so open a new one with `bash` before
+pasting. If a command fails while `accounts` is stopped, the block starts `accounts` again before it
+ends. An interruption with Ctrl-C, or closing the terminal, does not, so run `docker compose up -d --wait accounts`
+yourself. A `$backup_file` left by a failure has not been verified. Writing to `/var/backups` needs write permission there.
 
 ```bash
 cd deploy/node-postgres
@@ -49,10 +48,9 @@ compose up -d --wait accounts
 echo "$backup_file"
 ```
 
-ローカル smoke-test project を backup する場合、default Docker Compose の上記コマンドは使いません。
-初回起動と同じ shell / project / override 変数（`local_project` と `local_dir` は
-[ローカルで安全に起動して確認する](./bun-postgres.md#ローカルで安全に起動して確認する)で設定したもの）を使い、
-次を実行します。
+For a local smoke-test project, do not use the default Compose commands above. In the same
+shell as the local startup, keep its project and override variables (`local_project` and
+`local_dir` are the ones set in [Local loopback check](./bun-postgres.md#local-loopback-check)) and run:
 
 ```bash
 set -euo pipefail
@@ -73,31 +71,32 @@ local_compose up -d --wait accounts
 echo "$backup_file"
 ```
 
-バックアップと別の operator secret store に、`POSTGRES_PASSWORD`、
-`TAKOSUMI_SECRET_STORE_PASSPHRASE`、`TAKOSUMI_ACCOUNT_SESSION_HASH_SALT`、
-`TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK`、`TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET`、
-`TAKOSUMI_DEPLOY_CONTROL_TOKEN` と、上流の ID プロバイダを設定していれば
-`TAKOSUMI_ACCOUNTS_SUBJECT_SECRET` とその client secret を保管します。
-`TAKOSUMI_SECRET_STORE_PASSPHRASE` は、PostgreSQL に保存する接続（ProviderConnection）の
-認証情報と OpenTofu の state、export を封印する鍵です。値を変えたり失ったりすると、それまでに
-封印したものはすべて読めなくなります。署名鍵を失うと既存の token を検証できなくなり、
-`TAKOSUMI_ACCOUNTS_SUBJECT_SECRET` が変わると、まだアカウントと結び付いていない上流の
-サインインに、元とは別のアカウントが作られます。すでに結び付いたものは、保存済みの
-アカウントのまま使えます。
-設定、Git commit、image digest、migration head も記録します。Caddy volume の証明書状態は
-再発行できますが、バックアップすれば ACME 再取得を避けられます。
+In a separate operator secret store, preserve `POSTGRES_PASSWORD`,
+`TAKOSUMI_SECRET_STORE_PASSPHRASE`, `TAKOSUMI_ACCOUNT_SESSION_HASH_SALT`,
+`TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK`, `TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET`,
+`TAKOSUMI_DEPLOY_CONTROL_TOKEN`, and, if you configured an upstream identity provider,
+`TAKOSUMI_ACCOUNTS_SUBJECT_SECRET` and its client secret. `TAKOSUMI_SECRET_STORE_PASSPHRASE`
+seals the connection (ProviderConnection) credentials and OpenTofu state stored in PostgreSQL,
+and the exports. Changing or losing it makes everything sealed before unreadable. Losing the
+signing key prevents existing tokens from being verified, and a changed
+`TAKOSUMI_ACCOUNTS_SUBJECT_SECRET` gives new accounts to upstream sign-ins that are not yet
+linked to an account. Identities already linked keep their stored account.
+Record the configuration, Git commit, image digest, and migration head.
+Caddy certificate state can be reissued, though backing up its volumes avoids another ACME
+issuance.
 
-復旧演習は別の Docker Compose project にある空の database で行います。project 名が専用の新しい
-volume を作るため、元の database に触れません。`--clean` は使わず、既存 checkout の `.env` を
-読み込んで同じ image / migration を使います。復旧中は Caddy を起動しません。確認対象は health と
-匿名 dashboard shell です。認証済みの記録を読む場合は restore-specific provider/client 設定が要ります。
-復旧 block は先の backup と同じ shell で実行し、`backup_file` 変数にその archive path が入っている
-状態にします。別 shell なら block の前に `backup_file` を実際の archive path に設定します。
+Rehearse restoration against an empty database in a separate Compose project. Its dedicated
+project name creates a new volume, leaving the original database untouched. Do not use
+`--clean`. Reuse the checkout's `.env` and image/migrations; do not start Caddy during the
+restore check. This checks health and the anonymous dashboard shell. Authenticated record
+reads require restore-specific provider/client configuration.
+Run the restore block in the same shell as the backup so `backup_file` still points to that
+archive. In a new shell, set `backup_file` to the actual archive path first.
 
 ```bash
 set -euo pipefail
 [ "$(basename "$PWD")" = node-postgres ] || cd deploy/node-postgres
-# In a new shell, point this at the exact custom-format archive created above.
+# In a new shell, set this to the exact custom-format archive created above.
 # backup_file=/path/to/verified-backup.dump
 restore_project="takosumi-restore-check-$(date +%s)-$$"
 restore_dir="$(mktemp -d)"
@@ -123,40 +122,42 @@ restore_compose up -d --wait accounts
 curl -fsS http://localhost:26402/healthz
 ```
 
-Docker Compose v2 の `up --wait` が必要です。明示した `-f` は `docker-compose.override.yml` を自動で
-読み込みません。必要な upstream secret mapping は restore 用の一時 override に個別に追加し、
-operator override 全体は読み込まないでください。通常 override は追加の host port を公開する場合があります。
-restore project の issuer、upstream provider descriptor の `redirectUri`、client JSON の
-`redirectUris`、passkey origin を必要に応じ `localhost:26402` にそろえ、IdP callback と secret mapping
-も用意します。`TAKOSUMI_ACCOUNTS_CLIENTS` がある場合、singular `TAKOSUMI_ACCOUNTS_REDIRECT_URIS` は
-無視されます。restore-specific 認証設定がなければ health と未認証 dashboard 表示までを確認し、
-sign-in 成功を前提にしません。migration と health check の成功後、未認証 dashboard が表示されることを
-確認します。sign-in を追加検証する場合は temporary override に restore 用の provider descriptor/client
-JSON、secret mapping を追加し、`restore_compose up -d --wait accounts` で反映してから試します。
-認証済み記録を読む場合もこの追加設定を用意してから行います。
-restore-specific 認証設定を用意した場合はサインイン、既存 Accounts / Workspace / Run 記録、
-ProviderConnection の復号も確認します。標準の配布に runner は含まれず、Git source、plan artifact、
-provider 側の実リソースはこの PostgreSQL backup から復元されません。`takosumi-runtime` volume には
-destroy 前の export が入ります。database の復旧には要りませんが、export を残したい場合は volume も
-別に保全します。この export を取り込む仕組みはありません。custom composition の実際の永続化された
-store は個別に保全と復旧をします。
+Docker Compose v2 with `up --wait` is required. Explicit `-f` files disable automatic loading
+of `docker-compose.override.yml`. Add required upstream secret mappings individually to the
+temporary restore override; do not include the entire operator override, which may publish
+extra host ports. Set the restore project's issuer, provider descriptor `redirectUri`, client
+JSON `redirectUris`, and passkey origin to `localhost:26402` as appropriate, and update the
+IdP callback and secret mapping too. If `TAKOSUMI_ACCOUNTS_CLIENTS` is set, singular
+`TAKOSUMI_ACCOUNTS_REDIRECT_URIS` is ignored. Without this restore-specific authentication
+configuration, verify health and that the unauthenticated dashboard loads; do not assume
+sign-in will succeed. For an additional sign-in check, add the restore-specific provider
+descriptor/client JSON and secret mapping to the temporary override, then apply it with
+`restore_compose up -d --wait accounts`. Inspect authenticated records only after that setup.
+With restore-specific authentication configured, also verify sign-in, existing Accounts /
+Workspace / Run records, and ProviderConnection decryption. The stock distribution has no
+runner, and this PostgreSQL backup does not restore Git sources, plan artifacts, or
+provider-owned infrastructure. The `takosumi-runtime` volume holds the exports taken before
+destroy. The database restore does not need it, but keep the volume too if you want those
+exports; nothing imports them back. Back up and restore any custom composition's actual
+durable stores separately.
 
-確認がすべて終わったら、専用 project の container と volume を確認してから片付けます。元の
-deployment project や volume は対象にしません。`restore_compose` と `restore_dir` は復旧 block を
-実行した shell にしかないため、同じ shell で次を実行します。
+When every check is done, inspect the dedicated project containers and volume before removing
+them. Do not target the original deployment project or its volume. `restore_compose` and
+`restore_dir` exist only in the shell that ran the restore block, so run this in that shell:
 
 ```bash
 restore_compose down -v
 rm -rf "$restore_dir"
 ```
 
-Workspace export は DB 全体、artifact store、鍵の backup の代わりにはなりません。
-参照 Docker Compose は file backup store を配線します。uninstall の 7 日 grace 中は Capsule backup
-API で export でき、期限後の finalizer も destroy 前に export を試みます。適用済み state を含める
-独自 runner 構成では、その sealed state store の `backupStateObjectReader` を host から明示的に
-接続します。読み取り口や state object が無い場合は export 失敗として記録されますが、
-[削除の予約](../concepts/scheduled-uninstall.md)のとおり、書き出しに失敗しても削除は止まりません。volume と鍵は別に保全します。
+Workspace export does not replace whole-database, artifact-store, and key backups.
+The reference Compose wires a file backup store. Owners can use the Capsule backup API
+during the seven-day uninstall grace period; the finalizer also attempts an export before
+destroy after the deadline. Custom runner compositions must explicitly supply a
+`backupStateObjectReader` for their exact sealed state store. Missing readers or state
+objects are recorded as export failures, and, as [Scheduled deletion](../concepts/scheduled-uninstall.md)
+describes, a failed export does not stop the deletion. Preserve the volume and keys separately.
 
-Cloudflare 構成は [災害復旧](https://github.com/takos-inc/takosumi/blob/main/docs/operations/disaster-recovery.md) と
-[backup/restore 演習](https://github.com/takos-inc/takosumi/blob/main/docs/operations/backup-restore-drills.md)を参照してください。
-秘密値と raw backup は public repository、PR、運用ログに保存しません。
+For Cloudflare, use the [disaster recovery](https://github.com/takos-inc/takosumi/blob/main/docs/operations/disaster-recovery.md) and
+[backup/restore drills](https://github.com/takos-inc/takosumi/blob/main/docs/operations/backup-restore-drills.md) runbooks. Keep secret values and raw backups
+out of public repositories, PRs, and logs.

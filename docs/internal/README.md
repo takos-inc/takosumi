@@ -16,43 +16,43 @@ Use these locations for the corresponding kind of material:
 ```text
 docs/                 published product/API docs
 docs/internal/        current contract, conformance, and historical decisions
-docs/operations/       operator procedures and migration runbooks
-app-docs/              hosted Takosumi hosted service service documentation
+docs/operations/      operator procedures and migration runbooks
+app-docs/             hosted service documentation
 ```
 
 Internal navigation:
 
-- [Private identity reconciliation](./control-identity-reconciliation.md) —
+- [Private identity reconciliation](./control-identity-reconciliation.md):
   Control context custody and Accounts consent; external owner qualification
   remains separate.
-- [Private owner-operation admission](./owner-operation-admission.md) —
-  route-less operation reader, retained evidence and unconfigured recovery
+- [Private owner-operation admission](./owner-operation-admission.md):
+  route-less operation reader, retained evidence, and unconfigured recovery
   review authority; actual private graph qualification remains separate.
-- [Product Goal](./product-goal.md) — active destination and measurable
+- [Product Goal](./product-goal.md): active destination and measurable
   definition of done; not a contract or roadmap/backlog.
-- [Core Spec](./core-spec.md) — current OSS contract and ownership authority.
-- [Core Conformance](./core-conformance.md) — evidence against Core Spec.
-- [Workspace management quiescence](./workspace-management-quiescence.md) —
+- [Core Spec](./core-spec.md): current OSS contract and ownership authority.
+- [Core Conformance](./core-conformance.md): evidence against Core Spec.
+- [Workspace management quiescence](./workspace-management-quiescence.md):
   private admission/settlement implementation design; not an available transfer API.
-- [Generalization audit](./generalization-audit.md) — allowed specialization
+- [Generalization audit](./generalization-audit.md): allowed specialization
   and boundary checks.
-- [AI Gateway boundary](./ai-gateway.md) — generic OSS extension seam; hosted
+- [AI Gateway boundary](./ai-gateway.md): generic OSS extension seam; hosted
   behavior belongs to Takosumi hosted service.
-- [Runtime lifecycle invariants](./runtime-lifecycle.md) — alarm re-arm budgets,
+- [Runtime lifecycle invariants](./runtime-lifecycle.md): alarm re-arm budgets,
   repair sweeps, edge path gates, and the run deadline hierarchy.
-- [Runner mutation detachment](./runner-mutation-detachment-design.md) — design
+- [Runner mutation detachment](./runner-mutation-detachment-design.md): design
   memo only (not implemented) for keeping a mutation's state when its caller is
   lost.
-- [auth.takos.jp shared hosted sign-in](./auth-takos-jp-design.md) — reviewed
+- [auth.takos.jp shared hosted sign-in](./auth-takos-jp-design.md): reviewed
   Accounts/OIDC design baseline, including client registration, email-assisted
-  identity linking and protected migration. The optional implementation contract
+  identity linking, and protected migration. The optional implementation contract
   below and operator runbooks distinguish source behavior from deployment.
-- [Canonical account groups and context continuation](./account-group-context-continuation-design.md) —
+- [Canonical account groups and context continuation](./account-group-context-continuation-design.md):
   unadopted follow-up design for complete group/context custody; current main,
-  the pending v1 candidate and proposed v2 are separate.
-- [Optional shared-account OIDC](./shared-account-oidc.md) — implementation
+  the pending v1 candidate, and proposed v2 are separate.
+- [Optional shared-account OIDC](./shared-account-oidc.md): implementation
   contract for registered shared clients, current canonical Control membership,
-  operation-bound merge proof and protected migration; deployment is separate.
+  operation-bound merge proof, and protected migration; deployment is separate.
 
 The public build excludes `internal/**/*.md` and `operations/**/*.md`. When a
 contract becomes user-facing, copy only the stable external behavior into
@@ -60,9 +60,9 @@ contract becomes user-facing, copy only the stable external behavior into
 evidence files, or closed Cloud implementation details.
 
 Promotion checklist: keep only stable external behavior, remove private paths,
-credentials, evidence references, and closed implementation details, update any
-English counterpart, and run the docs-boundary and docs-build checks before
-moving material into a published surface.
+credentials, evidence references, and closed implementation details, and run
+the docs-boundary and docs-build checks before moving material into a published
+surface.
 
 Current authority order for this product is:
 

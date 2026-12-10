@@ -25,35 +25,12 @@ const REQUIRED_PUBLIC_DOCS = [
   "docs/reference/operator-control-mcp.md",
   "docs/reference/app-handoff.md",
   "docs/reference/glossary.md",
-  "docs/en/index.md",
-  "docs/en/getting-started/quickstart.md",
-  "docs/en/concepts/index.md",
-  "docs/en/concepts/sources.md",
-  "docs/en/concepts/run-model.md",
-  "docs/en/concepts/state-and-outputs.md",
-  "docs/en/concepts/credentials.md",
-  "docs/en/concepts/resources.md",
-  "docs/en/concepts/interfaces.md",
-  "docs/en/concepts/usage-and-billing.md",
-  "docs/en/concepts/self-host.md",
-  "docs/en/concepts/boundaries.md",
-  "docs/en/reference/api.md",
-  "docs/en/reference/cli.md",
-  "docs/en/reference/operator-control-mcp.md",
-  "docs/en/reference/app-handoff.md",
-  "docs/en/reference/glossary.md",
   "app-docs/index.md",
   "app-docs/resources.md",
   "app-docs/endpoints.md",
   "app-docs/pricing.md",
-  "app-docs/en/index.md",
-  "app-docs/en/resources.md",
-  "app-docs/en/endpoints.md",
-  "app-docs/en/pricing.md",
   "app-docs/support.md",
   "app-docs/sla.md",
-  "app-docs/en/support.md",
-  "app-docs/en/sla.md",
 ] as const;
 
 const REQUIRED_INTERNAL_DOCS = [
@@ -183,38 +160,27 @@ test("Takosumi public docs are rebuilt around the current public surface", async
 });
 
 test("hosted Takosumi docs keep lifecycle provider-owned", async () => {
-  for (const path of ["app-docs/resources.md", "app-docs/en/resources.md"]) {
-    const doc = await readText(new URL(path, ROOT));
-    assert.match(doc, /required_providers/);
-    assert.match(doc, /provider (?:control plane|graph)/);
-    assert.match(doc, /authenticated[\s\S]{0,120}catalog|認証済み[\s\S]{0,120}catalog/i);
-    assert.doesNotMatch(doc, /takosumi\.edge_worker|takosumi:edge_worker/);
-    assert.doesNotMatch(doc, /TargetPool|NativeResource|ResolutionLock/);
-  }
+  const doc = await readText(new URL("app-docs/resources.md", ROOT));
+  assert.match(doc, /required_providers/);
+  assert.match(doc, /provider (?:control plane|graph)/);
+  assert.match(doc, /authenticated[\s\S]{0,120}catalog/i);
+  assert.doesNotMatch(doc, /takosumi\.edge_worker|takosumi:edge_worker/);
+  assert.doesNotMatch(doc, /TargetPool|NativeResource|ResolutionLock/);
 });
 
 test("hosted Takosumi availability stays catalog-driven and separate from Form maturity", async () => {
-  const indexes = await Promise.all(
-    ["app-docs/index.md", "app-docs/en/index.md"].map((path) =>
-      readText(new URL(path, ROOT)),
-    ),
-  );
-  const pricing = await readText(new URL("app-docs/en/pricing.md", ROOT));
-  const resources = await readText(new URL("app-docs/en/resources.md", ROOT));
-  const endpoints = await readText(new URL("app-docs/en/endpoints.md", ROOT));
+  const index = await readText(new URL("app-docs/index.md", ROOT));
+  const pricing = await readText(new URL("app-docs/pricing.md", ROOT));
+  const resources = await readText(new URL("app-docs/resources.md", ROOT));
+  const endpoints = await readText(new URL("app-docs/endpoints.md", ROOT));
 
-  for (const index of indexes) {
-    assert.match(index, /無料枠ローンチ|free-tier-only launch/);
-    assert.doesNotMatch(index, /Pre-GA/);
-    assert.match(index, /Form maturity/);
-    assert.match(index, /authenticated Takosumi catalog|認証済み Takosumi catalog/);
-    assert.match(index, /`available`/);
-    assert.doesNotMatch(
-      index,
-      /seven\s+Stable|7\s*つの Stable|eight offerings/,
-    );
-    assert.doesNotMatch(index, /\|\s*(?:Stable|Preview)\s*\|/);
-  }
+  assert.match(index, /free-tier-only launch/);
+  assert.doesNotMatch(index, /Pre-GA/);
+  assert.match(index, /Form maturity/);
+  assert.match(index, /authenticated Takosumi catalog/);
+  assert.match(index, /`available`/);
+  assert.doesNotMatch(index, /seven\s+Stable|eight offerings/);
+  assert.doesNotMatch(index, /\|\s*(?:Stable|Preview)\s*\|/);
 
   assert.match(pricing, /unpriced meter, inactive catalog, missing manager/);
   assert.match(pricing, /\$0\.075/);
@@ -243,7 +209,6 @@ test("self-hosted Takos keeps Takosumi control-plane services outside the produc
   const paths = [
     "AGENTS.md",
     "README.md",
-    "README.en.md",
     "CHANGELOG.md",
     "DEPLOY.md",
     "deploy/README.md",
@@ -266,10 +231,6 @@ test("self-hosted Takos keeps Takosumi control-plane services outside the produc
     docs,
     /does not\s+embed Accounts, deploy-control, the Dashboard, or the runner/,
   );
-  assert.match(
-    docs,
-    /Accounts \/ deploy-control \/ dashboard \/ runner を Takos worker に\s*組み込みません/,
-  );
 });
 
 test("Takosumi standalone package does not proxy hosted GA automation", async () => {
@@ -282,11 +243,8 @@ test("Takosumi standalone package does not proxy hosted GA automation", async ()
     [],
   );
   const readme = await readText(new URL("README.md", ROOT));
-  const englishReadme = await readText(new URL("README.en.md", ROOT));
   assert.doesNotMatch(readme, /bun run ga:/);
-  assert.doesNotMatch(englishReadme, /bun run ga:/);
   assert.match(readme, /standalone OSS clone/);
-  assert.match(englishReadme, /standalone OSS clone/);
 });
 
 test("Takosumi internal authority docs stay outside the public docs surface", async () => {
@@ -523,24 +481,27 @@ test("core conformance records receipt-fenced post_apply recovery without making
 
   assert.match(
     api,
-    /GET の `authorityGuard`.*?failed ApplyRun.*?StateVersion.*?Output.*?full-row digest.*?domain-separated evidence digest/,
-  );
-  assert.match(api, /public Capsule \/ InstallConfig \/ response には出ません/);
-  assert.match(
-    api,
-    /latest decisive candidate.*?exact Run \/ StateVersion \/ Output row.*?whole current\/target InstallConfig JSON.*?whole Capsule JSON/,
+    /GET `authorityGuard`[\s\S]*?failed ApplyRun, StateVersion, and Output[\s\S]*?full-row digest[\s\S]*?domain-separated evidence digest/,
   );
   assert.match(
     api,
-    /成功が変更するのは `installConfigId`、`updatedAt`、epoch \+ 1 だけ/,
+    /never\s+exposed in public Capsule, InstallConfig, or HTTP responses/,
   );
   assert.match(
     api,
-    /`status=error`、state\/output pointer、generation、`runtimeSafety=unknown` は維持/,
+    /latest decisive candidate[\s\S]*?exact Run \/ StateVersion \/ Output rows[\s\S]*?whole current\/target\s+InstallConfig JSON[\s\S]*?whole Capsule JSON/,
   );
   assert.match(
     api,
-    /old Plan は新しい epoch で拒否され.*?fresh Plan.*?successful Apply だけが Capsule を `active` \/ `safe`/,
+    /Success updates only `installConfigId`, `updatedAt`, and\s+`epoch \+ 1`/,
+  );
+  assert.match(
+    api,
+    /preserving `status=error`, state\/output pointers, generation, and\s+`runtimeSafety=unknown`/,
+  );
+  assert.match(
+    api,
+    /Old Plans\s+are rejected under the new epoch[\s\S]*?fresh Plan[\s\S]*?successful Apply return the Capsule to `active` \/ `safe`/,
   );
 
   for (const [label, doc] of [
@@ -754,29 +715,23 @@ test("workspace packages stay private source modules", async () => {
 });
 
 test("hosted Takosumi publishes the reviewed SLA and support boundary", async () => {
-  const jaSla = await readText(new URL("app-docs/sla.md", ROOT));
-  const enSla = await readText(new URL("app-docs/en/sla.md", ROOT));
-  const jaSupport = await readText(new URL("app-docs/support.md", ROOT));
-  const enSupport = await readText(new URL("app-docs/en/support.md", ROOT));
+  const sla = await readText(new URL("app-docs/sla.md", ROOT));
+  const support = await readText(new URL("app-docs/support.md", ROOT));
   const config = await readText(new URL("app-docs/.vitepress/config.ts", ROOT));
 
-  for (const sla of [jaSla, enSla]) {
-    assert.match(sla, /AS-IS/);
-    assert.match(sla, /99\.9%/);
-    assert.doesNotMatch(sla, /99\.5%/);
-    assert.match(sla, /status\.takosumi\.com/);
-    assert.match(sla, /48/);
-    assert.doesNotMatch(sla, /\b(?:Lite|Plus|Pro)\b/);
-  }
-  assert.match(jaSla, /金銭返金.*提供しません/s);
-  assert.match(enSla, /does not create a monetary refund/);
-  for (const support of [jaSupport, enSupport]) {
-    assert.match(support, /support@takos\.jp/);
-    assert.match(support, /status\.takosumi\.com/);
-  }
-  assert.match(jaSupport, /API key.*送らない/s);
-  assert.match(enSupport, /Do not send API keys/);
-  for (const route of ["/support", "/sla", "/en/support", "/en/sla"]) {
+  assert.match(sla, /AS-IS/);
+  assert.match(sla, /99\.9%/);
+  assert.doesNotMatch(sla, /99\.5%/);
+  assert.match(sla, /status\.takosumi\.com/);
+  assert.match(sla, /48/);
+  assert.doesNotMatch(sla, /\b(?:Lite|Plus|Pro)\b/);
+  assert.match(sla, /does not create a monetary refund/);
+
+  assert.match(support, /support@takos\.jp/);
+  assert.match(support, /status\.takosumi\.com/);
+  assert.match(support, /Do not send API keys/);
+
+  for (const route of ["/support", "/sla"]) {
     assert.match(config, new RegExp(`link: "${route}"`));
   }
 });
@@ -849,16 +804,11 @@ test("repository manifest remains hints and Host requests over scanned OpenTofu 
   assert.doesNotMatch(openapi, /required: \["path", "providerRequirements"\]/);
   assert.doesNotMatch(openapi, /manifestDigest/);
 
-  for (const path of [
-    "docs/reference/repository-manifest.md",
-    "docs/en/reference/repository-manifest.md",
-  ]) {
-    const doc = await readText(new URL(path, ROOT));
-    assert.match(doc, /takosumi\.com\/v2\.3/);
-    assert.match(doc, /OpenTofu/);
-    assert.match(doc, /InstallConfig/);
-    assert.match(doc, /\$schema/);
-  }
+  const doc = await readText(new URL("docs/reference/repository-manifest.md", ROOT));
+  assert.match(doc, /takosumi\.com\/v2\.3/);
+  assert.match(doc, /OpenTofu/);
+  assert.match(doc, /InstallConfig/);
+  assert.match(doc, /\$schema/);
 });
 
 async function readPublicDocs(): Promise<string> {

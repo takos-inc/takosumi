@@ -368,8 +368,7 @@ const RULES: readonly BoundaryRule[] = [
       "CredentialRecipe authModes and pre-run driver tokens are operator/provider-defined; Core and reference docs must not publish a fixed credential-mode taxonomy",
     appliesTo: (path) =>
       path === "contract/credential-recipes.ts" ||
-      path === "docs/reference/api.md" ||
-      path === "docs/en/reference/api.md",
+      path === "docs/reference/api.md",
     patterns: [
       /(?:static|static_secret)[`"']?\s*\/\s*[`"']?(?:oidc|oidc_federation)[\s\S]{0,100}(?:agent|agent_local)[\s\S]{0,100}managed/,
       /type\s+Credential(?:Recipe)?AuthMode\w*\s*=\s*["'](?:static|oidc|agent|managed)["']\s*\|/,
@@ -545,8 +544,7 @@ const RULES: readonly BoundaryRule[] = [
       "runtime authorization belongs to OIDC principals, InterfaceBinding, RunnerProfile, and Resource Policy; the orphaned group/activation service-grant model must not return",
     appliesTo: (path) =>
       isImplementationPath(path) ||
-      path === "docs/reference/api.md" ||
-      path === "docs/en/reference/api.md",
+      path === "docs/reference/api.md",
     patterns: [
       /\b(?:WorkerAuthzService|NetworkServiceGrant|RuntimeNetworkPolicy)\b/,
       /\btksvc_[A-Za-z0-9_-]*\b/,

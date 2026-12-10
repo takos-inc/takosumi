@@ -126,18 +126,12 @@ test("account Workspace inventory is published exactly once", () => {
 
 test("documentation route counts match the runtime inventory", () => {
   const endpointCount = PUBLIC_SESSION_CONTROL_ENDPOINTS.length;
-  const japanese = readFileSync(
+  const apiDoc = readFileSync(
     new URL("../../../../docs/reference/api.md", import.meta.url),
     "utf8",
   );
-  const english = readFileSync(
-    new URL("../../../../docs/en/reference/api.md", import.meta.url),
-    "utf8",
-  );
-  const japaneseCount = japanese.match(/次の\s+(\d+)\s+件です。/u)?.[1];
-  const englishCount = english.match(
+  const documentedCount = apiDoc.match(
     /currently contains\s+(\d+)\s+public route descriptors/u,
   )?.[1];
-  expect(japaneseCount).toBe(String(endpointCount));
-  expect(englishCount).toBe(String(endpointCount));
+  expect(documentedCount).toBe(String(endpointCount));
 });
