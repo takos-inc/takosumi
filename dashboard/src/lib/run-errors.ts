@@ -36,6 +36,10 @@ const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
   provider_payment_required: "runError.allowanceExhausted",
   provider_allowance_exhausted: "runError.allowanceExhausted",
   http_402: "runError.allowanceExhausted",
+  run_quota_concurrency_exceeded: "controlError.runQuotaConcurrency",
+  run_quota_daily_exceeded: "controlError.runQuotaDaily",
+  run_quota_monthly_exceeded: "controlError.runQuotaMonthly",
+  free_quota_capsules_exceeded: "controlError.freeQuotaCapsules",
 };
 
 export function runMutationOutcomeUnknown(

@@ -3,6 +3,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runFailureShowsHealthyStillRunning } from "../../../../../dashboard/src/lib/run-errors.ts";
 import { parseHttpsVerificationUrl } from "../../../../../dashboard/src/lib/connection-oauth-popup.ts";
+import {
+  attentionBannerRendersPrimaryAction,
+  consolidateAttentionProblems,
+} from "../../../../../dashboard/src/views/app/app-attention-problems.ts";
 
 const DASHBOARD = resolve(import.meta.dir, "../../../../../dashboard/src");
 const read = (rel: string) => readFileSync(resolve(DASHBOARD, rel), "utf8");
@@ -159,5 +163,111 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
     expect(ja).toContain("この確認を取り下げる");
     expect(ja).toContain("下書きを破棄");
     expect(ja).toContain("再接続");
+  });
+
+  test("consolidateAttentionProblems never stacks connection_unavailable with generic capsule_error or duplicates connections", () => {
+    const consolidated = consolidateAttentionProblems(
+      [
+        { code: "capsule_error", severity: "error" },
+        { code: "connection_unavailable", severity: "error", connectionId: "pc_1", connectionStatus: "missing" },
+        { code: "connection_unavailable", severity: "error", connectionId: "pc_2", connectionStatus: "expired" },
+        { code: "drift_detected", severity: "warning" },
+      ],
+      undefined,
+      false,
+    );
+    expect(consolidated.map((p) => p.code)).toEqual(["connection_unavailable", "drift_detected"]);
+    expect(consolidated[0]?.connectionId).toBe("pc_1");
+
+    // When a specific run failure exists, generic capsule_error is suppressed too.
+    const withRunFailed = consolidateAttentionProblems(
+      [
+        { code: "capsule_error", severity: "error" },
+        { code: "run_failed", severity: "error", runId: "run_1", runType: "plan" },
+      ],
+      undefined,
+      false,
+    );
+    expect(withRunFailed.map((p) => p.code)).toEqual(["run_failed"]);
+
+    // [P1-1] Warning-severity optional alias before error-severity required connection MUST keep the error.
+    const prioritized = consolidateAttentionProblems(
+      [
+        { code: "connection_unavailable", severity: "warning", connectionId: "pc_optional", connectionStatus: "expired" },
+        { code: "connection_unavailable", severity: "error", connectionId: "pc_required", connectionStatus: "missing" },
+      ],
+      undefined,
+      false,
+    );
+    expect(prioritized).toHaveLength(1);
+    expect(prioritized[0]?.severity).toBe("error");
+    expect(prioritized[0]?.connectionId).toBe("pc_required");
+
+    // [P1-1] Scheduled uninstall filters only uninstall-owned codes and keeps blocking policy_blocked visible.
+    const scheduledWithPolicy = consolidateAttentionProblems(
+      [
+        { code: "uninstall_scheduled", severity: "warning" },
+        { code: "policy_blocked", severity: "error", runId: "run_policy_1" },
+      ],
+      undefined,
+      false,
+    );
+    expect(scheduledWithPolicy.map((p) => p.code)).toEqual(["policy_blocked"]);
+
+    // [P1-1] When uninstall card suppresses connection_unavailable (non-scheduled uninstall failure +
+    // expired required connection), attentionBannerRendersPrimaryAction MUST return false so the header
+    // keeps the sole "Check connection" recovery CTA visible.
+    const nonScheduledFailedUninstallWithBrokenConnection = {
+      primaryAction: "fix_connection" as const,
+      uninstall: { mode: "scheduled" as const, graceDays: 7, impact: { usedBy: [] } },
+      latestRun: { id: "run_destroy_1", type: "destroy_apply" as const, status: "failed" as const, createdAt: "2026-12-01T00:00:00Z" },
+      problems: [
+        { code: "run_failed" as const, severity: "error" as const, runId: "run_destroy_1", runType: "destroy_apply" as const },
+        { code: "connection_unavailable" as const, severity: "error" as const, connectionId: "pc_req", connectionStatus: "expired" as const },
+      ],
+    };
+    expect(
+      attentionBannerRendersPrimaryAction(nonScheduledFailedUninstallWithBrokenConnection, {
+        canUninstall: true,
+        canFixConnection: true,
+      }),
+    ).toBe(false);
+
+    // Same non-scheduled uninstall failure with primaryAction === "retry" and broken connection also
+    // keeps the header CTA because the uninstall card hides Retry while connectionNotice is active.
+    expect(
+      attentionBannerRendersPrimaryAction(
+        { ...nonScheduledFailedUninstallWithBrokenConnection, primaryAction: "retry" },
+        { canUninstall: true, canFixConnection: true },
+      ),
+    ).toBe(false);
+
+    // Without a broken connection, the uninstall card renders Retry directly so header does not duplicate it.
+    expect(
+      attentionBannerRendersPrimaryAction(
+        {
+          ...nonScheduledFailedUninstallWithBrokenConnection,
+          primaryAction: "retry",
+          problems: [
+            { code: "run_failed", severity: "error", runId: "run_destroy_1", runType: "destroy_apply" },
+          ],
+        },
+        { canUninstall: true, canFixConnection: true },
+      ),
+    ).toBe(true);
+
+    // Normal broken connection (no uninstall card) is owned directly by the calm banner for owners.
+    expect(
+      attentionBannerRendersPrimaryAction(
+        {
+          primaryAction: "fix_connection",
+          uninstall: { mode: "scheduled", graceDays: 7, impact: { usedBy: [] } },
+          problems: [
+            { code: "connection_unavailable", severity: "error", connectionId: "pc_req", connectionStatus: "missing" },
+          ],
+        },
+        { canUninstall: true, canFixConnection: true },
+      ),
+    ).toBe(true);
   });
 });

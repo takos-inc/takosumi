@@ -28,10 +28,10 @@ auth_modes:
       setup_guide:
         url: https://console.cloud.google.com/iam-admin/serviceaccounts
         steps:
-          - en: Open Service Accounts and select the account used by OpenTofu.
-            ja: Service Accounts を開き、OpenTofu で使うアカウントを選びます。
-          - en: Create a JSON key with only the roles required by this stack.
-            ja: この Stack に必要なロールだけを持つ JSON キーを作成します。
+          - en: Open Service Accounts and select the account for your apps.
+            ja: Service Accounts を開き、アプリを動かすためのアカウントを選びます。
+          - en: Create a JSON key with only the roles required by this app.
+            ja: このアプリに必要なロールだけを持つ JSON キーを作成します。
           - en: Paste the complete JSON document below.
             ja: 完全な JSON ドキュメントを下へ貼り付けます。
     input_hints:

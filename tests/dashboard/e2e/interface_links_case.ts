@@ -13,11 +13,7 @@ import type { DashboardE2EMode } from "./traffic-policy.ts";
 async function openAdditionalAppSection(page: Page, section: string): Promise<void> {
   const management = page.getByTestId("app-management");
   const row = management.locator(`[data-app-section-link="${section}"]`);
-  await expect(row).toBeAttached();
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-  if (!(await row.isVisible())) {
-    await management.locator(".ap-management-more > summary").click();
-  }
+  await expect(row).toBeVisible();
   await row.click();
 }
 
@@ -194,7 +190,7 @@ export function registerInterfaceLinksCases(mode: DashboardE2EMode): void {
       const requirement = (requirementKey: string, candidates: ReturnType<typeof candidate>[]) => ({ requirementKey, type: `example.${requirementKey}`, version: "1.0.0", permissions: ["read"], candidates });
       const attempts = await installFixture(page, [requirement("zero", []), requirement("one", [candidate("if_one", "保管庫")]), requirement("many", [candidate("if_first", "保管庫 A"), candidate("if_second", "保管庫 B")])]);
       await page.goto(`/new?git=https%3A%2F%2Fgithub.com%2Fexample%2Finterface-links.git&ref=${PORTABLE_SOURCE_COMMIT}&path=.&name=interface-links`);
-      await page.getByRole("button", { name: "設定を確認", exact: true }).click();
+      await page.getByRole("button", { name: "インストール", exact: true }).click();
       const section = page.getByTestId("install-interfaces");
       await expect(section).toContainText("連携するアプリ");
       const zero = section.locator('[data-testid="install-required-interface"][data-requirement-key="zero"]');
@@ -434,9 +430,13 @@ export function registerInterfaceLinksCases(mode: DashboardE2EMode): void {
       await openAdditionalAppSection(page, "danger");
       const removal = page.getByTestId("app-uninstall");
       await expect(removal).toContainText("チームWiki は リンク検証 の機能を使えなくなります（アプリ自体は残ります）");
-      await expect(removal.getByRole("button", { name: "削除内容を確認", exact: true })).toBeVisible();
+      await expect(removal.getByRole("button", { name: "アンインストール", exact: true })).toBeVisible();
       await capture(page, "interface-uninstall-options");
-      await removal.getByRole("button", { name: "任意で 7 日後の削除を予約", exact: true }).click();
+      const scheduleOptions = removal.getByTestId("app-uninstall-schedule-options");
+      if ((await scheduleOptions.getAttribute("open")) === null) {
+        await scheduleOptions.locator(":scope > summary").click();
+      }
+      await removal.getByRole("button", { name: "7日後に自動削除を予約（データ書き出し付き）", exact: true }).click();
       const dialog = page.getByRole("dialog");
       await expect(dialog).toContainText("チームWiki は リンク検証 の機能を使えなくなります（アプリ自体は残ります）");
       await capture(page, "interface-uninstall-impact");

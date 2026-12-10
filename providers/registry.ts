@@ -26,6 +26,8 @@ export {
   type GuidedConnectionInput,
 } from "./types.ts";
 import { cloudflareCredentialDriver } from "./cloudflare/connection.ts";
+import { readCloudflareUsage } from "./cloudflare/usage.ts";
+import { readTakoformV1Usage } from "./takoform-v1/usage.ts";
 import {
   mintAwsAssumeRoleCredentials,
   verifyAwsAssumeRole,
@@ -278,6 +280,7 @@ const cloudflareDriver: CredentialRecipeRuntimeDriver = {
       evidence: { ...input.staticEvidence(), issuer: cloudflareDriver.evidenceIssuer },
     };
   },
+  readUsage: readCloudflareUsage,
 };
 
 const cloudflareOAuthDriver: CredentialRecipeRuntimeDriver = {
@@ -406,6 +409,11 @@ const googleServiceAccountDriver: CredentialRecipeRuntimeDriver = {
   },
 };
 
+const takoformV1UsageDriver: CredentialRecipeRuntimeDriver = {
+  evidenceIssuer: "takoform_v1",
+  readUsage: readTakoformV1Usage,
+};
+
 /**
  * Reference provider-driver registry.
  *
@@ -427,6 +435,14 @@ export const REFERENCE_CREDENTIAL_RECIPE_DRIVERS: CredentialRecipeDriverRegistry
       id: "google",
       authMode: "service_account_json",
     })]: googleServiceAccountDriver,
+    [credentialRecipeDriverKey({
+      id: "takoform-v1",
+      authMode: "direct_login",
+    })]: takoformV1UsageDriver,
+    [credentialRecipeDriverKey({
+      id: "takoform-v1",
+      authMode: "token",
+    })]: takoformV1UsageDriver,
   };
 
 /** Current operator credentials remain host-owned and rotate without tenant rewrites. */

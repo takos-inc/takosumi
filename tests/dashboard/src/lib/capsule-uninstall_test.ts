@@ -5,11 +5,12 @@ import {
   observeUninstallReadback,
   appUninstallBanner,
   appUninstallConnectionNotice,
+  appUninstallImpactMessage,
   appUninstallRecoveryMode,
   appUninstallRecoveryConnections,
   appUninstallExportNote,
 } from "../../../../dashboard/src/lib/capsule-uninstall.ts";
-import { formatDateTime, t } from "../../../../dashboard/src/i18n/index.ts";
+import { formatDateTime, locale, setLocale, t } from "../../../../dashboard/src/i18n/index.ts";
 
 type Terms = Pick<CapsuleAppView, "uninstall" | "problems">;
 const scheduled: Terms = {
@@ -253,4 +254,49 @@ test("uninstall readback separates current reservations from exact cancellation 
   expect(observeUninstallReadback("schedule", active, removed, gone)).toBe("removed");
   expect(observeUninstallReadback("cancel", pending, removed, gone)).toBe("unverified");
   expect(observeUninstallReadback("schedule", active, removed, { ...gone, capsuleId: "other" })).toBe("unverified");
+});
+
+test("appUninstallImpactMessage omits broken warnings when linked app names or target name are empty", () => {
+  const prev = locale();
+  try {
+    setLocale("ja");
+    expect(appUninstallImpactMessage([], "Office", "ja")).toBeUndefined();
+    expect(appUninstallImpactMessage(
+      [{ requirementKey: "auth", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true }],
+      "Office",
+      "ja",
+    )).toBeUndefined();
+    expect(appUninstallImpactMessage(
+      [{
+        requirementKey: "auth", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true,
+        otherApp: { capsuleId: "cap_blank", name: "   ", displayName: { ja: "  " } },
+      }],
+      "Office",
+      "ja",
+    )).toBeUndefined();
+    expect(appUninstallImpactMessage(
+      [{
+        requirementKey: "auth", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true,
+        otherApp: { capsuleId: "cap_mail", name: "Mail", displayName: { ja: "メール" } },
+      }],
+      "   ",
+      "ja",
+    )).toBeUndefined();
+    expect(appUninstallImpactMessage(
+      [
+        {
+          requirementKey: "auth", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true,
+          otherApp: { capsuleId: "cap_mail", name: "Mail", displayName: { ja: "メール" } },
+        },
+        {
+          requirementKey: "files", interfaceType: "storage", approval: "approved", health: "ready", canManage: true,
+          otherApp: { capsuleId: "cap_blank", name: "" },
+        },
+      ],
+      "Office",
+      "ja",
+    )).toBe("メール は Office の機能を使えなくなります（アプリ自体は残ります）");
+  } finally {
+    setLocale(prev);
+  }
 });

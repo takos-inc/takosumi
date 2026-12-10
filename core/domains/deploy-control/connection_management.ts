@@ -18,6 +18,7 @@ import type {
   ListConnectionsResponse,
   TestConnectionResponse,
 } from "@takosumi/internal/deploy-control-api";
+import type { ConnectionUsageSummary } from "takosumi-contract/connections";
 import type { PageParams } from "takosumi-contract/pagination";
 import type { ConnectionVault } from "../../adapters/vault/mod.ts";
 import type { RecordActivityInput } from "../activity/mod.ts";
@@ -150,6 +151,27 @@ export class ConnectionManagement {
     requireNonEmptyString(connectionId, "connectionId");
     try {
       return await vault.test(
+        connectionId,
+        expectedWorkspaceManagementAuthority,
+        actorAccountId,
+      );
+    } catch (error) {
+      throw mapVaultError(error);
+    }
+  }
+
+  async readConnectionUsage(
+    connectionId: string,
+    expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
+    actorAccountId: string | null,
+  ): Promise<ConnectionUsageSummary> {
+    const vault = this.#requireVault();
+    requireNonEmptyString(connectionId, "connectionId");
+    if (!vault.readUsage) {
+      return { status: "unsupported" };
+    }
+    try {
+      return await vault.readUsage(
         connectionId,
         expectedWorkspaceManagementAuthority,
         actorAccountId,

@@ -176,17 +176,34 @@ export async function handleConnections(
     return methodNotAllowed("GET, POST");
   }
 
+  // /api/v1/connections/:id/usage (read-only provider usage/headroom lookup)
+  if (
+    segments.length === 3 &&
+    segments[0] === "connections" &&
+    segments[2] === "usage"
+  ) {
+    if (method !== "GET") return methodNotAllowed("GET");
+    const connectionId = decodeConnectionPathSegment(segments[1] ?? "");
+    if (!connectionId) {
+      return errorJson("connection_not_found", "connection not found", 404);
+    }
+    return await connectionItemUsage(operations, ctx.session, connectionId);
+  }
+
   // /api/v1/connections/:id/test ; /api/v1/connections/:id/revoke
   // (the item surface consolidated from the former /v1/connections edge). The
   // oauth/:helperId subroutes are `segments.length === 4` (handled below), so
-  // a 3-segment connections path is always one of these two item ops.
+  // a 3-segment connections path is always one of these item ops.
   if (
     segments.length === 3 &&
     segments[0] === "connections" &&
     (segments[2] === "test" || segments[2] === "revoke")
   ) {
     if (method !== "POST") return methodNotAllowed("POST");
-    const connectionId = decodeURIComponent(segments[1] ?? "");
+    const connectionId = decodeConnectionPathSegment(segments[1] ?? "");
+    if (!connectionId) {
+      return errorJson("connection_not_found", "connection not found", 404);
+    }
     return await connectionItemOp(
       operations,
       store,
@@ -784,6 +801,139 @@ async function connectionItemOp(
   );
   await recordAutoConnectPresetDismissals(operations, store, session.subject, connection);
   return new Response(null, { status: 204 });
+}
+
+const CONNECTION_USAGE_RATE_LIMIT_WINDOW_MS = 60_000;
+const CONNECTION_USAGE_RATE_LIMIT_MAX_PER_MINUTE = 60;
+const CONNECTION_USAGE_RATE_LIMIT_MAX_KEYS = 4096;
+
+interface ConnectionUsageRateBucket {
+  count: number;
+  resetAt: number;
+}
+
+const connectionUsageRateBuckets = new Map<string, ConnectionUsageRateBucket>();
+
+function decodeConnectionPathSegment(raw: string): string | undefined {
+  try {
+    const decoded = decodeURIComponent(raw);
+    return decoded.length > 0 ? decoded : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function consumeConnectionUsageRateLimit(key: string): Response | undefined {
+  const now = Date.now();
+  const existing = connectionUsageRateBuckets.get(key);
+  if (existing && existing.resetAt > now) {
+    if (existing.count >= CONNECTION_USAGE_RATE_LIMIT_MAX_PER_MINUTE) {
+      const retryAfter = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+      return json(
+        {
+          error: {
+            code: "rate_limited",
+            message: "rate limit exceeded",
+          },
+        },
+        429,
+        {
+          "retry-after": String(retryAfter),
+          "cache-control": "no-store",
+        },
+      );
+    }
+    existing.count += 1;
+    return undefined;
+  }
+  if (connectionUsageRateBuckets.size >= CONNECTION_USAGE_RATE_LIMIT_MAX_KEYS) {
+    for (const [candidateKey, bucket] of connectionUsageRateBuckets) {
+      if (bucket.resetAt <= now) connectionUsageRateBuckets.delete(candidateKey);
+    }
+    if (connectionUsageRateBuckets.size >= CONNECTION_USAGE_RATE_LIMIT_MAX_KEYS) {
+      const oldestKey = connectionUsageRateBuckets.keys().next().value;
+      if (oldestKey !== undefined) connectionUsageRateBuckets.delete(oldestKey);
+    }
+  }
+  connectionUsageRateBuckets.set(key, {
+    count: 1,
+    resetAt: now + CONNECTION_USAGE_RATE_LIMIT_WINDOW_MS,
+  });
+  return undefined;
+}
+
+/**
+ * Read-only provider usage/headroom endpoint (`GET /api/v1/connections/:id/usage`).
+ * Applies a bounded per-subject rate limit plus the exact same non-disclosing
+ * owner-only gate as `test`/`revoke`: missing connections, non-owners, operator
+ * connections, and app-scoped tokens all receive `404 connection_not_found`.
+ */
+async function connectionItemUsage(
+  operations: ControlPlaneOperations,
+  session: ControlSession,
+  connectionId: string,
+): Promise<Response> {
+  const limited = consumeConnectionUsageRateLimit(session.subject);
+  if (limited) return limited;
+  if (!connectionId) {
+    return errorJson("connection_not_found", "connection not found", 404);
+  }
+  const target = await resolveConnectionItemTarget(
+    operations,
+    session,
+    connectionId,
+  );
+  if (!target) {
+    return errorJson("connection_not_found", "connection not found", 404);
+  }
+  const { connection, rawConnectionId } = target;
+  if (session.appIds !== undefined || connection.scope === "operator") {
+    return errorJson("connection_not_found", "connection not found", 404);
+  }
+  const workspaceId = connection.workspaceId;
+  if (!workspaceId) {
+    if (
+      connection.scope === "personal" &&
+      connection.ownerAccountId === session.subject &&
+      session.workspaceId === undefined
+    ) {
+      const usage = operations.readConnectionUsage
+        ? await operations.readConnectionUsage(rawConnectionId, undefined, session.subject)
+        : { status: "unsupported" as const };
+      return json({ usage }, 200, { "cache-control": "no-store" });
+    }
+    return errorJson("connection_not_found", "connection not found", 404);
+  }
+  const captured = await (async () => {
+    try {
+      return {
+        ok: true as const,
+        authority: await operations.workspaces.captureManagementAuthority(
+          workspaceId,
+        ),
+      };
+    } catch (error) {
+      return { ok: false as const, error };
+    }
+  })();
+  const managementAuthority = (): WorkspaceManagementAuthority => {
+    if (!captured.ok) throw captured.error;
+    return captured.authority;
+  };
+  if (
+    (await connectionOwnerAccountId(operations, connection)) !== session.subject ||
+    !bearerWorkspaceAllows(session, workspaceId)
+  ) {
+    return errorJson("connection_not_found", "connection not found", 404);
+  }
+  const usage = operations.readConnectionUsage
+    ? await operations.readConnectionUsage(
+        rawConnectionId,
+        managementAuthority(),
+        session.subject,
+      )
+    : { status: "unsupported" as const };
+  return json({ usage }, 200, { "cache-control": "no-store" });
 }
 
 async function resolveConnectionItemTarget(

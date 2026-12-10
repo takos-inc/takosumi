@@ -651,7 +651,9 @@
 .tg-toast {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--tg-s-2);
+  max-width: 100%;
   margin-top: var(--tg-s-3);
   padding: var(--tg-s-3) var(--tg-s-4);
   border-radius: var(--tg-r-md);
@@ -659,6 +661,16 @@
   border: 1px solid var(--tg-line);
   background: var(--tg-bg-subtle);
   color: var(--tg-fg);
+}
+@media (max-width: 640px) {
+  .tg-toast {
+    display: flex;
+    width: 100%;
+    align-items: flex-start;
+  }
+  .tg-toast .tg-btn {
+    white-space: nowrap;
+  }
 }
 .tg-toast-success {
   background: var(--tg-success-soft);
@@ -823,7 +835,7 @@ a.wordmark {
 }
 .tg-confirm-card {
   width: 100%;
-  max-width: 24rem;
+  max-width: 26rem;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -852,8 +864,12 @@ a.wordmark {
 }
 .tg-confirm-title {
   margin: 0;
-  font-size: 1.125rem;
+  font-size: 1.0625rem;
   font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: break-word;
+  word-break: auto-phrase;
+  text-wrap: balance;
   color: var(--tg-fg);
 }
 .tg-confirm-message {

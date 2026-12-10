@@ -254,12 +254,22 @@ function formatQuotaErrorMessage(
   if (current !== undefined && limit !== undefined) {
     message += t("controlError.quotaUsageSuffix", { current, limit });
   }
-  const retryAfter =
+  const rawRetryAfter =
     typeof details?.retryAfterSeconds === "number" &&
     Number.isFinite(details.retryAfterSeconds) &&
     details.retryAfterSeconds > 0
       ? details.retryAfterSeconds
       : undefined;
+  const resetSeconds =
+    rawRetryAfter === undefined && typeof details?.resetsAt === "string"
+      ? (() => {
+          const parsed = Date.parse(details.resetsAt);
+          if (!Number.isFinite(parsed)) return undefined;
+          const remaining = Math.ceil((parsed - Date.now()) / 1000);
+          return remaining > 0 ? remaining : undefined;
+        })()
+      : undefined;
+  const retryAfter = rawRetryAfter ?? resetSeconds;
   if (retryAfter !== undefined) {
     message += ` ${formatRetryAfterHint(retryAfter, t)}`;
   }

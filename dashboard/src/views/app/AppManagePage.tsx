@@ -42,13 +42,13 @@ import {
   type ResourceActions,
 } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { useIsRouting, useLocation, useNavigate } from "@solidjs/router";
+import { A, useIsRouting, useLocation, useNavigate } from "@solidjs/router";
 import type { DestroyProviderConnectionReplacement } from "takosumi-contract";
 import {
   ChevronLeft, Clock3, FolderOpen, Link2, Plug, RefreshCw, Settings2, Smartphone, Trash2, Users,
 } from "lucide-solid";
 import AppFace from "../../components/AppFace.tsx";
-import { Button, EmptyState, Skeleton, Toast } from "../../components/ui/index.ts";
+import { Badge, Button, EmptyState, Skeleton, Toast, type Tone } from "../../components/ui/index.ts";
 import {
   cancelCapsuleUninstall,
   type CapsuleAppAction,
@@ -101,7 +101,7 @@ import {
   type RevisionPlanAttemptScope,
   type RevisionPlanAttemptStore,
 } from "../../lib/revision-plan-attempt.ts";
-import { appUninstallConnectionNotice, appUninstallRecoveryConnections, appUninstallRecoveryMode, observeUninstallReadback, readUninstallPreflight } from "../../lib/capsule-uninstall.ts";
+import { appUninstallConnectionNotice, appUninstallImpactMessage, appUninstallRecoveryConnections, appUninstallRecoveryMode, observeUninstallReadback, readUninstallPreflight } from "../../lib/capsule-uninstall.ts";
 import {
   holdUninstallReview,
   isUninstallReviewHeld,
@@ -146,6 +146,7 @@ import { AppManagementRow, AppSection, AppSectionVisibility, OpenAppButton, Rela
 import { currentOpenPlatform, rememberedOpenChoice } from "../../lib/open-choice-state.ts";
 import { phoneClient } from "../../lib/open-routing.ts";
 import AppAttentionSection from "./AppAttentionSection.tsx";
+import { attentionBannerRendersPrimaryAction } from "./app-attention-problems.ts";
 import AppPhoneSection from "./AppPhoneSection.tsx";
 import AppVersionSection from "./AppVersionSection.tsx";
 import AppReAdoptionInputs from "./AppReAdoptionInputs.tsx";
@@ -156,6 +157,7 @@ import { forgetAppHistory, historyReturnKey, historyReturnOlder, readAppHistoryR
 import AppLinkedSection from "./AppLinkedSection.tsx";
 import AppSharingSection from "./AppSharingSection.tsx";
 import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx";
+import AppUninstallFlow from "./AppUninstallFlow.tsx";
 import { appPrimaryAllowed, isAppRemovalRun, resolveAppRole } from "../../lib/app-access.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import RunPolicyReasons from "./RunPolicyReasons.tsx";
@@ -179,6 +181,8 @@ interface ActiveReview {
   readonly restart?: () => Promise<string | null | undefined>;
   /** Opened because the server reported work in progress, not by a click. */
   readonly auto?: boolean;
+  /** True only when the owner just confirmed the 1-confirm seamless uninstall dialog. */
+  readonly seamless?: true;
 }
 
 type RemovalReceipt = NonNullable<ReturnType<typeof reservedUninstallReview>>;
@@ -219,7 +223,9 @@ type AppManageProps = {
   readonly principalId?: string;
   readonly accountId?: string;
   /** The app pane selected by a canonical URL fragment. */
-  readonly section?: AppPageSection;
+  readonly section?: AppPageSection | undefined;
+  /** Optional one-shot UI intent (e.g. Home menu opening the uninstall confirmation). */
+  readonly initialAction?: "uninstall" | undefined;
   /**
    * The screen whose chooser the URL opens (`?open=<interface>`), and whether
    * Android's fallback brought the person back because the app did not open.
@@ -1074,6 +1080,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
       readonly restartable?: boolean;
       readonly action?: CapsuleAppAction | "continue_revision";
       readonly isCurrent?: () => boolean;
+      readonly seamless?: true;
       readonly replaceReview?: { readonly previous: ActiveReview; readonly hold: () => ReturnType<typeof holdUninstallReview> | undefined };
       readonly submittedRemoval?: () => ReturnType<typeof trackSubmittedUninstallReview> | undefined;
     } = {},
@@ -1115,6 +1122,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
         section,
         purpose,
         planRunId,
+        ...(options.seamless ? { seamless: true } : {}),
         ...(options.restartable === false ? {} : { restart: () => create(isCurrent) }),
       });
       if (purpose === "update") setReAdoptionRevisionId(undefined);
@@ -1211,6 +1219,10 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
   const finishReview = (active: ActiveReview) => {
     setReview(undefined);
     dismissedRuns.add(active.initialRunId ?? active.planRunId);
+    if (active.purpose === "uninstall") {
+      leaveRemovedApp();
+      return;
+    }
     setNotice({ section: active.section, message: t(DONE_MESSAGE[active.purpose]) });
     refreshAfterReview();
   };
@@ -1384,72 +1396,95 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
               )}
             </Show>
           </Show>
-          {/* A blocked plan's problem card already names its reasons. */}
-          <Show when={!policyReasonsOnCard(active().planRunId)}>
-            <RunPolicyReasons runId={active().planRunId} capsuleId={capsuleId()} />
-          </Show>
-          <Suspense fallback={<p class="ap-muted" role="status">{t("app.review.loading")}</p>}>
-            <InstallExecution
-              purpose={active().purpose}
+          <Show
+            when={active().purpose === "uninstall" && active().seamless}
+            fallback={
+              <>
+                {/* A blocked plan's problem card already names its reasons. */}
+                <Show when={!policyReasonsOnCard(active().planRunId)}>
+                  <RunPolicyReasons runId={active().planRunId} capsuleId={capsuleId()} />
+                </Show>
+                <Suspense fallback={<p class="ap-muted" role="status">{t("app.review.loading")}</p>}>
+                  <InstallExecution
+                    purpose={active().purpose}
+                    planRunId={active().planRunId}
+                    {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
+                    capsuleId={capsuleId()}
+                    isAppCurrent={ownsPage}
+                    reviewContext={(run) => (
+                      <Show when={run.origin?.kind === "rollback" && run.capsuleId === capsuleId() &&
+                        run.workspaceId === workspaceId() ? run.origin.stateVersionId : undefined} keyed>
+                        {(targetId) => <RollbackReviewVersions
+                          current={versionLabel(app()?.version.current?.ref, app()?.version.current?.commit)}
+                          targetId={targetId}
+                          snapshotId={run.sourceSnapshotId}
+                          sourceId={capsule()?.sourceId}
+                          capsuleId={capsuleId()}
+                          workspaceId={workspaceId()}
+                          label={versionLabels().get(targetId)}
+                          knownTarget={stateVersionList().find((version) => version.id === targetId)}
+                          readScope={() => reads.readOptions(capsuleId())}
+                        />}
+                      </Show>
+                    )}
+                    onDone={() => finishReview(active())}
+                    blockedReason={uninstallReviewBlockedReason()}
+                    // Details can change during submission without remounting the connection recovery.
+                    onOpenHeldRemovalDetails={active().purpose === "uninstall" ? heldRemovalDetails(active()) : undefined}
+                    {...(active().purpose === "uninstall" ? {
+                      uninstallConnectionScope: uninstallScope(),
+                      uninstallConnectionRecovery: (runId: string, stage: UninstallConnectionReviewStage, disabled?: () => boolean) =>
+                        uninstallReviewRecovery(active(), runId, stage, disabled),
+                    } : {})}
+                    // An install review has nothing to cancel on this page: the app
+                    // stays installable, and Uninstall removes it.
+                    {...(active().purpose === "install" ? {} : { onDiscard: async () => closeReview(active()) })}
+                    // Closing after an unknown or failed outcome re-reads the app so
+                    // its state, problems and history show what actually happened.
+                    onClose={() => {
+                      closeReview(active());
+                      refreshAfterReview();
+                    }}
+                    {...(active().restart
+                      ? {
+                          onRestart: async () => {
+                            const forCapsule = capsuleId();
+                            const current = active();
+                            const restarted = await current.restart!();
+                            if (restarted && capsuleId() === forCapsule && review() === current) {
+                              // A restarted review follows its new Plan from the start.
+                              setReview({
+                                section: current.section,
+                                purpose: current.purpose,
+                                planRunId: restarted,
+                                ...(current.restart ? { restart: current.restart } : {}),
+                              });
+                            }
+                          },
+                          restartLabel: t("app.review.retry"),
+                        }
+                      : {})}
+                  />
+                </Suspense>
+              </>
+            }
+          >
+            <AppUninstallFlow
               planRunId={active().planRunId}
               {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
               capsuleId={capsuleId()}
               isAppCurrent={ownsPage}
-              reviewContext={(run) => (
-                <Show when={run.origin?.kind === "rollback" && run.capsuleId === capsuleId() &&
-                  run.workspaceId === workspaceId() ? run.origin.stateVersionId : undefined} keyed>
-                  {(targetId) => <RollbackReviewVersions
-                    current={versionLabel(app()?.version.current?.ref, app()?.version.current?.commit)}
-                    targetId={targetId}
-                    snapshotId={run.sourceSnapshotId}
-                    sourceId={capsule()?.sourceId}
-                    capsuleId={capsuleId()}
-                    workspaceId={workspaceId()}
-                    label={versionLabels().get(targetId)}
-                    knownTarget={stateVersionList().find((version) => version.id === targetId)}
-                    readScope={() => reads.readOptions(capsuleId())}
-                  />}
-                </Show>
-              )}
-              onDone={() => finishReview(active())}
               blockedReason={uninstallReviewBlockedReason()}
-              // Details can change during submission without remounting the connection recovery.
-              onOpenHeldRemovalDetails={active().purpose === "uninstall" ? heldRemovalDetails(active()) : undefined}
-              {...(active().purpose === "uninstall" ? {
-                uninstallConnectionScope: uninstallScope(),
-                uninstallConnectionRecovery: (runId: string, stage: UninstallConnectionReviewStage, disabled?: () => boolean) =>
-                  uninstallReviewRecovery(active(), runId, stage, disabled),
-              } : {})}
-              // An install review has nothing to cancel on this page: the app
-              // stays installable, and Uninstall removes it.
-              {...(active().purpose === "install" ? {} : { onDiscard: async () => closeReview(active()) })}
-              // Closing after an unknown or failed outcome re-reads the app so
-              // its state, problems and history show what actually happened.
+              uninstallConnectionScope={uninstallScope()}
+              uninstallConnectionRecovery={(runId, stage, disabled) =>
+                uninstallReviewRecovery(active(), runId, stage, disabled)}
+              onDone={() => finishReview(active())}
               onClose={() => {
                 closeReview(active());
                 refreshAfterReview();
               }}
-              {...(active().restart
-                ? {
-                    onRestart: async () => {
-                      const forCapsule = capsuleId();
-                      const current = active();
-                      const restarted = await current.restart!();
-                      if (restarted && capsuleId() === forCapsule && review() === current) {
-                        // A restarted review follows its new Plan from the start.
-                        setReview({
-                          section: current.section,
-                          purpose: current.purpose,
-                          planRunId: restarted,
-                          ...(current.restart ? { restart: current.restart } : {}),
-                        });
-                      }
-                    },
-                    restartLabel: t("app.review.retry"),
-                  }
-                : {})}
             />
-          </Suspense>
+          </Show>
         </div>
       )}
     </Show>
@@ -1728,21 +1763,22 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     if (days === 0) return t("app.uninstall.scheduleWithoutGrace");
     return days === undefined ? t("app.uninstall.schedule") : t("app.uninstall.scheduleAfter", { days });
   };
-  const uninstallImpact = () => {
-    const usedBy = app()?.uninstall.impact?.usedBy;
-    if (!usedBy?.length) return undefined;
-    return t("app.links.uninstallImpact", {
-      apps: usedBy.map((row) => row.otherApp?.displayName?.[locale()] || row.otherApp?.name || row.consumerCapsuleId).join(locale() === "ja" ? "、" : ", "),
-      name: displayName(),
-    });
-  };
+  const uninstallImpact = () =>
+    appUninstallImpactMessage(app()?.uninstall.impact?.usedBy, displayName(), locale());
   // A removed app has nothing left to manage here. Drop every cached list
-  // that still names it — including the account's app list, which this page's
-  // role check had just read and Home lists from — and go Home.
+  // that still names it, including the account's app list, and go Home with a
+  // one-shot confirmation toast.
   const leaveRemovedApp = () => {
+    const name = displayName();
     resetAppOwnershipCache();
     clearCaches();
-    navigate("/", { replace: true });
+    void refreshNotificationFeed({ force: true }).catch(() => {});
+    navigate("/", {
+      replace: true,
+      ...(name
+        ? { state: { takosumiHomeToast: t("app.uninstall.doneToast", { name }) } }
+        : {}),
+    });
   };
   type UninstallAttempt = {
     readonly kind: "schedule" | "cancel";
@@ -1946,32 +1982,143 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     }
     return key;
   };
-  // The immediate teardown is a plan reviewed in place: its removal list,
-  // the explicit check and the approval dialog all stay in front of it.
   const pendingUninstallReview = () => {
     const pending = app()?.progress.review;
     return pending?.runType === "destroy_plan" ? pending : undefined;
   };
-  const uninstallNow = () => {
+  /**
+   * 1-confirm seamless immediate uninstall: opens one clean confirmation dialog,
+   * then either discards an unapplied draft or drives AppUninstallFlow through
+   * the backend §10.6 destroy pipeline and returns cleanly to Home with a toast.
+   */
+  const confirmAndUninstall = async () => {
     const inst = capsule();
-    const latestRun = app()?.latestRun;
-    if (!inst || !isOwner() || uninstallRecovery() || uninstallConnectionNotice() || runMutationOutcomeUnknown(latestRun)) return;
-    const pending = pendingUninstallReview();
-    if (pending) {
-      openRunReview(pending.runId, pending.runType);
+    const view = app();
+    if (!inst || !view || !isOwner() || uninstallBusy() || reviewBusy() || uninstallRecovery() || sectionError()?.uninstallPlanUnconfirmed) return;
+    const isDiscard = view.uninstall.mode === "discard" || !applied();
+    if (!isDiscard && (uninstallConnectionNotice() || appUninstallRecoveryMode(view) === "unavailable")) {
+      openSection("danger");
       return;
     }
+    const latestRun = view.latestRun;
+    if (!isDiscard && runMutationOutcomeUnknown(latestRun)) return;
+    const selection = uninstallAttempt("schedule", inst);
+    uninstallConfirmation?.abort();
+    const confirmation = new AbortController();
+    uninstallConfirmation = confirmation;
+    const ok = await confirm({
+      signal: confirmation.signal,
+      title: t("app.uninstall.confirmTitleNamed", { name: displayName() }),
+      message: isDiscard
+        ? t("app.uninstall.confirmUnapplied", { name: displayName() })
+        : [
+            t("app.uninstall.confirmBody"),
+            uninstallImpact(),
+            view.incomplete?.includes("links") ? t("app.links.unreadable") : undefined,
+          ].filter(Boolean).join("\n\n"),
+      confirmText: t("app.uninstall.cta"),
+      cancelText: t("common.cancel"),
+      danger: true,
+    });
+    if (uninstallConfirmation === confirmation) uninstallConfirmation = undefined;
+    const currentInst = capsule();
+    const currentView = app();
+    if (
+      !ok ||
+      !currentInst ||
+      !currentView ||
+      !isOwner() ||
+      !ownsUninstall(selection) ||
+      uninstallBusy() ||
+      reviewBusy() ||
+      Boolean(uninstallRecovery()) ||
+      Boolean(sectionError()?.uninstallPlanUnconfirmed)
+    ) {
+      return;
+    }
+    const currentIsDiscard = currentView.uninstall.mode === "discard" || !applied();
+    if (!currentIsDiscard) {
+      if (uninstallConnectionNotice() || appUninstallRecoveryMode(currentView) === "unavailable") {
+        openSection("danger");
+        return;
+      }
+      if (runMutationOutcomeUnknown(currentView.latestRun)) return;
+    }
+    if (currentIsDiscard) {
+      const operation = { ...selection, epoch: ++uninstallEpoch };
+      setUninstallBusy(true);
+      setUninstallError(undefined);
+      setUninstallRecovery(undefined);
+      try {
+        const result = await deleteCapsule(currentInst.id, { isCurrent: () => ownsUninstall(operation) });
+        if (!ownsUninstall(operation)) return;
+        if (result.capsule?.status === "destroyed" || result.abandoned) {
+          leaveRemovedApp();
+          return;
+        }
+        await recoverUninstall(operation);
+      } catch (cause) {
+        if (!ownsUninstall(operation)) return;
+        if (cause instanceof ControlApiError && cause.status >= 400 && cause.status < 500) {
+          setUninstallError(friendlyError(cause, t).message);
+          await rereadUninstall(operation);
+          return;
+        }
+        await recoverUninstall({ ...operation, message: friendlyError(cause, t).message });
+      } finally {
+        if (sameUninstallScope(operation)) setUninstallBusy(false);
+      }
+      return;
+    }
+    const pending = pendingUninstallReview();
+    if (pending) {
+      setSectionError(undefined);
+      setNotice(undefined);
+      setReview({
+        section: "attention",
+        purpose: "uninstall",
+        planRunId: pending.runId,
+        seamless: true,
+      });
+      queueMicrotask(() => scrollToSection("review"));
+      return;
+    }
+    const currentLatestRun = currentView.latestRun;
     void startReview(
       "attention",
       "uninstall",
-      async (isCurrent) => extractRunId(await deleteCapsule(inst.id, {
+      async (isCurrent) => extractRunId(await deleteCapsule(currentInst.id, {
         immediate: true,
-        idempotencyKey: immediateUninstallKey(inst.currentStateVersionId, isAppRemovalRun(latestRun?.type) ? latestRun?.id : undefined),
+        idempotencyKey: immediateUninstallKey(currentInst.currentStateVersionId, isAppRemovalRun(currentLatestRun?.type) ? currentLatestRun?.id : undefined),
         isCurrent,
       })),
-      { restartable: false, action: "uninstall_now" },
+      { restartable: false, action: "uninstall_now", seamless: true },
     );
   };
+  const uninstallNow = () => {
+    void confirmAndUninstall();
+  };
+  let initialUninstallHandled = false;
+  createEffect(() => {
+    if (initialUninstallHandled || props.initialAction !== "uninstall" || isRouting()) return;
+    const view = app();
+    if (!capsule() || !view || appRole() === undefined || !ownsPage()) return;
+    initialUninstallHandled = true;
+    navigate(appPageHref(capsuleId(), isOwner() ? "danger" : undefined), { replace: true, scroll: false });
+    if (
+      isOwner() &&
+      !destroyed() &&
+      !view.uninstall.scheduled &&
+      view.state !== "uninstalling" &&
+      view.state !== "uninstall_scheduled" &&
+      !uninstallConnectionNotice() &&
+      appUninstallRecoveryMode(view) !== "unavailable"
+    ) {
+      queueMicrotask(() => {
+        if (ownsPage()) void confirmAndUninstall();
+      });
+    }
+  });
   const matchesUninstallReplacementRows = (
     view: CapsuleAppView,
     replacements: readonly DestroyProviderConnectionReplacement[],
@@ -2125,10 +2272,16 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
         return;
     }
   };
-  /** A visible review or the Resources row already provides this action. */
+  /** A visible review, Resources row, or calm attention banner already provides this action. */
   const primaryOpenInPlace = (view: CapsuleAppView) =>
     (view.primaryAction === "review" && review()?.section === "attention" && !switchableUninstallReview(view)) ||
-    (view.primaryAction === "view_resources" && managed());
+    (view.primaryAction === "view_resources" && managed()) ||
+    (sectionVisible("attention") &&
+      !review() &&
+      attentionBannerRendersPrimaryAction(view, {
+        canUninstall: isOwner(),
+        canFixConnection: isOwner(),
+      }));
   const primaryBusy = (view: CapsuleAppView) =>
     starting()?.action === view.primaryAction ||
     (view.primaryAction === "cancel_uninstall" && uninstallBusy()) ||
@@ -2301,11 +2454,48 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     />
   );
 
+  const appStatusPill = (view: CapsuleAppView): { readonly label: MessageKey; readonly tone: Tone } | undefined => {
+    switch (view.state) {
+      case "installed":
+        return updateAvailable(view)
+          ? { label: "apps.state.updateAvailable", tone: "info" }
+          : { label: "app.status.ready", tone: "ok" };
+      case "needs_attention":
+        return { label: "apps.state.needsAttention", tone: "danger" };
+      case "installing":
+        return { label: "apps.state.installing", tone: "info" };
+      case "updating":
+        return { label: "app.status.updating", tone: "info" };
+      case "uninstalling":
+        return { label: "apps.state.uninstalling", tone: "warn" };
+      case "uninstall_scheduled":
+        return { label: "apps.state.uninstallScheduled", tone: "warn" };
+      case "stopped":
+        return { label: "apps.state.stopped", tone: "muted" };
+      case "uninstalled":
+        return { label: "app.version.uninstalled", tone: "muted" };
+      default:
+        return undefined;
+    }
+  };
+  const currentVersionSummary = (view: CapsuleAppView) =>
+    updateAvailable(view)
+      ? t("app.version.update")
+      : versionLabel(view.version.current?.ref, view.version.current?.commit);
+
   return (
     <Show when={capsule() && app() ? { inst: capsule()!, view: app()! } : undefined}>
         {(loaded) => {
           const inst = () => loaded().inst;
           const view = () => loaded().view;
+          const statusPill = () => appStatusPill(view());
+          const canShowUninstallAction = () =>
+            !destroyed() && isOwner() && !view().uninstall.scheduled &&
+            view().state !== "uninstalling" && view().state !== "uninstall_scheduled";
+          const showAppSettingsGroup = () =>
+            managed() ||
+            (!destroyed() && appRole() !== undefined && sharingAvailable() !== false) ||
+            (!destroyed() && (view().primaryAction === "open" || secondaryScreens(view())) && Boolean(chooserScreen()));
           const primaryLabel = () => {
             const action = view().primaryAction;
             if (action === "fix_connection" && view().uninstall.scheduled &&
@@ -2329,7 +2519,19 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
               data-primary-action={view().primaryAction}
               data-app-section={activeSection() ?? "overview"}
             >
-              <Show when={activeSection()}>
+              <Show
+                when={activeSection() && !destroyed()}
+                fallback={
+                  <A
+                    class="ap-overview-back"
+                    data-testid="app-home-back"
+                    href="/"
+                  >
+                    <ChevronLeft size={19} aria-hidden="true" />
+                    {t("nav.home")}
+                  </A>
+                }
+              >
                 <a
                   class="ap-overview-back"
                   data-testid="app-section-back"
@@ -2354,6 +2556,26 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                   <h1 id="ap-app-title" tabindex="-1">
                     {displayName()}
                   </h1>
+                  <Show when={statusPill() || appRole() === "member"}>
+                    <div class="ap-header-badges">
+                      <Show when={statusPill()}>
+                        {(pill) => (
+                          <span data-testid="app-status-pill">
+                            <Badge tone={pill().tone}>
+                              {t(pill().label)}
+                            </Badge>
+                          </span>
+                        )}
+                      </Show>
+                      <Show when={appRole() === "member"}>
+                        <span data-testid="app-shared-badge">
+                          <Badge tone="muted">
+                            {t("app.sharing.sharedBadge")}
+                          </Badge>
+                        </span>
+                      </Show>
+                    </div>
+                  </Show>
                   <Show when={(view().state !== "installed" || view().primaryAction !== "open") &&
                     appStateSentence(view()) !== "app.state.sentence.ready"}>
                     <p class="ap-state" data-testid="app-state-sentence">{t(appStateSentence(view()))}</p>
@@ -2406,6 +2628,22 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                       )}
                     </Match>
                   </Switch>
+                  <Show when={updateAvailable(view()) && (!reviewBusy() || startingIn("version"))}>
+                    <Button
+                      variant="secondary"
+                      type="button"
+                      data-testid="app-header-update"
+                      icon={<RefreshCw size={16} />}
+                      busy={startingIn("version")}
+                      disabled={reviewBusy() && !startingIn("version")}
+                      onClick={() => {
+                        openSection("version");
+                        startUpdate();
+                      }}
+                    >
+                      {t("app.version.update")}
+                    </Button>
+                  </Show>
                   {/* Screens the server still lists stay openable while
                       another action is primary: an app that needs attention
                       may keep serving its last successful version. */}
@@ -2509,40 +2747,22 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                   openReview: openRunReview,
                   continueRevision,
                   ...(isOwner() ? { dismissPlan: (runId: string | undefined) => void dismissPlan(runId) } : {}),
-                  discardDraft: () => void uninstall(),
+                  discardDraft: () => void confirmAndUninstall(),
                   reviewDrift,
                 }}
               />
 
               <Show when={!activeSection()}>
                 <nav class="ap-management" aria-label={t("app.jump.label")} data-testid="app-management">
-                  <Show when={managed()}>
-                    <ul class="ap-menu-group">
-                      {managementRow("version", "app.version.title", <RefreshCw size={18} />, {
-                        detail: updateAvailable(view()) ? t("app.version.update") : undefined,
-                      })}
-                      {managementRow("settings", "app.settings.title", <Settings2 size={19} />)}
-                      <Show when={view().primaryAction === "view_resources"}>
-                        {managementRow("created", "app.manage.resources", <FolderOpen size={19} />)}
-                      </Show>
-                    </ul>
-                  </Show>
-                  <ul class="ap-menu-group">
-                    {managementRow("history", "app.history.title", <Clock3 size={19} />)}
-                  </ul>
-                  <Show when={managed() || (!destroyed() && appRole() !== undefined && sharingAvailable() !== false) ||
-                    (!destroyed() && (view().primaryAction === "open" || secondaryScreens(view())) && Boolean(chooserScreen())) ||
-                    (!destroyed() && isOwner() && !view().uninstall.scheduled &&
-                      view().state !== "uninstalling" && view().state !== "uninstall_scheduled")}>
-                    <details class="ap-management-more">
-                      <summary>{t("app.jump.more")}</summary>
+                  <Show when={showAppSettingsGroup()}>
+                    <div class="ap-menu-section">
+                      <h2 class="ap-menu-heading">{t("app.jump.appSettings")}</h2>
                       <ul class="ap-menu-group">
                         <Show when={managed()}>
-                          {managementRow("connections", "app.manage.connections", <Plug size={19} />)}
-                          {managementRow("links", "app.links.title", <Link2 size={19} />)}
-                          <Show when={view().primaryAction !== "view_resources"}>
-                            {managementRow("created", "app.manage.resources", <FolderOpen size={19} />)}
-                          </Show>
+                          {managementRow("version", "app.version.title", <RefreshCw size={18} />, {
+                            detail: currentVersionSummary(view()),
+                          })}
+                          {managementRow("settings", "app.settings.title", <Settings2 size={19} />)}
                         </Show>
                         <Show when={!destroyed() && appRole() !== undefined && sharingAvailable() !== false}>
                           {managementRow("sharing", "app.sharing.title", <Users size={19} />)}
@@ -2550,18 +2770,46 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                         <Show when={!destroyed() && (view().primaryAction === "open" || secondaryScreens(view())) && chooserScreen()}>
                           {managementRow("phone", "app.phone.title", <Smartphone size={18} />)}
                         </Show>
-                        <Show when={managed() && !destroyed() && isOwner() && !view().uninstall.scheduled &&
-                          view().state !== "uninstalling" && view().state !== "uninstall_scheduled"}>
-                          {managementRow("danger", "app.uninstall.title", <Trash2 size={19} />, { danger: true })}
-                        </Show>
                       </ul>
-                    </details>
+                    </div>
                   </Show>
-                  <Show when={!managed() && !destroyed() && isOwner() && !view().uninstall.scheduled &&
-                    view().state !== "uninstalling" && view().state !== "uninstall_scheduled"}>
+                  <div class="ap-menu-section">
+                    <h2 class="ap-menu-heading">{t("app.jump.detailsHistory")}</h2>
                     <ul class="ap-menu-group">
-                      {managementRow("danger", "app.uninstall.title", <Trash2 size={19} />, { danger: true })}
+                      <Show when={managed()}>
+                        {managementRow("connections", "app.manage.connections", <Plug size={19} />)}
+                        {managementRow("links", "app.links.title", <Link2 size={19} />)}
+                        {managementRow("created", "app.manage.resources", <FolderOpen size={19} />)}
+                      </Show>
+                      {managementRow("history", "app.history.title", <Clock3 size={19} />)}
                     </ul>
+                  </div>
+                  <Show when={canShowUninstallAction()}>
+                    <div class="ap-danger-zone">
+                      <ul class="ap-menu-group">
+                        <li>
+                          <button
+                            type="button"
+                            class="ap-menu-row ap-menu-row-danger ap-menu-row-button"
+                            data-testid="app-overview-uninstall"
+                            disabled={uninstallBusy() || reviewBusy() || Boolean(uninstallRecovery()) || Boolean(sectionError()?.uninstallPlanUnconfirmed) ||
+                              (view().uninstall.mode !== "discard" && runMutationOutcomeUnknown(view().latestRun))}
+                            onClick={() => void confirmAndUninstall()}
+                          >
+                            <span class="ap-menu-icon" aria-hidden="true"><Trash2 size={19} /></span>
+                            <span class="ap-menu-label">{t("app.uninstall.cta")}</span>
+                          </button>
+                        </li>
+                      </ul>
+                      <a
+                        class="ap-danger-options-link"
+                        href={appPaneHref("danger")}
+                        onClick={(event) => openSectionLink(event, "danger")}
+                        data-app-section-link="danger"
+                      >
+                        {t("app.uninstall.moreOptions")}
+                      </a>
+                    </div>
                   </Show>
                 </nav>
               </Show>
@@ -2802,10 +3050,10 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                             type="button"
                             busy={starting()?.action === "uninstall_now"}
                             disabled={reviewBusy() || uninstallBusy() || Boolean(uninstallRecovery()) || Boolean(uninstallConnectionNotice()) ||
-                              runMutationOutcomeUnknown(view().latestRun)}
-                            onClick={uninstallNow}
+                              Boolean(sectionError()?.uninstallPlanUnconfirmed) || runMutationOutcomeUnknown(view().latestRun)}
+                            onClick={() => void confirmAndUninstall()}
                           >
-                            {t(pendingUninstallReview() ? "app.uninstall.openLatestReview" : "app.uninstall.reviewRemoval")}
+                            {t("app.uninstall.cta")}
                           </Button>
                         </Show>
                       }
@@ -2815,23 +3063,28 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                         type="button"
                         busy={uninstallBusy()}
                         disabled={uninstallBusy() || reviewBusy()}
-                        onClick={() => void uninstall()}
+                        onClick={() => void confirmAndUninstall()}
                       >
                         {t("app.uninstall.cta")}
                       </Button>
                     </Show>
-                    <Show when={view().uninstall.mode === "scheduled" && !pendingUninstallReview()}>
-                      <Button
-                        variant="secondary"
-                        type="button"
-                        busy={uninstallBusy()}
-                        disabled={uninstallBusy() || reviewBusy() || Boolean(sectionError()?.uninstallPlanUnconfirmed)}
-                        onClick={() => void uninstall()}
-                      >
-                        {uninstallScheduleLabel()}
-                      </Button>
-                    </Show>
                   </div>
+                  <Show when={view().uninstall.mode === "scheduled" && !pendingUninstallReview()}>
+                    <details class="ap-uninstall-schedule-disclosure" data-testid="app-uninstall-schedule-options">
+                      <summary>{t("app.uninstall.scheduleToggle")}</summary>
+                      <div class="ap-uninstall-schedule-body">
+                        <Button
+                          variant="secondary"
+                          type="button"
+                          busy={uninstallBusy()}
+                          disabled={uninstallBusy() || reviewBusy() || Boolean(sectionError()?.uninstallPlanUnconfirmed)}
+                          onClick={() => void uninstall()}
+                        >
+                          {uninstallScheduleLabel()}
+                        </Button>
+                      </div>
+                    </details>
+                  </Show>
                 </AppSection>
               </Show>
             </div>

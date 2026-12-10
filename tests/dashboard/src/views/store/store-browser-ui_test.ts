@@ -96,33 +96,36 @@ describe("StoreBrowser install UI", () => {
     );
     expect(storeBrowserCss).toContain(".tcs-card-title");
     expect(storeBrowserCss).not.toContain(".tcs-card-open h3");
-    // Face is the repo's declared icon (full-bleed) with a monogram fallback —
-    // not a per-kind glyph. Kind is not a browse facet anymore. The monogram
-    // rule and the broken-icon fallback come from the shared AppFace, so the
-    // same service cannot come out "PH" here and "PB" on the launcher; only
-    // the .tcs-* frame stays local (the component renders standalone).
+    // Face is the repo's declared icon (full-bleed) with a monogram fallback
+    // whose tone matches the app category across Store, Detail, and Home.
     expect(storeBrowserSource).toContain("<AppFace");
     expect(storeBrowserSource).not.toContain("function monogramInitials");
     expect(storeBrowserSource).toContain('monogramClass="tcs-app-mono"');
+    expect(storeBrowserSource).toContain("appMonogramTone(listing.category)");
     expect(storeBrowserCss).toContain(".tcs-app-mono");
     expect(storeBrowserSource).not.toContain("data-kind");
     expect(storeBrowserSource).not.toContain("tcsKindLabel");
-    expect(storeBrowserSource).not.toContain("tcsCategoryLabel");
+    expect(storeBrowserSource).toContain("tcsCategoryLabel");
+    expect(storeBrowserSource).toContain('data-testid="store-category-chips"');
+    expect(storeBrowserSource).toContain('class="tcs-chip"');
     expect(storeBrowserSource).not.toContain("tcsProviderLabel");
     expect(storeBrowserSource).not.toContain("tcs-badge");
     expect(storeBrowserSource).not.toContain("showKindFilters");
     expect(storeBrowserSource).not.toContain("localListings");
-    // Catalog rows offer one compact action. Details remain read-only; Get is
-    // available only after the installed-app projection is known and the
-    // listing pins an exact source path. Existing/unknown states route to the
-    // listing details instead of presenting a second install control.
-    expect(storeBrowserSource).toContain('"tcs-btn tcs-install"');
-    expect(storeBrowserSource).toContain('get: { ja: "入手", en: "Get" }');
+    // Catalog cards show direct Google Play-simple actions: Install for
+    // uninstalled apps (including root-module listings), Open for installed
+    // apps (linking directly when launchable), and a quiet non-interactive
+    // muted pill for in-development listings.
+    expect(storeBrowserSource).toContain('"tcs-btn tcs-primary tcs-install"');
+    expect(storeBrowserSource).not.toContain('ja: "入手"');
+    expect(storeBrowserSource).not.toContain('ja: "詳細を見る"');
     expect(storeBrowserSource).toContain("const storeCardAction = (listing: AggregatedTcsListing)");
-    expect(storeBrowserSource).toContain("if (!listing.source.path || props.installedAppsComplete !== true)");
+    expect(storeBrowserSource).not.toContain("if (!listing.source.path || props.installedAppsComplete !== true)");
     expect(storeBrowserSource).not.toContain("hasStoreReceipt");
     expect(storeBrowserSource).not.toContain("checkAttempt");
-    expect(storeBrowserSource).toContain("return getButton(listing);");
+    expect(storeBrowserSource).toContain('class="tcs-status-pill tcs-card-dev" data-testid="tcs-in-development"');
+    expect(storeBrowserSource).toContain("openRouteAnchor(route)");
+    expect(storeBrowserSource).toContain('class="tcs-btn tcs-open-btn"');
     expect(storeBrowserSource).toContain("when={!props.onSelectListing}");
     expect(storeBrowserSource).toContain("<div class=\"tcs-card-actions\">{installButton(listing)}</div>");
     expect(storeBrowserSource).toContain('data-testid="store-installed-unknown"');
@@ -131,10 +134,13 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain("when={props.installedAppsLoading}");
     expect(storeBrowserSource).toContain('aria-label={s("installAria", props.locale).replace');
     expect(storeBrowserCss).toContain(".tcs-btn.tcs-install");
-    // Publisher byline, presentation only.
+    expect(storeBrowserCss).toContain(".tcs-btn.tcs-open-btn");
+    // Publisher byline and category tag, presentation only.
     expect(storeBrowserSource).toContain("const publisherLabel = (");
     expect(storeBrowserSource).toContain('class="tcs-card-by"');
+    expect(storeBrowserSource).toContain('class="tcs-tag tcs-card-cat"');
     expect(storeBrowserCss).toContain(".tcs-card-by");
+    expect(storeBrowserCss).toContain(".tcs-card-cat");
     expect(storeBrowserSource).toContain('name="storeSource"');
     expect(storeBrowserSource).toContain("l.seenOn.includes(activeStore())");
     expect(storeBrowserSource).toContain("listingForActiveStore");
@@ -143,7 +149,7 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("canQuickInstall");
     expect(storeBrowserSource).not.toContain("installState");
     expect(storeBrowserSource).not.toContain("handleInstall");
-    expect(storeBrowserSource).not.toContain('class="tcs-filters"');
+    expect(storeBrowserSource).toContain('class="tcs-filters"');
     expect(storeBrowserSource).not.toContain('s("settings"');
     expect(storeBrowserSource).not.toContain('s("inputs"');
     expect(storeBrowserSource).not.toContain("inputId");
@@ -204,7 +210,7 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('class="tcs-active-chip"');
     expect(storeBrowserSource).toContain("optionsTriggerEl?.focus()");
     expect(storeBrowserSource).toContain("onClick={clearFilters}");
-    expect(storeBrowserSource).toContain('s(activeStore() ? "clearFilters" : "clearSearch", props.locale)');
+    expect(storeBrowserSource).toContain('s(activeStore() || activeCategory() ? "clearFilters" : "clearSearch", props.locale)');
     expect(storeBrowserCss).toContain(".tcs-search-clear");
     expect(storeBrowserCss).toContain(".tcs-active-chip");
   });

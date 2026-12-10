@@ -93,8 +93,9 @@ describe("dashboard shell navigation layout", () => {
     expect(ja["nav.home"]).toBe("ホーム");
     expect(ja["nav.store"]).toBe("ストア");
     const connections = read("views/workspace/ConnectionsView.tsx");
-    expect(connections).toContain('<PageHeader title={t("nav.connections")} />');
-    expect(connections).toContain('<ConnectionsTab />');
+    expect(connections).toContain("<PageHeader");
+    expect(connections).toContain('title={t("nav.connections")}');
+    expect(connections).toContain("<ConnectionsTab");
     expect(connections).not.toContain("Navigate");
     expect(ja["nav.connections"]).toBe("接続");
     expect(ja["nav.account"]).toBe("アカウント");

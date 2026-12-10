@@ -19,8 +19,6 @@ const copy = {
     close: "閉じる",
     whatsNew: "更新情報",
     reviews: "評価とレビュー",
-    emptyRating: "評価なし",
-    unavailable: "このストアはレビューを提供していません。",
     loading: "読み込み中…",
     failed: "レビューを読み込めませんでした。",
     retry: "再試行",
@@ -34,8 +32,6 @@ const copy = {
     close: "Close",
     whatsNew: "What’s new",
     reviews: "Ratings and reviews",
-    emptyRating: "No ratings",
-    unavailable: "This store does not offer reviews.",
     loading: "Loading…",
     failed: "Reviews couldn’t be loaded.",
     retry: "Retry",
@@ -55,21 +51,15 @@ const score = (value: number, locale: TcsLocale) =>
 export function StoreRating(props: {
   readonly rating?: TcsRating;
   readonly locale: TcsLocale;
-  readonly showEmpty?: boolean;
 }) {
-  const labels = () => copy[props.locale];
   return (
-    <Show when={props.rating}>
+    <Show when={props.rating && props.rating.count > 0 ? props.rating : undefined}>
       {(rating) => (
-        <Show when={rating().count > 0} fallback={
-          <Show when={props.showEmpty}><span class="tcs-product-rating">{labels().emptyRating}</span></Show>
-        }>
-          <span class="tcs-product-rating" data-testid="store-rating">
-            <Star size={14} fill="currentColor" aria-hidden="true" />
-            <span>{score(rating().average, props.locale)} / 5</span>
-            <span>({new Intl.NumberFormat(props.locale).format(rating().count)})</span>
-          </span>
-        </Show>
+        <span class="tcs-product-rating" data-testid="store-rating">
+          <Star size={14} fill="currentColor" aria-hidden="true" />
+          <span>{score(rating().average, props.locale)} / 5</span>
+          <span>({new Intl.NumberFormat(props.locale).format(rating().count)})</span>
+        </span>
       )}
     </Show>
   );
@@ -226,6 +216,9 @@ export function StoreOfferDetails(props: {
     },
   ));
 
+  const hasRating = () => Boolean(props.listing.rating && props.listing.rating.count > 0);
+  const showReviews = () => reviews() !== null && (hasRating() || Boolean(reviews()?.items.length));
+
   return (
     <div class="tcs-product-details">
       <Show when={display(props.listing.releaseNotes, props.locale)}>
@@ -236,7 +229,7 @@ export function StoreOfferDetails(props: {
           </section>
         )}
       </Show>
-      <Show when={props.listing.primaryServer || props.listing.rating}>
+      <Show when={showReviews()}>
         <details
           class="tcs-product-reviews"
           ref={reviewsPanel}
@@ -245,8 +238,8 @@ export function StoreOfferDetails(props: {
           }}
         >
           <summary><span>{labels().reviews}</span><ChevronDown size={18} aria-hidden="true" /></summary>
-          <Show when={props.listing.rating}>
-            <StoreRating rating={props.listing.rating} locale={props.locale} showEmpty />
+          <Show when={hasRating()}>
+            <StoreRating rating={props.listing.rating} locale={props.locale} />
           </Show>
           <Show when={reviews()}>
             {(page) => (
@@ -270,10 +263,6 @@ export function StoreOfferDetails(props: {
               </Show>
             )}
           </Show>
-          <Show when={reviews() === null}><p class="tcs-product-muted">{labels().unavailable}</p></Show>
-          <Show when={reviews()?.items.length === 0 && !props.listing.rating}>
-            <p class="tcs-product-muted">{labels().emptyRating}</p>
-          </Show>
           <Show when={loading()}><p role="status" class="tcs-product-muted">{labels().loading}</p></Show>
           <Show when={failed()}>
             <p role="status" class="tcs-product-muted">{labels().failed}</p>
@@ -283,7 +272,7 @@ export function StoreOfferDetails(props: {
               {failed() ? labels().retry : labels().more}
             </button>
           </Show>
-          <Show when={reviews() || props.listing.rating}>
+          <Show when={reviews() || hasRating()}>
             <div class="tcs-product-review-actions">
               <Show when={href("reviews")}>
                 {(url) => <a class="tcs-product-aux" href={url()} target="_blank" rel="noopener noreferrer">{labels().write}<ExternalLink size={14} aria-hidden="true" /></a>}

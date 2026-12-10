@@ -26,6 +26,7 @@ export default function SignInMethodsCard(props: {
   const available = () => passkeyAvailable.error ? undefined : passkeyAvailable();
   const data = () => methods.error ? undefined : methods();
   const [busy, setBusy] = createSignal(false);
+  const [formOpen, setFormOpen] = createSignal(false);
   const [error, setError] = createSignal<MessageKey>();
   const [saved, setSaved] = createSignal(false);
   const [passkeyBusy, setPasskeyBusy] = createSignal(false);
@@ -68,6 +69,7 @@ export default function SignInMethodsCard(props: {
       if (controller.signal.aborted) return;
       form.reset();
       setSaved(true);
+      setFormOpen(false);
       const session = await refreshSession();
       if (controller.signal.aborted) return;
       if (!session || session.subject !== result.subject) throw new Error("Session could not be confirmed");
@@ -98,27 +100,59 @@ export default function SignInMethodsCard(props: {
               <Show when={method().canSetPassword} fallback={<p class="muted">
                 {t(method().eligible ? "password.methods.freshSession" : "password.methods.linkRequired")} <Show when={method().eligible}><a href={signInHref}>{t("password.methods.reauthenticate")}</a></Show>
               </p>}>
-                <form class="password-form" onSubmit={(event) => void submit(event)} aria-label={t(method().hasPassword ? "password.methods.change" : "password.methods.set")}>
-                  <Show when={!method().hasPassword}>
-                    <FormField label={t("password.username")} required>
-                      <Input aria-label={t("password.username")} name="username" autocomplete="username" autocapitalize="none"
-                        spellcheck={false} pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{2,31}" title={t("password.usernameHint")} required disabled={busy()} />
+                <Show
+                  when={formOpen()}
+                  fallback={
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      aria-expanded={false}
+                      onClick={() => {
+                        setError(undefined);
+                        setSaved(false);
+                        setFormOpen(true);
+                      }}
+                    >
+                      {t(method().hasPassword ? "password.methods.change" : "password.methods.set")}
+                    </Button>
+                  }
+                >
+                  <form class="password-form" onSubmit={(event) => void submit(event)} aria-label={t(method().hasPassword ? "password.methods.change" : "password.methods.set")}>
+                    <Show when={!method().hasPassword && !method().username}>
+                      <FormField label={t("password.username")} required>
+                        <Input aria-label={t("password.username")} name="username" autocomplete="username" autocapitalize="none"
+                          spellcheck={false} pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{2,31}" title={t("password.usernameHint")} required disabled={busy()} />
+                      </FormField>
+                    </Show>
+                    <Show when={method().hasPassword}>
+                      <FormField label={t("password.currentPassword")}>
+                        <Input aria-label={t("password.currentPassword")} name="currentPassword" type="password" autocomplete="current-password" disabled={busy()} />
+                      </FormField>
+                      <p class="muted">{t("password.methods.proofHint")} <a href={signInHref}>{t("password.methods.reauthenticate")}</a></p>
+                    </Show>
+                    <FormField label={t("password.newPassword")} hint={t("password.passwordHint")} required>
+                      <Input aria-label={t("password.newPassword")} name="password" type="password" autocomplete="new-password" required disabled={busy()} />
                     </FormField>
-                  </Show>
-                  <Show when={method().hasPassword}>
-                    <FormField label={t("password.currentPassword")}>
-                      <Input aria-label={t("password.currentPassword")} name="currentPassword" type="password" autocomplete="current-password" disabled={busy()} />
+                    <FormField label={t("password.confirmPassword")} required>
+                      <Input aria-label={t("password.confirmPassword")} name="confirmPassword" type="password" autocomplete="new-password" required disabled={busy()} />
                     </FormField>
-                    <p class="muted">{t("password.methods.proofHint")} <a href={signInHref}>{t("password.methods.reauthenticate")}</a></p>
-                  </Show>
-                  <FormField label={t("password.newPassword")} hint={t("password.passwordHint")} required>
-                    <Input aria-label={t("password.newPassword")} name="password" type="password" autocomplete="new-password" required disabled={busy()} />
-                  </FormField>
-                  <FormField label={t("password.confirmPassword")} required>
-                    <Input aria-label={t("password.confirmPassword")} name="confirmPassword" type="password" autocomplete="new-password" required disabled={busy()} />
-                  </FormField>
-                  <Button type="submit" variant="primary" disabled={passkeyBusy()} busy={busy()}>{t(method().hasPassword ? "password.methods.change" : "password.methods.set")}</Button>
-                </form>
+                    <div class="acct-sign-in-methods-actions">
+                      <Button type="submit" variant="primary" disabled={passkeyBusy()} busy={busy()}>{t(method().hasPassword ? "password.methods.change" : "password.methods.set")}</Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        disabled={busy()}
+                        onClick={() => {
+                          setFormOpen(false);
+                          setError(undefined);
+                        }}
+                      >
+                        {t("common.cancel")}
+                      </Button>
+                    </div>
+                  </form>
+                </Show>
               </Show>
             </Show>
           </>}

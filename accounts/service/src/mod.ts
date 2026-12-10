@@ -402,6 +402,7 @@ export interface EphemeralAccountsHandlerOptions {
   loginEmailAllowlist?: LoginEmailAllowlist;
   privacyOperationsToken?: string;
   operatorControlToken?: string;
+  rateLimiters?: AccountsRateLimitersOptions;
   privacyRetentionPolicyRef?: string;
   notificationPushers?: NotificationPusherRouteOptions;
   /**
@@ -499,6 +500,7 @@ export async function createEphemeralAccountsHandler(
     loginEmailAllowlist: options.loginEmailAllowlist,
     privacyOperationsToken: options.privacyOperationsToken,
     operatorControlToken: options.operatorControlToken,
+    ...(options.rateLimiters ? { rateLimiters: options.rateLimiters } : {}),
     privacyRetentionPolicyRef: options.privacyRetentionPolicyRef,
     ...(options.notificationPushers
       ? { notificationPushers: options.notificationPushers }
@@ -748,6 +750,11 @@ export function createAccountsHandler(
     binding: options.rateLimiters?.controlWrites,
     maxPerMinute: options.rateLimiters?.controlWritesMaxPerMinute ?? 60,
     scope: "control_writes",
+  });
+  const connectionUsageLimiter = createAsyncRateLimiter({
+    binding: options.rateLimiters?.connectionUsage,
+    maxPerMinute: options.rateLimiters?.connectionUsageMaxPerMinute ?? 60,
+    scope: "connection_usage",
   });
 
   const phaseDiagnostics = createRequestPhaseDiagnostics(
@@ -1258,6 +1265,13 @@ export function createAccountsHandler(
         const limited = await controlWriteLimiter.consume(request);
         if (limited) return limited;
       }
+      if (
+        request.method === "GET" &&
+        isRateLimitedConnectionUsagePath(url.pathname)
+      ) {
+        const limited = await connectionUsageLimiter.consume(request);
+        if (limited) return limited;
+      }
       const controlResponse = await measureServerTiming(
         timings,
         "tk_control_total",
@@ -1544,10 +1558,14 @@ export interface AccountsRateLimitersOptions {
   readonly upstreamOAuth?: CloudflareRateLimitBinding;
   /** Cloudflare Rate Limit binding for deploy-control POST write routes. */
   readonly controlWrites?: CloudflareRateLimitBinding;
+  /** Cloudflare Rate Limit binding for `GET /api/v1/connections/:id/usage`. */
+  readonly connectionUsage?: CloudflareRateLimitBinding;
   /** Fallback per-minute budget when `upstreamOAuth` binding is absent (default: 60). */
   readonly upstreamOAuthMaxPerMinute?: number;
   /** Fallback per-minute budget when `controlWrites` binding is absent (default: 60). */
   readonly controlWritesMaxPerMinute?: number;
+  /** Fallback per-minute budget when `connectionUsage` binding is absent (default: 60). */
+  readonly connectionUsageMaxPerMinute?: number;
 }
 
 interface AsyncRateLimiter {
@@ -1584,6 +1602,16 @@ function isRateLimitedControlWritePath(pathname: string): boolean {
     return true;
   }
   return false;
+}
+
+function isRateLimitedConnectionUsagePath(pathname: string): boolean {
+  if (!pathname.startsWith("/api/v1/")) return false;
+  const segments = pathname.slice("/api/v1/".length).split("/").filter(Boolean);
+  return (
+    segments.length === 3 &&
+    segments[0] === "connections" &&
+    segments[2] === "usage"
+  );
 }
 
 function createAsyncRateLimiter(input: {

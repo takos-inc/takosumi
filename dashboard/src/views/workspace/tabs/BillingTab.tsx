@@ -21,6 +21,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
+import { A } from "@solidjs/router";
 import { ExternalLink } from "lucide-solid";
 import {
   formatBillingNumber,
@@ -29,13 +30,20 @@ import {
 } from "../../../lib/billing-format.ts";
 import {
   ControlApiError,
+  getConnectionUsage,
   getWorkspaceBilling,
+  listProviderConnections,
   listWorkspacePage,
   listWorkspaceUsagePage,
   listPersonalUsagePage,
+  type ConnectionUsageSummary,
+  type ProviderConnection,
   type RunQuotaUsageSummary,
   type UsageEvent,
 } from "../../../lib/control-api.ts";
+import { providerConnectionDisplayName } from "../../../lib/provider-connections.ts";
+import { readableProviderSourceLabel } from "../../../lib/provider-labels.ts";
+import ConnectionUsageBlock from "../connections/ConnectionUsageBlock.tsx";
 import {
   loadPlatformContributions,
   platformContributionDescription,
@@ -86,6 +94,11 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
   const [usageLoaded, setUsageLoaded] = createSignal(false);
   const [usageError, setUsageError] = createSignal<string | undefined>();
   const [usageUnsupported, setUsageUnsupported] = createSignal(false);
+  const [providerUsageEntries, setProviderUsageEntries] = createSignal<
+    readonly { readonly connection: ProviderConnection; readonly usage: ConnectionUsageSummary }[]
+  >([]);
+  const [providerUsageLoaded, setProviderUsageLoaded] = createSignal(false);
+  const [hasOwnedConnections, setHasOwnedConnections] = createSignal(false);
 
   const current = createMemo(() => (billing.error ? undefined : billing()));
   const mode = createMemo(() => current()?.settings.mode ?? "disabled");
@@ -177,8 +190,51 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
       setUsageLoading(false);
     }
   };
+  const loadProviderUsage = async () => {
+    const signal = workspaceReadOwner.signal;
+    const sameSession = currentSessionCheck();
+    const isCurrent = () => !signal.aborted && sameSession();
+    try {
+      const connections = await listProviderConnections(props.workspaceId, {
+        signal,
+        isCurrent,
+      });
+      if (!isCurrent()) return;
+      const owned = connections.filter(
+        (connection) => connection.scope !== "operator" && connection.status === "verified",
+      );
+      setHasOwnedConnections(owned.length > 0);
+      const entries = await Promise.all(
+        owned.slice(0, 12).map(async (connection) => {
+          try {
+            const usage = await getConnectionUsage(connection.id, {
+              signal,
+              isCurrent,
+            });
+            return { connection, usage };
+          } catch {
+            return undefined;
+          }
+        }),
+      );
+      if (!isCurrent()) return;
+      setProviderUsageEntries(
+        entries.filter(
+          (
+            entry,
+          ): entry is { readonly connection: ProviderConnection; readonly usage: ConnectionUsageSummary } =>
+            entry !== undefined && entry.usage.status === "available",
+        ),
+      );
+    } catch {
+      // Optional provider usage lookup must never fail the billing screen.
+    } finally {
+      if (isCurrent()) setProviderUsageLoaded(true);
+    }
+  };
   // This section exists to show use, so it reads it on open.
   onMount(() => void loadUsage(false));
+  onMount(() => void loadProviderUsage());
 
   const amount = (event: UsageEvent) =>
     event.ratingStatus === "rated"
@@ -296,7 +352,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
                   <li class="acct-row" data-quota-metric={row.key}>
                     <span>{t(row.labelKey)}</span>
                     <strong>
-                      {t("billing.quota.ratio", {
+                      {t(row.ratioKey, {
                         used: row.used,
                         limit: row.limit,
                       })}
@@ -319,6 +375,44 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
             </ul>
           </CardSection>
         </Card>
+      </Show>
+
+      <Show when={providerUsageLoaded() && (providerUsageEntries().length > 0 || hasOwnedConnections())}>
+        <section
+          class="acct-list-section"
+          aria-label={t("billing.providerUsage.title")}
+          data-testid="provider-usage-section"
+        >
+          <div class="tg-settings-section-head">
+            <h2 class="acct-list-title">{t("billing.providerUsage.title")}</h2>
+            <A class="acct-quota-compact-link" href="/connections">
+              {t("billing.providerUsage.openConnections")}
+            </A>
+          </div>
+          <p class="muted">{t("billing.providerUsage.subtitle")}</p>
+          <Show
+            when={providerUsageEntries().length > 0}
+            fallback={<p class="muted">{t("billing.providerUsage.empty")}</p>}
+          >
+            <ul class="acct-list">
+              <For each={providerUsageEntries()}>
+                {(entry) => (
+                  <li class="acct-row tg-card">
+                    <div class="acct-row-main">
+                      <div class="acct-row-title">
+                        <strong>
+                          {providerConnectionDisplayName(entry.connection) ||
+                            readableProviderSourceLabel(entry.connection.providerSource)}
+                        </strong>
+                      </div>
+                      <ConnectionUsageBlock usage={entry.usage} />
+                    </div>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+        </section>
       </Show>
 
       <Show when={(!props.workspaceId || !forbidden()) && !usageUnsupported()}>

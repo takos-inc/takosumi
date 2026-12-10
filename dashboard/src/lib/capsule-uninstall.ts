@@ -3,7 +3,35 @@ import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { verifiedCloudflareAccountId } from "../../../providers/cloudflare/connection-verification.ts";
 import { isAppRemovalRun } from "./app-access.ts";
 import { runMutationOutcomeUnknown } from "./run-errors.ts";
-import { formatDateTime, t, type MessageKey } from "../i18n/index.ts";
+import { formatDateTime, t, type Locale, type MessageKey } from "../i18n/index.ts";
+
+/**
+ * Formats the linked-app impact warning only when at least one linked app has
+ * a non-empty display name and the target app name is non-empty, preventing
+ * malformed sentences with missing subjects.
+ */
+export function appUninstallImpactMessage(
+  usedBy: CapsuleAppView["uninstall"]["impact"]["usedBy"] | undefined,
+  appName: string,
+  lang: Locale,
+): string | undefined {
+  if (!usedBy?.length) return undefined;
+  const target = appName.trim();
+  if (!target) return undefined;
+  const names = usedBy
+    .map((row) =>
+      row.otherApp?.displayName?.[lang]?.trim() ||
+      row.otherApp?.name?.trim() ||
+      Object.values(row.otherApp?.displayName ?? {}).find((v): v is string => typeof v === "string" && v.trim().length > 0)?.trim() ||
+      "",
+    )
+    .filter((label) => label.length > 0);
+  if (names.length === 0) return undefined;
+  return t("app.links.uninstallImpact", {
+    apps: names.join(lang === "ja" ? "、" : ", "),
+    name: target,
+  });
+}
 
 const UNINSTALL_PREFLIGHT_TIMEOUT_MS = 30_000;
 

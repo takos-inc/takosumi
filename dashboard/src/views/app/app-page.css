@@ -15,8 +15,9 @@
 .ap-icon img { width: 100%; height: 100%; object-fit: cover; }
 .ap-title { min-width: 0; }
 .ap-title h1 { margin: 0; font-size: var(--tg-page-heading); font-weight: 680; letter-spacing: -0.025em; line-height: 1.18; overflow-wrap: anywhere; }
-.ap-state { margin: var(--tg-s-2) 0 0; color: var(--tg-fg-muted); }
-.ap-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--tg-s-2); }
+.ap-header-badges { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); margin-top: var(--tg-s-2); }
+.ap-state { margin: var(--tg-s-2) 0 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
+.ap-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--tg-s-2); }
 
 /* Open: one link, or the primary screen plus a menu of the others. */
 .ap-open { position: relative; display: inline-flex; }
@@ -32,25 +33,44 @@
 .ap-open-change { align-self: center; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); text-decoration: underline; text-underline-offset: 2px; }
 .ap-open-change:hover, .ap-open-change:focus-visible { color: var(--tg-fg); }
 
-/* The overview menu is a list of destinations, not a second control panel. */
-.ap-management { display: grid; gap: var(--tg-s-4); min-width: 0; }
-.ap-management-more { min-width: 0; }
-.ap-management-more > summary,
-.ap-version-disclosure > summary {
+/* The overview menu is a flat, scannable list of consumer destinations. */
+.ap-management { display: grid; gap: var(--tg-s-5); min-width: 0; }
+.ap-menu-section { display: grid; gap: var(--tg-s-2); min-width: 0; }
+.ap-menu-heading {
+  margin: 0;
+  padding-inline: var(--tg-s-1);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.ap-version-disclosure > summary,
+.ap-uninstall-schedule-disclosure > summary,
+.ap-uninstall-details > summary,
+.ap-problem-details > summary,
+.ap-more-notices > summary {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--tg-s-2);
   min-height: 44px;
   padding-inline: var(--tg-s-2);
-  color: var(--tg-fg);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
   cursor: pointer;
   list-style: none;
 }
-.ap-management-more > summary::-webkit-details-marker,
-.ap-version-disclosure > summary::-webkit-details-marker { display: none; }
-.ap-management-more > summary::after,
-.ap-version-disclosure > summary::after {
+.ap-version-disclosure > summary { color: var(--tg-fg); }
+.ap-version-disclosure > summary::-webkit-details-marker,
+.ap-uninstall-schedule-disclosure > summary::-webkit-details-marker,
+.ap-uninstall-details > summary::-webkit-details-marker,
+.ap-problem-details > summary::-webkit-details-marker,
+.ap-more-notices > summary::-webkit-details-marker { display: none; }
+.ap-version-disclosure > summary::after,
+.ap-uninstall-schedule-disclosure > summary::after,
+.ap-uninstall-details > summary::after,
+.ap-problem-details > summary::after,
+.ap-more-notices > summary::after {
   content: "";
   width: .45rem;
   height: .45rem;
@@ -60,18 +80,18 @@
   border-bottom: 2px solid currentColor;
   transform: rotate(45deg);
 }
-.ap-management-more[open] > summary::after,
-.ap-version-disclosure[open] > summary::after { transform: rotate(225deg); }
-.ap-management-more > summary {
-  padding-inline: var(--tg-s-3);
-  font-size: var(--tg-fs-sm);
-  color: var(--tg-fg-muted);
-}
-.ap-management-more > .ap-menu-group { margin-top: var(--tg-s-2); }
+.ap-version-disclosure[open] > summary::after,
+.ap-uninstall-schedule-disclosure[open] > summary::after,
+.ap-uninstall-details[open] > summary::after,
+.ap-problem-details[open] > summary::after,
+.ap-more-notices[open] > summary::after { transform: rotate(225deg); }
 .ap-version-disclosure > summary strong { font-size: var(--tg-fs-base); }
 .ap-version-disclosure > summary span { min-width: 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
-.ap-management-more > summary:focus-visible,
-.ap-version-disclosure > summary:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+.ap-version-disclosure > summary:focus-visible,
+.ap-uninstall-schedule-disclosure > summary:focus-visible,
+.ap-uninstall-details > summary:focus-visible,
+.ap-problem-details > summary:focus-visible,
+.ap-more-notices > summary:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; border-radius: var(--tg-r-sm); }
 .ap-menu-group {
   display: grid;
   margin: 0;
@@ -94,8 +114,20 @@
   text-decoration: none;
   transition: background var(--tg-dur) var(--tg-ease);
 }
-.ap-menu-row:hover { color: var(--tg-fg); background: var(--tg-bg-subtle); }
-.ap-menu-row:active { background: var(--tg-bg-hi); }
+.ap-menu-row-button {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ap-menu-row-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.ap-menu-row:hover:not(:disabled) { color: var(--tg-fg); background: var(--tg-bg-subtle); }
+.ap-menu-row:active:not(:disabled) { background: var(--tg-bg-hi); }
 .ap-menu-row:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: -3px; }
 .ap-menu-icon {
   display: grid;
@@ -108,6 +140,21 @@
 .ap-menu-chevron { flex: none; color: var(--tg-fg-muted); }
 .ap-page .ap-menu-row-danger .ap-menu-label,
 .ap-menu-row-danger .ap-menu-icon { color: var(--tg-danger-text); }
+.ap-danger-zone { display: grid; gap: var(--tg-s-2); min-width: 0; }
+.ap-danger-options-link {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding-inline: var(--tg-s-1);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ap-danger-options-link:hover,
+.ap-danger-options-link:focus-visible { color: var(--tg-fg); }
+.ap-danger-options-link:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; border-radius: var(--tg-r-sm); }
 .ap-overview-back {
   display: inline-flex;
   justify-self: start;
@@ -207,9 +254,62 @@
 .ap-history-link:hover { background: var(--tg-bg-subtle); }
 .ap-history-reasons { margin-top: var(--tg-s-1); }
 
-/* Uninstall impact. */
+/* Uninstall impact & seamless 2-step flow. */
 .ap-impact { padding: var(--tg-s-3) var(--tg-s-4); border: 1px solid var(--tg-warn-border); border-radius: var(--tg-r-lg); background: var(--tg-warn-soft); font-size: var(--tg-fs-sm); }
 .ap-impact ul { margin: var(--tg-s-2) 0 0; padding-left: var(--tg-s-5); }
+.ap-uninstall-flow { display: grid; gap: var(--tg-s-3); min-width: 0; }
+.ap-uninstall-state { display: grid; gap: var(--tg-s-3); min-width: 0; }
+.ap-uninstall-head { display: flex; align-items: center; gap: var(--tg-s-3); min-width: 0; }
+.ap-uninstall-progress-copy { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--tg-s-2); flex: 1 1 auto; min-width: 0; }
+.ap-uninstall-step-label { color: var(--tg-fg-muted); font-size: var(--tg-fs-xs); font-variant-numeric: tabular-nums; }
+.ap-uninstall-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--tg-s-2); }
+.ap-uninstall-step { height: 4px; border-radius: var(--tg-r-full); background: var(--tg-line); transition: background var(--tg-dur) var(--tg-ease); }
+.ap-uninstall-step-active { background: var(--tg-accent); }
+.ap-uninstall-state-error .ap-uninstall-head { color: var(--tg-danger-text); }
+.ap-uninstall-state-warn .ap-uninstall-head { color: var(--tg-warn); }
+.ap-uninstall-details,
+.ap-problem-details,
+.ap-more-notices,
+.ap-uninstall-schedule-disclosure { min-width: 0; }
+.ap-uninstall-details-body,
+.ap-problem-details-body,
+.ap-uninstall-schedule-body { display: grid; gap: var(--tg-s-2); padding-top: var(--tg-s-2); }
+.ap-uninstall-schedule-body > .tg-btn { justify-self: start; }
+.ap-uninstall-log-pre {
+  margin: 0;
+  padding: var(--tg-s-3);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg);
+  font-family: var(--tg-font-mono);
+  font-size: var(--tg-fs-xs);
+  line-height: 1.5;
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ap-uninstall-run-link,
+.ap-problem-run-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-1);
+  justify-self: start;
+  min-height: 36px;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ap-uninstall-run-link:hover,
+.ap-problem-run-link:hover { color: var(--tg-fg); }
+
+.ap-sharing-form { display: grid; gap: 1rem; max-width: 36rem; margin-block: 1.5rem; }
+.ap-sharing-form > .tg-btn { justify-self: start; }
+.ap-sharing-members { display: grid; gap: .75rem; padding: 0; list-style: none; }
+.ap-sharing-members li { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: space-between; }
+.ap-sharing-form label { overflow-wrap: anywhere; }
 
 @media (max-width: 39.99rem) {
   .ap-header { grid-template-columns: auto minmax(0, 1fr); }
@@ -224,9 +324,6 @@
   .ap-variable-row { grid-template-columns: minmax(0, 1fr); }
   .ap-variable-row > .tg-btn { justify-self: start; }
   .ap-history-link { margin-left: auto; }
+  .ap-sharing-form > .tg-btn { justify-self: stretch; width: 100%; justify-content: center; }
+  .ap-uninstall-schedule-body > .tg-btn { justify-self: stretch; width: 100%; justify-content: center; }
 }
-
-.ap-sharing-form { display: grid; gap: 1rem; max-width: 36rem; margin-block: 1.5rem; }
-.ap-sharing-members { display: grid; gap: .75rem; padding: 0; list-style: none; }
-.ap-sharing-members li { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: space-between; }
-.ap-sharing-form label { overflow-wrap: anywhere; }

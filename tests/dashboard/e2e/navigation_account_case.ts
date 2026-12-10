@@ -405,7 +405,7 @@ export function registerNavigationAccountCases(mode: string): void {
               });
               const columns = expect.poll(async () => (await layout()).columns, `${label} Home columns`);
               if (width <= 414) {
-                await columns.toBe(width === 320 ? 3 : 4);
+                await columns.toBe(3);
               } else if (width === 768) {
                 await columns.toBeGreaterThanOrEqual(previousColumns);
               } else {
@@ -966,7 +966,7 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(page.getByRole("heading", { name: "利用量", level: 2 })).toBeVisible();
       await expect(page.getByText("3 分", { exact: true })).toBeVisible();
       await expect(page.getByText("1 回", { exact: true })).toBeVisible();
-      await expect(page.locator(".acct-row-amount").filter({ hasText: "金額不明" })).toHaveCount(1);
+      await expect(page.locator(".acct-row-amount").filter({ hasText: "対象外" })).toHaveCount(1);
       expect(fixture.reads.some((path) => path === "/api/v1/usage" || path.startsWith("/api/v1/usage?"))).toBe(true);
       expect(fixture.reads.some((path) => path.startsWith("/api/v1/workspaces/"))).toBe(false);
       await shots(page, "account-usage");
@@ -989,7 +989,7 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(page).toHaveURL(/\/account\/devices$/u);
       await expect(page.getByText("Pixel 9", { exact: true })).toBeVisible();
       await expect(page.getByText("届いていません", { exact: true })).toBeVisible();
-      await page.getByRole("button", { name: "消す", exact: true }).click();
+      await page.getByRole("button", { name: "削除", exact: true }).click();
       await expect(page.getByText("この端末には通知が届かなくなります。")).toBeVisible();
       await page.getByRole("button", { name: "キャンセル" }).click();
       expect(fixture.reads).toContain("/api/v1/account/notification-pushers");
@@ -1350,10 +1350,10 @@ export function registerNavigationAccountCases(mode: string): void {
       await page.goto("/account/devices", { waitUntil: "domcontentloaded" });
       const devRow1 = page.getByRole("listitem").filter({ hasText: "Pixel 9" });
       const devRow2 = page.getByRole("listitem").filter({ hasText: "iPhone 16" });
-      const devRow1Trigger = devRow1.getByRole("button", { name: "消す", exact: true });
-      const devRow2Trigger = devRow2.getByRole("button", { name: "消す", exact: true });
+      const devRow1Trigger = devRow1.getByRole("button", { name: "削除", exact: true });
+      const devRow2Trigger = devRow2.getByRole("button", { name: "削除", exact: true });
       await devRow1Trigger.click();
-      const devConfirmGroup = devRow1.getByRole("group", { name: "消す: Pixel 9" });
+      const devConfirmGroup = devRow1.getByRole("group", { name: "削除: Pixel 9" });
       await expect(devConfirmGroup).toBeVisible();
       const devCancel = devConfirmGroup.getByRole("button", { name: "キャンセル", exact: true });
       await expect(devCancel).toBeFocused();
@@ -1363,7 +1363,7 @@ export function registerNavigationAccountCases(mode: string): void {
 
       await devRow1Trigger.click();
       await expect(devCancel).toBeFocused();
-      await devConfirmGroup.getByRole("button", { name: "端末を消す", exact: true }).click();
+      await devConfirmGroup.getByRole("button", { name: "端末を削除", exact: true }).click();
       await expect(devCancel).toBeDisabled();
       await expect(devRow2Trigger).toBeDisabled();
       releaseDelete();
@@ -1372,8 +1372,8 @@ export function registerNavigationAccountCases(mode: string): void {
 
       // Removing the final device restores focus to #main once the empty state renders.
       await devRow2Trigger.click();
-      const lastGroup = devRow2.getByRole("group", { name: "消す: iPhone 16" });
-      await lastGroup.getByRole("button", { name: "端末を消す", exact: true }).click();
+      const lastGroup = devRow2.getByRole("group", { name: "削除: iPhone 16" });
+      await lastGroup.getByRole("button", { name: "端末を削除", exact: true }).click();
       await expect(page.getByText("まだ端末はありません。", { exact: true })).toBeVisible();
       await expect(page.locator("#main")).toBeFocused();
 

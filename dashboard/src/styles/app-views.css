@@ -375,35 +375,54 @@
   letter-spacing: -0.025em;
   color: var(--tg-fg);
 }
+.av-home-toast {
+  margin-bottom: var(--tg-s-4);
+}
 .av-home-browse {
   display: inline-flex;
   align-items: center;
   gap: var(--tg-s-1);
   min-height: 44px;
-  padding-inline: var(--tg-s-3);
+  padding-inline: var(--tg-s-4);
+  border: 1px solid var(--tg-accent-emphasis);
   border-radius: var(--tg-r-md);
-  color: var(--tg-fg);
+  background: var(--tg-accent-emphasis);
+  color: var(--tg-accent-fg);
+  -webkit-text-fill-color: var(--tg-accent-fg);
   font-size: var(--tg-fs-sm);
   font-weight: 600;
   white-space: nowrap;
   text-decoration: none;
-  transition: background var(--tg-dur) var(--tg-ease);
+  transition:
+    background var(--tg-dur) var(--tg-ease),
+    border-color var(--tg-dur) var(--tg-ease);
+}
+.av-home-browse:visited,
+.av-home-browse:focus-visible {
+  color: var(--tg-accent-fg);
+  -webkit-text-fill-color: var(--tg-accent-fg);
 }
 .av-home-browse:active {
-  background: var(--tg-bg-hi);
+  background: var(--tg-accent-emphasis-hover);
+  border-color: var(--tg-accent-emphasis-hover);
 }
 .av-home-browse:focus-visible {
   outline: 2px solid var(--tg-accent);
   outline-offset: 2px;
 }
 @media (hover: hover) {
-  .av-home-browse:hover { background: var(--tg-bg-subtle); }
+  .av-home-browse:hover {
+    background: var(--tg-accent-emphasis-hover);
+    border-color: var(--tg-accent-emphasis-hover);
+    color: var(--tg-accent-fg);
+    -webkit-text-fill-color: var(--tg-accent-fg);
+  }
   .av-tile:hover { background: var(--tg-line-subtle); }
   .av-tile:hover .av-tile-icon:not(.av-tile-icon-image) { box-shadow: var(--tg-tile-shadow-hover); }
 }
 @media (max-width: 360px) {
   .av-section-head h1 { font-size: var(--tg-fs-xl); }
-  .av-home-browse { padding-inline: var(--tg-s-1); }
+  .av-home-browse { padding-inline: var(--tg-s-3); }
 }
 .av-home-search {
   position: relative;
@@ -525,7 +544,7 @@
 .av-tile-context-menu {
   position: fixed;
   z-index: 20;
-  min-width: 8rem;
+  min-width: 10.5rem;
   max-width: calc(100vw - 16px);
   padding: var(--tg-s-1);
   border: 1px solid var(--tg-line);
@@ -536,12 +555,14 @@
 .av-tile-context-action {
   display: flex;
   align-items: center;
-  min-width: 6rem;
+  gap: var(--tg-s-2);
+  min-width: 8rem;
   min-height: 44px;
   padding-inline: var(--tg-s-3);
   border-radius: var(--tg-r-sm);
   color: var(--tg-fg);
   font: inherit;
+  font-size: var(--tg-fs-sm);
   text-decoration: none;
   white-space: nowrap;
   transition: background var(--tg-dur) var(--tg-ease);
@@ -550,6 +571,86 @@
 .av-tile-context-action:focus-visible {
   outline: none;
   background: var(--tg-bg-subtle);
+}
+.av-tile-context-action-danger {
+  color: var(--tg-danger-text);
+}
+.av-tile-context-action-danger:hover,
+.av-tile-context-action-danger:focus-visible {
+  color: var(--tg-danger-text);
+  background: var(--tg-danger-soft);
+}
+/* Visible ⋮ menu button on every Home tile (44x44 hit target, visual dot in top-right). */
+.av-tile-menu-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  width: 44px;
+  height: 44px;
+  padding: 6px;
+  border: 0;
+  border-radius: var(--tg-r-md);
+  background: transparent;
+  color: var(--tg-fg-muted);
+  cursor: pointer;
+  opacity: 0.42;
+  transition:
+    opacity var(--tg-dur) var(--tg-ease),
+    color var(--tg-dur) var(--tg-ease);
+}
+.av-tile-menu-dot {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--tg-r-full);
+  transition: background var(--tg-dur) var(--tg-ease);
+}
+.av-tile-wrap:hover .av-tile-menu-btn,
+.av-tile-wrap:focus-within .av-tile-menu-btn,
+.av-tile-menu-btn[aria-expanded="true"] {
+  opacity: 1;
+}
+.av-tile-menu-btn:hover .av-tile-menu-dot,
+.av-tile-menu-btn:focus-visible .av-tile-menu-dot,
+.av-tile-menu-btn[aria-expanded="true"] .av-tile-menu-dot {
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg);
+}
+.av-tile-menu-btn:focus-visible {
+  outline: none;
+}
+.av-tile-menu-btn:focus-visible .av-tile-menu-dot {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 1px;
+}
+@media (hover: none), (pointer: coarse) {
+  .av-tile-menu-btn {
+    opacity: 0.72;
+  }
+}
+/* Manage mode visual affordance on tiles: clear card border + settings icon badge. */
+[data-home-mode="manage"] .av-tile {
+  border: 1px dashed color-mix(in srgb, var(--tg-accent) 45%, var(--tg-line));
+  background: color-mix(in srgb, var(--tg-accent) 4%, var(--tg-bg-elev));
+}
+.av-tile-manage-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--tg-line-strong);
+  border-radius: var(--tg-r-full);
+  background: var(--tg-bg-elev);
+  color: var(--tg-fg);
+  box-shadow: var(--tg-shadow-sm);
 }
 /* App icon face: a crisp rounded square with tactile hairline + specular top edge. */
 .av-tile-face,
@@ -910,8 +1011,9 @@
     width: 100%;
   }
   .av-launcher {
-    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-    gap: var(--tg-s-5) var(--tg-s-3);
+    --home-column-min: 112px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--home-column-min)), 1fr));
+    gap: var(--tg-s-4) var(--tg-s-3);
   }
   .av-run-history-row {
     grid-template-columns: 1fr;
@@ -1146,23 +1248,26 @@
   padding-inline: var(--tg-s-3);
   border: 1px solid var(--tg-line);
   border-radius: var(--tg-r-md);
-  background: var(--tg-bg-elev);
-  color: var(--tg-fg);
+  background: transparent;
+  color: var(--tg-fg-muted);
   font: inherit;
   font-size: var(--tg-fs-sm);
   font-weight: 600;
   cursor: pointer;
   transition:
     background var(--tg-dur) var(--tg-ease),
-    border-color var(--tg-dur) var(--tg-ease);
+    border-color var(--tg-dur) var(--tg-ease),
+    color var(--tg-dur) var(--tg-ease);
 }
 .av-home-manage-toggle[aria-pressed="true"] {
   border-color: var(--tg-accent);
   background: color-mix(in srgb, var(--tg-accent) 10%, var(--tg-bg-elev));
+  color: var(--tg-fg);
 }
 .av-home-manage-toggle:hover,
 .av-home-manage-toggle:active {
   background: var(--tg-bg-subtle);
+  color: var(--tg-fg);
 }
 .av-home-manage-toggle:focus-visible {
   outline: 2px solid var(--tg-accent);
@@ -1170,11 +1275,17 @@
 }
 @media (max-width: 640px) {
   .av-home-search { max-width: none; }
-  .av-launcher { --home-column-min: 72px; gap: var(--tg-s-2); }
+  .av-launcher { --home-column-min: 108px; gap: var(--tg-s-2); }
   .av-tile-wrap { max-width: none; gap: var(--tg-s-1); }
   .av-tile-face, .av-tile-skel { width: 3.5rem; height: 3.5rem; }
   .av-tile-icon { width: 3.5rem; height: 3.5rem; }
-  .av-tile { max-width: none; gap: var(--tg-s-1); padding: var(--tg-s-2) 0 var(--tg-s-1); }
+  .av-tile { max-width: none; gap: var(--tg-s-1); padding: var(--tg-s-2) var(--tg-s-1) var(--tg-s-1); }
   .av-tile-name { font-size: 0.8125rem; }
-  .av-home-grid { grid-auto-rows: 9rem; }
+  .av-home-grid { grid-auto-rows: 9.5rem; }
+}
+@media (max-width: 480px) {
+  .av-launcher { --home-column-min: 100px; }
+}
+@media (max-width: 360px) {
+  .av-launcher { --home-column-min: 88px; }
 }

@@ -7,11 +7,7 @@ import type { DashboardE2EMode } from "./traffic-policy.ts";
 async function openAdditionalAppSection(page: Page, section: string): Promise<void> {
   const management = page.getByTestId("app-management");
   const row = management.locator(`[data-app-section-link="${section}"]`);
-  await expect(row).toBeAttached();
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-  if (!(await row.isVisible())) {
-    await management.locator(".ap-management-more > summary").click();
-  }
+  await expect(row).toBeVisible();
   await row.click();
 }
 
@@ -142,7 +138,7 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       await expect(sharing).toBeVisible();
       await expect(sharing).toContainText("Portable E2E");
       await expect(sharing.locator('input[name="sharing-consent"]')).toHaveAccessibleName(
-        "このメンバーは、あなたの接続〈Cloudflare (direct)〉を使ってこのアプリを変更できます（リポジトリの変更を含む）",
+        "このメンバーは、あなたの接続「Cloudflare (direct)」を使ってこのアプリを変更できます（リポジトリの変更を含む）",
       );
       await captureSharing(page, "sharing-owner");
       const email = sharing.getByRole("textbox", { name: "メールアドレス" });
@@ -314,8 +310,9 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       await expect(sharing.getByRole("textbox", { name: "メールアドレス" })).toBeVisible();
       await expect(sharing.getByRole("button", { name: "共有から退出" })).toHaveCount(0);
       await page.getByTestId("app-section-back").click();
+      await expect(page.getByTestId("app-overview-uninstall")).toBeVisible();
       await openAdditionalAppSection(page, "danger");
-      await expect(page.getByTestId("app-uninstall").getByRole("button", { name: "削除内容を確認", exact: true })).toBeVisible();
+      await expect(page.getByTestId("app-uninstall").getByRole("button", { name: "アンインストール", exact: true })).toBeVisible();
       expect(requests.filter((request) => request.method === "POST")).toContainEqual({
         method: "POST",
         path: `/api/v1/ownership-transfers/${TRANSFER_ID}/accept`,

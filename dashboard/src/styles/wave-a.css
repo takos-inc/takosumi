@@ -159,6 +159,11 @@
   gap: var(--tg-s-3);
   margin-bottom: var(--tg-s-3);
 }
+.wa-plan-resources-head > .tg-badge {
+  align-self: flex-start;
+  flex: none;
+  width: fit-content;
+}
 .wa-plan-resources-head h2 {
   margin: 0;
   font-size: var(--tg-fs-lg);
@@ -185,16 +190,23 @@
   border-radius: var(--tg-r-md);
   background: var(--tg-bg-elev);
 }
+.wa-plan-resource-row > .tg-badge {
+  justify-self: start;
+  width: fit-content;
+}
 .wa-plan-resource-main {
   min-width: 0;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 2px;
 }
 .wa-plan-resource-main code {
   font-size: var(--tg-fs-xs);
+  max-width: 100%;
   white-space: normal;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 .wa-plan-resource-scope {
   color: var(--tg-fg-muted);
@@ -247,10 +259,14 @@
 @media (max-width: 760px) {
   .wa-plan-resources-head {
     flex-direction: column;
-    align-items: stretch;
+    align-items: flex-start;
   }
   .wa-plan-resource-row {
     grid-template-columns: 1fr;
+  }
+  .wa-plan-resource-row > .tg-badge {
+    justify-self: start;
+    width: fit-content;
   }
   .wa-provider-resolution-row {
     grid-template-columns: 1fr;

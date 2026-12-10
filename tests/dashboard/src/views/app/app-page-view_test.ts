@@ -21,6 +21,7 @@ const linked = read("views/app/AppLinkedSection.tsx");
 const created = read("views/app/AppCreatedSection.tsx");
 const history = read("views/app/AppHistorySection.tsx");
 const ui = read("views/app/app-ui.tsx");
+const uninstallFlow = read("views/app/AppUninstallFlow.tsx");
 const route = read("views/app/AppPage.tsx");
 const execution = read("views/new/InstallExecution.tsx");
 const allAppSources = [page, attention, version, settings, linked, created, history, ui, route].join("\n");
@@ -31,7 +32,7 @@ describe("installed app page", () => {
     expect(route).toContain("appPageSectionFromHash(location.hash)");
   });
 
-  test("overview shows attention before the simplified navigation and preserves its behavior sections", () => {
+  test("overview shows attention before flat consumer navigation and preserves its behavior sections", () => {
     const order = [
       'data-testid="app-header"',
       "<AppAttentionSection",
@@ -45,11 +46,20 @@ describe("installed app page", () => {
     ].map((marker) => page.indexOf(marker));
     expect(order.every((index) => index > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(page).toContain('t("app.jump.more")');
-    expect(page).toContain('class="ap-management-more"');
+    // Flat overview: never hide core controls behind a collapsed "その他の管理" disclosure.
+    expect(page).not.toContain('t("app.jump.more")');
+    expect(page).not.toContain('class="ap-management-more"');
+    expect(page).toContain('data-testid="app-home-back"');
+    expect(page).toContain('data-testid="app-status-pill"');
+    expect(page).toContain('data-testid="app-shared-badge"');
+    expect(page).toContain('data-testid="app-header-update"');
+    expect(page).toContain('data-testid="app-overview-uninstall"');
+    expect(page).toContain('t("app.jump.appSettings")');
+    expect(page).toContain('t("app.jump.detailsHistory")');
     expect(page).toContain('managementRow("history", "app.history.title"');
     expect(page).toContain('managementRow("created", "app.manage.resources"');
-    expect(page).toContain('when={view().primaryAction === "view_resources"}');
+    // Hide the back-to-overview button once the app is destroyed.
+    expect(page).toContain('when={activeSection() && !destroyed()}');
     // Section fragments the URL may name exist on the page.
     expect(attention).toContain('id="attention"');
     expect(version).toContain('id="version"');
@@ -158,8 +168,11 @@ describe("installed app page", () => {
     expect(allAppSources.replace(uninstallReceipt!, "")).not.toContain("sessionStorage");
     expect(allAppSources).not.toContain("createApplyRun");
     expect(allAppSources).not.toContain("approveRun");
-    // The shared review applies only from its one Allow button.
-    expect([...execution.matchAll(/void install\(\)/gu)]).toHaveLength(1);
+    // The shared review applies from its explicit Allow click, plus an install-only
+    // click-armed auto-apply path that installed app pages never arm.
+    expect([...execution.matchAll(/void install\(\)/gu)]).toHaveLength(2);
+    expect(execution).toContain("onClick={() => void install()}");
+    expect(execution).toContain("if (!props.autoApplyArmed || !isInstall()) return;");
     for (const key of ["app.review.allowUpdate", "app.review.allowApply", "app.review.allowUninstall"]) {
       expect(execution).toContain(`"${key}"`);
     }
@@ -243,45 +256,65 @@ describe("installed app page", () => {
     expect(ui).toContain("{...openRouteAnchor(otherRoute())}");
   });
 
-  test("problems are the server's, each told in words with its own next step", () => {
+  test("problems are consolidated into at most one calm consumer banner with collapsed technical details", () => {
     expect(read("lib/app-page.ts")).toContain("const problem = primaryProblem(app);");
     for (const code of ["connection_unavailable", "policy_blocked", "run_failed", "capsule_error", "install_incomplete", "screen_unavailable"]) {
       expect(attention).toContain(`problem().code === "${code}"`);
     }
     expect(attention).toContain("runFailureHint(problem().errorCode)");
-    // Raw server text is supporting detail, never the headline.
-    expect(attention).toContain('t("app.problem.serverSaid")');
+    // Raw server snake_case / messages never appear on the banner face;
+    // execution details stay in a subtle collapsed disclosure.
+    expect(attention).not.toContain('t("app.problem.serverSaid")');
+    expect(attention).toContain('class="ap-problem-details"');
+    expect(attention).toContain("consolidateAttentionProblems(");
+    expect(attention).toContain("<Show when={leadCard()}>");
+    expect(attention).toContain('data-testid="app-more-notices"');
     // A policy block names its structured reasons.
     expect(attention).toContain("<RunPolicyReasons runId={runId()} capsuleId={app().capsuleId} reportLoadFailure />");
-    // A card repeats an action only when it is not the header's primary one,
-    // and cards are keyed by what each problem is so a poll keeps them.
-    expect(attention).toContain("if (!action || isPrimary(problem, action)");
+    // Banner-owned actions (fix_connection, retry) render directly on the calm banner.
+    expect(attention).toContain("BANNER_OWNED_PRIMARY_ACTIONS");
     expect(attention).toContain("isAppRemovalRun(problem.runType)");
-    expect(attention).toContain("<For each={cardKeys()}>");
+    expect(attention).toContain("<For each={secondaryKeys()}>");
     // Screen recovery retries the exact failure the server named.
     expect(page).toContain("const failure = problem?.screenFailure;");
     expect(page).toContain("retryCapsuleInterfaceMaterializationFailure(forApp, failure.id, {");
     expect(attention).toContain("appUninstallBanner(app(), props.displayName)");
   });
 
-  test("uninstall offers a reviewed removal and an explicit cancellable reservation", () => {
+  test("uninstall offers 1-confirm seamless immediate removal and a quiet collapsed scheduled option", () => {
     expect(page).toContain("await deleteCapsule(inst.id, { isCurrent: () => ownsUninstall(operation) });");
     expect(page).toContain("await cancelCapsuleUninstall(inst.id, uninstallId, scope);");
     expect(page).not.toContain("dependencyWarning");
     expect(page).not.toContain("dependencyCheck");
     expect(page).not.toContain("usedByApps");
+    expect(page).toContain("appUninstallImpactMessage(");
     expect(page).toContain('t("app.uninstall.scheduleAfter", { days })');
     expect(page).toContain('"app.uninstall.confirmWithoutGrace" : "app.uninstall.confirmGrace"');
-    // Scheduling is confirmed once as a dangerous action; an immediate
-    // teardown is a reviewed removal plan, never one click.
-    expect(page.match(/await confirm\(/gu)).toHaveLength(1);
+    // Both immediate uninstall and scheduled removal confirm as dangerous actions.
+    expect(page.match(/await confirm\(/gu)).toHaveLength(2);
     expect(page).toContain("danger: true,");
-    const now = page.slice(page.indexOf("const uninstallNow = () =>"), page.indexOf("const matchesUninstallReplacementRows"));
+    expect(page).toContain('class="ap-uninstall-schedule-disclosure"');
+    expect(page).toContain("takosumiHomeToast");
+    expect(page).toContain("<AppUninstallFlow");
+    const now = page.slice(page.indexOf("const confirmAndUninstall = async () =>"), page.indexOf("const matchesUninstallReplacementRows"));
     expect(now).toContain('"uninstall",');
-    expect(now).toMatch(/if \(pending\) \{\s*openRunReview\(pending.runId, pending.runType\);\s*return;\s*\}/u);
-    expect(now).toMatch(/deleteCapsule\(inst.id, \{\s*immediate: true,\s*idempotencyKey: immediateUninstallKey/u);
+    expect(now).toMatch(/deleteCapsule\(currentInst\.id, \{\s*immediate: true,\s*idempotencyKey: immediateUninstallKey/u);
     expect(now).toContain("isCurrent,");
     expect(now).toContain("restartable: false");
+    // Re-reads fresh state after confirm() and routes non-owner ?action=uninstall cleanly to Overview.
+    expect(now).toContain("const currentInst = capsule();");
+    expect(now).toContain("const currentView = app();");
+    expect(now).toContain('navigate(appPageHref(capsuleId(), isOwner() ? "danger" : undefined)');
+    // Seamless 2-step uninstall flow fails closed when policy is not passing and handles indeterminate apply safely.
+    expect(uninstallFlow).toContain('latest.status === "waiting_approval" && latest.policyStatus === "pass"');
+    expect(uninstallFlow).toContain("isUninstallPolicyBlocked(runLatest())");
+    expect(uninstallFlow).toContain("<Match when={props.blockedReason}>");
+    expect(uninstallFlow).toContain("approveRun(");
+    expect(uninstallFlow).toContain("createApplyRun(");
+    expect(uninstallFlow).toContain("ControlApiIndeterminateError");
+    expect(uninstallFlow).toContain("recoverApplyRun(");
+    expect(uninstallFlow).toContain("<RunPolicyReasons");
+    expect(uninstallFlow).toContain("props.uninstallConnectionRecovery");
     expect(execution).toContain("// Approving a removal starts removing live resources: never one click.");
   });
 

@@ -172,15 +172,18 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
       expect(fixture.mutations).toEqual([]);
       expect(fixture.metadataReads).toContain(connectionA.id);
 
+      const details = page.getByTestId("install-details");
       const nameSettings = page.getByTestId("install-customization");
       const summary = nameSettings.locator(":scope > summary");
       const appName = nameSettings.getByTestId("install-app-name");
       await expect(appName).not.toBeVisible();
       await expect(custom).not.toBeVisible();
+      await details.locator(":scope > summary").press("Enter");
       await summary.press("Enter");
       await appName.fill("renamed-app");
       await appName.press("Enter");
       await summary.press("Enter");
+      await details.locator(":scope > summary").press("Enter");
       await expect(output).toHaveText(standardUrl("renamed-app"));
       await expect(appTitle).toHaveText("public-url-fixture");
       expect(fixture.continues()).toEqual([]);
@@ -194,6 +197,7 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
       const customInput = url.locator(`input[data-variable-name="${urlVariable}"]`);
       await customInput.fill(customUrl);
       await customInput.press("Enter");
+      await details.locator(":scope > summary").press("Enter");
       await summary.press("Enter");
       await appName.fill("renamed-again");
       await appName.press("Enter");
@@ -236,13 +240,15 @@ export function registerInstallPublicUrlCases(mode: DashboardE2EMode): void {
         expect(fixture.mutations).toEqual([]);
         await page.screenshot({ path: info.outputPath("standard-url-desktop.png"), fullPage: true, animations: "disabled" });
 
+        await page.getByTestId("install-details").locator(":scope > summary").click();
+        await page.getByTestId("install-customization").locator(":scope > summary").click();
         const connection = page.getByTestId("install-required-connection").getByRole("combobox", { name: /Host \/ account/u });
         await expect(connection).toHaveValue(connectionA.id);
         await connection.selectOption(connectionB.id);
         await expect.poll(() => fixture.metadataReads).toContain(connectionB.id);
         await expect(url.getByRole("status")).toContainText(/loading|checking/iu);
         await expect(output).toHaveCount(0);
-        await expect(page.getByTestId("install-plan-preview").getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
+        await expect(page.getByTestId("install-plan-preview").getByRole("button", { name: "Install", exact: true })).toBeDisabled();
         // Hold the read across the 900 ms automatic preparation debounce.
         const before = await mutationDispatches();
         await page.clock.runFor(1_100);

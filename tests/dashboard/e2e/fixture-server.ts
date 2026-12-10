@@ -132,6 +132,15 @@ async function apiResponse(request: Request, url: URL): Promise<Response> {
     }
     return json({ connections: PORTABLE_PERSONAL_CONNECTIONS });
   }
+  if (/^\/api\/v1\/connections\/[^/]+\/usage$/u.test(path) && request.method === "GET") {
+    return json({
+      usage: {
+        status: "unsupported",
+        provider: "unknown",
+        checkedAt: "2026-10-28T00:00:00.000Z",
+      },
+    });
+  }
   if (path === "/api/v1/usage" && request.method === "GET") {
     return json(portableUsageResponse());
   }

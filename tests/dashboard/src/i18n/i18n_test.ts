@@ -110,20 +110,28 @@ describe("i18n dictionaries", () => {
     }
   });
 
-  test("preparing installation has a different label from applying it", () => {
-    expect(ja["installStore.prepare"]).toBe("設定を確認");
+  test("Store and install CTAs use direct Install copy and concise human progress text", () => {
+    expect(ja["installStore.prepare"]).toBe("インストール");
     expect(ja["installStore.allowInstall"]).toBe("インストール");
     expect(ja["installStore.installing"]).toContain("インストール");
-    expect(en["installStore.prepare"]).toBe("Review settings");
+    expect(en["installStore.prepare"]).toBe("Install");
     expect(en["installStore.allowInstall"]).toBe("Install");
+    expect(ja["installStore.name"]).toBe("アプリ名");
+    expect(en["installStore.name"]).toBe("App name");
+    expect(ja["installStore.discard"]).toBe("キャンセル");
+    expect(en["installStore.discard"]).toBe("Cancel");
+    expect(ja["installStore.connectionUnselected"]).toBe("未選択");
+    expect(en["installStore.connectionUnselected"]).toBe("Not selected");
+    expect(ja["installStore.completeTitle"]).toBe("インストール完了！");
+    expect(en["installStore.completeTitle"]).toBe("Installed!");
     expect(Object.hasOwn(ja, "installStore.reviewChanges")).toBe(false);
     expect(Object.hasOwn(en, "installStore.reviewChanges")).toBe(false);
     expect(ja["installStore.applyWait.connections"]).toBe("接続を選ぶと確認できます");
     expect(ja["installStore.applyWait.settings"]).toBe("必須の設定を入力してください");
     expect(ja["installStore.applyWait.checking"]).toBe("確認しています…");
-    expect(ja["installStore.progress.reading"]).toBe("アプリの準備中…");
-    expect(ja["installStore.progress.planning"]).toBe("変更を確認中…");
-    expect(ja["installStore.progress.replanning"]).toBe("変更を確認中…");
+    expect(ja["installStore.progress.preparingHuman"]).toBe("アプリを準備しています…");
+    expect(ja["installStore.progress.installingHuman"]).toBe("インストールしています…");
+    expect(ja["installStore.progress.finalizingHuman"]).toBe("もうすぐ開けます…");
   });
 
   test("the install and app surfaces use the app vocabulary only", () => {

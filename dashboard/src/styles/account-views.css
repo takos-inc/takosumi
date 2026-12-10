@@ -5,6 +5,8 @@
   flex-direction: column;
   gap: var(--tg-s-4);
   max-width: 880px;
+  width: 100%;
+  margin-inline: auto;
 }
 .acct-section {
   display: flex;
@@ -184,6 +186,7 @@
 /* Grouped settings use one surface for all related rows. */
 .tg-settings-page {
   width: min(100%, 42rem);
+  margin-inline: auto;
 }
 .tg-settings-page .tg-page-header {
   margin-bottom: 0;
@@ -237,12 +240,24 @@
   border-right: 0;
   border-bottom: 0;
   border-left: 0;
+  border-radius: 0;
   box-shadow: none;
   transform: none;
   min-width: 0;
 }
 .tg-settings-page .acct-list > .acct-row:first-child {
   border-top: 0;
+  border-start-start-radius: var(--tg-r-lg);
+  border-start-end-radius: var(--tg-r-lg);
+}
+.tg-settings-page .acct-list > .acct-row:last-child {
+  border-end-start-radius: var(--tg-r-lg);
+  border-end-end-radius: var(--tg-r-lg);
+}
+.acct-account .acct-list > .acct-row,
+.acct-account .acct-list > .acct-row:first-child,
+.acct-account .acct-list > .acct-row:last-child {
+  border-radius: 0;
 }
 .tg-settings-page .acct-row-meta,
 .tg-settings-page .acct-confirm {
@@ -482,8 +497,43 @@
 .acct-sign-in-methods > p {
   margin: 0;
 }
+.acct-sign-in-methods a:not(.tg-btn) {
+  color: var(--tg-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .acct-sign-in-methods .password-form {
   width: min(100%, 28rem);
+}
+.acct-sign-in-methods-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2);
+}
+.acct-quota-compact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tg-s-2) var(--tg-s-4);
+  font-size: var(--tg-fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.acct-quota-compact-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tg-s-1) var(--tg-s-4);
+  color: var(--tg-fg-muted);
+}
+.acct-quota-compact-link {
+  color: var(--tg-accent-text);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.acct-quota-compact-link:hover {
+  text-decoration: underline;
 }
 .acct-sign-in-methods .password-form .tg-btn {
   justify-self: start;
@@ -559,6 +609,66 @@
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
 }
+.conn-summary-badges {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-1);
+}
+.conn-usage-block {
+  display: grid;
+  gap: var(--tg-s-2);
+  padding: var(--tg-s-2) var(--tg-s-3);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  background: var(--tg-bg-subtle);
+  font-size: var(--tg-fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.conn-usage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--tg-s-1) var(--tg-s-3);
+}
+.conn-usage-primary {
+  font-weight: 620;
+  color: var(--tg-fg);
+}
+.conn-usage-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-1) var(--tg-s-3);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
+}
+.conn-usage-meta a {
+  color: var(--tg-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.conn-usage-bar {
+  height: 6px;
+  width: 100%;
+  border-radius: var(--tg-r-full);
+  background: var(--tg-bg-hi);
+  overflow: hidden;
+}
+.conn-usage-bar-fill {
+  height: 100%;
+  border-radius: var(--tg-r-full);
+  background: var(--tg-accent);
+  transition: width 160ms var(--tg-ease);
+}
+.conn-usage-inline-pill {
+  font-size: var(--tg-fs-xs);
+  color: var(--tg-fg-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .conn-apps {
   display: flex;
   align-items: center;
@@ -606,6 +716,22 @@
   .tg-settings-row {
     gap: var(--tg-s-2);
     padding-inline: var(--tg-s-3);
+  }
+  .conn-details > summary.tg-settings-row {
+    flex-wrap: wrap;
+    row-gap: var(--tg-s-2);
+    padding-block: var(--tg-s-3);
+  }
+  .conn-details > summary .tg-settings-row-text {
+    flex: 1 1 11rem;
+  }
+  .conn-details > summary .conn-summary-badges {
+    flex: 1 0 100%;
+    padding-inline-start: calc(32px + var(--tg-s-2));
+    justify-content: flex-start;
+  }
+  .conn-details > summary .conn-chevron {
+    margin-inline-start: auto;
   }
   .tg-settings-page .acct-confirm .tg-btn {
     flex: 0 1 auto;

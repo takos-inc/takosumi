@@ -536,12 +536,10 @@ function installConnectionRows(page: Page) {
 }
 
 /**
- * Press Review settings and wait for the install screen.
- * A sheet with nothing missing is confirmed on its own, which makes the Plan;
- * it never applies it.
+ * Press Install and wait for the install screen.
  */
 async function prepareInlineFixture(page: Page): Promise<void> {
-  await page.getByRole("button", { name: /^(Review settings|設定を確認)$/u }).click();
+  await page.getByRole("button", { name: /^(Install|インストール)$/u }).click();
   await expect.poll(async () =>
     await page.getByTestId("install-configuration").isVisible() ||
     await page.locator(".iv-error, .iv-compat-warning").count() > 0,
@@ -926,7 +924,7 @@ test.describe("Takosumi dashboard browser surface", () => {
       },
     );
     await fixture.startApply();
-    await expect(page.getByTestId("install-apply-progress").getByText("Preparing to open…", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("install-apply-progress").getByText("Almost ready to open…", { exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
     expect(activityReads.slice(0, 2)).toEqual([
       "/api/v1/capsules/cap_provider_destination_e2e/activity?limit=100",
@@ -1033,7 +1031,7 @@ test.describe("Takosumi dashboard browser surface", () => {
         }
       });
       const status = page.getByTestId("install-live-status");
-      await expect(status.getByText("Preparing to open…", { exact: true })).toBeVisible();
+      await expect(status.getByText("Almost ready to open…", { exact: true })).toBeVisible();
       await page.clock.fastForward(31_000);
       await expect(status.getByText("The change was applied. App readiness hasn't been confirmed yet.")).toBeVisible();
       await expect.poll(() => failures).toEqual([expect.stringMatching(/ERR_ABORTED/u)]);
@@ -1219,7 +1217,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     await expect(page.getByRole("heading", { name: "Readiness Service" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Noise Service" })).toHaveCount(0);
     await page.getByRole("button", { name: "Readiness Service", exact: true }).click();
-    await expect(page.getByTestId("install-app-header")).toContainText("Synthetic fixture: input and activation gated.");
+    await expect(page.locator(".iv-app-summary")).toContainText("Synthetic fixture: input and activation gated.");
     await expect(page.getByTestId("install-source-fields").locator(":scope > summary")).toContainText("Latest");
     await expect(page.getByTestId("install-source-fields").locator("input")).not.toBeVisible();
     await prepareInlineFixture(page);
@@ -1258,8 +1256,8 @@ test.describe("Takosumi dashboard browser surface", () => {
       },
     })]);
 
-    // Billing is disabled here: provider pricing is explained, never "$0.00".
-    await expect(page.getByTestId("install-plan-cost")).toContainText("No estimate. Cloud usage charges may apply.");
+    // Billing is disabled here: no scary non-paid disclaimer and never "$0.00".
+    await expect(page.locator("body")).not.toContainText("No estimate. Cloud usage charges may apply.");
     await expect(page.locator("body")).not.toContainText("$0.00");
 
     await page.getByRole("checkbox", { name: "I reviewed these changes" }).check();
@@ -1295,7 +1293,7 @@ test.describe("Takosumi dashboard browser surface", () => {
       versionsResponse(200),
       page.getByRole("button", { name: "Retry", exact: true }).click(),
     ]);
-    await expect(page.getByTestId("install-apply-progress").getByText("Preparing to open…", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("install-apply-progress").getByText("Almost ready to open…", { exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
     await expect.poll(() => readinessTimers.evaluate(({ scheduled }) => scheduled.refetches)).toBe(1);
     activationAction = "release_activation.succeeded";
@@ -1887,7 +1885,7 @@ test.describe("Takosumi dashboard browser surface", () => {
         await tap({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
       };
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
-      const menu = tile.getByRole("menuitem");
+      const menu = tile.getByRole("menuitem", { name: "Manage & settings", exact: true });
       await expect(menu).toHaveAttribute("href", appPath);
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await expect(menu).toBeVisible();
@@ -1936,7 +1934,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     await page.goto("/new");
     const catalog = page.getByRole("region", { name: "Find apps" });
     const catalogStatus = catalog.getByRole("status");
-    const directGit = page.getByRole("link", { name: "Install from Git", exact: true });
+    const directGit = page.getByRole("link", { name: "Install directly from a Git repository", exact: true });
     try {
       await expect(catalogStatus.filter({ hasText: "Loading…" })).toHaveCount(1);
       await expect(directGit).toBeVisible();
@@ -1950,12 +1948,12 @@ test.describe("Takosumi dashboard browser surface", () => {
     catalogReadable = true;
     await catalog.getByRole("button", { name: "Retry", exact: true }).click();
     await expect(catalogStatus.filter({ hasText: "No matching apps" })).toHaveCount(1);
-    await page.getByRole("link", { name: "Install from Git", exact: true }).click();
+    await directGit.click();
     await expect(page).toHaveURL(/\/new\?entry=git$/u);
     await page.getByRole("textbox", { name: /Git URL/u }).fill("https://github.com/example/direct-service.git");
     await page.getByRole("button", { name: "Continue" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toContainText("direct-service");
-    await expect(page.getByRole("button", { name: "Review settings", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
     await expect(page.getByRole("link", { name: "Install from Git", exact: true }))
       .toHaveAttribute("href", "/new?entry=git");
     expect(mutations).toEqual([]);
@@ -2036,24 +2034,24 @@ test.describe("Takosumi dashboard browser surface", () => {
     }
     await page.setViewportSize({ width: 375, height: 844 });
     await page.screenshot({ path: test.info().outputPath("new-375.png") });
-    await expect(page.getByRole("link", { name: "Gitからインストール", exact: true }))
+    await expect(page.getByRole("link", { name: "Git リポジトリから直接インストール", exact: true }))
       .toHaveAttribute("href", "/new?entry=git");
     if (mode === "portable") {
       await page.getByRole("button", { name: "Example Service", exact: true }).click();
       await expect(page.getByRole("heading", { level: 1 })).toHaveText("Example Service");
-      await expect(page.getByTestId("install-app-header")).toContainText("サービスの説明");
+      await expect(page.locator(".iv-app-summary")).toContainText("サービスの説明");
       await expect(page.getByTestId("install-source-fields").locator(":scope > summary")).toContainText("最新");
       await expect(page.getByRole("heading", { level: 2, name: "Example Service" })).toHaveCount(0);
       await expect(page.getByTestId("install-steps")).toHaveCount(0);
-      // The listing offers setup; only the final review offers installation.
-      await expect(page.getByRole("button", { name: "インストール", exact: true })).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "設定を確認", exact: true })).toBeVisible();
+      // Direct Google Play-simple CTA: Install (never Review settings / 設定を確認).
+      await expect(page.getByRole("button", { name: "インストール", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "設定を確認", exact: true })).toHaveCount(0);
       await expect(page.getByRole("link", { name: "ストアに戻る", exact: true })).toBeVisible();
       await expect(page.getByTestId("install-provenance")).toContainText("github.com/example/service");
       await expect(page.getByTestId("install-configuration")).toHaveCount(0);
-      // Store defaults are a compact Latest choice; editing is deliberate.
-      await expect(page.getByTestId("install-start").locator("input")).toHaveCount(1);
-      await expect(page.getByTestId("install-start").locator("input")).not.toBeVisible();
+      // Technical details live inside one collapsed footer disclosure.
+      await expect(page.getByTestId("install-source-fields").locator("input")).toHaveCount(1);
+      await expect(page.getByTestId("install-source-fields").locator("input")).not.toBeVisible();
       await expect(page.getByTestId("install-source-fields")).not.toHaveAttribute("open");
       await page.screenshot({ path: test.info().outputPath("selected-375.png") });
       const versionChoice = page.getByTestId("install-source-fields");

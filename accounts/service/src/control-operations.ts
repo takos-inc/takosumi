@@ -79,6 +79,7 @@ import type {
 import type { ActivityEvent } from "takosumi-contract/activity";
 import type { Page, PageParams } from "takosumi-contract/pagination";
 import type {
+  ConnectionUsageSummary,
   ProviderBinding,
   ProviderBindings,
   ProviderBindingSet,
@@ -647,6 +648,16 @@ export interface ControlPlaneOperations {
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null,
   ): Promise<TestConnectionResponse>;
+  /**
+   * Read-only provider usage/headroom lookup for an owner-authorized Connection
+   * (`GET /api/v1/connections/:id/usage`). Returns `{ status: "unsupported" }`
+   * when the provider's installed Credential Recipe driver does not report usage.
+   */
+  readConnectionUsage?(
+    connectionId: string,
+    expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
+    actorAccountId: string | null,
+  ): Promise<ConnectionUsageSummary>;
   /**
    * Revokes a Provider Connection and deletes its sealed secret blob (§30
    * `POST /internal/v1/connections/:id/revoke`). The control surface resolves the

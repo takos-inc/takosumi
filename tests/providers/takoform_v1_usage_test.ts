@@ -1,0 +1,428 @@
+// takos-secret-scan: synthetic - local unit tests with fake Takoform v1 responses only.
+import { describe, expect, test } from "bun:test";
+import type { ProviderConnection } from "takosumi-contract/connections";
+import { REFERENCE_CREDENTIAL_RECIPES } from "../../providers/credential-recipes.generated.ts";
+import { readTakoformV1Usage } from "../../providers/takoform-v1/usage.ts";
+
+const NOW = new Date("2026-12-10T12:00:00.000Z");
+
+function fakeConnection(
+  overrides: Partial<ProviderConnection> = {},
+): ProviderConnection {
+  return {
+    id: "conn_takoform_usage_1",
+    ownerAccountId: "tsub_alice",
+    provider: "takos-inc/edge",
+    providerSource: "registry.opentofu.org/takos-inc/edge",
+    credentialRecipe: {
+      id: "takoform-v1",
+      authMode: "direct_login",
+      secretPartition: "provider-credentials",
+    },
+    scope: "personal",
+    status: "verified",
+    materialization: "secret",
+    envNames: ["TAKOFORM_ENDPOINT", "TAKOFORM_TOKEN", "TAKOFORM_ALLOWANCE_ID"],
+    createdAt: NOW.toISOString(),
+    updatedAt: NOW.toISOString(),
+    ...overrides,
+  };
+}
+
+function staticEvidence() {
+  return {
+    connectionId: "conn_takoform_usage_1",
+    provider: "takos-inc/edge",
+    temporary: false,
+    ttlEnforced: false,
+    issuer: "takoform_v1",
+  };
+}
+
+describe("Takoform v1 native usage driver", () => {
+  test("discovers takoform.com/v1 and merges /billing/summary and /allowances?status=active Settlement schema", async () => {
+    const requestedUrls: string[] = [];
+    const fakeToken = "synthetic-takoform-bearer-token-value";
+    const summary = await readTakoformV1Usage({
+      connection: fakeConnection(),
+      values: {
+        TAKOFORM_ENDPOINT: "https://edge.example.com",
+        TAKOFORM_TOKEN: fakeToken,
+        TAKOFORM_ALLOWANCE_ID: "alw_primary",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async (url, init) => {
+        requestedUrls.push(url);
+        if (url === "https://edge.example.com/.well-known/takoform") {
+          return Response.json({
+            api: "takoform.com/v1",
+            baseUrl: "https://edge.example.com/takoform/v1",
+            manageUrl: "https://edge.example.com/billing",
+          });
+        }
+        const headers = new Headers(init?.headers);
+        expect(headers.get("authorization")).toBe(`Bearer ${fakeToken}`);
+        if (url === "https://edge.example.com/takoform/v1/billing/summary") {
+          return Response.json({
+            periodStart: "2026-12-01T00:00:00Z",
+            periodEnd: "2026-12-31T23:59:59Z",
+            currencies: [
+              {
+                asset: "USD",
+                estimatedSpend: "1.25",
+                availableBalance: "3.75",
+                activeAllowances: 1,
+              },
+            ],
+          });
+        }
+        if (url === "https://edge.example.com/takoform/v1/allowances?status=active") {
+          return Response.json({
+            items: [
+              {
+                id: "alw_primary",
+                status: "active",
+                asset: "USD",
+                maxAmount: "5.00",
+                chargedAmount: "1.25",
+                availableAmount: "3.75",
+                windowStartedAt: "2026-12-01T00:00:00Z",
+                windowExpiresAt: "2026-12-31T23:59:59Z",
+              },
+            ],
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    expect(requestedUrls).toEqual([
+      "https://edge.example.com/.well-known/takoform",
+      "https://edge.example.com/takoform/v1/billing/summary",
+      "https://edge.example.com/takoform/v1/allowances?status=active",
+    ]);
+    expect(summary).toEqual({
+      status: "available",
+      asOf: NOW.toISOString(),
+      periodStart: "2026-12-01T00:00:00.000Z",
+      periodEnd: "2026-12-31T23:59:59.000Z",
+      manageUrl: "https://edge.example.com/billing",
+      budgets: [
+        {
+          asset: "USD",
+          spent: "1.25",
+          remaining: "3.75",
+          limit: "5.00",
+          activeAllowances: 1,
+          periodStart: "2026-12-01T00:00:00.000Z",
+          periodEnd: "2026-12-31T23:59:59.000Z",
+        },
+      ],
+    });
+    expect(JSON.stringify(summary)).not.toContain(fakeToken);
+  });
+
+  test("falls back to /allowances?status=active canonical Settlement fields when /billing/summary is 404", async () => {
+    const summary = await readTakoformV1Usage({
+      connection: fakeConnection(),
+      values: {
+        TAKOFORM_ENDPOINT: "https://edge.example.com",
+        TAKOFORM_TOKEN: "synthetic-token",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async (url) => {
+        if (url === "https://edge.example.com/.well-known/takoform") {
+          return Response.json({
+            api: "takoform.com/v1",
+            baseUrl: "https://edge.example.com/takoform/v1",
+          });
+        }
+        if (url === "https://edge.example.com/takoform/v1/billing/summary") {
+          return new Response("not found", { status: 404 });
+        }
+        if (url === "https://edge.example.com/takoform/v1/allowances?status=active") {
+          return Response.json({
+            items: [
+              {
+                id: "alw_only",
+                status: "active",
+                asset: "USD",
+                maxAmount: "10.00",
+                chargedAmount: 1e-7,
+                availableAmount: "9.9999999",
+                windowStartedAt: "2026-12-01T00:00:00Z",
+                windowExpiresAt: "2026-12-31T00:00:00Z",
+              },
+            ],
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    expect(summary).toEqual({
+      status: "available",
+      asOf: NOW.toISOString(),
+      periodStart: "2026-12-01T00:00:00.000Z",
+      periodEnd: "2026-12-31T00:00:00.000Z",
+      budgets: [
+        {
+          asset: "USD",
+          spent: "0.0000001",
+          remaining: "9.9999999",
+          limit: "10.00",
+          activeAllowances: 1,
+          periodStart: "2026-12-01T00:00:00.000Z",
+          periodEnd: "2026-12-31T00:00:00.000Z",
+        },
+      ],
+    });
+  });
+
+  test("returns unsupported when host has no Settlement (404 / 501) or empty budgets", async () => {
+    const noSettle = await readTakoformV1Usage({
+      connection: fakeConnection(),
+      values: {
+        TAKOFORM_ENDPOINT: "https://nosettle.example.com",
+        TAKOFORM_TOKEN: "synthetic-token",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async (url) => {
+        if (url.endsWith("/.well-known/takoform")) {
+          return Response.json({
+            api: "takoform.com/v1",
+            baseUrl: "https://nosettle.example.com/v1",
+          });
+        }
+        return new Response("Not Implemented", { status: 501 });
+      },
+    });
+    expect(noSettle).toEqual({
+      status: "unsupported",
+      asOf: NOW.toISOString(),
+    });
+
+    const emptyBudgets = await readTakoformV1Usage({
+      connection: fakeConnection(),
+      values: {
+        TAKOFORM_ENDPOINT: "https://empty.example.com",
+        TAKOFORM_TOKEN: "synthetic-token",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async (url) => {
+        if (url.endsWith("/.well-known/takoform")) {
+          return Response.json({
+            api: "takoform.com/v1",
+            baseUrl: "https://empty.example.com/v1",
+            manageUrl: "https://empty.example.com/billing",
+          });
+        }
+        if (url.endsWith("/billing/summary")) {
+          return Response.json({ currencies: [] });
+        }
+        return Response.json({ items: [] });
+      },
+    });
+    expect(emptyBudgets).toEqual({
+      status: "unsupported",
+      asOf: NOW.toISOString(),
+      manageUrl: "https://empty.example.com/billing",
+    });
+  });
+
+  test("returns unavailable on 401 without echoing secret material", async () => {
+    const token = "synthetic-secret-token-never-echo";
+    const summary = await readTakoformV1Usage({
+      connection: fakeConnection(),
+      values: {
+        TAKOFORM_ENDPOINT: "https://edge.example.com",
+        TAKOFORM_TOKEN: token,
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async (url) => {
+        if (url.endsWith("/.well-known/takoform")) {
+          return Response.json({
+            api: "takoform.com/v1",
+            baseUrl: "https://edge.example.com/v1",
+          });
+        }
+        return new Response(`Invalid token ${token}`, { status: 401 });
+      },
+    });
+    expect(summary).toEqual({
+      status: "unavailable",
+      asOf: NOW.toISOString(),
+      reason: "unauthorized",
+    });
+    expect(JSON.stringify(summary)).not.toContain(token);
+  });
+
+  test("rejects internal, dotless, trailing-dot, private, loopback, and non-HTTPS endpoints before any fetch", async () => {
+    let fetchCalls = 0;
+    for (const badEndpoint of [
+      "https://localhost",
+      "https://foo.localhost",
+      "https://metadata.google.internal",
+      "https://foo.local",
+      "https://foo.home.arpa",
+      "https://example.com.",
+      "https://accounts",
+      "https://127.0.0.1",
+      "https://10.0.0.5",
+      "https://169.254.169.254",
+      "http://edge.example.com",
+      "https://user:pass@edge.example.com",
+    ]) {
+      const summary = await readTakoformV1Usage({
+        connection: fakeConnection(),
+        values: {
+          TAKOFORM_ENDPOINT: badEndpoint,
+          TAKOFORM_TOKEN: "synthetic-token",
+        },
+        files: [],
+        now: () => NOW,
+        staticEvidence,
+        fetch: async () => {
+          fetchCalls += 1;
+          return Response.json({});
+        },
+      });
+      expect(summary.status).toBe("unavailable");
+      expect(summary.reason).toBe("invalid_endpoint");
+    }
+    expect(fetchCalls).toBe(0);
+  });
+
+  test("rejects discovery missing api=takoform.com/v1, query/hash baseUrl, redirects/opaqueredirect, and internal manageUrl", async () => {
+    // Missing api discriminator
+    const badApi = await readTakoformV1Usage({
+      connection: fakeConnection(),
+      values: {
+        TAKOFORM_ENDPOINT: "https://edge.example.com",
+        TAKOFORM_TOKEN: "synthetic-token",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async () =>
+        Response.json({
+          baseUrl: "https://edge.example.com/v1",
+        }),
+    });
+    expect(badApi.status).toBe("unavailable");
+
+    // baseUrl with query or hash
+    for (const badBaseUrl of [
+      "https://edge.example.com/v1?evil=1",
+      "https://edge.example.com/v1#frag",
+    ]) {
+      const res = await readTakoformV1Usage({
+        connection: fakeConnection(),
+        values: {
+          TAKOFORM_ENDPOINT: "https://edge.example.com",
+          TAKOFORM_TOKEN: "synthetic-token",
+        },
+        files: [],
+        now: () => NOW,
+        staticEvidence,
+        fetch: async () =>
+          Response.json({
+            api: "takoform.com/v1",
+            baseUrl: badBaseUrl,
+          }),
+      });
+      expect(res.status).toBe("unavailable");
+    }
+
+    // 302 redirect and opaqueredirect
+    const redirectRes = await readTakoformV1Usage({
+      connection: fakeConnection(),
+      values: {
+        TAKOFORM_ENDPOINT: "https://edge.example.com",
+        TAKOFORM_TOKEN: "synthetic-token",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://169.254.169.254/latest/meta-data" },
+        }),
+    });
+    expect(redirectRes.status).toBe("unavailable");
+
+    const opaqueRedirectRes = await readTakoformV1Usage({
+      connection: fakeConnection(),
+      values: {
+        TAKOFORM_ENDPOINT: "https://edge.example.com",
+        TAKOFORM_TOKEN: "synthetic-token",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async () =>
+        ({
+          type: "opaqueredirect",
+          ok: false,
+          status: 0,
+          body: null,
+          text: async () => "",
+        }) as unknown as Response,
+    });
+    expect(opaqueRedirectRes.status).toBe("unavailable");
+
+    // Internal manageUrl is stripped while valid budgets remain available
+    const strippedManage = await readTakoformV1Usage({
+      connection: fakeConnection(),
+      values: {
+        TAKOFORM_ENDPOINT: "https://edge.example.com",
+        TAKOFORM_TOKEN: "synthetic-token",
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async (url) => {
+        if (url.endsWith("/.well-known/takoform")) {
+          return Response.json({
+            api: "takoform.com/v1",
+            baseUrl: "https://edge.example.com/v1",
+            manageUrl: "https://metadata.google.internal/billing",
+          });
+        }
+        if (url.endsWith("/billing/summary")) {
+          return Response.json({
+            manageUrl: "https://foo.localhost/billing",
+            currencies: [{ asset: "USD", availableBalance: "4.00" }],
+          });
+        }
+        return Response.json({ items: [] });
+      },
+    });
+    expect(strippedManage.status).toBe("available");
+    expect(strippedManage.manageUrl).toBeUndefined();
+  });
+
+  test("credential recipe setup guides use consumer language without OpenTofu or Stack jargon", () => {
+    for (const recipe of REFERENCE_CREDENTIAL_RECIPES) {
+      for (const mode of Object.values(recipe.authModes)) {
+        const steps = mode.presentation?.setupGuide?.steps ?? [];
+        for (const step of steps) {
+          for (const text of Object.values(step)) {
+            expect(text).not.toMatch(/OpenTofu|Terraform|\bStack\b/iu);
+          }
+        }
+      }
+    }
+  });
+});

@@ -196,6 +196,7 @@ import type {
   RunType,
 } from "takosumi-contract/runs";
 import type { Output } from "takosumi-contract/outputs";
+import type { ConnectionUsageSummary } from "takosumi-contract/connections";
 import type { PageParams } from "takosumi-contract/pagination";
 import type {
   TakosumiAdapterCapabilities,
@@ -1033,6 +1034,12 @@ export interface TakosumiOperations {
     expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null,
   ): Promise<TestConnectionResponse>;
+  /** Reads read-only provider usage/headroom through the connection's recipe driver. */
+  readConnectionUsage?(
+    connectionId: string,
+    expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
+    actorAccountId: string | null,
+  ): Promise<ConnectionUsageSummary>;
   /**
    * Revokes a ProviderConnection and deletes its sealed secret blob (§30), recording the
    * §27 / §34 `connection.revoked` Workspace activity.
@@ -2217,6 +2224,16 @@ export async function createTakosumiService(
       actorAccountId,
     ) =>
       opentofuController.testConnection(
+        connectionId,
+        expectedWorkspaceManagementAuthority,
+        actorAccountId,
+      ),
+    readConnectionUsage: (
+      connectionId,
+      expectedWorkspaceManagementAuthority,
+      actorAccountId,
+    ) =>
+      opentofuController.readConnectionUsage(
         connectionId,
         expectedWorkspaceManagementAuthority,
         actorAccountId,

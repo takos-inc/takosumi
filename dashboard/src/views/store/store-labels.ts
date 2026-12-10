@@ -5,7 +5,9 @@ const CATEGORY_LABELS: Record<string, { ja: string; en: string }> = {
   // The store is a サービス surface (see i18n/ja.ts vocabulary contract) —
   // the generic category chip must not switch nouns mid-panel.
   service: { ja: "サービス", en: "Services" },
+  app: { ja: "アプリ", en: "Apps" },
   building_block: { ja: "基盤", en: "Building blocks" },
+  developer: { ja: "開発", en: "Developer" },
   example: { ja: "サンプル", en: "Examples" },
   personal: { ja: "パーソナル", en: "Personal" },
   productivity: { ja: "仕事・文書", en: "Productivity" },

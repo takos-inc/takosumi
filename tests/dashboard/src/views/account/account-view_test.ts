@@ -81,9 +81,10 @@ describe("AccountView", () => {
     expect(ja["account.profile.notSet"]).toBe("未設定");
   });
 
-  test("Account page surfaces configured free-tier run & resource quotas in Japanese and English", () => {
+  test("Account page surfaces a compact quota summary linking to /account/usage without internal sources row", () => {
     expect(profile).toContain('data-testid="account-run-quota-summary"');
     expect(profile).toContain("runQuotaDisplayRows");
+    expect(profile).toContain('href="/account/usage"');
 
     expect(runQuotaDisplayRows(undefined)).toEqual([]);
     expect(
@@ -110,17 +111,27 @@ describe("AccountView", () => {
         maxSources: 5,
       },
     });
-    expect(rows.map((r) => [r.key, r.used, r.limit])).toEqual([
-      ["today", 4, 30],
-      ["month", 19, 200],
-      ["active", 1, 1],
-      ["apps", 2, 5],
-      ["connections", 1, 5],
-      ["sources", 2, 5],
+    expect(rows.map((r) => [r.key, r.used, r.limit, r.ratioKey])).toEqual([
+      ["today", 4, 30, "billing.quota.ratioRuns"],
+      ["month", 19, 200, "billing.quota.ratioRuns"],
+      ["active", 1, 1, "billing.quota.ratioRuns"],
+      ["apps", 2, 5, "billing.quota.ratioItems"],
+      ["connections", 1, 5, "billing.quota.ratioItems"],
     ]);
     for (const row of rows) {
       expect(ja[row.labelKey].length).toBeGreaterThan(0);
       expect(en[row.labelKey].length).toBeGreaterThan(0);
+      expect(ja[row.ratioKey].length).toBeGreaterThan(0);
+      expect(en[row.ratioKey].length).toBeGreaterThan(0);
     }
+    expect(ja["billing.quota.ratioRuns"]).toContain("回");
+    expect(ja["billing.quota.ratioItems"]).toContain("件");
+  });
+
+  test("SignInMethodsCard collapses the password form behind a toggle and skips username when already set", () => {
+    const signInMethods = read("views/account/components/SignInMethodsCard.tsx");
+    expect(signInMethods).toContain("const [formOpen, setFormOpen] = createSignal(false)");
+    expect(signInMethods).toContain("<Show when={!method().hasPassword && !method().username}>");
+    expect(signInMethods).toContain('aria-expanded={false}');
   });
 });

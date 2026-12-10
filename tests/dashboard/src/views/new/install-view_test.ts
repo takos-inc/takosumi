@@ -67,10 +67,10 @@ describe("attempt-driven install page", () => {
     expect(controller).not.toContain("ensureWorkspace");
   });
 
-  test("opening a Store app is read-only and clears legacy localStorage ghost receipts", () => {
+  test("opening a Store app detail is read-only; direct Install arms in-memory only and clears legacy localStorage ghost receipts", () => {
     const store = between(view, "function StorePage(", "// --- One app, not installed yet");
     expect(store).toContain("clearLegacyStoreInstallReceipts()");
-    expect(store).toContain("onConfigure={choose}");
+    expect(store).toContain("onConfigure={installFromStore}");
     expect(store).toContain("onSelectListing={choose}");
     expect(store).not.toContain("pendingStorePreparation");
     expect(store).not.toContain("hasStoreReceipt");
@@ -79,34 +79,49 @@ describe("attempt-driven install page", () => {
     expect(view).not.toContain("retainStoreInstallReceipt");
     expect(view).not.toContain("readStoreInstallReceipts");
     expect(view).toContain("clearLegacyStoreInstallReceipts()");
+    // Direct-install handoff stays strictly in memory (never URL or web storage).
+    expect(view).toContain("let pendingStoreDirectInstall:");
+    expect(view).not.toContain("localStorage");
+    expect(view).not.toContain("sessionStorage");
   });
 
-  test("nothing applies from the page: the review's explicit click is the only apply", () => {
+  test("auto-apply is strictly in-memory click-armed and gated on safe free plans", () => {
     for (const source of pageSources) {
       expect(source).not.toContain("createApplyRun");
       expect(source).not.toContain("approveRun");
-      expect(source).not.toMatch(/auto=|autoApply|auto-apply/u);
+      expect(source).not.toMatch(/auto=/u);
     }
+    // `autoApplyArmed` is strictly an in-memory Solid signal in the controller.
+    expect(controller).toContain("const [autoApplyArmed, setAutoApplyArmed] = createSignal(false);");
     expect(sheet).toContain("<InstallExecution");
     const execution = read("dashboard/src/views/new/InstallExecution.tsx");
-    const install = between(execution, "const install = async", "// Apply starts only from");
+    const install = between(execution, "const install = async", "const costLine =");
     expect(install).toContain("createApplyRun(plan,");
     expect(install).toContain("plan.id !== runId()");
     // An out-of-date Plan is never applied, nor approved.
     expect(install).toContain("if (props.blockedReason ||");
     expect(between(execution, "const approve = async", "const install = async")).toContain("if (props.blockedReason) return;");
+    // Auto-apply requires click-armed state, non-destructive/non-replace, safe free cost, and no block.
+    const autoApplyBlock = between(execution, "const autoApplyCandidate = () =>", "const [discarding, setDiscarding]");
+    expect(autoApplyBlock).toContain("props.autoApplyArmed");
+    expect(autoApplyBlock).toContain("!destructive()");
+    expect(autoApplyBlock).toContain("!hasReplace()");
+    expect(autoApplyBlock).toContain("!props.blockedReason");
+    expect(autoApplyBlock).toContain("costSafeForAutoApply()");
+    expect(autoApplyBlock).toContain("props.onAutoApplyDisarm?.()");
     // A failed Plan links to its run for the reason and logs.
     expect(sheet).toContain("href={`/runs/${encodeURIComponent(runId())}`}");
-    expect(execution.match(/void install\(\)/gu)).toHaveLength(1);
+    expect(execution.match(/void install\(\)/gu)).toHaveLength(2);
     // Once an Apply started, the screen's answers are locked.
     expect(sheet).toContain("onApplyStarted={() => props.attempt.lockAnswers()}");
     expect(execution).toContain("if (hasSeenApply() || applying() || applyUnconfirmed()) props.onApplyStarted?.();");
-    // Before the Plan, the next required input is announced without an Apply control.
+    // Before the Plan, the next required input is announced; when paused at
+    // provide_inputs a clear Install button lets the user submit immediately.
     const preview = between(sheet, "function PlanPreview(", "function PlanReview(");
     expect(preview).toContain('role="status"');
     expect(preview).toContain("t(APPLY_WAIT_TEXT[reason()])");
-    expect(preview).not.toContain("installStore.allowInstall");
-    expect(preview).not.toContain("confirm(");
+    expect(preview).toContain("props.attempt.submitInstall()");
+    expect(preview).not.toContain(".confirm(");
   });
 
   test("inputs and secrets never reach the URL or browser storage", () => {
@@ -144,18 +159,19 @@ describe("attempt-driven install page", () => {
     expect(sheet).toContain('link.displayName || link.choice.interfaceId');
   });
 
-  test("a reopened review asks the app where it stands before offering the apply", () => {
+  test("a reopened review asks the app where it stands before offering the apply, while fresh sessions skip the redundant flash", () => {
     const review = between(sheet, "function PlanReview(", "export function InstallScreen(");
+    expect(review).toContain("const fresh = () => props.attempt.isFreshSession();");
     expect(review).toContain("getCapsuleApp(capsuleId, { isCurrent: current })");
     expect(review).toContain("getRun(candidateId, { isCurrent: current })");
-    expect(review.indexOf("<Show\n        when={!entry.loading}")).toBeLessThan(review.indexOf("<InstallExecution"));
+    expect(review.indexOf("when={fresh() || !entry.loading}")).toBeLessThan(review.indexOf("<InstallExecution"));
     expect(review).toContain('app.applied && app.state === "installed" ? "complete" : "manage"');
     expect(review).toContain('if (value.existing === "complete") props.onDone(props.action.capsuleId);');
     expect(review).toContain("app.progress.run ?? app.latestRun");
     expect(review).toContain("showPolicyReasons");
     expect(review).not.toContain("getCapsuleApp(capsuleId).catch");
     expect(review).toContain('data-testid="install-review-read-error"');
-    expect(review.indexOf('<Show when={!entry.error}>')).toBeLessThan(review.indexOf("<InstallExecution"));
+    expect(review.indexOf('<Show when={fresh() || !entry.error}>')).toBeLessThan(review.indexOf("<InstallExecution"));
     expect(review).toContain("onClick={() => void refetch()}");
   });
 
@@ -164,7 +180,7 @@ describe("attempt-driven install page", () => {
     expect(view).toContain("href={appPageHref(done().capsuleId)}");
   });
 
-  test("only two decisions: the screen asks for no next click between them", () => {
+  test("only direct decisions: complete sheets confirm automatically and submitInstall confirms immediately", () => {
     // No separate review or module confirmation button remains.
     expect(sheet).not.toContain("installStore.reviewChanges");
     expect(sheet).not.toContain("installStore.moduleConfirm");
@@ -175,13 +191,15 @@ describe("attempt-driven install page", () => {
     expect(module).toContain("onClick={() => void choose(module.path)}");
     expect(module).not.toContain('type="radio"');
     expect(module.match(/props.attempt.chooseModule\(/gu)).toHaveLength(1);
-    // The confirmation is sent on its own (once per attempt and edit) or by
-    // 「続ける」 on a paused install, never by another button.
-    expect(controller.match(/void confirm\(\)/gu)).toHaveLength(2);
-    const auto = between(controller, "// A complete sheet is confirmed", "// An out-of-date Plan is prepared again");
+    // Confirmation runs automatically (0ms on untouched click-armed flow, settleMs after manual edits),
+    // from 「続ける」 on a paused install, or from explicit submitInstall().
+    expect(controller.match(/void confirm\(\)/gu)).toHaveLength(3);
+    const auto = between(controller, "// A complete sheet is confirmed", "// Read once per exact live selection");
     expect(auto).toContain("if (!armed() ||");
     expect(auto).toContain("if (autoSentFor === key) return;");
+    expect(auto).toContain("const delay = autoApplyArmed() && !hasManualEdit ? 0 : settleMs;");
     expect(between(controller, "const resume = () =>", "/** One PATCH")).toContain("void confirm()");
+    expect(between(controller, "const submitInstall = async (): Promise<void> =>", "const disarmAutoApply = () =>")).toContain("await confirm()");
     expect(sheet.match(/\.confirm\(/gu)).toBeNull();
   });
 
@@ -189,10 +207,10 @@ describe("attempt-driven install page", () => {
     expect(sheet).not.toContain("<dialog");
     expect(sheet).not.toContain("showModal()");
     expect(sheet.match(/<ScreenError attempt=/gu)).toHaveLength(1);
-    const screen = between(sheet, "export function InstallScreen(", "data-testid=\"install-customization\"");
+    const screen = between(sheet, "export function InstallScreen(", 'data-testid="install-details"');
     expect(screen).toContain('data-testid="install-settings"');
     expect(screen).toContain('data-testid="install-connections"');
-    expect(sheet).toContain("!props.attempt.view().progress ? block() : undefined");
+    expect(sheet).toContain("blockedReason={block() ? t(APPLY_WAIT_TEXT[block()!]) : undefined}");
     expect(sheet).toContain("blockedReasonId={props.attempt.view().progress ? APPLY_REASON_ID : undefined}");
   });
 
@@ -251,14 +269,15 @@ describe("attempt-driven install page", () => {
     expect(view).toContain("navigate(target);");
   });
 
-  test("the candidate offers one clear setup CTA without localStorage resume detours", () => {
-    const candidate = between(view, '<Match when={stage() === "candidate" || stage() === "starting"}>', "</Match>");
+  test("the candidate offers one clear Install CTA and one collapsed Details disclosure without localStorage resume detours", () => {
+    const candidate = between(view, '<Match when={stage() === "candidate"}>', "</Match>");
     expect(candidate).toContain('t("installStore.prepare")');
     expect(candidate).toContain('t("installStore.prepareAnother")');
     expect(candidate).not.toContain("resumableAttempts");
     expect(candidate).not.toContain('t("installStore.resumeAttempt")');
     expect(candidate).not.toContain('t("installStore.install")');
-    expect(candidate).toContain('label={t("installStore.sourceRef")}');
+    expect(view).toContain('label={t("installStore.sourceRef")}');
+    expect(view).toContain('data-testid="install-source-fields"');
     expect(view).toContain('data-testid="install-provenance"');
     const readiness = between(view, "const canStartInstall =", "const install =");
     expect(readiness).toContain('installedApps.state === "ready"');

@@ -99,12 +99,12 @@ export const REFERENCE_CREDENTIAL_RECIPES: readonly CredentialRecipe[] = [
             "url": "https://console.aws.amazon.com/iam/home#/users",
             "steps": [
               {
-                "en": "Open IAM and select the user used for OpenTofu.",
-                "ja": "IAM を開き、OpenTofu で使うユーザーを選びます。"
+                "en": "Open IAM and select the user for your apps.",
+                "ja": "IAM を開き、アプリを動かすためのユーザーを選びます。"
               },
               {
-                "en": "Create an access key with only the permissions this stack needs.",
-                "ja": "この Stack に必要な権限だけを持つアクセスキーを作成します。"
+                "en": "Create an access key with only the permissions this app needs.",
+                "ja": "このアプリに必要な権限だけを持つアクセスキーを作成します。"
               },
               {
                 "en": "Copy the access key ID and secret access key into this form.",
@@ -414,8 +414,8 @@ export const REFERENCE_CREDENTIAL_RECIPES: readonly CredentialRecipe[] = [
                 "ja": "Cloudflare の API Tokens 画面を開きます。"
               },
               {
-                "en": "Create a token with only the permissions required by this stack.",
-                "ja": "この Stack に必要な権限だけを持つトークンを作成します。"
+                "en": "Create a token with only the permissions required by this app.",
+                "ja": "このアプリに必要な権限だけを持つトークンを作成します。"
               },
               {
                 "en": "Copy the token and any optional account or zone scope below.",
@@ -733,12 +733,12 @@ export const REFERENCE_CREDENTIAL_RECIPES: readonly CredentialRecipe[] = [
             "url": "https://console.cloud.google.com/iam-admin/serviceaccounts",
             "steps": [
               {
-                "en": "Open Service Accounts and select the account used by OpenTofu.",
-                "ja": "Service Accounts を開き、OpenTofu で使うアカウントを選びます。"
+                "en": "Open Service Accounts and select the account for your apps.",
+                "ja": "Service Accounts を開き、アプリを動かすためのアカウントを選びます。"
               },
               {
-                "en": "Create a JSON key with only the roles required by this stack.",
-                "ja": "この Stack に必要なロールだけを持つ JSON キーを作成します。"
+                "en": "Create a JSON key with only the roles required by this app.",
+                "ja": "このアプリに必要なロールだけを持つ JSON キーを作成します。"
               },
               {
                 "en": "Paste the complete JSON document below.",
@@ -834,8 +834,8 @@ export const REFERENCE_CREDENTIAL_RECIPES: readonly CredentialRecipe[] = [
             "url": "https://console.hetzner.cloud/",
             "steps": [
               {
-                "en": "Open the Hetzner Cloud project used by this stack.",
-                "ja": "この Stack で使う Hetzner Cloud プロジェクトを開きます。"
+                "en": "Open the Hetzner Cloud project for your apps.",
+                "ja": "アプリを動かす Hetzner Cloud プロジェクトを開きます。"
               },
               {
                 "en": "Create a project API token with the required permissions.",

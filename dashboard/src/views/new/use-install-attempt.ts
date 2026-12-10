@@ -425,6 +425,16 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const [editVersion, setEditVersion] = createSignal(0);
   /** The person acted in this page view; a complete sheet may be confirmed. */
   const [armed, setArmed] = createSignal(false);
+  /**
+   * In-memory only click-armed fast path: set ONLY when the user explicitly
+   * clicks "Install" in this page view. Never persisted to URL or browser
+   * storage so reloads and OAuth returns remain strictly read-only.
+   */
+  const [autoApplyArmed, setAutoApplyArmed] = createSignal(false);
+  /** Attempt id created fresh in this browser session (never a reopened URL). */
+  const [startedInSessionId, setStartedInSessionId] = createSignal<string>();
+  /** True once the user manually edits an input on the sheet. */
+  let hasManualEdit = false;
   /** `editVersion` when this attempt's Plan was asked for. */
   const [planVersion, setPlanVersion] = createSignal<number>();
   /** The install is being prepared again until its new Plan (or the person) is needed. */
@@ -628,7 +638,10 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     setReplanStalled(false);
     setBindingsToSend(undefined);
     setArmed(false);
+    setAutoApplyArmed(false);
+    setStartedInSessionId(undefined);
     setLocked(false);
+    hasManualEdit = false;
     autoSentFor = undefined;
     unconfirmedPlanVersion = undefined;
     replanDiscarded = undefined;
@@ -637,6 +650,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
 
   /** The person changed something: count it, and let the page act on it. */
   const edited = () => {
+    hasManualEdit = true;
+    setAutoApplyArmed(false);
     setEditVersion((value) => value + 1);
     setArmed(true);
   };
@@ -933,7 +948,11 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const adoptNewAttempt = (
     created: GitInstallPlanResponse,
     expected: number,
-    adoptOptions: { readonly keepAnswers?: boolean; readonly latest?: ResolvedStoreVersion } = {},
+    adoptOptions: {
+      readonly keepAnswers?: boolean;
+      readonly latest?: ResolvedStoreVersion;
+      readonly autoApply?: boolean;
+    } = {},
   ): boolean => {
     if (disposed || expected !== epoch ||
       (legacyWorkspaceContext && currentWorkspaceId() !== legacyWorkspaceSelection)) return false;
@@ -959,6 +978,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     setPlanVersion(undefined);
     unconfirmedPlanVersion = undefined;
     attemptBaseVersion = untrack(editVersion);
+    hasManualEdit = false;
     setAcceptedLatest(adoptOptions.latest
       ? { attemptId: created.installPlan.id, version: adoptOptions.latest }
       : undefined);
@@ -966,6 +986,12 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     // An idempotent start may return the attempt after it already reached
     // its sheet. Adopt that sheet just as a later GET or PATCH response.
     if (created.userAction.kind === "provide_inputs") accept(created, expected);
+    if (created.userAction.kind !== "review_run") {
+      setStartedInSessionId(created.installPlan.id);
+    }
+    if (adoptOptions.autoApply && created.userAction.kind !== "review_run") {
+      setAutoApplyArmed(true);
+    }
     setLoadFailed(false);
     setArmed(true);
     options.onStarted(created.installPlan.id, created.installPlan);
@@ -974,7 +1000,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   };
 
   const startWithReceipt = async ({
-    workspaceId, request, storageKey, retainedKey, latest, expected, isCurrent,
+    workspaceId, request, storageKey, retainedKey, latest, expected, isCurrent, autoApply,
   }: {
     readonly workspaceId: string | undefined;
     readonly request: CreateGitInstallAttemptRequest;
@@ -983,6 +1009,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     readonly latest?: ResolvedStoreVersion;
     readonly expected: number;
     readonly isCurrent: () => boolean;
+    readonly autoApply?: boolean;
   }): Promise<boolean> => {
     const previousKey = retainedKey ?? pendingInstallKey(workspaceId, JSON.stringify(request), storageKey);
     const key = previousKey ?? randomUuid();
@@ -990,7 +1017,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       const created = await postAttempt(workspaceId, request, isCurrent, latest, {
         key, replay: previousKey !== undefined, storageKey,
       });
-      if (!isCurrent() || !adoptNewAttempt(created, expected, { latest })) return false;
+      if (!isCurrent() || !adoptNewAttempt(created, expected, { latest, autoApply })) return false;
       releaseInstallStartReceipt(storageKey, key);
       return true;
     } catch (cause) {
@@ -1003,7 +1030,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   /** Install: the only place an attempt begins. */
   const start = async (
     candidate: InstallCandidate,
-    startOptions: { readonly fromStore: boolean; readonly isCurrent?: () => boolean },
+    startOptions: { readonly fromStore: boolean; readonly isCurrent?: () => boolean; readonly autoApply?: boolean },
   ): Promise<void> => {
     // An attempt the URL already names (even one still loading) is the one
     // this page follows; Install never starts a second beside it.
@@ -1048,7 +1075,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (!stillStartingHere()) return;
       const request = attemptCreateRequest({ ...candidate, ref: latest?.commit ?? ref });
       await startWithReceipt({
-        workspaceId, request, storageKey, retainedKey: retained?.key, latest, expected, isCurrent: stillStartingHere,
+        workspaceId, request, storageKey, retainedKey: retained?.key, latest, expected,
+        isCurrent: stillStartingHere, autoApply: startOptions.autoApply,
       });
     } catch (cause) {
       if (stillOpening()) setError(installErrorMessage(cause));
@@ -1590,8 +1618,43 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     });
   });
 
+  /** Whether standard Cloudflare URL auto-resolution is still in flight. */
+  const awaitingAutoPublicUrl = () => {
+    const current = response();
+    if (current?.userAction.kind !== "provide_inputs" || awaitingResubmission(current.userAction)) return false;
+    if (!current.userAction.variables.some(isCloudflarePublicUrl)) return false;
+    if (settingsChoicesLoading()) return true;
+    const context = settingsContext();
+    return Boolean(context && settingsChoices()?.context !== context);
+  };
+
+  // Disarm the 1-tap fast path whenever the install genuinely needs user input
+  // or hits a problem; the user can explicitly click "Install" again once ready.
+  createEffect(() => {
+    if (!autoApplyArmed()) return;
+    const current = view();
+    const blockedOnUserInput =
+      current.stage === "provide_inputs" &&
+      !current.readyToConfirm &&
+      (current.missingConnections.length > 0 ||
+        current.missingInterfaces.length > 0 ||
+        current.nameProblem !== undefined ||
+        !awaitingAutoPublicUrl());
+    if (
+      current.stage === "choose_module" ||
+      blockedOnUserInput ||
+      current.stage === "failed" ||
+      current.stage === "invalidated" ||
+      current.stage === "discarded" ||
+      current.stage === "unavailable"
+    ) {
+      setAutoApplyArmed(false);
+    }
+  });
+
   // A complete sheet is confirmed on its own once edits settle, at most once
   // per attempt and edit, and only after the person acted in this page view.
+  // When click-armed with untouched defaults, confirm immediately (0ms delay).
   createEffect(() => {
     const current = response();
     const ready = view().readyToConfirm;
@@ -1601,11 +1664,17 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     if (bindingsToSend() !== undefined || interfaceLinksToSend() !== undefined) return;
     const key = `${current.installPlan.id}:${version}`;
     if (autoSentFor === key) return;
+    const delay = autoApplyArmed() && !hasManualEdit ? 0 : settleMs;
+    if (delay === 0) {
+      autoSentFor = key;
+      void confirm();
+      return;
+    }
     const timer = setTimeout(() => {
       if (disposed || autoSentFor === key || untrack(editVersion) !== version) return;
       autoSentFor = key;
       void confirm();
-    }, settleMs);
+    }, delay);
     onCleanup(() => clearTimeout(timer));
   });
 
@@ -1763,6 +1832,33 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   };
 
   /**
+   * Explicit click on the primary "Install" button after supplying required
+   * connections or settings: flush active edits, arm the in-memory fast path,
+   * and confirm immediately without waiting for SETTLE_MS.
+   */
+  const submitInstall = async (): Promise<void> => {
+    if (mutating() || reviewHeld() || locked()) return;
+    if (settingsEditing().size > 0) setSettingsEditing(new Set<string>());
+    if (nameEditing()) await saveName();
+    if (versionDraft() !== undefined) commitVersion();
+    if (disposed || locked()) return;
+    const current = response();
+    if (current?.userAction.kind === "provide_inputs" && view().readyToConfirm) {
+      setArmed(true);
+      setAutoApplyArmed(true);
+      autoSentFor = `${current.installPlan.id}:${editVersion()}`;
+      await confirm();
+    }
+  };
+
+  const disarmAutoApply = () => {
+    setAutoApplyArmed(false);
+  };
+
+  const isFreshSession = () =>
+    Boolean(startedInSessionId() && startedInSessionId() === response()?.installPlan.id);
+
+  /**
    * An Apply started for the reviewed Plan: from now on nothing on the
    * screen changes what is being installed. The screen keeps showing what
    * it applies until the install finishes.
@@ -1812,6 +1908,10 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     locked,
     lockAnswers,
     holdReview,
+    autoApplyArmed,
+    disarmAutoApply,
+    isFreshSession,
+    submitInstall,
     start,
     resume,
     chooseModule,

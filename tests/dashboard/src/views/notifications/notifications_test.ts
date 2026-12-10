@@ -100,23 +100,26 @@ describe("Notifications", () => {
     expect(activityCopySource).toContain('t("notif.event.recorded")');
     expect(notificationsSource).not.toContain("title: event.action");
     // A truly empty feed with zero live attention shows only the calm EmptyState;
-    // when live attention > 0 while no unsettled failure event is shown (empty
-    // feed OR non-failure history), render a dedicated notice pointing to Home
-    // scoped symmetrically to non-legacy app-owned hosts (!legacyNotifications()).
+    // when live attention is reported by the host (!legacyNotifications()), the
+    // page banner aligns with TopBar's liveAttentionBadgeCount() instead of
+    // conflicting with a different feed-failure count.
     expect(notificationsSource).not.toContain('t("app.backHome")');
     expect(notificationsSource).toContain("liveAttentionBadgeCount()");
-    expect(notificationsSource).toContain("!legacyNotifications() ? (liveAttentionBadgeCount() ?? 0) : 0");
-    expect(notificationsSource).toContain("liveAttentionCount() > 0 && failureCount() === 0");
-    expect(notificationsSource).toContain("when={list().length > 0 || showLiveAttentionFallback()}");
+    expect(notificationsSource).toContain("!legacyNotifications() ? liveAttentionBadgeCount() : undefined");
+    expect(notificationsSource).toContain("liveAttentionCount() !== undefined && liveAttentionCount()! > 0");
+    expect(notificationsSource).toContain("liveAttentionCount() === undefined && failureCount() > 0");
+    expect(notificationsSource).toContain("when={list().length > 0 || showLiveAttentionBanner()}");
     expect(notificationsSource).toContain('data-testid="notif-live-attention-fallback"');
-    expect(notificationsSource).toContain("when={showLiveAttentionFallback()}");
+    expect(notificationsSource).toContain("when={showLiveAttentionBanner()}");
     expect(notificationsSource).toContain("when={list().length > 0}");
     expect(notificationsSource).toContain('t("notif.liveAttention.title"');
     expect(notificationsSource).toContain('t("notif.liveAttention.cta")');
     expect(ja["notif.liveAttention.cta"]).toBe("ホームで要対応アプリを確認する");
     expect(en["notif.liveAttention.cta"]).toBe("Check apps needing attention on Home");
-    expect(en["notif.event.recorded"]).toBe("Recorded activity");
-    expect(ja["notif.event.recorded"]).toBe("記録された操作");
+    expect(en["notif.event.recorded"]).toBe("App activity");
+    expect(ja["notif.event.recorded"]).toBe("アプリの操作が行われました");
+    expect(ja["notif.event.recordedNamed"]).toContain("{name}");
+    expect(en["notif.event.recordedNamed"]).toContain("{name}");
     const base = {
       id: "act",
       workspaceId: "ws_alpha",
@@ -299,6 +302,34 @@ describe("Notifications", () => {
       expect(ja["notif.event.interfaceDeadLetteredDetail"]).toContain(
         "アプリのページ",
       );
+    } finally {
+      setLocale(previousLocale);
+    }
+  });
+
+  test("app lifecycle, sharing, fallback and failure-detail rows read cleanly with consistent punctuation", () => {
+    const previousLocale = locale();
+    const make = (action: string, metadata: Record<string, unknown> = {}): ActivityEvent => ({
+      id: `evt_${action}`,
+      workspaceId: "ws_alpha",
+      action,
+      targetType: "capsule",
+      targetId: "cap_app",
+      metadata,
+      createdAt: "2026-10-30T00:00:00.000Z",
+    });
+    try {
+      setLocale("ja");
+      expect(describeActivityEvent(make("capsule.abandoned"), "オフィス").title).toBe("「オフィス」の未完了のインストールを破棄しました");
+      expect(describeActivityEvent(make("capsule.uninstall_destroy_started"), "オフィス").title).toBe("「オフィス」のアンインストールを開始しました");
+      expect(describeActivityEvent(make("app.member_added"), "オフィス").title).toBe("「オフィス」の共有メンバーを追加しました");
+      expect(describeActivityEvent(make("app.ownership_transferred"), "オフィス").title).toBe("「オフィス」の所有権を譲渡しました");
+      expect(describeActivityEvent(make("unmapped.future_action"), "オフィス").title).toBe("「オフィス」の操作が行われました");
+      expect(describeActivityEvent(make("unmapped.future_action")).title).toBe("アプリの操作が行われました");
+      // Run failure detail trims trailing Japanese period so adjacent rows stay uniform.
+      const failed = describeActivityEvent(make("run.failed", { errorCode: "provider_auth_failed" }), "オフィス");
+      expect(failed.detail).toBeDefined();
+      expect(failed.detail?.endsWith("。")).toBe(false);
     } finally {
       setLocale(previousLocale);
     }
