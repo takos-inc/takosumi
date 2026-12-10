@@ -17,10 +17,12 @@ describe("Store labels", () => {
     expect(tcsCategoryLabel("productivity", "ja")).toBe("仕事・文書");
     expect(tcsCategoryLabel("templates", "ja")).toBe("テンプレート");
     expect(tcsCategoryLabel("workspace", "ja")).toBe("ワークスペース");
+    expect(tcsCategoryLabel("starter", "ja")).toBe("スターター");
     expect(tcsCategoryLabel("developer", "ja")).toBe("開発");
     expect(tcsCategoryLabel("app", "ja")).toBe("アプリ");
 
     expect(tcsCategoryLabel("building_block", "en")).toBe("Building blocks");
+    expect(tcsCategoryLabel("starter", "en")).toBe("Starter");
     expect(tcsCategoryLabel("developer", "en")).toBe("Developer");
     expect(tcsCategoryLabel("app", "en")).toBe("Apps");
     expect(tcsCategoryLabel("custom_provider", "en")).toBe("Custom Provider");

@@ -352,32 +352,63 @@
 .iv-app-surface { min-width: 0; }
 .iv-app-surface > .iv-workbench { width: 100%; border: 0; border-radius: 0; box-shadow: none; background: transparent; padding: 0; }
 .iv-app-detail { display: grid; gap: var(--tg-s-3); min-width: 0; margin-bottom: var(--tg-s-4); }
-.iv-app-identity { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--tg-s-4); align-items: start; min-width: 0; }
-.iv-app-icon { width: 4.5rem; aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; border: 0 solid transparent; border-radius: var(--tg-r-xl); background: var(--tg-tile-face); box-shadow: var(--tg-tile-shadow); font-size: 1.75rem; font-weight: 700; }
+.iv-app-head { margin-bottom: var(--tg-s-4); }
+.iv-app-identity { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--tg-s-4); align-items: center; min-width: 0; }
+.iv-app-icon { position: relative; width: 5.25rem; height: 5.25rem; aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; border: 0 solid transparent; border-radius: 20px; background: var(--tg-tile-face); box-shadow: var(--tg-tile-shadow); font-size: 1.85rem; font-weight: 700; }
 .iv-app-icon:has(> img) { background: transparent; border-color: transparent; box-shadow: none; }
+.iv-app-icon::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tg-fg) 10%, transparent); pointer-events: none; }
 .iv-app-icon img { width: 100%; height: 100%; object-fit: cover; }
 .iv-app-monogram { background: var(--tg-k-default-bg); color: var(--tg-k-default-fg); box-shadow: var(--tg-tile-shadow); }
 .iv-app-tone-worker { background: var(--tg-k-worker-bg); color: var(--tg-k-worker-fg); }
 .iv-app-tone-site { background: var(--tg-k-site-bg); color: var(--tg-k-site-fg); }
 .iv-app-tone-storage { background: var(--tg-k-storage-bg); color: var(--tg-k-storage-fg); }
 .iv-app-tone-default { background: var(--tg-k-default-bg); color: var(--tg-k-default-fg); }
-.iv-app-intro { display: grid; min-width: 0; gap: var(--tg-s-1); }
-.iv-app-intro h1 { margin: 0; font-size: var(--tg-page-heading); font-weight: 680; line-height: 1.18; letter-spacing: -0.025em; overflow-wrap: anywhere; }
+.iv-app-intro { display: grid; min-width: 0; gap: 4px; }
+.iv-app-intro h1 { margin: 0; font-size: clamp(1.55rem, 3.2vw, 2.05rem); font-weight: 720; line-height: 1.15; letter-spacing: -0.028em; overflow-wrap: anywhere; }
 .iv-app-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); min-width: 0; }
-.iv-app-category {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.1rem 0.55rem;
-  border-radius: var(--tg-r-full);
-  background: var(--tg-bg-subtle);
-  border: 1px solid var(--tg-line);
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-xs);
-  font-weight: 600;
+.iv-app-summary { margin: var(--tg-s-5) 0 0; }
+.iv-app-description { max-width: 62ch; margin: 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-base); line-height: 1.68; overflow-wrap: anywhere; }
+.iv-meta-strip {
+  display: flex;
+  align-items: stretch;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: var(--tg-s-5) 0 0;
+  padding-block: var(--tg-s-3);
+  border-block: 1px solid var(--tg-line);
+}
+.iv-meta-strip::-webkit-scrollbar { display: none; }
+.iv-meta-strip-item {
+  flex: 1 0 6.5rem;
+  display: grid;
+  gap: 3px;
+  justify-items: center;
+  text-align: center;
+  padding-inline: var(--tg-s-3);
+}
+.iv-meta-strip-item + .iv-meta-strip-item {
+  border-inline-start: 1px solid var(--tg-line);
+}
+.iv-meta-strip-item dt {
+  color: var(--tg-fg-subtle);
+  font-size: 0.7rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   white-space: nowrap;
 }
-.iv-app-summary { margin: var(--tg-s-4) 0 0; }
-.iv-app-description { max-width: 58ch; margin: 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); line-height: 1.65; overflow-wrap: anywhere; }
+.iv-meta-strip-item dd {
+  margin: 0;
+  max-width: 100%;
+  color: var(--tg-fg);
+  font-size: var(--tg-fs-sm);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.iv-meta-strip + .iv-store-product > .tcs-product-gallery {
+  border-block-start: 0;
+}
 .iv-install-another {
   display: grid;
   justify-items: start;
@@ -519,7 +550,24 @@
 .iv-decision { display: grid; gap: var(--tg-s-3); padding: var(--iv-inset, var(--tg-s-4)); border: 1px solid var(--tg-line); border-radius: var(--tg-r-lg); background: var(--tg-bg-elev); }
 .iv-start .iv-decision { padding: 0; border: 0; background: transparent; }
 .iv-decision .iv-action-row { margin: 0; }
-.iv-decision .iv-action-row > .tg-btn-primary { min-height: 3rem; padding-inline: var(--tg-s-5); justify-content: center; border-radius: var(--tg-r-md); }
+.iv-decision .iv-action-row > .tg-btn-primary,
+.iv-existing-apps .iv-action-row > .tg-btn-primary {
+  min-height: 2.75rem;
+  min-width: 9.5rem;
+  padding-inline: var(--tg-s-6);
+  justify-content: center;
+  border-radius: var(--tg-r-full);
+  font-weight: 650;
+}
+.iv-existing-apps .iv-action-row > .tg-btn-secondary {
+  border-radius: var(--tg-r-full);
+}
+@media (min-width: 40rem) {
+  .iv-app-head + .iv-start {
+    padding-inline-start: calc(5.25rem + var(--tg-s-4));
+    margin-top: calc(-1 * var(--tg-s-2));
+  }
+}
 .iv-decision .iv-start-hint, .iv-decision .iv-sheet-block > .iv-muted, .iv-decision .iv-review-warning { margin: 0; }
 .iv-decision .iv-sheet-block { gap: var(--tg-s-1); }
 .iv-decision .iv-resource-disclosure > summary { padding-inline: 0; }
@@ -548,18 +596,12 @@
 @media (max-width: 39.99rem) {
   .iv-app-detail { gap: var(--tg-s-3); margin-bottom: var(--tg-s-4); }
   .iv-app-identity { gap: var(--tg-s-3); }
-  .iv-app-icon { width: 3.75rem; border-radius: var(--tg-r-lg); font-size: 1.125rem; }
-  .iv-decision .iv-action-row > .tg-btn-primary { padding-inline: var(--tg-s-3); }
+  .iv-app-icon { width: 4.5rem; height: 4.5rem; border-radius: 18px; font-size: 1.5rem; }
+  .iv-decision .iv-action-row > .tg-btn-primary,
+  .iv-existing-apps .iv-action-row > .tg-btn-primary { padding-inline: var(--tg-s-4); }
+  .iv-meta-strip-item { padding-inline: var(--tg-s-2); }
 }
 
-
-/* Elevated Google Play-simple app cards on `/new`. */
-.iv-browse-page .tcs-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: var(--tg-s-4); }
-.iv-browse-page .tcs-card-open::after { border-radius: inherit; }
-.iv-browse-page .tcs-app-icon { width: 3.5rem; height: 3.5rem; border-radius: var(--tg-r-lg); }
-.iv-browse-page .tcs-card-title { font-size: var(--tg-fs-base); line-height: 1.35; }
-.iv-browse-page .tcs-card-by { color: var(--tg-fg-muted); }
-.iv-browse-page .tcs-card-desc { -webkit-line-clamp: 1; line-clamp: 1; }
 .iv-page :is(.iv-status, .iv-error, .iv-review-warning) { min-width: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
 .iv-page :is(.iv-status, .iv-error, .iv-review-warning) > div { min-width: 0; }
 @media (max-width: 24rem) {

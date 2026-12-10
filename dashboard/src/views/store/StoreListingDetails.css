@@ -90,13 +90,13 @@
   display: grid;
   place-items: center;
   width: max-content;
-  max-width: min(70vw, 24rem);
-  height: clamp(8rem, 35vw, 13rem);
+  max-width: min(74vw, 26rem);
+  height: clamp(9.5rem, 36vw, 14.5rem);
   padding: 0;
   overflow: clip;
   background: var(--tg-bg-subtle);
   border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
+  border-radius: var(--tg-r-lg);
   color: var(--tg-fg);
   cursor: pointer;
 }
