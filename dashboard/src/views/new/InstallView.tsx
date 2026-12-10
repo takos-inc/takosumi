@@ -82,6 +82,15 @@ function storeBase(value: string | undefined): string | undefined {
   }
 }
 
+function sourceHostLabel(url: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    return new URL(url).hostname || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** A Store hand-off (`tcsBase` + `tcsListing`), read-only presentation input. */
 function storeHandoff(search: string): { readonly base: string; readonly listingId: string } | undefined {
   const params = new URLSearchParams(search);
@@ -1010,13 +1019,39 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
     stage() === "starting" ||
     (stage() === "candidate" && (directInstallPending() || verifyingInstalled()));
 
+  const metaStripItems = createMemo(() => {
+    const items: { readonly label: string; readonly value: string }[] = [];
+    const category = fromStore() ? listed()?.category?.trim() : undefined;
+    if (category) {
+      items.push({
+        label: t("installStore.metaCategory"),
+        value: tcsCategoryLabel(category, locale()),
+      });
+    }
+    const pub = publisher();
+    if (pub) {
+      items.push({
+        label: t("installStore.metaPublisher"),
+        value: pub,
+      });
+    }
+    const host = sourceHostLabel(gitUrl());
+    if (host) {
+      items.push({
+        label: t("installStore.metaSource"),
+        value: host,
+      });
+    }
+    return items;
+  });
+
   return (
     <div class="iv-page iv-configure-page" data-install-state={stage()}>
       <a class="iv-back-link" href={fromStore() ? "/new" : GIT_INSTALL_ENTRY}>
         <ArrowLeft size={18} aria-hidden="true" />{t(fromStore() ? "installStore.back" : "installStore.fromGit")}
       </a>
       <article class="iv-app-surface" aria-labelledby="iv-app-title">
-        <header class="iv-app-detail" data-testid="install-app-header">
+        <header class="iv-app-detail iv-app-head" data-testid="install-app-header">
           <div class="iv-app-identity">
             <AppFace
               name={title()}
@@ -1026,13 +1061,12 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
             />
             <div class="iv-app-intro">
               <h1 id="iv-app-title">{title() || t("app.pageTitle")}</h1>
-              <div class="iv-app-meta">
-                <Show when={publisher()}>{(name) => <span class="iv-app-publisher">{name()}</span>}</Show>
-                <Show when={fromStore() && listed()?.category}>
-                  {(cat) => <span class="iv-app-category">{tcsCategoryLabel(cat(), locale())}</span>}
-                </Show>
-                <Show when={fromStore()}><StoreRating rating={listed()?.rating} locale={locale()} /></Show>
-              </div>
+              <Show when={publisher() || (fromStore() && listed()?.rating && listed()!.rating!.count > 0)}>
+                <div class="iv-app-meta">
+                  <Show when={publisher()}>{(name) => <span class="iv-app-publisher">{name()}</span>}</Show>
+                  <Show when={fromStore()}><StoreRating rating={listed()?.rating} locale={locale()} /></Show>
+                </div>
+              </Show>
               <Show when={listingInDevelopment()}>
                 <p class="iv-app-badge" data-testid="install-in-development">{t("installStore.inDevelopment")}</p>
               </Show>
@@ -1277,6 +1311,18 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
         </Show>
 
         <Show when={stage() === "candidate" && !startingDirect() && !sourceMismatch() && !completed()}>
+          <Show when={metaStripItems().length > 0}>
+            <dl class="iv-meta-strip" data-testid="install-app-meta-strip">
+              <For each={metaStripItems()}>
+                {(item) => (
+                  <div class="iv-meta-strip-item">
+                    <dt>{item.label}</dt>
+                    <dd>{item.value}</dd>
+                  </div>
+                )}
+              </For>
+            </dl>
+          </Show>
           <Show when={fromStore() && listed()}>
             {(item) => (
               <div class="iv-store-product">

@@ -79,12 +79,11 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('class="tcs-card-top"');
     expect(storeBrowserSource).toContain('class="tcs-card-main"');
     expect(storeBrowserSource).toContain('class="tcs-detail-title"');
-    // Card titles are an <h2> WRAPPING the open <button> (headings-outline
-    // fix): the page h1 (store title) is the only heading above them, so the
-    // card heading stays h2 (h3 would skip a level), and the title text is not
-    // swallowed by the button's presentational subtree. The description is a
-    // sibling <p class="tcs-card-desc">, not nested inside the button.
-    expect(storeBrowserSource).toContain('<h2 class="tcs-card-title">');
+    // Card titles wrap the open <button> in an <h2> (or <h3> beneath an <h2>
+    // shelf heading) so headings never vanish inside the button's presentational
+    // subtree and the document outline never skips a level.
+    expect(storeBrowserSource).toContain('<h2 class="tcs-card-title">{openBtn}</h2>');
+    expect(storeBrowserSource).toContain('<h3 class="tcs-card-title">{openBtn}</h3>');
     expect(storeBrowserSource).toContain('class="tcs-card-open"');
     expect(storeBrowserSource).toContain("{pick(listing.name, props.locale)}");
     expect(storeBrowserSource).toContain('<p class="tcs-card-desc">');
@@ -106,16 +105,29 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("data-kind");
     expect(storeBrowserSource).not.toContain("tcsKindLabel");
     expect(storeBrowserSource).toContain("tcsCategoryLabel");
-    expect(storeBrowserSource).toContain('data-testid="store-category-chips"');
-    expect(storeBrowserSource).toContain('class="tcs-chip"');
+    // Category filter chip bar is retired in favor of App Store editorial
+    // spotlight and curated category shelves.
+    expect(storeBrowserSource).not.toContain('data-testid="store-category-chips"');
+    expect(storeBrowserSource).not.toContain('class="tcs-filters"');
+    expect(storeBrowserSource).not.toContain('class="tcs-chip"');
+    expect(storeBrowserSource).not.toContain("activeCategory");
+    expect(storeBrowserSource).not.toContain("allCategories");
+    expect(storeBrowserSource).not.toContain("categoryFilterAria");
+    expect(storeBrowserCss).not.toContain(".tcs-filters");
+    expect(storeBrowserCss).not.toContain(".tcs-chip");
+    expect(storeBrowserSource).toContain('data-testid="tcs-featured"');
+    expect(storeBrowserSource).toContain('data-testid="tcs-featured-card"');
+    expect(storeBrowserSource).toContain("data-tcs-featured-id={listing.id}");
+    expect(storeBrowserSource).toContain('data-testid="tcs-shelf"');
+    expect(storeBrowserSource).toContain("SHELF_CATEGORY_ORDER");
     expect(storeBrowserSource).not.toContain("tcsProviderLabel");
     expect(storeBrowserSource).not.toContain("tcs-badge");
     expect(storeBrowserSource).not.toContain("showKindFilters");
     expect(storeBrowserSource).not.toContain("localListings");
-    // Catalog cards show direct Google Play-simple actions: Install for
-    // uninstalled apps (including root-module listings), Open for installed
-    // apps (linking directly when launchable), and a quiet non-interactive
-    // muted pill for in-development listings.
+    // Catalog rows and spotlight cards show direct App Store pill actions:
+    // Install for uninstalled apps (including root-module listings), Open for
+    // installed apps (linking directly when launchable), and a quiet muted pill
+    // for in-development listings.
     expect(storeBrowserSource).toContain('"tcs-btn tcs-primary tcs-install"');
     expect(storeBrowserSource).not.toContain('ja: "入手"');
     expect(storeBrowserSource).not.toContain('ja: "詳細を見る"');
@@ -126,7 +138,6 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('class="tcs-status-pill tcs-card-dev" data-testid="tcs-in-development"');
     expect(storeBrowserSource).toContain("openRouteAnchor(route)");
     expect(storeBrowserSource).toContain('class="tcs-btn tcs-open-btn"');
-    expect(storeBrowserSource).toContain("when={!props.onSelectListing}");
     expect(storeBrowserSource).toContain("<div class=\"tcs-card-actions\">{installButton(listing)}</div>");
     expect(storeBrowserSource).toContain('data-testid="store-installed-unknown"');
     expect(storeBrowserSource).toContain('props.installedAppsComplete === false');
@@ -135,7 +146,7 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('aria-label={s("installAria", props.locale).replace');
     expect(storeBrowserCss).toContain(".tcs-btn.tcs-install");
     expect(storeBrowserCss).toContain(".tcs-btn.tcs-open-btn");
-    // Publisher byline and category tag, presentation only.
+    // Publisher byline and category label, presentation only.
     expect(storeBrowserSource).toContain("const publisherLabel = (");
     expect(storeBrowserSource).toContain('class="tcs-card-by"');
     expect(storeBrowserSource).toContain('class="tcs-tag tcs-card-cat"');
@@ -149,26 +160,48 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("canQuickInstall");
     expect(storeBrowserSource).not.toContain("installState");
     expect(storeBrowserSource).not.toContain("handleInstall");
-    expect(storeBrowserSource).toContain('class="tcs-filters"');
     expect(storeBrowserSource).not.toContain('s("settings"');
     expect(storeBrowserSource).not.toContain('s("inputs"');
     expect(storeBrowserSource).not.toContain("inputId");
+    // App detail page carries the elevated App Store header and real metadata strip.
+    expect(storeHostSource).toContain("iv-app-head");
+    expect(storeHostSource).toContain('data-testid="install-app-meta-strip"');
   });
 
-  test("keeps cards stable on desktop and full width on narrow screens", () => {
+  test("keeps App Store shelves compact on desktop and mobile without horizontal overflow", () => {
     expect(storeBrowserCss).toContain(".tcs-card-top");
     expect(storeBrowserCss).toContain(
       "grid-template-columns: auto minmax(0, 1fr)",
     );
     expect(storeBrowserCss).toContain("min-height: 204px");
     expect(storeBrowserCss).toContain(".tcs-card-actions .tcs-btn");
+    expect(storeBrowserCss).toContain("@media (max-width: 720px)");
     expect(storeBrowserCss).toContain("@media (max-width: 520px)");
     expect(storeBrowserCss).toContain("grid-template-columns: 1fr");
     expect(storeBrowserCss).toContain("width: 100%");
     expect(storeBrowserCss).toContain(".tcs-page-list .tcs-card-actions .tcs-btn");
-    expect(storeBrowserCss).toContain("min-width: 96px");
+    expect(storeBrowserCss).toContain("min-width: 88px");
     expect(storeBrowserCss).toContain("min-height: 44px");
     expect(storeBrowserCss).toContain("z-index: 1");
+    expect(storeBrowserCss).toContain("z-index: 2");
+    expect(storeBrowserCss).toContain(".tcs-featured-card");
+    expect(storeBrowserCss).toContain("isolation: isolate;");
+    expect(storeBrowserCss).not.toContain("backdrop-filter:");
+    expect(storeBrowserCss).toContain(".tcs-shelf-heading");
+    expect(storeBrowserCss).toContain(".tcs-page-list .tcs-card:nth-last-child(2)::before");
+    expect(storeBrowserCss).not.toContain(":nth-last-child(2):nth-child(odd)::before");
+    expect(storeBrowserCss).toContain("outline: 2px solid transparent;");
+    expect(storeBrowserCss).not.toMatch(/\.tcs-search input,[^}]*box-shadow/u);
+    expect(storeBrowserCss.lastIndexOf("@media (pointer: coarse)")).toBeGreaterThan(
+      storeBrowserCss.lastIndexOf("@media (max-width: 520px)"),
+    );
+    expect(storeBrowserCss.lastIndexOf("@media (pointer: coarse)")).toBeGreaterThan(
+      storeBrowserCss.lastIndexOf("@media (max-width: 359px)"),
+    );
+    expect(storeBrowserCss).toContain(".tcs-search-reset");
+    expect(storeBrowserSource).toContain("const featuredButtons = new Map<string, HTMLButtonElement>();");
+    expect(storeBrowserSource).toContain('origin: "featured" | "row"');
+    expect(storeBrowserSource).toContain("focusOrigin");
   });
 
   test("the Store tab is store-driven, not a hardcoded template list", () => {
@@ -210,7 +243,7 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('class="tcs-active-chip"');
     expect(storeBrowserSource).toContain("optionsTriggerEl?.focus()");
     expect(storeBrowserSource).toContain("onClick={clearFilters}");
-    expect(storeBrowserSource).toContain('s(activeStore() || activeCategory() ? "clearFilters" : "clearSearch", props.locale)');
+    expect(storeBrowserSource).toContain('s(activeStore() ? "clearFilters" : "clearSearch", props.locale)');
     expect(storeBrowserCss).toContain(".tcs-search-clear");
     expect(storeBrowserCss).toContain(".tcs-active-chip");
   });

@@ -377,6 +377,7 @@ export function registerNavigationAccountCases(mode: string): void {
           await expect(primary).toBeVisible();
           await expect(page.getByRole("main")).toHaveCount(1);
           if (name === "store") {
+            await expect(page.getByTestId("store-category-chips")).toHaveCount(0);
             const options = page.getByRole("button", { name: language === "ja" ? "表示設定" : "Display options" });
             const order = page.getByRole("combobox", { name: language === "ja" ? "並び順" : "Sort", exact: true });
             await expect(order).toBeHidden();
