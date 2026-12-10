@@ -150,11 +150,12 @@ async function issueSession(options: PasswordRouteOptions, credential: PasswordC
   const current = await store.passwordAuth!.findBySubject(credential.subject);
   const account = await store.findAccount(credential.subject);
   if (current?.version !== credential.version || current.username !== credential.username || !account ||
+      account.disabledAt !== undefined ||
       !accountMatchesLoginAllowlist(account, options.allowlist) ||
       generation !== await generationFor(options, credential.subject) ||
       !await canonical(options, credential.subject)) {
     await store.deleteAccountSession(next.sessionId);
-    return invalid();
+    return account?.disabledAt !== undefined ? error("account_suspended", 403) : invalid();
   }
   return response({ subject: credential.subject }, 200, {
     "Set-Cookie": serializeAccountSessionCookie(next.sessionId, {
@@ -176,6 +177,7 @@ async function login(options: PasswordRouteOptions, port: PasswordAuthStore, now
   if (!matches || !credential || credential.username !== username) return invalid();
   const account = await options.store.findAccount(credential.subject);
   if (!account || !accountMatchesLoginAllowlist(account, options.allowlist)) return invalid();
+  if (account.disabledAt !== undefined) return error("account_suspended", 403);
   return issueSession(options, credential, generation);
 }
 

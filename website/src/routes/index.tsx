@@ -16,7 +16,13 @@ function AppIcon(props: { id: FeaturedApp["id"] }) {
     </span>
   ) : (
     <img
-      src={props.id === "takos" ? "/apps/takos.png" : "/apps/yurucommu.svg"}
+      src={
+        props.id === "edge-starter"
+          ? "/apps/edge-starter.svg"
+          : props.id === "takos"
+            ? "/apps/takos.png"
+            : "/apps/yurucommu.svg"
+      }
       alt=""
       width="128"
       height="128"
@@ -65,6 +71,8 @@ function DashboardShot(props: {
 
 /** What each app's demo screen shows, for its alt text. */
 const APP_SCREEN_ALT: Record<FeaturedApp["id"], string> = {
+  "edge-starter":
+    "Edge Counter の追加画面。Git リポジトリとバージョンを確認して自分の接続先へ追加する構成確認画面",
   takos:
     "Takos の会話画面。作業ノートと Office の更新から今週の進捗をまとめるよう頼まれ、2 件のツールを実行して結果をまとめている",
   yurucommu: "Yurucommu のホーム。ストーリーの下に、コミュニティの投稿が並んでいる",
@@ -230,7 +238,7 @@ export default function Home() {
               <h2 id="apps-title">公開リポジトリから選ぶ</h2>
               <p>
                 公式ホスティング（app.takosumi.com）の無料枠では{" "}
-                <code>takos-inc/edge 1.0.0</code> 対応の Edge Counter（スターター）や
+                <code>takos-inc/edge 1.0.1</code> 対応の Edge Counter（スターター）や
                 Yurucommu をすぐ試せます。セルフホストでは他の OpenTofu 定義も Git URL
                 から同じ手順で追加できます。
               </p>
@@ -364,16 +372,16 @@ export default function Home() {
                   ・個人組織へ毎月 <code>$1.50</code> 無料クレジット、カード不要）・
                   <a href="https://takoform.com/">Takoform v1 仕様</a>・
                   OpenTofu / Terraform Provider <code>takos-inc/edge</code>{" "}
-                  <code>1.0.0</code>・<code>takos-inc/takoform</code>{" "}
-                  <code>1.0.0</code>
+                  <code>1.0.1</code>・<code>takos-inc/takoform</code>{" "}
+                  <code>1.0.1</code>
                 </dd>
               </div>
               <div>
                 <dt>無料枠と有料プラン</dt>
                 <dd>
                   <code>app.takosumi.com</code> は無料 Run クォータで運用しており、
-                  <code>takos-inc/edge</code> <code>1.0.0</code>・
-                  <code>takos-inc/takoform</code> <code>1.0.0</code> を使ったアプリ追加をカード不要で試せます。有料プランは後日提供予定です。
+                  <code>takos-inc/edge</code> <code>1.0.1</code>・
+                  <code>takos-inc/takoform</code> <code>1.0.1</code> を使ったアプリ追加をカード不要で試せます。有料プランは後日提供予定です。
                 </dd>
               </div>
             </dl>

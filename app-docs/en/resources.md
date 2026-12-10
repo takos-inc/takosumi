@@ -8,9 +8,9 @@ and state boundary; it does not replace the provider.
 
 The module's `required_providers` is authoritative. A Workspace can use:
 
-- a user's Cloudflare, AWS, or another cloud account;
+- a user's Cloudflare, AWS, Google Cloud, GitHub, or other cloud account;
 - a self-hosted or third-party provider endpoint; or
-- the Takosumi hosted service Takoform Host after it is released.
+- Takoserver (`takoform.com/v1`, supporting `takos-inc/edge` `1.0.1` and `takos-inc/takoform` `1.0.1`).
 
 The Takosumi hosted service does not infer accounts, regions, secrets, or prices from a
 provider name. Create a Connection and bind it to the module's provider
@@ -62,10 +62,7 @@ endpoint instead of guessing a hostname.
 
 ## Takoform availability
 
-Takoform owns the portable contract and OpenTofu/Terraform provider. The
-Takosumi hosted service intends to provide the official Host, but an unpublished candidate is
-never marked available in the catalog. Availability requires an exact released
-contract, production adapter, billing and recovery, and staging evidence.
+Takoform owns the portable contract and OpenTofu/Terraform providers (`takos-inc/edge` `1.0.1` and `takos-inc/takoform` `1.0.1`). During the free-tier launch, `app.takosumi.com` connects to Takoserver (`takoform.com/v1`) via Direct Login. An unpublished candidate is never marked available in the catalog: availability requires an exact released contract, production adapter, and staging evidence.
 
 Unsupported compute families such as VMs are not inferred. The authenticated
 catalog, rather than a hard-coded resource list, is the current truth.

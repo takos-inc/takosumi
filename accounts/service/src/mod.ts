@@ -111,6 +111,10 @@ import {
   normalizePrivacyRetentionPolicyRef,
 } from "./privacy-routes.ts";
 import {
+  handleOperatorAccountRequest,
+  matchOperatorAccountRoute,
+} from "./operator-account-routes.ts";
+import {
   handleNotificationPusherRequest,
   type NotificationPusherRateLimiter,
   type NotificationPusherRouteOptions,
@@ -351,6 +355,10 @@ export interface AccountsHandlerOptions {
    * the customer whose data is being handled.
    */
   privacyOperationsToken?: string;
+  /** Operator-only bearer token (`TAKOSUMI_DEPLOY_CONTROL_TOKEN`) for account suspend/unsuspend kill-switch endpoints. */
+  operatorControlToken?: string;
+  /** Optional Cloudflare Rate Limiting bindings and fallback budgets for auth and deploy-control write routes. */
+  rateLimiters?: AccountsRateLimitersOptions;
   /** Operator-owned retention policy attached to newly created requests. */
   privacyRetentionPolicyRef?: string;
   /**
@@ -393,6 +401,7 @@ export interface EphemeralAccountsHandlerOptions {
   interfaceOAuthActivityValidator?: InterfaceOAuthActivityValidator;
   loginEmailAllowlist?: LoginEmailAllowlist;
   privacyOperationsToken?: string;
+  operatorControlToken?: string;
   privacyRetentionPolicyRef?: string;
   notificationPushers?: NotificationPusherRouteOptions;
   /**
@@ -489,6 +498,7 @@ export async function createEphemeralAccountsHandler(
     interfaceOAuthActivityValidator: options.interfaceOAuthActivityValidator,
     loginEmailAllowlist: options.loginEmailAllowlist,
     privacyOperationsToken: options.privacyOperationsToken,
+    operatorControlToken: options.operatorControlToken,
     privacyRetentionPolicyRef: options.privacyRetentionPolicyRef,
     ...(options.notificationPushers
       ? { notificationPushers: options.notificationPushers }
@@ -594,6 +604,18 @@ function createRequestScopedAccountsStore(
           accountCache.delete(record.subject);
           await baseStore.saveAccount(record);
           accountCache.delete(record.subject);
+        };
+      }
+      if (property === "setAccountSuspension") {
+        const suspend = baseStore.setAccountSuspension;
+        if (!suspend) return undefined;
+        return async (input: Parameters<NonNullable<AccountsStore["setAccountSuspension"]>>[0]) => {
+          accountCache.delete(input.subject);
+          sessionCache.clear();
+          const result = await suspend.call(baseStore, input);
+          accountCache.delete(input.subject);
+          sessionCache.clear();
+          return result;
         };
       }
       const value = Reflect.get(target, property, receiver);
@@ -717,6 +739,16 @@ export function createAccountsHandler(
   // A complete dual-proof/context flow includes reads, two explicit legs and
   // provider rotations. Keep its bounded budget separate from token issuance.
   const identityFlowLimiter = createInMemoryRateLimiter(40);
+  const upstreamOAuthLimiter = createAsyncRateLimiter({
+    binding: options.rateLimiters?.upstreamOAuth,
+    maxPerMinute: options.rateLimiters?.upstreamOAuthMaxPerMinute ?? 60,
+    scope: "upstream_oauth",
+  });
+  const controlWriteLimiter = createAsyncRateLimiter({
+    binding: options.rateLimiters?.controlWrites,
+    maxPerMinute: options.rateLimiters?.controlWritesMaxPerMinute ?? 60,
+    scope: "control_writes",
+  });
 
   const phaseDiagnostics = createRequestPhaseDiagnostics(
     options.requestPhaseDiagnostics ?? {},
@@ -1088,6 +1120,20 @@ export function createAccountsHandler(
       );
     }
 
+    const operatorAccountRoute = matchOperatorAccountRoute(url.pathname);
+    if (operatorAccountRoute) {
+      return await handleOperatorAccountRequest({
+        request,
+        route: operatorAccountRoute,
+        store,
+        resolveOperations: async () =>
+          options.controlPlaneOperations ??
+          (await options.resolveControlPlaneOperations?.()),
+        operatorControlToken: options.operatorControlToken,
+        privacyOperationsToken: options.privacyOperationsToken,
+      });
+    }
+
     const accountTokenRevokeRoute = matchAccountTokenRevokeRoute(url.pathname);
     if (accountTokenRevokeRoute) {
       if (request.method !== "POST") return methodNotAllowed("POST");
@@ -1126,6 +1172,8 @@ export function createAccountsHandler(
 
     if (url.pathname === TAKOSUMI_ACCOUNTS_UPSTREAM_AUTHORIZE_PATH) {
       if (request.method !== "GET") return methodNotAllowed("GET");
+      const limited = await upstreamOAuthLimiter.consume(request);
+      if (limited) return limited;
       if (!upstreamOAuth) return upstreamOAuthNotConfigured();
       return await handleUpstreamAuthorizeRequest({
         request,
@@ -1138,6 +1186,8 @@ export function createAccountsHandler(
 
     if (url.pathname === TAKOSUMI_ACCOUNTS_UPSTREAM_CALLBACK_PATH) {
       if (request.method !== "GET") return methodNotAllowed("GET");
+      const limited = await upstreamOAuthLimiter.consume(request);
+      if (limited) return limited;
       if (!upstreamOAuth) return upstreamOAuthNotConfigured();
       return await handleUpstreamCallbackRequest({
         request,
@@ -1201,6 +1251,13 @@ export function createAccountsHandler(
     // the generic 404; `handleControlRoute` returns `undefined` only for paths
     // it does not own.
     if (isControlRoutePath(url.pathname)) {
+      if (
+        request.method === "POST" &&
+        isRateLimitedControlWritePath(url.pathname)
+      ) {
+        const limited = await controlWriteLimiter.consume(request);
+        if (limited) return limited;
+      }
       const controlResponse = await measureServerTiming(
         timings,
         "tk_control_total",
@@ -1422,11 +1479,16 @@ function accountsIngressSecurityFailure(
     );
   }
 
-  // OAuth protocol endpoints authenticate the client and are intentionally
-  // callable server-to-server. Likewise an explicit Authorization header is
-  // not ambient browser authority. Cookie/session-header browser mutations,
-  // including passkey ceremonies and /api/v1, must be exact same-origin.
-  if (protocolFormRoute || request.headers.has("authorization")) {
+  // OAuth protocol endpoints and server-to-server operator account kill-switch
+  // routes authenticate via explicit machine credentials (never browser
+  // cookies). Likewise an explicit Authorization header is not ambient browser
+  // authority. Cookie/session-header browser mutations, including passkey
+  // ceremonies and /api/v1, must be exact same-origin.
+  if (
+    protocolFormRoute ||
+    request.headers.has("authorization") ||
+    matchOperatorAccountRoute(url.pathname) !== undefined
+  ) {
     return undefined;
   }
   let issuerOrigin: string;
@@ -1453,6 +1515,7 @@ function accountsIngressSecurityFailure(
 
 function isLoginAllowlistBypassPath(pathname: string): boolean {
   return (
+    matchOperatorAccountRoute(pathname) !== undefined ||
     pathname === TAKOSUMI_ACCOUNTS_CURRENT_PAT_AUTHORITY_PATH ||
     pathname === TAKOSUMI_ACCOUNTS_AUTH_PROVIDERS_PATH ||
     pathname === TAKOSUMI_ACCOUNTS_UPSTREAM_AUTHORIZE_PATH ||
@@ -1472,6 +1535,25 @@ function isPersonalAccessTokenRoutePath(pathname: string): boolean {
   );
 }
 
+export interface CloudflareRateLimitBinding {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+export interface AccountsRateLimitersOptions {
+  /** Cloudflare Rate Limit binding for `/oauth/upstream/authorize` and `/oauth/upstream/callback`. */
+  readonly upstreamOAuth?: CloudflareRateLimitBinding;
+  /** Cloudflare Rate Limit binding for deploy-control POST write routes. */
+  readonly controlWrites?: CloudflareRateLimitBinding;
+  /** Fallback per-minute budget when `upstreamOAuth` binding is absent (default: 60). */
+  readonly upstreamOAuthMaxPerMinute?: number;
+  /** Fallback per-minute budget when `controlWrites` binding is absent (default: 60). */
+  readonly controlWritesMaxPerMinute?: number;
+}
+
+interface AsyncRateLimiter {
+  consume(request: Request): Promise<Response | undefined>;
+}
+
 interface InMemoryRateLimiter {
   /**
    * Record a request from the request's client and, if the per-minute budget
@@ -1479,6 +1561,65 @@ interface InMemoryRateLimiter {
    * `undefined` when the request is within budget.
    */
   consume(request: Request): Response | undefined;
+}
+
+const CONTROL_WRITE_RATE_LIMITED_SEGMENTS = new Set([
+  "runs",
+  "install-plans",
+  "sources",
+  "capsules",
+  "source-ref-resolutions",
+]);
+
+function isRateLimitedControlWritePath(pathname: string): boolean {
+  if (!pathname.startsWith("/api/v1/")) return false;
+  const segments = pathname.slice("/api/v1/".length).split("/").filter(Boolean);
+  if (segments.length === 0) return false;
+  if (CONTROL_WRITE_RATE_LIMITED_SEGMENTS.has(segments[0]!)) return true;
+  if (
+    segments[0] === "workspaces" &&
+    segments.length >= 3 &&
+    CONTROL_WRITE_RATE_LIMITED_SEGMENTS.has(segments[2]!)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function createAsyncRateLimiter(input: {
+  readonly binding?: CloudflareRateLimitBinding;
+  readonly maxPerMinute: number;
+  readonly scope: string;
+}): AsyncRateLimiter {
+  const fallback = createInMemoryRateLimiter(Math.max(1, Math.floor(input.maxPerMinute)));
+  const binding = input.binding;
+  if (!binding) {
+    return {
+      consume: async (request: Request) => fallback.consume(request),
+    };
+  }
+  return {
+    async consume(request: Request): Promise<Response | undefined> {
+      const clientId = clientIpFromRequest(request);
+      try {
+        const result = await binding.limit({ key: `${input.scope}:${clientId}` });
+        if (!result.success) {
+          return errorJson(
+            "rate_limited",
+            "rate limit exceeded",
+            429,
+            undefined,
+            { "retry-after": "60" },
+          );
+        }
+        return undefined;
+      } catch {
+        // Fail open to bounded in-isolate limiter rather than crashing requests
+        // if an edge rate-limiter binding is transiently unavailable.
+        return fallback.consume(request);
+      }
+    },
+  };
 }
 
 const RATE_LIMIT_WINDOW_MS = 60_000;

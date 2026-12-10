@@ -28,6 +28,10 @@ import { sha256Text as hashSecret } from "./encoding.ts";
 import type {
   AccountsBearerCredentialCandidates,
   AccountsStore,
+  AccountSuspensionInput,
+  AccountSuspensionResult,
+  ExpiredAccountSessionSweepInput,
+  ExpiredAccountSessionSweepResult,
   OidcClientRecord,
   PasskeyCredentialRecord,
   PersonalAccessTokenInventoryPage,
@@ -202,6 +206,27 @@ join takosumi_accounts_documents as pat
   on pat.bucket = 'personal_access_tokens'
  and pat.key = json_extract(presented_pat_secret.document, '$.tokenId')`;
 
+const IS_ACCOUNT_AUTHENTICATION_FENCED_SQL = `
+  SELECT (
+    EXISTS (
+      SELECT 1 FROM ${d1AccountsTableNames.documents} account
+      WHERE account.bucket = 'accounts' AND account.key = ?1
+        AND json_type(account.document, '$.disabledAt') IS NOT NULL
+    )
+    OR EXISTS (
+      SELECT 1 FROM ${d1AccountsTableNames.documents} lock
+      WHERE lock.bucket = 'identity_merge_locks' AND lock.key = ?1
+        AND json_type(lock.document) <> 'null'
+        AND NOT EXISTS (
+          SELECT 1 FROM ${d1AccountsTableNames.documents} operation
+          WHERE operation.bucket = 'identity_merge_operations'
+            AND json_type(lock.document, '$.operationId') = 'text'
+            AND operation.key = json_extract(lock.document, '$.operationId')
+            AND json_extract(operation.document, '$.status') = 'active'
+        )
+    )
+  ) AS fenced`;
+
 // Each lookup uses the existing (bucket, key) primary key. Revocation is row
 // presence, whereas a decoded null alias/lock is absent in the identity store.
 const FIND_HOSTED_GRANT_AUTHORITY_SQL = `
@@ -212,7 +237,8 @@ const FIND_HOSTED_GRANT_AUTHORITY_SQL = `
   WHERE hosted_grant.bucket = 'hosted_oidc_grants' AND hosted_grant.key = ?1
     AND EXISTS (SELECT 1 FROM ${d1AccountsTableNames.documents} account
       WHERE account.bucket = 'accounts' AND account.key = ?2
-        AND json_extract(account.document, '$.subject') = ?2)
+        AND json_extract(account.document, '$.subject') = ?2
+        AND json_type(account.document, '$.disabledAt') IS NULL)
     AND NOT EXISTS (SELECT 1 FROM ${d1AccountsTableNames.documents} alias
       WHERE alias.bucket = 'canonical_accounts' AND alias.key = ?2
         AND json_type(alias.document) <> 'null')
@@ -730,7 +756,14 @@ export class D1AccountsStore implements AccountsStore {
   findAccountEmailProof(subject: TakosumiSubject): Promise<AccountEmailProofRecord | undefined> { return this.#hosted.findAccountEmailProof(subject); }
   findAccountsByEmailCandidate(address: string): Promise<readonly TakosumiAccountRecord[]> { return this.#hosted.findAccountsByEmailCandidate(address); }
   findCanonicalAccount(subject: TakosumiSubject): Promise<TakosumiAccountRecord | undefined> { return this.#hosted.findCanonicalAccount(subject); }
-  isAccountAuthenticationFenced(subject: TakosumiSubject): Promise<boolean> { return this.#hosted.isAccountAuthenticationFenced(subject); }
+  async isAccountAuthenticationFenced(subject: TakosumiSubject): Promise<boolean> {
+    await this.initialize();
+    const row = await this.#db
+      .prepare(IS_ACCOUNT_AUTHENTICATION_FENCED_SQL)
+      .bind(subject)
+      .first<{ readonly fenced: number }>();
+    return Boolean(row?.fenced);
+  }
   findUpstreamIdentityStatus(identity: Pick<UpstreamIdentityRecord, "providerId" | "upstreamIssuer" | "upstreamSubject">): Promise<UpstreamIdentityStatusRecord | undefined> { return this.#hosted.findUpstreamIdentityStatus(identity); }
   pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> { return this.#hosted.pruneConnectionOAuthAttempts(input); }
   pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> { return this.#hosted.pruneConnectionReconnectIntents(input); }
@@ -871,15 +904,136 @@ export class D1AccountsStore implements AccountsStore {
 
   async saveAccount(record: TakosumiAccountRecord): Promise<void> {
     const existing = await this.findAccount(record.subject);
-    const next = {
+    const next: TakosumiAccountRecord = {
       ...existing,
       ...record,
       termsVersion: record.termsVersion ?? existing?.termsVersion,
       termsAcceptedAt: record.termsAcceptedAt ?? existing?.termsAcceptedAt,
       termsAcceptedSource:
         record.termsAcceptedSource ?? existing?.termsAcceptedSource,
+      ...(record.disabledAt !== undefined || existing?.disabledAt !== undefined
+        ? { disabledAt: record.disabledAt ?? existing?.disabledAt }
+        : {}),
+      ...(record.disabledReason !== undefined ||
+      existing?.disabledReason !== undefined
+        ? { disabledReason: record.disabledReason ?? existing?.disabledReason }
+        : {}),
     };
     await this.#put("accounts", record.subject, next, accountIndexes(next));
+  }
+
+  async setAccountSuspension(
+    input: AccountSuspensionInput,
+  ): Promise<AccountSuspensionResult | undefined> {
+    await this.initialize();
+    const existing = await this.findAccount(input.subject);
+    if (!existing) return undefined;
+    const next: TakosumiAccountRecord = {
+      ...existing,
+      updatedAt: Math.max(existing.updatedAt, input.now),
+    };
+    if (input.disabledAt !== undefined) {
+      next.disabledAt = input.disabledAt;
+      if (input.reason !== undefined) {
+        next.disabledReason = input.reason;
+      } else {
+        delete next.disabledReason;
+      }
+    } else {
+      delete next.disabledAt;
+      delete next.disabledReason;
+    }
+
+    const updatedAt = Math.max(Date.now(), input.now);
+    const statements: D1PreparedStatement[] = [
+      this.#db
+        .prepare(
+          `UPDATE takosumi_accounts_documents
+           SET document = ?1, updated_at = MAX(updated_at, ?2)
+           WHERE bucket = 'accounts' AND key = ?3`,
+        )
+        .bind(JSON.stringify(next), updatedAt, input.subject),
+    ];
+    if (input.disabledAt !== undefined) {
+      statements.push(
+        this.#db
+          .prepare(
+            `DELETE FROM takosumi_accounts_documents
+             WHERE bucket = 'account_sessions'
+               AND json_extract(document, '$.subject') = ?1`,
+          )
+          .bind(input.subject),
+        this.#db
+          .prepare(
+            `UPDATE takosumi_accounts_documents
+             SET document = json_set(document, '$.revokedAt', ?1),
+                 updated_at = MAX(updated_at, ?2)
+             WHERE bucket = 'personal_access_tokens'
+               AND json_extract(document, '$.subject') = ?3
+               AND json_type(document, '$.revokedAt') IS NULL`,
+          )
+          .bind(input.disabledAt, updatedAt, input.subject),
+        this.#db
+          .prepare(
+            `DELETE FROM takosumi_accounts_documents
+             WHERE bucket IN ('authorization_codes', 'access_tokens', 'refresh_tokens')
+               AND (json_extract(document, '$.takosumiSubject') = ?1
+                 OR json_extract(document, '$.subject') = ?1)`,
+          )
+          .bind(input.subject),
+        this.#db
+          .prepare(
+            `UPDATE takosumi_accounts_documents
+             SET document = json_set(document, '$.revokedAt', ?1),
+                 updated_at = MAX(updated_at, ?2)
+             WHERE bucket = 'hosted_oidc_grants'
+               AND json_extract(document, '$.subject') = ?3
+               AND json_type(document, '$.revokedAt') IS NULL`,
+          )
+          .bind(input.disabledAt, updatedAt, input.subject),
+      );
+    }
+
+    const results = await this.#db.batch(statements);
+    if (results.some((result) => !result.success)) {
+      throw new Error("D1 account suspension update failed");
+    }
+    if ((d1ChangeCount(results[0]!) ?? 0) === 0) {
+      return undefined;
+    }
+    return {
+      account: next,
+      revokedSessions:
+        input.disabledAt !== undefined ? (d1ChangeCount(results[1]!) ?? 0) : 0,
+      revokedPersonalAccessTokens:
+        input.disabledAt !== undefined ? (d1ChangeCount(results[2]!) ?? 0) : 0,
+    };
+  }
+
+  async pruneExpiredAccountSessions(
+    input: ExpiredAccountSessionSweepInput,
+  ): Promise<ExpiredAccountSessionSweepResult> {
+    await this.initialize();
+    const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 200)));
+    const result = await this.#db
+      .prepare(
+        `DELETE FROM takosumi_accounts_documents
+         WHERE rowid IN (
+           SELECT rowid FROM takosumi_accounts_documents
+           WHERE bucket = 'account_sessions'
+             AND (
+               json_extract(document, '$.expiresAt') <= ?1
+               OR (
+                 json_type(document, '$.absoluteExpiresAt') IN ('integer', 'real')
+                 AND json_extract(document, '$.absoluteExpiresAt') <= ?1
+               )
+             )
+           LIMIT ?2
+         )`,
+      )
+      .bind(input.now, limit)
+      .run();
+    return { deleted: d1ChangeCount(result) ?? 0 };
   }
 
   findAccount(

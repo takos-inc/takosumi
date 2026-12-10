@@ -27,6 +27,7 @@ import {
   OpenTofuControllerError,
   requireNonEmptyString,
 } from "../deploy-control/errors.ts";
+import { policyContainsForbiddenLocalExec } from "../deploy-control/provider_policy.ts";
 import type { Capsule } from "@takosumi/internal/deploy-control-api";
 import type { BackupRecord } from "takosumi-contract/backups";
 import type { UsageEvent } from "takosumi-contract/billing";
@@ -87,6 +88,7 @@ export interface WorkspacesServiceDependencies {
    * producing a Project-less namespace.
    */
   readonly ensureDefaultProject?: (workspaceId: string) => Promise<unknown>;
+  readonly forbidLocalExec?: boolean;
   readonly newId?: (prefix: string) => string;
   readonly now?: () => Date;
 }
@@ -108,6 +110,7 @@ export class WorkspacesService {
   readonly financialSource: WorkspaceFinancialSourceService;
   readonly #store: WorkspaceStore;
   readonly #ensureDefaultProject?: (workspaceId: string) => Promise<unknown>;
+  readonly #forbidLocalExec: boolean;
   readonly #newId: (prefix: string) => string;
   readonly #now: () => Date;
   /**
@@ -121,6 +124,7 @@ export class WorkspacesService {
   constructor(deps: WorkspacesServiceDependencies) {
     this.#store = deps.store;
     this.#ensureDefaultProject = deps.ensureDefaultProject;
+    this.#forbidLocalExec = deps.forbidLocalExec === true;
     this.#newId = deps.newId ?? defaultId;
     this.#now = deps.now ?? (() => new Date());
     this.financialSource = new WorkspaceFinancialSourceService(this.#store, this.#now);
@@ -285,6 +289,16 @@ export class WorkspacesService {
       throw new OpenTofuControllerError(
         "invalid_argument",
         "policy must be an object",
+      );
+    }
+    if (
+      this.#forbidLocalExec &&
+      patch.policy !== undefined &&
+      policyContainsForbiddenLocalExec(patch.policy)
+    ) {
+      throw new OpenTofuControllerError(
+        "permission_denied",
+        "Operator policy forbids allowing local-exec provisioners or external data sources.",
       );
     }
     if (

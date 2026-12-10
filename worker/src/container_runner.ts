@@ -1364,17 +1364,23 @@ function runnerCapacityRetryAttempts(env: CloudflareWorkerEnv): number {
   return Math.min(MAX_RUNNER_CAPACITY_RETRY_ATTEMPTS, Math.max(1, attempts));
 }
 
-function runnerCapacityRetryDelayMs(
+export function runnerCapacityRetryDelayMs(
   env: CloudflareWorkerEnv,
   attempt: number,
+  random: () => number = Math.random,
 ): number {
   const base =
     positiveTimeoutMs(env.TAKOSUMI_RUNNER_CAPACITY_RETRY_BASE_MS) ??
     DEFAULT_RUNNER_CAPACITY_RETRY_BASE_MS;
-  return Math.min(
+  const capped = Math.min(
     MAX_RUNNER_CAPACITY_RETRY_DELAY_MS,
-    base * 2 ** (attempt - 1),
+    base * 2 ** Math.max(0, attempt - 1),
   );
+  // Equal jitter in [50%, 100%] of the exponential cap prevents synchronized
+  // retry storms across concurrent runs while keeping a non-zero backoff floor.
+  const raw = random();
+  const clamped = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0.5;
+  return Math.max(1, Math.round(capped * (0.5 + 0.5 * clamped)));
 }
 
 /**

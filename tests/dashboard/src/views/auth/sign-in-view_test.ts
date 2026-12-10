@@ -147,12 +147,24 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(signInViewSource).toContain("nav(returnTo, { replace: true });");
   });
 
-  test("keeps legal policy links native and outside SPA interception", () => {
+  test("keeps legal policy links native and outside SPA interception with provider-neutral OSS fallbacks", () => {
     expect(signInViewSource).toContain(
-      '<a href={termsContribution()?.href} target="_self" class="link">',
+      'const termsHref = () => termsContribution()?.href ?? "/legal/terms-of-service";',
     );
     expect(signInViewSource).toContain(
-      '<a href={privacyContribution()?.href} target="_self" class="link">',
+      'privacyContribution()?.href ?? "/legal/privacy-policy";',
+    );
+    expect(signInViewSource).toContain(
+      'const supportHref = () => supportContribution()?.href ?? "/support";',
+    );
+    expect(signInViewSource).toContain(
+      '<a href={termsHref()} target="_self" class="link">',
+    );
+    expect(signInViewSource).toContain(
+      '<a href={privacyHref()} target="_self" class="link">',
+    );
+    expect(signInViewSource).toContain(
+      '<a href={supportHref()} target="_self" class="link">',
     );
     // Solid Router treats any non-empty target as a document-navigation link.
     // `_self` preserves the existing same-tab policy while native anchors keep

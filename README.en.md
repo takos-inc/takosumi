@@ -32,7 +32,7 @@ and other systems are still managed by their existing providers.
 ## Getting started
 
 - **Use the hosted service** — sign in at [app.takosumi.com](https://app.takosumi.com/).
-  The Takosumi hosted service is Pre-GA (not yet generally available). Steps,
+  The Takosumi hosted service is available as a free-tier-only launch (no credit card required). Steps,
   pricing, availability, and support are in the
   [hosted service documentation](https://app.takosumi.com/docs/en/).
 - **Try adding and deploying locally** — follow the
@@ -66,8 +66,8 @@ create or select a module; execution authority stays with the DB-owned
 `InstallConfig`, Plan, and Run (see the
 [Repository manifest reference](docs/en/reference/repository-manifest.md)).
 
-Takoform is an ordinary provider installed from
-`registry.terraform.io/tako0614/takoform`, just like any other provider. The
+Takoform is an ordinary provider set installed from
+`registry.opentofu.org/takos-inc/edge` and `registry.opentofu.org/takos-inc/takoform`, just like any other provider. The
 Takoform definitions and any service that hosts and realizes Forms are not owned
 by this repository. Earlier experiments exposed `/v1/resources`, Resource
 Shape, a Form Host, TargetPool, and SpacePolicy APIs and dashboard screens.

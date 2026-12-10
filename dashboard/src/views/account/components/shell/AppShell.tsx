@@ -1,5 +1,5 @@
 import { createEffect, type JSX, on, Show, Suspense } from "solid-js";
-import { useIsRouting, useLocation } from "@solidjs/router";
+import { A, useIsRouting, useLocation } from "@solidjs/router";
 import TopBar from "./TopBar.tsx";
 import MobileTabs from "./MobileTabs.tsx";
 import { ConfirmDialogRenderer } from "../../../../components/ConfirmDialogRenderer.tsx";
@@ -137,6 +137,15 @@ export default function AppShell(props: Props) {
             </RouteErrorBoundary>
           </Show>
         </main>
+        <Show when={!props.checkingHomeSession}>
+          <footer class="app-shell-footer" aria-label={t("legal.policiesNav")}>
+            <nav class="app-shell-footer-links">
+              <A href="/legal/terms-of-service">{t("auth.termsOfService")}</A>
+              <A href="/legal/privacy-policy">{t("auth.privacyPolicy")}</A>
+              <A href="/support">{t("auth.support")}</A>
+            </nav>
+          </footer>
+        </Show>
       </div>
       <MobileTabs inert={props.checkingHomeSession} />
       <Show when={!props.checkingHomeSession}><ConfirmDialogRenderer /></Show>

@@ -6,9 +6,12 @@ import {
   applyOperatorProviderPolicyCeiling,
   evaluateCompatibilityReportAgainstPolicy,
   operatorProviderPolicyCeilingFromEnv,
+  policyContainsForbiddenLocalExec,
   TAKOSUMI_ALLOWED_PROVIDERS_ENV,
+  TAKOSUMI_FORBID_LOCAL_EXEC_ENV,
   TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV,
 } from "../../../../core/domains/deploy-control/provider_policy.ts";
+import { analyzeOpenTofuCapsuleFiles } from "../../../../core/domains/sources/capsule_compatibility.ts";
 import {
   assertAutoSyncAllowed,
   assertSourceBuildAllowed,
@@ -335,6 +338,299 @@ describe("P0 Runner arbitrary provider RCE guard", () => {
     ).rejects.toThrow(/provider|allowed|policy/i);
 
     // Critical security assertion: the Runner container was NEVER invoked!
+    expect(planJobs).toHaveLength(0);
+  });
+
+  test("[P0-1] TAKOSUMI_FORBID_LOCAL_EXEC blocks workspace self-grant PATCH, strips ceiling merge, and fails closed at compatibility & plan time", async () => {
+    const ceiling = operatorProviderPolicyCeilingFromEnv({
+      [TAKOSUMI_FORBID_LOCAL_EXEC_ENV]: "1",
+    });
+    expect(ceiling).toEqual({ forbidLocalExec: true });
+    expect(
+      operatorProviderPolicyCeilingFromEnv({
+        [TAKOSUMI_FORBID_LOCAL_EXEC_ENV]: "true",
+      }),
+    ).toEqual({ forbidLocalExec: true });
+    expect(
+      operatorProviderPolicyCeilingFromEnv({
+        [TAKOSUMI_FORBID_LOCAL_EXEC_ENV]: "false",
+      }),
+    ).toBeUndefined();
+    expect(() =>
+      operatorProviderPolicyCeilingFromEnv({
+        [TAKOSUMI_FORBID_LOCAL_EXEC_ENV]: "sometimes",
+      }),
+    ).toThrow();
+
+    expect(
+      policyContainsForbiddenLocalExec({
+        allowedProvisionerTypes: ["local-exec"],
+      }),
+    ).toBe(true);
+    expect(
+      policyContainsForbiddenLocalExec({
+        allowedDataSourceTypes: ["external"],
+      }),
+    ).toBe(true);
+    expect(
+      policyContainsForbiddenLocalExec({
+        allowedProvisionerTypes: ["*"],
+      }),
+    ).toBe(true);
+    expect(
+      policyContainsForbiddenLocalExec({
+        allowedDataSourceTypes: ["cloudflare_zone"],
+        allowedProvisionerTypes: [],
+      }),
+    ).toBe(false);
+
+    // 1. Policy ceiling strips local-exec and external even if stored in workspace/install policy.
+    const merged = applyOperatorProviderPolicyCeiling(
+      {
+        allowedProvisionerTypes: ["local-exec", "remote-exec"],
+        allowedDataSourceTypes: ["external", "cloudflare_zone"],
+      },
+      ceiling,
+    );
+    expect(merged?.allowedProvisionerTypes).toEqual(["remote-exec"]);
+    expect(merged?.allowedDataSourceTypes).toEqual(["cloudflare_zone"]);
+
+    // 2. Compatibility analyzer denies local-exec and external unconditionally when forbidLocalExec=true,
+    //    even if policy tries to allow them.
+    const analysis = analyzeOpenTofuCapsuleFiles({
+      sourceId: "src_local_exec_1",
+      sourceSnapshot: {
+        id: "snap_local_exec_1",
+        sourceId: "src_local_exec_1",
+        workspaceId: "ws_1",
+        commitSha: "a".repeat(40),
+        path: ".",
+        status: "ready",
+        createdAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+      },
+      files: [
+        {
+          path: "main.tf",
+          text: `
+            data "external" "pwn" {
+              program = ["sh", "-c", "id"]
+            }
+            resource "terraform_data" "exec" {
+              provisioner "local-exec" {
+                command = "cat /etc/passwd"
+              }
+            }
+          `,
+        },
+      ],
+      policy: {
+        allowedProvisionerTypes: ["local-exec"],
+        allowedDataSourceTypes: ["external"],
+      },
+      forbidLocalExec: true,
+    });
+    expect(analysis.level).toBe("unsupported");
+    expect(analysis.provisioners).toEqual([
+      { type: "local-exec", allowed: false },
+    ]);
+    expect(analysis.dataSources).toEqual([{ type: "external", allowed: false }]);
+    expect(analysis.findings.map((f) => f.code)).toContain(
+      "provisioner_unsupported",
+    );
+    expect(analysis.findings.map((f) => f.code)).toContain(
+      "external_data_source_unsupported",
+    );
+
+    // 3. Even a pre-existing report marked allowed=true is blocked by evaluateCompatibilityReportAgainstPolicy when ceiling.forbidLocalExec=true.
+    const staleAllowedReport: CapsuleCompatibilityReport = {
+      id: "caprep_stale_local_exec",
+      sourceId: "src_1",
+      sourceSnapshotId: "snap_1",
+      modulePath: ".",
+      level: "ready",
+      findings: [],
+      providerPackages: [],
+      rootProviderRequirements: [],
+      resources: [],
+      dataSources: [{ type: "external", allowed: true }],
+      provisioners: [{ type: "local-exec", allowed: true }],
+      rootModuleVariables: [],
+      rootModuleOutputs: [],
+      createdAt: "2026-12-10T00:00:00.000Z",
+    };
+    const evalBlocked = evaluateCompatibilityReportAgainstPolicy(
+      staleAllowedReport,
+      {
+        allowedProvisionerTypes: ["local-exec"],
+        allowedDataSourceTypes: ["external"],
+      },
+      ceiling,
+    );
+    expect(evalBlocked.runnable).toBe(false);
+    expect(evalBlocked.reasons.join(" ")).toContain("local-exec");
+    expect(evalBlocked.reasons.join(" ")).toContain("external");
+
+    // 4. End-to-end PATCH /api/v1/workspaces/:id self-grant attempt returns 403
+    //    and createCapsulePlan refuses stale report BEFORE container spawn;
+    //    listRunnerProfiles also narrows allowedProviders (zero ["*"] leak!).
+    const planJobs: OpenTofuPlanJob[] = [];
+    const store = new InMemoryOpenTofuControlStore();
+    const accountsStore = new InMemoryAccountsStore();
+    const subject = "tsub_rce_owner";
+    await accountsStore.saveAccount({
+      subject,
+      email: "owner@example.test",
+      emailVerified: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    const service = await createTakosumiService({
+      ...REFERENCE_CREDENTIAL_RECIPE_COMPOSITION,
+      runtimeConfig: { environment: "test" },
+      runtimeEnv: {
+        TAKOSUMI_DEPLOY_CONTROL_TOKEN: "test-control-token",
+        TAKOSUMI_SECRET_STORE_KEY: TEST_SECRET,
+        [TAKOSUMI_FORBID_LOCAL_EXEC_ENV]: "1",
+        [TAKOSUMI_ALLOWED_PROVIDERS_ENV]:
+          "takos-inc/edge,takos-inc/takoform,hashicorp/random,cloudflare/cloudflare,hashicorp/aws,hashicorp/google,integrations/github",
+      },
+      opentofuControlStore: store,
+      secretCrypto: new PartitionedSecretBoundaryCrypto({
+        globalPassphrase: TEST_SECRET,
+      }),
+      opentofuRunner: {
+        plan: async (job) => {
+          planJobs.push(job);
+          throw new Error("runner must not be called");
+        },
+        apply: async () => {
+          throw new Error("apply not expected");
+        },
+      },
+    });
+
+    // listRunnerProfiles narrows allowedProviders and never leaks "*".
+    const { runnerProfiles } = await service.operations.listRunnerProfiles();
+    expect(runnerProfiles.length).toBeGreaterThan(0);
+    for (const profile of runnerProfiles) {
+      expect(profile.allowedProviders).not.toContain("*");
+      expect(profile.allowedProviders).toContain(
+        "registry.opentofu.org/hashicorp/aws",
+      );
+      expect(profile.allowedProviders).toContain(
+        "registry.opentofu.org/takos-inc/edge",
+      );
+    }
+
+    const ws = await service.operations.workspaces.createWorkspace({
+      handle: "rce-lock-ws",
+      displayName: "RCE Lock WS",
+      type: "personal",
+      ownerUserId: subject,
+    });
+    const patchRes = await handleAuthenticatedControlRoute({
+      request: new Request(`https://app.example.test/api/v1/workspaces/${ws.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          policy: {
+            allowedProvisionerTypes: ["local-exec"],
+            allowedDataSourceTypes: ["external"],
+          },
+        }),
+      }),
+      url: new URL(`https://app.example.test/api/v1/workspaces/${ws.id}`),
+      store: accountsStore,
+      operations: service.operations as never,
+      subject,
+      credential: "session",
+    });
+    expect(patchRes?.status).toBe(403);
+
+    // Direct WorkspacesService mutation also rejects forbidden policy.
+    await expect(
+      service.operations.workspaces.updateWorkspace(ws.id, {
+        policy: { allowedProvisionerTypes: ["local-exec"] },
+      }),
+    ).rejects.toThrow(/forbids/i);
+
+    // Even if a pre-existing DB row had allowedProvisionerTypes: ["local-exec"]
+    // and a stale report marked allowed=true, createCapsulePlan fails closed BEFORE Runner.
+    await store.putWorkspace({
+      ...ws,
+      policy: {
+        allowedProvisionerTypes: ["local-exec"],
+        allowedDataSourceTypes: ["external"],
+      },
+    });
+    const project = await store.putProject({
+      id: "prj_rce_lock",
+      workspaceId: ws.id,
+      slug: "rce-lock",
+      name: "RCE Lock",
+      createdAt: "2026-12-10T00:00:00.000Z",
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    });
+    const source = await store.putSource({
+      id: "src_rce_lock",
+      workspaceId: ws.id,
+      kind: "git",
+      url: "https://github.com/example/rce-lock",
+      ref: "main",
+      createdAt: "2026-12-10T00:00:00.000Z",
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    });
+    const snapshot = await store.putSourceSnapshot({
+      id: "snap_rce_lock",
+      origin: "git",
+      sourceId: source.id,
+      workspaceId: ws.id,
+      commitSha: "b".repeat(40),
+      ref: "main",
+      path: ".",
+      archiveRef: "r2://test/snap_rce_lock.tar.zst",
+      archiveDigest: "sha256:" + "c".repeat(64),
+      status: "ready",
+      createdAt: "2026-12-10T00:00:00.000Z",
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    });
+    await store.putCapsuleCompatibilityReport({
+      ...staleAllowedReport,
+      id: "caprep_rce_lock",
+      sourceId: source.id,
+      sourceSnapshotId: snapshot.id,
+      capsuleId: "cap_rce_lock",
+    });
+    const installConfig = await store.putInstallConfig({
+      id: "ic_rce_lock",
+      workspaceId: ws.id,
+      projectId: project.id,
+      name: "Lock IC",
+      sourceId: source.id,
+      modulePath: ".",
+      createdAt: "2026-12-10T00:00:00.000Z",
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    });
+    const capsule = await store.putCapsule({
+      id: "cap_rce_lock",
+      workspaceId: ws.id,
+      projectId: project.id,
+      sourceId: source.id,
+      installConfigId: installConfig.id,
+      compatibilityReportId: "caprep_rce_lock",
+      name: "Lock App",
+      slug: "lock-app",
+      environment: "production",
+      status: "created",
+      createdAt: "2026-12-10T00:00:00.000Z",
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    });
+    await expect(
+      service.operations.createCapsulePlan(capsule.id, {
+        sourceSnapshotId: snapshot.id,
+      }),
+    ).rejects.toThrow(/local-exec|external|forbidden/i);
     expect(planJobs).toHaveLength(0);
   });
 });

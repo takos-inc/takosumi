@@ -1,8 +1,8 @@
 /**
  * Free-tier-only launch pricing copy. `app.takosumi.com` launches with free
  * Run quotas and no credit card requirement; Takoserver provides personal-org
- * monthly $1.50 free credit via `takoform.com/v1` (`takos-inc/edge` 1.0.0 and
- * `takos-inc/takoform` 1.0.0). Paid plans are planned for a later release.
+ * monthly $1.50 free credit via `takoform.com/v1` (`takos-inc/edge` 1.0.1 and
+ * `takos-inc/takoform` 1.0.1). Paid plans are planned for a later release.
  * Internal allowance, payment-provider IDs, cost estimates, and readiness
  * evidence stay in operator-private state.
  */
@@ -50,7 +50,7 @@ export const PRICING_PLANS: readonly PricingPlan[] = [
       { label: "Free はカード不要。app.takosumi.com の無料 Run クォータ範囲で利用できます" },
       {
         label:
-          "Takoserver（takoform.com/v1）の個人組織に毎月 $1.50/月分の無料クレジットを付与（takos-inc/edge 1.0.0・takos-inc/takoform 1.0.0 対応）",
+          "Takoserver（takoform.com/v1）の個人組織に毎月 $1.50/月分の無料クレジットを付与（takos-inc/edge 1.0.1・takos-inc/takoform 1.0.1 対応）",
       },
       {
         label:

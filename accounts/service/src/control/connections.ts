@@ -1708,11 +1708,23 @@ async function redirectToConnections(
     const nonce = crypto.randomUUID();
     const message = { kind: "connection-oauth", error: Boolean(result.error),
       ...(result.connectionId ? { connectionId: result.connectionId, connectionStatus: result.connectionStatus } : {}) };
-    const script = `const c=new BroadcastChannel(${JSON.stringify(`takosumi.oauth.${flow}`)});c.postMessage(${JSON.stringify(message)});setTimeout(()=>{c.close();window.close()},200)`;
-    return new Response(`<!doctype html><html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Takosumi</title><p>${result.error ? "Connection was not completed. Return to Takosumi to try again." : "Connection saved. Return to Takosumi."}</p><script nonce="${nonce}">${script}</script></html>`, {
+    const serializeInlineScriptJson = (value: unknown): string =>
+      JSON.stringify(value).replaceAll("<", "\\u003c");
+    const script = `const c=new BroadcastChannel(${serializeInlineScriptJson(`takosumi.oauth.${flow}`)});c.postMessage(${serializeInlineScriptJson(message)});setTimeout(()=>{c.close();window.close()},200)`;
+    const headingJa = result.error ? "接続を完了できませんでした" : "接続を保存しました";
+    const headingEn = result.error ? "Connection was not completed" : "Connection saved";
+    const detailJa = result.error
+      ? "Takosumi に戻って、もう一度お試しください。"
+      : "このウィンドウが自動で閉じない場合は、下のボタンから Takosumi に戻ってください。";
+    const detailEn = result.error
+      ? "Return to Takosumi and try again."
+      : "If this window does not close automatically, use the button below to return to Takosumi.";
+    const style =
+      `:root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a}@media(prefers-color-scheme:dark){body{background:#0b1120;color:#e2e8f0}.card{background:#111827;border-color:#1f2937}}.card{max-width:420px;width:100%;padding:24px;border:1px solid #e2e8f0;border-radius:14px;background:#fff;box-sizing:border-box}h1{margin:0 0 8px;font-size:18px;line-height:1.4}p{margin:0 0 12px;font-size:14px;line-height:1.6;opacity:.85}.btn{display:inline-block;margin-top:8px;padding:10px 16px;border-radius:8px;background:#2563eb;color:#fff;text-decoration:none;font-weight:600;font-size:14px}`;
+    return new Response(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Takosumi</title><style nonce="${nonce}">${style}</style></head><body><main class="card"><h1>${headingJa}</h1><p>${detailJa}</p><p lang="en">${headingEn}. ${detailEn}</p><a class="btn" href="/connections">Takosumi に戻る / Return to Takosumi</a></main><script nonce="${nonce}">${script}</script></body></html>`, {
       headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer",
         "set-cookie": `${url.protocol === "https:" ? "__Host-" : ""}takosumi_oauth_${flow.slice(7)}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${url.protocol === "https:" ? "; Secure" : ""}`,
-        "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'` },
+        "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'` },
     });
   }
   const target = new URL("/connections", url.origin);

@@ -1,5 +1,13 @@
 /** Product UI examples. See scripts/capture-product-ui-provenance.md for source and limits. */
 export const CAPTURES = {
+  "edge-starter": {
+    desktop: { src: "/screens/dashboard-install-desktop-light.png", width: 2400, height: 1500 },
+    mobile: { src: "/screens/dashboard-install-mobile-light.png", width: 780, height: 1900 },
+    dark: {
+      desktop: { src: "/screens/dashboard-install-desktop.png", width: 2400, height: 1500 },
+      mobile: { src: "/screens/dashboard-install-mobile.png", width: 780, height: 1900 },
+    },
+  },
   takos: {
     desktop: { src: "/screens/takos-app-desktop.png", width: 1800, height: 1120 },
     mobile: { src: "/screens/takos-app-mobile.png", width: 780, height: 1240 },

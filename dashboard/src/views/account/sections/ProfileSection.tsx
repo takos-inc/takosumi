@@ -27,7 +27,10 @@ import { listPersonalUsagePage } from "../../../lib/control-api.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
-import { runQuotaDisplayRows } from "../lib/run-quota.ts";
+import {
+  runQuotaDisplayRows,
+  runQuotaMaxDurationMinutes,
+} from "../lib/run-quota.ts";
 
 const THEME_LABEL_KEY: Record<ThemePreference, MessageKey> = {
   system: "theme.system",
@@ -77,6 +80,8 @@ export default function ProfileSection(props: {
     },
   );
   const quotaRows = () => runQuotaDisplayRows(readyOrUndefined(accountQuota));
+  const quotaMaxDurationMinutes = () =>
+    runQuotaMaxDurationMinutes(readyOrUndefined(accountQuota));
   const profile = () => sharedAccount ? sharedProfile() : props.session;
   const accountPages = () =>
     platformContributionsForSlot(readyOrUndefined(contributions), "navigation.manage");
@@ -145,7 +150,9 @@ export default function ProfileSection(props: {
       <SignInMethodsCard />
       {props.children}
 
-      <Show when={quotaRows().length > 0}>
+      <Show
+        when={quotaRows().length > 0 || quotaMaxDurationMinutes() !== undefined}
+      >
         <section
           class="tg-settings-section"
           aria-labelledby="account-quota-heading"
@@ -165,6 +172,18 @@ export default function ProfileSection(props: {
                 </div>
               )}
             </For>
+            <Show when={quotaMaxDurationMinutes()}>
+              {(minutes) => (
+                <div class="tg-settings-row" data-quota-metric="maxDuration">
+                  <dt class="tg-settings-label">
+                    {t("billing.quota.maxDuration")}
+                  </dt>
+                  <dd class="tg-settings-value">
+                    {t("billing.quota.durationMinutes", { minutes: minutes() })}
+                  </dd>
+                </div>
+              )}
+            </Show>
           </dl>
         </section>
       </Show>

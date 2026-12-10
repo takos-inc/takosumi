@@ -1,27 +1,19 @@
 # Takosumi hosted service SLA
 
-This page defines Takosumi hosted service availability targets and public incident
-communications. Until the public-access gate opens, these are the operating
-targets for GA. `sla://takosumi-cloud/official-sla-v1` takes effect when that
-gate opens.
-The technical identifier remains unchanged for compatibility.
+> **Free-tier launch (AS-IS):** During the current free-tier-only launch, `app.takosumi.com` is provided as-is without a binding uptime SLA. The targets below are planned GA operating targets; `sla://takosumi-cloud/official-sla-v1` takes effect only once GA and paid plans open. The technical identifier remains unchanged for compatibility.
 
-## Monthly availability targets
+## Monthly availability targets (planned GA targets)
 
 | Scope | Target |
 | --- | ---: |
 | Control-plane API, sign-in, Dashboard, and Run submission and reads | 99.9% |
 | Official hosted capacity offered as Stable | 99.9% |
-| AI Gateway, excluding upstream models | 99.5% |
 
 Availability is measured by UTC calendar month. It counts 5xx responses caused
 by the Takosumi hosted service and failures of the five-minute production synthetic probe.
 Customer-code errors, 4xx responses, customer-configured budgets, spend guards,
 AUP enforcement, and failures of external providers are not Takosumi hosted service
 downtime.
-
-The AI Gateway target covers the Takosumi hosted service gateway. It does not include
-availability of the selected AI model or upstream API.
 
 ## Planned maintenance
 

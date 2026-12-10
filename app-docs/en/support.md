@@ -6,7 +6,7 @@ include in a request.
 ## Official channel
 
 The official Takosumi hosted service support channel is
-[support@takosumi.com](mailto:support@takosumi.com). Phone, chat, and social
+[support@takos.jp](mailto:support@takos.jp). Phone, chat, and social
 media direct messages are not official support channels.
 
 Check [status.takosumi.com](https://status.takosumi.com/) for broad incidents

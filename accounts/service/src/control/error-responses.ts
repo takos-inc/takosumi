@@ -5,7 +5,7 @@ import {
 import { WorkspaceManagementAdmissionConflictError } from "../../../../core/domains/workspaces/management_admission.ts";
 import { RunQuotaExceededError } from "../../../../core/domains/deploy-control/errors.ts";
 import { errorJson, isRecord, RequestBodyReadError } from "../http-helpers.ts";
-import { consoleErrorRedacted } from "../redacted-log.ts";
+import { redactedErrorText } from "../redacted-log.ts";
 
 /**
  * Renders an `OpenTofuControllerError` (carrying a `.code`) to the contract's
@@ -52,10 +52,14 @@ export function controllerErrorResponse(error: unknown): Response {
     );
   }
   // A non-controller error is a real defect: the public body stays an opaque
-  // internal_error, but the operator log must carry the (redacted) cause —
-  // otherwise 500s are undiagnosable.
-  consoleErrorRedacted("control.internal_error", error);
-  return errorJson("internal_error", "internal error", 500);
+  // internal_error, and both the structured operator log and the response carry
+  // the same generated requestId for correlation.
+  const requestId = `req_${crypto.randomUUID().replaceAll("-", "")}`;
+  console.error(
+    "control.internal_error",
+    JSON.stringify({ requestId, error: redactedErrorText(error) }),
+  );
+  return errorJson("internal_error", "internal error", 500, requestId);
 }
 
 function publicControllerError(error: unknown): {

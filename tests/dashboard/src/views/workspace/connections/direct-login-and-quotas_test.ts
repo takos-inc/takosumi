@@ -4,7 +4,11 @@ import { resolve } from "node:path";
 import { ControlApiError } from "../../../../../../dashboard/src/lib/control-api-error.ts";
 import { friendlyError } from "../../../../../../dashboard/src/lib/error-copy.ts";
 import { setLocale, t } from "../../../../../../dashboard/src/i18n/index.ts";
-import { runQuotaDisplayRows } from "../../../../../../dashboard/src/views/account/lib/run-quota.ts";
+import {
+  runQuotaDisplayRows,
+  runQuotaMaxDurationMinutes,
+} from "../../../../../../dashboard/src/views/account/lib/run-quota.ts";
+import { runFailureHint } from "../../../../../../dashboard/src/lib/run-errors.ts";
 
 const dashboardRoot = resolve(
   import.meta.dir,
@@ -43,7 +47,53 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
       expect(autoSyncResult.message).toBeTruthy();
       expect(autoSyncResult.message).not.toBe("raw");
       expect(autoSyncResult.message).not.toContain("auto_sync_disabled");
+
+      const sourceBuildResult = friendlyError(
+        new ControlApiError(403, "permission_denied", "raw", {
+          error: { details: { reason: "source_build_disabled" } },
+        }),
+        t,
+      );
+      expect(sourceBuildResult.message).toBeTruthy();
+      expect(sourceBuildResult.message).not.toContain("source_build_disabled");
+
+      // Quota counts (current/limit) and retryAfterSeconds are surfaced cleanly
+      const dailyDetailed = friendlyError(
+        new ControlApiError(429, "run_quota_daily_exceeded", "raw", {
+          error: { details: { current: 30, limit: 30, retryAfterSeconds: 3600 } },
+        }),
+        t,
+      );
+      expect(dailyDetailed.message).toContain("30");
+      expect(dailyDetailed.message).toContain("60");
+
+      // Draft capsule cap is distinguished from installed app cap
+      const draftCap = friendlyError(
+        new ControlApiError(429, "free_quota_capsules_exceeded", "raw", {
+          error: { details: { current: 15, limit: 15, scope: "drafts" } },
+        }),
+        t,
+      );
+      const installedCap = friendlyError(
+        new ControlApiError(429, "free_quota_capsules_exceeded", "raw", {
+          error: { details: { current: 5, limit: 5 } },
+        }),
+        t,
+      );
+      expect(draftCap.message).not.toBe(installedCap.message);
+      expect(draftCap.message).toContain("15");
+
+      // Takoserver 402 / allowance exhaustion maps cleanly in both friendlyError and runFailureHint
+      const http402 = friendlyError(new ControlApiError(402, "payment_required", "raw"), t);
+      expect(http402.message).toBe(t("runError.allowanceExhausted"));
+      expect(runFailureHint("allowance_exhausted")).toBe(t("runError.allowanceExhausted"));
+      expect(
+        runFailureHint("apply_failed", [
+          { message: "Host returned 402 Payment Required: allowance exhausted" },
+        ]),
+      ).toBe(t("runError.allowanceExhausted"));
     }
+    expect(runQuotaMaxDurationMinutes({ active: 0, usedToday: 0, usedMonth: 0, maxDurationMs: 600_000 })).toBe(10);
     setLocale("ja");
   });
 

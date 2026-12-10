@@ -17,8 +17,19 @@ personal-organization free credit.
 | Free | `$0` | `app.takosumi.com` free Run quotas + Takoserver personal-org `$1.50/month` free credit | Not required | Available |
 | Paid plans | TBA | Expanded quotas, paid balance, and top-ups | Required (once launched) | Coming later |
 
-- To keep the free tier fair on `app.takosumi.com`, operator-configured limits apply to concurrent Runs, rolling 24-hour and 30-day Runs, per-Run duration, and free-tier app/source/connection counts. Check your current usage in the dashboard under **Account → Usage**.
-- Takoserver (`takoform.com/v1`) grants personal organizations an expiring `$1.50/month` free credit (resetting on the 1st of each UTC month). Supported OpenTofu / Terraform providers are `takos-inc/edge` `1.0.0` and `takos-inc/takoform` `1.0.0`.
+- Free-tier limits per account on `app.takosumi.com` are listed below. Check your current usage in the dashboard under **Account → Billing and usage** (and **Account → Profile**).
+
+| Limit | Free tier |
+| --- | ---: |
+| Concurrent Runs | `1` |
+| Rolling 24-hour Runs | `30` |
+| Rolling 30-day Runs | `200` |
+| Max duration per Run | `10 min` |
+| Installed apps | `5` |
+| Sources (repositories) | `10` |
+| Provider connections | `5` |
+
+- Takoserver (`takoform.com/v1`) grants personal organizations an expiring `$1.50/month` free credit (resetting on the 1st of each UTC month). Supported OpenTofu / Terraform providers are `takos-inc/edge` `1.0.1` and `takos-inc/takoform` `1.0.1`.
 
 ## Account, Workspace and balance
 
@@ -49,13 +60,12 @@ and activation of the price revision.
 | --- | --- | ---: |
 | CPU | vCPU-second | `$0.000060` |
 | Memory | GiB-second | `$0.0000075` |
-| Egress | GB | `$0.15` |
+| Egress | GB | `$0.075` |
 | Image storage | GB-month | `$0.045` |
 
 CPU and memory use the overage rates in
 [Cloudflare Containers pricing](https://developers.cloudflare.com/containers/platform/pricing/).
-Egress uses one rate across regions, based on that page's highest regional
-cost of `$0.05 / GB`. Image storage uses the
+Egress uses one rate across regions, at three times the `$0.025 / GB` supplier baseline (`$0.075 / GB`). Image storage uses the
 [R2 Standard storage rate](https://developers.cloudflare.com/r2/pricing/) of
 `$0.015 / GB-month`. Disk is not an added meter in this revision. Usage of
 Workers or other services serving a Container is charged by their applicable
@@ -98,11 +108,10 @@ the invoice for tax and the total payable amount.
 
 ## App addresses
 
-Hosted apps will use `<name>.app.takos.jp` at launch. Names are unique across
-both products, with one dispatch and wildcard TLS owned by Takoserver. This
-is under staging verification; the production route switch has not happened.
-Hosted custom domains are planned after launch. Self-hosted CustomDomain
-choices remain available.
+Hosted apps deployed to Takoserver receive a Takoserver-managed HTTPS endpoint,
+surfaced in Run Outputs and the app's **Open** action.
+Hosted custom domains are planned after the free-tier launch. Self-hosted
+CustomDomain choices remain available.
 
 ## Bring your own provider
 

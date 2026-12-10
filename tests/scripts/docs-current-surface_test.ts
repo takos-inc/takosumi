@@ -204,7 +204,8 @@ test("hosted Takosumi availability stays catalog-driven and separate from Form m
   const endpoints = await readText(new URL("app-docs/en/endpoints.md", ROOT));
 
   for (const index of indexes) {
-    assert.match(index, /Pre-GA/);
+    assert.match(index, /無料枠ローンチ|free-tier-only launch/);
+    assert.doesNotMatch(index, /Pre-GA/);
     assert.match(index, /Form maturity/);
     assert.match(index, /authenticated Takosumi catalog|認証済み Takosumi catalog/);
     assert.match(index, /`available`/);
@@ -216,11 +217,14 @@ test("hosted Takosumi availability stays catalog-driven and separate from Form m
   }
 
   assert.match(pricing, /unpriced meter, inactive catalog, missing manager/);
+  assert.match(pricing, /\$0\.075/);
+  assert.doesNotMatch(pricing, /\$0\.15/);
+  assert.doesNotMatch(pricing, /app\.takos\.jp/);
   assert.match(resources, /hard-coded resource list/);
   assert.match(resources, /unpublished candidate is\s+never marked available/);
   assert.match(endpoints, /data paths?, not creation APIs?|not an object lifecycle API/);
-  assert.match(endpoints, /\/compat\/s3\/v1/);
-  assert.match(endpoints, /\/api\/v1\/ai/);
+  assert.doesNotMatch(endpoints, /\/compat\/s3\/v1/);
+  assert.doesNotMatch(endpoints, /\/api\/v1\/ai/);
   assert.doesNotMatch(endpoints, /Resource Shape|TargetPool|NativeResource/);
 });
 
@@ -355,8 +359,9 @@ test("source docs keep current source-module and modulePath vocabulary", async (
 });
 
 test("website starts with app selection and keeps Git installation an explicit handoff", async () => {
-  assert.deepEqual(FEATURED_APPS.map((app) => app.id), ["yurucommu", "takos", "office"]);
+  assert.deepEqual(FEATURED_APPS.map((app) => app.id), ["edge-starter", "yurucommu", "takos", "office"]);
   const expected = new Map([
+    ["edge-starter", ["https://github.com/takos-inc/takosumi-store.git", "examples/edge-starter"]],
     ["takos", ["https://github.com/takos-inc/takos.git", "deploy/opentofu/cloudflare"]],
     ["yurucommu", ["https://github.com/takos-inc/yurucommu.git", "deploy/takoform-edge-v1"]],
     ["office", ["https://github.com/takos-inc/takos-office.git", "."]],
@@ -371,10 +376,15 @@ test("website starts with app selection and keeps Git installation an explicit h
       expected.get(app.id),
     );
     assert.ok(url.searchParams.get("ref"), `missing pinned ref for ${app.id}`);
-    if (app.id === "yurucommu") {
+    assert.notEqual(app.site, "https://office.takos.jp/");
+    if (app.id === "edge-starter") {
       assert.equal(app.hostedReady, true);
-      assert.equal(url.searchParams.get("ref"), "ec07c241435491417064dda2f6a3321a38c1ec10");
-      assert.match(app.prerequisite, /Takoform v1.*takos-inc\/edge 1\.0\.0.*takos-inc\/takoform 1\.0\.0/u);
+      assert.equal(url.searchParams.get("ref"), "v0.1.15");
+      assert.match(app.prerequisite, /Takoform v1.*takos-inc\/edge 1\.0\.1/u);
+    } else if (app.id === "yurucommu") {
+      assert.equal(app.hostedReady, true);
+      assert.equal(url.searchParams.get("ref"), "v2.5.4");
+      assert.match(app.prerequisite, /Takoform v1.*takos-inc\/edge 1\.0\.1.*takos-inc\/takoform 1\.0\.1/u);
     } else {
       assert.equal(app.hostedReady, false);
     }
@@ -751,8 +761,9 @@ test("hosted Takosumi publishes the reviewed SLA and support boundary", async ()
   const config = await readText(new URL("app-docs/.vitepress/config.ts", ROOT));
 
   for (const sla of [jaSla, enSla]) {
+    assert.match(sla, /AS-IS/);
     assert.match(sla, /99\.9%/);
-    assert.match(sla, /99\.5%/);
+    assert.doesNotMatch(sla, /99\.5%/);
     assert.match(sla, /status\.takosumi\.com/);
     assert.match(sla, /48/);
     assert.doesNotMatch(sla, /\b(?:Lite|Plus|Pro)\b/);
@@ -760,7 +771,7 @@ test("hosted Takosumi publishes the reviewed SLA and support boundary", async ()
   assert.match(jaSla, /金銭返金.*提供しません/s);
   assert.match(enSla, /does not create a monetary refund/);
   for (const support of [jaSupport, enSupport]) {
-    assert.match(support, /support@takosumi\.com/);
+    assert.match(support, /support@takos\.jp/);
     assert.match(support, /status\.takosumi\.com/);
   }
   assert.match(jaSupport, /API key.*送らない/s);

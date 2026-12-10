@@ -422,6 +422,7 @@ export const ja = {
   "auth.termsOfService": "利用規約",
   "auth.and": "と",
   "auth.privacyPolicy": "プライバシーポリシー",
+  "auth.support": "サポート",
   "auth.termsSuffix": "に同意したものとみなします。",
   "auth.startFailed":
     "サインインを開始できませんでした。もう一度お試しください。",
@@ -1033,12 +1034,20 @@ export const ja = {
     "直近30日間の実行回数上限に達しています。時間をおいてもう一度お試しください。",
   "controlError.freeQuotaCapsules":
     "作成できるアプリ数の上限に達しています。不要なアプリを削除してからもう一度お試しください。",
+  "controlError.freeQuotaDraftCapsules":
+    "未完了の下書きアプリ数が上限に達しています。不要な下書きを完了または破棄してからもう一度お試しください。",
   "controlError.freeQuotaSources":
     "登録できるソース数の上限に達しています。不要なソースを削除してからもう一度お試しください。",
   "controlError.freeQuotaConnections":
     "登録できる接続数の上限に達しています。不要な接続を削除してからもう一度お試しください。",
+  "controlError.quotaUsageSuffix": "（現在 {current} / 上限 {limit}）",
+  "controlError.quotaRetryAfterSeconds": "約 {seconds} 秒後にもう一度お試しください。",
+  "controlError.quotaRetryAfterMinutes": "約 {minutes} 分後にもう一度お試しください。",
+  "controlError.quotaRetryAfterHours": "約 {hours} 時間後にもう一度お試しください。",
   "controlError.autoSyncDisabled":
     "この環境では自動同期が無効になっています。手動で更新を確認してください。",
+  "controlError.sourceBuildDisabled":
+    "この環境ではリポジトリからのビルド実行が無効になっています。ビルド済み成果物を使うか、運営者にお問い合わせください。",
   "controlError.capsuleNotFound":
     "対象のアプリが見つかりません。アンインストールされた可能性があります。",
   "controlError.configNotFound":
@@ -1068,6 +1077,8 @@ export const ja = {
   "runError.runFailed": "実行に失敗しました。もう一度お試しください。",
   "runError.backupFailed":
     "復元ポイントの作成に失敗しました。もう一度お試しください。",
+  "runError.allowanceExhausted":
+    "接続先ホストの利用枠またはクレジット上限に達しました。接続先アカウントの利用枠を確認するか、不要なアプリを整理してからもう一度お試しください。",
   "run.summary.connectionVerificationRequired":
     "接続済みアカウントの確認が必要です。",
   "run.summary.connectionVerificationHint": "この実行を作成した後に接続状態が変わった可能性があります。もう一度内容を確認してから適用してください。",
@@ -1227,7 +1238,8 @@ export const ja = {
   "conn.remove.noApps": "この接続を使っているアプリはありません。",
   "conn.remove.appsUnknown":
     "この接続を使っているアプリを確認できませんでした。使っているアプリがあれば、更新やアンインストールが止まることがあります。",
-  "conn.remove.keepsResources": "保存したキーは削除され、元に戻せません。アプリが作ったリソースは削除されません。",
+  "conn.remove.keepsResources":
+    "保存したキーは Takosumi から削除され、元に戻せません。アプリが作ったリソースは削除されません。外部プロバイダーの OAuth 認可やセッションを完全に無効化する場合は、接続先側でも取り消してください。",
   "conn.expiresAt": "期限: {date}",
   "conn.expiringSoon": "あと {days} 日で期限切れ",
   "conn.expiringToday": "まもなく期限切れ",
@@ -1241,6 +1253,8 @@ export const ja = {
   "conn.oauth.connected": "接続を保存しました。",
   "conn.oauth.connect": "{provider} に接続",
   "conn.oauth.waiting": "開いた接続先の画面でアクセスを許可してください。アプリの設定はこの画面に残っています。",
+  "conn.oauth.openPage": "認証ページを開く",
+  "conn.oauth.popupBlockedHint": "別ウィンドウが開かなかった場合は、下のボタンから認証ページを開いてください。",
   "conn.oauth.retryHint": "接続が完了しませんでした。認可の画面が開けるか確認してもう一度試すか、下のキー入力を使ってください。",
   "conn.oauth.failed": "接続に失敗しました。もう一度お試しください。",
   "conn.oauth.error.missingCode":
@@ -1531,6 +1545,8 @@ export const ja = {
   "billing.quota.apps": "アプリ",
   "billing.quota.connections": "接続",
   "billing.quota.sources": "ソース",
+  "billing.quota.maxDuration": "1回の最大実行時間",
+  "billing.quota.durationMinutes": "{minutes} 分",
   "billing.quota.ratio": "{used} / {limit}",
   "billing.commercial.description":
     "プリペイドクレジットはTakosumiの使用量に充当され、有効期限はありません。",

@@ -818,6 +818,8 @@ export interface TakosumiOperations {
   readonly sourceBuildDisabled: boolean;
   /** Operator provider allowlist ceiling (`TAKOSUMI_ALLOWED_PROVIDERS`); omitted when unrestricted. */
   readonly allowedProviders?: readonly string[];
+  /** True when deployment policy forbids `local-exec` provisioners and `external` data sources (`TAKOSUMI_FORBID_LOCAL_EXEC`). */
+  readonly forbidLocalExec: boolean;
   getCapsuleUsageSummary(capsuleId: string): Promise<CapsuleUsageSummary>;
   recordMeteredUsage(
     workspaceId: string,
@@ -1457,6 +1459,9 @@ export async function createTakosumiService(
     store: sharedOpenTofuStore,
     ensureDefaultProject: (workspaceId) =>
       projectsService.ensureDefaultProject(workspaceId),
+    ...(operatorProviderPolicy?.forbidLocalExec === true
+      ? { forbidLocalExec: true }
+      : {}),
   });
   const connectionsService = new ConnectionsService({
     store: sharedOpenTofuStore,
@@ -2027,6 +2032,7 @@ export async function createTakosumiService(
     ...(operatorProviderPolicy?.allowedProviders !== undefined
       ? { allowedProviders: [...operatorProviderPolicy.allowedProviders] }
       : {}),
+    forbidLocalExec: operatorProviderPolicy?.forbidLocalExec === true,
     getCapsuleUsageSummary: (capsuleId) =>
       opentofuController.getCapsuleUsageSummary(capsuleId),
     recordMeteredUsage: (workspaceId, input) =>

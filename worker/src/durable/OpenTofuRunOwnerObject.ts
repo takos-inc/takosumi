@@ -247,6 +247,7 @@ export interface OpenTofuRunOwnerObjectDeps {
       readonly workspaceId: string;
     },
     env: CloudflareWorkerEnv,
+    reason?: string,
   ) => Promise<void>;
 }
 
@@ -405,6 +406,21 @@ export class OpenTofuRunOwnerObject {
             deadlineMs: decision.deadlineMs,
             reason: decision.reason,
           });
+          const diagnostic =
+            `poll-deadline-exceeded: runner capacity or execution did not start within ${decision.deadlineMs}ms (${decision.reason})`;
+          try {
+            await this.#markRetriesExhausted(
+              {
+                action: existing.action,
+                runId: existing.runId,
+                workspaceId: existing.workspaceId,
+              },
+              this.env,
+              diagnostic,
+            );
+          } catch {
+            // Best-effort ledger backstop; still park the DO so it never loops.
+          }
           const finishedAt = new Date(now).toISOString();
           const { nextAttemptAt: _ignoredNextAttempt, ...terminalBase } = existing;
           void _ignoredNextAttempt;
@@ -462,9 +478,19 @@ export class OpenTofuRunOwnerObject {
         ).catch(() => undefined);
         if (isRunStillDispatchable(runStatus)) {
           const now = this.#now();
-          const { finishedAt, observedRunStatus, ...retryBase } = existing;
+          const {
+            finishedAt,
+            observedRunStatus,
+            pollingSince: _stalePollingSince,
+            pollAttempts: _stalePollAttempts,
+            lastPolledStatus: _staleLastPolledStatus,
+            ...retryBase
+          } = existing;
           void finishedAt;
           void observedRunStatus;
+          void _stalePollingSince;
+          void _stalePollAttempts;
+          void _staleLastPolledStatus;
           const retryRecord: RunOwnerRecord = {
             ...retryBase,
             action,
@@ -740,9 +766,26 @@ export class OpenTofuRunOwnerObject {
         await this.#scheduleAlarm(reentryAt);
         return;
       }
-      // Park instead of looping. The scheduled run-repair sweep is the backstop
-      // for a run whose ledger row is still non-terminal, and a terminal owner
-      // record makes that sweep able to re-arm this object.
+      // Transition any still-queued D1 ledger row to `failed` before parking
+      // the DO so the scheduled run-repair sweep does not re-arm a zombie loop.
+      // `markRunFailed` is strictly queued-only and leaves actively `running`
+      // or already-terminal rows untouched.
+      const pollDiagnostic = reentries > 0
+        ? `poll-deadline-exceeded: run did not settle within ${decision.deadlineMs}ms after post-staleness re-entry (${decision.reason})`
+        : `poll-deadline-exceeded: runner capacity or ledger settlement timed out after ${decision.deadlineMs}ms (${decision.reason})`;
+      try {
+        await this.#markRetriesExhausted(
+          {
+            action: input.record.action,
+            runId: input.record.runId,
+            workspaceId: input.record.workspaceId,
+          },
+          this.env,
+          pollDiagnostic,
+        );
+      } catch {
+        // Best-effort ledger backstop; still park the DO.
+      }
       const finishedAt = new Date(now).toISOString();
       await this.#writeRecord({
         ...input.base,
@@ -865,6 +908,21 @@ export class OpenTofuRunOwnerObject {
           deadlineMs: decision.deadlineMs,
           reason: decision.reason,
         });
+        const requeueDiagnostic =
+          `poll-deadline-exceeded: runner capacity unavailable for ${decision.deadlineMs}ms (${decision.reason})`;
+        try {
+          await this.#markRetriesExhausted(
+            {
+              action: record.action,
+              runId: record.runId,
+              workspaceId: record.workspaceId,
+            },
+            this.env,
+            requeueDiagnostic,
+          );
+        } catch {
+          // Best-effort ledger backstop; still park the DO.
+        }
         const finishedAt = new Date(now).toISOString();
         await this.#writeRecord({
           ...current,
@@ -1019,13 +1077,15 @@ async function markRunRetriesExhausted(
     readonly workspaceId: string;
   },
   env: CloudflareWorkerEnv,
+  reason = "retries-exhausted",
 ): Promise<void> {
+  if (!env.TAKOSUMI_CONTROL_DB) return;
   try {
     const service = await cachedRunOwnerDeployControlService(env);
     await service.operations.controller.markRunFailed(
       dispatch.action,
       dispatch.runId,
-      "retries-exhausted",
+      reason,
     );
   } catch {
     // Best-effort terminal backstop; the owner record still moves to failed so

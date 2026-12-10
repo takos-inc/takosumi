@@ -8,7 +8,10 @@ import {
   OpenTofuControllerError,
   workspaceManagementAdmissionConflictError,
 } from "./errors.ts";
-import { assertCompatibilityReportRunnable } from "./provider_policy.ts";
+import {
+  assertCompatibilityReportRunnable,
+  type OperatorProviderPolicyCeiling,
+} from "./provider_policy.ts";
 import {
   capsuleLifecycleExpected,
   type OpenTofuControlStore,
@@ -26,17 +29,20 @@ export class CapsulePlanCompatibility {
   readonly #store: CompatibilityStore;
   readonly #sourcesService?: Pick<SourcesService, "createCompatibilityCheck">;
   readonly #policyForCapsule: (capsule: Capsule) => Promise<PolicyConfig | undefined>;
+  readonly #operatorProviderPolicy?: OperatorProviderPolicyCeiling;
   readonly #now: () => number;
 
   constructor(dependencies: {
     readonly store: CompatibilityStore;
     readonly sourcesService?: Pick<SourcesService, "createCompatibilityCheck">;
     readonly policyForCapsule: (capsule: Capsule) => Promise<PolicyConfig | undefined>;
+    readonly operatorProviderPolicy?: OperatorProviderPolicyCeiling;
     readonly now: () => number;
   }) {
     this.#store = dependencies.store;
     this.#sourcesService = dependencies.sourcesService;
     this.#policyForCapsule = dependencies.policyForCapsule;
+    this.#operatorProviderPolicy = dependencies.operatorProviderPolicy;
     this.#now = dependencies.now;
   }
 
@@ -64,7 +70,11 @@ export class CapsulePlanCompatibility {
         modulePath,
       )
     ) {
-      assertCompatibilityReportRunnable(existing, policy);
+      assertCompatibilityReportRunnable(
+        existing,
+        policy,
+        this.#operatorProviderPolicy,
+      );
       return existing;
     }
     const preflight =
@@ -89,7 +99,11 @@ export class CapsulePlanCompatibility {
         modulePath,
       )
     ) {
-      assertCompatibilityReportRunnable(preflight, policy);
+      assertCompatibilityReportRunnable(
+        preflight,
+        policy,
+        this.#operatorProviderPolicy,
+      );
       await this.#recordCapsuleCompatibility(
         capsule, preflight, executionAuthorityEpoch, managementAuthority,
       );
@@ -116,7 +130,11 @@ export class CapsulePlanCompatibility {
       },
       { kind: "captured", authority: managementAuthority },
     );
-    assertCompatibilityReportRunnable(report, policy);
+    assertCompatibilityReportRunnable(
+      report,
+      policy,
+      this.#operatorProviderPolicy,
+    );
     await this.#recordCapsuleCompatibility(
       capsule, report, executionAuthorityEpoch, managementAuthority,
     );
@@ -148,7 +166,11 @@ export class CapsulePlanCompatibility {
       modulePath,
     );
     const policy = await this.#policyForCapsule(capsule);
-    assertCompatibilityReportRunnable(report, policy);
+    assertCompatibilityReportRunnable(
+      report,
+      policy,
+      this.#operatorProviderPolicy,
+    );
     if (capsule.compatibilityReportId !== report.id) {
       await this.#recordCapsuleCompatibility(
         capsule, report, executionAuthorityEpoch, managementAuthority,

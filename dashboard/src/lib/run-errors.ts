@@ -28,6 +28,14 @@ const KNOWN_RUN_ERROR_HINTS: Readonly<Record<string, MessageKey>> = {
   apply_failed: "runError.applyFailed",
   run_failed: "runError.runFailed",
   backup_failed: "runError.backupFailed",
+  payment_required: "runError.allowanceExhausted",
+  allowance_exhausted: "runError.allowanceExhausted",
+  host_allowance_exhausted: "runError.allowanceExhausted",
+  insufficient_allowance: "runError.allowanceExhausted",
+  credit_limit_exceeded: "runError.allowanceExhausted",
+  provider_payment_required: "runError.allowanceExhausted",
+  provider_allowance_exhausted: "runError.allowanceExhausted",
+  http_402: "runError.allowanceExhausted",
 };
 
 export function runMutationOutcomeUnknown(
@@ -94,8 +102,28 @@ export function runFailureShowsHealthyStillRunning(
   return true;
 }
 
-/** Friendly failure hint for a run summary — never the raw error code. */
-export function runFailureHint(errorCode: string | undefined): string {
+const ALLOWANCE_DIAGNOSTIC_PATTERN =
+  /\b(?:402\s+payment\s+required|payment_required|allowance_exhausted|insufficient_allowance|credit_limit_exceeded|allowance\s+(?:exhausted|exceeded|limit))\b/iu;
+
+/** Friendly failure hint for a run summary, never exposing the raw error code. */
+export function runFailureHint(
+  errorCode: string | undefined,
+  diagnostics?: readonly { readonly code?: string; readonly message?: string; readonly detail?: string }[],
+): string {
   const key = errorCode ? KNOWN_RUN_ERROR_HINTS[errorCode] : undefined;
+  if (key && key !== "runError.applyFailed" && key !== "runError.planFailed" && key !== "runError.runFailed") {
+    return t(key);
+  }
+  if (diagnostics?.length) {
+    for (const diag of diagnostics) {
+      if (diag.code && KNOWN_RUN_ERROR_HINTS[diag.code] === "runError.allowanceExhausted") {
+        return t("runError.allowanceExhausted");
+      }
+      const text = `${diag.message ?? ""} ${diag.detail ?? ""}`;
+      if (ALLOWANCE_DIAGNOSTIC_PATTERN.test(text)) {
+        return t("runError.allowanceExhausted");
+      }
+    }
+  }
   return t(key ?? "run.summary.failedHint");
 }

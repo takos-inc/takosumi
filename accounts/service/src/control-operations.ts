@@ -590,6 +590,8 @@ export interface ControlPlaneOperations {
   readonly sourceBuildDisabled?: boolean;
   /** Operator provider allowlist ceiling (`TAKOSUMI_ALLOWED_PROVIDERS`); omitted when unrestricted. */
   readonly allowedProviders?: readonly string[];
+  /** True when deployment policy forbids `local-exec` provisioners and `external` data sources (`TAKOSUMI_FORBID_LOCAL_EXEC`). */
+  readonly forbidLocalExec?: boolean;
   // --- Connections (§9) ---
   readonly connections: {
     listProviderConnections(

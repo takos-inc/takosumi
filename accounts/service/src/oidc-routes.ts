@@ -292,7 +292,7 @@ async function resolveOidcAuthorizationSubject(input: {
       return {ok:false, status:400, error:"unauthorized_client", errorDescription:"shared-account identity-only policy denied"};
     }
     const account = input.store.findCanonicalAccount ? await input.store.findCanonicalAccount(input.sessionSubject) : await input.store.findAccount(input.sessionSubject);
-    if (!account || account.subject !== input.sessionSubject || (await input.store.isAccountAuthenticationFenced?.(account.subject))) {
+    if (!account || account.subject !== input.sessionSubject || account.disabledAt !== undefined || (await input.store.isAccountAuthenticationFenced?.(account.subject))) {
       return {ok:false, status:403, error:"access_denied", errorDescription:"account login is unavailable"};
     }
     return {ok:true, record:{subject: account.subject, takosumiSubject:account.subject}};
@@ -391,6 +391,14 @@ function oidcAuthorizationGrantFailure(reason: OidcLiveGrantFailureReason): {
   error: string;
   errorDescription: string;
 } {
+  if (reason === "account_suspended") {
+    return {
+      ok: false,
+      status: 403,
+      error: "access_denied",
+      errorDescription: "account login is unavailable",
+    };
+  }
   if (reason === "workspace_membership_inactive") {
     return {
       ok: false,
@@ -413,6 +421,16 @@ function oidcAuthorizationGrantFailure(reason: OidcLiveGrantFailureReason): {
     error: "unauthorized_client",
     errorDescription: "OIDC client Capsule grant is not active",
   };
+}
+
+async function isOidcAccountSuspended(
+  store: AccountsStore,
+  record: { readonly takosumiSubject?: TakosumiSubject; readonly subject: string },
+): Promise<boolean> {
+  const subject = record.takosumiSubject ?? takosumiSubjectValue(record.subject);
+  if (!subject) return false;
+  const account = await store.findAccount(subject);
+  return account?.disabledAt !== undefined;
 }
 
 export function scopeIsAllowed(
@@ -1078,7 +1096,9 @@ async function handleTokenUncached(input: {
         operations,
         client,
         scope: record.scope,
+        subject: record.subject,
         takosumiSubject: record.takosumiSubject,
+        accountSuspensionVerified: record.oidcProfile === "shared-account",
         capsuleId: record.capsuleId,
         workspaceId: record.workspaceId,
       });
@@ -1240,7 +1260,9 @@ async function handleRefreshToken(input: {
       operations,
       client,
       scope: record.scope,
+      subject: record.subject,
       takosumiSubject: record.takosumiSubject,
+      accountSuspensionVerified: record.oidcProfile === "shared-account",
       capsuleId: record.capsuleId,
       workspaceId: record.workspaceId,
     }),
@@ -1539,6 +1561,9 @@ async function handleUserInfoUncached(input: {
       scope: record.scope,
     };
     if (isInterfaceOAuthRole(record.role)) {
+      if (await isOidcAccountSuspended(input.store, record)) {
+        return bearerChallenge("invalid_token");
+      }
       body.token_use = record.appDataAuthority ? "interface_app_data" : "interface_oauth";
       // The Workspace is compatibility evidence: a Capsule-owned Interface's
       // token is complete without it (TASK-0118 Phase 9).
@@ -1574,7 +1599,9 @@ async function handleUserInfoUncached(input: {
       operations,
       client,
       scope: record.scope,
+      subject: record.subject,
       takosumiSubject: record.takosumiSubject,
+      accountSuspensionVerified: record.oidcProfile === "shared-account",
       capsuleId: record.capsuleId,
       workspaceId: record.workspaceId,
     });
@@ -1611,6 +1638,9 @@ async function handleUserInfoUncached(input: {
     const account = record.takosumiSubject
       ? await input.store.findAccount(record.takosumiSubject)
       : undefined;
+    if (account?.disabledAt !== undefined) {
+      return bearerChallenge("invalid_token");
+    }
     if (includesScope(record.scope, "email")) {
       if (account?.email) body.email = account.email;
       if (account) body.email_verified = record.oidcProfile === "shared-account" ? await hostedEmailVerified(input.store,account) : readAccountEmailVerified(account);
@@ -1627,6 +1657,10 @@ async function handleUserInfoUncached(input: {
 
   const patRecord = await input.store.findPersonalAccessToken(accessToken);
   if (!patRecord || !personalAccessTokenIsActive(patRecord, Date.now())) {
+    return bearerChallenge("invalid_token");
+  }
+  const patAccount = await input.store.findAccount(patRecord.subject);
+  if (patAccount?.disabledAt !== undefined) {
     return bearerChallenge("invalid_token");
   }
   await input.store.recordPersonalAccessTokenUsed(
@@ -1817,7 +1851,8 @@ async function handleIntrospectUncached(input: IntrospectionInput): Promise<Resp
       if (
         !requestedResource ||
         !accessRecord.audience ||
-        requestedResource !== accessRecord.audience
+        requestedResource !== accessRecord.audience ||
+        (await isOidcAccountSuspended(input.store, accessRecord))
       ) {
         return json({ active: false });
       }
@@ -1838,7 +1873,9 @@ async function handleIntrospectUncached(input: IntrospectionInput): Promise<Resp
         operations,
         client: auth.client,
         scope: accessRecord.scope,
+        subject: accessRecord.subject,
         takosumiSubject: accessRecord.takosumiSubject,
+        accountSuspensionVerified: accessRecord.oidcProfile === "shared-account",
         capsuleId: accessRecord.capsuleId,
         workspaceId: accessRecord.workspaceId,
       });
@@ -1866,7 +1903,9 @@ async function handleIntrospectUncached(input: IntrospectionInput): Promise<Resp
       operations,
       client: auth.client,
       scope: refreshRecord.scope,
+      subject: refreshRecord.subject,
       takosumiSubject: refreshRecord.takosumiSubject,
+      accountSuspensionVerified: refreshRecord.oidcProfile === "shared-account",
       capsuleId: refreshRecord.capsuleId,
       workspaceId: refreshRecord.workspaceId,
     });
@@ -1879,6 +1918,10 @@ async function handleIntrospectUncached(input: IntrospectionInput): Promise<Resp
   const patRecord = await input.store.findPersonalAccessToken(token);
   if (patRecord) {
     if (!personalAccessTokenIsActive(patRecord, Date.now())) {
+      return json({ active: false });
+    }
+    const patAccount = await input.store.findAccount(patRecord.subject);
+    if (patAccount?.disabledAt !== undefined) {
       return json({ active: false });
     }
     await input.store.recordPersonalAccessTokenUsed(

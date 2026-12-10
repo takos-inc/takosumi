@@ -218,12 +218,14 @@ export type {
 export type { RecordMeteredUsageInput } from "./usage_service.ts";
 import type { RecordMeteredUsageInput } from "./usage_service.ts";
 import {
+  applyOperatorAllowedProvidersToProfile,
   canonicalProviderAddress,
   compactLayeredPolicy,
   evaluateCompatibilityReportAgainstPolicy,
   evaluateConfiguredProviderAllowlist,
   evaluateProviderInstallationPolicy,
   evaluateProviderLockfilePolicy,
+  intersectAllowedProvidersWithCeiling,
   mergePolicyConfigs,
   requiredProvidersFromCompatibilityReport,
   withDefaultProviderSupplyChainPolicy,
@@ -753,6 +755,9 @@ export class OpenTofuController {
         ? { artifactReferenceAllocator: this.#artifactReferenceAllocator }
         : {}),
       policyForPlanRun: (planRun) => this.#runEngine.policyForPlanRun(planRun),
+      ...(this.#operatorProviderPolicy
+        ? { operatorProviderPolicy: this.#operatorProviderPolicy }
+        : {}),
     });
     // Default to an inline dispatcher: run the consumer immediately so local /
     // node substrates and tests keep the historical synchronous semantics.
@@ -938,9 +943,14 @@ export class OpenTofuController {
   async listRunnerProfiles(): Promise<ListRunnerProfilesResponse> {
     await this.#seededProfiles;
     return {
-      runnerProfiles: (await this.#store.listRunnerProfiles()).filter(
-        (profile) => this.#configuredRunnerProfileIds.has(profile.id),
-      ),
+      runnerProfiles: (await this.#store.listRunnerProfiles())
+        .filter((profile) => this.#configuredRunnerProfileIds.has(profile.id))
+        .map((profile) =>
+          applyOperatorAllowedProvidersToProfile(
+            profile,
+            this.#operatorProviderPolicy,
+          ),
+        ),
     };
   }
 
@@ -1846,14 +1856,18 @@ export class OpenTofuController {
     const snapshot = await this.#withSources((service) => service.getSourceSnapshot(id));
     const { source } = await this.#withSources((service) => service.getSource(snapshot.sourceId));
     const workspace = await this.#requireWorkspace(source.workspaceId);
+    const effectiveAllowedProviders = intersectAllowedProvidersWithCeiling(
+      this.#operatorProviderPolicy?.allowedProviders,
+      workspace.policy?.allowedProviders,
+    );
     return await this.#sourcesService.readCapsuleSourceFiles(snapshot, {
       ...options,
       ...(workspace.policy?.providerInstallation?.requireMirror === true ||
       this.#operatorProviderPolicy?.requireMirror === true
         ? { requireProviderMirror: true }
         : {}),
-      ...(workspace.policy?.allowedProviders !== undefined
-        ? { allowedProviders: workspace.policy.allowedProviders }
+      ...(effectiveAllowedProviders !== undefined
+        ? { allowedProviders: effectiveAllowedProviders }
         : {}),
     });
   }

@@ -137,3 +137,122 @@ test("OAuth popup forwards reconnectConnectionId and resolves the existing recon
     else Reflect.deleteProperty(globalThis, "BroadcastChannel");
   }
 });
+
+test("[P0-11] OAuth popup detects closed window promptly instead of hanging for 10 minutes", async () => {
+  const realFetch = globalThis.fetch;
+  const realTimeout = globalThis.setTimeout;
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const channelDescriptor = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+  let channelClosed = false;
+  class Channel {
+    set onmessage(_listener: (event: { data: unknown }) => void) {}
+    close() { channelClosed = true; }
+  }
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://dashboard.example.test" } } });
+  Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: Channel });
+  globalThis.setTimeout = ((callback: TimerHandler, _milliseconds?: number, ...args: unknown[]) => realTimeout(callback, 0, ...args)) as typeof setTimeout;
+  try {
+    resetAppOwnershipCache();
+    let pollCount = 0;
+    const popup = {
+      opener: {},
+      closed: false,
+      location: {
+        href: "https://provider.example.test/authorize",
+        replace: () => {
+          // User closes popup immediately without completing consent.
+          popup.closed = true;
+        },
+      },
+    };
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/apps") return Response.json({ apps: [] });
+      if (path === "/api/v1/connections") {
+        pollCount += 1;
+        return Response.json({ connections: [] });
+      }
+      if (path.endsWith("/oauth/helper/start")) {
+        return Response.json({ authorizationUrl: "https://provider.example.test/authorize", state: "flow_closed" });
+      }
+      throw new Error(`unexpected ${path}`);
+    }) as typeof fetch;
+
+    await expect(
+      connectProviderWithPopup({
+        helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
+        signal: new AbortController().signal,
+        popup: popup as unknown as Window,
+      }),
+    ).rejects.toThrow("Provider authorization was cancelled");
+    // 1 initial snapshot + 2 polls (closed tick + 1 final grace re-check)
+    expect(pollCount).toBeLessThanOrEqual(4);
+    expect(channelClosed).toBe(true);
+  } finally {
+    resetAppOwnershipCache();
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realTimeout;
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (channelDescriptor) Object.defineProperty(globalThis, "BroadcastChannel", channelDescriptor);
+    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
+  }
+});
+
+test("[P0-11] OAuth flow supports blocked popups (null window) and server-poll completion when BroadcastChannel is dropped", async () => {
+  const realFetch = globalThis.fetch;
+  const realTimeout = globalThis.setTimeout;
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const channelDescriptor = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+  class SilentChannel {
+    set onmessage(_listener: (event: { data: unknown }) => void) {}
+    close() {}
+  }
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://dashboard.example.test" } } });
+  Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: SilentChannel });
+  globalThis.setTimeout = ((callback: TimerHandler, _milliseconds?: number, ...args: unknown[]) => realTimeout(callback, 0, ...args)) as typeof setTimeout;
+  try {
+    resetAppOwnershipCache();
+    let polls = 0;
+    let capturedAuthUrl: string | undefined;
+    const created = {
+      id: "conn_mobile_poll_1",
+      scope: "personal",
+      status: "verified",
+      credentialRecipe: { id: "recipe", authMode: "oauth" },
+      createdAt: new Date().toISOString(),
+    };
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/apps") return Response.json({ apps: [] });
+      if (path === "/api/v1/connections") {
+        polls += 1;
+        // First read = snapshot (empty); second read = saved on server without BroadcastChannel!
+        return Response.json({ connections: polls >= 2 ? [created] : [] });
+      }
+      if (path.endsWith("/oauth/helper/start")) {
+        return Response.json({ authorizationUrl: "https://provider.example.test/mobile-auth", state: "flow_mobile" });
+      }
+      throw new Error(`unexpected ${path}`);
+    }) as typeof fetch;
+
+    const result = await connectProviderWithPopup({
+      helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
+      signal: new AbortController().signal,
+      popup: null,
+      onAuthorizationUrl: (url) => {
+        capturedAuthUrl = url;
+      },
+    });
+    expect(capturedAuthUrl).toBe("https://provider.example.test/mobile-auth");
+    expect(result.id).toBe(created.id);
+  } finally {
+    resetAppOwnershipCache();
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realTimeout;
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (channelDescriptor) Object.defineProperty(globalThis, "BroadcastChannel", channelDescriptor);
+    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
+  }
+});

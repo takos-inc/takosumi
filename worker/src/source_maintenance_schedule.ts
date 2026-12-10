@@ -76,6 +76,7 @@ export async function claimSourceMaintenanceSchedule(
 export async function runSourceMaintenanceSchedule(input: {
   readonly db: D1Database;
   readonly cron: unknown;
+  readonly pollEnabled?: boolean;
   readonly retirementEnabled?: boolean;
   readonly now?: string;
   readonly poll: () => Promise<void>;
@@ -86,7 +87,10 @@ export async function runSourceMaintenanceSchedule(input: {
     : SOURCE_POLL_CRONS.has(input.cron as string)
       ? ["polling"]
       : input.cron === SOURCE_RETIREMENT_CRON ? ["retirement"] : [];
-  const enabledJobs = jobs.filter((job) => job !== "retirement" || input.retirementEnabled !== false);
+  const enabledJobs = jobs.filter((job) =>
+    (job !== "polling" || input.pollEnabled !== false) &&
+    (job !== "retirement" || input.retirementEnabled !== false)
+  );
   if (enabledJobs.length === 0) return;
 
   const now = input.now ?? new Date().toISOString();

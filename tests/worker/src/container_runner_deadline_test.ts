@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import type { CloudflareWorkerEnv } from "../../../worker/src/bindings.ts";
-import { CloudflareContainerOpenTofuRunner } from "../../../worker/src/container_runner.ts";
+import {
+  CloudflareContainerOpenTofuRunner,
+  runnerCapacityRetryDelayMs,
+} from "../../../worker/src/container_runner.ts";
 import {
   OpenTofuRunnerExecutionError,
   OpenTofuRunnerInfrastructureError,
@@ -551,4 +554,20 @@ test("the Runner capability probe gives up after its bound and is asked again la
   // A Runner that answers confirms it.
   const ready = new CloudflareContainerOpenTofuRunner(env, { capabilityProbeTimeoutMs: 1_000 });
   expect(await ready.acceptsAppSourceArchiveRoots()).toBe(true);
+});
+
+test("[P1-1] capacity retry backoff applies bounded equal jitter without exceeding cap", () => {
+  const env = {
+    TAKOSUMI_RUNNER_CAPACITY_RETRY_BASE_MS: "2000",
+  } as unknown as CloudflareWorkerEnv;
+  // Attempt 1 capped = 2000ms -> [1000, 2000]
+  expect(runnerCapacityRetryDelayMs(env, 1, () => 0)).toBe(1000);
+  expect(runnerCapacityRetryDelayMs(env, 1, () => 0.5)).toBe(1500);
+  expect(runnerCapacityRetryDelayMs(env, 1, () => 1)).toBe(2000);
+  // Attempt 2 capped = 4000ms -> [2000, 4000]
+  expect(runnerCapacityRetryDelayMs(env, 2, () => 0)).toBe(2000);
+  expect(runnerCapacityRetryDelayMs(env, 2, () => 1)).toBe(4000);
+  // Very high attempt clamps at MAX_RUNNER_CAPACITY_RETRY_DELAY_MS (10_000ms) -> [5000, 10000]
+  expect(runnerCapacityRetryDelayMs(env, 10, () => 0)).toBe(5000);
+  expect(runnerCapacityRetryDelayMs(env, 10, () => 1)).toBe(10_000);
 });

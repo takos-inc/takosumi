@@ -49,6 +49,10 @@ import type {
 
 import type {
   AccountsStore,
+  AccountSuspensionInput,
+  AccountSuspensionResult,
+  ExpiredAccountSessionSweepInput,
+  ExpiredAccountSessionSweepResult,
   OidcClientRecord,
   PasskeyCredentialRecord,
   PersonalAccessTokenInventoryPage,
@@ -295,7 +299,112 @@ export class InMemoryAccountsStore implements AccountsStore {
       termsAcceptedAt: record.termsAcceptedAt ?? existing?.termsAcceptedAt,
       termsAcceptedSource:
         record.termsAcceptedSource ?? existing?.termsAcceptedSource,
+      ...(record.disabledAt !== undefined || existing?.disabledAt !== undefined
+        ? { disabledAt: record.disabledAt ?? existing?.disabledAt }
+        : {}),
+      ...(record.disabledReason !== undefined ||
+      existing?.disabledReason !== undefined
+        ? { disabledReason: record.disabledReason ?? existing?.disabledReason }
+        : {}),
     });
+  }
+
+  setAccountSuspension(
+    input: AccountSuspensionInput,
+  ): AccountSuspensionResult | undefined {
+    const existing = this.#accounts.get(input.subject);
+    if (!existing) return undefined;
+    const next: TakosumiAccountRecord = {
+      ...existing,
+      updatedAt: Math.max(existing.updatedAt, input.now),
+    };
+    if (input.disabledAt !== undefined) {
+      next.disabledAt = input.disabledAt;
+      if (input.reason !== undefined) {
+        next.disabledReason = input.reason;
+      } else {
+        delete next.disabledReason;
+      }
+    } else {
+      delete next.disabledAt;
+      delete next.disabledReason;
+    }
+    this.#accounts.set(input.subject, next);
+
+    let revokedSessions = 0;
+    let revokedPersonalAccessTokens = 0;
+    if (input.disabledAt !== undefined) {
+      for (const [sessionId, session] of this.#accountSessions.entries()) {
+        if (session.subject === input.subject) {
+          this.#accountSessions.delete(sessionId);
+          revokedSessions += 1;
+        }
+      }
+      for (const [tokenId, pat] of this.#personalAccessTokens.entries()) {
+        if (pat.subject === input.subject && pat.revokedAt === undefined) {
+          this.#personalAccessTokens.set(tokenId, {
+            ...pat,
+            revokedAt: input.disabledAt,
+          });
+          revokedPersonalAccessTokens += 1;
+        }
+      }
+      for (const [code, record] of this.#authorizationCodes.entries()) {
+        if (
+          record.subject === input.subject ||
+          record.takosumiSubject === input.subject
+        ) {
+          this.#authorizationCodes.delete(code);
+        }
+      }
+      for (const map of [this.#accessTokens, this.#refreshTokens]) {
+        for (const [token, record] of map.entries()) {
+          if (
+            record.subject === input.subject ||
+            record.takosumiSubject === input.subject
+          ) {
+            map.delete(token);
+          }
+        }
+      }
+      for (const [key, value] of this.#identityRecords.records) {
+        const grant = value as { subject?: string; revokedAt?: number };
+        if (
+          key.startsWith("hosted_oidc_grants\n") &&
+          grant.subject === input.subject &&
+          grant.revokedAt === undefined
+        ) {
+          this.#identityRecords.records.set(key, {
+            ...grant,
+            revokedAt: input.disabledAt,
+          });
+        }
+      }
+    }
+    return {
+      account: { ...next },
+      revokedSessions,
+      revokedPersonalAccessTokens,
+    };
+  }
+
+  pruneExpiredAccountSessions(
+    input: ExpiredAccountSessionSweepInput,
+  ): ExpiredAccountSessionSweepResult {
+    const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 200)));
+    let deleted = 0;
+    for (const [sessionId, session] of this.#accountSessions.entries()) {
+      if (deleted >= limit) break;
+      const expired =
+        session.expiresAt <= input.now ||
+        (session.absoluteExpiresAt !== undefined &&
+          session.absoluteExpiresAt <= input.now);
+      if (expired) {
+        this.#accountSessions.delete(sessionId);
+        deleted += 1;
+      }
+    }
+    return { deleted };
   }
 
   findAccount(subject: TakosumiSubject): TakosumiAccountRecord | undefined {

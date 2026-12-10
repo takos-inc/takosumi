@@ -83,6 +83,10 @@ export interface TakosumiAccountRecord {
   termsVersion?: string;
   termsAcceptedAt?: number;
   termsAcceptedSource?: string;
+  /** Epoch ms when an operator suspended this account; undefined when active. */
+  disabledAt?: number;
+  /** Optional bounded operator-supplied reason for account suspension. */
+  disabledReason?: string;
   createdAt: number;
   updatedAt: number;
 }

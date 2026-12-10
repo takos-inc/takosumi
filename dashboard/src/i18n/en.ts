@@ -410,6 +410,7 @@ export const en: Record<keyof typeof ja, string> = {
   "auth.termsOfService": "Terms of Service",
   "auth.and": " and ",
   "auth.privacyPolicy": "Privacy Policy",
+  "auth.support": "Support",
   "auth.termsSuffix": ".",
   "auth.startFailed":
     "Couldn't start sign-in. Try again.",
@@ -1019,12 +1020,20 @@ export const en: Record<keyof typeof ja, string> = {
     "Monthly run limit reached (rolling 30-day window). Please try again later.",
   "controlError.freeQuotaCapsules":
     "App limit reached. Remove an existing app before installing another.",
+  "controlError.freeQuotaDraftCapsules":
+    "Pending draft app limit reached. Finish or discard an existing draft app before creating another.",
   "controlError.freeQuotaSources":
     "Source limit reached. Remove an existing source before creating another.",
   "controlError.freeQuotaConnections":
     "Connection limit reached. Remove an existing connection before creating another.",
+  "controlError.quotaUsageSuffix": " (currently {current} of {limit})",
+  "controlError.quotaRetryAfterSeconds": "Try again in about {seconds} seconds.",
+  "controlError.quotaRetryAfterMinutes": "Try again in about {minutes} minutes.",
+  "controlError.quotaRetryAfterHours": "Try again in about {hours} hours.",
   "controlError.autoSyncDisabled":
     "Automatic polling is disabled on this host. Check for updates manually.",
+  "controlError.sourceBuildDisabled":
+    "Repository source builds are disabled on this host. Use prebuilt artifacts or contact your operator.",
   "controlError.capsuleNotFound":
     "That app couldn't be found. It may have been uninstalled.",
   "controlError.configNotFound":
@@ -1054,6 +1063,8 @@ export const en: Record<keyof typeof ja, string> = {
   "runError.runFailed": "The run failed. Please try again.",
   "runError.backupFailed":
     "The restore point could not be created. Please try again.",
+  "runError.allowanceExhausted":
+    "The connected host's allowance or credit limit has been reached. Check your allowance on the connected host or remove unused apps, then try again.",
   "run.summary.failedHint":
     "See the diagnostic logs for the cause.",
   "run.summary.connectionVerificationRequired":
@@ -1219,7 +1230,7 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.remove.appsUnknown":
     "Which apps use this connection couldn't be checked. Removing it may stop updates and uninstalls for those apps.",
   "conn.remove.keepsResources":
-    "The saved keys are deleted and can't be recovered. Resources your apps created are not deleted.",
+    "Saved credentials are deleted from Takosumi only and can't be recovered. Resources your apps created are not deleted. To fully revoke upstream OAuth grants or host sessions, revoke them on the provider side as well.",
   "conn.expiresAt": "Expires: {date}",
   "conn.expiringSoon": "Expires in {days}d",
   "conn.expiringToday": "Expiring soon",
@@ -1233,6 +1244,8 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.oauth.connected": "Connection saved.",
   "conn.oauth.connect": "Connect {provider}",
   "conn.oauth.waiting": "Authorize access in the provider window. Your app settings stay here.",
+  "conn.oauth.openPage": "Open authentication page",
+  "conn.oauth.popupBlockedHint": "If the authorization window did not open, use the button below to open it.",
   "conn.oauth.retryHint":
     "Connection was not completed. Check that the authorization window can open and try again, or enter a key below.",
   "conn.oauth.failed": "Connection failed. Please try again.",
@@ -1541,6 +1554,8 @@ export const en: Record<keyof typeof ja, string> = {
   "billing.quota.apps": "Apps",
   "billing.quota.connections": "Connections",
   "billing.quota.sources": "Sources",
+  "billing.quota.maxDuration": "Max run duration",
+  "billing.quota.durationMinutes": "{minutes} min",
   "billing.quota.ratio": "{used} / {limit}",
   "billing.commercial.description":
     "Prepaid credits fund Takosumi usage and do not expire.",
