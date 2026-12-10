@@ -4,9 +4,11 @@ Takosumi App Handoff is the small URL protocol for installing a Takosumi-managed
 app from any client: web app, desktop app, mobile app, browser link,
 or CLI output.
 
-The Takosumi dashboard is a web/dashboard flow. This protocol does not require or imply a
-standalone Takosumi mobile app; clients return to their own product app or web
-callback URL.
+The Takosumi dashboard is a web/dashboard flow. Clients always open the standard HTTPS
+`/install` URL on the selected Takosumi origin; when the operator configures Universal Links
+or Android App Links for `/install`, an installed Takosumi mobile app can intercept that URL
+automatically, while devices without a native app fall back directly to the system browser.
+In either case, clients return to their own product app or web callback URL.
 
 It is not a mobile-only protocol and it is not a product registry. Takosumi
 receives a plain OpenTofu/Terraform source, creates a Capsule, runs the normal
@@ -51,16 +53,20 @@ Supported query parameters:
 | `name`       | no       | App name. Supplied text is normalized to lowercase letters, numbers, and hyphens; without it, Takosumi proposes a name from the Git URL |
 | `product`    | no       | Client product key, only with `return_uri`                    |
 | `return_uri` | no       | Connection payload target, only with `product`                |
+| `handoff_nonce` | no    | Optional opaque one-time roundtrip token (`^[A-Za-z0-9._-]{16,128}$`), only with `product` and `return_uri`; echoed back verbatim onto `return_uri` |
 
 `git` or `source` selects what Takosumi should create. Store nodes are
 discovery / presentation entrypoints that prefill this URL; they are not the
 creation target or release-ref authority. `product` does not select the install
 target. Use `product` and `return_uri` together only when Takosumi should return
-to a client.
+to a client. `handoff_nonce` is valid only alongside both `product` and `return_uri`;
+Takosumi does not interpret it as authentication and simply echoes it back in the
+return payload so the calling client can distinguish its own roundtrip from an
+unsolicited external connect link.
 
 If `return_uri` is absent, the flow is a normal app-install link. In that case, do not include
-`product`. If `return_uri` is present,
-Takosumi preserves `product` and `return_uri` through sign-in, provider
+`product` or `handoff_nonce`. If `return_uri` is present,
+Takosumi preserves `product`, `return_uri`, and optional `handoff_nonce` through sign-in, provider
 connection setup, plan, and apply screens.
 
 These forms do not exist:
@@ -83,7 +89,21 @@ https://takosumi.example.com/install
   &path=deploy%2Fopentofu
   &product=notes-app
   &return_uri=notesapp%3A%2F%2Fconnect
+  &handoff_nonce=nonce_example_0123456789
 ```
+
+## Universal Links and Android App Links
+
+External mobile clients should launch `https://<takosumi-origin>/install?...` through the
+OS external URL opener rather than probing for a custom scheme or using an in-app webview.
+Operators who publish a native Takosumi app can serve domain association documents on their
+Takosumi origin via environment variables (both return `404` when unset or invalid):
+
+- `GET /.well-known/apple-app-site-association`: enabled by `TAKOSUMI_APPLE_APP_IDS`
+  (comma-separated `<TEAMID>.<bundle.id>` entries), scoped strictly to `/install` and
+  `/install/*` so `/api/*` and `/oauth/*` remain browser/server routes.
+- `GET /.well-known/assetlinks.json`: enabled by `TAKOSUMI_ANDROID_APP_LINKS` (JSON array
+  of `{ "packageName", "sha256CertFingerprints" }` entries).
 
 ## Opening the Takosumi registered in the browser
 
@@ -91,7 +111,7 @@ You can also use `web+takosumi:install?<the same query>`, which names no origin.
 registered their browser under **Account**, in **Where store installs land**, the browser opens
 the link at `/install?handoff=<the whole link>` on the Takosumi they registered.
 
-Takosumi reads the `handoff` value as a `web+takosumi:install` link, takes only the eight
+Takosumi reads the `handoff` value as a `web+takosumi:install` link, takes only the nine
 parameters above, and opens `/new`. Query parameters outside `handoff` are dropped. The value is not
 used, and `/new` opens with nothing filled in, if any of these is true:
 
@@ -99,7 +119,7 @@ used, and `/new` opens with nothing filled in, if any of these is true:
 - A value is empty, has spaces around it, or contains a line break or NUL
 - It has both or neither of `git` and `source`
 - `path` or `sourcePath` breaks the rules
-- Only one of `product` and `return_uri` is given, or either one breaks its rules
+- Only one of `product` and `return_uri` is given, `handoff_nonce` is given without both, or any of the three breaks its rules
 - It is longer than 4,096 characters once decoded
 
 The values it takes are then checked by `/new` with the same rules as `/install`. The authority form `web+takosumi://install` is not
@@ -143,8 +163,9 @@ Recipes, Provider Bindings, Secrets, or product-owned setup flows.
 
 ## Return Payload
 
-After a successful apply, Takosumi builds a connect URL by appending query
-parameters to `return_uri`:
+After a successful apply — or when the user chooses an already-installed running app from
+the same repository on the `/new` handoff screen — Takosumi builds a connect URL by
+appending query parameters to `return_uri`:
 
 ```text
 <return_uri>
@@ -152,10 +173,14 @@ parameters to `return_uri`:
   &product=notes-app
   &run_id=run_...
   &capsule_id=cap_...
+  &handoff_nonce=nonce_example_0123456789
 ```
 
-`setup_ticket` may be added when a product-owned setup flow needs a one-time
-handoff token.
+`run_id` is included on newly applied runs and omitted when connecting an already-installed
+app. `handoff_nonce` is echoed whenever the incoming handoff carried one. `setup_ticket` may
+be added when a product-owned setup flow needs a one-time handoff token. On the completed
+install screen, Takosumi also keeps a copyable host URL fallback in case the browser blocks
+custom scheme navigation.
 
 The client then discovers the host through:
 

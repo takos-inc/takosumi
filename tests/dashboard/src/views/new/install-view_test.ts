@@ -335,4 +335,16 @@ describe("attempt-driven install page", () => {
     expect(view).toContain("if (event.currentTarget.open) setConnectionsDisclosureOpened(true);");
     expect(sourceConnections).toContain("void Promise.resolve(refetchConnections()).catch(() => undefined)");
   });
+
+  test("renders calm human handoff copy, existing-app connect shortcut, and completion host URL fallback", () => {
+    expect(view).not.toContain("<p>{context().returnUri}</p>");
+    expect(view).toContain('t("installStore.handoffReturnHint"');
+    expect(view).toContain('data-testid="install-handoff-notice"');
+    expect(view).toContain('data-testid="install-existing-connect"');
+    expect(view).toContain('t("installStore.connectExistingAndReturn"');
+    expect(view).toContain('t("installStore.createNewAnother")');
+    expect(view).toContain('data-testid="install-complete-handoff-open"');
+    expect(view).toContain('data-testid="install-complete-host-fallback"');
+    expect(view).toContain('data-testid="install-copy-host-url"');
+  });
 });

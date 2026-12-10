@@ -41,6 +41,14 @@ describe("classifyPlatformRequestDataAccess", () => {
         routingEnv(),
       ),
     ).toEqual({ kind: "data-free", surface: "product-discovery" });
+    for (const path of [
+      "/.well-known/apple-app-site-association",
+      "/.well-known/assetlinks.json",
+    ]) {
+      expect(
+        classifyPlatformRequestDataAccess(request(path), routingEnv()),
+      ).toEqual({ kind: "data-free", surface: "product-discovery" });
+    }
     for (const path of ["/healthz", "/healthz/", "/readyz", "/readyz/"]) {
       expect(
         classifyPlatformRequestDataAccess(request(path), routingEnv()),
@@ -49,6 +57,8 @@ describe("classifyPlatformRequestDataAccess", () => {
     for (const path of [
       "/.well-known/takosumi/",
       "/.well-known/takosumi/extra",
+      "/.well-known/apple-app-site-association/extra",
+      "/.well-known/assetlinks.json/extra",
       "/api/v1/capabilities/",
       "/api/v1/capabilities/extra",
       "/livez",

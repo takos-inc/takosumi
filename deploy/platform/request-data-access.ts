@@ -7,6 +7,10 @@ import {
   TAKOSUMI_WELL_KNOWN_PATH,
 } from "takosumi-contract/api-surface";
 import {
+  ANDROID_ASSET_LINKS_PATH,
+  APPLE_APP_SITE_ASSOCIATION_PATH,
+} from "./app-links.ts";
+import {
   matchPlatformExtensionRoute,
   platformExtensionRoutes,
   type PlatformExtensionRoute,
@@ -167,6 +171,8 @@ export const DASHBOARD_HASHED_ASSET_REQUEST_PATTERN =
 const DATA_FREE_PRODUCT_DISCOVERY_PATHS = new Set<string>([
   TAKOSUMI_WELL_KNOWN_PATH,
   TAKOSUMI_PRODUCT_CAPABILITIES_PATH,
+  APPLE_APP_SITE_ASSOCIATION_PATH,
+  ANDROID_ASSET_LINKS_PATH,
 ]);
 
 const DATA_FREE_IDENTITY_DISCOVERY_PATHS = new Set<string>([

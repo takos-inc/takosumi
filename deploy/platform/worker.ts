@@ -125,6 +125,7 @@ import {
 import { createCloudflareD1OpenTofuControlStore } from "../../core/adapters/storage/control-d1/store.ts";
 import { handleSourceOwnershipMigrationOperatorRequest } from "../../worker/src/source_ownership_migration_operator.ts";
 import { fenceControlDatabase } from "./fenced-control-database.ts";
+import { handlePlatformAppLinksRequest } from "./app-links.ts";
 import { handlePlatformBrowserBillingRequest } from "./browser-billing.ts";
 import { handleSharedAuthApiKeyRequest, matchSharedAuthApiKeyRoute } from "./shared-auth-api-keys.ts";
 import { createCloudflareD1PatWorkspaceMembershipReader } from "./pat-workspace-membership-reader.ts";
@@ -803,6 +804,12 @@ const platformWorker = {
         ),
       );
     }
+    const appLinksResponse = handlePlatformAppLinksRequest(
+      request,
+      url.pathname,
+      env,
+    );
+    if (appLinksResponse) return appLinksResponse;
     // The former product discovery and Interface paths are retired rather than
     // delegated to Accounts or a configurable extension. This keeps the route
     // cutover fail-closed and prevents an accidental compatibility alias.

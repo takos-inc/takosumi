@@ -1423,7 +1423,10 @@ function Inner(props: { readonly session: SessionRecord }) {
   };
 
   const appConnectHref = () =>
-    createAppHandoffConnectHref(appHandoff, completedRunLaunchUrl());
+    createAppHandoffConnectHref(appHandoff, completedRunLaunchUrl(), {
+      runId: runLatest()?.id,
+      capsuleId: runLatest()?.capsuleId,
+    });
 
   // --- summary layer ---------------------------------------------------------
 

@@ -285,6 +285,16 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_GITHUB_OAUTH_AUTHORIZATION_URL?: string;
   readonly TAKOSUMI_GITHUB_OAUTH_TOKEN_URL?: string;
   readonly TAKOSUMI_GITHUB_OAUTH_SCOPES?: string;
+  /**
+   * Optional comma-separated Apple `<TEAMID>.<bundle.id>` app identifiers
+   * served at `/.well-known/apple-app-site-association` for `/install` Universal Links.
+   */
+  readonly TAKOSUMI_APPLE_APP_IDS?: string;
+  /**
+   * Optional JSON array of `{ packageName, sha256CertFingerprints }` entries
+   * served at `/.well-known/assetlinks.json` for Android App Links.
+   */
+  readonly TAKOSUMI_ANDROID_APP_LINKS?: string;
 }
 
 /**
