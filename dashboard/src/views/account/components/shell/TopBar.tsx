@@ -25,12 +25,12 @@ import { appOwnershipAvailable } from "../../../../lib/control-api.ts";
 import { currentWorkspaceId } from "../../../../lib/workspace-state.ts";
 import { t } from "../../../../i18n/index.ts";
 
-export default function TopBar(props: { readonly checkingHomeSession: boolean }) {
+export default function TopBar() {
   return (
-    <header class="topbar" inert={props.checkingHomeSession}>
+    <header class="topbar">
       <div class="topbar-inner">
         <PrimaryNavigation />
-        <Show when={!props.checkingHomeSession}><AccountActions /></Show>
+        <AccountActions />
       </div>
     </header>
   );

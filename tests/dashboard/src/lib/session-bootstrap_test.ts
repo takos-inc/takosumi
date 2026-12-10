@@ -1028,25 +1028,42 @@ describe("dashboard session bootstrap", () => {
     });
   }
 
-  test("same-person Home verification discards apps resolved during a switch away and back", async () => {
-    const pending = Promise.withResolvers<Response>();
+  test("same-person Home verification preserves warm app projections without forcing a reload", async () => {
     let appReads = 0;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "DELETE") return new Response(null, { status: 204 });
       if (String(input) === "/api/v1/apps") {
-        return ++appReads === 1 ? await pending.promise : Response.json({
+        appReads++;
+        return Response.json({
           apps: [{ capsuleId: "cap_first", role: "owner" }],
         });
       }
       return Response.json({ session: { subject: "first" } });
     }) as typeof fetch;
     await refreshSession();
-    const previous = listAccessibleAppsPage();
-    pending.resolve(Response.json({ apps: [{ capsuleId: "cap_other", role: "owner" }] }));
-    expect((await previous)?.apps[0]?.capsuleId).toBe("cap_other");
+    expect((await listAccessibleAppsPage())?.apps[0]?.capsuleId).toBe("cap_first");
     expect(await refreshSessionAfterHomeReturn()).toMatchObject({ subject: "first" });
     expect((await listAccessibleAppsPage())?.apps[0]?.capsuleId).toBe("cap_first");
-    expect(appReads).toBe(2);
+    expect(appReads).toBe(1);
+  });
+
+  test("transient transport failure during background Home verification keeps the active session", async () => {
+    const states: string[] = [];
+    const off = onSessionStateChange((state) => states.push(state.kind));
+    let sessionReads = 0;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      if (++sessionReads === 1) return Response.json({ session: { subject: "first" } });
+      throw new TypeError("network temporarily unavailable");
+    }) as typeof fetch;
+    try {
+      await refreshSession();
+      await expect(refreshSessionAfterHomeReturn()).rejects.toMatchObject({ status: 0 });
+      expect(readSession()).toMatchObject({ subject: "first" });
+      expect(states).toEqual(["authenticated"]);
+    } finally {
+      off();
+    }
   });
 
   for (const beforeVerification of [true, false]) {

@@ -32,9 +32,7 @@ export default function ShellLayout(props: RouteSectionProps) {
       transportRecoveryLayout={sessionRecoveryLayout}
       revalidateHomeOnReturn={() => location.pathname === "/"}
     >
-      {(_, checkingHomeSession) => (
-        <AppShell checkingHomeSession={checkingHomeSession()}>{props.children}</AppShell>
-      )}
+      {() => <AppShell>{props.children}</AppShell>}
     </AuthGuard>
   );
 }

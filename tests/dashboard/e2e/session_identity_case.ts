@@ -17,6 +17,7 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
         let returning = false;
         let person = "first";
         let returnReads = 0;
+        let appReads = 0;
         const writes: string[] = [];
         page.on("request", request => {
           const path = new URL(request.url()).pathname;
@@ -33,6 +34,7 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
           return route.fulfill({ headers: sharedRead, json: { session: { subject: person }, notifications: [] } });
         });
         await page.route(url => url.pathname === "/api/v1/apps", async route => {
+          appReads++;
           if (returning) {
             enteredApps.resolve();
             await releaseApps.promise;
@@ -69,32 +71,44 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
             }
           });
           await entered.promise;
-          await expect(page.locator("header.topbar[inert]")).toBeVisible();
+          // Quiet background revalidation keeps the current Home mounted and
+          // interactive without flashing skeletons or unmounting chrome.
+          if (samePerson) {
+            await expect(page.locator("header.topbar[inert]")).toHaveCount(0);
+            await expect(page.getByRole("button", { name: "User menu" })).toBeVisible();
+          } else {
+            // The ownership confirmation dialog opened before hiding stays open
+            // (marking background chrome inert via modal-dialog) until the
+            // session check confirms the account actually changed.
+            await expect(transferDialog).toBeVisible();
+          }
           await expect(page.locator("header.topbar")).toHaveAttribute("data-home-proof", "original");
-          await expect(page.getByRole("button", { name: "User menu" })).toHaveCount(0);
-          await expect(firstApp).toHaveCount(0);
-          await expect(transferDialog).toHaveCount(0);
-          const placeholder = page.getByRole("main").locator(".av-tile-skel");
-          await expect(placeholder).toHaveCount(6);
+          await expect(firstApp).toBeVisible();
+          await expect(page.getByRole("main").locator(".av-tile-skel")).toHaveCount(0);
           await expect(page.getByRole("main")).toHaveAttribute("data-home-proof", "original");
           await expect(page.locator(".auth-loading")).toHaveCount(0);
           release.resolve();
-          await enteredApps.promise;
-          await expect(placeholder).toHaveCount(6);
-          await expect(firstApp).toHaveCount(0);
-          await expect(page.locator(".auth-loading")).toHaveCount(0);
+          if (!samePerson) {
+            await enteredApps.promise;
+            await expect(firstApp).toHaveCount(0);
+            await expect(transferDialog).toHaveCount(0);
+            await expect(page.locator(".auth-loading")).toHaveCount(0);
+          }
         } finally {
           release.resolve();
           releaseApps.resolve();
         }
         if (samePerson) {
           await expect(firstApp).toBeVisible();
-          expect(await previousApp!.evaluate(node => node.isConnected)).toBe(false);
+          expect(await previousApp!.evaluate(node => node.isConnected)).toBe(true);
+          expect(appReads).toBe(1);
           await expect(page.locator("header.topbar")).toHaveAttribute("data-home-proof", "original");
           await expect(page.getByRole("main")).toHaveAttribute("data-home-proof", "original");
         } else {
           await expect(page.getByText("No apps yet", { exact: true })).toBeVisible();
+          expect(await previousApp!.evaluate(node => node.isConnected)).toBe(false);
           await expect(firstApp).toHaveCount(0);
+          await expect(transferDialog).toHaveCount(0);
           await expect(page.locator('[aria-label="Accept ownership"]')).toHaveCount(0);
         }
         await expect(page.locator("html")).toHaveAttribute("data-home-proof", "original");

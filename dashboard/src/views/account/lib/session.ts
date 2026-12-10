@@ -462,8 +462,12 @@ function startSessionRefresh(
       if (epoch !== sessionEpoch || inflight !== request || verification?.signal?.aborted) return replacement();
       // A refresh can observe revocation before the sign-out response arrives.
       const preserveReturn = !signOutInFlight?.stillCurrent();
-      const sameSession = s && cachedSession?.subject === s.subject && cachedSession.primaryAccountId === s.primaryAccountId;
-      if (verification || !sameSession) {
+      const sameSession = Boolean(
+        s &&
+          cachedSession?.subject === s.subject &&
+          cachedSession.primaryAccountId === s.primaryAccountId,
+      );
+      if (!sameSession) {
         clearSessionProjections();
       }
       cachedSession = s;
@@ -489,9 +493,16 @@ function startSessionRefresh(
     .catch((error) => {
       verification?.finish();
       if (epoch !== sessionEpoch || inflight !== request || verification?.signal?.aborted) return replacement();
-      clearSessionProjections();
       const typed =
         error instanceof SessionError ? error : sessionErrorFromUnknown(error);
+      // A quiet background tab-return check that hits a transient transport
+      // failure (offline / laptop wake) must not tear down an active
+      // authenticated view. Authoritative 401/unauthenticated results still
+      // clear the session in the `.then(...)` path above.
+      if (verification && cachedSession && typed.status === 0) {
+        throw typed;
+      }
+      clearSessionProjections();
       cachedSession = null;
       cachedError = typed;
       cachedAt = Date.now();

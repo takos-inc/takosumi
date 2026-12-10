@@ -27,7 +27,7 @@ import { isHostedSessionUnavailable } from "../../../../lib/shared-auth-session-
 import { appPathForSignIn } from "../../../../lib/app-links.ts";
 
 interface Props {
-  children: (session: Accessor<SessionRecord>, checkingHomeSession: Accessor<boolean>) => JSX.Element;
+  children: (session: Accessor<SessionRecord>) => JSX.Element;
   loadingFallback?: JSX.Element;
   transportRecoveryLayout?: (body: JSX.Element) => JSX.Element;
   /** True when already mounted inside AppShell's `<main>` landmark. */
@@ -75,7 +75,6 @@ export default function AuthGuard(props: Props) {
       ? cached.error
       : null,
   );
-  const [checkingHomeSession, setCheckingHomeSession] = createSignal(false);
   const nav = useNavigate();
   const canSignInAgain = () => isHostedSessionUnavailable(failure()?.cause);
   const withRecoveryLayout = (body: JSX.Element) =>
@@ -146,10 +145,8 @@ export default function AuthGuard(props: Props) {
         homeVerification = undefined;
         if (!props.revalidateHomeOnReturn?.() || (state() !== "authenticated" && state() !== "loading")) {
           releaseHiddenVerification();
-          setCheckingHomeSession(false);
           return;
         }
-        setCheckingHomeSession(true);
         if (!visible) {
           releaseWhileHidden = suspendSessionRefreshWhileHomeIsHidden();
           return;
@@ -158,11 +155,13 @@ export default function AuthGuard(props: Props) {
         releaseWhileHidden = undefined;
         const verification = new AbortController();
         homeVerification = verification;
+        // Revalidate quietly in the background without unmounting or blanking
+        // Home. If the session signed out or switched accounts, applyState /
+        // keyed sessionOwner swaps the tree cleanly.
         void refreshSessionAfterHomeReturn(verification.signal).catch(() => undefined).finally(() => {
           releasePreviousHidden?.();
           if (homeVerification === verification) {
             homeVerification = undefined;
-            setCheckingHomeSession(false);
           }
         });
       };
@@ -255,7 +254,7 @@ export default function AuthGuard(props: Props) {
                 (previous: SessionRecord) => sessionOwner() === owner ? s() : previous,
                 s(),
               );
-              return props.children(current, checkingHomeSession);
+              return props.children(current);
             }}
           </Show>
         )}
