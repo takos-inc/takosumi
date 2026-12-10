@@ -158,6 +158,12 @@ const REASON_MESSAGES: Readonly<Record<string, MessageKey>> = {
   free_quota_sources_exceeded: "controlError.freeQuotaSources",
   free_quota_connections_exceeded: "controlError.freeQuotaConnections",
   auto_sync_disabled: "controlError.autoSyncDisabled",
+  source_build_disabled: "controlError.sourceBuildDisabled",
+  payment_required: "runError.allowanceExhausted",
+  allowance_exhausted: "runError.allowanceExhausted",
+  host_allowance_exhausted: "runError.allowanceExhausted",
+  insufficient_allowance: "runError.allowanceExhausted",
+  credit_limit_exceeded: "runError.allowanceExhausted",
   capsule_not_found: "controlError.capsuleNotFound",
   install_config_not_found: "controlError.configNotFound",
   // A second version change while one is still being prepared (409).
@@ -188,15 +194,91 @@ const CODE_MESSAGES: Readonly<Record<string, MessageKey>> = {
   free_quota_capsules_exceeded: "controlError.freeQuotaCapsules",
   free_quota_sources_exceeded: "controlError.freeQuotaSources",
   free_quota_connections_exceeded: "controlError.freeQuotaConnections",
+  source_build_disabled: "controlError.sourceBuildDisabled",
+  payment_required: "runError.allowanceExhausted",
+  allowance_exhausted: "runError.allowanceExhausted",
+  host_allowance_exhausted: "runError.allowanceExhausted",
+  insufficient_allowance: "runError.allowanceExhausted",
+  credit_limit_exceeded: "runError.allowanceExhausted",
 };
+
+const QUOTA_ERROR_CODES = new Set([
+  "run_quota_concurrency_exceeded",
+  "run_quota_daily_exceeded",
+  "run_quota_monthly_exceeded",
+  "free_quota_capsules_exceeded",
+  "free_quota_sources_exceeded",
+  "free_quota_connections_exceeded",
+]);
+
+function formatRetryAfterHint(
+  retryAfterSeconds: number,
+  t: FriendlyErrorTranslate,
+): string {
+  const seconds = Math.max(1, Math.ceil(retryAfterSeconds));
+  if (seconds < 120) {
+    return t("controlError.quotaRetryAfterSeconds", { seconds });
+  }
+  if (seconds < 7200) {
+    return t("controlError.quotaRetryAfterMinutes", {
+      minutes: Math.ceil(seconds / 60),
+    });
+  }
+  return t("controlError.quotaRetryAfterHours", {
+    hours: Math.ceil(seconds / 3600),
+  });
+}
+
+function formatQuotaErrorMessage(
+  err: ControlApiError,
+  baseKey: MessageKey,
+  t: FriendlyErrorTranslate,
+): string {
+  const details =
+    err.details && typeof err.details === "object"
+      ? (err.details as Record<string, unknown>)
+      : undefined;
+  const resolvedKey =
+    baseKey === "controlError.freeQuotaCapsules" && details?.scope === "drafts"
+      ? "controlError.freeQuotaDraftCapsules"
+      : baseKey;
+  let message = t(resolvedKey);
+  const current =
+    typeof details?.current === "number" && Number.isFinite(details.current)
+      ? details.current
+      : undefined;
+  const limit =
+    typeof details?.limit === "number" && Number.isFinite(details.limit)
+      ? details.limit
+      : undefined;
+  if (current !== undefined && limit !== undefined) {
+    message += t("controlError.quotaUsageSuffix", { current, limit });
+  }
+  const retryAfter =
+    typeof details?.retryAfterSeconds === "number" &&
+    Number.isFinite(details.retryAfterSeconds) &&
+    details.retryAfterSeconds > 0
+      ? details.retryAfterSeconds
+      : undefined;
+  if (retryAfter !== undefined) {
+    message += ` ${formatRetryAfterHint(retryAfter, t)}`;
+  }
+  return message;
+}
 
 function mappedControlApiMessage(
   err: unknown,
   t: FriendlyErrorTranslate,
 ): string | undefined {
   if (!(err instanceof ControlApiError)) return undefined;
+  if (err.status === 402) return t("runError.allowanceExhausted");
   const codeKey = err.code ? CODE_MESSAGES[err.code] : undefined;
-  if (codeKey) return t(codeKey);
+  if (codeKey) {
+    if (err.code && QUOTA_ERROR_CODES.has(err.code)) {
+      return formatQuotaErrorMessage(err, codeKey, t);
+    }
+    return t(codeKey);
+  }
   if (err.status === 409 && err.code === "failed_precondition" &&
     err.reason === "destroy_connection_recovery_unproven") {
     const details = err.details;
@@ -218,7 +300,11 @@ function mappedControlApiMessage(
   const key =
     (err.reason ? REASON_MESSAGES[err.reason] : undefined) ??
     (err.code ? REASON_MESSAGES[err.code] : undefined);
-  return key ? t(key) : undefined;
+  if (!key) return undefined;
+  const quotaCode =
+    (err.reason && QUOTA_ERROR_CODES.has(err.reason) ? err.reason : undefined) ??
+    (err.code && QUOTA_ERROR_CODES.has(err.code) ? err.code : undefined);
+  return quotaCode ? formatQuotaErrorMessage(err, key, t) : t(key);
 }
 
 export function friendlyError(

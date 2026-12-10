@@ -1137,6 +1137,58 @@ test("[P1-3] repeated controller_retry start messages advance pollAttempts (5s -
   assert.equal(await storage.getAlarm(), null);
 });
 
+test("[P0-5] 15m poll deadline transitions queued ledger row to failed and prevents scheduled_repair zombie loop", async () => {
+  let now = Date.parse("2026-12-10T00:00:00.000Z");
+  let ledgerStatus: "queued" | "failed" = "queued";
+  const failedReasons: string[] = [];
+  const storage = new FakeDoStorage();
+  const owner = new OpenTofuRunOwnerObject(
+    { storage },
+    {} as CloudflareWorkerEnv,
+    {
+      now: () => now,
+      random: () => 1,
+      dispatch: () => Promise.resolve(),
+      readRunStatus: () => Promise.resolve(ledgerStatus),
+      markRetriesExhausted: (_dispatch, _env, reason) => {
+        failedReasons.push(reason ?? "");
+        ledgerStatus = "failed";
+        return Promise.resolve();
+      },
+    },
+  );
+
+  await start(owner, "apply");
+  await start(owner, "apply", "controller_retry");
+
+  // Exceed the 15-minute poll deadline -> transitions D1 row to failed AND parks DO.
+  now += 15 * 60 * 1000 + 1_000;
+  await start(owner, "apply", "controller_retry");
+  assert.equal(ledgerStatus, "failed");
+  assert.equal(failedReasons.length, 1);
+  assert.equal(failedReasons[0]?.includes("poll-deadline-exceeded"), true);
+  assert.equal(await storage.getAlarm(), null);
+
+  // Scheduled repair sweep arrives later: ledger is terminal `failed`, so DO stays parked!
+  now += 5 * 60 * 1000;
+  const repairRes = await owner.fetch(
+    new Request("https://run-owner/start", {
+      method: "POST",
+      body: JSON.stringify({
+        kind: "takosumi.opentofu-run-owner.start@v1",
+        action: "apply",
+        runId: "run_1",
+        workspaceId: "space_1",
+        cause: "scheduled_repair",
+      }),
+    }),
+  );
+  assert.equal(repairRes.status, 202);
+  const afterRepair = await storage.get<Record<string, unknown>>("run");
+  assert.equal(afterRepair?.status, "failed");
+  assert.equal(await storage.getAlarm(), null);
+});
+
 async function start(
   owner: OpenTofuRunOwnerObject,
   action: "plan" | "apply" | "destroy" | "source_sync",

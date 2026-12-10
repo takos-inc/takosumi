@@ -19,6 +19,7 @@ import {
   takosumiSubjectValue,
 } from "../http-helpers.ts";
 import {
+  clearAccountSessionCookie,
   extractAccountSessionId,
   requireAccountSession,
   rotateAccountSession,
@@ -402,6 +403,24 @@ export async function handlePasskeyAuthenticateComplete(input: {
       clientDataJSON,
       signature,
     });
+    if (result.account.disabledAt !== undefined) {
+      if (presentingSessionId?.startsWith("sess_")) {
+        await input.store.deleteAccountSession(presentingSessionId);
+      }
+      return errorJson(
+        "account_suspended",
+        "This account has been suspended.",
+        403,
+        input.request,
+        {
+          "cache-control": "no-store",
+          "set-cookie": clearAccountSessionCookie(
+            input.secureCookie,
+            Boolean(input.passkeys.hostedSessionPolicy),
+          ),
+        },
+      );
+    }
     if (
       !accountMatchesLoginAllowlist(result.account, input.loginEmailAllowlist)
     ) {

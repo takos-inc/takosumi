@@ -370,6 +370,7 @@ export async function enforceFreeTierResourceQuota(
             limit: draftLimit,
             current: counts.untouchedDraftCapsules,
             resource: "capsules",
+            scope: "drafts",
           },
         );
       }

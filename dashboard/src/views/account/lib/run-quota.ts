@@ -70,3 +70,17 @@ export function runQuotaDisplayRows(
   }
   return rows;
 }
+
+/** Projects configured per-run duration cap (`maxDurationMs`) in whole minutes. */
+export function runQuotaMaxDurationMinutes(
+  quota: RunQuotaUsageSummary | undefined,
+): number | undefined {
+  if (
+    quota?.maxDurationMs === undefined ||
+    !Number.isFinite(quota.maxDurationMs) ||
+    quota.maxDurationMs <= 0
+  ) {
+    return undefined;
+  }
+  return Math.max(1, Math.round(quota.maxDurationMs / 60_000));
+}

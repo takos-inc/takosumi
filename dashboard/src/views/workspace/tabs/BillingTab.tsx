@@ -60,7 +60,10 @@ import {
 import { friendlyError } from "../../../lib/error-copy.ts";
 import CommercialBillingPanel from "../../../components/billing/CommercialBillingPanel.tsx";
 import RelativeTime from "../../account/components/RelativeTime.tsx";
-import { runQuotaDisplayRows } from "../../account/lib/run-quota.ts";
+import {
+  runQuotaDisplayRows,
+  runQuotaMaxDurationMinutes,
+} from "../../account/lib/run-quota.ts";
 
 /** What Takosumi did with legacy workspace usage, by billing mode. */
 const MODE_KEY: Record<string, MessageKey> = {
@@ -278,7 +281,12 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
         }}
       </For>
 
-      <Show when={runQuotaDisplayRows(runQuota()).length > 0}>
+      <Show
+        when={
+          runQuotaDisplayRows(runQuota()).length > 0 ||
+          runQuotaMaxDurationMinutes(runQuota()) !== undefined
+        }
+      >
         <Card data-testid="run-quota-summary">
           <CardHeader title={t("billing.quota.title")} />
           <CardSection>
@@ -296,6 +304,18 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
                   </li>
                 )}
               </For>
+              <Show when={runQuotaMaxDurationMinutes(runQuota())}>
+                {(minutes) => (
+                  <li class="acct-row" data-quota-metric="maxDuration">
+                    <span>{t("billing.quota.maxDuration")}</span>
+                    <strong>
+                      {t("billing.quota.durationMinutes", {
+                        minutes: minutes(),
+                      })}
+                    </strong>
+                  </li>
+                )}
+              </Show>
             </ul>
           </CardSection>
         </Card>

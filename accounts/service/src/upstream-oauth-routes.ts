@@ -25,6 +25,7 @@ import {
   withOAuthNoStoreHeaders,
 } from "./http-helpers.ts";
 import {
+  clearAccountSessionCookie,
   extractAccountSessionId,
   rotateAccountSession,
   serializeAccountSessionCookie,
@@ -477,6 +478,35 @@ async function handleUpstreamCallbackRequestUncached(input: {
       profile,
       hostedPolicy: input.upstreamOAuth.hostedSessionPolicy,
     });
+    if (account.disabledAt !== undefined) {
+      if (previousSessionId?.startsWith("sess_")) {
+        await input.store.deleteAccountSession(previousSessionId);
+      }
+      const suspendedHeaders = new Headers({
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      suspendedHeaders.append(
+        "set-cookie",
+        verifiedUpstreamFlow
+          ? serializeHostedUpstreamStateCookie("", true)
+          : clearUpstreamOAuthStateCookie(input.secureCookie),
+      );
+      suspendedHeaders.append(
+        "set-cookie",
+        clearAccountSessionCookie(
+          input.secureCookie,
+          Boolean(input.upstreamOAuth.hostedSessionPolicy),
+        ),
+      );
+      return new Response(
+        JSON.stringify({
+          error: "account_suspended",
+          error_description: "This account has been suspended.",
+        }),
+        { status: 403, headers: suspendedHeaders },
+      );
+    }
     if(transaction?.contextContinuation)await validateIdentityContextContinuation({request:input.request,store:input.store,continuation:transaction.contextContinuation,exchange,accountSubject:account.subject,now:Date.now()});
     const now = Date.now();
     const receipt = transaction?.operationProof

@@ -5,7 +5,7 @@ Takosumi hosted service の問い合わせ窓口と、連絡の前に確認す�
 ## 公式窓口
 
 Takosumi hosted service の公式サポート窓口は
-[support@takosumi.com](mailto:support@takosumi.com) です。電話、チャット、
+[support@takos.jp](mailto:support@takos.jp) です。電話、チャット、
 SNSのDMは公式受付として扱いません。
 
 サービス全体の障害や計画メンテナンスは

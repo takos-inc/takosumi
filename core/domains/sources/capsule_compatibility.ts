@@ -34,6 +34,7 @@ export interface CapsuleCompatibilityAnalysisInput {
   readonly files: readonly CapsuleSourceFile[];
   readonly policy?: PolicyConfig;
   readonly modulePath?: string;
+  readonly forbidLocalExec?: boolean;
 }
 
 export interface CapsuleCompatibilityAnalysis {
@@ -205,13 +206,23 @@ export function analyzeOpenTofuCapsuleFiles(
   const resourceAllowlist = explicitAllowlist(
     input.policy?.allowedResourceTypes,
   );
+  const forbidLocalExec = input.forbidLocalExec === true;
   const dataSourceAllowlist = explicitAllowlist(
-    input.policy?.allowedDataSourceTypes,
+    forbidLocalExec && input.policy?.allowedDataSourceTypes !== undefined
+      ? input.policy.allowedDataSourceTypes.filter((entry) => {
+          const normalized = entry.trim().toLowerCase();
+          return normalized !== "external" && normalized !== "*";
+        })
+      : input.policy?.allowedDataSourceTypes,
   );
   // Provisioners execute arbitrary processes. Unlike provider/resource/data
   // type policy, absence is therefore a deliberate deny-by-default boundary.
   const provisionerAllowlist = new Set(
-    input.policy?.allowedProvisionerTypes ?? [],
+    (input.policy?.allowedProvisionerTypes ?? []).filter((entry) => {
+      if (!forbidLocalExec) return true;
+      const normalized = entry.trim().toLowerCase();
+      return normalized !== "local-exec" && normalized !== "*";
+    }),
   );
   const providerPackages = configuration.providerPackages.map((providerPackage) => ({
     ...providerPackage,
@@ -249,8 +260,16 @@ export function analyzeOpenTofuCapsuleFiles(
   }
   collectHclConfigurationFindings(hclFiles, findings);
   const resources = collectResources(hclFiles, resourceAllowlist);
-  const dataSources = collectDataSources(hclFiles, dataSourceAllowlist);
-  const provisioners = collectProvisioners(hclFiles, provisionerAllowlist);
+  const dataSources = collectDataSources(
+    hclFiles,
+    dataSourceAllowlist,
+    forbidLocalExec,
+  );
+  const provisioners = collectProvisioners(
+    hclFiles,
+    provisionerAllowlist,
+    forbidLocalExec,
+  );
   const hasInstallableProviderBackedBlocks =
     resources.some((resource) => resource.type !== "terraform_data") ||
     dataSources.some(
@@ -456,6 +475,7 @@ function collectResources(
 function collectDataSources(
   files: readonly CapsuleSourceFile[],
   allowedDataSources: ExplicitAllowlist,
+  forbidLocalExec = false,
 ): CapsuleDataSourceSummary[] {
   const types = new Set<string>();
   for (const file of files) {
@@ -470,9 +490,11 @@ function collectDataSources(
       // provider data sources use the generic OpenTofu path unless an operator
       // supplied an explicit allowlist.
       allowed:
-        allowedDataSources === undefined
-          ? type !== "external"
-          : allowlistContains(allowedDataSources, type),
+        forbidLocalExec && type.trim().toLowerCase() === "external"
+          ? false
+          : allowedDataSources === undefined
+            ? type !== "external"
+            : allowlistContains(allowedDataSources, type),
     }))
     .sort((a, b) => a.type.localeCompare(b.type));
 }
@@ -480,6 +502,7 @@ function collectDataSources(
 function collectProvisioners(
   files: readonly CapsuleSourceFile[],
   allowedProvisioners: ReadonlySet<string>,
+  forbidLocalExec = false,
 ): CapsuleProvisionerSummary[] {
   const types = new Set<string>();
   for (const file of files) {
@@ -488,7 +511,13 @@ function collectProvisioners(
     }
   }
   return Array.from(types)
-    .map((type) => ({ type, allowed: allowedProvisioners.has(type) }))
+    .map((type) => ({
+      type,
+      allowed:
+        forbidLocalExec && type.trim().toLowerCase() === "local-exec"
+          ? false
+          : allowedProvisioners.has(type),
+    }))
     .sort((a, b) => a.type.localeCompare(b.type));
 }
 

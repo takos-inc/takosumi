@@ -18,38 +18,11 @@ from the hosted-service owner's contract or an authorized Interface.
 A normal Takosumi API key, an S3 access key, and a runtime Interface credential
 are separate authorities and are not interchangeable.
 
-## S3-compatible object access
+## Free-tier launch scope
 
-Base path: `/compat/s3/v1`
+During the free-tier launch, `app.takosumi.com` exposes the control-plane API and OIDC Accounts surface. It does not mount S3-compatible object gateway or OpenAI-compatible AI gateway endpoints.
 
-An S3 client uses an access key issued for the bucket and signs requests with
-AWS Signature Version 4. A normal Takosumi API key is not an S3 secret
-access key.
-
-```text
-endpoint: https://app.takosumi.com/compat/s3/v1
-authentication: AWS SigV4
-```
-
-This path reads and writes objects in an existing bucket. It does not create or
-delete the bucket and does not change provider state. The repository's provider
-graph owns bucket lifecycle.
-
-## OpenAI-compatible AI access
-
-Base path: `/api/v1/ai`
-
-An OpenAI-compatible client uses a bearer credential authorized for the AI
-service or Interface.
-
-```text
-base URL: https://app.takosumi.com/api/v1/ai
-authentication: Bearer
-```
-
-Check the Takosumi catalog and [Pricing](./pricing.md) for model availability,
-limits, and price. This endpoint does not create model resources or provider
-configuration.
+When a hosted deployment exposes data endpoints in the future, they are data paths, not creation APIs: the repository's OpenTofu provider graph always owns resource lifecycle, and endpoint URLs and credentials come from Run outputs or an authorized Interface rather than being guessed.
 
 ## Takosumi API keys
 

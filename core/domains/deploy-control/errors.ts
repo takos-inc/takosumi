@@ -255,6 +255,7 @@ export class RunQuotaExceededError extends OpenTofuControllerError {
       readonly current: number;
       readonly window?: "concurrent" | "day" | "month";
       readonly resource?: "capsules" | "sources" | "connections";
+      readonly scope?: "drafts" | "installed";
       readonly retryAfterSeconds?: number;
     },
   ) {
@@ -264,6 +265,10 @@ export class RunQuotaExceededError extends OpenTofuControllerError {
       current: details.current,
       ...(details.window ? { window: details.window } : {}),
       ...(details.resource ? { resource: details.resource } : {}),
+      ...(details.scope ? { scope: details.scope } : {}),
+      ...(details.retryAfterSeconds !== undefined
+        ? { retryAfterSeconds: details.retryAfterSeconds }
+        : {}),
     });
     this.name = "RunQuotaExceededError";
     this.quotaCode = quotaCode;

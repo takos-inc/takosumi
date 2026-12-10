@@ -1476,6 +1476,9 @@ export class SourcesService {
             files,
             ...(input.modulePath ? { modulePath: input.modulePath } : {}),
             ...(input.policy ? { policy: input.policy } : {}),
+            ...(this.#operatorProviderPolicy?.forbidLocalExec === true
+              ? { forbidLocalExec: true }
+              : {}),
           }),
       );
     const analysis = analysisAttempt.analysis;

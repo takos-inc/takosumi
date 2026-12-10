@@ -37,6 +37,29 @@ export async function runScheduledAccountsPasskeyChallengeRetention(
   }
 }
 
+/** Bounded deletion of expired account sessions (at most 200 per cron tick). */
+export async function runScheduledAccountsSessionRetention(
+  env: AccountsRetentionEnvironment,
+): Promise<{ deleted: number; failures: 0 | 1 }> {
+  const { schemaMode, store } = createScheduledRetentionStore(env);
+  try {
+    if (schemaMode !== "predeployed") await store.initialize();
+    const result = await store.pruneExpiredAccountSessions({
+      now: Date.now(),
+      limit: 200,
+    });
+    return { deleted: result.deleted, failures: 0 };
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: "account_session_retention_failed",
+        errorName: error instanceof Error ? error.name : "unknown",
+      }),
+    );
+    return { deleted: 0, failures: 1 };
+  }
+}
+
 /** Reclaim only expired credential-setup attempts, on the existing cron cadence. */
 export async function runScheduledAccountsConnectionOAuthAttemptRetention(
   env: AccountsRetentionEnvironment,

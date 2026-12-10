@@ -615,6 +615,11 @@ export default function ConnectionsTab(props: {
     readonly started: TakoformV1DirectLoginStartResponse;
     readonly verificationUrl: string;
   } | undefined>(undefined);
+  const [reconnectOAuthFallback, setReconnectOAuthFallback] = createSignal<{
+    readonly connectionId: string;
+    readonly authorizationUrl: string;
+    readonly popupBlocked: boolean;
+  } | undefined>(undefined);
   let reconnectController: AbortController | undefined;
   let reconnectPopup: Window | null = null;
   const closeReconnectPopup = () => {
@@ -639,6 +644,7 @@ export default function ConnectionsTab(props: {
     closeReconnectPopup();
     setReconnectingId(undefined);
     setReconnectDirectLogin(undefined);
+    setReconnectOAuthFallback(undefined);
   };
 
   const runReconnect = async (connection: ProviderConnection) => {
@@ -653,13 +659,13 @@ export default function ConnectionsTab(props: {
     setReconnectingId(connection.id);
     setReconnectNotice(undefined);
     setReconnectDirectLogin(undefined);
+    setReconnectOAuthFallback(undefined);
     setReconnectErrors((prev) => ({ ...prev, [connection.id]: undefined }));
     const name = providerConnectionDisplayName(connection) || providerLabel(connection);
     let openedPopup: Window | null = null;
     try {
       if (helper) {
         const popup = window.open("about:blank", "_blank", "popup,width=640,height=760");
-        if (!popup) throw new Error(t("conn.oauth.retryHint"));
         openedPopup = popup;
         reconnectPopup = popup;
         await connectProviderWithPopup({
@@ -668,6 +674,15 @@ export default function ConnectionsTab(props: {
           reconnectConnectionId: connection.id,
           signal: controller.signal,
           popup,
+          onAuthorizationUrl: (authorizationUrl) => {
+            if (isCurrent() && !controller.signal.aborted) {
+              setReconnectOAuthFallback({
+                connectionId: connection.id,
+                authorizationUrl,
+                popupBlocked: !popup,
+              });
+            }
+          },
         });
       } else if (directLogin) {
         const popup = window.open("about:blank", "_blank", "popup,width=640,height=760");
@@ -756,6 +771,7 @@ export default function ConnectionsTab(props: {
         reconnectController = undefined;
         setReconnectingId(undefined);
         setReconnectDirectLogin(undefined);
+        setReconnectOAuthFallback(undefined);
       }
     }
   };
@@ -872,6 +888,29 @@ export default function ConnectionsTab(props: {
                         </div>
                       </Show>
                       {usageLine(connection())}
+                      <Show when={reconnectOAuthFallback()?.connectionId === id ? reconnectOAuthFallback() : undefined}>
+                        {(pending) => (
+                          <Toast tone="neutral">
+                            <span>
+                              {pending().popupBlocked
+                                ? t("conn.oauth.popupBlockedHint")
+                                : t("conn.oauth.waiting")}
+                            </span>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              href={pending().authorizationUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {t("conn.oauth.openPage")}
+                            </Button>
+                            <Button variant="ghost" size="sm" type="button" onClick={cancelReconnect}>
+                              {t("common.cancel")}
+                            </Button>
+                          </Toast>
+                        )}
+                      </Show>
                       <Show when={reconnectDirectLogin()?.connectionId === id ? reconnectDirectLogin() : undefined}>
                         {(pending) => (
                           <Toast tone="neutral">

@@ -69,6 +69,12 @@ export function SignInPanel() {
     platformContributionsForSlot(platformContributions(), "legal.terms")[0];
   const privacyContribution = () =>
     platformContributionsForSlot(platformContributions(), "legal.privacy")[0];
+  const supportContribution = () =>
+    platformContributionsForSlot(platformContributions(), "legal.support")[0];
+  const termsHref = () => termsContribution()?.href ?? "https://takosumi.com/terms";
+  const privacyHref = () =>
+    privacyContribution()?.href ?? "https://takosumi.com/privacy";
+  const supportHref = () => supportContribution()?.href ?? "/support";
   const [params] = useSearchParams<{
     return?: string;
     return_to?: string;
@@ -318,28 +324,31 @@ export function SignInPanel() {
           </button>
         </div>
       </Show>
-      <Show when={termsContribution() && privacyContribution()}>
-        <p class="sign-in-terms">
-          {/* No hardcoded space between fragments: JA joins without one and
-              the EN values carry their own spacing. */}
-          {t("auth.termsPrefix")}
-          {/*
-            Solid Router intercepts same-origin anchors unless they have a
-            target. `_self` deliberately keeps these documents in the current
-            tab while opting them into the browser's normal navigation path.
-            Keep these as native anchors so keyboard activation remains
-            available even when the legal document is served by the host.
-          */}
-          <a href={termsContribution()?.href} target="_self" class="link">
-            {t("auth.termsOfService")}
-          </a>
-          {t("auth.and")}
-          <a href={privacyContribution()?.href} target="_self" class="link">
-            {t("auth.privacyPolicy")}
-          </a>
-          {t("auth.termsSuffix")}
-        </p>
-      </Show>
+      <p class="sign-in-terms">
+        {/* No hardcoded space between fragments: JA joins without one and
+            the EN values carry their own spacing. */}
+        {t("auth.termsPrefix")}
+        {/*
+          Solid Router intercepts same-origin anchors unless they have a
+          target. `_self` deliberately keeps these documents in the current
+          tab while opting them into the browser's normal navigation path.
+          Keep these as native anchors so keyboard activation remains
+          available even when the legal document is served by the host.
+        */}
+        <a href={termsHref()} target="_self" class="link">
+          {t("auth.termsOfService")}
+        </a>
+        {t("auth.and")}
+        <a href={privacyHref()} target="_self" class="link">
+          {t("auth.privacyPolicy")}
+        </a>
+        {t("auth.termsSuffix")}
+      </p>
+      <p class="sign-in-support">
+        <a href={supportHref()} target="_self" class="link">
+          {t("auth.support")}
+        </a>
+      </p>
     </div>
   );
 }

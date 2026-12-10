@@ -17,36 +17,11 @@ hosted service owner が定義する外部 surface です。Takosumi OSS platfor
 通常の Takosumi API key、S3 access key、runtime Interface credential は別の authority です。
 相互に使い回しません。
 
-## S3 互換オブジェクトアクセス
+## 無料枠ローンチ時の提供範囲
 
-Base path: `/compat/s3/v1`
+`app.takosumi.com` の無料枠ローンチ時点では、管理 API（コントロールプレーン）と OIDC Accounts を提供しています。S3 互換オブジェクトゲートウェイおよび OpenAI 互換 AI ゲートウェイはマウントしていません。
 
-S3 client は、その bucket に対して発行された access key を AWS Signature Version 4 で
-使用します。通常の Takosumi API key は S3 secret access key ではありません。
-
-```text
-endpoint: https://app.takosumi.com/compat/s3/v1
-authentication: AWS SigV4
-```
-
-この path は既存 bucket 内の object を読み書きするためのものです。bucket の create/delete
-や provider state の変更は行いません。bucket lifecycle は repository の provider graph が
-所有します。
-
-## OpenAI 互換 AI アクセス
-
-Base path: `/api/v1/ai`
-
-OpenAI-compatible client は、その AI service / Interface に許可された bearer credential を
-使用します。
-
-```text
-base URL: https://app.takosumi.com/api/v1/ai
-authentication: Bearer
-```
-
-model availability、limits、price は Takosumi catalog と [Pricing](./pricing.md) を確認して
-ください。この endpoint は model resource や provider configuration を作成しません。
+将来、ホスト側がデータプレーンエンドポイントを提供する場合でも、それらは既存インスタンスのデータを扱うための経路であり、バケットやモデル等の作成・削除 API にはなりません。リソースのライフサイクルは常に Git リポジトリの OpenTofu provider graph が所有し、エンドポイント URL と権限は Run の Output または authorized Interface から取得します。
 
 ## Takosumi API キー
 

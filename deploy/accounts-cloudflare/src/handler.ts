@@ -11,6 +11,7 @@ import {
   type AccountsHandler,
   type AccountsJsonWebKey,
   authProviderConfigurationInvalidResponse,
+  type CloudflareRateLimitBinding,
   createAccountsHandler,
   createEphemeralAccountsHandler,
   type ControlPlaneOperations,
@@ -78,11 +79,14 @@ import {
   type FinancialSourceRegistration,
 } from "../../../accounts/service/src/financial-source-contract.ts";
 import { WorkspaceFinancialSourceService } from "../../../core/domains/workspaces/financial-source.ts";
+import { redactedErrorText } from "../../../accounts/service/src/redacted-log.ts";
 
 export interface CloudflareWorkerEnv {
   readonly [name: string]: unknown;
   readonly TAKOSUMI_REQUEST_PHASE_DIAGNOSTICS?: string;
   readonly TAKOSUMI_ACCOUNTS_DB: D1Database;
+  readonly TAKOSUMI_UPSTREAM_OAUTH_RATE_LIMITER?: CloudflareRateLimitBinding;
+  readonly TAKOSUMI_CONTROL_WRITE_RATE_LIMITER?: CloudflareRateLimitBinding;
   /**
    * `predeployed` keeps schema DDL off the request/cold-start path. Operators
    * must run and verify the accounts migration lane before enabling it.
@@ -146,6 +150,7 @@ export interface CloudflareWorkerEnv {
    */
   readonly TAKOSUMI_SCHEDULED_SOURCE_POLL_BATCH?: string;
   readonly TAKOSUMI_ACCOUNTS_PRIVACY_OPERATIONS_TOKEN?: string;
+  readonly TAKOSUMI_DEPLOY_CONTROL_TOKEN?: string;
   readonly TAKOSUMI_ACCOUNTS_PRIVACY_RETENTION_POLICY_REF?: string;
   readonly TAKOSUMI_AI_GATEWAY_DEFAULT_MODEL?: string;
   readonly TAKOSUMI_AI_GATEWAY_PROFILES?: string;
@@ -427,10 +432,10 @@ export function createCloudflareWorker<
           persistence: "d1+r2",
         });
       }
-      // Readiness self-check (operator first-run aid): validate that the
-      // required durable bindings exist and name any that are missing, so a
-      // misconfigured deploy fails loudly here instead of deep in the run
-      // pipeline. Presence-only (no D1/R2/DO I/O), so it stays cheap.
+      // Readiness self-check (operator first-run aid): validate required
+      // durable bindings and run a lightweight `SELECT 1` probe against bound
+      // D1 databases so an unreachable database fails readiness with 503 while
+      // `/healthz` stays fast with zero I/O.
       if (isWorkerReadinessPath(url.pathname)) {
         const check = checkPlatformBindings(
           env as unknown as Record<string, unknown>,
@@ -458,6 +463,41 @@ export function createCloudflareWorker<
           return Response.json(
             { ok: false, missing: check.missing, invalid },
             { status: 503 },
+          );
+        }
+        const failedProbes: string[] = [];
+        for (const [bindingName, candidate] of [
+          ["TAKOSUMI_ACCOUNTS_DB", env.TAKOSUMI_ACCOUNTS_DB],
+          ["TAKOSUMI_CONTROL_DB", env.TAKOSUMI_CONTROL_DB],
+        ] as const) {
+          if (
+            candidate &&
+            typeof candidate === "object" &&
+            typeof (candidate as { prepare?: unknown }).prepare === "function"
+          ) {
+            try {
+              const stmt = (
+                candidate as {
+                  prepare(sql: string): { first(): Promise<unknown> };
+                }
+              ).prepare("SELECT 1");
+              await stmt.first();
+            } catch (probeError) {
+              failedProbes.push(bindingName);
+              console.error(
+                "readiness_d1_probe_failed",
+                JSON.stringify({
+                  binding: bindingName,
+                  error: redactedErrorText(probeError),
+                }),
+              );
+            }
+          }
+        }
+        if (failedProbes.length > 0) {
+          return Response.json(
+            { ok: false, missing: [], invalid: [], failedProbes },
+            { status: 503, headers: { "cache-control": "no-store" } },
           );
         }
         return Response.json({
@@ -530,28 +570,43 @@ export function createCloudflareWorker<
           initializationTiming,
         );
       } catch (error) {
-        const initializationWaitMs =
-          error instanceof AccountsHandlerInitializationTimeoutError
-            ? error.initializationWaitMs
-            : undefined;
+        const isInitTimeout =
+          error instanceof AccountsHandlerInitializationTimeoutError;
+        const requestId = isInitTimeout
+          ? undefined
+          : `req_${crypto.randomUUID().replaceAll("-", "")}`;
+        if (!isInitTimeout) {
+          console.error(
+            "accounts_worker_unhandled_error",
+            JSON.stringify({
+              requestId,
+              method: request.method,
+              path: url.pathname,
+              error: redactedErrorText(error),
+            }),
+          );
+        }
+        const initializationWaitMs = isInitTimeout
+          ? error.initializationWaitMs
+          : undefined;
         return appendAccountsHandlerInitializationTiming(
           Response.json(
-            error instanceof AccountsHandlerInitializationTimeoutError
+            isInitTimeout
               ? {
                   error: "accounts_handler_initialization_unavailable",
                   error_description: "Accounts is temporarily unavailable.",
                 }
               : {
                   error: "worker_configuration_error",
-                  error_description:
-                    error instanceof Error ? error.message : String(error),
+                  error_description: "Internal server error.",
+                  requestId,
                 },
-            error instanceof AccountsHandlerInitializationTimeoutError
+            isInitTimeout
               ? {
                   status: 503,
                   headers: { "cache-control": "no-store", "retry-after": "1" },
                 }
-              : { status: 500 },
+              : { status: 500, headers: { "cache-control": "no-store" } },
           ),
           initializationWaitMs === undefined
             ? initializationTiming
@@ -1371,6 +1426,20 @@ async function buildAccountsHandler<TEnv extends CloudflareWorkerEnv>(
     privacyOperationsToken: optionalString(
       env.TAKOSUMI_ACCOUNTS_PRIVACY_OPERATIONS_TOKEN,
     ),
+    operatorControlToken: optionalString(env.TAKOSUMI_DEPLOY_CONTROL_TOKEN),
+    ...(env.TAKOSUMI_UPSTREAM_OAUTH_RATE_LIMITER ||
+    env.TAKOSUMI_CONTROL_WRITE_RATE_LIMITER
+      ? {
+          rateLimiters: {
+            ...(env.TAKOSUMI_UPSTREAM_OAUTH_RATE_LIMITER
+              ? { upstreamOAuth: env.TAKOSUMI_UPSTREAM_OAUTH_RATE_LIMITER }
+              : {}),
+            ...(env.TAKOSUMI_CONTROL_WRITE_RATE_LIMITER
+              ? { controlWrites: env.TAKOSUMI_CONTROL_WRITE_RATE_LIMITER }
+              : {}),
+          },
+        }
+      : {}),
     privacyRetentionPolicyRef: optionalString(
       env.TAKOSUMI_ACCOUNTS_PRIVACY_RETENTION_POLICY_REF,
     ),
@@ -2022,10 +2091,19 @@ async function withDashboardDocumentCsp(
 ): Promise<Response> {
   const contentType = response.headers.get("content-type") ?? "";
   if (!contentType.toLowerCase().includes("text/html")) return response;
+  const applySecurityHeaders = (headers: Headers, csp: string): void => {
+    headers.set("content-security-policy", csp);
+    headers.set("referrer-policy", "no-referrer");
+    headers.set(
+      "strict-transport-security",
+      "max-age=31536000; includeSubDomains",
+    );
+    headers.set("x-content-type-options", "nosniff");
+    headers.set("x-frame-options", "DENY");
+  };
   if (!isDocsDocumentPath(pathname)) {
     const headers = new Headers(response.headers);
-    headers.set("content-security-policy", DASHBOARD_CSP);
-    headers.set("referrer-policy", "no-referrer");
+    applySecurityHeaders(headers, DASHBOARD_CSP);
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
@@ -2034,11 +2112,10 @@ async function withDashboardDocumentCsp(
   }
   const html = await response.text();
   const headers = new Headers(response.headers);
-  headers.set(
-    "content-security-policy",
+  applySecurityHeaders(
+    headers,
     cspWithInlineScriptHashes(await inlineScriptHashes(html)),
   );
-  headers.set("referrer-policy", "no-referrer");
   return new Response(html, {
     status: response.status,
     statusText: response.statusText,

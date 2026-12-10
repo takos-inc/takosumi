@@ -4,8 +4,9 @@ Takosumi hosted service は、Git repository の OpenTofu module を実行し、
 接続する Takosumi のホスティングサービスです。plan、apply、state、output、監査、利用量、クレジットを
 一つの Workspace で確認できます。
 
-> **Status:** Pre-GA。コードや catalog entry が存在しても、利用可能とは限りません。
-> Dashboard と認証済み Takosumi catalog に表示される `available` が現在の提供状態です。
+> **提供状態:** `app.takosumi.com` は**無料枠ローンチ（Free tier）**として提供中です。
+> カード不要の無料 Run クォータと Takoserver 個人組織の毎月 `$1.50` 無料クレジットを組み合わせて利用できます。
+> 有料プランおよび商用請求は後日提供予定です。Dashboard と認証済み Takosumi catalog に表示される `available` が現在の提供状態です。
 
 ## 最初のインストール
 
@@ -79,21 +80,16 @@ provider や schema が公開されただけでは hosted service は有効に�
 
 ## Takoform と Takoserver
 
-[Takoform](https://takoform.com/) は移植可能な Form 定義と Host API・OpenTofu provider の仕様です。
+[Takoform](https://takoform.com/) は移植可能な Form 定義と Host API・OpenTofu provider（`takos-inc/edge` `1.0.1`・`takos-inc/takoform` `1.0.1`）の仕様です。
 [Takoserver](https://takoserver.com/) は、独立して運用できるクラウド制御基盤・Takoform Host です。
-Takosumi hosted service は公式の Takoform Host 連携を予定していますが、現在の candidate Host は未公開・
-未接続です。公開前の FormRef、schema digest、Host route は production capability として
-広告しません。
+`app.takosumi.com` からは Direct Login を使って Takoserver（`takoform.com/v1`）へカード不要で接続でき、個人組織の毎月 `$1.50` 無料クレジットですぐにアプリを試せます。
 
-公開後も Takoform は hidden runner mode にはなりません。hosted service の既定接続は通常の
-ProviderConnection / ProviderBinding を使い、利用者は自分の互換 Host 接続へ差し替えられます。
+Takoform は hidden runner mode にはなりません。hosted service の既定接続も通常の
+ProviderConnection / ProviderBinding を使い、利用者は自分の互換 Host 接続や外部クラウド接続（Cloudflare、AWS、Google Cloud、GitHub 等）へ差し替えられます。
 
 ## データエンドポイント
 
-既存サービスのデータを扱うため、Takosumi hosted service は S3-compatible object access と
-OpenAI-compatible AI access を提供できます。これらは作成 API ではありません。service の
-lifecycle は repository の provider graph が管理し、endpoint と権限は Output / Interface
-から取得します。
+`app.takosumi.com` の無料枠ローンチ時点では、管理画面・Accounts・OpenTofu Runner のコントロールプレーンを提供しており、S3 互換オブジェクトゲートウェイや OpenAI 互換 AI ゲートウェイはマウントしていません。service の lifecycle は常に repository の provider graph が管理し、アプリやリソースの endpoint と権限は Run の Output または authorized Interface から取得します。
 
 - [リソースとプロバイダー](./resources.md)
 - [データエンドポイント](./endpoints.md)

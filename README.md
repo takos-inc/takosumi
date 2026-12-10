@@ -26,7 +26,7 @@ Takosumi は、Git に置いた OpenTofu / Terraform のソフトウェアを、
 ## 始め方
 
 - **公式ホスティングで使う** — [app.takosumi.com](https://app.takosumi.com/) にサインインします。
-  公式ホスティング（Takosumi hosted service）は正式提供前（Pre-GA）です。手順、料金、提供状況、
+  公式ホスティング（Takosumi hosted service）はカード不要の無料枠ローンチとして提供中です。手順、料金、提供状況、
   サポートは[公式ホスティングのドキュメント](https://app.takosumi.com/docs/)にあります。
 - **手元で追加からデプロイまで試す** — [クイックスタート](docs/getting-started/quickstart.md)
   に従い、Linux 上で Docker と Bun を使って dashboard、サインイン、データベース、runner を
@@ -53,7 +53,7 @@ module に、Takosumi 向けの情報を添えられます。manifest は module
 実行の権限は DB が持つ `InstallConfig`、Plan、Run にあります
 （[Repository manifest](docs/reference/repository-manifest.md)）。
 
-Takoform は `registry.terraform.io/tako0614/takoform` からインストールする、ほかと同じ
+Takoform は `registry.opentofu.org/takos-inc/edge` および `registry.opentofu.org/takos-inc/takoform` からインストールする、ほかと同じ
 provider です。Takoform の Form 定義や、Form をホストして実体化するサービスは、この
 リポジトリの所有物ではありません。過去の試作にあった `/v1/resources`、Resource Shape、
 Form Host、TargetPool、SpacePolicy の API と画面は、現在のソフトウェアの機能ではありません。

@@ -17,8 +17,19 @@ Takoserver（`takoform.com/v1`）個人組織の毎月 `$1.50` 無料クレジ�
 | Free | `$0` | `app.takosumi.com` 無料 Run クォータ ＋ Takoserver 個人組織 `$1.50/月` 無料クレジット | 不要 | 提供中 |
 | 有料プラン | 後日案内 | 拡張クォータ・有料残高・top-up | 必要（開始後） | 後日提供予定 |
 
-- `app.takosumi.com` では無料枠の公平利用のため、同時実行数・直近24時間・直近30日間の Run 上限、実行時間上限、およびアプリ／取得元／接続の無料枠上限を設定しています。現在の使用状況はダッシュボードの **アカウント → 利用状況** で確認できます。
-- Takoserver（`takoform.com/v1`）は個人組織に毎月 `$1.50` 相当の期限付き無料クレジットを付与します（翌月 UTC 1 日 00:00 に失効・リセット）。対応 OpenTofu / Terraform Provider は `takos-inc/edge` `1.0.0` および `takos-inc/takoform` `1.0.0` です。
+- `app.takosumi.com` の無料枠クォータ（1アカウントあたり）は以下の通りです。現在の使用状況はダッシュボードの **アカウント → 料金と利用量**（および **アカウント → プロフィール**）で確認できます。
+
+| 項目 | 無料枠上限 |
+| --- | ---: |
+| 同時実行 Run 数 | `1` |
+| 直近 24 時間の Run 数 | `30` |
+| 直近 30 日間の Run 数 | `200` |
+| 1 回の Run 最大実行時間 | `10 分` |
+| インストール済みアプリ数 | `5` |
+| ソース（リポジトリ）数 | `10` |
+| プロバイダー接続数 | `5` |
+
+- Takoserver（`takoform.com/v1`）は個人組織に毎月 `$1.50` 相当の期限付き無料クレジットを付与します（翌月 UTC 1 日 00:00 に失効・リセット）。対応 OpenTofu / Terraform Provider は `takos-inc/edge` `1.0.1` および `takos-inc/takoform` `1.0.1` です。
 
 ## Account, Workspace and balance
 
@@ -48,12 +59,11 @@ Container は実行経路が変わっても同じ単価とし、Cloudflare Conta
 | --- | --- | ---: |
 | CPU | vCPU-second | `$0.000060` |
 | Memory | GiB-second | `$0.0000075` |
-| Egress | GB | `$0.15` |
+| Egress | GB | `$0.075` |
 | Image storage | GB-month | `$0.045` |
 
 CPU と memory は [Cloudflare Containers pricing](https://developers.cloudflare.com/containers/platform/pricing/)
-の従量単価を基準にします。egress は全地域で共通とし、同ページの最も高い地域単価
-`$0.05 / GB` を基準にします。image storage は
+の従量単価を基準にします。egress は全地域で共通とし、基準原価 `$0.025 / GB` の 3 倍（`$0.075 / GB`）です。image storage は
 [R2 Standard storage pricing](https://developers.cloudflare.com/r2/pricing/) の
 `$0.015 / GB-month` を基準にします。disk は今回の追加 meter に含めません。
 Container を通る Worker などの利用は、対応する有効な meter が別途適用されます。
@@ -91,10 +101,9 @@ cent へ切り上げます。税額と支払い総額は Checkout と請求書�
 
 ## App addresses
 
-ローンチの Hosted アプリは `<name>.app.takos.jp` を使う方針です。名前は両製品で
-共通の一意な名前として予約し、Takoserver が一つの dispatch と wildcard TLS を
-所有します。現在は staging で検証中であり、本番の route 切り替えは未実施です。
-Hosted の custom domain はローンチ後の対象です。セルフホストで使う
+Takoserver 上にデプロイした Hosted アプリには、Takoserver が管理する HTTPS エンドポイントが割り当てられ、
+Run の Output およびアプリの「開く」ボタンから確認できます。
+Hosted 環境の CustomDomain は無料枠ローンチ後の提供予定です。セルフホストで使う
 CustomDomain の選択肢は維持します。
 
 ## Bring your own provider

@@ -106,7 +106,7 @@ export async function requireAccountSession(input: {
     return { ok: false, response: bearerChallenge("invalid_session") };
   }
   const account = await input.store.findAccount(session.subject);
-  if (!account) {
+  if (!account || account.disabledAt !== undefined) {
     await input.store.deleteAccountSession(sessionId);
     return { ok: false, response: bearerChallenge("invalid_session") };
   }
@@ -214,9 +214,13 @@ export async function rotateAccountSession(input: {
   if (input.hostedPolicy && [input.authenticationTime,input.freshlyAuthenticatedAt].some((value)=>value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > Math.floor(input.now/1000)+60))) {
     throw new TypeError("hosted authentication times must be verified integer timestamps");
   }
+  const directAccount = await input.store.findAccount(input.subject);
+  if (directAccount?.disabledAt !== undefined) {
+    throw new Error("account authentication is suspended");
+  }
   if (input.hostedPolicy) {
     const account = await input.store.findCanonicalAccount?.(input.subject);
-    if (!account || account.subject !== input.subject || await input.store.isAccountAuthenticationFenced?.(input.subject)) throw new Error("hosted account authentication is unavailable");
+    if (!account || account.subject !== input.subject || account.disabledAt !== undefined || await input.store.isAccountAuthenticationFenced?.(input.subject)) throw new Error("hosted account authentication is unavailable");
   }
   const identityGeneration = input.hostedPolicy
     ? await input.store.getAccountAuthenticationGeneration?.(input.subject)
@@ -518,12 +522,13 @@ export async function requireAccountsBearer(input: AccountsBearerInput): Promise
         ? resolved.sessionAccount
         : await input.store.findAccount(sessionRecord.subject);
       assertActive?.();
-      let current = Boolean(account) && sessionRecord.policy !== "hosted" &&
+      const accountActive = Boolean(account) && account?.disabledAt === undefined;
+      let current = accountActive && sessionRecord.policy !== "hosted" &&
         (resolved?.sessionAuthenticationGeneration === undefined
           ? await ordinarySessionGenerationIsCurrent(input.store, sessionRecord)
           : authenticationGenerationMatchesSnapshot(resolved.sessionAuthenticationGeneration, sessionRecord.identityGeneration));
       assertActive?.();
-      if (account && sessionRecord.policy === "hosted" &&
+      if (accountActive && sessionRecord.policy === "hosted" &&
         await hostedSessionIsCurrent(input.store, sessionRecord, now, assertActive)) {
         assertActive?.();
         if (input.store.touchHostedAccountSession) {
@@ -533,7 +538,7 @@ export async function requireAccountsBearer(input: AccountsBearerInput): Promise
       }
       if (current) {
         sessionSubject = sessionRecord.subject;
-      } else if (!account || sessionRecord.policy === "hosted") {
+      } else if (!accountActive || sessionRecord.policy === "hosted") {
         assertActive?.();
         await input.store.deleteAccountSession(token);
         assertActive?.();
@@ -580,6 +585,11 @@ export async function requireAccountsBearer(input: AccountsBearerInput): Promise
 
   if (oauthAccessTokenCandidate) {
     const { record, takosumiSubject } = oauthAccessTokenCandidate;
+    const oauthAccount = await input.store.findAccount(takosumiSubject);
+    assertActive?.();
+    if (oauthAccount?.disabledAt !== undefined) {
+      return { ok: false, response: bearerChallenge("invalid_token") };
+    }
     if (!oauthAccessTokenHasScope(record.scope, input.scope)) {
       return {
         ok: false,
@@ -651,7 +661,7 @@ async function requireSharedAccountsPat(input: AccountsBearerInput): Promise<Acc
       store.isAccountAuthenticationFenced(record.subject),
     ]);
     assertActive?.();
-    if (account?.subject !== record.subject || fenced !== false ||
+    if (account?.subject !== record.subject || account.disabledAt !== undefined || fenced !== false ||
       !personalAccessTokenIsActive(record, Date.now())) {
       return { ok: false, response: bearerChallenge("invalid_token") };
     }
@@ -672,6 +682,11 @@ async function authorizePersonalAccessToken(
   now: number,
 ): Promise<AccountsBearerDecision> {
   const assertActive = input.assertActive;
+  const account = await input.store.findAccount(record.subject);
+  assertActive?.();
+  if (account?.disabledAt !== undefined) {
+    return { ok: false, response: bearerChallenge("invalid_token") };
+  }
   if (!personalAccessTokenHasScope(record.scopes, input.scope)) {
     return {
       ok: false,

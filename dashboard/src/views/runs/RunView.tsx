@@ -1520,7 +1520,7 @@ function Inner(props: { readonly session: SessionRecord }) {
         return {
           kind: "error",
           text: t("run.summary.failed", { operation: operationLabel(r.type) }),
-          sub: runFailureHint(r.errorCode),
+          sub: runFailureHint(r.errorCode, diagnosticRows()),
         };
       }
       return {
@@ -1626,7 +1626,7 @@ function Inner(props: { readonly session: SessionRecord }) {
           }
           const inst = capsuleLatest();
           const healthyRunning = runFailureShowsHealthyStillRunning(r, inst);
-          const failureHint = runFailureHint(r.errorCode);
+          const failureHint = runFailureHint(r.errorCode, diagnosticRows());
           return {
             kind: "error",
             text: t("run.summary.failed", {
@@ -1664,7 +1664,7 @@ function Inner(props: { readonly session: SessionRecord }) {
         return {
           kind: "error",
           text: t("run.summary.failed", { operation: operationLabel(r.type) }),
-          sub: runFailureHint(r.errorCode),
+          sub: runFailureHint(r.errorCode, diagnosticRows()),
         };
       }
       return { kind: "progress", text: t(runningKey) };

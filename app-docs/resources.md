@@ -9,9 +9,9 @@ Takosumi hosted service で使う cloud resource は、Git repository の OpenTo
 module の `required_providers` が選択の正本 (正とする情報) です。例えば次の経路を同じ Workspace で
 利用できます。
 
-- 自分の Cloudflare、AWS、その他の cloud account
+- 自分の Cloudflare、AWS、Google Cloud、GitHub その他の cloud account
 - self-host または third-party provider endpoint
-- 公開後の Takosumi hosted service Takoform Host
+- Takoserver（`takoform.com/v1`、対応 provider `takos-inc/edge` `1.0.1`・`takos-inc/takoform` `1.0.1`）
 
 Takosumi hosted service は provider 名から account、region、secret、価格を推測しません。
 Connection を作り、module の provider requirement へ Binding します。credential は Run の
@@ -60,10 +60,7 @@ document に入れません。表示された endpoint を利用し、hostname �
 
 ## Takoform の提供状態
 
-Takoform は portable contract と OpenTofu/Terraform provider を所有します。Takosumi hosted service
-は official Host を提供する予定ですが、未公開 candidate を catalog に available として
-出しません。公開済みの exact contract、production adapter、billing/recovery、staging
-evidence がそろった後にだけ利用可能になります。
+Takoform は portable contract と OpenTofu/Terraform provider（`takos-inc/edge` `1.0.1`・`takos-inc/takoform` `1.0.1`）を所有します。`app.takosumi.com` の無料枠ローンチでは Takoserver（`takoform.com/v1`）を Direct Login で接続できます。未公開 candidate Form は catalog に available として出さず、公開済みの exact contract、production adapter、staging evidence がそろった後にだけ利用可能になります。
 
 VM のような未対応 compute family は、対応済みと推測しません。現在の truth は hard-coded
 resource list ではなく認証済み catalog です。

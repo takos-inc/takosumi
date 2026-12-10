@@ -608,6 +608,8 @@ export class HostedIdentityRecords implements HostedIdentityStore {
   async isAccountAuthenticationFenced(
     subject: TakosumiSubject,
   ): Promise<boolean> {
+    const account = await this.accounts.findAccount(subject);
+    if (account?.disabledAt !== undefined) return true;
     const lock = await this.repository.get<{ operationId: string }>(
       "identity_merge_locks",
       subject,

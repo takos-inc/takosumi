@@ -109,6 +109,13 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_OPERATOR_CONTROL_MCP_ENABLED?: string;
   /** Optional host-code proof for custom Interface OAuth2 resources. */
   readonly TAKOSUMI_INTERFACE_OAUTH2_RESOURCE_AUTHORIZER?: import("../../core/domains/interfaces/mod.ts").InterfaceOAuth2ResourceAuthorizer;
+  /** Optional Cloudflare Rate Limiting bindings for upstream OAuth and deploy-control write endpoints. */
+  readonly TAKOSUMI_UPSTREAM_OAUTH_RATE_LIMITER?: {
+    limit(options: { key: string }): Promise<{ success: boolean }>;
+  };
+  readonly TAKOSUMI_CONTROL_WRITE_RATE_LIMITER?: {
+    limit(options: { key: string }): Promise<{ success: boolean }>;
+  };
   readonly TAKOSUMI_ENVIRONMENT?: string;
   /**
    * Explicit hosted-staging policy opt-in for OpenTofu local-exec
@@ -249,6 +256,12 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
    * Runner across all plans, applies, destroys, and compatibility checks.
    */
   readonly TAKOSUMI_PROVIDER_MIRROR_ONLY?: string;
+  /**
+   * Set to `1` (or `true`) to enforce a deployment-wide hard ceiling forbidding
+   * `local-exec` provisioners and `external` data sources across workspace
+   * policy mutations, compatibility checks, and OpenTofu plan/apply execution.
+   */
+  readonly TAKOSUMI_FORBID_LOCAL_EXEC?: string;
   /** Optional operator-configured free-tier container Run quotas (unset = unlimited). */
   readonly TAKOSUMI_RUN_QUOTA_MAX_CONCURRENT?: string;
   readonly TAKOSUMI_RUN_QUOTA_MAX_PER_DAY?: string;

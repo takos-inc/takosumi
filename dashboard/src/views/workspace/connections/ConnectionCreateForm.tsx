@@ -327,6 +327,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   });
   const [oauthBusy, setOauthBusy] = createSignal(false);
   const [oauthFailure, setOauthFailure] = createSignal(false);
+  const [oauthAuthorizationUrl, setOauthAuthorizationUrl] = createSignal<
+    string | undefined
+  >(undefined);
+  const [oauthPopupBlocked, setOauthPopupBlocked] = createSignal(false);
   const [directLoginBusy, setDirectLoginBusy] = createSignal(false);
   const [directLoginEndpoint, setDirectLoginEndpoint] = createSignal("");
   const [directLoginPending, setDirectLoginPending] = createSignal<
@@ -358,6 +362,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     oauthController?.abort(); oauthController = undefined;
     oauthPopup?.close(); oauthPopup = null;
     setOauthBusy(false);
+    setOauthAuthorizationUrl(undefined);
+    setOauthPopupBlocked(false);
   };
   const cancelDirectLogin = () => {
     directLoginController?.abort();
@@ -423,14 +429,19 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     const helper = oauthHelper();
     if (!helper || oauthBusy() || !scopeReady()) return;
     const popup = window.open("about:blank", "_blank", "popup,width=600,height=760");
-    if (!popup) { setOauthFailure(true); return; }
     cancelOAuth(); oauthPopup = popup;
+    setOauthPopupBlocked(!popup);
     const controller = new AbortController(); oauthController = controller;
     const targetWorkspace = workspaceId();
     setOauthBusy(true); setOauthFailure(false);
     try {
       const connection = await connectProviderWithPopup({ helper, workspaceId: targetWorkspace,
         displayName: displayName().trim() || undefined, signal: controller.signal, popup,
+        onAuthorizationUrl: (url) => {
+          if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+            setOauthAuthorizationUrl(url);
+          }
+        },
         scopeHints: { providerSettings: Object.fromEntries(oauthSetupFields().flatMap((field) =>
           values()[field.envName]?.trim() ? [[field.key, values()[field.envName]!.trim()]] : [])) } });
       if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) return;
@@ -809,7 +820,25 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               </Button>
               <Show when={oauthBusy()}><Button type="button" variant="ghost" onClick={cancelOAuth}>{t("common.cancel")}</Button></Show>
             </div>
-            <Show when={oauthBusy()}><p role="status">{t("conn.oauth.waiting")}</p></Show>
+            <Show when={oauthBusy()}>
+              <div class="wc-direct-login-pending" role="status">
+                <p>{oauthPopupBlocked() ? t("conn.oauth.popupBlockedHint") : t("conn.oauth.waiting")}</p>
+                <Show when={oauthAuthorizationUrl()}>
+                  {(safeHref) => (
+                    <div class="wc-form-actions">
+                      <Button
+                        variant="secondary"
+                        href={safeHref()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t("conn.oauth.openPage")}
+                      </Button>
+                    </div>
+                  )}
+                </Show>
+              </div>
+            </Show>
             <Show when={oauthFailure()}><Toast tone="error">{t("conn.oauth.retryHint")}</Toast></Show>
             <Button type="button" variant="ghost" onClick={() => setManualCredentials((value) => !value)} aria-expanded={manualCredentials()}>{t("conn.oauth.manual")}</Button>
           </Show>

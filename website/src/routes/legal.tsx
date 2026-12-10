@@ -45,7 +45,7 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
                 <h2>1. 取得する情報</h2>
                 <ul>
                   <li>
-                    <strong>アカウント情報:</strong> Google OAuth 等の外部認証プロバイダまたはパスキーによるサインイン時に取得する識別子、メールアドレス、表示名。
+                    <strong>アカウント情報:</strong> Google OAuth 等の外部認証プロバイダによるサインイン時に取得する識別子、メールアドレス、表示名。
                   </li>
                   <li>
                     <strong>接続・設定情報:</strong> 利用者が登録したプロバイダ接続（暗号化保管される認証情報）、アプリ設定、実行ログ・実行履歴。
@@ -86,7 +86,7 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
                 <p>
                   This Privacy Policy governs the official Takosumi deployment (<code>app.takosumi.com</code> and{" "}
                   <code>takosumi.com</code>) operated by Takos Inc. We collect authentication identity data (such as
-                  Google sign-in or passkey credentials), encrypted provider connection settings, and run audit/quota
+                  Google sign-in identity claims), encrypted provider connection settings, and run audit/quota
                   records solely to operate the service and enforce free-tier quotas. No credit card or payment details
                   are collected during the free-tier launch. To request account deletion or ask privacy questions, contact{" "}
                   <a href="mailto:support@takos.jp">support@takos.jp</a>.

@@ -45,6 +45,7 @@ type AllowedCredentialRecipes = readonly AllowedCredentialRecipe[];
 export const TAKOSUMI_ALLOWED_PROVIDERS_ENV = "TAKOSUMI_ALLOWED_PROVIDERS";
 export const TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV =
   "TAKOSUMI_PROVIDER_MIRROR_ONLY";
+export const TAKOSUMI_FORBID_LOCAL_EXEC_ENV = "TAKOSUMI_FORBID_LOCAL_EXEC";
 
 /**
  * Operator-configured deployment-wide provider ceiling.
@@ -52,15 +53,69 @@ export const TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV =
  * Unset in OSS/self-host deployments (unrestricted default). When configured
  * on an open-signup deployment, narrows every Workspace/InstallConfig/Runner
  * policy before compatibility evaluation, planning, and Runner execution so
- * unapproved third-party provider binaries can never be executed or fetched.
+ * unapproved third-party provider binaries and local command execution
+ * (`local-exec` provisioners / `external` data sources) can never be executed.
  */
 export interface OperatorProviderPolicyCeiling {
   readonly allowedProviders?: readonly string[];
   readonly requireMirror?: boolean;
+  readonly forbidLocalExec?: boolean;
 }
 
 const PROVIDER_TOKEN_RE =
   /^(?:[a-z0-9][a-z0-9.-]*\/)?[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9_-]*$/iu;
+
+function isForbiddenLocalExecProvisioner(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return normalized === "local-exec" || normalized === "*";
+}
+
+function isForbiddenExternalDataSource(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return normalized === "external" || normalized === "*";
+}
+
+/**
+ * Returns true when a Workspace/InstallConfig policy attempts to permit
+ * `local-exec` provisioners or `external` data sources (or wildcard `*` on
+ * either list).
+ */
+export function policyContainsForbiddenLocalExec(
+  policy: PolicyConfig | undefined,
+): boolean {
+  if (!policy || typeof policy !== "object") return false;
+  if (
+    Array.isArray(policy.allowedProvisionerTypes) &&
+    policy.allowedProvisionerTypes.some(
+      (entry) =>
+        typeof entry === "string" && isForbiddenLocalExecProvisioner(entry),
+    )
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(policy.allowedDataSourceTypes) &&
+    policy.allowedDataSourceTypes.some(
+      (entry) =>
+        typeof entry === "string" && isForbiddenExternalDataSource(entry),
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function parseOptionalBooleanEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  name: string,
+): boolean | undefined {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "1" || normalized === "true") return true;
+  if (normalized === "0" || normalized === "false") return false;
+  throw new TypeError(`${name} must be 1, 0, true, or false`);
+}
 
 export function operatorProviderPolicyCeilingFromEnv(
   env: Readonly<Record<string, string | undefined>>,
@@ -93,27 +148,26 @@ export function operatorProviderPolicyCeilingFromEnv(
     allowedProviders = Array.from(new Set(normalized)).sort();
   }
 
-  const rawMirrorOnly = env[TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV];
-  let requireMirror: boolean | undefined;
-  if (rawMirrorOnly !== undefined && rawMirrorOnly.trim() !== "") {
-    const normalized = rawMirrorOnly.trim().toLowerCase();
-    if (normalized === "1" || normalized === "true") {
-      requireMirror = true;
-    } else if (normalized === "0" || normalized === "false") {
-      requireMirror = false;
-    } else {
-      throw new TypeError(
-        `${TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV} must be 1, 0, true, or false`,
-      );
-    }
-  }
+  const requireMirror = parseOptionalBooleanEnv(
+    env,
+    TAKOSUMI_PROVIDER_MIRROR_ONLY_ENV,
+  );
+  const forbidLocalExec = parseOptionalBooleanEnv(
+    env,
+    TAKOSUMI_FORBID_LOCAL_EXEC_ENV,
+  );
 
-  if (allowedProviders === undefined && requireMirror !== true) {
+  if (
+    allowedProviders === undefined &&
+    requireMirror !== true &&
+    forbidLocalExec !== true
+  ) {
     return undefined;
   }
   return {
     ...(allowedProviders !== undefined ? { allowedProviders } : {}),
     ...(requireMirror === true ? { requireMirror: true } : {}),
+    ...(forbidLocalExec === true ? { forbidLocalExec: true } : {}),
   };
 }
 
@@ -153,10 +207,28 @@ export function applyOperatorProviderPolicyCeiling(
     ceiling.requireMirror === true
       ? { requireMirror: true }
       : policy?.providerInstallation;
+  const allowedProvisionerTypes =
+    ceiling.forbidLocalExec === true &&
+    policy?.allowedProvisionerTypes !== undefined
+      ? policy.allowedProvisionerTypes.filter(
+          (entry) => !isForbiddenLocalExecProvisioner(entry),
+        )
+      : policy?.allowedProvisionerTypes;
+  const allowedDataSourceTypes =
+    ceiling.forbidLocalExec === true &&
+    policy?.allowedDataSourceTypes !== undefined
+      ? policy.allowedDataSourceTypes.filter(
+          (entry) => !isForbiddenExternalDataSource(entry),
+        )
+      : policy?.allowedDataSourceTypes;
   return {
     ...(policy ?? {}),
     ...(allowedProviders !== undefined ? { allowedProviders } : {}),
     ...(providerInstallation !== undefined ? { providerInstallation } : {}),
+    ...(allowedProvisionerTypes !== undefined
+      ? { allowedProvisionerTypes }
+      : {}),
+    ...(allowedDataSourceTypes !== undefined ? { allowedDataSourceTypes } : {}),
   };
 }
 
@@ -592,17 +664,30 @@ export function evaluateConfiguredProviderAllowlist(
 export function evaluateCompatibilityReportAgainstPolicy(
   report: CapsuleCompatibilityReport,
   policy: PolicyConfig | undefined,
+  ceiling?: OperatorProviderPolicyCeiling,
 ): { readonly runnable: boolean; readonly reasons: readonly string[] } {
+  const effectivePolicy = ceiling
+    ? applyOperatorProviderPolicyCeiling(policy, ceiling)
+    : policy;
+  const forbidLocalExec = ceiling?.forbidLocalExec === true;
   const reasons: string[] = [];
-  const providerReasons = compatibilityProviderPolicyReasons(report, policy);
-  const resourceReasons = compatibilityResourcePolicyReasons(report, policy);
+  const providerReasons = compatibilityProviderPolicyReasons(
+    report,
+    effectivePolicy,
+  );
+  const resourceReasons = compatibilityResourcePolicyReasons(
+    report,
+    effectivePolicy,
+  );
   const dataSourceReasons = compatibilityDataSourcePolicyReasons(
     report,
-    policy,
+    effectivePolicy,
+    forbidLocalExec,
   );
   const provisionerReasons = compatibilityProvisionerPolicyReasons(
     report,
-    policy,
+    effectivePolicy,
+    forbidLocalExec,
   );
   reasons.push(
     ...providerReasons,
@@ -656,8 +741,13 @@ export function evaluateCompatibilityReportAgainstPolicy(
 export function assertCompatibilityReportRunnable(
   report: CapsuleCompatibilityReport,
   policy?: PolicyConfig,
+  ceiling?: OperatorProviderPolicyCeiling,
 ): void {
-  const evaluation = evaluateCompatibilityReportAgainstPolicy(report, policy);
+  const evaluation = evaluateCompatibilityReportAgainstPolicy(
+    report,
+    policy,
+    ceiling,
+  );
   if (evaluation.runnable) {
     return;
   }
@@ -710,30 +800,40 @@ function compatibilityResourcePolicyReasons(
 function compatibilityDataSourcePolicyReasons(
   report: CapsuleCompatibilityReport,
   policy: PolicyConfig | undefined,
+  forbidLocalExec = false,
 ): readonly string[] {
   const allowed = policy?.allowedDataSourceTypes;
   const denied = report.dataSources.filter((dataSource) => {
+    if (forbidLocalExec && isForbiddenExternalDataSource(dataSource.type)) {
+      return true;
+    }
     if (allowed === undefined) return !dataSource.allowed;
     return !allowed.includes(dataSource.type);
   });
-  return denied.map(
-    (dataSource) =>
-      `capsule data source ${dataSource.type} is not allowed by Workspace/InstallConfig policy`,
+  return denied.map((dataSource) =>
+    forbidLocalExec && isForbiddenExternalDataSource(dataSource.type)
+      ? `capsule data source ${dataSource.type} is forbidden by deployment policy`
+      : `capsule data source ${dataSource.type} is not allowed by Workspace/InstallConfig policy`,
   );
 }
 
 function compatibilityProvisionerPolicyReasons(
   report: CapsuleCompatibilityReport,
   policy: PolicyConfig | undefined,
+  forbidLocalExec = false,
 ): readonly string[] {
   const allowed = policy?.allowedProvisionerTypes;
   const denied = report.provisioners.filter((provisioner) => {
+    if (forbidLocalExec && isForbiddenLocalExecProvisioner(provisioner.type)) {
+      return true;
+    }
     if (allowed === undefined) return !provisioner.allowed;
     return !allowed.includes(provisioner.type);
   });
-  return denied.map(
-    (provisioner) =>
-      `capsule provisioner ${provisioner.type} is not allowed by Workspace/InstallConfig policy`,
+  return denied.map((provisioner) =>
+    forbidLocalExec && isForbiddenLocalExecProvisioner(provisioner.type)
+      ? `capsule provisioner ${provisioner.type} is forbidden by deployment policy`
+      : `capsule provisioner ${provisioner.type} is not allowed by Workspace/InstallConfig policy`,
   );
 }
 

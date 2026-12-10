@@ -2209,6 +2209,9 @@ export class RunEngine {
       store: deps.store,
       sourcesService: deps.sourcesService,
       policyForCapsule: (capsule) => this.#policyForCapsule(capsule),
+      ...(this.#operatorProviderPolicy
+        ? { operatorProviderPolicy: this.#operatorProviderPolicy }
+        : {}),
       now: deps.now,
     });
     this.#hasVerifiedAccountScope = deps.hasVerifiedAccountScope;
@@ -3325,6 +3328,7 @@ export class RunEngine {
     const compatibilityPolicy = evaluateCompatibilityReportAgainstPolicy(
       input.compatibilityReport,
       policy,
+      this.#operatorProviderPolicy,
     );
     if (!compatibilityPolicy.runnable) {
       throw new OpenTofuControllerError(
@@ -4061,7 +4065,11 @@ export class RunEngine {
       );
     }
     reasons.push(
-      ...evaluateCompatibilityReportAgainstPolicy(report, input.policy).reasons,
+      ...evaluateCompatibilityReportAgainstPolicy(
+        report,
+        input.policy,
+        this.#operatorProviderPolicy,
+      ).reasons,
     );
     return { reasons, audit };
   }
@@ -9633,12 +9641,13 @@ export class RunEngine {
       this.#store.getWorkspace(capsule.workspaceId),
       this.#store.getInstallConfig(capsule.installConfigId),
     ]);
-    const effectiveProfile = runnerProfile
-      ? applyOperatorAllowedProvidersToProfile(
-          runnerProfile,
-          this.#operatorProviderPolicy,
-        )
+    const baseProfile = runnerProfile
+      ? (this.#runnerProfilesById.get(runnerProfile.id) ?? runnerProfile)
       : undefined;
+    // Mirror-only installation is decided by explicit TAKOSUMI_PROVIDER_MIRROR_ONLY
+    // or the un-narrowed base RunnerProfile definition, NOT merely because
+    // TAKOSUMI_ALLOWED_PROVIDERS restricts registry providers (e.g. AWS/GCP/GitHub
+    // may be operator-allowed from the registry without being baked into the mirror).
     return withDefaultProviderSupplyChainPolicy(
       applyOperatorProviderPolicyCeiling(
         effectiveProviderPolicy(workspace?.policy, installConfig?.policy),
@@ -9647,7 +9656,7 @@ export class RunEngine {
       {
         providerInstallationRequireMirror:
           this.#operatorProviderPolicy?.requireMirror === true ||
-          defaultProviderMirrorRequiredForProfile(effectiveProfile),
+          defaultProviderMirrorRequiredForProfile(baseProfile),
       },
     );
   }

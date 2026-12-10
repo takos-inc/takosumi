@@ -1,25 +1,18 @@
 # Takosumi hosted service SLA
 
-このページは Takosumi hosted service の可用性目標とインシデント時の公開方針です。
-一般公開ゲートを開くまでは GA 後の運用目標として扱い、ゲートを開いた時点から
-`sla://takosumi-cloud/official-sla-v1` を適用します。
-この技術識別子は互換性のため変更しません。
+> **無料枠ローンチ（AS-IS 提供）:** 現在の無料枠ローンチ期間中、`app.takosumi.com` は現状有姿（AS-IS）で提供され、稼働保証（SLA）は適用されません。以下の数値は将来の GA（有料プラン提供開始）に向けた運用目標であり、GA 開始時点から `sla://takosumi-cloud/official-sla-v1` を適用します。この技術識別子は互換性のため変更しません。
 
-## 月間可用性目標
+## 月間可用性目標（将来の GA 目標）
 
 | 対象 | 目標 |
 | --- | ---: |
 | Control plane API、サインイン、Dashboard、Run受付・参照 | 99.9% |
 | Stable として提供する公式 hosted capacity | 99.9% |
-| AI Gateway（upstream modelを除く） | 99.5% |
 
 可用性は UTC の暦月単位で測定します。Takosumi hosted service が原因の5xxと、
 5分間隔のproduction synthetic probe失敗を対象にします。顧客コードのエラー、
 4xx、顧客が設定した上限、spend guard、AUPに基づく停止、外部providerの障害は
 Takosumi hosted service の停止時間に含めません。
-
-AI Gatewayの目標はTakosumi hosted service のgateway部分に適用し、選択したAI modelや
-upstream APIそのものの可用性は含みません。
 
 ## 計画メンテナンス
 

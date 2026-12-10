@@ -125,12 +125,42 @@ export interface PrivacyRequestRecord {
   updatedAt: number;
 }
 
+export interface AccountSuspensionInput {
+  readonly subject: TakosumiSubject;
+  readonly disabledAt?: number;
+  readonly reason?: string;
+  readonly now: number;
+}
+
+export interface AccountSuspensionResult {
+  readonly account: TakosumiAccountRecord;
+  readonly revokedSessions: number;
+  readonly revokedPersonalAccessTokens: number;
+}
+
+export interface ExpiredAccountSessionSweepInput {
+  readonly now: number;
+  readonly limit?: number;
+}
+
+export interface ExpiredAccountSessionSweepResult {
+  readonly deleted: number;
+}
+
 export interface AccountsStore
   extends
     HostedIdentityStore,
     Partial<NotificationPusherStore>,
     Partial<NotificationDeliveryStore> {
   readonly passwordAuth?: PasswordAuthStore;
+  /** Atomically suspend (setting disabledAt + revoking sessions & PATs) or unsuspend an account. */
+  setAccountSuspension?(
+    input: AccountSuspensionInput,
+  ): Promise<AccountSuspensionResult | undefined> | AccountSuspensionResult | undefined;
+  /** Bounded deletion of expired account_sessions rows for scheduled retention sweeps. */
+  pruneExpiredAccountSessions?(
+    input: ExpiredAccountSessionSweepInput,
+  ): Promise<ExpiredAccountSessionSweepResult> | ExpiredAccountSessionSweepResult;
   /**
    * Optional bounded lookup for all credential kinds sharing one opaque token.
    * Implementations must use exact indexed keys and must not select a winner.

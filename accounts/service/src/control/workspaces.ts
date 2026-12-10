@@ -53,6 +53,7 @@ import type { ActivityEvent } from "takosumi-contract/activity";
 import type { Page, PageParams } from "takosumi-contract/pagination";
 import type { ProviderConnection } from "takosumi-contract/connections";
 import { clampRunListLimit, type WorkspaceManagementAuthority } from "../../../../core/domains/deploy-control/store.ts";
+import { policyContainsForbiddenLocalExec } from "../../../../core/domains/deploy-control/provider_policy.ts";
 import type {
   ProviderResolution,
   PublicProviderResolution,
@@ -751,6 +752,16 @@ async function updateWorkspace(
           400,
         );
       }
+    }
+    if (
+      operations.forbidLocalExec === true &&
+      policyContainsForbiddenLocalExec(body.policy as PolicyConfig)
+    ) {
+      return errorJson(
+        "forbidden",
+        "Operator policy forbids allowing local-exec provisioners or external data sources.",
+        403,
+      );
     }
     patch.policy = body.policy as PolicyConfig;
   }

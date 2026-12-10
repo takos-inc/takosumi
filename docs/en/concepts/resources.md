@@ -7,8 +7,8 @@
 
 ## Current authority
 
-Takoform is an ordinary OpenTofu provider installed from
-`registry.terraform.io/tako0614/takoform`. Form definitions, packages,
+Takoform is an ordinary OpenTofu provider set installed from
+`registry.opentofu.org/takos-inc/edge` and `registry.opentofu.org/takos-inc/takoform`. Form definitions, packages,
 provider releases, conformance, and any Host that stores and realizes Forms are
 owned by Takoform or an external project/operator such as the Takosumi hosted service.
 Takosumi OSS does not automatically provide a Form Host or expose TargetPool

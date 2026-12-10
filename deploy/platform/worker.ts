@@ -48,7 +48,12 @@ import {
   runScheduledAccountsConnectionOAuthAttemptRetention,
   runScheduledAccountsPasskeyChallengeRetention,
   runScheduledAccountsRefreshChainRetention,
+  runScheduledAccountsSessionRetention,
 } from "./scheduled-accounts-retention.ts";
+import {
+  handleOperatorAccountRequest,
+  matchOperatorAccountRoute,
+} from "../../accounts/service/src/operator-account-routes.ts";
 import {
   CONTROL_DISPATCH_RESOURCE_KEYS,
   connectionOAuthCallbackHelperId,
@@ -826,6 +831,17 @@ const platformWorker = {
     if (url.pathname === "/internal/platform/hardening-gates") {
       return handleHardeningGatesRequest(request, env);
     }
+    const operatorAccountRoute = matchOperatorAccountRoute(url.pathname);
+    if (operatorAccountRoute) {
+      return await handleOperatorAccountRequest({
+        request,
+        route: operatorAccountRoute,
+        store: platformAccountsStore(env),
+        resolveOperations: () => controlPlaneOperationsFor(env),
+        operatorControlToken: env.TAKOSUMI_DEPLOY_CONTROL_TOKEN,
+        privacyOperationsToken: env.TAKOSUMI_ACCOUNTS_PRIVACY_OPERATIONS_TOKEN,
+      });
+    }
     if (url.pathname === INTERNAL_PLATFORM_RUN_OWNER_PATH) {
       return handlePlatformRunOwnerRequest(request, url, env);
     }
@@ -1013,6 +1029,10 @@ const platformWorker = {
       context,
     );
     await schedulePlatformSideEffect(
+      runScheduledAccountsSessionRetention(env),
+      context,
+    );
+    await schedulePlatformSideEffect(
       runScheduledInterfaceMaterializationIntentDrain(env),
       context,
     );
@@ -1038,9 +1058,13 @@ const platformWorker = {
       runScheduledSharedAuthMaintenance(env, cron),
       context,
     );
+    const disableAutoSync = env.TAKOSUMI_FREE_DISABLE_AUTO_SYNC?.trim().toLowerCase();
+    const sourcePollEnabled =
+      disableAutoSync !== "1" && disableAutoSync !== "true";
     await schedulePlatformSideEffect(runSourceMaintenanceSchedule({
       db: env.TAKOSUMI_CONTROL_DB,
       cron,
+      pollEnabled: sourcePollEnabled,
       retirementEnabled: env.TAKOSUMI_SOURCE_RETIREMENT_SWEEP_ENABLED !== "0",
       poll: () => runScheduledSourcePoll(env),
       sweep: () => runScheduledSourceRetirement(env),
@@ -1050,8 +1074,22 @@ const platformWorker = {
         errorName: error instanceof Error ? error.name : "unknown",
       }));
     }), context);
-    await runScheduledOpenTofuRunRepair(env);
-    await runScheduledCapsuleSweep(env);
+    try {
+      await runScheduledOpenTofuRunRepair(env);
+    } catch (error) {
+      console.warn(JSON.stringify({
+        event: "scheduled_opentofu_run_repair_failed",
+        errorName: error instanceof Error ? error.name : "unknown",
+      }));
+    }
+    try {
+      await runScheduledCapsuleSweep(env);
+    } catch (error) {
+      console.warn(JSON.stringify({
+        event: "scheduled_capsule_sweep_failed",
+        errorName: error instanceof Error ? error.name : "unknown",
+      }));
+    }
   },
 };
 
@@ -2264,10 +2302,20 @@ export async function handlePlatformSharedAuthControlRequest(
       (sharedIssuer
         ? federatedAssertionIssuerFromEnv(env as AccountsCloudflareWorkerEnv)
         : undefined);
+    const store = dependencies.store ?? platformAccountsStore(env);
+    const sharedAccountRecord = await store.findAccount(
+      identity.accountId as TakosumiSubject,
+    );
+    if (sharedAccountRecord?.disabledAt !== undefined) {
+      return Response.json(
+        { error: "account_suspended" },
+        { status: 403, headers: { "cache-control": "no-store" } },
+      );
+    }
     const response = await handleAuthenticatedControlRoute({
       request: authenticatedRequest,
       url,
-      store: dependencies.store ?? platformAccountsStore(env),
+      store,
       ...(sharedIssuer ? { issuer: sharedIssuer } : {}),
       ...(issueFederatedAssertion ? { issueFederatedAssertion } : {}),
       ...(dependencies.federatedLoginFetch
@@ -5680,12 +5728,16 @@ async function runScheduledOpenTofuRunRepair(
       retirementFailures: result.retirementFailures,
     });
   }
+  if (result.rescheduled === 0 && failures === 0) {
+    return;
+  }
   const service = await cachedDeployControlService(env);
   for (const [outcome, value] of [
     ["rescheduled", result.rescheduled],
     ["ordinary_failure", result.ordinaryFailures],
     ["retirement_failure", result.retirementFailures],
   ] as const) {
+    if (value === 0) continue;
     try {
       await recordWorkerMetric({
         observability: service.context.adapters.observability,

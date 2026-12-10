@@ -4,9 +4,9 @@ The Takosumi hosted service runs OpenTofu modules from Git and connects them to
 the cloud services they need. A Workspace keeps the plan,
 apply, state, outputs, audit, usage, and prepaid credit together.
 
-> **Status:** Pre-GA. Code or a catalog entry does not mean a service is
-> available. The Dashboard and the authenticated Takosumi catalog expose the
-> current `available` state.
+> **Availability:** `app.takosumi.com` is live as a **free-tier-only launch**.
+> No credit card is required: use `app.takosumi.com` free Run quotas together with Takoserver's `$1.50/month` personal-organization free credit.
+> Paid plans and commercial billing are planned for a later GA release. The Dashboard and the authenticated Takosumi catalog expose the current `available` state.
 
 ## Your first install
 
@@ -84,22 +84,15 @@ a hosted service.
 
 ## Takoform and Takoserver
 
-[Takoform](https://takoform.com/) owns the portable Form specification, Host API, and OpenTofu provider.
+[Takoform](https://takoform.com/) owns the portable Form specification, Host API, and OpenTofu providers (`takos-inc/edge` `1.0.1` and `takos-inc/takoform` `1.0.1`).
 [Takoserver](https://takoserver.com/) is an independent, self-hostable cloud control plane and Takoform Host.
-The Takosumi hosted service intends to provide official Takoform Host integration, but the current Host
-candidate is unpublished and unmounted. Pre-release FormRefs, schema digests,
-and Host routes are not advertised as production capabilities.
+From `app.takosumi.com`, you can connect Takoserver (`takoform.com/v1`) via Direct Login without a credit card and start with its `$1.50/month` personal-organization free credit.
 
-After release, Takoform will still be an ordinary provider rather than a hidden
-runner mode. The hosted-service default uses ProviderConnection and ProviderBinding, and
-users may replace it with their own compatible Host connection.
+Takoform is still an ordinary provider rather than a hidden runner mode. The hosted-service default uses ProviderConnection and ProviderBinding, and users may replace it with their own compatible Host connection or external cloud providers (Cloudflare, AWS, Google Cloud, GitHub, and more).
 
 ## Data endpoints
 
-The Takosumi hosted service can expose S3-compatible object access and OpenAI-compatible AI
-access for existing services. These are data paths, not creation APIs. The
-repository's provider graph owns lifecycle; outputs and Interfaces provide the
-endpoint and authorization.
+During the free-tier launch, `app.takosumi.com` provides the control plane (dashboard, Accounts, OpenTofu runner, state, and audit) and does not mount S3-compatible object gateway or OpenAI-compatible AI gateway endpoints. Data paths, when offered by a hosted service, are never creation APIs: the repository's provider graph always owns lifecycle, and outputs and Interfaces provide the endpoint and authorization.
 
 - [Resources and providers](./resources.md)
 - [Data endpoints](./endpoints.md)
