@@ -1069,6 +1069,20 @@ export function attemptProblemKey(code: string | undefined): MessageKey {
       return "installStore.problem.connection";
     case "install_inputs_resubmission_required":
       return "installStore.problem.resubmit";
+    case "run_quota_concurrency_exceeded":
+      return "controlError.runQuotaConcurrency";
+    case "run_quota_daily_exceeded":
+      return "controlError.runQuotaDaily";
+    case "run_quota_monthly_exceeded":
+      return "controlError.runQuotaMonthly";
+    case "free_quota_capsules_exceeded":
+      return "controlError.freeQuotaCapsules";
+    case "free_quota_sources_exceeded":
+      return "controlError.freeQuotaSources";
+    case "free_quota_connections_exceeded":
+      return "controlError.freeQuotaConnections";
+    case "source_build_disabled":
+      return "controlError.sourceBuildDisabled";
     default:
       return "installStore.problem.generic";
   }

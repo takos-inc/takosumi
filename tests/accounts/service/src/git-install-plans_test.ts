@@ -1629,6 +1629,40 @@ test("an ownerless deterministic Source collision is never treated as legacy", a
   expect(fixture.counts.source).toBe(0);
 });
 
+test("daily run quota refusal fails the install plan with the quota code instead of looping as retryable", async () => {
+  const fixture = installFixture({
+    sourceSyncError: new OpenTofuControllerError(
+      "resource_exhausted",
+      "Daily run limit reached (30/30 in the last 24 hours).",
+      { reason: "run_quota_daily_exceeded", limit: 30, current: 30, window: "day" },
+    ),
+  });
+  const created = await fixture.request(
+    "/api/v1/workspaces/ws_install/install-plans",
+    "POST",
+    createBody(),
+    { "idempotency-key": "quota-daily-refusal" },
+  );
+  const planId = (await created.json()).installPlan.id as string;
+  // First reconcile creates the Source; second reconcile invokes createSourceSync.
+  const first = await fixture.reconcile(planId);
+  expect(first.status).toBe(200);
+  const response = await fixture.reconcile(planId);
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.installPlan).toMatchObject({
+    phase: "failed",
+    diagnostic: {
+      code: "run_quota_daily_exceeded",
+    },
+  });
+  expect(body.userAction).toMatchObject({
+    kind: "retry",
+    code: "run_quota_daily_exceeded",
+    restart: true,
+  });
+});
+
 test("a recorded legacy Source and sync resume an awaiting-input attempt and claim app ownership", async () => {
   const fixture = attemptFixture();
   const planId = await startAttempt(fixture);
@@ -5027,6 +5061,7 @@ function installFixture(
     readonly canonicalSnapshotId?: string;
     readonly autoSyncDisabled?: boolean;
     readonly rejectAutoSyncPatch?: boolean;
+    readonly sourceSyncError?: OpenTofuControllerError;
   } = {},
 ) {
   const managementStore = new InMemoryOpenTofuControlStore();
@@ -5450,6 +5485,9 @@ function installFixture(
           );
         }
         return { run: existing };
+      }
+      if (options.sourceSyncError) {
+        throw options.sourceSyncError;
       }
       counts.sync += 1;
       const run: SourceSyncRun = {
