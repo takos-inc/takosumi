@@ -19,6 +19,8 @@ export interface HomeApp {
   readonly role?: AccessibleApp["role"];
   readonly ownerDisplayName?: string;
   readonly state: AppState;
+  /** True when teardown is scheduled for later rather than actively running. */
+  readonly uninstallScheduled?: boolean;
   readonly surfaces: ReturnType<typeof openableScreens>;
   readonly needsScreenRead?: boolean;
   readonly screensFailed?: boolean;
@@ -34,7 +36,7 @@ interface HomePage {
 }
 
 interface ScreenRead {
-  readonly detail?: Pick<HomeApp, "surfaces" | "state" | "iconUrl" | "category">;
+  readonly detail?: Pick<HomeApp, "surfaces" | "state" | "uninstallScheduled" | "iconUrl" | "category">;
   readonly failed: boolean;
 }
 
@@ -54,6 +56,7 @@ function fromSummary(entry: AccessibleApp): HomeApp {
   return {
     id: entry.capsuleId, name: entry.name ?? entry.capsuleId, displayName: entry.displayName, iconUrl: entry.iconUrl,
     role: entry.role, ownerDisplayName: entry.ownerDisplayName, state,
+    ...(entry.state === "uninstall_scheduled" ? { uninstallScheduled: true } : {}),
     surfaces: openableScreens(entry.screens ?? []), category: entry.screens?.[0]?.category,
     screensFailed: entry.incomplete?.includes("screens"),
     needsScreenRead: entry.screens === undefined && (state === "ready" || state === "update_available" || state === "needs_attention"),
@@ -92,7 +95,12 @@ async function loadHome(workspaceId: string, q: string, signal: AbortSignal): Pr
     apps: capsules.filter((inst) => isVisibleServiceCapsule(inst) &&
       (Boolean(inst.currentStateVersionId) || inst.currentStateGeneration > 0)).map((inst) => {
       const own = byApp.get(inst.id) ?? [];
-      return { id: inst.id, name: inst.name, state: appState(inst), surfaces: own, category: own[0]?.category };
+      const uninstallScheduled = inst.status === "uninstalled" && inst.uninstall?.phase === "scheduled";
+      return {
+        id: inst.id, name: inst.name, state: appState(inst),
+        ...(uninstallScheduled ? { uninstallScheduled: true } : {}),
+        surfaces: own, category: own[0]?.category,
+      };
     }),
     surfacesFailed: surfaces.failed,
   };
@@ -110,7 +118,13 @@ async function readScreen(app: HomeApp, signal: AbortSignal): Promise<ScreenRead
   const surfaces = openableScreens(view.screens);
   const state = view.state === "installed" && view.version.updateAvailable ? "update_available" : homeState(view.state);
   return {
-    detail: { state, surfaces, iconUrl: app.iconUrl ?? view.iconUrl, category: view.screens[0]?.category },
+    detail: {
+      state,
+      uninstallScheduled: view.state === "uninstall_scheduled",
+      surfaces,
+      iconUrl: app.iconUrl ?? view.iconUrl,
+      category: view.screens[0]?.category,
+    },
     failed: view.incomplete?.includes("screens") ?? false,
   };
 }

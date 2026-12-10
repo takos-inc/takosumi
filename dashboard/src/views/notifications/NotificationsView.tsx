@@ -157,9 +157,13 @@ export default function NotificationsView() {
         const failureCount = () =>
           attentionCount(feed(), selectedWorkspaceId());
         const liveAttentionCount = () =>
-          !legacyNotifications() ? (liveAttentionBadgeCount() ?? 0) : 0;
-        const showLiveAttentionFallback = () =>
-          liveAttentionCount() > 0 && failureCount() === 0;
+          !legacyNotifications() ? liveAttentionBadgeCount() : undefined;
+        // Mirror TopBar.tsx's exact badge precedence so the bell count and page
+        // banner never disagree (e.g., bell showing 1 while banner claims 2).
+        const showLiveAttentionBanner = () =>
+          liveAttentionCount() !== undefined && liveAttentionCount()! > 0;
+        const showFeedAttentionBanner = () =>
+          liveAttentionCount() === undefined && failureCount() > 0;
         const openFailures = createMemo(() => attentionEvents(feed()));
         const [acknowledgedNotice, setAcknowledgedNotice] = createSignal(false);
         const markAllRead = () => {
@@ -215,7 +219,7 @@ export default function NotificationsView() {
               <Match when={feed()}>
                 {(list) => (
                   <Show
-                    when={list().length > 0 || showLiveAttentionFallback()}
+                    when={list().length > 0 || showLiveAttentionBanner()}
                     fallback={
                       <EmptyState
                         icon={<Bell />}
@@ -224,13 +228,13 @@ export default function NotificationsView() {
                     }
                   >
                     <div class="wc-stack-sm">
-                      <Show when={failureCount() > 0}>
+                      <Show when={showFeedAttentionBanner()}>
                         <p class="wc-notif-summary">
                           <AlertTriangle aria-hidden="true" />
                           {t("notif.attention", { n: failureCount() })}
                         </p>
                       </Show>
-                      <Show when={showLiveAttentionFallback()}>
+                      <Show when={showLiveAttentionBanner()}>
                         <section
                           class="wc-notif-live-fallback"
                           data-testid="notif-live-attention-fallback"
@@ -238,7 +242,7 @@ export default function NotificationsView() {
                           <p class="wc-notif-summary">
                             <AlertTriangle aria-hidden="true" />
                             {t("notif.liveAttention.title", {
-                              n: liveAttentionCount(),
+                              n: liveAttentionCount() ?? 0,
                             })}
                           </p>
                           <p class="wc-notif-live-body">

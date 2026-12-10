@@ -32,6 +32,10 @@ export default function AppPage() {
   const params = useParams();
   const location = useLocation();
   const section = () => appPageSectionFromHash(location.hash);
+  const initialAction = () =>
+    new URLSearchParams(location.search).get("action") === "uninstall"
+      ? ("uninstall" as const)
+      : undefined;
   const launchRequest = createMemo(() => parseAppLaunchRequest(location.search));
   /** `?open=<interface>[&missing=1]`: a screen's chooser (lib/open-routing.ts). */
   const openChooser = () => parseOpenChooserQuery(location.search);
@@ -48,7 +52,8 @@ export default function AppPage() {
                 routeIsCurrent={() => browserAppRouteIsCurrent(capsuleId)}
                 principalId={session().subject}
                 accountId={session().primaryAccountId ?? session().subject}
-                {...(section() ? { section: section()! } : {})}
+                section={section()}
+                initialAction={initialAction()}
                 openChooser={openChooser()}
               />
             }>

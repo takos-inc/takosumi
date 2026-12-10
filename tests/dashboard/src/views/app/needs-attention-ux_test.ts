@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runFailureShowsHealthyStillRunning } from "../../../../../dashboard/src/lib/run-errors.ts";
 import { parseHttpsVerificationUrl } from "../../../../../dashboard/src/lib/connection-oauth-popup.ts";
+import { consolidateAttentionProblems } from "../../../../../dashboard/src/views/app/app-attention-problems.ts";
 
 const DASHBOARD = resolve(import.meta.dir, "../../../../../dashboard/src");
 const read = (rel: string) => readFileSync(resolve(DASHBOARD, rel), "utf8");
@@ -159,5 +160,41 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
     expect(ja).toContain("この確認を取り下げる");
     expect(ja).toContain("下書きを破棄");
     expect(ja).toContain("再接続");
+  });
+
+  test("consolidateAttentionProblems never stacks connection_unavailable with generic capsule_error or duplicates connections", () => {
+    const consolidated = consolidateAttentionProblems(
+      [
+        { code: "capsule_error", severity: "error" },
+        { code: "connection_unavailable", severity: "error", connectionId: "pc_1", connectionStatus: "missing" },
+        { code: "connection_unavailable", severity: "error", connectionId: "pc_2", connectionStatus: "expired" },
+        { code: "drift_detected", severity: "warning" },
+      ],
+      false,
+      undefined,
+      false,
+    );
+    expect(consolidated.map((p) => p.code)).toEqual(["connection_unavailable", "drift_detected"]);
+    expect(consolidated[0]?.connectionId).toBe("pc_1");
+
+    // When a specific run failure exists, generic capsule_error is suppressed too.
+    const withRunFailed = consolidateAttentionProblems(
+      [
+        { code: "capsule_error", severity: "error" },
+        { code: "run_failed", severity: "error", runId: "run_1", runType: "plan" },
+      ],
+      false,
+      undefined,
+      false,
+    );
+    expect(withRunFailed.map((p) => p.code)).toEqual(["run_failed"]);
+
+    // When uninstall card owns the section, general banners are excluded.
+    expect(consolidateAttentionProblems(
+      [{ code: "connection_unavailable", severity: "error" }],
+      true,
+      undefined,
+      false,
+    )).toEqual([]);
   });
 });

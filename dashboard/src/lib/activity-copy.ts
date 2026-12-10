@@ -36,12 +36,17 @@ function connectionProviderLabel(
   return readableProviderSourceLabel(provider);
 }
 
+/** Strip a single trailing Japanese period so adjacent notification rows match. */
+function normalizeNotificationDetail(text: string): string {
+  return text.replace(/。$/u, "");
+}
+
 /**
  * One plain-language sentence per event, from recorded metadata only. Unknown
  * actions use neutral copy; raw backend verbs stay in the activity debug layer.
- * `serviceName` (resolved from the recorded Capsule id — still backend data,
- * never invented) upgrades run/service lines to their named variants so the
- * reader knows WHICH service each line is about.
+ * `serviceName` (resolved from the recorded Capsule id, still backend data and
+ * never invented) upgrades run/app lines to their named variants so the
+ * reader knows WHICH app each line is about.
  */
 export function describeActivityEvent(
   event: ActivityEvent,
@@ -153,8 +158,9 @@ export function describeActivityEvent(
           ? t("notif.event.failedNamed", { name, operation })
           : t("notif.event.failed", { operation }),
         // Friendly sentence, never the raw snake_case token (that stays in
-        // the run screen's folded expert details).
-        detail: runFailureHint(metaString(m, "errorCode")),
+        // the run screen's folded expert details). Normalize trailing Japanese
+        // period so adjacent notification rows share consistent punctuation.
+        detail: normalizeNotificationDetail(runFailureHint(metaString(m, "errorCode"))),
       };
     }
     case "capsule.drift_detected":
@@ -288,8 +294,82 @@ export function describeActivityEvent(
           : t("notif.event.interfaceRetryRequested"),
       };
     }
+    case "capsule.abandoned": {
+      return {
+        title: name
+          ? t("notif.event.abandonedNamed", { name })
+          : t("notif.event.abandoned"),
+      };
+    }
+    case "capsule.install_config_rebound": {
+      return {
+        title: name
+          ? t("notif.event.configChangedNamed", { name })
+          : t("notif.event.configChanged"),
+      };
+    }
+    case "capsule.uninstall_destroy_started": {
+      return {
+        title: name
+          ? t("notif.event.uninstallStartedNamed", { name })
+          : t("notif.event.uninstallStarted"),
+      };
+    }
+    case "capsule.auto_update_apply_started": {
+      return {
+        title: name
+          ? t("notif.event.autoUpdateStartedNamed", { name })
+          : t("notif.event.autoUpdateStarted"),
+      };
+    }
+    case "capsule.state_recovered": {
+      return {
+        title: name
+          ? t("notif.event.stateRecoveredNamed", { name })
+          : t("notif.event.stateRecovered"),
+      };
+    }
+    case "app.member_added": {
+      return {
+        title: name
+          ? t("notif.event.memberAddedNamed", { name })
+          : t("notif.event.memberAdded"),
+      };
+    }
+    case "app.member_removed": {
+      return {
+        title: name
+          ? t("notif.event.memberRemovedNamed", { name })
+          : t("notif.event.memberRemoved"),
+      };
+    }
+    case "app.ownership_transfer_created": {
+      return {
+        title: name
+          ? t("notif.event.ownershipTransferCreatedNamed", { name })
+          : t("notif.event.ownershipTransferCreated"),
+      };
+    }
+    case "app.ownership_transfer_cancelled": {
+      return {
+        title: name
+          ? t("notif.event.ownershipTransferCancelledNamed", { name })
+          : t("notif.event.ownershipTransferCancelled"),
+      };
+    }
+    case "app.ownership_transferred": {
+      return {
+        title: name
+          ? t("notif.event.ownershipTransferredNamed", { name })
+          : t("notif.event.ownershipTransferred"),
+      };
+    }
     default: {
-      return { title: t("notif.event.recorded") };
+      return {
+        title: name
+          ? t("notif.event.recordedNamed", { name })
+          : t("notif.event.recorded"),
+      };
     }
   }
 }

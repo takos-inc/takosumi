@@ -46,13 +46,21 @@ function appOverviewRow(page: Page, section: AppPane) {
 
 async function ensureAppOverviewRowVisible(page: Page, section: AppPane): Promise<void> {
   const row = appOverviewRow(page, section);
-  await expect(row).toBeAttached();
-  // Give overview navigation's focus restoration a frame to reopen its row.
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-  if (!(await row.isVisible())) {
-    await row.locator("xpath=ancestor::details[1]").locator(":scope > summary").click();
-  }
   await expect(row).toBeVisible();
+}
+
+async function openScheduledRemovalOptions(container: Locator): Promise<void> {
+  const details = container.getByTestId("app-uninstall-schedule-options");
+  if ((await details.getAttribute("open")) === null) {
+    await details.locator(":scope > summary").click();
+  }
+}
+
+async function clickUninstallAndConfirm(page: Page, trigger: Locator): Promise<void> {
+  await trigger.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Uninstall", exact: true }).click();
 }
 
 async function showAppOverview(page: Page): Promise<void> {
@@ -1041,7 +1049,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const loadFailed = page.getByRole("heading", { name: "Couldn't load this app", exact: true });
       const retry = page.getByRole("button", { name: "Retry", exact: true });
       await expect(appPage).toHaveAttribute("data-app-section", "danger");
-      await page.getByTestId("app-uninstall").getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
+      await openScheduledRemovalOptions(page.getByTestId("app-uninstall"));
+      await page.getByTestId("app-uninstall").getByRole("button", { name: "Schedule removal in 7 days (with data export)", exact: true }).click();
       await expect(dialog).toBeVisible();
 
       phase = "transient";
@@ -1307,9 +1316,12 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
         await openAppPane(page, "danger");
         const removal = page.getByTestId("app-uninstall");
-        await expect(removal.getByRole("button", { name: "Optionally schedule removal in 7 days" }))
+        if (response === "lost response" || response === "save timeout") {
+          await openScheduledRemovalOptions(removal);
+        }
+        await expect(removal.getByRole("button", { name: "Schedule removal in 7 days (with data export)" }))
           .toHaveCount(response === "lost response" ? 1 : 0);
-        const automatic = removal.getByRole("button", { name: "Optionally queue automatic removal", exact: true });
+        const automatic = removal.getByRole("button", { name: "Schedule automatic removal (with data export)", exact: true });
         if (response === "save timeout") {
           await automatic.click();
           const dialog = page.getByRole("dialog");
@@ -1326,7 +1338,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await page.setViewportSize(viewport);
           expect(mutations).toEqual([]);
         }
-        await removal.getByRole("button", { name: "Review removal", exact: true }).click();
+        await clickUninstallAndConfirm(page, removal.getByRole("button", { name: "Uninstall", exact: true }));
         const unconfirmed = page.getByTestId("app-uninstall-plan-unconfirmed");
         if (response !== "lost response") {
           // The timed-out save can land after the browser's first automatic readback.
@@ -1410,7 +1422,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
 
       await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
       await openAppPane(page, "danger");
-      await page.getByTestId("app-uninstall").getByRole("button", { name: "Review removal", exact: true }).click();
+      await clickUninstallAndConfirm(page, page.getByTestId("app-uninstall").getByRole("button", { name: "Uninstall", exact: true }));
       await expect.poll(() => appReads).toBe(3);
       await page.locator('[data-problem="review-waiting"]').getByRole("button", { name: "Review", exact: true }).click();
       await expect(page.getByTestId("app-review").getByRole("heading", { name: "What uninstalling removes" })).toBeVisible();
@@ -1421,7 +1433,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
     test("an explicit immediate uninstall retry reuses its key after reloading", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const base = `/api/v1/capsules/${CAPSULE_ID}`;
-      const plan = lifecycleRun("plan_same_immediate_uninstall", "destroy_plan", "waiting_approval", "2026-11-26T00:00:00.000Z", {
+      const plan = lifecycleRun("plan_same_immediate_uninstall", "destroy_plan", "running", "2026-11-26T00:00:00.000Z", {
         policyStatus: "pass", requiresApproval: true,
         summary: { add: 0, change: 0, destroy: 1 },
         planResources: [{ address: "test_resource.app", type: "test_resource", actions: ["delete"] }],
@@ -1449,26 +1461,28 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           } : {}),
         }) } });
         if (pathname === `/api/v1/runs/${plan.id}`) return route.fulfill({ json: { run: plan } });
+        if (pathname === `/api/v1/runs/${plan.id}/stream`) return route.fulfill({ contentType: "text/event-stream", body: "" });
+        if (pathname === `/api/v1/runs/${plan.id}/logs`) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
         return route.fallback();
       });
 
       await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
       await openAppPane(page, "danger");
-      const uninstall = page.getByTestId("app-uninstall").getByRole("button", { name: "Review removal", exact: true });
-      await uninstall.click();
+      const uninstall = page.getByTestId("app-uninstall").getByRole("button", { name: "Uninstall", exact: true });
+      await clickUninstallAndConfirm(page, uninstall);
       const refresh = page.getByTestId("app-uninstall-plan-unconfirmed").getByRole("button", { name: "Refresh", exact: true });
       await refresh.click();
       expect(writes).toEqual([`DELETE ${base}?immediate=true`]);
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(uninstall).toBeVisible();
       expect(writes).toEqual([`DELETE ${base}?immediate=true`]);
-      await uninstall.click();
-      await expect(page.getByTestId("app-review").getByRole("heading", { name: "What uninstalling removes" })).toBeVisible();
+      await clickUninstallAndConfirm(page, uninstall);
+      await expect(page.getByTestId("app-uninstall-flow")).toBeVisible();
       expect(requestKeys[0]).toMatch(/^[0-9a-f-]{36}$/u);
       expect(requestKeys).toEqual([requestKeys[0], requestKeys[0]]);
       await page.reload({ waitUntil: "domcontentloaded" });
-      await page.getByTestId("app-uninstall").getByRole("button", { name: "Open latest removal review", exact: true }).click();
-      await expect(page.getByTestId("app-review").getByRole("heading", { name: "What uninstalling removes" })).toBeVisible();
+      await clickUninstallAndConfirm(page, uninstall);
+      await expect(page.getByTestId("app-uninstall-flow")).toBeVisible();
       expect(writes).toEqual(Array(2).fill(`DELETE ${base}?immediate=true`));
     });
 
@@ -2271,12 +2285,17 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await capture(page, "app-page-healthy");
       expect(detailReads).toEqual([]);
 
+      await expect(page.getByTestId("app-home-back")).toBeVisible();
+      await expect(page.getByTestId("app-status-pill")).toBeVisible();
+      await expect(app.getByTestId("app-management").locator("details.ap-management-more")).toHaveCount(0);
+      await expect(page.getByTestId("app-overview-uninstall")).toBeVisible();
       await openAppPane(page, "danger");
-      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Optionally schedule removal in 7 days" })).toBeVisible();
+      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Uninstall", exact: true })).toBeVisible();
+      await openScheduledRemovalOptions(app.getByTestId("app-uninstall"));
+      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Schedule removal in 7 days (with data export)" })).toBeVisible();
       await expect(app.getByTestId("app-uninstall")).not.toContainText("Team Wiki");
       await showAppOverview(page);
       await expect(appOverviewRow(page, "danger")).toBeFocused();
-      await expect(app.getByTestId("app-management").locator("details.ap-management-more")).toHaveAttribute("open", "");
 
       await openAppPane(page, "links");
       await expect(app.getByTestId("app-linked")).toContainText("No apps are linked.");
@@ -2536,19 +2555,20 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(connection).toBeEnabled();
       await expect(connection).toHaveValue("pc_cloudflare_direct");
 
-      // A problem appears on the app it belongs to; the server's one primary
-      // action is the header's button, the card says what happened.
+      // A problem appears in ONE calm consumer banner directly with its primary CTA,
+      // and technical logs stay inside a subtle collapsed disclosure.
       await showAppOverview(page);
       failedLatest = true;
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(app).toHaveAttribute("data-app-state", "needs_attention");
       const problem = app.getByTestId("app-problems").locator('[data-problem="run_failed"]');
-      await expect(problem).toContainText("The last change couldn't be applied");
-      await expect(header.getByRole("button", { name: "Review again", exact: true })).toBeVisible();
-      await expect(problem.getByRole("button", { name: "Review again", exact: true })).toHaveCount(0);
-      // The screen the server still lists stays openable beside the primary action.
+      await expect(problem).toContainText("Action didn't finish");
+      await expect(problem.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
+      await expect(header.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
+      // The screen the server still lists stays openable beside the banner.
       await expect(header.getByRole("link", { name: "Open", exact: true })).toHaveAttribute("href", PORTABLE_EXPECTATIONS.appUrl);
-      await expect(problem.getByRole("link", { name: "See reason and logs" })).toHaveAttribute("href", "/runs/run_failed_apply");
+      await problem.locator("details.ap-problem-details > summary").click();
+      await expect(problem.getByRole("link", { name: "View execution" })).toHaveAttribute("href", "/runs/run_failed_apply");
       await expect(page.getByTestId("app-state-sentence")).toContainText("Something needs your attention");
       await capture(page, "app-page-needs-attention");
       failedLatest = false;
@@ -3434,7 +3454,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(version.getByTestId("app-review")).toHaveCount(0);
       await showAppOverview(page);
       await openAppPane(page, "danger");
-      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Review removal", exact: true })).toBeEnabled();
+      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Uninstall", exact: true })).toBeEnabled();
       expect(seenMutations.filter((entry) => entry.endsWith("/apply"))).toHaveLength(1);
 
       // A definitive refusal keeps the draft editable and reviewable after a
@@ -3613,36 +3633,21 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const problems = page.getByTestId("app-problems");
       const scheduled = problems.locator('[data-problem="uninstall"]');
       await expect(scheduled).toContainText("was stopped because it couldn't be confirmed safe");
-      await expect(scheduled).toContainText("teardown_unconfirmed");
+      await expect(scheduled).not.toContainText("teardown_unconfirmed");
       await expect(page.getByTestId("app-header").getByRole("button", { name: "Cancel uninstall", exact: true })).toBeVisible();
       await expect(scheduled.getByRole("button", { name: "Cancel uninstall", exact: true })).toHaveCount(0);
       await expect(page.getByTestId("app-uninstall")).toHaveCount(0);
-      await scheduled.getByRole("button", { name: "Review removal", exact: true }).click();
-      const review = problems.getByTestId("app-review");
-      await expect(review.getByRole("heading", { name: "What uninstalling removes" })).toBeVisible();
-      // A removal that recorded no deletions has unknown counts, not 0/0/0,
-      // and always needs the explicit check before it can run.
-      await expect(review.getByRole("definition")).toHaveCount(0);
-      const allow = review.getByRole("button", { name: "Allow and uninstall", exact: true });
-      await expect(allow).toBeDisabled();
-      await review.getByRole("checkbox", { name: "I reviewed these changes" }).check();
-      await expect(allow).toBeEnabled();
-      await review.getByRole("button", { name: "Cancel", exact: true }).click();
-      await expect(problems.getByTestId("app-review")).toHaveCount(0);
-
-      // A removal that waits for approval asks before approving.
-      await scheduled.getByRole("button", { name: "Review removal", exact: true }).click();
-      await problems.getByTestId("app-review").getByRole("button", { name: "Approve this change", exact: true }).click();
+      // Clicking Uninstall now opens ONE clean confirmation dialog; cancelling sends no write.
+      await scheduled.getByRole("button", { name: "Uninstall now", exact: true }).click();
       const dialog = page.getByRole("dialog");
-      await expect(dialog).toContainText("Run this deletion?");
+      await expect(dialog).toContainText("Uninstall “Remove Gamma”?");
       await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-      expect(seenMutations.some((entry) => entry.endsWith("/approve"))).toBe(false);
-      expect(seenMutations.some((entry) => entry.endsWith("/apply"))).toBe(false);
+      expect(seenMutations).toEqual([]);
 
-      // Leaving the embedded removal review dismisses its confirmation.
-      await problems.getByTestId("app-review").getByRole("button", { name: "Approve this change", exact: true }).click();
-      await expect(dialog).toContainText("Run this deletion?");
-      await expect(dialog.getByRole("button", { name: "Approve this change", exact: true })).toBeEnabled();
+      // Leaving the app while the uninstall confirmation is open dismisses it without sending mutations.
+      await scheduled.getByRole("button", { name: "Uninstall now", exact: true }).click();
+      await expect(dialog).toContainText("Uninstall “Remove Gamma”?");
+      await expect(dialog.getByRole("button", { name: "Uninstall", exact: true })).toBeEnabled();
       const beforeSwitch = seenMutations.length;
       await page.evaluate(() => {
         history.pushState(null, "", "/apps/cap_retry_d");
@@ -3651,8 +3656,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(page.getByTestId("app-header")).toContainText("Retry Delta");
       await expect(dialog).toHaveCount(0);
       expect(seenMutations.slice(beforeSwitch)).toEqual([]);
-      // The newly mounted app's normal review is the completion witness.
-      await page.getByTestId("app-header").getByRole("button", { name: "Review again", exact: true }).click();
+      // The newly mounted app's calm banner owns the primary Try again button.
+      const retryCard = page.getByTestId("app-problems").locator('[data-problem="run_failed"]');
+      await retryCard.getByRole("button", { name: "Try again", exact: true }).click();
       await expect(page.getByTestId("app-problems").getByTestId("app-review")).toBeVisible();
       expect(seenMutations.some((entry) => entry.endsWith("/approve"))).toBe(false);
 
@@ -3660,18 +3666,16 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       // same version change, or the same rollback — never a plan of the
       // Source's default ref.
       await page.goto("/apps/cap_retry_d", { waitUntil: "domcontentloaded" });
-      await expect(page.getByTestId("app-problems").locator('[data-problem="run_failed"]')).toContainText("The last change couldn't be applied");
-      await page.getByTestId("app-header").getByRole("button", { name: "Review again", exact: true }).click();
+      await expect(retryCard).toContainText("Action didn't finish");
+      await retryCard.getByRole("button", { name: "Try again", exact: true }).click();
       await expect(page.getByTestId("app-problems").getByTestId("app-review").getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
       expect(revisionBodies).toEqual([{ ref: "v2" }, { ref: "v2" }]);
       runs.set("run_failed_retry_plan", failedPlan({ kind: "rollback", stateVersionId: "sv_retry_prev" }));
       await page.reload({ waitUntil: "domcontentloaded" });
-      await page.getByTestId("app-header").getByRole("button", { name: "Review again", exact: true }).click();
+      await retryCard.getByRole("button", { name: "Try again", exact: true }).click();
       await expect(page.getByTestId("app-problems").getByTestId("app-review").getByRole("button", { name: "Allow and apply", exact: true })).toBeVisible();
       expect(planBodies).toEqual([]);
       expect(seenMutations).toEqual([
-        "DELETE /api/v1/capsules/cap_remove_c?immediate=true",
-        "DELETE /api/v1/capsules/cap_remove_c?immediate=true",
         "POST /api/v1/capsules/cap_retry_d/revision-plans",
         "POST /api/v1/capsules/cap_retry_d/revision-plans",
         "POST /api/v1/state-versions/sv_retry_prev/rollback-plan",
@@ -4447,6 +4451,16 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             runsById.set(approved.id, approved);
             return route.fulfill({ json: { run: approved } });
           }
+          if (unusedOnlyUnavailable && suffix === "/approve" && id === recoveryPlan.id && request.method() === "POST") {
+            const approved = { ...recoveryPlan, status: "succeeded" as const };
+            runsById.set(approved.id, approved);
+            return route.fulfill({ json: { run: approved } });
+          }
+          if (unusedOnlyUnavailable && suffix === "/apply" && id === recoveryPlan.id && request.method() === "POST") {
+            const applied = lifecycleRun("run_states_destroy_apply", "destroy_apply", "succeeded", now, { capsuleId: ID, planRunId: recoveryPlan.id });
+            runsById.set(applied.id, applied);
+            return route.fulfill({ status: 201, json: { run: applied } });
+          }
           if (suffix === "/apply" && id === refusedPlan.id && request.method() === "POST") {
             if (openReviewFailure) {
               scene = "uninstall_failed";
@@ -4639,14 +4653,19 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
         await openAppPane(page, "danger");
         await expect(problems.locator('[data-problem="connection_unavailable"]')).toHaveCount(1);
-        await expect(problems.locator('[data-problem="connection_unavailable"]')).toContainText("has expired");
+        await expect(problems.locator('[data-problem="connection_unavailable"]')).toContainText("Cloud connection needed");
         const danger = page.getByTestId("app-uninstall");
-        const uninstall = danger.getByRole("button", { name: "Review removal", exact: true });
+        const uninstall = danger.getByRole("button", { name: "Uninstall", exact: true });
         await expect(uninstall).toBeEnabled();
-        await uninstall.click();
-        await expect(page.getByTestId("app-review").getByRole("heading", { name: "What uninstalling removes" })).toBeVisible();
+        await clickUninstallAndConfirm(page, uninstall);
+        await expect(page).toHaveURL(/\/$/u);
+        await expect(page.getByTestId("home-uninstall-toast")).toContainText(`Uninstalled “${NAME}”`);
         expect(replacementPlanBodies).toEqual([]);
-        expect(seenMutations).toEqual([`DELETE /api/v1/capsules/${ID}`]);
+        expect(seenMutations).toEqual([
+          `DELETE /api/v1/capsules/${ID}`,
+          `POST /api/v1/runs/${recoveryPlan.id}/approve`,
+          `POST /api/v1/runs/${recoveryPlan.id}/apply`,
+        ]);
         expect(errors).toEqual([]);
         traffic.assertNoFailures();
         return;
@@ -4655,10 +4674,12 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       if (unusedUnavailable) {
         await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
         await openAppPane(page, "danger");
-        await expect(problems.locator('[data-problem="connection_unavailable"]')).toHaveCount(2);
+        // Duplicate connection_unavailable entries consolidate to one calm banner.
+        await expect(problems.locator('[data-problem="connection_unavailable"]')).toHaveCount(1);
         const danger = page.getByTestId("app-uninstall");
         if (canScheduleUninstall) {
-          await expect(danger.getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true })).toBeVisible();
+          await openScheduledRemovalOptions(danger);
+          await expect(danger.getByRole("button", { name: "Schedule removal in 7 days (with data export)", exact: true })).toBeVisible();
         }
         await danger.getByRole("button", { name: "Choose connection for uninstall" }).click();
         const choices = danger.getByRole("combobox", { name: "Cloudflare" });
@@ -4694,14 +4715,14 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await page.goto(`/apps/${ID}`, { waitUntil: "domcontentloaded" });
         await openAppPane(page, "danger");
         const danger = page.getByTestId("app-uninstall");
-        const uninstall = danger.getByRole("button", { name: "Review removal", exact: true });
+        const uninstall = danger.getByRole("button", { name: "Uninstall", exact: true });
         const choose = danger.getByRole("button", { name: "Choose connection for uninstall" });
-        await uninstall.click();
+        await clickUninstallAndConfirm(page, uninstall);
         await expect(problems.getByRole("alert")).toContainText("An unrelated conflict.");
         await expect(choose).toHaveCount(0);
         expect(appReadsAfterFirstRemoval).toBe(0);
 
-        await uninstall.click();
+        await clickUninstallAndConfirm(page, uninstall);
         await expect(choose).toBeVisible();
         expect(appReadsAfterFirstRemoval).toBe(1);
         expect(seenMutations).toEqual(Array(2).fill(`DELETE /api/v1/capsules/${ID}`));
@@ -5419,9 +5440,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const scheduled = problems.locator('[data-problem="uninstall"]');
       await expect(scheduled).toContainText(`${NAME} will be uninstalled on`);
       await expect(scheduled).toContainText("This server can't export data");
-      const immediateReview = scheduled.getByRole("button", { name: "Review removal", exact: true });
+      const immediateReview = scheduled.getByRole("button", { name: "Uninstall now", exact: true });
       await expect(immediateReview).toBeVisible();
-      await expect(immediateReview).toHaveClass(/tg-btn-primary/u);
+      await expect(immediateReview).toHaveClass(/tg-btn-danger/u);
       // During the grace period the app keeps running and stays openable.
       await expect(header.getByRole("link", { name: "Open", exact: true })).toHaveAttribute("href", "https://apps.example.test/state-echo");
       await expect(app.getByTestId("app-uninstall")).toHaveCount(0);
@@ -5432,7 +5453,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(scheduled).toContainText(`Uninstalling ${NAME} is on hold.`);
       await expect(scheduled).toContainText("The cloud connection for this uninstall was removed.");
       await expect(scheduled.getByRole("link", { name: "View cloud connections" })).toHaveCount(0);
-      await expect(scheduled.getByRole("button", { name: "Review removal", exact: true })).toHaveCount(0);
+      await expect(scheduled.getByRole("button", { name: "Uninstall now", exact: true })).toHaveCount(0);
       await expect(problems.locator('[data-problem="connection_unavailable"]')).toHaveCount(0);
       await scheduled.getByRole("button", { name: "Choose connection for uninstall" }).click();
       const choices = scheduled.getByRole("combobox", { name: "Cloudflare" });
@@ -5455,7 +5476,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await openAppPane(page, "danger");
       const immediate = page.getByTestId("app-uninstall");
       await expect(immediate.getByRole("button", { name: "Choose connection for uninstall" })).toBeVisible();
-      await expect(immediate.getByRole("button", { name: "Review removal", exact: true })).toHaveCount(0);
+      await expect(immediate.getByRole("button", { name: "Uninstall", exact: true })).toHaveCount(0);
       const immediateChoices = immediate.getByRole("combobox", { name: "Cloudflare" });
       await immediate.getByRole("button", { name: "Choose connection for uninstall" }).click();
       await immediateChoices.selectOption("conn_saved");
@@ -5502,8 +5523,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(app.getByTestId("app-version")).toContainText("Couldn't read its version");
       await showAppOverview(page);
       await openAppPane(page, "danger");
-      // The option shows the grace period and confirms timing before scheduling.
-      await app.getByTestId("app-uninstall").getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true }).click();
+      // The collapsed schedule option shows the grace period and confirms timing before scheduling.
+      await openScheduledRemovalOptions(app.getByTestId("app-uninstall"));
+      await app.getByTestId("app-uninstall").getByRole("button", { name: "Schedule removal in 7 days (with data export)", exact: true }).click();
       await expect(page.getByRole("dialog")).toContainText("keeps its data for 7 days");
       await expect(page.getByRole("dialog")).toContainText("The cloud connection for this uninstall was removed.");
       await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
@@ -5520,8 +5542,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await capture(page, "app-page-updating");
       // Nothing else changes the app while the server applies a change.
       await openAppPane(page, "danger");
-      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Review removal", exact: true })).toBeDisabled();
-      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Optionally schedule removal in 7 days", exact: true })).toBeDisabled();
+      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Uninstall", exact: true })).toBeDisabled();
+      await openScheduledRemovalOptions(app.getByTestId("app-uninstall"));
+      await expect(app.getByTestId("app-uninstall").getByRole("button", { name: "Schedule removal in 7 days (with data export)", exact: true })).toBeDisabled();
       await showAppOverview(page);
       await openAppPane(page, "version");
       await expect(app.getByTestId("app-version").getByRole("button", { name: "Check for updates", exact: true })).toBeDisabled();
@@ -5682,7 +5705,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await openAppPane(page, "history");
       await expect(app.getByTestId("app-history")).toBeVisible();
       await expect(app.getByTestId("app-uninstall")).toHaveCount(0);
-      await showAppOverview(page);
+      // Once destroyed, "Back to overview" is hidden in favor of returning Home.
+      await expect(page.getByTestId("app-section-back")).toHaveCount(0);
+      await expect(page.getByTestId("app-home-back")).toBeVisible();
 
       expect(seenMutations).toEqual([
         `POST /api/v1/capsules/${ID}/destroy-plan`,
@@ -5753,18 +5778,20 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(tile("Team Blog")).toContainText("Update available");
       await expect(tile("Chat")).toHaveCount(0);
       await expect(tile("Failed preview")).toHaveCount(0);
-      await expect(tile("Old Wiki")).toContainText("Uninstall scheduled");
+      await expect(tile("Old Wiki")).toContainText("Scheduled for removal");
       // Only the app with an authorized screen opens outside the dashboard.
       const office = tile(PORTABLE_EXPECTATIONS.appName);
       await expect(office.getByRole("link", { name: `Open ${PORTABLE_EXPECTATIONS.appName} in a new tab` })).toHaveAttribute("href", PORTABLE_EXPECTATIONS.appUrl);
       const officeLaunch = office.getByRole("link", { name: `Open ${PORTABLE_EXPECTATIONS.appName} in a new tab` });
-      await expect(office.getByRole("link", { name: `Settings for ${PORTABLE_EXPECTATIONS.appName}` })).toHaveCount(0);
+      await expect(office.getByRole("link", { name: "Manage & settings", exact: true })).toHaveCount(0);
       const icon = await office.locator(".av-tile-icon").boundingBox();
       const pointer = { x: icon!.x + 12, y: icon!.y + 16 };
       await page.mouse.click(pointer.x, pointer.y, { button: "right" });
       const officeMenu = office.getByRole("menu");
-      const officeSettings = officeMenu.getByRole("menuitem", { name: `Settings for ${PORTABLE_EXPECTATIONS.appName}`, exact: true });
+      const officeSettings = officeMenu.getByRole("menuitem", { name: "Manage & settings", exact: true });
       await expect(officeSettings).toHaveAttribute("href", "/apps/cap_repository_office");
+      await expect(officeMenu.getByRole("menuitem", { name: "Open", exact: true })).toBeVisible();
+      await expect(officeMenu.getByRole("menuitem", { name: "Uninstall", exact: true })).toBeVisible();
       const menuBox = await officeMenu.boundingBox();
       expect(menuBox!.x - pointer.x).toBeGreaterThanOrEqual(0);
       expect(menuBox!.x - pointer.x).toBeLessThanOrEqual(8);
@@ -5780,12 +5807,12 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(officeLaunch).toBeFocused();
       await expect(office).toHaveAttribute("data-home-mode", "launch");
       await expect(office.locator(".av-tile-icon")).toHaveCSS("opacity", "1");
-      // Every other tile opens the app page; needs_attention routes straight to #attention.
+      // Every other tile opens the app page; needs_attention routes straight to #attention
+      // and stays clearly legible (never dimmed to 0.5 opacity).
       const mail = tile("Mail Relay").getByRole("link", { name: "Mail Relay", exact: true });
       await expect(mail).toHaveAttribute("href", "/apps/cap_mail#attention");
       await expect(mail).toHaveAccessibleDescription("Needs attention");
-      // A tile that cannot be used yet is muted; an installed one without a screen is not.
-      await expect(tile("Mail Relay").locator(".av-tile-icon")).toHaveCSS("opacity", "0.5");
+      await expect(tile("Mail Relay").locator(".av-tile-icon")).toHaveCSS("opacity", "1");
       await expect(tile("Team Blog").locator(".av-tile-icon")).toHaveCSS("opacity", "1");
       await expect(page.getByTestId("home-apps").getByRole("link", { name: "Find apps", exact: true })).toHaveAttribute("href", "/new");
       await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
@@ -5849,14 +5876,16 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await expect(tiles).toHaveCount(PORTABLE_APPS.length);
           const launch = shared.getByRole("link", { name: "Open Beta Office in a new tab", exact: true });
           await expect(launch).toHaveAttribute("href", "https://apps.example.test/beta-office");
-          await expect(shared.getByRole("link", { name: "Settings for Beta Office", exact: true })).toHaveCount(0);
+          await expect(shared.getByRole("link", { name: "Manage & settings", exact: true })).toHaveCount(0);
           const homeSearch = page.getByRole("searchbox", { name: "Search your apps" });
           await homeSearch.fill("Beta");
           if (input === "keyboard") {
             await launch.focus();
             await page.keyboard.press("Shift+F10");
-            const settings = shared.getByRole("menuitem", { name: "Settings for Beta Office", exact: true });
+            const settings = shared.getByRole("menuitem", { name: "Manage & settings", exact: true });
             await expect(settings).toHaveAttribute("href", "/apps/cap_beta_office");
+            // Shared member apps do not offer Uninstall in the tile menu.
+            await expect(shared.getByRole("menuitem", { name: "Uninstall", exact: true })).toHaveCount(0);
             const settingsBox = await settings.boundingBox();
             expect(settingsBox!.height).toBeGreaterThanOrEqual(44);
             expect(settingsBox!.x).toBeGreaterThanOrEqual(0);
@@ -5864,6 +5893,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             await page.keyboard.press("Escape");
             await expect(launch).toBeFocused();
             await page.keyboard.press("ContextMenu");
+            await page.keyboard.press("ArrowDown");
             await expect(settings).toBeFocused();
             await page.keyboard.press("Enter");
             await expect(page).toHaveURL((url) => url.pathname === "/apps/cap_beta_office" && !url.search && !url.hash);
@@ -6621,6 +6651,243 @@ function registerPhoneOpenCases() {
       await expect(phone.getByRole("checkbox")).toHaveCount(0);
       await phone.getByRole("link", { name: "Open in Yurucommu", exact: true }).click();
       await expect(page.getByTestId("app-primary").locator(".ap-open")).toHaveAttribute("data-open-route", "choose");
+      expect(errors).toEqual([]);
+    });
+  });
+
+  test.describe("Takosumi UX Overhaul Track 3", () => {
+    test("1-confirm seamless uninstall from Home menu drives destroy pipeline and returns to Home with toast", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const planId = "run_seamless_destroy_plan";
+      const applyId = "run_seamless_destroy_apply";
+      const mutations: string[] = [];
+      let stage: "initial" | "plan_ready" | "approved" | "applying" | "done" = "initial";
+      const planRun = (status: string) => lifecycleRun(planId, "destroy_plan", status, "2026-12-01T00:00:00.000Z", {
+        policyStatus: "pass",
+        requiresApproval: true,
+        summary: { add: 0, change: 0, destroy: 2 },
+      });
+      const applyRun = (status: string) => lifecycleRun(applyId, "destroy_apply", status, "2026-12-01T00:00:05.000Z", {
+        planRunId: planId,
+      });
+
+      await page.route("**/api/v1/**", async (route) => {
+        const req = route.request();
+        const { pathname, search } = new URL(req.url());
+        if (req.method() !== "GET") mutations.push(`${req.method()} ${pathname}${search}`);
+        if (pathname === "/api/v1/apps") {
+          const withScreens = PORTABLE_APPS.map((a) =>
+            a.capsuleId === CAPSULE_ID
+              ? { ...a, screens: [{ interfaceId: "if_home", name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }] }
+              : a,
+          );
+          const apps = stage === "done"
+            ? withScreens.filter((a) => a.capsuleId !== CAPSULE_ID)
+            : withScreens;
+          return route.fulfill({ json: { apps } });
+        }
+        if (pathname === `${base}/app`) {
+          return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+            uninstall: {
+              mode: "scheduled",
+              graceDays: 7,
+              impact: {
+                usedBy: [
+                  { requirementKey: "auth", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true, otherApp: { capsuleId: "cap_mail", name: "Mail" } },
+                  { requirementKey: "empty", interfaceType: "oidc", approval: "approved", health: "ready", canManage: true, otherApp: { capsuleId: "cap_blank", name: "  " } },
+                ],
+              },
+            },
+          }) } });
+        }
+        if (req.method() === "DELETE" && pathname === base && search === "?immediate=true") {
+          stage = "plan_ready";
+          return route.fulfill({ status: 202, json: { run: planRun("waiting_approval") } });
+        }
+        if (req.method() === "POST" && pathname === `/api/v1/runs/${planId}/approve`) {
+          stage = "approved";
+          return route.fulfill({ json: { run: planRun("succeeded") } });
+        }
+        if (req.method() === "POST" && pathname === `/api/v1/runs/${planId}/apply`) {
+          stage = "applying";
+          return route.fulfill({ status: 201, json: { run: applyRun("running") } });
+        }
+        if (pathname === `/api/v1/runs/${planId}`) {
+          return route.fulfill({ json: { run: planRun(stage === "plan_ready" ? "waiting_approval" : "succeeded") } });
+        }
+        if (pathname === `/api/v1/runs/${applyId}`) {
+          stage = "done";
+          return route.fulfill({ json: { run: applyRun("succeeded") } });
+        }
+        if (pathname.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: "" });
+        if (pathname.endsWith("/logs")) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+        return route.fallback();
+      });
+
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const officeTile = page.getByTestId("home-app").filter({ hasText: PORTABLE_EXPECTATIONS.appName });
+      const menuBtn = officeTile.getByTestId("home-app-menu-btn");
+      await expect(menuBtn).toBeVisible();
+      const box = await menuBtn.boundingBox();
+      expect(box!.width).toBeGreaterThanOrEqual(44);
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+      await menuBtn.click();
+      const menu = officeTile.getByRole("menu");
+      await expect(menu.getByRole("menuitem", { name: "Open", exact: true })).toBeVisible();
+      await expect(menu.getByRole("menuitem", { name: "Manage & settings", exact: true })).toBeVisible();
+      await menu.getByRole("menuitem", { name: "Uninstall", exact: true }).click();
+
+      // Navigates to #danger, strips ?action=uninstall, and opens ONE clean confirmation dialog.
+      await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#danger$`, "u"));
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText(`Uninstall “${PORTABLE_EXPECTATIONS.appName}”?`);
+      await expect(dialog).toContainText("Mail");
+      await dialog.getByRole("button", { name: "Uninstall", exact: true }).click();
+
+      // Seamless pipeline finishes and auto-navigates back to Home with confirmation toast.
+      await expect(page).toHaveURL(/\/$/u);
+      await expect(page.getByTestId("home-uninstall-toast")).toContainText(`Uninstalled “${PORTABLE_EXPECTATIONS.appName}”`);
+      expect(mutations).toEqual([
+        `DELETE ${base}?immediate=true`,
+        `POST /api/v1/runs/${planId}/approve`,
+        `POST /api/v1/runs/${planId}/apply`,
+      ]);
+      expect(errors).toEqual([]);
+    });
+
+    test("seamless uninstall fails closed on policy denial without approving or applying", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      const planId = "run_denied_destroy_plan";
+      const mutations: string[] = [];
+      const deniedPlan = lifecycleRun(planId, "destroy_plan", "waiting_approval", "2026-12-01T00:00:00.000Z", {
+        policyStatus: "deny",
+        requiresApproval: true,
+        policyReasons: [{ code: "provider_disallowed", message: "Removal blocked by organization policy." }],
+      });
+
+      await page.route("**/api/v1/**", async (route) => {
+        const req = route.request();
+        const { pathname, search } = new URL(req.url());
+        if (req.method() !== "GET") mutations.push(`${req.method()} ${pathname}${search}`);
+        if (pathname === `${base}/app`) {
+          return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName) } });
+        }
+        if (req.method() === "DELETE" && pathname === base && search === "?immediate=true") {
+          return route.fulfill({ status: 202, json: { run: deniedPlan } });
+        }
+        if (pathname === `/api/v1/runs/${planId}`) return route.fulfill({ json: { run: deniedPlan } });
+        if (pathname === `/api/v1/runs/${planId}/stream`) return route.fulfill({ contentType: "text/event-stream", body: "" });
+        if (pathname === `/api/v1/runs/${planId}/logs`) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+        return route.fallback();
+      });
+
+      await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
+      await clickUninstallAndConfirm(page, page.getByTestId("app-overview-uninstall"));
+      const flow = page.getByTestId("app-uninstall-flow");
+      await expect(flow).toBeVisible();
+      await expect(flow).toContainText("Uninstall could not continue");
+      await expect(flow.getByTestId("policy-reasons")).toBeVisible();
+      expect(mutations).toEqual([`DELETE ${base}?immediate=true`]);
+      expect(errors).toEqual([]);
+    });
+
+    test("calm warning consolidation shows at most one banner and hides back-to-overview once destroyed", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const base = `/api/v1/capsules/${CAPSULE_ID}`;
+      let modeScene: "multi_warning" | "update_ready" | "destroyed" = "multi_warning";
+      await page.route("**/api/v1/**", (route) => {
+        const { pathname } = new URL(route.request().url());
+        if (pathname === `${base}/app`) {
+          if (modeScene === "multi_warning") {
+            return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+              state: "needs_attention",
+              primaryAction: "fix_connection",
+              problems: [
+                { code: "capsule_error", severity: "error", errorCode: "provider_auth_failed" },
+                { code: "connection_unavailable", severity: "error", connectionId: "pc_1", connectionStatus: "missing", provider: CLOUDFLARE },
+                { code: "connection_unavailable", severity: "error", connectionId: "pc_2", connectionStatus: "expired", provider: CLOUDFLARE },
+                { code: "drift_detected", severity: "warning" },
+              ],
+            }) } });
+          }
+          if (modeScene === "update_ready") {
+            return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+              state: "installed",
+              primaryAction: "open",
+              screens: [{ interfaceId: "if_home", name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }],
+              version: { current: { ref: "v1.0.0" }, updateAvailable: true, stale: false, autoUpdate: false },
+            }) } });
+          }
+          return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+            status: "destroyed",
+            applied: false,
+            state: "uninstalled",
+            primaryAction: "reinstall",
+          }) } });
+        }
+        if (pathname === base && modeScene === "destroyed") {
+          return route.fulfill({ json: {
+            capsule: { ...PORTABLE_CAPSULES.ws_alpha[0], status: "destroyed" },
+            installConfigReAdoption: { authorityGuard: AUTHORITY_GUARD },
+          } });
+        }
+        return route.fallback();
+      });
+
+      await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
+      const problems = page.getByTestId("app-problems");
+      await expect(problems.locator(":scope > .ap-problems > article.ap-problem")).toHaveCount(1);
+      await expect(problems.locator('[data-problem="connection_unavailable"]')).toContainText("Cloud connection needed");
+      await expect(problems.locator('[data-problem="connection_unavailable"]').getByRole("button", { name: "Check connection", exact: true })).toBeVisible();
+      await expect(page.getByTestId("app-header").getByRole("button", { name: "Check connection", exact: true })).toHaveCount(0);
+      await expect(problems).not.toContainText("provider_auth_failed");
+      await expect(problems.locator('[data-problem="capsule_error"]')).toHaveCount(0);
+      await expect(problems.getByTestId("app-more-notices")).toBeVisible();
+
+      modeScene = "update_ready";
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByTestId("app-header-update")).toBeVisible();
+      await expect(page.getByTestId("app-home-back")).toBeVisible();
+
+      modeScene = "destroyed";
+      await page.goto(`/apps/${CAPSULE_ID}#danger`, { waitUntil: "domcontentloaded" });
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByTestId("app-section-back")).toHaveCount(0);
+      await expect(page.getByTestId("app-home-back")).toBeVisible();
+      expect(errors).toEqual([]);
+    });
+
+    test("Home mobile 3-column layout distinguishes Uninstalling vs Scheduled for removal and shows manage affordance", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 375, height: 812 });
+      const errors = pageErrors(page);
+      let empty = false;
+      await page.route("**/api/v1/apps**", (route) => {
+        if (empty) return route.fulfill({ json: { apps: [] } });
+        return route.fulfill({ json: { apps: [
+          { ...PORTABLE_APPS[0], capsuleId: "cap_ready", name: "Office", displayName: "Office", state: "installed", primaryAction: "open" },
+          { ...PORTABLE_APPS[0], capsuleId: "cap_removing", name: "Active Tear", displayName: "Active Tear", state: "uninstalling", primaryAction: "none" },
+          { ...PORTABLE_APPS[0], capsuleId: "cap_sched", name: "Later Tear", displayName: "Later Tear", state: "uninstall_scheduled", primaryAction: "open" },
+        ] } });
+      });
+
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expectNoHorizontalOverflow(page, "Home mobile 3-column grid at 375px");
+      const tiles = page.getByTestId("home-app");
+      await expect(tiles.filter({ hasText: "Active Tear" })).toContainText("Uninstalling");
+      await expect(tiles.filter({ hasText: "Later Tear" })).toContainText("Scheduled for removal");
+      await page.getByTestId("home-manage-toggle").click();
+      await expect(tiles.first().locator(".av-tile-manage-badge")).toBeVisible();
+
+      empty = true;
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect(page.getByTestId("home-apps")).toContainText("Pick an app from the Store to get started on your own cloud in minutes.");
       expect(errors).toEqual([]);
     });
   });
