@@ -680,6 +680,8 @@ export interface CreateTakosumiServiceOptions extends AppContextOptions {
   readonly operatorProviderPolicy?: OperatorProviderPolicyCeiling;
   /** Optional override for operator-configured free-tier Run quotas & resource caps. */
   readonly runQuota?: OperatorRunQuotaConfig;
+  /** Optional clock override forwarded to OpenTofuController for deterministic tests. */
+  readonly now?: () => Date;
   /**
    * Internal compatibility seam for accounts-plane / CLI in-process callers.
    * Internet-facing platform hosts must leave this false so legacy `/v1/*`
@@ -1500,6 +1502,7 @@ export async function createTakosumiService(
   opentofuController = new OpenTofuController({
     appOwnership: appOwnershipStore,
     store: sharedOpenTofuStore,
+    ...(options.now ? { now: () => options.now!().getTime() } : {}),
     ...(operatorProviderPolicy ? { operatorProviderPolicy } : {}),
     ...(runQuota ? { runQuota } : {}),
     validateUninstallRequester: options.validateUninstallRequester,
