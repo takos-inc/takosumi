@@ -82,7 +82,7 @@ export async function handleStagingLoginPortal(input: {
     }));
     const { providers, passwordEnabled, passkeyEnabled } = await readProviders(providerResponse);
     if (providers.length === 0 && !passwordEnabled && !passkeyEnabled) return portalResponse(input.request, copy.unavailable, 503);
-    if (continuation.returnTo === "/account" && !passwordEnabled) return portalResponse(input.request, copy.invalid, 400);
+    if (continuation.returnTo === "/account" && !passwordEnabled && !passkeyEnabled) return portalResponse(input.request, copy.invalid, 400);
     const returnTo = continuation.returnTo ?? (passwordEnabled ? "/account" : undefined);
     const choices = providers.filter((provider) => provider.id !== "passkey").map((provider) => {
       const label = escapeHtml(provider.label);
