@@ -206,6 +206,27 @@ join takosumi_accounts_documents as pat
   on pat.bucket = 'personal_access_tokens'
  and pat.key = json_extract(presented_pat_secret.document, '$.tokenId')`;
 
+const IS_ACCOUNT_AUTHENTICATION_FENCED_SQL = `
+  SELECT (
+    EXISTS (
+      SELECT 1 FROM ${d1AccountsTableNames.documents} account
+      WHERE account.bucket = 'accounts' AND account.key = ?1
+        AND json_type(account.document, '$.disabledAt') IS NOT NULL
+    )
+    OR EXISTS (
+      SELECT 1 FROM ${d1AccountsTableNames.documents} lock
+      WHERE lock.bucket = 'identity_merge_locks' AND lock.key = ?1
+        AND json_type(lock.document) <> 'null'
+        AND NOT EXISTS (
+          SELECT 1 FROM ${d1AccountsTableNames.documents} operation
+          WHERE operation.bucket = 'identity_merge_operations'
+            AND json_type(lock.document, '$.operationId') = 'text'
+            AND operation.key = json_extract(lock.document, '$.operationId')
+            AND json_extract(operation.document, '$.status') = 'active'
+        )
+    )
+  ) AS fenced`;
+
 // Each lookup uses the existing (bucket, key) primary key. Revocation is row
 // presence, whereas a decoded null alias/lock is absent in the identity store.
 const FIND_HOSTED_GRANT_AUTHORITY_SQL = `
@@ -216,7 +237,8 @@ const FIND_HOSTED_GRANT_AUTHORITY_SQL = `
   WHERE hosted_grant.bucket = 'hosted_oidc_grants' AND hosted_grant.key = ?1
     AND EXISTS (SELECT 1 FROM ${d1AccountsTableNames.documents} account
       WHERE account.bucket = 'accounts' AND account.key = ?2
-        AND json_extract(account.document, '$.subject') = ?2)
+        AND json_extract(account.document, '$.subject') = ?2
+        AND json_type(account.document, '$.disabledAt') IS NULL)
     AND NOT EXISTS (SELECT 1 FROM ${d1AccountsTableNames.documents} alias
       WHERE alias.bucket = 'canonical_accounts' AND alias.key = ?2
         AND json_type(alias.document) <> 'null')
@@ -734,7 +756,14 @@ export class D1AccountsStore implements AccountsStore {
   findAccountEmailProof(subject: TakosumiSubject): Promise<AccountEmailProofRecord | undefined> { return this.#hosted.findAccountEmailProof(subject); }
   findAccountsByEmailCandidate(address: string): Promise<readonly TakosumiAccountRecord[]> { return this.#hosted.findAccountsByEmailCandidate(address); }
   findCanonicalAccount(subject: TakosumiSubject): Promise<TakosumiAccountRecord | undefined> { return this.#hosted.findCanonicalAccount(subject); }
-  isAccountAuthenticationFenced(subject: TakosumiSubject): Promise<boolean> { return this.#hosted.isAccountAuthenticationFenced(subject); }
+  async isAccountAuthenticationFenced(subject: TakosumiSubject): Promise<boolean> {
+    await this.initialize();
+    const row = await this.#db
+      .prepare(IS_ACCOUNT_AUTHENTICATION_FENCED_SQL)
+      .bind(subject)
+      .first<{ readonly fenced: number }>();
+    return Boolean(row?.fenced);
+  }
   findUpstreamIdentityStatus(identity: Pick<UpstreamIdentityRecord, "providerId" | "upstreamIssuer" | "upstreamSubject">): Promise<UpstreamIdentityStatusRecord | undefined> { return this.#hosted.findUpstreamIdentityStatus(identity); }
   pruneConnectionOAuthAttempts(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> { return this.#hosted.pruneConnectionOAuthAttempts(input); }
   pruneConnectionReconnectIntents(input: ConnectionOAuthAttemptSweepInput): Promise<ConnectionOAuthAttemptSweepResult> { return this.#hosted.pruneConnectionReconnectIntents(input); }
@@ -940,6 +969,24 @@ export class D1AccountsStore implements AccountsStore {
              SET document = json_set(document, '$.revokedAt', ?1),
                  updated_at = MAX(updated_at, ?2)
              WHERE bucket = 'personal_access_tokens'
+               AND json_extract(document, '$.subject') = ?3
+               AND json_type(document, '$.revokedAt') IS NULL`,
+          )
+          .bind(input.disabledAt, updatedAt, input.subject),
+        this.#db
+          .prepare(
+            `DELETE FROM takosumi_accounts_documents
+             WHERE bucket IN ('authorization_codes', 'access_tokens', 'refresh_tokens')
+               AND (json_extract(document, '$.takosumiSubject') = ?1
+                 OR json_extract(document, '$.subject') = ?1)`,
+          )
+          .bind(input.subject),
+        this.#db
+          .prepare(
+            `UPDATE takosumi_accounts_documents
+             SET document = json_set(document, '$.revokedAt', ?1),
+                 updated_at = MAX(updated_at, ?2)
+             WHERE bucket = 'hosted_oidc_grants'
                AND json_extract(document, '$.subject') = ?3
                AND json_type(document, '$.revokedAt') IS NULL`,
           )

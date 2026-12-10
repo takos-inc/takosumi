@@ -1708,7 +1708,9 @@ async function redirectToConnections(
     const nonce = crypto.randomUUID();
     const message = { kind: "connection-oauth", error: Boolean(result.error),
       ...(result.connectionId ? { connectionId: result.connectionId, connectionStatus: result.connectionStatus } : {}) };
-    const script = `const c=new BroadcastChannel(${JSON.stringify(`takosumi.oauth.${flow}`)});c.postMessage(${JSON.stringify(message)});setTimeout(()=>{c.close();window.close()},200)`;
+    const serializeInlineScriptJson = (value: unknown): string =>
+      JSON.stringify(value).replaceAll("<", "\\u003c");
+    const script = `const c=new BroadcastChannel(${serializeInlineScriptJson(`takosumi.oauth.${flow}`)});c.postMessage(${serializeInlineScriptJson(message)});setTimeout(()=>{c.close();window.close()},200)`;
     const headingJa = result.error ? "接続を完了できませんでした" : "接続を保存しました";
     const headingEn = result.error ? "Connection was not completed" : "Connection saved";
     const detailJa = result.error

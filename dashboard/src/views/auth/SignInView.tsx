@@ -71,9 +71,9 @@ export function SignInPanel() {
     platformContributionsForSlot(platformContributions(), "legal.privacy")[0];
   const supportContribution = () =>
     platformContributionsForSlot(platformContributions(), "legal.support")[0];
-  const termsHref = () => termsContribution()?.href ?? "https://takosumi.com/terms";
+  const termsHref = () => termsContribution()?.href ?? "/legal/terms-of-service";
   const privacyHref = () =>
-    privacyContribution()?.href ?? "https://takosumi.com/privacy";
+    privacyContribution()?.href ?? "/legal/privacy-policy";
   const supportHref = () => supportContribution()?.href ?? "/support";
   const [params] = useSearchParams<{
     return?: string;

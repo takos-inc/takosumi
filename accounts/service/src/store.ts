@@ -349,6 +349,37 @@ export class InMemoryAccountsStore implements AccountsStore {
           revokedPersonalAccessTokens += 1;
         }
       }
+      for (const [code, record] of this.#authorizationCodes.entries()) {
+        if (
+          record.subject === input.subject ||
+          record.takosumiSubject === input.subject
+        ) {
+          this.#authorizationCodes.delete(code);
+        }
+      }
+      for (const map of [this.#accessTokens, this.#refreshTokens]) {
+        for (const [token, record] of map.entries()) {
+          if (
+            record.subject === input.subject ||
+            record.takosumiSubject === input.subject
+          ) {
+            map.delete(token);
+          }
+        }
+      }
+      for (const [key, value] of this.#identityRecords.records) {
+        const grant = value as { subject?: string; revokedAt?: number };
+        if (
+          key.startsWith("hosted_oidc_grants\n") &&
+          grant.subject === input.subject &&
+          grant.revokedAt === undefined
+        ) {
+          this.#identityRecords.records.set(key, {
+            ...grant,
+            revokedAt: input.disabledAt,
+          });
+        }
+      }
     }
     return {
       account: { ...next },

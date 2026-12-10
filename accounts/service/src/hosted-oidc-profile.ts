@@ -89,9 +89,10 @@ export async function hostedGrantIsActive(input: {
   if (!store.isHostedOidcClientRevoked || await store.isHostedOidcClientRevoked(client.clientId)) return false;
   if (!store.getAccountAuthenticationGeneration || generation !== await store.getAccountAuthenticationGeneration(record.takosumiSubject)) return false;
   const grant = await store.findHostedOidcGrant(record.sid);
+  const account = grant ? await store.findAccount(grant.subject) : undefined;
   if (
     !grant || !matchesGrant(grant) ||
-    !(await store.findAccount(grant.subject)) || (await store.isAccountAuthenticationFenced?.(grant.subject))
+    !account || account.disabledAt !== undefined || (await store.isAccountAuthenticationFenced?.(grant.subject))
   ) return false;
   if (store.findCanonicalAccount) {
     const canonical = await store.findCanonicalAccount(grant.subject);

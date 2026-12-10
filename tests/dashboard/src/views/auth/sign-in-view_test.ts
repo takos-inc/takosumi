@@ -147,12 +147,12 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(signInViewSource).toContain("nav(returnTo, { replace: true });");
   });
 
-  test("keeps legal policy links native and outside SPA interception with canonical fallbacks", () => {
+  test("keeps legal policy links native and outside SPA interception with provider-neutral OSS fallbacks", () => {
     expect(signInViewSource).toContain(
-      'const termsHref = () => termsContribution()?.href ?? "https://takosumi.com/terms";',
+      'const termsHref = () => termsContribution()?.href ?? "/legal/terms-of-service";',
     );
     expect(signInViewSource).toContain(
-      'privacyContribution()?.href ?? "https://takosumi.com/privacy";',
+      'privacyContribution()?.href ?? "/legal/privacy-policy";',
     );
     expect(signInViewSource).toContain(
       'const supportHref = () => supportContribution()?.href ?? "/support";',

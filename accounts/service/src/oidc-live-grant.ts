@@ -18,6 +18,7 @@ export interface OidcLiveGrantClient {
 }
 
 export type OidcLiveGrantFailureReason =
+  | "account_suspended"
   | "client_binding_changed"
   | "client_registration_missing"
   | "control_plane_unavailable"
@@ -56,7 +57,13 @@ export async function validateOidcLiveGrant(input: {
   readonly operations?: ControlPlaneOperations;
   readonly client: OidcLiveGrantClient;
   readonly scope: string;
+  readonly subject?: string;
   readonly takosumiSubject?: TakosumiSubject;
+  /**
+   * Set only when the caller just proved active canonical account authority
+   * (including non-suspended state) via `hostedGrantIsActive` on the same request.
+   */
+  readonly accountSuspensionVerified?: boolean;
   /**
    * The Capsule recorded on the authorization code/token. Authorize passes the
    * resolved client's Capsule id so the same binding check is used there too.
@@ -67,6 +74,20 @@ export async function validateOidcLiveGrant(input: {
 }): Promise<OidcLiveGrantValidation> {
   if (input.client.capsuleId !== input.capsuleId) {
     return { ok: false, reason: "client_binding_changed" };
+  }
+
+  if (!input.accountSuspensionVerified) {
+    const accountSubject =
+      input.takosumiSubject ??
+      (input.subject?.startsWith("tsub_")
+        ? (input.subject as TakosumiSubject)
+        : undefined);
+    if (accountSubject) {
+      const account = await input.store.findAccount(accountSubject);
+      if (account?.disabledAt !== undefined) {
+        return { ok: false, reason: "account_suspended" };
+      }
+    }
   }
 
   // Composition-owned clients are their own current grant. They have no
