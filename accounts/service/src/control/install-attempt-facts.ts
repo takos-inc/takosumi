@@ -857,7 +857,14 @@ export async function userActionFor(
     case "creating_capsule":
     case "planning":
       return plan.diagnostic?.code === "install_plan_reconcile_retryable"
-        ? { kind: "retry", code: plan.diagnostic.code, restart: false }
+        ? {
+            kind: "retry",
+            code:
+              plan.diagnostic.reason === "run_quota_concurrency_exceeded"
+                ? plan.diagnostic.reason
+                : plan.diagnostic.code,
+            restart: false,
+          }
         : { kind: "wait", phase: plan.phase };
     case "reviewable":
       return plan.planRunId && plan.capsuleId

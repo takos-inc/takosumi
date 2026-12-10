@@ -1384,8 +1384,12 @@ async function runTransientCreation(
   try {
     outcome = await createCapsule(claimed, ctx, variables);
   } catch (error) {
+    const permanentControllerDiagnostic =
+      permanentInstallControllerDiagnostic(error);
     outcome = error instanceof PermanentInstallPlanError
       ? failedPlan(claimed, error.diagnostic)
+      : permanentControllerDiagnostic
+        ? failedPlan(claimed, permanentControllerDiagnostic)
       // The outcome of the atomic creation is unknown. The values are gone
       // with this request, so the next attempt must bring them again; a
       // committed Capsule is adopted by its deterministic id first.
@@ -4022,7 +4026,8 @@ function retryableDiagnostic(
 function permanentInstallControllerDiagnostic(
   error: unknown,
 ): GitInstallPlanDiagnostic | undefined {
-  switch (structuredErrorReason(error)) {
+  const reason = structuredErrorReason(error);
+  switch (reason) {
     case "source_identity_conflict":
       return {
         code: "source_identity_conflict",
@@ -4039,6 +4044,19 @@ function permanentInstallControllerDiagnostic(
         code: "source_sync_identity_conflict",
         message:
           "The deterministic Source sync identity is bound to different install-plan evidence.",
+      };
+    case "run_quota_daily_exceeded":
+    case "run_quota_monthly_exceeded":
+    case "free_quota_capsules_exceeded":
+    case "free_quota_sources_exceeded":
+    case "free_quota_connections_exceeded":
+    case "source_build_disabled":
+      return {
+        code: reason,
+        message:
+          error instanceof OpenTofuControllerError && error.message.trim()
+            ? error.message.trim()
+            : reason,
       };
     default:
       return undefined;

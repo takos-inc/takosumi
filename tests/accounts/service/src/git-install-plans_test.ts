@@ -1629,6 +1629,103 @@ test("an ownerless deterministic Source collision is never treated as legacy", a
   expect(fixture.counts.source).toBe(0);
 });
 
+test("daily run quota refusal fails the install plan with the quota code instead of looping as retryable", async () => {
+  const fixture = installFixture({
+    sourceSyncError: new OpenTofuControllerError(
+      "resource_exhausted",
+      "Daily run limit reached (30/30 in the last 24 hours).",
+      { reason: "run_quota_daily_exceeded", limit: 30, current: 30, window: "day" },
+    ),
+  });
+  const created = await fixture.request(
+    "/api/v1/workspaces/ws_install/install-plans",
+    "POST",
+    createBody(),
+    { "idempotency-key": "quota-daily-refusal" },
+  );
+  const planId = (await created.json()).installPlan.id as string;
+  // First reconcile creates the Source; second reconcile invokes createSourceSync.
+  const first = await fixture.reconcile(planId);
+  expect(first.status).toBe(200);
+  const response = await fixture.reconcile(planId);
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.installPlan).toMatchObject({
+    phase: "failed",
+    diagnostic: {
+      code: "run_quota_daily_exceeded",
+    },
+  });
+  expect(body.userAction).toMatchObject({
+    kind: "retry",
+    code: "run_quota_daily_exceeded",
+    restart: true,
+  });
+});
+
+test("concurrency run quota stays retryable without restart while surfacing run_quota_concurrency_exceeded", async () => {
+  const fixture = installFixture({
+    sourceSyncError: new OpenTofuControllerError(
+      "resource_exhausted",
+      "Concurrent run limit reached (1/1).",
+      { reason: "run_quota_concurrency_exceeded", limit: 1, current: 1, window: "concurrent" },
+    ),
+  });
+  const created = await fixture.request(
+    "/api/v1/workspaces/ws_install/install-plans",
+    "POST",
+    createBody(),
+    { "idempotency-key": "quota-concurrency-refusal" },
+  );
+  const planId = (await created.json()).installPlan.id as string;
+  expect((await fixture.reconcile(planId)).status).toBe(200);
+  const response = await fixture.reconcile(planId);
+  expect(response.status).toBe(202);
+  const body = await response.json();
+  expect(body.installPlan).toMatchObject({
+    phase: "syncing_source",
+    diagnostic: {
+      code: "install_plan_reconcile_retryable",
+      reason: "run_quota_concurrency_exceeded",
+    },
+  });
+  expect(body.userAction).toMatchObject({
+    kind: "retry",
+    code: "run_quota_concurrency_exceeded",
+    restart: false,
+  });
+});
+
+test("free-tier capsule quota refusal during attempt confirmation fails cleanly instead of awaiting resubmission", async () => {
+  const fixture = installFixture({
+    capsuleCreateError: new OpenTofuControllerError(
+      "resource_exhausted",
+      "Free-tier app limit reached (5/5).",
+      { reason: "free_quota_capsules_exceeded", limit: 5, current: 5, resource: "capsules" },
+    ),
+  });
+  const id = await startAttempt(fixture, attemptBody({ modulePath: "." }), "quota-capsule-confirm");
+  const paused = await reconcileUntilIdle(fixture, id);
+  expect(paused.installPlan.phase).toBe("awaiting_input");
+  const confirmed = await answer(fixture, id, {
+    expectedGeneration: paused.installPlan.generation,
+    continue: true,
+  });
+  expect(confirmed.status).toBe(200);
+  const body = await confirmed.json();
+  expect(body.installPlan).toMatchObject({
+    phase: "failed",
+    diagnostic: {
+      code: "free_quota_capsules_exceeded",
+    },
+  });
+  expect(body.userAction).toMatchObject({
+    kind: "retry",
+    code: "free_quota_capsules_exceeded",
+    restart: true,
+  });
+});
+
 test("a recorded legacy Source and sync resume an awaiting-input attempt and claim app ownership", async () => {
   const fixture = attemptFixture();
   const planId = await startAttempt(fixture);
@@ -5027,6 +5124,8 @@ function installFixture(
     readonly canonicalSnapshotId?: string;
     readonly autoSyncDisabled?: boolean;
     readonly rejectAutoSyncPatch?: boolean;
+    readonly sourceSyncError?: OpenTofuControllerError;
+    readonly capsuleCreateError?: OpenTofuControllerError;
   } = {},
 ) {
   const managementStore = new InMemoryOpenTofuControlStore();
@@ -5451,6 +5550,9 @@ function installFixture(
         }
         return { run: existing };
       }
+      if (options.sourceSyncError) {
+        throw options.sourceSyncError;
+      }
       counts.sync += 1;
       const run: SourceSyncRun = {
         id: coordinator.runId,
@@ -5689,6 +5791,9 @@ function installFixture(
           }
           return { capsule: existing, replayed: true };
         }
+        if (options.capsuleCreateError) {
+          throw options.capsuleCreateError;
+        }
         counts.capsule += 1;
         installConfigMutationCount += 1;
         installConfigs.set(input.installConfig.id, input.installConfig);
@@ -5736,6 +5841,9 @@ function installFixture(
         readonly installConfigId: string;
         readonly installingPrincipalId: string;
       }) => {
+        if (options.capsuleCreateError) {
+          throw options.capsuleCreateError;
+        }
         counts.capsule += 1;
         const capsule: Capsule = {
           id: "cap_one",
