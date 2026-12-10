@@ -400,9 +400,6 @@ export default function Home() {
           </div>
           <nav aria-label="フッター">
             <a href="/docs/">ドキュメント</a>
-            <a href="/docs/en/" hreflang="en" lang="en">
-              English docs
-            </a>
             <a href="https://store.takosumi.com/">
               ストア <Arrow />
             </a>

@@ -1,13 +1,15 @@
-# 認証情報
+# Credentials
 
-Takosumi は認証情報を、**書き込み専用で保存し、Run の実行中だけ渡し、記録には名前しか
-残しません**。この 3 つがすべての土台になっています。
+Takosumi **stores credentials write-only, hands them over only while a Run is executing,
+and keeps only their names in the record**. Everything on this page rests on those three
+properties.
 
 ## Connection
 
-認証情報は Connection に保存します。`.env` や manifest には書きません。保存された値は
-書き込み専用で、**作成後に読み出す経路はありません**。画面にも API にも再表示されず、
-失った場合は作り直します。
+Credentials live in a Connection, not in a `.env` file or a manifest. A stored value is
+write-only, and **there is no path that reads it back after creation**. It is never shown
+again on screen or through the API, so a lost value is replaced by creating a new
+Connection.
 
 ```bash
 takosumi connections create \
@@ -19,144 +21,145 @@ takosumi connections create \
   --values-file ./provider-credentials.json
 ```
 
-| オプション           | 意味                                                            |
-| -------------------- | --------------------------------------------------------------- |
-| `--provider`         | provider の source アドレス                                     |
-| `--recipe`           | 使う Credential Recipe の id。汎用の `generic-env` もここに書く |
-| `--auth-mode`        | `env` (環境変数として注入) など                                 |
-| `--secret-partition` | 秘密の保存区画                                                  |
-| `--values-file`      | 環境変数名と値の JSON                                           |
-| `--files-file`       | ファイルとして渡す認証情報の JSON                               |
-| `--workspace`        | 対象 Workspace                                                  |
-| `--scope`            | `workspace` か `operator`。省くと、`--workspace` があれば `workspace`、無ければ `operator` |
-| `--expires-at`       | 失効日時                                                        |
+| Option | Meaning |
+| --- | --- |
+| `--provider` | The provider's source address |
+| `--recipe` | The id of the Credential Recipe to use, including the generic `generic-env` |
+| `--auth-mode` | `env` (injected as environment variables), and other modes |
+| `--secret-partition` | The partition the secret is stored in |
+| `--values-file` | JSON of environment variable names and values |
+| `--files-file` | JSON of credentials passed as files |
+| `--workspace` | The Workspace this belongs to |
+| `--scope` | `workspace` or `operator`; when omitted, `workspace` if `--workspace` is given and `operator` otherwise |
+| `--expires-at` | When it expires |
 
-`--workspace` を省くと operator 範囲の Connection になり、既定の構成では Capsule の provider
-割り当てに使えません。
+Without `--workspace`, the Connection is operator-scoped, and by default it cannot back a
+Capsule's provider assignment.
 
-`--provider` はホスト名から始まる完全修飾のアドレスです。`example/example` のような
-短い形は受け付けません。module の `required_providers` が `example/example` と書いて
-いる場合は、既定のレジストリを補った `registry.opentofu.org/example/example` が同じ
-provider として照合されるので、Connection もこの形で作ります。
+`--provider` is the fully qualified address, starting with the hostname. Short forms such
+as `example/example` are rejected. If your module's `required_providers` says
+`example/example`, the default registry is filled in and it matches the same provider as
+`registry.opentofu.org/example/example`, so create the Connection with that form.
 
-`--recipe` と `--auth-mode` と `--secret-partition` は常に必要です。その provider に
-どんな環境変数が要るかを Takosumi が知らない場合は、`--recipe generic-env`
-`--auth-mode env` を選びます。`--values-file` に書いた名前がそのまま使われます。
+`--recipe`, `--auth-mode`, and `--secret-partition` are always required. When Takosumi has
+no knowledge of which environment variables a given provider needs, choose
+`--recipe generic-env` and `--auth-mode env`. The names you write in `--values-file` are
+then used as they are.
 
-API では `POST /api/v1/connections` です。`/api/v1/provider-connections` は Workspace
-から見える一覧を返す**読み取り専用**の経路で、ここでは作成できません。
+Through the API this is `POST /api/v1/connections`. The `/api/v1/provider-connections`
+path is **read-only** and returns the list visible from a Workspace; it does not create
+anything.
 
-検証は `/test`、無効化は削除ではなく `/revoke` です。失効させると以降の Run では
-使えなくなり、過去の Run の記録は残ります。
+Verify a Connection with `/test`. To take one out of service, use `/revoke` rather than
+deleting it. A revoked Connection cannot be used by later Runs, and the records of past
+Runs remain.
 
-一部の対応 provider では、Run の実行中に短命の認証情報を更新し続ける Connection を
-使えます（実行中の認証情報の更新）。使う場合は、Capsule の provider 接続を設定するときに、
-その Connection を明示的に選んでください。期限が強制される一時的な認証情報を発行できる
-場合にだけ動き、そうでなければ Run は失敗します。カタログや Recipe に対応情報があるだけでは有効にならず、既存の静的な Connection や割り当ても自動では切り替わりません。
+For some supported providers, a Connection can keep renewing a short-lived credential while
+a Run is executing (credential renewal during a Run). To use it, explicitly choose that
+Connection when setting up the Capsule's provider assignment. It works only when the
+Connection can issue a temporary credential with an enforced expiry; otherwise the Run fails. A catalog or Recipe entry
+alone does not enable it, and Takosumi does not switch an existing static Connection or assignment
+automatically.
 
-必要な provider のバージョンは provider ごとに異なります。たとえば `TAKOFORM_TOKEN_FILE`
-による更新には、Takoform v1 対応 provider（`takos-inc/edge` / `takos-inc/takoform` の `1.0.0` 以上）、
-または旧 Host API v1 向け `tako0614/takoform` の v4 系 `4.1.0` 以上が必要です。
-別の major へ対応を自動では引き継ぎません。これはこの provider 固有の条件であり、
-Takosumi 全体の provider バージョン要件ではありません。
+The required provider version depends on the provider. For example, renewal through
+`TAKOFORM_TOKEN_FILE` requires version 1.0.0 or later of the Takoform v1 providers
+(`takos-inc/edge` / `takos-inc/takoform`), or version 4.1.0 or later within major 4 of the
+legacy `tako0614/takoform` Terraform provider. Support does not carry over automatically
+to another major. This floor applies only to that provider; it is not a minimum
+version for providers across Takosumi.
 
-## 値がどこまで行くか
+## How far the values travel
 
-値が runner sandbox に渡るのは、Run が実行されている間だけです。実行が終われば
-消えます。渡し方は Connection の設定で決まり、環境変数として渡す方式とファイルとして
-渡す方式があります。
+Values reach the runner sandbox only while a Run is executing, and they are gone when it
+ends. How they are handed over is decided by the Connection, either as environment
+variables or as files.
 
-どちらの場合も、変数名やファイル名は module の `required_providers` と provider 公式
-ドキュメントに従って**自分で指定します**。provider 名から必要な認証情報が補われることは
-ありません。
+In both cases you **specify the variable names or file names yourself**, following your
+module's `required_providers` and the provider's own documentation. The provider name does
+not imply which credentials get filled in.
 
-Run に残るのは「どの環境変数名を注入したか」だけです。値は残りません。
+What stays in the Run is which environment variable names were injected. The values do
+not.
 
-## 変数名の決まり
+## Rules for variable names
 
-`--values-file` の JSON はキーが環境変数名、値が文字列です。名前は大文字の環境変数
-識別子でなければならず、先頭は英大文字か `_`、2 文字目以降は英大文字・数字・`_` に
-限ります。
+The JSON given to `--values-file` maps environment variable names to string values. A name
+has to be an uppercase environment variable identifier: an uppercase letter or `_` first,
+then uppercase letters, digits, and `_`.
 
 ```text
 ^[A-Z_][A-Z0-9_]*$
 ```
 
-runner 自身が使う名前は上書きできません。`PATH`、`HOME`、`TMPDIR`、`TEMP`、`TMP`、
-`PWD`、`OLDPWD`、`SHELL`、`USER`、`LOGNAME`、`HOSTNAME`、`HTTP_PROXY`、`HTTPS_PROXY`、
-`ALL_PROXY`、`NO_PROXY`、`GIT_ASKPASS`、`SSH_AUTH_SOCK`、`SSL_CERT_FILE`、
-`SSL_CERT_DIR`、`REQUESTS_CA_BUNDLE`、git を制御する `GIT_ALLOW_PROTOCOL`、`GIT_EDITOR`、
-`GIT_EXTERNAL_DIFF`、`GIT_PAGER`、`GIT_PROXY_COMMAND`、`GIT_SEQUENCE_EDITOR`、`GIT_SSH`、
-`GIT_SSH_COMMAND`、`GIT_SSL_CAINFO`、`GIT_SSL_NO_VERIFY`、`GIT_TERMINAL_PROMPT` と、
-`TAKOSUMI_`、`TF_`、`OPENTOFU_`、`NODE_`、`NPM_`、`BUN_`、`LD_`、`DYLD_`、`GIT_CONFIG` で
-始まる名前を指定すると、作成が `invalid_argument` で失敗します。ファイルを
-渡す方式で、その置き場所を環境変数でも知らせる場合 (`envName`) にも、同じ規則が
-かかります。
+Names the runner uses itself cannot be overridden. Creation fails with
+`invalid_argument` for `PATH`, `HOME`, `TMPDIR`, `TEMP`, `TMP`, `PWD`, `OLDPWD`, `SHELL`,
+`USER`, `LOGNAME`, `HOSTNAME`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`,
+`GIT_ASKPASS`, `SSH_AUTH_SOCK`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, the
+git control names `GIT_ALLOW_PROTOCOL`, `GIT_EDITOR`, `GIT_EXTERNAL_DIFF`, `GIT_PAGER`,
+`GIT_PROXY_COMMAND`, `GIT_SEQUENCE_EDITOR`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_SSL_CAINFO`,
+`GIT_SSL_NO_VERIFY`, and `GIT_TERMINAL_PROMPT`, and for any name beginning with `TAKOSUMI_`,
+`TF_`, `OPENTOFU_`, `NODE_`, `NPM_`, `BUN_`, `LD_`, `DYLD_`, or `GIT_CONFIG`. The same rule applies when you pass credentials as files and also announce their
+location through an environment variable (`envName`).
 
-## 必須と宣言した割り当てが無いと Run は始まりません
+## Without an assignment, a Run does not start
 
-InstallConfig の `policy.providerCredentials.requiredProviders`、または選択した
-RunnerProfile が Connection 必須とした provider に割り当てが無いと、その Run は
-OpenTofu を起動する前に失敗します。配列には完全な provider source を指定し、
-近い名前や同じ末尾の Connection が代わりに選ばれることはありません。credentialless
-provider はこの一覧に入れず、通常の provider plugin として同じ runner で実行できます。
+If a provider your module requires has no Connection assigned to it, that Run fails before
+OpenTofu is started. A Connection with similar settings is never substituted.
 
-判断の内訳は Run の `providerResolutions` に、provider ごとに 1 件ずつ入ります。
+The reasoning is in the Run's `providerResolutions`, one entry per provider.
 
-例の `$TAKOSUMI_DEPLOY_CONTROL_TOKEN` には、`read` と `write` を持つ[発行した token](../reference/cli.md#トークンを発行する)を入れます。
+To inspect `providerResolutions`, read Credential Recipes, and submit configuration plans below,
+set `$TAKOSUMI_DEPLOY_CONTROL_TOKEN` to a [token you created](../reference/cli.md#creating-a-token)
+with `read` and `write`.
 
 ```bash
 curl -s "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/runs/run_example" \
   -H "authorization: Bearer $TAKOSUMI_DEPLOY_CONTROL_TOKEN"
 ```
 
-| `status`                       | 意味                                               |
-| ------------------------------ | -------------------------------------------------- |
-| `resolved_provider_connection` | 使う Connection が決まりました                     |
-| `blocked_missing_connection`   | その provider に割り当てた Connection がありません |
+| `status` | Meaning |
+| --- | --- |
+| `resolved_provider_connection` | The Connection to use has been decided |
+| `blocked_missing_connection` | No Connection is assigned to that provider |
 
-決まった項目の `evidence` には、provider 名、選ばれた Connection の id、注入する予定の
-環境変数名 (`requiredEnvNames`) が入ります。止まった項目には provider 名と、止まった
-理由 (`reason`) が入ります。どちらにも認証情報の値は入りません。
+A resolved entry carries `evidence` with the provider name, the id of the chosen
+Connection, and the environment variable names that will be injected
+(`requiredEnvNames`). A blocked entry carries the provider name and why it stopped
+(`reason`). Neither contains credential values.
 
-## Credential Recipe は設定補助です
+## A Credential Recipe is a convenience
 
-operator は Credential Recipe を用意できます。これは環境変数名の指定を省くための
-**設定補助**です。
+An operator can supply Credential Recipes. A Recipe is a **convenience** that saves you
+from naming the environment variables yourself.
 
 ```bash
 curl -s "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/credential-recipes" \
   -H "authorization: Bearer $TAKOSUMI_DEPLOY_CONTROL_TOKEN"
 ```
 
-Recipe が無い provider も、generic な env / file の Connection を作れば同じように
-実行できます。
+A provider with no Recipe runs just as well once you create a generic env or file
+Connection for it. A renewable capability listed in the reference catalog does not opt a
+Recipe or Connection in by itself. Actual renewal during a Run is enabled only by an
+explicit renewal descriptor on a run-issued Credential Recipe. It also requires selecting
+the corresponding Connection and meeting that provider's version requirement.
 
-参照 catalog に provider の更新対応が記述されていても、それだけでは登録された Recipe や
-Connection の opt-in にはなりません。実際の実行中更新は、更新 descriptor が明示された
-run-issued Credential Recipe によってのみ有効になります。利用には対応する Connection の
-選択と provider ごとの必要バージョンも満たす必要があります。
+## Keep non-secret settings out
 
-## 非 secret の設定と混ぜないでください
+Non-secret values such as an endpoint or a region belong in module variables or in
+`providerConfig`, not in a Connection. Writing a credential-shaped field there (a token,
+a password, or a private key) **is rejected**.
 
-endpoint や region のような非 secret の値は、Connection ではなく module の変数や
-`providerConfig` で渡します。認証情報らしいフィールド (token、password、private key
-など) をそこに書くと**拒否されます**。
+## Running one module against different credentials
 
-## 同じ module を別の認証情報で動かす
+Modules carry no credentials. Which Connection is used is decided by the Capsule's
+ProviderBinding. Create a development Capsule and a production Capsule from the same
+module, and assign each its own Connection. That is how environments are separated in
+Takosumi.
 
-module は認証情報を持ちません。どの Connection を使うかは Capsule の ProviderBinding が
-決めます。同じ module から開発用と本番用の Capsule を作り、それぞれに別の Connection を
-割り当てられます。これが Takosumi における環境の分け方です。
-
-ProviderBinding は provider source に加えて、子 module の `moduleLocalName` と
-`childAlias`、generated root 側の `rootAlias` を別々に保持します。たとえば子 module の
-`primary.archive` を root の `primary.production` に割り当てられます。source の末尾から
-local name を推測したり、一つの alias を両側へ暗黙に流用したりしません。
-
-既存 Capsule の割り当て変更は direct PUT ではなく、現在の完全な選択を一つの
-Configuration Plan として review します。まず Capsule GET の `authorityGuard` と現在の
-ProviderBindingSet を読み、変更後の完全な binding / Interface 選択を body に含めます。
+For an existing Capsule, review an assignment change as one Configuration Plan
+instead of issuing a direct PUT. First read the Capsule's `authorityGuard` and
+the current ProviderBindingSet, then submit the complete post-change binding and
+Interface selections in one request.
 
 ```bash
 curl -s "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/capsules/cap_example" \
@@ -170,18 +173,18 @@ curl -X POST "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/capsules/cap_example/configura
   -d @configuration-plan.json
 ```
 
-`configuration-plan.json` は `variablePatch`、変更後の完全な `providerBindings` と
-`interfaceBlueprints`、Capsule GET が返した `expected.authorityGuard` を含みます。応答の
-`planRunId` を確認・承認してから apply してください。public ProviderBinding PUT は全 row で
-`405` (`Allow: GET`) です。
+`configuration-plan.json` contains `variablePatch`, the complete resulting
+`providerBindings` and `interfaceBlueprints`, and the Capsule GET value as
+`expected.authorityGuard`. Review and approve the returned `planRunId` before
+applying it. Public ProviderBinding PUT is `405` (`Allow: GET`) for every row.
 
-## Interface のトークンは別の仕組みです
+## Interface tokens work differently
 
-Interface を呼ぶためのトークンは Connection とは別に発行されます。要求のたびに作られ、有効期間は
-ごく短く、更新用トークンはありません。長期保存を前提にしないでください
-([Interface](./interfaces.md))。
+The token used to call an Interface is issued separately from a Connection. It is minted
+per request, lives for a very short time, and has no refresh token. Do not build anything
+that keeps one around (see [Interfaces](./interfaces.md)).
 
-## 関連
+## Related
 
-- [実行モデル](./run-model.md)
-- [Source と Capsule](./sources.md)
+- [Run model](./run-model.md)
+- [Sources and Capsules](./sources.md)

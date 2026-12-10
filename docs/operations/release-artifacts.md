@@ -1,7 +1,7 @@
 # Release Artifact Pipelines
 
-> このページでわかること: Takosumi platform worker release に含める
-> artifacts、build / promotion gate、rollback evidence。
+> Scope: Takosumi platform worker release artifacts, build/promotion gates, and
+> rollback evidence.
 
 | Field         | Value                                      |
 | ------------- | ------------------------------------------ |
@@ -11,20 +11,22 @@
 
 ## Public release workflow
 
-production surfaceのdeployはこのrepositoryのentrypointを使います。共通ruleは
-`takos-control`の`engineering.policy.json`→`deploy` が正本 (正とする情報) です。
+Deploy production surfaces through this repository's entrypoint (`takos-control`
+`engineering.policy.json` -> `deploy` is the shared policy source of truth):
 
 ```bash
 bun run deploy -- --contract
 bun run deploy -- <surface> [surface-specific arguments]
 ```
 
-`--contract`は副作用なしでsurfaceと義務を表示します。実行するsurfaceを選び、
-そのsurfaceのcommandと引数を使います。共通の`prepare`／`promote` commandはありません。
-[Platform Worker](./platform-worker-deploy.md)と[Runner image](./runner-image-release.md)は
-それぞれの手順でbuild、公開後のreadback、戻し方を定めています。
-この文書にあるproduct check、evidence generator、materializer helperはその入力であり、
-単独ではrelease authorityになりません。未登録surfaceは拒否し、raw deployへfallbackしません。
+`--contract` prints registered surfaces and obligations with no side effects.
+Select a surface and pass its surface-specific command and arguments; there is
+no shared `prepare` or `promote` command.
+[Platform Worker](./platform-worker-deploy.md) and
+[Runner image](./runner-image-release.md) define build, post-publish readback,
+and rollback steps for their surfaces. The checks, evidence generators, and
+materializer helpers below produce inputs and are never standalone release
+authority. Unregistered surfaces fail closed without falling back to raw deploys.
 
 ## Artifact Matrix
 

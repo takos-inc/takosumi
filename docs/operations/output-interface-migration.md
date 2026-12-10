@@ -1,42 +1,36 @@
-# Output convention から Interface への一回限りの移行
+# One-Time Migration from Output Conventions to Interfaces
 
-この手順は、pre-v1 の `service_exports` / `service_bindings` /
-`app_deployment` を runtime discovery として扱っていた Capsule を、明示的な
-`Interface` へ移行する operator-only 手順です。旧 Output は通常の OpenTofu
-Output として残り得ますが、fallback authority には戻しません。
+Operator-only procedure for migrating pre-v1 Capsules that relied on
+`service_exports`, `service_bindings`, or `app_deployment` output conventions
+to explicit `Interface` records. Legacy Outputs remain ordinary OpenTofu
+Outputs and never regain fallback discovery authority.
 
-## 不変条件
+## Invariants
 
-- report は Output の名前・ID・digest だけを返し、値を返しません。
-- token / password / bearer / signing key など secret-shaped な Output 名は候補に
-  出しません。値を Interface や audit へコピーしません。
-- known first-party Capsule は現在の service-side `interfaceBlueprints` だけを正本 (正とする情報) に
-  します。request から blueprint を差し替えられません。
-- unknown third-party Capsule は Workspace owner/operator が Output 名、Interface
-  type/version、入力名を明示選択します。well-known Output 名から推測しません。
-- confirmation は Capsule `updatedAt`、InstallConfig `updatedAt`、current Output ID /
-  digest、Output名digest、blueprint digestを report と完全一致させます。
-- Interface が `Resolved` になり、永続 Activity evidence が書けた場合だけ完了です。
-  evidence 書き込み前に停止しても、同じ確認requestは安全に再実行できます。
+- Reports return only Output names, IDs, and digests (never secret values).
+- Secret-shaped Output names (`token`, `password`, `bearer`, signing keys) are
+  excluded from candidates and never copied into Interfaces or audit records.
+- Known first-party Capsules use stored service-side `interfaceBlueprints`
+  exclusively; callers cannot substitute blueprints.
+- Unknown third-party Capsules require explicit owner/operator selection of
+  Output name, Interface type/version, and input name.
+- Confirmation fences exact `Capsule.updatedAt`, `InstallConfig.updatedAt`,
+  current Output ID/digest, output-name digest, and blueprint digest.
+- Migration completes only after the Interface reaches `Resolved` and durable
+  Activity evidence (`interface.output_convention_migrated`) is written;
+  re-running the same confirmation request is idempotent.
 
-## 1. report
+## 1. Report
 
 ```http
 GET /internal/v1/workspaces/{workspaceId}/migrations/output-interfaces
 Authorization: Bearer {deploy-control-token}
 ```
 
-レスポンスには次を含みます。
+Inspect `candidates` (exact fences + value-free `availableOutputNames`),
+`completed` (evidence + Interface IDs), and `issues` (fail-closed blockers).
 
-- `candidates`: exact fence と、値を含まない `availableOutputNames`
-- `completed`: 永続 migration evidence と Interface ID
-- `issues`: Output pointer不整合、missing Output、廃止済み blueprint などの安全側に停止する理由
-
-`mode=service_blueprints` なら `candidate` をそのまま確認します。
-`mode=owner_selection_required` なら、ownerとInterface 利用側が合意した明示
-`selection` を付けます。
-
-## 2. known first-party の確認
+## 2. Confirm known first-party Capsules (`mode=service_blueprints`)
 
 ```http
 POST /internal/v1/workspaces/{workspaceId}/migrations/output-interfaces
@@ -44,18 +38,15 @@ Authorization: Bearer {deploy-control-token}
 Content-Type: application/json
 
 {
-  "candidate": { "...": "GET response の candidate を変更せずコピー" }
+  "candidate": { "...": "verbatim candidate from GET response" }
 }
 ```
 
-Takosumi はInstallConfigに保存済みのblueprintを一度だけmaterializeします。既に同じ
-blueprint由来のInterfaceがあれば再利用し、operator の後続編集や廃止を上書きしません。
-
-## 3. unknown third-party の確認
+## 3. Confirm unknown third-party Capsules (`mode=owner_selection_required`)
 
 ```json
 {
-  "candidate": { "...": "GET response の candidate を変更せずコピー" },
+  "candidate": { "...": "verbatim candidate from GET response" },
   "selection": {
     "name": "main-mcp",
     "type": "mcp.server",
@@ -71,50 +62,31 @@ blueprint由来のInterfaceがあれば再利用し、operator の後続編集�
 }
 ```
 
-必要なら `pointer` にRFC 6901 JSON Pointerを指定できます。選択したOutput名はreportの
-`availableOutputNames` に存在する必要があります。secret値を `document` やliteralへ
-移さず、runtime credentialは`oauth2` InterfaceBindingまたは明示Secret materializerへ
-移してrotateします。
+Specify an optional RFC 6901 JSON `pointer` if needed. Move runtime credentials
+to an `oauth2` InterfaceBinding or explicit Secret materializer and rotate them.
 
-## 4. 完了確認
+## 4. Verify
 
-もう一度GETし、対象Capsuleが`completed`にあり、返された`evidenceEventId`が
-Workspace Activityで `interface.output_convention_migrated` として読めることを確認します。
-runtime 利用側はInterface APIとReady InterfaceBindingだけを読みます。shadow compareを
-行う場合も旧Output discoveryは観測対象に限定し、fallbackとして使いません。
+Re-run `GET` and confirm the Capsule appears under `completed` with
+`interface.output_convention_migrated` in Workspace Activity. No rollback
+re-enables legacy output discovery; deprecate unwanted Interfaces normally.
 
-移行後にInterfaceが不要になった場合は通常の Interface 廃止手順を使います。旧Output
-conventionを再有効化するrollbackはありません。
+## 5. One-time provenance backfill (`metadata.createdUnder`)
 
-## 5. 書き込み権限の記録の補完 (一度だけ)
-
-アプリの所有に移ってから (TASK-0118 9.1)、Capsule所有のInterfaceには書き込んだときの権限
-(`metadata.createdUnder`) を記録します。この記録を始める前にこの移行が作ったInterface
-(unknown third-partyの確認で作ったもの) には記録が無いため、アプリ自身の記録として扱われず、
-所有者の `needsReview` に出て、アプリのWorkspaceの無いトークンの根拠にもなりません。
-operatorは次の補完を一度だけ実行し、それらに `createdUnder: "operator"` を記録します。
-known first-partyの確認で作ったInterfaceはmaterializeされた記録なので対象外です。
+Third-party Interfaces migrated before app-ownership tracking lack
+`metadata.createdUnder` and appear under `needsReview`. Run the compare-and-set
+backfill once to stamp `createdUnder: "operator"` on matching untouched
+Interfaces:
 
 ```bash
-bun scripts/backfill-legacy-output-interface-provenance.ts --adapter=/absolute/operator/legacy-output-provenance.ts --dry-run
-bun scripts/backfill-legacy-output-interface-provenance.ts --adapter=/absolute/operator/legacy-output-provenance.ts --apply --plan-digest=sha256:<reviewed-digest>
+bun scripts/backfill-legacy-output-interface-provenance.ts \
+  --adapter=/absolute/operator/legacy-output-provenance.ts --dry-run
+bun scripts/backfill-legacy-output-interface-provenance.ts \
+  --adapter=/absolute/operator/legacy-output-provenance.ts \
+  --apply --plan-digest=sha256:<reviewed-digest>
 ```
 
-adapterは `openLegacyOutputInterfaceProvenance()` で、Control store (`listCapsules`、
-`listActivityEventsForTargetPage`) とInterface store (memory・Postgres・D1の `get`・
-`compareAndSet`) を返します。adapterはDDLもmigrationも実行せずにstoreを開きます。
-D1では `new CloudflareD1OpenTofuControlStore(db, { schemaMode: "predeployed" })` を使い
-ます (既定の `"bootstrap"` は最初の利用で冪等なDDLを実行することがあり、scriptは
-`bootstrap` のD1 Control storeを拒否します)。Postgresでは `new SqlOpenTofuControlStore({ client })`
-と `createSqlInterfaceStores(client)` はDDLを実行しないので、migration runnerを呼ばずに
-開きます。D1のInterface storeは `createD1InterfaceStores(db)` です。対象は、Capsuleの `interface.output_convention_migrated`
-の記録の `interfaceIds` に載り、今もそのCapsuleが同じ区画で所有し、記録も
-`materializedFrom` も無く、specのdigestが記録の `interfaceSpecDigests` にあるInterface
-だけです。移行後にspecが変わったものは、所有者の確認に残します。dry-runは読み取り
-だけで、applyはdigestが一致するときだけ、確認した行そのものを compare-and-set で書き
-ます。二度目の実行では対象がありません。書き換えるのは `metadata.createdUnder` だけです。
-
-この補完が記録するのはInterfaceだけで、Bindingには記録しません。移行したInterfaceに
-以前の手作業のBinding (記録の無いもの) が付いていれば、そのInterfaceは補完後も
-`needsReview` に出ます。また、移行時から変わっていないかはspecのdigestだけで判断します
-(名前・label・status などspec以外の変化は見ません)。
+Open D1 stores with `{ schemaMode: "predeployed" }` (the script rejects
+`"bootstrap"` DDL mode) and PostgreSQL stores without running migrations. The
+script updates only `metadata.createdUnder` via CAS on exact spec-digest
+matches and never modifies InterfaceBindings.

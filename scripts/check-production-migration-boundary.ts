@@ -97,7 +97,7 @@ if (tracked.status !== 0) {
 const operations = read("docs/operations/online-db-migrations.md");
 if (
   !operations.includes(
-    "protected production schema は forward-only",
+    "protected production schema is forward-only",
   ) ||
   !operations.includes(
     "local / development / test fixture reset",

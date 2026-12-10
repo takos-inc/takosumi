@@ -1,104 +1,107 @@
-# 仕組みの全体像
+# How Takosumi works
 
-Takosumi は、module や provider のコードを変えずに OpenTofu / Terraform と既存の provider
-を実行し、その前後に確認、認可、記録を加えます。クラウド API の代わりになるものではありません。
+Takosumi runs OpenTofu or Terraform with your existing providers, without
+changing your module or provider code, and adds review, authorization, and
+records around that execution. It is not a replacement for cloud APIs.
 
-## 最初に覚える 6 つ
+## Six terms to start with
 
-| 名前          | 普通の言葉でいうと                                                     | dashboard での表示                         |
-| ------------- | ---------------------------------------------------------------------- | ------------------------------------------ |
-| **Capsule**   | 1 つの module を動かすアプリ。所有者と必要なメンバーで管理する           | **アプリ**                                |
-| **Source**    | 登録した Git リポジトリと module の場所                                | 取得元                                     |
-| **Run**       | plan、apply、destroy など 1 回の実行                                   | **デプロイ履歴** の 1 件（変更の確認、デプロイなど） |
-| **Interface** | デプロイしたものが提供する接続方法の宣言                              | 連携面（上級者向け）。画面を持つものはホームのアプリ |
-| **Workspace** | 内部の名前空間と、旧 API・保存データを扱うために残る互換の単位           | 通常のアプリ管理では選択不要                 |
-| **Project**   | 既存の Workspace 内を整理する区分                                     | 表示されません                             |
+| Name          | In plain language                                                                  | In the dashboard                                  |
+| ------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------- |
+| **Capsule**   | an app running one module, managed by its owner and any members                   | **Apps**                                          |
+| **Source**    | a registered Git repository and module location                                   | Source                                            |
+| **Run**       | one plan, apply, destroy, or other execution                                      | an entry in **Deploy history** (Review, Deploy, …) |
+| **Interface** | a declaration of the connection a deployment provides                            | exposed connections (advanced); one with a screen is an app on Home |
+| **Workspace** | an internal namespace and a retained compatibility context for old APIs and stored data | no selection needed for normal app management |
+| **Project**   | a grouping inside an existing Workspace                                           | not shown                                         |
 
-管理する単位はアプリ（Capsule）です。所有者とメンバーは、そのアプリの表示・設定変更・
-更新・ロールバックなどを行えます。削除、所有者の譲渡、メンバー管理は所有者だけが行えます
-（メンバー本人の離脱は可能です）。アプリを使うだけの人は、アプリ自身の URL とアクセス規則で
-利用します。管理メンバーになる必要はありません。
+The management unit is an app (a Capsule). Its owner and members can view it,
+change settings, update, and roll back. Only the owner can uninstall, transfer
+ownership, or manage members; members may leave. People who only use the app
+follow its own URL and access rules and do not need a management role.
 
-所有記録のあるアプリでは、Workspace のメンバーでなくてもアプリの役割で管理でき、
-Workspace の所有者であることだけでは他人のアプリを管理できません。トークンの scope や
-対象アプリの制限は引き続き適用されます。古い schema や所有記録の移行途中では、一部の入口に
-従来の Workspace 判定が残ります。共有アカウント構成が現在の membership を要求するときも、
-アプリの役割と Workspace 判定の両方が必要です。詳しくは [API のアプリ管理の権限](../reference/api.md#アプリ管理の権限)
-を参照してください。
+For an app with ownership records, its role grants management access without
+Workspace membership. Owning the Workspace alone does not grant access to
+another person's app. Token scopes and app restrictions still apply. On old
+schemas or during ownership backfill, some entrypoints retain the legacy
+Workspace decision. Shared-account compositions that require current
+membership also require both the app role and the Workspace decision.
+See [App management permissions](../reference/api.md#app-management-permissions).
 
-導入を始めると、確認用の計画が作られます。ホームに並ぶのはデプロイの状態がある
-アプリです。確認途中の導入は、同じ導入ページを開き直すと続けられます。
+Workspace IDs and handles remain in compatibility APIs and existing stored
+data. Normal app installation and management do not require creating or
+selecting a Workspace first. Concrete execution environments such as
+`production` and `preview` belong to Capsules.
 
-Workspace の ID や `handle` は互換 API と既存の保存データに残っています。通常の導入・管理で
-Workspace を先に作ったり、選んだりする必要はありません。`production` や `preview` のような
-具体的な実行環境は Capsule に属します。
+State, outputs, logs, and audit records are results of Runs. Provider API keys
+and similar credentials are stored separately as **Connections** (**Connected
+accounts** in the dashboard) and assigned only to the Runs that need them.
 
-state、output、ログ、監査記録は Run の結果です。provider の API key などは
-**Connection**（dashboard では **接続済みアカウント**）として別に保存し、必要な Run にだけ割り当てます。
+The [glossary](../reference/glossary.md) contains exact API names. You do not
+need to learn all of them before starting.
 
-細かな型名や API 上の名前は[用語集](../reference/glossary.md)にあります。最初から
-すべて覚える必要はありません。
-
-## Git module をデプロイする
+## Deploying a Git module
 
 ```text
-1. Git URL と ref（必要ならリポジトリ内のディレクトリも）を Source として登録
-2. ref を 1 つの commit に固定し、Git が追跡している OpenTofu のファイルを読み取り専用で調べる（scan）
-3. scan で見つかった module を選び、Capsule を作成
-4. 接続済みアカウント（Connection）と入力変数を割り当て
-5. 変更の確認（plan）を実行
-6. 差分を確認してデプロイ（apply）
-7. state、output、ログ、監査記録を保存
+1. Register a Git URL and ref (and, if needed, a directory in the repository) as a Source.
+2. Resolve the ref to one commit, and read the OpenTofu files Git tracks there without
+   changing anything (scan).
+3. Pick a module the scan found, and create a Capsule from it.
+4. Assign connected accounts (Connections) and input variables.
+5. Run a plan to review the changes.
+6. Review the changes and deploy (apply).
+7. Save state, outputs, logs, and audit records.
 ```
 
-Git に新しい commit が追加されても、既定では自動でデプロイしません。Takosumi は新しい
-commit があることを示すだけで、次の plan とデプロイは人が始めます。Capsule で自動更新
-（`autoUpdate`）を有効にした場合だけ、削除や置き換えがなく、承認や policy の gate にも
-かからず、変更されるリソースの一覧が分かっている plan を自動でデプロイします
-（[Source と Capsule](./sources.md)）。
+By default, a new commit in Git is not deployed automatically. Takosumi shows
+that a newer revision exists; the next plan and apply remain explicit actions.
+Only when you turn on auto-update (`autoUpdate`) for a Capsule does Takosumi apply a
+plan automatically, and then only a plan with no deletion or replacement, no approval
+or policy gate, and a known list of resource changes (see
+[Sources and Capsules](./sources.md)).
 
-詳しくは [Source と Capsule](./sources.md) と
-[実行モデル](./run-model.md)を参照してください。
+Read [Sources and Capsules](./sources.md) and the
+[Run model](./run-model.md) for details.
 
-サービスを猶予期間のあとで削除する方法と、取り消し・止まったときの直し方は
-[削除の予約](./scheduled-uninstall.md)を参照してください。
+See [Scheduled deletion](./scheduled-uninstall.md) for deleting a service after a grace
+period, cancelling, and repairing a request that stopped.
 
-## provider を使う
+## Using providers
 
-必要なサービスは、Git module が宣言する OpenTofu / Terraform provider で管理します。
-Cloudflare、AWS、Kubernetes、Takoform などはすべて通常の provider です。Takosumi は
-provider の接続情報を ProviderConnection / ProviderBinding から Run の間だけ runner に
-渡し、provider の state と実体は provider 側の契約に任せます。
+Services are managed by the OpenTofu/Terraform providers declared by the Git
+module. Cloudflare, AWS, Kubernetes, and Takoform are all ordinary providers.
+Takosumi delivers provider connections to the runner only for the Run and leaves
+provider state and provider-side objects to that provider's contract.
 
-以前あった Resource Shape / Form Host の仕組みは廃止し、旧 `/v1` HTTP は常に `404` を返します。
-既存のデータを扱うための内部の schema と記録、移行専用の処理だけが残っています
-（[Resource の移行メモ](./resources.md)）。
+The earlier Resource Shape / Form Host path is retired, and the old `/v1` HTTP routes
+always return `404`. Only the internal schema and records for existing data, and
+migration-only processing, remain (see the [Resource migration note](./resources.md)).
 
-## デプロイしたものをつなぐ
+## Connecting deployments
 
-module は、接続先 URL や識別子などの非 secret 値を **Output** として
-公開できます。別のデプロイから使う場合は、値の出どころと利用許可を Takosumi に
-記録します。
+Modules can publish non-secret values, such as an endpoint URL or
+identifier, as **Outputs**. When another deployment uses a value, Takosumi keeps
+both its source and the authorization.
 
-Takosumi では、デプロイしたものが提供する接続方法の説明を **Interface**、利用を
-許可する記録を **InterfaceBinding** と呼びます。Interface を作っただけではアクセス
-権限は増えません。
+Takosumi calls the description of a connection an **Interface**, and calls the
+permission to use it an **InterfaceBinding**. Creating an Interface alone does
+not grant access.
 
-詳しくは [状態と Output](./state-and-outputs.md) と
-[Interface](./interfaces.md)を参照してください。
+Read [State and outputs](./state-and-outputs.md) and
+[Interfaces](./interfaces.md).
 
-## 変わらない安全上のルール
+## Safety rules that do not change
 
-- secret の値は API から読み戻せず、Output やログにも載せません
-- apply の前に plan を作り、確認した計画を使います
-- Git の ref は実行前に commit へ固定します
-- provider の state と credential は Run の境界で分離します
-- Interface を宣言しただけでは InterfaceBinding の認可は増えません
+- Secret values cannot be read back and never belong in Outputs or logs.
+- A plan is created before apply, and apply uses the reviewed plan.
+- A Git ref is pinned to a commit before execution.
+- Provider state and credentials stay within the Run boundary.
+- Declaring an Interface does not grant an InterfaceBinding authorization.
 
-## ソフトウェアと運用サービス
+## Software and hosted operations
 
-このドキュメントは Takosumi OSS の共通動作を説明します。hosted Form instance、
-保存容量、料金、SLA は endpoint の運用者が決めます。公式ホスティング固有の内容は
-Takosumi hosted service のドキュメントに分けています。
+These docs describe behavior shared by Takosumi OSS installations. Hosted Form
+instances, storage limits, pricing, and SLAs are operator decisions. Details
+specific to the official hosted service stay in the Takosumi hosted service docs.
 
-[製品の境界](./boundaries.md)で、どこまでがソフトウェアの責任かを確認できます。
+See [Product boundaries](./boundaries.md) for the exact split.

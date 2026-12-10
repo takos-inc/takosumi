@@ -1,25 +1,27 @@
-# クイックスタート
+# Quickstart
 
-所要時間の目安は 15〜20 分（初回はコンテナと dashboard をビルドするため時間がかかります）です。
-Linux マシン上にローカルの Takosumi を起動し、サンプルを dashboard から追加して、
-変更の確認（plan）から適用（apply）まで試します。サンプルは外部リソースを作らない
-ため、クラウドの認証情報は要りません。追加したアプリのページで、**バージョン** に現在の版が、
-**履歴** に適用の記録が並べば完了です。
+Allow about 15–20 minutes on the first run (building the containers and dashboard
+takes most of the time). Start a local Takosumi installation on a Linux machine,
+add a sample from the dashboard, and take it from reviewing the changes (plan) to
+applying them (apply). The sample creates no external resources, so you need no
+cloud credentials. You are done when the app's page lists the installed version
+under **Version** and the completed run under **History**.
 
-dashboard や runner なしで API だけ確認する場合は、[API だけ動かす](./api-only.md)の
-手順を使います。
+To check only the API, without the dashboard or runner, follow
+[Run only the API](./api-only.md).
 
-## 必要なもの
+## Requirements
 
-- Debian または Ubuntu（apt、`update-ca-certificates`、systemd-resolved を使う環境）。
-  macOS、WSL、Windows はこの構成の対象外です。macOS では、[API だけ動かす](./api-only.md)で
-  API だけを確かめられます
-- Docker と `docker compose`
-- Bun、Git、`curl`、`python3`
-- 証明書と DNS を設定するための `sudo`
-- ホストの `127.0.0.1` で 53 番（UDP と TCP）、80、443、14318、15000 番が空いていること
+- Debian or Ubuntu (a system with apt, `update-ca-certificates`, and
+  systemd-resolved). This composition does not support macOS, WSL, or Windows. On macOS,
+  check only the API with [Run only the API](./api-only.md)
+- Docker and `docker compose`
+- Bun, Git, `curl`, and `python3`
+- `sudo` for local certificate and DNS setup
+- Ports 53 (UDP and TCP), 80, 443, 14318, and 15000 free on the host's
+  `127.0.0.1`
 
-## 1. リポジトリを取得する
+## 1. Get the repository
 
 ```bash
 git clone --branch v2.0.0 --single-branch https://github.com/takos-inc/takosumi.git
@@ -27,145 +29,151 @@ cd takosumi
 bun install
 ```
 
-コンテナはこのチェックアウトと、そこへ install した依存をそのまま使います。mount する
-ディレクトリは名前 `takosumi` (`git clone` の既定名) で決まります。既に別の名前で取得済みの
-場合は、ディレクトリ名を `takosumi` に変えてから続けてください。名前が違うと、隣にある
-別の `takosumi` ディレクトリが mount されることがあります。
+The containers use this checkout and the dependencies installed into it. The
+directory they mount is chosen by the name `takosumi` (the `git clone` default).
+If you already have a checkout under another name, rename it to `takosumi`
+before you continue; otherwise a different `takosumi` directory next to it may
+be mounted instead.
 
-## 2. 環境を起動する
+## 2. Start the environment
 
-リポジトリのルートから次を実行します。
+Run this from the repository root.
 
 ```bash
 cd deploy/local-substrate
 bash scripts/up.sh --profile postgres
 ```
 
-このコマンドは Postgres、オブジェクトストレージ、runner、control plane、dashboard、
-ローカル認証局と DNS をまとめて起動します。既定の AppArmor 設定でコンテナを起動
-できないホストでは、OpenTofu runner を含むすべてのコンテナを AppArmor の制限なし
-（`apparmor=unconfined`）で起動する次の指定を使います。既定のまま起動できるなら
-使いません。
+This starts Postgres, object storage, the runner, control plane, dashboard,
+local certificate authority, and DNS. On a host where the default AppArmor
+profile blocks the containers, use the following, which starts every container,
+including the OpenTofu runner, without AppArmor confinement
+(`apparmor=unconfined`). Do not use it if they start with the default profile.
 
 ```bash
 TAKOSUMI_LOCAL_SUBSTRATE_DISABLE_APPARMOR=1 \
 bash scripts/up.sh --profile postgres
 ```
 
-## 3. ローカル証明書と DNS を設定する
+## 3. Configure the local certificate and DNS
 
-ここから先のコマンドは、`deploy/local-substrate` で実行します。
+Run the remaining commands from `deploy/local-substrate`.
 
 ```bash
 sudo bash scripts/ca-install.sh
 sudo bash scripts/configure-dns.sh
 ```
 
-この 2 つで、このマシンのブラウザと `curl` が `https://*.takosumi.test` を開けるように
-なります。
+Together they let the browsers and `curl` on this machine open
+`https://*.takosumi.test`.
 
-- `ca-install.sh` は、ローカル認証局（Pebble）のルート証明書を、システムの証明書ストア
-  （`/usr/local/share/ca-certificates/`）と、Chrome・Chromium（`~/.pki/nssdb`）と
-  Firefox の証明書ストアに追加します。`certutil` がなければ、apt で `libnss3-tools` を入れます。実行したあとは、
-  開いているブラウザを再起動します。
-- `configure-dns.sh` は、`takosumi.test` で終わる名前だけをこのマシンの DNS
-  コンテナに問い合わせるよう、systemd-resolved に設定します
-  （`/etc/systemd/resolved.conf.d/takos-local-substrate.conf`）。ほかの名前の解決は
-  変わりません。
+- `ca-install.sh` adds the root certificate of the local certificate authority
+  (Pebble) to the system certificate store (`/usr/local/share/ca-certificates/`)
+  and to the certificate stores of Chrome and Chromium (`~/.pki/nssdb`) and
+  Firefox. If `certutil` is missing, it
+  installs `libnss3-tools` with apt. Restart any open browser afterwards.
+- `configure-dns.sh` tells systemd-resolved to send only names ending in
+  `takosumi.test` to the DNS container on this machine
+  (`/etc/systemd/resolved.conf.d/takos-local-substrate.conf`). Other names
+  resolve as before.
 
-`configure-dns.sh` はホストごとに 1 回で済みます。ローカル認証局（Pebble）は、コンテナが
-起動するたびに新しいルート証明書を作ります。`down.sh` で止めたあとに `up.sh` で起動し
-直したときや、ホストを再起動したあとに証明書のエラーが出たときは、`ca-install.sh` を
-もう一度実行してブラウザを再起動してください。元に戻す手順は
-[停止する](#_8-停止する)にあります。
+`configure-dns.sh` is needed once per host. The local certificate authority
+(Pebble) creates a new root certificate every time its container starts. After
+you stop with `down.sh` and start again with `up.sh`, or when certificate errors
+appear after the host restarts, run `ca-install.sh` again and restart the
+browser. To undo both, see [Stop it](#_8-stop-it).
 
-## 4. 起動を確認する
+## 4. Check the services
 
 ```bash
 curl https://app.takosumi.test/healthz
 curl https://app.takosumi.test/.well-known/openid-configuration
 ```
 
-`/healthz` が `{"ok":true,"database":"ok"}` を返せば、Takosumi から Postgres まで
-接続できています。
+When `/healthz` returns `{"ok":true,"database":"ok"}`, the application can reach
+Postgres.
 
-## 5. サインインする
+## 5. Sign in
 
-ブラウザで `https://app.takosumi.test/` を開き、**Local OIDC** を選びます。これは
-ローカル確認用の ID provider なので、実在のアカウントは必要ありません。
+Open `https://app.takosumi.test/` and choose **Local OIDC**. It is an identity
+provider for local testing and does not require a real account.
 
-## 6. サンプルを追加する
+## 6. Add the example
 
-サインインしたまま、次の URL を開きます。
+While signed in, open:
 
 ```text
 https://app.takosumi.test/install?git=https://github.com/takos-inc/takosumi.git&ref=v2.0.0&path=examples/opentofu-basic
 ```
 
-空のホームからは **サンプルを試す** でも同じ画面を開けます。以下の画像は以前のダッシュボードです。
+From an empty Home, **Try a sample** opens the same page. The images below show an earlier dashboard layout.
 
-最初にアプリ名が表示されます。リポジトリとバージョンは **取得元とバージョン** で確認できます。
-リンクを開いただけでは何も作成されません。**設定を確認** を押すと、Takosumi は ref を commit に
-固定し、module を調べます。
+The first page shows the app name. **Source and version** shows where the module comes from.
+Opening the link does not create anything. Press **Review settings** to pin the ref to a
+commit and check the module.
 
-[![最初の画面。サービス名「takosumi」が入力され、取得元 github.com/takos-inc/takosumi / バージョン main / examples/opentofu-basic と、このあとの 3 つの手順、「追加」ボタンがある](/getting-started/quickstart-add.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add.png){.light-only}
-[![最初の画面。サービス名「takosumi」が入力され、取得元 github.com/takos-inc/takosumi / バージョン main / examples/opentofu-basic と、このあとの 3 つの手順、「追加」ボタンがある](/getting-started/quickstart-add-dark.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-dark.png){.dark-only}
+[![The first page. The service name takosumi is filled in, with the source github.com/takos-inc/takosumi / version main / examples/opentofu-basic, the three steps that follow, and the Add button](/getting-started/quickstart-add-en.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-en.png){.light-only}
+[![The first page. The service name takosumi is filled in, with the source github.com/takos-inc/takosumi / version main / examples/opentofu-basic, the three steps that follow, and the Add button](/getting-started/quickstart-add-en-dark.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-en-dark.png){.dark-only}
 
-このサンプルは接続を必要とせず、入力項目 **名前** と **公開URLの例** を持つため、次の
-設定画面に接続の選択はありません。2 つとも省略でき、既定値を使う場合はそのまま変更内容が準備されます。
+The example needs no connection and declares two inputs, **Name** and
+**Example public URL**. Both are optional and there is no connection to choose.
+Takosumi prepares the changes using the defaults if you leave both blank.
 
-[![「サービスを設定」の画面。任意の入力項目「名前」と「公開URLの例」が空欄で、その下に「続ける」ボタンがある](/getting-started/quickstart-setup.png){.screenshot width=1468 height=532}](/getting-started/quickstart-setup.png){.light-only}
-[![「サービスを設定」の画面。任意の入力項目「名前」と「公開URLの例」が空欄で、その下に「続ける」ボタンがある](/getting-started/quickstart-setup-dark.png){.screenshot width=1468 height=532}](/getting-started/quickstart-setup-dark.png){.dark-only}
+[![Set up the service. The optional Name and Example public URL fields are empty, with the Continue button below](/getting-started/quickstart-setup-en.png){.screenshot width=1468 height=532}](/getting-started/quickstart-setup-en.png){.light-only}
+[![Set up the service. The optional Name and Example public URL fields are empty, with the Continue button below](/getting-started/quickstart-setup-en-dark.png){.screenshot width=1468 height=532}](/getting-started/quickstart-setup-en-dark.png){.dark-only}
 
-準備が終わると確認欄に、作成・変更・削除されるリソースの数が表示されます。
-このサンプルは provider を使わず、リソースを作らないため、3 つとも 0 です。それでも
-クラウドの認証情報なしで runner、plan、apply、state 保存まで確認できます。この時点では
-まだ何も作成されていません。内容を確認して **インストール** を押すと適用が始まります。
+When it is ready, the review shows how many resources will be
+created, changed, and deleted. The example has no provider and creates no
+resources, so all three are 0; it still lets you test the runner, plan, apply,
+and state storage without cloud credentials. Nothing has been added yet at this
+point. After checking the changes, press **Install** to apply them.
 
-[![「追加前の確認」の画面。作成 0、変更 0、削除 0 と表示され、その下に「追加する」ボタンと「技術的な詳細」のリンクがある](/getting-started/quickstart-review.png){.screenshot width=1468 height=626}](/getting-started/quickstart-review.png){.light-only}
-[![「追加前の確認」の画面。作成 0、変更 0、削除 0 と表示され、その下に「追加する」ボタンと「技術的な詳細」のリンクがある](/getting-started/quickstart-review-dark.png){.screenshot width=1468 height=626}](/getting-started/quickstart-review-dark.png){.dark-only}
+[![Review before adding. Create 0, Change 0 and Delete 0 are shown, with the Add button and the Technical details link below](/getting-started/quickstart-review-en.png){.screenshot width=1468 height=626}](/getting-started/quickstart-review-en.png){.light-only}
+[![Review before adding. Create 0, Change 0 and Delete 0 are shown, with the Add button and the Technical details link below](/getting-started/quickstart-review-en-dark.png){.screenshot width=1468 height=626}](/getting-started/quickstart-review-en-dark.png){.dark-only}
 
-リソースの削除・置き換え・import を含む変更では、先に **この変更を承認** を押し、
-**変更内容を確認しました** にチェックしてから **インストール** を押します。このサンプルの
-初回インストールでは表示されません。ポリシーや料金の条件で止められた変更は
-**追加を完了できませんでした** と表示され、**技術的な詳細** から Run の詳細を確認できます。
+A change that deletes, replaces, or imports a resource first needs
+**Approve this change**, then the **I reviewed these changes** checkbox, before
+**Install**. The example's first install shows neither. A change that a policy or
+billing check stops shows **Service setup did not finish**, and
+**Technical details** opens its Run.
 
-完了すると **インストールしました** と表示されます。このサンプルにはアプリとしての画面がないため、
-**アプリを管理** を押すと、このアプリのページが開きます（画面のレイアウトは更新されているため、
-上の参考スクリーンショットと一部ラベルが異なる場合があります）。通常の更新と
-Git の新しい commit は、自動更新を有効にしない限り適用されません。
-drift を検出しても、自動では適用しません。
+When it finishes, **Installed** appears. The sample has no app screen of
+its own, so **Manage app** opens this app's page (some labels in the reference
+screenshots above reflect an earlier dashboard layout). Normal updates and new
+Git commits are not applied unless you turn on auto-update; detected drift is
+never applied automatically.
 
-## 7. 結果を見る
+## 7. Inspect the result
 
-**アプリを管理** で開いたアプリのページでは、**バージョン** に現在の版と **前のバージョンに戻す** が、
-**履歴** にインストールや更新の記録が日時つきで並びます。2 回目以降の適用では、
-前の版の **このバージョンに戻す** で、その版の取得元に戻す変更内容（plan）が作られます。
-手順 6 と同じく、内容を確認してから適用します。
+On the app page opened by **Manage app**, **Version** shows the installed
+version and **Go back to a previous version**, and **History** lists each
+install and update with its timestamp. After a later apply, **Go back to this
+version** on an older entry creates a plan that takes the app back to that
+version's source; as in step 6, review it before allowing it.
 
-[![アプリの版と更新履歴の例。追跡するバージョンと「変更を確認」ボタンの下に現在の版と第1版が日時つきで並び、前の版に戻す操作がある（旧UIレイアウトでの参考画面）](/getting-started/quickstart-updates.png){.screenshot width=1704 height=1050}](/getting-started/quickstart-updates.png){.light-only}
-[![アプリの版と更新履歴の例。追跡するバージョンと「変更を確認」ボタンの下に現在の版と第1版が日時つきで並び、前の版に戻す操作がある（旧UIレイアウトでの参考画面）](/getting-started/quickstart-updates-dark.png){.screenshot width=1704 height=1050}](/getting-started/quickstart-updates-dark.png){.dark-only}
+[![Example of version and update history showing the current version, an earlier version with its time, and a restore control (captured on an earlier dashboard layout)](/getting-started/quickstart-updates-en.png){.screenshot width=1704 height=1050}](/getting-started/quickstart-updates-en.png){.light-only}
+[![Example of version and update history showing the current version, an earlier version with its time, and a restore control (captured on an earlier dashboard layout)](/getting-started/quickstart-updates-en-dark.png){.screenshot width=1704 height=1050}](/getting-started/quickstart-updates-en-dark.png){.dark-only}
 
-各 Run の詳細やログは、アプリページの **履歴** の **詳細** から確認できます。
+Open **Details** on any entry under **History** to inspect the Run and its logs.
 
-さらに環境全体を検査する場合は、リポジトリ同梱の smoke test を使います。
+To also test the whole environment:
 
 ```bash
 TAKOSUMI_LOCAL_SUBSTRATE_PROFILE=postgres bash scripts/smoke.sh
 ```
 
-最後に `0 failed` と表示されれば、サインイン、Run、保存先、DNS、TLS まで通っています。
-失敗した検査のログは `/tmp/smoke-logs/` に残ります。
+The final line reports `0 failed` when sign-in, Runs, storage, DNS, and TLS all
+work. Logs for failed checks are kept in `/tmp/smoke-logs/`.
 
-## 8. 停止する
+## 8. Stop it
 
 ```bash
 bash scripts/down.sh
 ```
 
-Postgres のデータと証明書も消す場合は `bash scripts/down.sh -v` を使います。
+Use `bash scripts/down.sh -v` to also remove Postgres data and certificates.
 
-手順 3 でこのマシンに入れた設定は、次で元に戻せます。
+To undo what step 3 set up on this machine:
 
 ```bash
 sudo rm /etc/systemd/resolved.conf.d/takos-local-substrate.conf
@@ -174,7 +182,7 @@ sudo rm /usr/local/share/ca-certificates/takos-local-substrate-pebble.crt
 sudo update-ca-certificates
 ```
 
-ブラウザの証明書ストアからは、`sudo` を付けずに自分のユーザーで消します。
+Remove it from the browser certificate stores as your own user, without `sudo`:
 
 ```bash
 certutil -d sql:$HOME/.pki/nssdb -D -n takos-local-substrate-pebble
@@ -183,14 +191,14 @@ for d in "$HOME"/.mozilla/firefox/*.default* "$HOME"/snap/firefox/common/.mozill
 done
 ```
 
-## 次に読むもの
+## Next
 
-- [追加したサービスの更新・戻す・削除](./after-adding.md)
-- [仕組みの全体像](../concepts/index.md)
-- [Source と Capsule](../concepts/sources.md)
-- [認証情報](../concepts/credentials.md)
-- [自分で動かす](../concepts/self-host.md)
+- [Update, restore, or delete a service](./after-adding.md)
+- [How Takosumi works](../concepts/index.md)
+- [Sources and Capsules](../concepts/sources.md)
+- [Credentials](../concepts/credentials.md)
+- [Self-hosting](../concepts/self-host.md)
 - [CLI](../reference/cli.md)
 
-公式ホスティング（Takosumi hosted service）を使う場合は、
-[公式ホスティングのドキュメント](https://app.takosumi.com/docs/)を参照してください。
+For the official Takosumi hosted service, see the
+[hosted service documentation](https://app.takosumi.com/docs/).

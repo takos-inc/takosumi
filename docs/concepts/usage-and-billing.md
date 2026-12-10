@@ -1,11 +1,11 @@
-# 利用量と課金
+# Usage and billing
 
-Takosumi は、何にどれだけ使ったかを記録します。**Takosumi 自体は請求を
-行いません。**
+Takosumi records what was used and how much. **The software itself never bills anyone.**
 
-## 3 つの粒度で読めます
+## Reading usage
 
-例の `$TAKOSUMI_DEPLOY_CONTROL_TOKEN` には、`read` を持つ[発行した token](../reference/cli.md#トークンを発行する)を入れます。
+Put a [token you created](../reference/cli.md#creating-a-token) with `read` in
+`$TAKOSUMI_DEPLOY_CONTROL_TOKEN` for these examples.
 
 ```bash
 curl -s "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/workspaces/ws_example/usage" \
@@ -18,33 +18,33 @@ curl -s "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/runs/run_example/cost" \
   -H "authorization: Bearer $TAKOSUMI_DEPLOY_CONTROL_TOKEN"
 ```
 
-Workspace の利用量は明細の一覧として返り、1 件ごとに何の量か、どれだけか、いつの
-ものか、どの Resource に属するかが入ります。Capsule 単位の集計は「どのサービスが
-どれだけ使ったか」を見るためのものです。Run の費用見込みは**デプロイする前に**読めます。
+Workspace usage comes back as a list of line items, each saying what was measured, how
+much, when, and which Resource it belongs to. The per-Capsule summary answers which
+service used how much. A Run's cost estimate can be read **before you apply it**.
 
-## 課金モード
+## Billing modes
 
 ```bash
 curl -s "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/workspaces/ws_example/billing" \
   -H "authorization: Bearer $TAKOSUMI_DEPLOY_CONTROL_TOKEN"
 ```
 
-Takosumi が持つモードは 2 つだけです。
+Takosumi has two modes and no others.
 
-| モード | 意味 |
+| Mode | Meaning |
 | --- | --- |
-| `disabled` | 記録も請求もしない |
-| `showback` | 記録するが請求しない |
+| `disabled` | Records nothing and bills nothing |
+| `showback` | Records usage but does not bill |
 
-**請求を伴う運用はソフトウェアの機能ではありません。** OSS の既定の構成では、残高で
-実行を止める、価格表を持つ、支払い手段と照合するといった動作はありません。運用する側が
-課金の制限を組み込んだ場合だけ、その制限で plan が止まることがあります。公式の hosted
-サービスを使っている場合の料金や上限は、そちらのドキュメントを参照してください
-([製品の境界](./boundaries.md))。
+**Running with real invoicing is not a feature of the software.** In the default OSS composition,
+nothing halts execution when a balance runs out, holds a price list, or reconciles against a
+payment method. Only when the people running Takosumi add a billing limit can that limit stop
+a plan. For prices and limits on the official hosted service, see its
+own documentation ([Product boundaries](./boundaries.md)).
 
-self-host している場合、利用量の記録はあくまで自分のための可視化です。
+When you self-host, usage records exist for your own visibility.
 
-## 関連
+## Related
 
-- [実行モデル](./run-model.md)
-- [製品の境界](./boundaries.md)
+- [Run model](./run-model.md)
+- [Product boundaries](./boundaries.md)

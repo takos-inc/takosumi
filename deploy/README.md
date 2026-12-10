@@ -1,4 +1,4 @@
-# takosumi/deploy — operator deployment profiles
+# takosumi/deploy: operator deployment profiles
 
 Takosumi ships the OpenTofu-native deploy-control contract, service entry, CLI,
 dashboard/account-plane entry points, and reference operator deployment profiles.

@@ -1,20 +1,23 @@
-# 状態と出力
+# State and outputs
 
-デプロイ（apply）が成功するたびに、Takosumi は状態を 1 地点として保存します。これが
-StateVersion です。そこから公開用に取り出した値が Output です。
+Every time an apply succeeds, Takosumi stores the state at that moment. That is a
+StateVersion, and the values lifted out of it for publication are Outputs.
 
-## StateVersion は積み重なります
+## StateVersions accumulate
 
-StateVersion は上書きされません。**戻す操作をしても履歴は巻き戻りません。**
-戻した結果が新しい StateVersion として積まれます。そのため「戻したあとに、戻す前の
-状態へ戻す」ことができ、その操作自体も記録に残ります。
+A StateVersion is never overwritten. **Going back does not rewind the history.** The
+result of going back is pushed on as a new StateVersion. That means you can go back and
+then return to where you were before, and that move is recorded as well.
 
-保存されるのは Takosumi が管理している状態です。module が作った実物の中身
-(データベースのレコード、保管されたファイル) は含まれません。
+What is stored is the state Takosumi manages. The contents of the real things your module
+created (such as database rows and stored files) are not part of it.
 
-戻すときも通常の変更の確認とデプロイを通ります。**StateVersion を選んだ時点では何も起きません。**
+Going back runs through an ordinary plan and apply. **Choosing a StateVersion changes
+nothing by itself.**
 
-例の `$TAKOSUMI_DEPLOY_CONTROL_TOKEN` には、`read` と `write` を持つ[発行した token](../reference/cli.md#トークンを発行する)を入れます。
+For the StateVersion, rollback plan, and Output requests below, set
+`$TAKOSUMI_DEPLOY_CONTROL_TOKEN` to a [token you created](../reference/cli.md#creating-a-token)
+with `read` and `write`.
 
 ```bash
 curl -s "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/capsules/cap_example/state-versions" \
@@ -24,92 +27,98 @@ curl -X POST "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/state-versions/sv_example/roll
   -H "authorization: Bearer $TAKOSUMI_DEPLOY_CONTROL_TOKEN"
 ```
 
-作られた Run を確認し、デプロイして初めて戻ります。Workspace 内の全 Capsule の現在地点は
-`/api/v1/workspaces/{workspaceId}/current-state-versions` でまとめて読めます。
+You read the Run it created and apply it; only then does anything move. The current point
+of every Capsule in a Workspace can be read at once from
+`/api/v1/workspaces/{workspaceId}/current-state-versions`.
 
-戻す前に確認すべきことが 2 つあります。作り直しでデータが失われる種類のリソースが
-計画に含まれていないか、そして戻す先が指す commit がリポジトリにまだあるかです。
-後者が無ければ計画は失敗します。認証情報は StateVersion に含まれないため、戻しても
-現在の Connection が使われます。
+Two things are worth checking before you go back. First, whether the plan contains
+resources of a kind that lose data when they are recreated. Second, whether the commit the
+target points at still exists in the repository; if it does not, the plan fails.
+Credentials are not part of a StateVersion, so a rollback uses the Connections you have
+now.
 
-## Output は明示的に公開した値だけです
+## Outputs are only what you published
 
-Output は Capsule が外に見せる値です。公開されるのは**明示的に対応付けた非 secret の
-値だけ**です。
+An Output is a value a Capsule shows to the outside. What gets published is **only the
+non-secret values you explicitly mapped**.
 
-OpenTofu で `sensitive = true` を付けた output は、OpenTofu としては正しくても
-**公開 Output になりません**。秘密を運ぶ経路として使えないようにしてあります。
+An output marked `sensitive = true` in OpenTofu is correct as far as OpenTofu is
+concerned, but it **does not become a published Output**. That closes it off as a way to
+carry secrets.
 
-Output は Run ごとの記録ではなく、いま公開されている値です。
-`/api/v1/capsules/{capsuleId}/outputs` から読めます。
+An Output is not a per-Run record; it is the value published right now. Read it
+from `/api/v1/capsules/{capsuleId}/outputs`:
 
 ```bash
 curl -s "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/capsules/cap_db/outputs" \
   -H "authorization: Bearer $TAKOSUMI_DEPLOY_CONTROL_TOKEN"
 ```
 
-## 秘密と state
+## Secrets and state
 
-次の公開面には秘密の値を保存しません。
+Secret values do not belong in these public surfaces.
 
 ```text
 spec
 status
 Output
 Interface
-ログ
-監査記録
+logs
+audit records
 ```
 
-一方、provider が管理する OpenTofu state には、接続文字列などの secret が含まれる
-ことがあります。Takosumi は state 全体を暗号化して保存し、権限のある Run にだけ
-復号します。state を公開 Output や一般の export と同じものとして扱わないでください。
+Provider-managed OpenTofu state can contain secrets such as connection
+strings. Takosumi encrypts the complete state and decrypts it only for an
+authorized Run. Do not treat state like a published Output or a general export.
 
-## アプリごとに入力を管理する
+## Apps manage their own inputs
 
-インストールしたアプリは、それぞれ独立した OpenTofu root と state、plan を持ちます。
-Takosumi はあるアプリの Output を別のアプリの変数へ渡しません。`remote_state` も入力を
-つなぐ仕組みとしては使いません。値が必要なら、そのアプリ自身の Git 設定と確認済みの
-設定値で用意します。
+Each installed app is an independent OpenTofu root with its own state and plan. Takosumi does
+not wire one app's Outputs into another app's variables, and `remote_state` is not an input
+wiring mechanism. If an app needs a value, its own Git configuration and reviewed settings
+must provide it.
 
-リポジトリは `.well-known/takosumi.json` に任意のインストール補助情報を公開できます。
-このファイルは入力項目や Interface request を記述できますが、アプリ間の OpenTofu 入力を
-作ったり、実行権限を与えたりはしません。Interface は owner と lifecycle を持つ明示的な
-契約です。アプリ所有の機能を記述・公開できますが、複数アプリの OpenTofu state を接続する
-ものではありません。
+A repository may publish optional install assistance in
+`.well-known/takosumi.json`. That file can describe install inputs and Interface requests; it
+does not create cross-app OpenTofu inputs or grant execution authority. Interfaces are explicit
+contracts with their own owner and lifecycle. An Interface may document or expose an app-owned
+capability, but it does not connect two apps' OpenTofu state.
 
-旧 Dependency edge は廃止されています。Capsule に旧 edge が残っている間、新しい plan は
-`dependency_retired` で失敗します。アプリ独自の明示的な入力へ移行したうえで、別途レビューした
-データメンテナンスで旧 record を削除してから plan を作ってください。旧 dependency snapshot を
-固定した saved plan も拒否されるため、新しい plan に置き換える必要があります。
+Legacy Dependency edges are retired. A new plan fails with `dependency_retired` while the
+Capsule still has legacy edges. Migrate the app to its own explicit inputs, then have an
+operator remove the retired records through separately reviewed data maintenance before
+planning again. A saved plan that pins a legacy dependency snapshot is also refused and must
+be replaced with a fresh plan.
 
-**アプリ間で secret を共有する場合は、同じ Connection を両方のアプリに割り当てます。**
-secret を Output として公開しないでください。
+**To share a secret between apps, assign the same Connection to both apps.** Never publish a
+secret as an Output.
 
-## 実物とずれたとき
+## When reality has moved
 
-保存されている状態と実物が食い違うことがあります。人が直接クラウドの画面で変更した
-場合などです。
+The stored state and the real thing can disagree, for instance after someone changed
+something directly in a cloud console.
 
-差分確認はこのずれを読み取り専用で報告します。**自動では直しません。** 現在の版と
-endpoint を固定したまま報告するので、直すかどうかは人が決めます。
+A drift check reads that difference and reports it, read-only. **It repairs nothing on its
+own.** It reports with the current version and endpoint held fixed, and a person decides
+whether to act.
 
-## 書き出しとの違い
+## How this differs from an export
 
-Takosumi は制御情報 (Capsule の構成、Source の設定、Run と StateVersion の履歴) を
-書き出せます。**サービスのデータそのものと、Connection に保存した秘密は対象外です。**
+Takosumi can export its control information: how a Capsule is configured, the settings of
+a Source, and the history of Runs and StateVersions. **The service's own data, and the
+secrets stored in a Connection, are not included.**
 
 ```bash
 curl -X POST "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/workspaces/ws_example/backups" \
   -H "authorization: Bearer $TAKOSUMI_DEPLOY_CONTROL_TOKEN"
 ```
 
-直前のデプロイを取り消したいだけなら、書き出しではなく StateVersion から戻します。
-書き出しが要るのは、Workspace ごと別の環境へ移す場合や、制御情報を Takosumi の外に
-保管したい場合です。秘密は含まれないため、復元後に Connection を作り直す作業が
-必ず発生します。
+To undo the last apply, go back from a StateVersion rather than exporting. Exports are for
+moving a whole Workspace to another environment, or for keeping control information
+outside Takosumi. Since secrets are not included, recreating the Connections after a
+restore is always part of the work.
 
-## 関連
+## Related
 
-- [実行モデル](./run-model.md)
-- [認証情報](./credentials.md)
+- [Run model](./run-model.md)
+- [Credentials](./credentials.md)

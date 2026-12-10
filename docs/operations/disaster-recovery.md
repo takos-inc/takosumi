@@ -1,175 +1,98 @@
 # Operations: Disaster Recovery Plan
 
-> このページでわかること: Takosumi operated environments の disaster recovery
-> target、RTO / RPO、recovery-target failover 手順、復旧後の検証と復帰条件。
+> Scope: disaster recovery targets, failover modes, pre-flight checklist,
+> failover execution, cutback criteria, and simulation cadence for Takosumi
+> operated environments.
 
-> **Parent workflow**: DR は incident response の一環として起動します。 RTO 内の
-> active environment 復旧が不可能、control-plane storage が利用不能 / 破損、または
-> selected provider/adapter outage で active environment が復旧できない場合に発動します。
-> activation chain (SEV declaration → war room → DR declaration) は
-> [`./incident-response.md`](./incident-response.md) を参照してください。
-
-この DR plan は [Backup and Restore Drills](./backup-restore-drills.md) と
-[Incident Response](./incident-response.md) を実行前提にします。DR では
-selected persistence adapter の verified control/state backup を先に復元し、
-provider snapshot adapter または Capsule-defined export がある Capsule だけ
-service-data backup をその後に reattach / restore します。dashboard/API の
-`BackupRecord` は部分的な control export で importer がないため、DR source
-として扱いません。generic service-data restore も public promise に含めません。
+DR activates from [Incident Response](./incident-response.md) when the active
+environment cannot recover within RTO, control-plane storage is corrupted or
+unavailable, or a substrate/provider outage blocks recovery. It builds on
+[Backup and Restore Drills](./backup-restore-drills.md). Always restore the
+verified persistence-adapter control/state backup first, then reattach optional
+service-data backups for supported Capsules. Never use the partial OSS
+`BackupRecord` export as a DR source.
 
 ## Targets
 
-| Target               | Value                         | Meaning                                                   |
-| -------------------- | ----------------------------- | --------------------------------------------------------- |
-| RTO                  | operator-defined              | DR 宣言から critical path が復旧するまで                  |
-| RPO                  | operator-defined              | 復旧先で許容する committed control-plane data loss window |
-| Detection/ack target | on-call policy-defined        | environment-wide outage を operator が ack するまで       |
-| Affected-user update | communications policy-defined | incident 宣言後の初回 update                              |
+| Target | Value | Meaning |
+| --- | --- | --- |
+| RTO | Operator-defined | DR declaration to critical-path recovery |
+| RPO | Operator-defined | Maximum committed control-plane data loss window |
+| Detection/ack | On-call policy-defined | Outage detection to operator acknowledgment |
+| Affected-user update | Comms policy-defined | Initial notice after incident declaration |
 
-RTO / RPO は operator configuration と launch brief が宣言する target です。DR
-simulation で実測し、target を満たせない場合
-は、そのrecovery capabilityを前提にするstate transitionまたはrelease surfaceの
-blockerとして扱います。無関係なroutine artifact releaseは一律に止めません。
+Missing RTO/RPO targets in simulations blocks state transitions or release
+surfaces that depend on that recovery capability without halting unrelated
+routine artifact releases.
 
-## DR Modes
+## Terminology and modes
 
-::: warning Terminology
+- **Workspace**: user/team isolation boundary for Projects, Capsules,
+  ProviderConnections, Secrets, StateVersions, Outputs, and AuditEvents.
+- **Quota/showback ledger**: operator-selected OSS `disabled`/`showback`
+  records (official hosted billing records live in private commercial systems).
+- **Cloud account**: customer/workspace provider account accessed via
+  ProviderConnections and restored through connection/secret/policy state.
 
-本 runbook で「account」は文脈ごとに以下を区別します:
+| Mode | Use when | Data source | Risk |
+| --- | --- | --- | --- |
+| Same-environment recovery | Isolated service or storage failure | Adapter replica or verified backup | Shared failure domain |
+| Isolated recovery-target shift | Environment or provider failure-domain outage | Latest verified isolated backup/replica | Routing propagation and adapter parity |
 
-- **Workspace**: Takosumi の個人の用途・リソース・セキュリティ境界。メンバーシップと共有は
-  必要に応じて追加し、Project / independent Capsule、ProviderConnection、Secret、StateVersion、
-  Output、AuditEvent の isolation scope とする。
-- **Quota/showback ledger**: Takosumi platform worker が持つ operator-selected disabled/showback records。
-  official billing / payment processor records are Takosumi hosted service-only commercial records.
-- **Cloud account**: provider account used by a Workspace-owned ProviderConnection.
-  AWS/GitHub/Kubernetes/custom provider access is restored through
-  ProviderConnections / Secret / provider policy state, not by taking over a
-  provider account as hidden operator-owned infrastructure.
+## DR declaration
 
-DR では Takosumi platform worker の identity / quota/showback / OIDC records、Workspace
-直下の Project / independent Capsule、StateVersion / Output、operator infrastructure
-の recovery を分けて扱います。raw secret と payment processor credential は repo
-外の operator vault から復旧します。
+Declare DR (with incident commander approval, or joint primary + secondary
+on-call approval if IC is unavailable) when:
 
-:::
+- Active environment is down with no in-RTO recovery path
+- Control-plane storage is unavailable or corrupted
+- No safe in-place rollback exists for a production-wide failure
+- Security incident requires isolating the active environment
+- Provider/adapter outage blocks deploy, auth, or source access
 
-| Mode                           | Use when                                      | Data source                                | Risk                                                 |
-| ------------------------------ | --------------------------------------------- | ------------------------------------------ | ---------------------------------------------------- |
-| Same-environment recovery      | isolated service / storage failure            | adapter-selected replica / verified backup | shared failure-domain risk                           |
-| Isolated recovery-target shift | environment or provider failure-domain outage | latest verified isolated backup / replica  | routing propagation and selected-adapter parity risk |
+## Pre-flight checklist
 
-recovery topology は operator の deploy adapter と persistence adapter が明示します。
-active-passive、cross-region、同一regionのisolated restoreのいずれも選べます。
-Core runbook は暗黙の region/provider topology を前提にしません。
+1. Freeze production deploys and background mutation jobs.
+2. Confirm latest backup/replica timestamp satisfies RPO (or record explicit
+   acceptance of impact).
+3. Verify access to the recovery target, secret partition keys, DNS/routing,
+   artifact registry, and observability.
+4. Assign restore, routing, verification, and communications owners.
+5. Record the go/no-go decision in the incident timeline.
 
-## DR Declaration
+## Recovery-target failover procedure
 
-以下のいずれかに該当する場合は DR を宣言する:
+1. **Prepare target**: deploy reviewed realized configuration using verified
+   persistence/runner adapters without mutating live primary storage.
+2. **Restore control plane**: follow verified persistence-adapter backup and
+   artifact-inventory procedures; verify audit chain before enabling writes;
+   confirm secret partition decryption without exposing values.
+3. **Reattach service data**: confirm critical Workspace/Project/Capsule
+   inventory, restore opted-in service-data backups, and verify `StateVersion`,
+   `Output`, `CredentialRecipe`, `ProviderConnection`, `ProviderBinding`, and
+   executor policy parity.
+4. **Start runtime**: bring up platform service, queues, Run lease coordinator,
+   and runner pool; confirm healthy endpoints and plan dispatch readiness.
+5. **Smoke-test critical paths**: login/session, Git read, compatibility check /
+   plan resolve, one known Capsule route or Interface, and quota/showback read.
+6. **Shift routing**: update DNS/routing via approved procedure; watch 5xx,
+   latency, and auth errors.
+7. **Monitor**: maintain deploy freeze for two green observation windows and
+   publish user update with any residual risk.
 
-- active environment が利用不能で、宣言済み RTO 内に recovery path が無い
-- control-plane storage が利用不能または破損している
-- production 全体の障害に対して安全な in-place rollback が無い
-- security incident のため active environment の隔離が必要
-- selected provider/adapter outage で active environment の deploy / auth / source access が不可
+## Return to primary
 
-DR 宣言には incident commander の承認が必要です。incident commander
-不在の場合は、 primary と secondary の on-call が共同で DR を宣言し、理由を
-incident channel に 記録できます。
+Cut back to primary as a separate change window only after root cause is fixed
+or isolated, primary data is reconciled from the recovery target (or primary is
+rebuilt from it), audit chains and control records match, critical-path smokes
+pass, and the incident commander approves.
 
-## Pre-flight Checklist
+## Completion criteria and simulation cadence
 
-failover 前:
+Recovery completes only when 5xx/latency are within SLO, compatibility/plan and
+Git reads succeed, runner health is green, audit chain verifies, RPO/RTO are
+recorded, user updates are sent, and follow-up actions are filed.
 
-1. production deploy と background mutation job を freeze する。
-2. 利用可能な最新 backup / replica の timestamp を確認する。
-3. RPO 推定がそのenvironmentの宣言target内、または user/tenant impact
-   を明示的に受け入れることを確認する。
-4. 以下へのアクセスを検証する:
-   - recovery target / failure domain
-   - encrypted secret partition key
-   - DNS / routing 制御
-   - image / artifact registry
-   - recovery target の observability dashboard
-5. owner を任命する:
-   - restore owner
-   - routing owner
-   - verification owner
-   - affected-user communications owner
-6. go / no-go の判断を incident timeline に記録する。
-
-## Recovery-target Failover Procedure
-
-1. recovery target を準備または選択する。
-   - operator-selected deploy adapter のreview済みrealized configurationを使う。
-   - selected persistence/runner adapters が recovery target で利用可能なことを確認する。
-   - restore 進行中に live primary storage を変更しない。
-2. control-plane data を restore する。
-   - selected ledger / object-store adapter の verified backup、manifest、
-     state/artifact inventory に従う。
-   - OSS `BackupRecord` export、`state.tar.zst.enc`、または
-     `artifacts.manifest.json` だけを復元可能性の証拠にしない。
-   - write を有効化する前に audit chain を verify する。
-   - secret 値を露出させずに secret partition の availability を確認する。
-3. Capsule service-data を reattach / restore する。
-   - critical Workspace の Project / independent Capsule inventory を確認する。
-   - 必要な Capsule だけ service-data backup を restore する。
-   - generated root / StateVersion / Output の整合性を確認する。
-   - CredentialRecipe resolution、ProviderConnection status、
-     ProviderBinding status、egress/operator-defined executor policy の整合性を確認する。
-4. runtime service を reattach する。
-   - platform service composition、queue、Run lease/ownership coordinator、
-     selected Runner adapter / runner pool を起動する。
-   - health endpoint が green であることを確認する。
-   - runner pool が recovery target で plan を受けられることを確認する。
-5. user/tenant-facing の critical path を検証する。
-   - login / session validation
-   - Source git read
-   - Capsule compatibility check / plan resolve
-   - 既知の Capsule public route または Resolved Interface 1 件
-   - Workspace quota/showback read path
-6. routing を shift する。
-   - selected DNS/routing adapter の承認済み手順を使う。
-   - affected-user hostname を recovery target に向ける。
-   - 5xx / latency / auth error rate を監視する。
-7. monitoring state に入る。
-   - 2 つの observation window が green になるまで deploy freeze を維持する。
-   - recovered service と既知の residual risk を affected-user update で通知する。
-
-## Return to Primary
-
-primary に traffic を戻すのは以下が満たされた後だけ:
-
-- root cause が修復または隔離されている
-- primary data が recovery target から reconcile されている
-- audit chain と Run / StateVersion / Output record が一貫している
-- user/tenant-facing critical path が smoke check を通る
-- incident commander が cutback を承認している
-
-cutback は別の change window として扱います。recovery target に write が
-入っている場合、primary は recovery target から restore するか、正式に放棄
-する必要があります。
-
-## Verification
-
-以下がすべて true になるまで recovery は完了しません:
-
-- HTTP 5xx / latency が SLO 内に戻る
-- Capsule compatibility check / deploy plan resolve が成功する
-- Git read path が成功する
-- runner queue / selected Runner adapter health が healthy
-- audit chain が verify される
-- backup age / RPO sample が記録される
-- required affected-user update が送付される
-- follow-up action が起票される
-
-## Simulation Cadence
-
-operator policy が定める cadence で、live traffic shift を伴わない production DR
-simulation と tabletop を実施する。cadence と参加 role は launch brief / on-call
-policy に明記し、incident commander、on-call、routing owner、storage owner、
-affected-user communications owner の必要範囲を選ぶ。
-
-simulation evidence の取り扱いは
-[Backup and Restore Drills](./backup-restore-drills.md) と同じ private evidence
-ルールに従う。
+Run non-live DR simulations and tabletops on the operator-configured cadence
+and record private evidence under the same rules as
+[Backup and Restore Drills](./backup-restore-drills.md).

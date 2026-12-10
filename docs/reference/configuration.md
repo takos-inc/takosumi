@@ -1,23 +1,24 @@
-# 設定リファレンス
+# Configuration reference
 
-Takosumi の endpoint を動かす側が設定する環境変数の一覧です。Cloudflare 構成では
-`[vars]` と `wrangler secret put`、Bun と PostgreSQL の構成ではプロセスの環境変数として
-渡します。導入の手順は[自分で動かす](../concepts/self-host.md)にあります。
+Environment variables for the operator running a Takosumi endpoint. On the
+Cloudflare deployment they go in `[vars]` or `wrangler secret put`; on the
+Bun + PostgreSQL deployment they are process environment variables. Setup
+steps live in [Running it yourself](../concepts/self-host.md).
 
-秘密の値は「必須」欄に**秘密**と書いてあります。これらは設定ファイルに書かず、
-secret ストアから渡してください。
+Secret values are marked **secret** in the Required column. Do not write them
+in config files; pass them from a secret store.
 
-## サービス全体
+## Service-wide
 
-| 変数                            | 必須                                                        | 既定値  | 決めること                                                                                                                                                                                                   |
-| ------------------------------- | ----------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `TAKOSUMI_ENVIRONMENT`          | 任意                                                        | `local` | `local` / `development` / `test` / `staging` / `production` のどれか。`staging` と `production` では暗号鍵と永続ストアの検査が fail-closed になります。`NODE_ENV`、`ENVIRONMENT` も同じ順で読みます          |
-| `TAKOSUMI_DEV_MODE`             | 任意                                                        | 未設定  | `1` / `true` / `yes` / `on` / `enabled` のどれかにすると、非本番で暗号鍵を設定しないまま起動できます。`staging` と `production` では効きません                                                               |
-| `PORT`                          | 任意                                                        | `8788`  | `bun core/index.ts` で起動したときの待ち受けポート                                                                                                                                                           |
-| `TAKOSUMI_DATABASE_URL`         | `bun core/index.ts` で control plane を単体で動かすとき必須 | なし    | control plane の PostgreSQL 接続先。`DATABASE_URL` も同じ用途で読みます。同梱の Docker Compose 定義は control plane と accounts を 1 つの接続で動かすので、そちらでは `TAKOSUMI_ACCOUNTS_DATABASE_URL` だけを設定します |
-| `TAKOSUMI_DB_AUTO_MIGRATE`      | 任意                                                        | `false` | `bun core/index.ts` の起動時にマイグレーションを適用するか。既定では適用せず、読み取りだけで検証します。`staging` と `production` で `true` にすると起動が失敗します                                         |
-| `TAKOSUMI_DEPLOY_CONTROL_TOKEN` | 実運用では必須・**秘密**                                    | なし    | operator 専用 API（`/internal/v1/*`、ルート直下の `/capabilities` と `/openapi.json`、Interface の operator 経路）の bearer。全 Workspace に作用する強い権限で、公開 `/api/v1` の一般の route は受け付けません。**利用者には渡さず、ふつうの CLI の呼び出しにも使わないでください。** 使うのは、operator のマシンで operator 専用の操作をするときだけです。旧 Resource/Form `/v1` surface には作用しません。CLI 側の同じ名前の変数は[CLI が読むもの](#cli-が読むもの)にあります |
-| `TAKOSUMI_METRICS_SCRAPE_TOKEN` | 任意・**秘密**                                              | なし    | `/metrics` を読むための bearer。未設定のあいだ `/metrics` は `404` を返します                                                                                                                                |
+| Variable                        | Required                                                    | Default | What it controls                                                                                                                                                                                                   |
+| ------------------------------- | ----------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TAKOSUMI_ENVIRONMENT`          | Optional                                                    | `local` | One of `local` / `development` / `test` / `staging` / `production`. On `staging` and `production` the checks on encryption keys and persistent stores become fail-closed. `NODE_ENV` and `ENVIRONMENT` are read in the same order |
+| `TAKOSUMI_DEV_MODE`             | Optional                                                    | unset   | Set to `1` / `true` / `yes` / `on` / `enabled` to boot without encryption keys outside production. Has no effect on `staging` and `production`                                                             |
+| `PORT`                          | Optional                                                    | `8788`  | Listen port when started with `bun core/index.ts`                                                                                                                                                                |
+| `TAKOSUMI_DATABASE_URL`         | Required when running the control plane standalone via `bun core/index.ts` | none    | PostgreSQL connection for the control plane. `DATABASE_URL` is read for the same purpose. The bundled Docker Compose definition runs the control plane and accounts on one connection, so there you set only `TAKOSUMI_ACCOUNTS_DATABASE_URL` |
+| `TAKOSUMI_DB_AUTO_MIGRATE`      | Optional                                                    | `false` | Whether `bun core/index.ts` applies migrations at startup. By default it only verifies them read-only. Setting `true` on `staging` or `production` fails startup                                             |
+| `TAKOSUMI_DEPLOY_CONTROL_TOKEN` | Required in real deployments, **secret**                    | none    | Bearer for the operator-only API (`/internal/v1/*`, the root `/capabilities` and `/openapi.json`, and the Interface operator path). It acts on every Workspace and is not accepted on the general public `/api/v1` routes. **Never give it to users, and do not use it for ordinary CLI calls.** Use it only on the operator's machine for operator-only work. Does not affect the retired Resource/Form `/v1` surface. The CLI's variable of the same name is described in [What the CLI reads](#what-the-cli-reads) |
+| `TAKOSUMI_METRICS_SCRAPE_TOKEN` | Optional, **secret**                                        | none    | Bearer required to read `/metrics`. While unset, `/metrics` returns `404`                                                                                                                                    |
 
 ```bash
 export TAKOSUMI_ENVIRONMENT=production
@@ -25,14 +26,14 @@ export TAKOSUMI_DATABASE_URL="postgres://takosumi:<password>@db.example.com:5432
 export TAKOSUMI_DEPLOY_CONTROL_TOKEN="$(openssl rand -hex 32)"
 ```
 
-## 秘密の保護
+## Protecting secrets
 
-| 変数                                          | 必須                                                           | 既定値              | 決めること                                                                                                                                      |
-| --------------------------------------------- | -------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TAKOSUMI_SECRET_STORE_PASSPHRASE`            | `staging` / `production` で必須・**秘密**                      | なし                | ProviderConnection、state、plan を封印する AES-GCM 鍵のもと。UTF-8 で 32 バイト以上が必要です。`TAKOSUMI_SECRET_STORE_KEY` も同じ用途で読みます。Takosumi Mobile へ送る Web Push の VAPID 鍵もここから導くので、回すと `web_push_public_key` が変わります |
-| `TAKOSUMI_SECRET_STORE_PARTITION_PASSPHRASES` | 任意・**秘密**                                                 | なし                | 区画ごとに別の鍵を使う場合の `区画名 → passphrase` の JSON。省略すると全区画が上の鍵から導出されます                                            |
-| `TAKOSUMI_DATABASE_ENCRYPTION_AT_REST`        | `bun core/index.ts` を `staging` / `production` で使うとき必須 | なし                | 保存時暗号化を確認済みとして宣言します。値は `verified` だけです                                                                                |
-| `TAKOSUMI_DATABASE_ENCRYPTION_EVIDENCE`       | 任意                                                           | `operator-attested` | 何をもって確認したかを書いた非 secret の文字列                                                                                                  |
+| Variable                                      | Required                                                       | Default             | What it controls                                                                                                                              |
+| --------------------------------------------- | -------------------------------------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TAKOSUMI_SECRET_STORE_PASSPHRASE`            | Required on `staging` / `production`, **secret**             | none                | Source of the AES-GCM key sealing ProviderConnections, state, and plans. Must be at least 32 bytes in UTF-8. `TAKOSUMI_SECRET_STORE_KEY` is read for the same purpose. The Web Push VAPID key for Takosumi Mobile is derived from it too, so rotating it changes `web_push_public_key` |
+| `TAKOSUMI_SECRET_STORE_PARTITION_PASSPHRASES` | Optional, **secret**                                           | none                | JSON map of `partition name → passphrase` when partitions need separate keys. When omitted, every partition derives from the key above         |
+| `TAKOSUMI_DATABASE_ENCRYPTION_AT_REST`        | Required when using `bun core/index.ts` on `staging` / `production` | none                | Declares that encryption at rest has been verified. The only accepted value is `verified`                                                    |
+| `TAKOSUMI_DATABASE_ENCRYPTION_EVIDENCE`       | Optional                                                       | `operator-attested` | Non-secret string recording how the verification was done                                                                                      |
 
 ```bash
 export TAKOSUMI_SECRET_STORE_PASSPHRASE="$(openssl rand -base64 48)"
@@ -40,156 +41,163 @@ export TAKOSUMI_DATABASE_ENCRYPTION_AT_REST=verified
 export TAKOSUMI_DATABASE_ENCRYPTION_EVIDENCE="rds-storage-encrypted-kms-key-abc123"
 ```
 
-保存時暗号化は、接続文字列の形から推測することなく、宣言された証跡だけで判断します。
-`bun core/index.ts` で起動する control plane は、`staging` と `production` でこの宣言を
-求めます。storage adapter 側の証跡があれば、そちらでも通ります。
+Encryption at rest is judged only from the declared evidence, never guessed
+from the shape of the connection string. A control plane started with
+`bun core/index.ts` requires this declaration on `staging` and `production`.
+Evidence on the storage adapter side also satisfies it.
 
-## サインインと OIDC
+## Sign-in and OIDC
 
-accounts は OIDC の issuer そのものです。ここで決めた issuer が、dashboard と、
-Takosumi にサインインする製品の入口になります。
+accounts is the OIDC issuer itself. The issuer set here becomes the entrypoint
+for the dashboard and for products signing in through Takosumi.
 
-| 変数                                                                                                         | 必須                                       | 既定値                                                | 決めること                                                                                                                                                         |
-| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `TAKOSUMI_ACCOUNTS_ISSUER`                                                                                   | Cloudflare 構成では必須                    | PostgreSQL 構成では `http://localhost:<port>`         | 公開する issuer URL。Cloudflare 構成はリクエスト URL から推測せず、未設定なら起動しません                                                                          |
-| `TAKOSUMI_ACCOUNTS_DATABASE_URL`                                                                             | PostgreSQL 構成で必須                      | なし                                                  | accounts の PostgreSQL 接続先。`takosumi accounts migrate` もこれを読みます                                                                                        |
-| `TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK`                                                                        | https の issuer で必須・**秘密**           | なし                                                  | id_token に署名する P-256 の JWK。秘密の `d` を含みます。未設定だとプロセスごとに鍵が変わり、再起動やレプリカ追加で検証が壊れます                                  |
-| `TAKOSUMI_ACCOUNTS_ES256_KEY_ID`                                                                             | 任意                                       | JWK の `kid`                                          | JWKS に載せる鍵 ID。JWK に `kid` も無い場合は配布ごとの固定値になります                                                                                            |
-| `TAKOSUMI_ACCOUNTS_ES256_PREVIOUS_PUBLIC_JWKS`                                                               | 任意                                       | なし                                                  | 鍵の入れ替え中に併記する 1 つ前の公開鍵 JWKS。秘密の `d` は入れません                                                                                              |
-| `TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET`                                                             | 署名鍵を設定したとき必須・**秘密**         | なし                                                  | client ごとの subject を導出する secret。署名鍵だけ設定して省くと起動しません                                                                                      |
-| `TAKOSUMI_ACCOUNT_SESSION_HASH_SALT`                                                                         | 必須・**秘密**                             | なし                                                  | セッション ID を保存時にハッシュする salt。Cloudflare では未設定だと起動せず、Bun では `NODE_ENV=production` または `TAKOSUMI_ENV=production` のときに起動しません |
-| `TAKOSUMI_ACCOUNTS_CLIENTS`                                                                                  | 任意                                       | なし                                                  | 静的に登録する OIDC client の JSON 配列。`clientId` と `redirectUris` が必須で、`tokenEndpointAuthMethod` と `allowedScopes` を添えられます                        |
-| `TAKOSUMI_ACCOUNTS_CLIENT_ID` / `TAKOSUMI_ACCOUNTS_REDIRECT_URIS`                                            | 任意                                       | なし                                                  | client を 1 つだけ登録する短い書き方。両方そろえて設定します                                                                                                       |
-| `TAKOSUMI_ACCOUNTS_CLIENT_SECRET`                                                                            | 任意・**秘密**                             | なし                                                  | 上の client を機密 client にする場合の secret。PKCE だけの公開 client では空にします                                                                               |
-| `TAKOSUMI_ACCOUNTS_CLIENT_AUTH_METHOD`                                                                       | 任意                                       | secret があれば `client_secret_post`、無ければ `none` | `client_secret_basic` / `client_secret_post` / `none` のどれか                                                                                                     |
-| `TAKOSUMI_ACCOUNTS_ALLOWED_SCOPES`                                                                           | 任意                                       | なし                                                  | 上の client に許す scope のカンマ区切り                                                                                                                            |
-| `TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS`                                                                       | 任意                                       | なし                                                  | 上流の OAuth / OIDC provider の記述子の JSON 配列。endpoint と client id と secret の**変数名**を書きます                                                          |
-| `TAKOSUMI_ACCOUNTS_SUBJECT_SECRET`                                                                           | 上流 provider を設定したとき必須・**秘密** | なし                                                  | 上流の subject を Takosumi の subject に写すときのハッシュ secret                                                                                                  |
-| `TAKOSUMI_ACCOUNTS_UPSTREAM_SESSION_TTL_MS`                                                                  | 任意                                       | なし                                                  | 上流サインインで作るセッションの寿命 (ミリ秒)。上流 provider と一緒に設定します                                                                                    |
-| `TAKOSUMI_ACCOUNTS_PASSKEY_RP_ID` / `TAKOSUMI_ACCOUNTS_PASSKEY_RP_NAME` / `TAKOSUMI_ACCOUNTS_PASSKEY_ORIGIN` | 任意                                       | なし                                                  | passkey を使う場合の relying party。3 つそろえないと起動しません。PostgreSQL 構成は origin を `TAKOSUMI_ACCOUNTS_PASSKEY_RP_ORIGIN` からも読みます                 |
-| `TAKOSUMI_ACCOUNTS_PRIVACY_OPERATIONS_TOKEN`                                                                 | 任意・**秘密**                             | なし                                                  | プライバシー要求の完了を記録する operator token                                                                                                                    |
-| `TAKOSUMI_ACCOUNTS_DELEGATED_APP_SOURCES` | 任意 | なし (どのアプリも代理不可) | インストールされたアプリ自身のOAuth tokenを利用者の代理として使えるアプリの元リポジトリと許可するref。代理できるのは、いまそのアプリの所有者である利用者のtokenだけです (メンバーは本人の同意なしに追加できるため代理できません)。利用者の役割だけで届くのは、そのアプリ自身の代理で入れたアプリだけで、それ以外のアプリは従来どおりWorkspaceの制限とmembershipの両方が要ります。`[{"url":"https://…","path":".","refs":["refs/heads/main","refs/tags/v*"]}]` 形式のJSON配列で、`refs` は必須 (`refs/heads/…`・`refs/tags/…`、末尾 `*` で前方一致)。適用中のrevisionのsnapshotにrunnerが記録した完全なref名 (`resolvedRef`) で判定し、指定したref名 (`main`、`HEAD`) は使いません。`resolvedRef` の無いsnapshot、commit SHA、`refs/pull/*` は対象外。不正な値では起動しません。Takosのように利用者の代わりにアプリをインストールするアプリだけを指定します |
-| `TAKOSUMI_ACCOUNTS_TRUSTED_NATIVE_CLIENTS` | 任意 | 自社のスマホアプリ (Yurucommu `com.yurucommu`、Yurumeet `com.yurumeet`、Takos `jp.takos.mobile`) | 画面の Interface の `document.clients` の宣言を信頼するスマホの専用アプリ。宣言した `bundleId`・`package` と link の雛形がどれかの項目と一致したときだけ、その画面の専用アプリは `verified` になります。それ以外の宣言は、実際の行き先 (`target`) を付けて未検証として返り、dashboard と Takosumi Mobile は開く前に確かめます。 `[{"id":"notes-mobile","name":"Notes","ios":{"bundleId":"com.example.notes","appStoreId":"1234567890","testFlight":false,"schemes":["notes"],"universalLinkHosts":["open.notes.example"],"templates":["notes://connect?host_url={origin}","https://open.notes.example/connect#host_url={origin}"]},"android":{"package":"com.example.notes","schemes":["notes"],"appLinkHosts":["open.notes.example"],"templates":["notes://connect?host_url={origin}"]}}]` 形式の JSON 配列 (32 件まで)。`id` は英小文字の token、`name` は検証済みのときに出す名前（アクセントを外す（NFKD）と ASCII になる名前か、英字を含まない日本語）で、`ios`・`android` の少なくとも一つが必要です。`schemes` と link の host はその項目のもので、ほかの宣言は使えず、二つの項目で共有もできません。`templates` (1〜16 件) は使ってよい `open`・link の雛形そのもので、どれも登録した scheme か host を使い、`{origin}` を含み、placeholder は `{origin}`・`{url}` だけ (4 個まで) です。`testFlight` は TestFlight の `storeUrl` を許します。Takosumi Mobile 自身の `com.takosumi`、Takosumi のドメイン、禁止の scheme、Takosumi という名前は拒否します。設定すると標準の一覧を丸ごと置き換えます (`[]` ならどれも信頼しません)。値が不正（文字列でない、JSON として読めない、知らない欄がある、規則に合わない）なら、どれも検証済みにしません。標準の 3 本の信頼にも戻しませんが、その名前・scheme・link の host は予約したままにし、未検証の宣言には使わせません。そのときは、値を含まず、不正な項目の番号と欄（`[0].name` など）だけを書いたエラーを isolate（プロセス）ごとに 1 回だけ構造化ログに出し、Accounts・OIDC・control API は動き続けます |
-| `TAKOSUMI_APP_OWNERSHIP_MUTATIONS` | 任意 | `enabled` | アプリのメンバーと所有権の譲渡の書き込みを止める operator 用のスイッチ。`frozen` にすると、メンバーの追加・削除・脱退と、譲渡の申し出・受諾・取消が HTTP 409 `failed_precondition` (`details.reason: "app_ownership_mutations_frozen"`) を返します。読み取りは使えます。それ以外の値では起動しません。所有の backfill の実行中だけ `frozen` にします（手順は operator runbook で管理します） |
-| `TAKOSUMI_NOTIFICATION_PUSH_RELAY_ORIGINS` | 任意 | なし (端末を登録できない) | Takosumi Mobile の pusher の宛先として許す push 中継の origin。`["https://push.example.com"]` 形式の JSON 配列 (16 件まで、https、port 443、path 無し)。組み込みの既定は無く、未設定・空では通知の端末を登録できません (`notification_relay_not_configured`)。送るときにも見直すので、外した origin にはすぐ送らなくなります。不正な値では起動しません |
-| `TAKOSUMI_APP_SOURCE_ARCHIVE_ROOTS` | 任意 | `disabled` | `enabled` にすると、アプリが所有する Source の新しい archive を、そのアプリの `apps/{capsuleId}` の保存先に置きます。既存のアプリ (Workspace の保存先のまま) と、アプリが所有しない Source は今までどおりの key です。Runner image が archive の key を検査するので、`enabled` でも、設定中の Runner が `/healthz` で `takosumi.app-source-archive-roots@v1` を示すまでは今までどおりの key のままです。変更は platform の deploy の手順で行い、`wrangler versions secret put` などの手順外の変更はしません（手順は operator runbook で管理します）。それ以外の値では起動しません |
-| `TAKOSUMI_LEGACY_WORKSPACE_SUNSET` | 任意 | なし | 廃止予定の Workspace route の応答に付ける `Sunset` の日付 (ISO 8601 の日付・日時、または HTTP-date)。未設定なら `Sunset` を付けません (`Deprecation` は常に付きます)。日付として読めない値では起動しません。410 化の日付が決まったら設定します（手順は operator runbook で管理します） |
+| Variable                                                                                                     | Required                                 | Default                                              | What it controls                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------ | ---------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TAKOSUMI_ACCOUNTS_ISSUER`                                                                                   | Required on the Cloudflare deployment    | `http://localhost:<port>` on the PostgreSQL deployment | The public issuer URL. The Cloudflare deployment does not infer it from the request URL and refuses to boot while unset                                            |
+| `TAKOSUMI_ACCOUNTS_DATABASE_URL`                                                                             | Required on the PostgreSQL deployment    | none                                                 | PostgreSQL connection for accounts. `takosumi accounts migrate` reads this too                                                                                   |
+| `TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK`                                                                        | Required when the issuer is https, **secret** | none                                                 | P-256 JWK signing id_tokens; contains the private `d`. Unset means the key changes per process, so restarts and extra replicas break verification                  |
+| `TAKOSUMI_ACCOUNTS_ES256_KEY_ID`                                                                             | Optional                                 | the JWK's `kid`                                      | Key ID published in JWKS. When the JWK has no `kid` either, a fixed per-distribution value is used                                                                 |
+| `TAKOSUMI_ACCOUNTS_ES256_PREVIOUS_PUBLIC_JWKS`                                                               | Optional                                 | none                                                 | Previous public JWKS published alongside the current key during rotation. Do not include the private `d`                                                           |
+| `TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET`                                                             | Required once a signing key is set, **secret** | none                                                 | Secret deriving the per-client subject. Setting only the signing key without this fails startup                                                                    |
+| `TAKOSUMI_ACCOUNT_SESSION_HASH_SALT`                                                                         | Required, **secret**                     | none                                                 | Salt for hashing session IDs at rest. The Cloudflare deployment refuses to boot without it; Bun refuses when `NODE_ENV=production` or `TAKOSUMI_ENV=production`    |
+| `TAKOSUMI_ACCOUNTS_CLIENTS`                                                                                  | Optional                                 | none                                                 | JSON array of statically registered OIDC clients. `clientId` and `redirectUris` are required; `tokenEndpointAuthMethod` and `allowedScopes` may be attached      |
+| `TAKOSUMI_ACCOUNTS_CLIENT_ID` / `TAKOSUMI_ACCOUNTS_REDIRECT_URIS`                                            | Optional                                 | none                                                 | Short form for registering a single client. Set both together                                                                                                      |
+| `TAKOSUMI_ACCOUNTS_CLIENT_SECRET`                                                                            | Optional, **secret**                     | none                                                 | Secret making the client above a confidential client. Leave empty for a PKCE-only public client                                                                    |
+| `TAKOSUMI_ACCOUNTS_CLIENT_AUTH_METHOD`                                                                       | Optional                                 | `client_secret_post` when a secret exists, else `none` | One of `client_secret_basic` / `client_secret_post` / `none`                                                                                                     |
+| `TAKOSUMI_ACCOUNTS_ALLOWED_SCOPES`                                                                           | Optional                                 | none                                                 | Comma-separated scopes allowed for the client above                                                                                                                |
+| `TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS`                                                                       | Optional                                 | none                                                 | JSON array of upstream OAuth / OIDC provider descriptors. Holds the **variable names** of the endpoint, client id, and secret, not the values                     |
+| `TAKOSUMI_ACCOUNTS_SUBJECT_SECRET`                                                                           | Required when upstream providers are set, **secret** | none                                                 | Hash secret mapping upstream subjects onto Takosumi subjects                                                                                                       |
+| `TAKOSUMI_ACCOUNTS_UPSTREAM_SESSION_TTL_MS`                                                                  | Optional                                 | none                                                 | Lifetime in milliseconds of sessions created by upstream sign-in. Set together with the upstream provider                                                          |
+| `TAKOSUMI_ACCOUNTS_PASSKEY_RP_ID` / `TAKOSUMI_ACCOUNTS_PASSKEY_RP_NAME` / `TAKOSUMI_ACCOUNTS_PASSKEY_ORIGIN` | Optional                                 | none                                                 | Relying party for passkeys. Startup fails unless all three are set. The PostgreSQL deployment also reads the origin from `TAKOSUMI_ACCOUNTS_PASSKEY_RP_ORIGIN`       |
+| `TAKOSUMI_ACCOUNTS_PRIVACY_OPERATIONS_TOKEN`                                                                 | Optional, **secret**                     | none                                                 | Operator token recording completion of privacy requests                                                                                                            |
+| `TAKOSUMI_ACCOUNTS_DELEGATED_APP_SOURCES` | Optional | none (no app may delegate) | Source repositories and allowed refs whose installed app may use its own OAuth token to act for its user. Only tokens of the app's current owner delegate (members are added without their consent, so their tokens never do). The user's app role alone reaches only apps that this delegate installed; every other app keeps the Workspace restriction and membership intersection. JSON array of `{"url":"https://…","path":".","refs":["refs/heads/main","refs/tags/v*"]}`; `refs` is required (`refs/heads/…` or `refs/tags/…`, a trailing `*` is a prefix). The full ref name the runner recorded on the applied revision's snapshot (`resolvedRef`) decides, not the requested name (`main`, `HEAD`); snapshots without `resolvedRef`, commit SHAs and `refs/pull/*` never qualify. Malformed values fail startup. List only apps that install apps for their user, such as Takos |
+| `TAKOSUMI_ACCOUNTS_TRUSTED_NATIVE_CLIENTS` | Optional | the first-party native apps (Yurucommu `com.yurucommu`, Yurumeet `com.yurumeet`, Takos `jp.takos.mobile`) | Native phone apps whose declarations in a screen Interface's `document.clients` are trusted. A screen's app is `verified` only when its declared `bundleId` / `package` and its link templates match an entry; every other declaration is returned unverified with its real destination (`target`), and the dashboard and Takosumi Mobile must ask before opening it. JSON array (at most 32) of `[{"id":"notes-mobile","name":"Notes","ios":{"bundleId":"com.example.notes","appStoreId":"1234567890","testFlight":false,"schemes":["notes"],"universalLinkHosts":["open.notes.example"],"templates":["notes://connect?host_url={origin}","https://open.notes.example/connect#host_url={origin}"]},"android":{"package":"com.example.notes","schemes":["notes"],"appLinkHosts":["open.notes.example"],"templates":["notes://connect?host_url={origin}"]}}]`. `id` is a lowercase token, `name` (ASCII once accents are removed with NFKD, or Japanese without Latin letters) is shown for verified apps, `ios` and/or `android` are required; `schemes` and link hosts are owned by that entry (no other declaration may use them, and no two entries may share one); `templates` (1 to 16) are the exact `open` / link templates allowed, each using a listed scheme or host and containing `{origin}`, with only `{origin}` / `{url}` placeholders (at most four); `testFlight` allows a TestFlight `storeUrl`. Takosumi Mobile's own `com.takosumi`, Takosumi-owned domains, blocked schemes and the name Takosumi are refused. The value replaces the defaults entirely (`[]` trusts none). A malformed value (not a string, not JSON, an unknown field, or a value breaking these rules) verifies nothing and does not fall back to trusting the defaults, but the three defaults' names, schemes and link hosts stay reserved so unverified declarations cannot use them. Takosumi logs one structured error per isolate (process) naming only the entry index and field (such as `[0].name`), never the value, and Accounts, OIDC and the control API keep serving |
+| `TAKOSUMI_APP_OWNERSHIP_MUTATIONS` | Optional | `enabled` | Operator kill switch for app member and ownership-transfer writes. `frozen` makes member add/remove/leave and transfer offer/accept/cancel return HTTP 409 `failed_precondition` with `details.reason: "app_ownership_mutations_frozen"`; reads keep working. Other values fail startup. Set `frozen` only while an ownership backfill runs (managed in the operator runbooks) |
+| `TAKOSUMI_NOTIFICATION_PUSH_RELAY_ORIGINS` | Optional | none (no device can register) | Push relay origins that Takosumi Mobile pushers may point at. JSON array such as `["https://push.example.com"]` (at most 16; https, port 443, no path). There is no built-in default: unset or empty means no notification device can register (`notification_relay_not_configured`). It is checked again at send time, so a removed origin stops receiving at once. Malformed values fail startup |
+| `TAKOSUMI_APP_SOURCE_ARCHIVE_ROOTS` | Optional | `disabled` | `enabled` places an app-owned Source's new archives under its app's `apps/{capsuleId}` root. Existing apps (still on their Workspace root) and Sources no app owns keep their keys. The Runner image validates the archive key, so even when `enabled` the keys stay unchanged until the configured Runner advertises `takosumi.app-source-archive-roots@v1` on `/healthz`. Change it through the platform deploy lane, never with `wrangler versions secret put` or another out-of-lane change (managed in the operator runbooks). Other values fail startup |
+| `TAKOSUMI_LEGACY_WORKSPACE_SUNSET` | Optional | unset | `Sunset` date announced on legacy Workspace route responses (ISO 8601 date or date-time, or an HTTP-date). Unset announces no `Sunset` (`Deprecation` is always sent). A value that is not a date fails startup. Set it once the retirement date for returning 410 is approved (managed in the operator runbooks) |
 
-client の登録は次の形です。
+A client registration looks like this:
 
 ```bash
 export TAKOSUMI_ACCOUNTS_CLIENTS='[{"clientId":"takosumi-dashboard","redirectUris":["https://takosumi.example.com/sign-in/callback"],"tokenEndpointAuthMethod":"none"}]'
 ```
 
-上流の provider は、記述子と secret を分けて渡します。記述子に secret の値そのものを
-書くと起動しません。
+Upstream providers pass the descriptor and the secret separately. Writing the
+secret value itself into the descriptor fails startup.
 
 ```bash
 export TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS='[{"providerId":"company-sso","label":"Company SSO","issuer":"https://id.example.com","authorizationEndpoint":"https://id.example.com/oauth/authorize","tokenEndpoint":"https://id.example.com/oauth/token","userInfoEndpoint":"https://id.example.com/oauth/userinfo","clientId":"accounts-client","clientSecretEnv":"COMPANY_SSO_CLIENT_SECRET","redirectUri":"https://takosumi.example.com/sign-in/callback","scopes":["openid","profile","email"]}]'
 export COMPANY_SSO_CLIENT_SECRET="<upstream client secret>"
 ```
 
-`providerId` は表示と識別のための名前で、挙動は選びません。何個でも並べられます。
+`providerId` is a display and identification name; it does not select behavior.
+Any number of providers can be listed.
 
-## 廃止済みの Resource/Form HTTP surface
+## Retired Resource/Form HTTP surface
 
-Takosumi OSS が対応するのは Git/OpenTofu/Terraform の Stack flow の 1 つだけです。
-以前の Resource Shape、Form Host、Form Registry、FormActivation、TargetPool、
-SpacePolicy の `/v1` route と CLI domain は廃止済みで、有効化する flag も
-ありません。常に `404` を返し、capabilities/OpenAPI にも出ず、bearer、
-database、残っている行で復活させることもできません。
+Takosumi OSS supports exactly one flow: the Git/OpenTofu/Terraform Stack flow.
+The former Resource Shape, Form Host, Form Registry, FormActivation,
+TargetPool, and SpacePolicy `/v1` routes and CLI domains are retired with no
+flag to re-enable them. They always return `404`, never appear in
+capabilities/OpenAPI, and cannot be revived through a bearer, the database, or
+leftover rows.
 
-Takosumi OSS は Form Package の install や host もしません。Form Host を持つ hosted service や operator の構成が、
-その Host 固有の trust policy と artifact binding を Host の runbook に記録することがありますが、それは
-Takosumi OSS が対応する deploy の経路ではなく、FormActivation や Offering を作りません。portable
-Takoform protocol は外部 Host の contract で、互換の alias や移行の入口ではありません。新しい利用者は、
-Stack と ProviderConnection / CredentialRecipe / ProviderBinding の経路で通常の provider を設定します。
+Takosumi OSS also neither installs nor hosts Form Packages. A hosted service or operator that owns a Form
+Host may record Host-specific trust policy and artifact binding in that Host's runbook, but that is
+not a deploy path Takosumi OSS supports, and it creates no FormActivation or Offering. The portable
+Takoform protocol is a contract for external Hosts, not a compatibility alias or a migration
+surface. New users configure ordinary providers through Stack and ProviderConnection /
+CredentialRecipe / ProviderBinding.
 
-廃止したテーブルに行が残っていてアップグレードが止まったときの直し方は、
-[Takosumi 本体を更新する](../self-host/upgrade.md#廃止したテーブルに行が残っているとき)にあります。
+If an upgrade stops because retired tables still have rows, see
+[Updating Takosumi itself](../self-host/upgrade.md#when-retired-tables-still-have-rows).
 
-## Run と runner
+## Run and runner
 
-| 変数                                      | 必須 | 既定値                                             | 決めること                                                                                                                                                                                                   |
-| ----------------------------------------- | ---- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `TAKOSUMI_ENABLED_RUNNER_PROFILES`        | 任意 | `opentofu-default`                                 | 有効にする実行プロファイルの ID をカンマ区切りで。空にすると既定の 1 つだけになります                                                                                                                        |
-| `TAKOSUMI_DEFAULT_RUNNER_PROFILE_ID`      | 任意 | `opentofu-default`                                 | プロファイルを指定しない要求が使うプロファイル。上で有効にしたものに限ります                                                                                                                                 |
-| `TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR`      | 任意 | runner コンテナでは `/tmp/takosumi-provider-cache` | provider のバイナリを置いて Run 間で使い回すパス。認証情報、生成した root、plan、state はここに入りません                                                                                                    |
-| `TAKOSUMI_SOURCE_BUILD_CACHE_DIR`         | 任意 | なし                                               | `sourceBuild` を走らせるときの依存パッケージのキャッシュ置き場。絶対パスで書きます。この下の `bun` / `npm` / `xdg` を Bun と npm に渡します                                                                  |
-| `TAKOSUMI_RUNNER_KEEPALIVE_SECONDS`       | 任意 | `0`                                                | 何もしていない runner コンテナが止まるまでの猶予（秒）です。0 より大きい値は 30 未満なら 30 に、900 を超えれば 900 にして使い、`0`（既定）のときは 30 秒です。値にかかわらず、結果が確定した Run は container を明示的に破棄し、Run ごとの container を次の Run に使い回しません。新しく設定するときは `0` にします |
-| `TAKOSUMI_SOURCE_ARCHIVE_ZSTD_LEVEL`      | 任意 | `3`（Cloudflare の雛形の `wrangler.toml` は `1`）  | SourceSnapshot を固める zstd の圧縮レベル。`1` から `19` まで。低いほど書庫は大きく、初回の取り込みは速くなります                                                                                            |
-| `TAKOSUMI_SCHEDULED_SOURCE_POLL_BATCH`    | 任意 | `25`                                                | 定期ポーリング 1 回で拾う自動同期 Source の上限                                                                                                                                                              |
-| `TAKOSUMI_COMPATIBILITY_CHECK_TIMEOUT_MS` | 任意 | `45000`                                            | 互換チェックのソース展開をリクエスト経路で待つ上限 (ミリ秒)                                                                                                                                                  |
-| `TAKOSUMI_UNINSTALL_GRACE_DAYS`           | 任意 | `7`                                                | 削除を予約してから実際に破棄するまでの猶予日数。`0` から `365` の整数。`0` は猶予なしで、次の定期処理が system 承認による無人 destroy を実行します。不正な値は警告を出して既定値を使います。変更は新しい予約から効き、予約済みの期日は変わりません |
+| Variable                                  | Required | Default                                            | What it controls                                                                                                                                                                                             |
+| ----------------------------------------- | -------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TAKOSUMI_ENABLED_RUNNER_PROFILES`        | Optional | `opentofu-default`                                 | Comma-separated IDs of execution profiles to enable. Empty means only the default one                                                                                                                        |
+| `TAKOSUMI_DEFAULT_RUNNER_PROFILE_ID`      | Optional | `opentofu-default`                                 | Profile used by requests that do not name one. Limited to profiles enabled above                                                                                                                             |
+| `TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR`      | Optional | `/tmp/takosumi-provider-cache` in the runner container | Path holding provider binaries reused across Runs. Credentials, generated roots, plans, and state never go here                                                                                              |
+| `TAKOSUMI_SOURCE_BUILD_CACHE_DIR`         | Optional | none                                               | Dependency-package cache location used when running `sourceBuild`. Write an absolute path; the `bun` / `npm` / `xdg` subtrees are passed to Bun and npm                                                    |
+| `TAKOSUMI_RUNNER_KEEPALIVE_SECONDS`       | Optional | `0`                                                | How long, in seconds, an idle runner container stays up before it sleeps. Values above 0 are raised to at least 30 and capped at 900; `0` (the default) means 30 seconds. Whatever the value, a Run whose outcome is settled destroys its container explicitly, and a Run-scoped container is not reused by the next Run. Set `0` for new deployments |
+| `TAKOSUMI_SOURCE_ARCHIVE_ZSTD_LEVEL`      | Optional | `3` (`1` in the Cloudflare template's `wrangler.toml`) | zstd compression level for SourceSnapshot archives, `1` to `19`. Lower means larger archives and faster first ingestion                                                                                      |
+| `TAKOSUMI_SCHEDULED_SOURCE_POLL_BATCH`    | Optional | `25`                                                | Upper bound of auto-sync Sources picked up per scheduled poll                                                                                                                                                |
+| `TAKOSUMI_COMPATIBILITY_CHECK_TIMEOUT_MS` | Optional | `45000`                                            | Upper bound in milliseconds the request path waits for compatibility-check source expansion                                                                                                                  |
+| `TAKOSUMI_UNINSTALL_GRACE_DAYS`           | Optional | `7`                                                | Grace period in whole days between scheduling an uninstall and the actual teardown, `0` to `365`. `0` removes the grace period: the next finalizer tick performs an unattended, system-approved destroy. An invalid value logs a warning and uses the default. A change applies to new requests; existing schedules keep their date |
 
-`TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR` を空にすると、runner は Run ごとの作業領域に
-provider を展開します。共有しない代わりに、Run のあいだの取り違えが起きません。
+Leaving `TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR` empty makes the runner unpack
+providers into per-Run work areas. Nothing is shared, and in exchange no
+mix-up between Runs can happen.
 
-Runner の command phase ごとに private な `HOME` を作り、暗黙の設定を使う場合は
-`XDG_CONFIG_HOME` も新しい `HOME/.config` に向けます。1 回の `sourceBuild` の
-command 群は同じ HOME を使い、後続 phase は別の HOME を使います。宣言済み provider
-の `XDG_CONFIG_HOME` と build command の明示的な設定指定は維持します。
-`TAKOSUMI_SOURCE_BUILD_CACHE_DIR` の `bun` / `npm` / `xdg` と provider cache
-はこの HOME の削除対象になりません。同一 UID や共有 cache の隔離、runner の再起動時に
-新しい filesystem が得られることは保証しません。
+The Runner creates a private `HOME` for each command phase. When a provider
+input has not explicitly declared `XDG_CONFIG_HOME`, implicit configuration
+uses the fresh `HOME/.config`. Commands in one `sourceBuild` share a HOME;
+later phases receive distinct HOMEs. Declared provider `XDG_CONFIG_HOME` and
+explicit configuration selected by a build command remain in effect. The
+configured `bun` / `npm` / `xdg` source-build caches and provider cache survive
+phase HOME cleanup. This does not isolate processes sharing a UID or shared
+caches, nor does a runner restart guarantee a fresh filesystem.
 
-Runner commandのGitは、親のglobal／system Git configを読みません。SSH sourceも
-暗黙のSSH configを使わず、Connectionから渡されたkeyと`known_hosts`で確認します。
-Git HTTPSの独自CAは既存の`GIT_SSL_CAINFO`で指定します。
-`SSL_CERT_FILE`／`SSL_CERT_DIR`の引継ぎも維持します。
-設定の読取り抑止と、同一UIDや共有cacheの隔離は別です。
-[Runnerの責任境界](https://github.com/takos-inc/takosumi/blob/main/docs/operations/runner-sandbox-security.md#git-configuration-inputs)を参照してください。
+Git in Runner command environments ignores inherited global/system Git config.
+SSH sources also skip implicit SSH config and retain the Connection's key and
+`known_hosts` checks. Custom Git HTTPS CA trust can use the existing
+`GIT_SSL_CAINFO` input; `SSL_CERT_FILE` and `SSL_CERT_DIR` passthrough is retained.
+Configuration suppression is separate from same-UID or shared-cache isolation; see the
+[Runner responsibility boundary](https://github.com/takos-inc/takosumi/blob/main/docs/operations/runner-sandbox-security.md#git-configuration-inputs).
 
-期日を過ぎた削除予約は、Cloudflare 構成では毎時の cron が、PostgreSQL 構成では
-プロセス内の 15 分ごとの定期処理が進めます。破棄の直前に一度だけ Capsule 単位の
-書き出しを試み、その結果を Capsule に記録します。書き出し先 (backup artifact
-storage) が無い構成では `skipped` と記録して破棄に進みます。
+Due uninstall requests are advanced by the hourly cron on Cloudflare and by an
+in-process 15-minute cadence on PostgreSQL. Right before teardown the control
+plane attempts one Capsule-scoped export and records its outcome on the
+Capsule. A configuration without backup artifact storage records `skipped` and
+proceeds with the teardown.
 
 ```bash
 export TAKOSUMI_ENABLED_RUNNER_PROFILES="opentofu-default"
 export TAKOSUMI_OPENTOFU_PLUGIN_CACHE_DIR="/tmp/takosumi-provider-cache"
 ```
 
-## Cloudflare 構成で使うもの
+## Cloudflare-only variables
 
-| 変数                                   | 必須                           | 既定値      | 決めること                                                                                                                                   |
-| -------------------------------------- | ------------------------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TAKOSUMI_CONTROL_D1_SCHEMA_MODE`      | 任意                           | `bootstrap` | `bootstrap` はリクエスト時にスキーマを用意します。`predeployed` はそれを止め、マイグレーションの記録が揃っていることを読み取り専用で確かめます |
-| `TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE`     | 任意                           | `bootstrap` | Accounts の D1 について同じことを決めます。`bootstrap` は最初の要求で版の記録のない表を作ります。`takosumi accounts migrate-d1` で適用する場合は `predeployed` にすると DDL を出さず、Worker が版を確かめるだけになります |
-| `TAKOSUMI_PRODUCTION_HARDENING_GATE`   | 任意                           | `observe`   | `observe` は不足を報告するだけです。`enforce` は証跡が欠けているあいだ内部の点検 endpoint が `503` を返します                                |
-| `TAKOSUMI_PLATFORM_HARDENING_EVIDENCE` | `enforce` のとき必須           | なし        | 上の点検に答える非 secret の JSON                                                                                                            |
-| `TAKOSUMI_RELEASE_ACTIVATOR_URL`       | 任意                           | なし        | apply の後にサービスの公開を引き受ける webhook の URL                                                                                            |
-| `TAKOSUMI_RELEASE_ACTIVATOR_TOKEN`     | 上を設定したとき必須・**秘密** | なし        | その webhook に渡す bearer                                                                                                                   |
-| `TAKOSUMI_RELEASE_SOURCE_BUCKET`       | 任意                           | なし        | webhook に渡す SourceSnapshot の bucket 名                                                                                                   |
+| Variable                               | Required                     | Default     | What it controls                                                                                                                             |
+| -------------------------------------- | ---------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TAKOSUMI_CONTROL_D1_SCHEMA_MODE`      | Optional                     | `bootstrap` | `bootstrap` prepares the schema on request. `predeployed` stops that and only verifies read-only that the migration record is complete       |
+| `TAKOSUMI_ACCOUNTS_D1_SCHEMA_MODE`     | Optional                     | `bootstrap` | The same choice for the Accounts D1. `bootstrap` creates tables with no version record on the first request. If you apply the schema with `takosumi accounts migrate-d1`, `predeployed` issues no DDL and the Worker only checks the version |
+| `TAKOSUMI_PRODUCTION_HARDENING_GATE`   | Optional                     | `observe`   | `observe` only reports gaps. `enforce` makes the internal inspection endpoint return `503` while evidence is missing                         |
+| `TAKOSUMI_PLATFORM_HARDENING_EVIDENCE` | Required when `enforce`      | none        | Non-secret JSON answering the inspection above                                                                                               |
+| `TAKOSUMI_RELEASE_ACTIVATOR_URL`       | Optional                     | none        | Webhook URL that takes over service publication after an apply                                                                               |
+| `TAKOSUMI_RELEASE_ACTIVATOR_TOKEN`     | Required when the URL is set, **secret** | none        | Bearer passed to that webhook                                                                                                                |
+| `TAKOSUMI_RELEASE_SOURCE_BUCKET`       | Optional                     | none        | SourceSnapshot bucket name passed to the webhook                                                                                             |
 
-これらは `wrangler.toml` の `[vars]` に書くか、secret として押し込みます。
+These go in `[vars]` in `wrangler.toml` or are pushed as secrets.
 
 ```bash
 bunx wrangler secret put TAKOSUMI_RELEASE_ACTIVATOR_TOKEN \
   --config deploy/platform/wrangler.toml
 ```
 
-## PostgreSQL 構成で使うもの
+## PostgreSQL-only variables
 
-| 変数                                        | 必須                               | 既定値                          | 決めること                                                           |
-| ------------------------------------------- | ---------------------------------- | ------------------------------- | -------------------------------------------------------------------- |
-| `TAKOSUMI_ACCOUNTS_PUBLIC_HOSTNAME`         | Caddy を使う場合は必須             | `app.example.com`               | 利用者が叩く公開ホスト名。Caddy はこの名前で ACME の証明書を取ります |
-| `TAKOSUMI_ACCOUNTS_BIND_HOST`               | 任意                               | `0.0.0.0`                       | コンテナの中で待ち受けるアドレス                                     |
-| `TAKOSUMI_ACCOUNTS_PORT`                    | 任意                               | `8787`                          | 待ち受けるポート。`PORT` を設定するとそちらが優先されます            |
-| `TAKOSUMI_ACCOUNTS_STATIC_DIR`              | 任意                               | リポジトリ内の dashboard ビルド | dashboard の配布物を置いた場所                                       |
-| `TAKOSUMI_ACCOUNTS_PG_POOL_MAX`             | 任意                               | `20`                            | 接続プールの上限                                                     |
-| `TAKOSUMI_ACCOUNTS_PG_IDLE_TIMEOUT_MS`      | 任意                               | `30000`                         | 遊んでいる接続を切るまでの時間                                       |
-| `TAKOSUMI_ACCOUNTS_PG_CONNECT_TIMEOUT_MS`   | 任意                               | `5000`                          | 接続の確立を待つ時間                                                 |
-| `TAKOSUMI_ACCOUNTS_PG_STATEMENT_TIMEOUT_MS` | 任意                               | `30000`                         | 1 文を待つ時間                                                       |
-| `TAKOSUMI_ACCOUNTS_PG_SSL_MODE`             | 任意                               | `disable`                       | `disable` / `require` / `verify-ca` / `verify-full`                  |
-| `TAKOSUMI_ACCOUNTS_PG_SSL_ROOT_CERT`        | `verify-ca` / `verify-full` で必須 | なし                            | PEM の CA バンドル                                                   |
-| `TAKOSUMI_BACKUP_ARTIFACTS_DIR`             | 事実上必須                         | 参照 Docker Compose では `/var/lib/takosumi/backups`、それ以外はなし | destroy 前の export などを保存する場所。未設定だと export は `skipped` と記録されます（[バックアップと復旧](../self-host/backup-restore.md)） |
-| `POSTGRES_PASSWORD`                         | Docker Compose を使う場合は必須・**秘密** | なし                            | 同梱の Docker Compose 定義が PostgreSQL に設定するパスワード                    |
-| `TAKOSUMI_TCS_STORE_URL`                    | 任意                               | なし                            | composed app が公開する TCS store URL。`/.well-known/takosumi` の `endpoints.extensions["takosumi.tcs-store.v1"]` が URL string を持ち、dashboard の `runtimeStoreUrl()` が読み取ります。認証情報、query、fragment を含まない公開 HTTP(S) URL を設定します |
+| Variable                                    | Required                           | Default                         | What it controls                                                         |
+| ------------------------------------------- | ---------------------------------- | ------------------------------- | ------------------------------------------------------------------------ |
+| `TAKOSUMI_ACCOUNTS_PUBLIC_HOSTNAME`         | Required when using Caddy          | `app.example.com`               | Public hostname users reach. Caddy obtains the ACME certificate for this name |
+| `TAKOSUMI_ACCOUNTS_BIND_HOST`               | Optional                           | `0.0.0.0`                       | Address the container listens on                                         |
+| `TAKOSUMI_ACCOUNTS_PORT`                    | Optional                           | `8787`                          | Listen port. `PORT` takes precedence when set                            |
+| `TAKOSUMI_ACCOUNTS_STATIC_DIR`              | Optional                           | dashboard build inside the repo | Location of the dashboard distribution                                   |
+| `TAKOSUMI_ACCOUNTS_PG_POOL_MAX`             | Optional                           | `20`                            | Connection pool cap                                                      |
+| `TAKOSUMI_ACCOUNTS_PG_IDLE_TIMEOUT_MS`      | Optional                           | `30000`                         | Time before idle connections are dropped                                 |
+| `TAKOSUMI_ACCOUNTS_PG_CONNECT_TIMEOUT_MS`   | Optional                           | `5000`                          | Time to wait for a connection to establish                               |
+| `TAKOSUMI_ACCOUNTS_PG_STATEMENT_TIMEOUT_MS` | Optional                           | `30000`                         | Time to wait for a single statement                                      |
+| `TAKOSUMI_ACCOUNTS_PG_SSL_MODE`             | Optional                           | `disable`                       | `disable` / `require` / `verify-ca` / `verify-full`                  |
+| `TAKOSUMI_ACCOUNTS_PG_SSL_ROOT_CERT`        | Required for `verify-ca` / `verify-full` | none                            | PEM CA bundle                                                            |
+| `TAKOSUMI_BACKUP_ARTIFACTS_DIR`             | Effectively required               | `/var/lib/takosumi/backups` in the reference Compose, otherwise none | Where pre-destroy exports and other backups are stored. If unset, export is recorded as `skipped` ([Backup and restore](../self-host/backup-restore.md)) |
+| `POSTGRES_PASSWORD`                         | Required when using Docker Compose, **secret** | none                            | Password the bundled Docker Compose definition sets on PostgreSQL        |
+| `TAKOSUMI_TCS_STORE_URL`                    | Optional                           | none                            | Public TCS store URL advertised as a string at `endpoints.extensions["takosumi.tcs-store.v1"]` in `/.well-known/takosumi`; the dashboard's `runtimeStoreUrl()` reads this extension. Use a public HTTP(S) URL without credentials, query, or fragment |
 
-同梱の Docker Compose 定義は `deploy/node-postgres/.env` からこれらを読みます。
-`TAKOSUMI_TCS_STORE_URL` が未設定なら dashboard は build-time の
-`VITE_TAKOSUMI_TCS_STORE_URL` を使い、どちらも無ければ既定の store はありません。
+The bundled Docker Compose definition reads these from `deploy/node-postgres/.env`. If
+`TAKOSUMI_TCS_STORE_URL` is unset, the dashboard uses build-time
+`VITE_TAKOSUMI_TCS_STORE_URL`; with neither value set there is no default store.
 
 ```bash
 cat >> deploy/node-postgres/.env <<'ENV'
@@ -198,16 +206,16 @@ TAKOSUMI_ACCOUNTS_PG_SSL_MODE=require
 ENV
 ```
 
-## CLI が読むもの
+## What the CLI reads
 
-| 変数                             | 必須                               | 既定値              | 決めること                                                                           |
-| -------------------------------- | ---------------------------------- | ------------------- | ------------------------------------------------------------------------------------ |
-| `TAKOSUMI_DEPLOY_CONTROL_URL`    | `--url` を省くとき必須             | なし                | CLI が話しかける Takosumi の origin                                                  |
-| `TAKOSUMI_DEPLOY_CONTROL_TOKEN`  | `--token` を省くとき必須・**秘密** | なし                | その origin に渡す bearer。ふだんは[発行した token](./cli.md#トークンを発行する)です。`takosumi connections` など operator 専用 API を呼ぶコマンドには、サーバーの operator 用の秘密を入れます |
-| `TAKOSUMI_ACCOUNTS_URL`          | `--accounts-url` を省くとき必須    | なし                | `takosumi accounts tokens` が話しかける accounts の URL                              |
-| `TAKOSUMI_ACCOUNTS_TOKEN`        | `takosumi accounts tokens` で `--token` を省くときに使う・**秘密** | なし | `takosumi accounts tokens` が渡す Accounts のセッション bearer（`sess_...`）。無ければ旧名の `TAKOS_TOKEN` を読み、どちらも無いと bearer なしで送られて Accounts が拒否します |
-| `TAKOSUMI_ACCOUNTS_DATABASE_URL` | `--database-url` を省くとき必須    | なし                | `takosumi accounts migrate` の接続先                                                 |
-| `TAKOSUMI_LANG`                  | 任意                               | `LANG` などから判定 | `ja` で始まる値にすると CLI のヘルプが日本語になります。`TAKOSUMI_LOCALE` も読みます |
+| Variable                         | Required                           | Default             | What it controls                                                                 |
+| -------------------------------- | ---------------------------------- | ------------------- | -------------------------------------------------------------------------------- |
+| `TAKOSUMI_DEPLOY_CONTROL_URL`    | Required when `--url` is omitted   | none                | Takosumi origin the CLI talks to                                                 |
+| `TAKOSUMI_DEPLOY_CONTROL_TOKEN`  | Required when `--token` is omitted, **secret** | none                | Bearer passed to that origin: normally a [token you created](./cli.md#creating-a-token). Commands that call the operator-only API, such as `takosumi connections`, need the server's operator secret |
+| `TAKOSUMI_ACCOUNTS_URL`          | Required when `--accounts-url` is omitted | none                | accounts URL that `takosumi accounts tokens` talks to                            |
+| `TAKOSUMI_ACCOUNTS_TOKEN`        | Used by `takosumi accounts tokens` when `--token` is omitted, **secret** | none | The Accounts session bearer (`sess_...`) that `takosumi accounts tokens` sends. Without it, the legacy `TAKOS_TOKEN` is read; with neither, the request is sent without a bearer and Accounts rejects it |
+| `TAKOSUMI_ACCOUNTS_DATABASE_URL` | Required when `--database-url` is omitted | none                | Connection target for `takosumi accounts migrate`                                |
+| `TAKOSUMI_LANG`                  | Optional                           | inferred from `LANG` etc. | Values starting with `ja` make the CLI help Japanese. `TAKOSUMI_LOCALE` is also read |
 
 ```bash
 export TAKOSUMI_DEPLOY_CONTROL_URL=https://takosumi.example.com
@@ -215,9 +223,9 @@ export TAKOSUMI_DEPLOY_CONTROL_TOKEN="$(cat ~/.config/takosumi/token)"
 takosumi connections list
 ```
 
-## 関連
+## Related
 
-- [自分で動かす](../concepts/self-host.md)
+- [Running it yourself](../concepts/self-host.md)
 - [CLI](./cli.md)
 - [Resource](../concepts/resources.md)
-- [製品の境界](../concepts/boundaries.md)
+- [Product boundaries](../concepts/boundaries.md)

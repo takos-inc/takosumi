@@ -18,7 +18,7 @@ the operating system appearance; Yurucommu uses the same native screenshots
 in both appearances.
 
 The landing shows each application's screen beside its description in the
-「アプリを選ぶ」 list, not behind a disclosure. On phones it frames every mobile
+app selection list, not behind a disclosure. On phones it frames every mobile
 image at 780 × 1240 from the top, so the taller Yurucommu image ends partway
 through the second post's photo.
 
@@ -64,7 +64,7 @@ came from checkout `3820a6359e7e044d5283b662540f80212b3929d9`.
 The dark and light desktop Home images were refreshed on 2026-10-04 from
 checkout `0f9f6ac2e` with a full 1200 × 750 viewport. The four Store images were
 recaptured on 2026-10-15 from the dashboard source at `46d87d185`, because the
-earlier ones showed a 「Source」 tab and heading copy that the dashboard no
+earlier ones showed a "Source" tab and heading copy that the dashboard no
 longer has. Recapturing Home from the same source produced byte-identical
 images, so the Home files are unchanged.
 `capture-dashboard-ui.mjs` intercepts the public example session, Workspace,
@@ -85,12 +85,12 @@ Browser runtime errors, failed HTTP requests or images, unexpected external
 requests, and missing product cards fail the capture.
 
 The four `dashboard-review-*` images, captured on 2026-10-15 from the dashboard
-source at `d128a386f` (after #493 fixed the 「ホスト / アカウント」 row) and
+source at `d128a386f` (after #493 fixed the Host / Account row) and
 recaptured on 2026-10-16 from `9f6218bfd` (after #496 changed the review's badge
-from 「成功」 to 「確認できます」) and again from `245a524a1` (which shows the
-auto-selected 「ホスト / アカウント」 as text instead of a disabled select), show the
-add flow's 「追加前の確認」 screen for Takos, reached by opening `/new` with an
-example Git URL and pressing 「追加」 in the real dashboard. For this screen and
+from "Succeeded" to "Ready to review") and again from `245a524a1` (which shows the
+auto-selected Host / Account as text instead of a disabled select), show the
+add flow's pre-add review screen for Takos, reached by opening `/new` with an
+example Git URL and pressing Add in the real dashboard. For this screen and
 the Quickstart screens, the script answers the add flow's API calls in the
 browser, following the shapes used by the dashboard's
 portable e2e fixture: source registration and sync, the resolved snapshot and
@@ -98,7 +98,7 @@ its module, a compatibility report that requires the Cloudflare provider, one
 verified workspace connection for it, the default install config, the install
 plan, and its plan Run. The module path is Takos's real
 `deploy/opentofu/cloudflare`, the one the landing's add link for Takos uses, so
-the screen's 「構成」 names it (recaptured on 2026-10-17; before that it showed
+the screen's Configuration field names it (recaptured on 2026-10-17; before that it showed
 an illustrative `.`). Everything else is an illustrative example (the
 `github.com/example/takos` URL, a placeholder commit, IDs, the connection); no
 request reaches a live API or a Git host, and the screen proves no plan,
@@ -106,17 +106,17 @@ approval, or apply. The one value derived from a real source is the change
 count: takos v0.12.7 `deploy/opentofu/cloudflare` creates 1 D1 database, 1 KV
 namespace, 5 R2 buckets and 6 queues on a fresh install, so the Run reports 13
 to create, 0 to change and 0 to delete, with policy passing and no approval
-required. The real Takos module also asks for settings on 「サービスを設定」
-(a required 「Cloudflare デプロイ設定」 and optional public URL and Takosumi
+required. The real Takos module also asks for settings on the Configure service step
+(a required Cloudflare deploy config and optional public URL and Takosumi
 Accounts inputs in its v0.12.7 manifest) before this review; the
 stub uses the default install config, so that step is skipped and the image
 shows only the review. The 13 covers the module's own resources; the Vectorize
 index and Worker upload that Takos performs in its own follow-up step are not
 part of this plan. The capture fails unless the screen shows those three counts
-and its 「追加する」 button.
+and its Add button.
 
 On 2026-10-17 the review images were reframed from the dashboard source at
-`454eb7292`. They had been scrolled to the 「必要な接続」 row, so the line above
+`454eb7292`. They had been scrolled to the Required connections row, so the line above
 it showed faintly through the dashboard's translucent sticky header. The page
 heading, the step indicator and the card leave no gap as tall as that header,
 so the script no longer scrolls this screen. Desktop shows the whole add page
@@ -127,16 +127,16 @@ the page has no header, if any page text or image overlaps the header, or if a
 fixed bar overlaps the phone clip.
 
 The four `dashboard-updates-*` images, captured on 2026-10-16 from the dashboard
-source at `66f059361`, show the Takos workload page's 「更新」 tab. The script
+source at `66f059361`, show the Takos workload page's Updates tab. The script
 answers that tab's reads in the browser (the workload, its install config and
 source, usage, the resource inventory, and three recorded state versions; the
 fixture server's activity feed is empty and sits below the image) and then
-opens 「更新履歴」 and the second version's 「以前の状態に戻す」, as a reader
+opens Update history and the second version's Restore previous state action, as a reader
 would. Times are formatted in UTC. The times, IDs and the tracked ref
 `v0.12.7` are illustrative; the page shows only what those records contain, and
 nothing is restored or applied. The capture fails unless the history shows all
-three versions, the tracked ref and an enabled 「変更を確認」, and the
-「この状態に戻す」 button, or if the phone image's update card would end below
+three versions, the tracked ref and an enabled Review changes control, and the
+Restore this state button, or if the phone image's update card would end below
 the landing's 780 / 1720 crop. Pressing that button in the
 real dashboard creates a plan back to that version's source, reviewed and
 applied like any other change.
@@ -179,34 +179,34 @@ The sixteen `docs/public/getting-started/quickstart-*.png` images, captured on
 2026-10-15 from the dashboard source at `d128a386f` (the four `quickstart-review*`
 images recaptured on 2026-10-16 from `9f6218bfd`, after #496, and the four
 `quickstart-updates*` images captured on 2026-10-16 from `66f059361`), show the
-three screens that Quickstart step 6 describes and the 「更新」 tab of step 7, in Japanese and English and in
+three screens that Quickstart step 6 describes and the Updates tab of step 7, in Japanese and English and in
 light and dark (`-en` and `-dark` suffixes). The same script opens the
 Quickstart's own link,
-`/install?git=https://github.com/tako0614/takosumi.git&ref=main&path=examples/opentofu-basic`,
-in the real dashboard and presses 「追加」 and 「続ける」 (Add, Continue) as a
+`/install?git=https://github.com/takos-inc/takosumi.git&ref=main&path=examples/opentofu-basic`,
+in the real dashboard and presses Add and Continue as a
 reader would. It answers that flow's API calls in the browser like the review
 screen above, and no request reaches a live API or a Git host.
 
 What the screens show is derived from this repository rather than invented:
 
-- The two optional inputs, 名前 and 公開URLの例 (Name, Example public URL), are
+- The two optional inputs (Name and Example public URL) are
   the `variablePresentation` that `compileRepositoryInstallUx` produces from
   `.well-known/takosumi.json` for `examples/opentofu-basic`.
 - The review's 0 / 0 / 0 is what `tofu plan` (OpenTofu 1.12.3) reports for
   `examples/opentofu-basic/main.tf`: no resource changes, only two outputs.
 - The service name `takosumi` is the dashboard's own default for that Git URL.
 
-The resolved commit, IDs and the 「デモ環境」 / "Demo workspace" name are
+The resolved commit, IDs and the "Demo workspace" name are
 placeholders; none of them appears in the images. The first image is the whole add page without the dashboard
 shell; the next two are clipped to the part of the card each step adds. The
 capture fails unless each heading appears and the review shows 0, 0 and 0 with
-its 「追加する」 (Add) button.
+its Add button.
 
-The step 7 image shows the same sample's 「更新」 / Updates tab, clipped from the
+The step 7 image shows the same sample's Updates tab, clipped from the
 tabs to just below the update card, with a 16px margin around the card. Its page reads are answered the same way
 as the landing's updates screen, with two recorded versions, as after one more
-apply of the sample; 「更新履歴」 and the first
-version's 「以前の状態に戻す」 are opened before the capture. The tracked ref is
+apply of the sample; Update history and the first
+version's Restore previous state panel are opened before the capture. The tracked ref is
 the Quickstart link's `main`.
 
 The default run (`all`) rewrites these together with the website images. To

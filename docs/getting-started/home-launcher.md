@@ -1,18 +1,19 @@
-# ホームにアプリを出す
+# Show your app on the home screen
 
-自分のソフトウェアに、使う人が開く画面（web アプリ）があるなら、dashboard のホーム
-（**あなたのアプリ**）にそれを開くタイルを出せます。インストールが終わった画面の **開く** も、
-その画面を新しいタブで開くようになります。宣言は、リポジトリの `.well-known/takosumi.json`
-（[Repository manifest](../reference/repository-manifest.md)）に書きます。
+If your software has a screen people open (a web app), you can put a tile that opens it on the
+dashboard home (**Your apps**). **Open** at the end of installing then opens that screen in a
+new tab too. You declare it in the repository's `.well-known/takosumi.json`
+([Repository manifest](../reference/repository-manifest.md)).
 
-宣言が無いアプリもホームにタイルとして並びますが、押すと画面ではなくアプリのページが開きます。
+An app without this declaration also gets a tile on the home screen, but its tile opens the app's
+page instead of a screen.
 
-## 用意するもの
+## What you need
 
-1. 画面の URL を返す OpenTofu の `output`
-2. その `output` を指す宣言を書いた `.well-known/takosumi.json`
+1. An OpenTofu `output` that returns the screen's URL
+2. A `.well-known/takosumi.json` that points at that `output`
 
-### 1. 画面の URL を返す output
+### 1. An output with the screen's URL
 
 ```hcl
 variable "hostname" {
@@ -21,23 +22,24 @@ variable "hostname" {
 }
 
 output "launch_url" {
-  description = "利用者が開く画面の URL"
+  description = "URL of the screen people open"
   value       = "https://${var.hostname}"
 }
 ```
 
-この例は変数の既定値から URL を作っています。実際には、module が作った resource（公開した
-Worker やサーバーなど）のアドレスから作ります。既定値の無い変数を使うときは、その変数を
-`.well-known/takosumi.json` の `inputs` に宣言して、追加する人が入力できるようにします
-（[Repository manifest](../reference/repository-manifest.md#inputs)）。
+This example builds the URL from a variable's default. In practice, build it from the address of
+a resource the module creates (a published Worker, a server, and so on). If you use a variable
+without a default, declare it under `inputs` in `.well-known/takosumi.json` so the person adding
+can enter it ([Repository manifest](../reference/repository-manifest.md#inputs)).
 
-- 値は `https://` か `http://` で始まる URL にします。ユーザー名やパスワード、`#` 以降の
-  fragment、`token` のような認証情報らしい名前の query を含む URL はタイルになりません。
-- `sensitive` や `ephemeral` にはしません。
+- The value is a URL starting with `https://` or `http://`. A URL with a user name or password, a
+  `#` fragment, or a query parameter whose name looks like a credential (such as `token`) does not
+  become a tile.
+- Do not make it `sensitive` or `ephemeral`.
 
 ### 2. `.well-known/takosumi.json`
 
-リポジトリの最上位に置きます。module が `deploy/opentofu` にある場合の例です。
+Put it at the top of the repository. This example is for a module in `deploy/opentofu`:
 
 ```json
 {
@@ -83,41 +85,43 @@ Worker やサーバーなど）のアドレスから作ります。既定値の�
 }
 ```
 
-書き換えるのは次の値です。ほかはこのまま使います。
+Change these values and keep the rest as shown:
 
-| 場所 | 書くもの |
+| Where | What to write |
 | --- | --- |
-| `install.modules` の key | module のフォルダ。**リポジトリの最上位から**書きます（最上位なら `.`）。追加リンクが `sourcePath=infra&path=deploy/opentofu` なら、key は `infra/deploy/opentofu` です |
-| `name` | この宣言の名前。英字で始め、英数字と `_`、`.`、`-` だけ（128 文字まで） |
-| `display.title` | タイルに出す名前（256 文字まで） |
-| `display.icon` | タイルのアイコン（下の表）。省くと名前の頭文字が出ます |
-| `outputName` | 1 で作った output の名前 |
+| The key under `install.modules` | The module folder, written **from the top of the repository** (`.` for the top). If your install link uses `sourcePath=infra&path=deploy/opentofu`, the key is `infra/deploy/opentofu` |
+| `name` | A name for this declaration. It starts with a letter and uses only letters, numbers, `_`, `.`, and `-` (up to 128 characters) |
+| `display.title` | The name on the tile (up to 256 characters) |
+| `display.icon` | The tile's icon (see the table below). Without it, the tile shows the name's initials |
+| `outputName` | The name of the output from step 1 |
 
-`display` には、ほかに `sortOrder`（数。小さいほど前に並びます）、`category`（64 文字まで）、
-`description`（1,024 文字まで）を書けます。`category` は今の dashboard では、アイコンの無い
-タイルの色分けにだけ使われます（`site`、`storage`、`worker`）。`description` は今の dashboard
-には表示されません。
+`display` can also have `sortOrder` (a number; smaller comes first), `category` (up to 64
+characters), and `description` (up to 1,024 characters). Today the dashboard uses `category` only
+to color tiles that have no icon (`site`, `storage`, `worker`), and does not show `description`.
 
-| `display.icon` の形 | 例 | 意味 |
+| Form of `display.icon` | Example | Meaning |
 | --- | --- | --- |
-| `/` で始まるパス | `/icon.svg` | 画面の URL と同じ origin の画像。アプリがその画像を配信している必要があります |
-| `https://` の URL | `https://cdn.example.com/notes.svg` | その画像 |
-| 16 文字までの短い文字 | `📝` | 文字のアイコン（`/`、`.`、`:` を含まないもの） |
+| A path starting with `/` | `/icon.svg` | An image on the same origin as the screen's URL. Your app must serve that image |
+| An `https://` URL | `https://cdn.example.com/notes.svg` | That image |
+| Short text of up to 16 characters | `📝` | A text icon (without `/`, `.`, or `:`) |
 
-`bindingRequests` は、追加した本人に、その画面を開く利用許可（`ui.open`）を作るよう頼む
-部分です。ホームのタイルが画面を開くのは、この利用許可を持つ人だけです。インストールが
-終わっていないアプリと、アンインストール予定や停止中のアプリのタイルは少し薄く表示されます。
-小さな印（**インストール中**、**要対応** など）が付き、押すとアプリのページが開きます。
+`bindingRequests` asks Takosumi to give the person who adds the service permission to open the
+screen (`ui.open`). The home tile opens the screen only for people who have this permission. The
+tile of an app whose install has not finished, or that is scheduled for uninstall or stopped, is
+drawn muted with a small mark (**Installing**, **Needs attention**, and so on), and opens the
+app's page.
 
-## スマホの専用アプリを宣言する
+## Declare your phone app
 
-同じ product にスマホの専用アプリ（App Store や Google Play で配布するネイティブアプリ）があるなら、
-`document` の `display` と並べて `clients` に書けます。Takosumi はこれを読み、スマホでは画面を
-専用アプリへ渡せるようにします。書かなくても、web で開くことはいつでもできます。
+If the same product has a native phone app (distributed on the App Store or Google Play), you can
+name it in `clients`, next to `display` in the `document`. Takosumi reads it so that, on a phone,
+the screen can be handed to that app. Opening the screen on the web always remains possible,
+with or without this declaration.
 
-Takosumi は宣言を検査し、アプリの画面の API（`GET /api/v1/capsules/{id}/app` の
-`screens[].clients`）で返します。スマホのブラウザの dashboard は、これを使って画面の開き方を決めます
-（下の[スマホでの開き方](#スマホでの開き方)）。Takosumi Mobile が専用アプリへ渡す動作は、これから入ります。
+Takosumi checks the declaration and returns it in the app's screen API
+(`screens[].clients` of `GET /api/v1/capsules/{id}/app`). The dashboard in a phone's browser uses
+it to decide how the screen opens (see [How it opens on a phone](#how-it-opens-on-a-phone)).
+Handing the screen to the native app from Takosumi Mobile comes later.
 
 ```json
 "document": {
@@ -137,173 +141,183 @@ Takosumi は宣言を検査し、アプリの画面の API（`GET /api/v1/capsul
 }
 ```
 
-| 欄 | 書くもの |
+| Field | What to write |
 | --- | --- |
-| `preferred` | スマホで開くときの既定。`"native"`（専用アプリ）か `"web"`。省くと `"native"`。ただし API が `"native"` を返すのは、どれかの OS の専用アプリが検証済み（下）のときだけで、それ以外は `"web"` を返します。効くのも、検証済みの専用アプリがある OS だけです |
-| `ios.bundleId` | bundle id（`com.example.notes` のような逆 DNS の形）。検証には必須 |
-| `android.package` | 必須。applicationId（逆 DNS の形）。Android ではこの package のアプリにだけ渡します |
-| `open` | 専用アプリの custom scheme の link の雛形 |
-| `ios.universalLink`・`android.appLink` | 任意。配布者のドメインに置いた https の link（universal link・App Links）の雛形 |
-| `ios.name`・`android.name` | 任意。未検証のときに選ぶ画面に出す名前（64 文字まで。アクセントを外す（NFKD）と ASCII になる名前か、英字を含まない日本語の名前）。検証済みなら、運用している人が登録した名前を使います |
-| `ios.appStoreId` | 任意。App Store の ID（1〜12 桁の数字）。検証済みなら、登録された ID を使います |
-| `ios.storeUrl`・`android.storeUrl` | 任意。入れる先の link。宣言した ID に結び付いたものだけ使えます（下） |
+| `preferred` | The default on a phone: `"native"` (the native app) or `"web"`. Without it, `"native"`. The API returns `"native"` only when at least one OS has a verified native app (below), and `"web"` otherwise. It applies only on an OS with a verified native app |
+| `ios.bundleId` | The bundle id, in reverse-DNS form such as `com.example.notes`. Required for verification |
+| `android.package` | Required. The applicationId, in reverse-DNS form. On Android the link goes only to the app with this package |
+| `open` | A template for the app's custom-scheme link |
+| `ios.universalLink`, `android.appLink` | Optional. A template for an https link on the publisher's domain (universal link, App Link) |
+| `ios.name`, `android.name` | Optional. The name shown for an unverified app where people choose how to open (up to 64 characters: ASCII once accents are removed with NFKD, or Japanese without Latin letters). A verified app uses the name the operator registered |
+| `ios.appStoreId` | Optional. The App Store id (1 to 12 digits). A verified app uses the registered id |
+| `ios.storeUrl`, `android.storeUrl` | Optional. An install link; only one tied to the declared id is used (below) |
 
-### 検証済みと未検証
+### Verified and unverified
 
-どのアプリも、どんな宣言でも書けます。宣言だけでは、それが本当にその product の専用アプリかは
-分かりません。そこで Takosumi は、運用している人が信頼すると登録した専用アプリ（下の
-`TAKOSUMI_ACCOUNTS_TRUSTED_NATIVE_CLIENTS`）と照らします。
+Any app can write any declaration, so a declaration alone does not show that it names that
+product's real app. Takosumi therefore compares it with the native apps the operator registered
+as trusted (`TAKOSUMI_ACCOUNTS_TRUSTED_NATIVE_CLIENTS`, below).
 
-- **検証済み**（`verified: true`）: 宣言した `bundleId`（Android は `package`）が登録と一致し、
-  link の雛形も登録された雛形のどれかと一致するもの。名前、App Store の ID は登録の値を使い、宣言の
-  値は使いません。一致しない link は捨てます。登録された `bundleId`・`package` を名乗りながら、
-  一致する link が一つも無い宣言は、その OS ごと捨てます。
-- **未検証**（`verified: false`）: それ以外の宣言。実際の行き先（Android の package、custom scheme、
-  link の host）を `target` に入れて返します。登録された専用アプリが持つ scheme と host、その host の
-  下の host（`evil.open.example.com` など）は使えません。名前は、Takosumi や登録された専用アプリに
-  似せたもの（大文字小文字、全角、`0` と `o` のような似た文字の違いを含む）を捨てます。日本語の名前は、
-  カタカナをひらがなに、小さいかなを大きいかなにそろえ、空白・中黒・長音記号を除いて比べ、登録された
-  名前と同じか、それを含むか、その一部（2 文字以上）なら捨てます（`ゆるこみゅ` が登録されていれば
-  `ユルコミュ`・`ゆるこみゅ公式` も捨てます）。`たこすみ`・`タコスミ` も Takosumi の名前として捨てます。
-  さらに、アクセントを外す（NFKD）と ASCII になる名前でも、英字を含まない日本語の名前でもないもの
-  （キリル文字・ギリシャ文字・チェロキー文字などのほかの文字、`ß`・`Ø`・`Ł`・`Æ` のように分解できない
-  文字、`©` などの記号、小さな大文字、絵文字、英字とかな・漢字の混在）と、一つの文字にまとまらない
-  結合文字（文字に重ねる線、重ねたアクセントなど。かなの濁点・半濁点はまとまるので使えます）を
-  含む名前を捨てます。
+- **Verified** (`verified: true`): the declared `bundleId` (`package` on Android) matches a
+  registered app and each link template matches one of that app's registered templates. The name
+  and App Store id come from the registration, not from the declaration. Links that do not match
+  are dropped. A declaration that claims a registered `bundleId` or `package` with no matching
+  link loses that OS entirely.
+- **Unverified** (`verified: false`): every other declaration. It is returned with its real
+  destination (the Android package, the custom scheme, the link host) in `target`. It cannot use
+  a scheme or host that a registered app owns, or a host below one (such as
+  `evil.open.example.com`). A name that imitates Takosumi or a registered app (including case,
+  full-width forms and lookalikes such as `0` for `o`) is dropped. Japanese names are compared
+  after reading katakana as hiragana and small kana as full-size and removing spaces, middle dots
+  and long-vowel marks; a name equal to a registered name, containing it, or part of it (two
+  characters or more) is dropped (including katakana, hiragana, and suffix variants of registered
+  app names or Takosumi's own kana spelling). A name is also dropped unless it
+  is ASCII once accents are removed (NFKD) or Japanese without Latin letters (so other scripts
+  such as Cyrillic, Greek or Cherokee, letters without a decomposition such as `ß`, `Ø`, `Ł` and
+  `Æ`, symbols such as `©`, small capitals, emoji, and Latin mixed with kana or kanji are
+  dropped), and when it keeps combining marks that do not compose into one letter (overlaid
+  strokes, stacked accents; kana voicing marks compose and pass).
 
-dashboard と Takosumi Mobile は、検証済みの専用アプリだけを尋ねずに開き、`preferred: "native"` も
-検証済みのときだけ効かせます。未検証の専用アプリは自動では開かず、開く前に `target` を見せて確かめます。
-未検証の専用アプリに `name` が無いときは「未確認のアプリ」のような中立の表示と `target` を出し、
-画面の `display.title` は使いません（title は登録された名前に似ていないかを確かめていないため）。
+The dashboard and Takosumi Mobile open only a verified native app without asking, and honour
+`preferred: "native"` only for one. They never open an unverified native app automatically; they
+show `target` and ask first. An unverified app without `name` is shown with a neutral label such
+as "Unverified app" and its `target`, never with the screen's `display.title`: the title is not
+checked against the registered names.
 
-雛形の比較では、scheme と host の大文字小文字と既定の port（`:443`）だけをそろえ、ほかは文字どおりに
-比べます。登録された雛形には、必ず `{origin}` が入っています。
+Templates are compared literally, except that the case of the scheme and host and a default port
+(`:443`) are normalised. Every registered template contains `{origin}`.
 
-標準では、次の三つの専用アプリを信頼します。
+By default Takosumi trusts these three native apps:
 
-| id | 名前 | bundle id・package | 雛形（iOS・Android 共通） |
+| id | Name | Bundle id and package | Templates (iOS and Android) |
 | --- | --- | --- | --- |
-| `yurucommu-mobile` | Yurucommu | `com.yurucommu` | `yurucommu://connect?host_url={origin}`、`yurucommu://connect?host_url={origin}&product=yurucommu` |
-| `yurumeet-mobile` | Yurumeet | `com.yurumeet` | `yurume://connect?host_url={origin}`、`yurume://connect?host_url={origin}&product=yurumeet` |
-| `takos-mobile` | Takos | `jp.takos.mobile` | `takos://connect?host_url={origin}`、`takos://connect?host_url={origin}&product=takos` |
+| `yurucommu-mobile` | Yurucommu | `com.yurucommu` | `yurucommu://connect?host_url={origin}`, `yurucommu://connect?host_url={origin}&product=yurucommu` |
+| `yurumeet-mobile` | Yurumeet | `com.yurumeet` | `yurume://connect?host_url={origin}`, `yurume://connect?host_url={origin}&product=yurumeet` |
+| `takos-mobile` | Takos | `jp.takos.mobile` | `takos://connect?host_url={origin}`, `takos://connect?host_url={origin}&product=takos` |
 
-運用している人は、`TAKOSUMI_ACCOUNTS_TRUSTED_NATIVE_CLIENTS` に JSON の配列を設定して、この一覧を
-置き換えられます（`[]` なら、どれも信頼しません）。書き方は
-[設定](../reference/configuration.md)にあります。
+Operators replace this list by setting `TAKOSUMI_ACCOUNTS_TRUSTED_NATIVE_CLIENTS` to a JSON
+array (`[]` trusts none); see [Configuration](../reference/configuration.md).
 
-### スマホでの開き方
+### How it opens on a phone
 
-パソコンの dashboard では、今までどおり画面を新しいタブで開きます。スマホのブラウザでは、ホームの
-タイルとアプリのページの **開く** が、次の順に開き方を決めます。
+On a computer the dashboard keeps opening the screen in a new tab. In a phone's browser, the Home
+tile and **Open** on the app's page decide in this order:
 
-1. この端末で覚えた選択（アプリのページの **スマホで使う** で **この端末で覚える** にチェックしてから
-   選んだもの）。
-2. 宣言の `preferred: "native"`。その OS の専用アプリが検証済みのときだけ効きます。
-3. それ以外は web（ブラウザ）。
+1. The choice remembered on this device (made under **Use on your phone** on the app's page with
+   **Remember on this device** ticked).
+2. The declaration's `preferred: "native"`, only when that OS's native app is verified.
+3. Otherwise the web (the browser).
 
-- Android: dashboard が `intent:` の link を組み立て、届く先を宣言の `package` に固定します。専用アプリが
-  入っていなければ、Chrome がアプリのページの選ぶ画面（`/apps/{id}?open=<画面>&missing=1#phone`）へ
-  戻します。宣言に `intent:` は書けません。
-- iPhone・iPad: `universalLink` は、利用者が押す普通の link にします。`open`（custom scheme）しか無いと、
-  入っていないときに Safari がエラーを出すので、選ぶ画面で **{name}で開く** を選んで覚えるまでは、
-  **開く** は選ぶ画面へ進みます。Smart App Banner は使いません。
-- 未検証の専用アプリは、押しただけでは開きません。選ぶ画面に `target`（package、scheme、link の
-  ドメイン）とストアの行き先を出し、確かめてから開きます。覚えることもしません。
-- 覚えた選択は、そのブラウザの `localStorage` に（アプリ、画面）ごとに置き、サーバーには送りません。
-  覚えた「専用アプリ」は、そのときの検証済みの専用アプリと開く先（package、scheme、link のホスト）に
-  結び付け、どれかが変わると使わずに選ぶ画面で聞き直します。保存できないブラウザでは、毎回既定の
-  開き方で開きます。アプリのページの **開き方を変える** から、画面ごとに選び直しと削除ができます。
-- 専用アプリへ渡る値は、雛形に入れた画面の URL か origin だけです。
+- Android: the dashboard builds an `intent:` link pinned to the declared `package`. When the app is
+  not installed, Chrome comes back to the chooser on the app's page
+  (`/apps/{id}?open=<screen>&missing=1#phone`). A declaration cannot supply `intent:`.
+- iPhone and iPad: a `universalLink` is a plain link the person taps. With only `open` (a custom
+  scheme), Safari shows an error when the app is missing, so **Open** goes to the chooser until the
+  person picks **Open in {name}** there and remembers it. No Smart App Banner is used.
+- An unverified native app never opens from a single tap. The chooser shows its `target`
+  (package, scheme, link domain) and where its store link goes, and asks for a confirmation each
+  time. It is never remembered.
+- A remembered choice stays in that browser's `localStorage`, per app and screen, and is never sent
+  to the server. A remembered native app is bound to the verified app and destination (package,
+  scheme, link host) it was chosen for; when any of them changes it is not used and the chooser asks
+  again. Where the browser cannot store it, the default is used each time. **Change how it opens**
+  on the app's page leads to choosing again or forgetting the choice, for each screen.
+- The only value handed to the native app is the screen's URL or origin filled into the template.
 
-### 雛形と link
+### Templates and links
 
-- 各 OS に、`open` か `universalLink`（Android は `appLink`）の少なくとも一つが要ります。Android は
-  `package` も要ります。
-- 雛形に入れられるのは `{origin}`（画面の URL の origin）と `{url}`（画面の URL 全体）だけで、
-  合わせて 4 個までです。どちらも URL encode して入れます。専用アプリへ渡るのはこの公開の URL だけで、
-  token、session、アカウントの ID は入りません。今の yurucommu-mobile などは `connect?host_url=` を
-  読むので、`open` はこの例の形で使えます。
-- 各 instance のドメインは利用者ごとに違うので、専用アプリが instance のドメインを universal link
-  として持つことはできません。universal link・App Links を使うなら、配布者のドメインにページを置き、
-  アプリが無いときはそこからストアと web へ案内します。instance の URL を `#` の後に置けば、
-  そのページのサーバーへは送られません。
-- `storeUrl` は、iOS は `appStoreId` の App Store のページ（`apps.apple.com` の `id<appStoreId>`）、
-  Android は `package` の Google Play（`details?id=<package>`）か F-Droid（`/packages/<package>/`）の
-  ページだけです。TestFlight の `join` の link は、登録で `testFlight: true` にした検証済みの専用アプリ
-  だけが使えます。無ければ、`appStoreId` か `package` から作ります。
-- `clients` は `document` の中の任意の欄なので、Interface の版（`"1"`）も manifest の版も変わりません。
-  知らない Takosumi はこの欄を無視します。
+- Each OS needs `open` or `universalLink` (`appLink` on Android), or both. Android also needs
+  `package`.
+- A template can contain only `{origin}` (the origin of the screen's URL) and `{url}` (the whole
+  screen URL), at most four in all. Both are inserted URL-encoded. That public URL is the only
+  thing handed to the app: never a token, a session, or an account id. Today's yurucommu-mobile
+  and similar apps read `connect?host_url=`, so `open` works in the form shown above.
+- Each instance has its own domain, so a native app cannot claim instance domains as universal
+  links. To use universal links or App Links, put a page on the publisher's domain that sends
+  people to the store or back to the web when the app is missing. With the instance URL after
+  `#`, it is not sent to that page's server.
+- `storeUrl` can only be the App Store page of `appStoreId` (`id<appStoreId>` on
+  `apps.apple.com`) on iOS, and the Google Play page (`details?id=<package>`) or F-Droid page
+  (`/packages/<package>/`) of `package` on Android. A TestFlight `join` link works only for a
+  verified app registered with `testFlight: true`. Without a usable `storeUrl`, the link is built
+  from `appStoreId` or `package`.
+- `clients` is an optional field inside `document`, so neither the Interface version (`"1"`) nor
+  the manifest version changes. A Takosumi that does not know the field ignores it.
 
-### 通らない値
+### Refused values
 
-検査に通らない値はエラーにならず、その欄が無かったことになります。OS で開く手段が無くなれば、
-その OS ごと無かったことになります。知らない欄と OS（`windows` など）は無視し、API にも出しません。
-宣言に `verified` や `trustedClientId` を書いても、無視します。
+A value that fails a check is not an error: that field is treated as absent, and an OS left with
+no way to open the app is treated as absent too. Unknown fields and operating systems (such as
+`windows`) are ignored and never returned by the API. A declaration that writes `verified` or
+`trustedClientId` itself is ignored there too.
 
-| 欄 | 通らないもの |
+| Field | Refused |
 | --- | --- |
-| `open` | scheme が英小文字で始まる 2〜32 文字（英小文字・数字・`+`・`.`・`-`）でないもの、下の禁止の scheme、ユーザー名やパスワード、`token` のような認証情報らしい名前の query、`#` 以降（Android では Takosumi が `intent:` の link を組み立てて後ろに付けるため） |
-| `universalLink`・`appLink` | `https://` 以外（`http://` を含む）、ユーザー名やパスワード、443 以外の port、IP アドレスや `.` の無い host、認証情報らしい名前の query や `#` 以降の値、Takosumi のドメイン（`takosumi.com` とその下、その Takosumi の dashboard と issuer の host）、未検証のときは登録された専用アプリの host とその下 |
-| 雛形の全体 | `{origin}`・`{url}` 以外の `{...}`（`{ORIGIN}`、対になっていない `{` も）、5 個以上の placeholder、host の部分に置いた `{origin}`・`{url}`、空白や URL に使えない文字、値を入れる前か後で 2,048 文字を超えるもの |
-| `bundleId`・`android.package` | 逆 DNS の形でないもの（155 文字まで）、Takosumi Mobile 自身の `com.takosumi` とその下（この場合は OS ごと捨てます） |
-| `appStoreId` | 1〜12 桁の数字でないもの |
-| `storeUrl` | 宣言した ID と違うアプリのページ、上の決まったドメイン以外 |
-| `name` | 65 文字以上、制御文字・書式文字（文字の向きを変える文字、幅の無い文字など）・行や段落の区切り、Takosumi や登録された専用アプリに似せた名前（かなでも）、NFKD で ASCII にならず英字を含まない日本語でもない名前、まとまらない結合文字を含む名前（上） |
+| `open` | A scheme that is not 2 to 32 characters starting with a lowercase letter (lowercase letters, digits, `+`, `.`, `-`), a blocked scheme (below), a user name or password, a query parameter whose name looks like a credential (such as `token`), a `#` fragment (on Android, Takosumi builds an `intent:` link and appends to it) |
+| `universalLink`, `appLink` | Anything but `https://` (including `http://`), a user name or password, a port other than 443, an IP address or a host without a dot, a credential-like name in the query or after `#`, a Takosumi domain (`takosumi.com` and below, and this Takosumi's dashboard and issuer hosts), and for an unverified app a registered app's host or one below it |
+| Any template | A `{...}` other than `{origin}` and `{url}` (including `{ORIGIN}` and an unmatched `{`), five or more placeholders, `{origin}` or `{url}` in the host, spaces or characters not allowed in URLs, more than 2,048 characters before or after filling in |
+| `bundleId`, `android.package` | Not in reverse-DNS form (up to 155 characters), or Takosumi Mobile's own `com.takosumi` and anything below it (which drops the whole OS) |
+| `appStoreId` | Not 1 to 12 digits |
+| `storeUrl` | The page of another app than the declared id, or a host other than those above |
+| `name` | 65 characters or more, control or format characters (direction overrides, zero-width characters and so on), line or paragraph separators, a name imitating Takosumi or a registered app (also in kana), or a name that is neither ASCII after NFKD nor Japanese without Latin letters, or that keeps uncomposed combining marks (above) |
 
-`open` で使えない scheme: `http`、`https`（`universalLink`・`appLink` に書きます）、`javascript`、
-`vbscript`、`data`、`file`、`filesystem`、`blob`、`about`、`content`、`intent`、`android-app`
-（Android の link は Takosumi が組み立てます）、`takosumi`（Takosumi Mobile 自身）、`tel`、`callto`、
-`sms`、`smsto`、`mms`、`mmsto`、`mailto`、`facetime`、`facetime-audio`、`facetime-prompt`、
-`facetime-audio-prompt`、`itms`、`itmss`、`itms-apps`、`itms-appss`、`itms-services`、`itms-beta`、
-`market`、`app-settings`、`app-prefs`、`prefs`、`shortcuts`、`x-web-search`、`ws`、`wss`、`ftp`、
-任意の web ページを開くブラウザのアプリ（`x-safari-http`、`x-safari-https`、`googlechrome`、
-`googlechromes`、`googlechrome-x-callback`、`firefox`、`firefox-focus`、`focus`、`microsoft-edge`、
-`microsoft-edge-http`、`microsoft-edge-https`、`opera`、`opera-http`、`opera-https`、`touch-http`、
-`touch-https`、`brave`、`duckduckgo`、`ddgquicklink`、`samsunginternet`、`yandexbrowser-open-url`、
-`firefox-klar`、`onionhttp`、`onionhttps`）。
-この一覧は最悪の scheme を落とすだけで、信頼は上の登録で決まります。
+Schemes `open` cannot use: `http`, `https` (write those in `universalLink` or `appLink`),
+`javascript`, `vbscript`, `data`, `file`, `filesystem`, `blob`, `about`, `content`, `intent`,
+`android-app` (Takosumi builds Android links), `takosumi` (Takosumi Mobile itself), `tel`, `callto`,
+`sms`, `smsto`, `mms`, `mmsto`, `mailto`, `facetime`, `facetime-audio`, `facetime-prompt`,
+`facetime-audio-prompt`, `itms`, `itmss`, `itms-apps`, `itms-appss`, `itms-services`, `itms-beta`,
+`market`, `app-settings`, `app-prefs`, `prefs`, `shortcuts`, `x-web-search`, `ws`, `wss`, `ftp`, and
+browser apps that open any web page (`x-safari-http`, `x-safari-https`, `googlechrome`,
+`googlechromes`, `googlechrome-x-callback`, `firefox`, `firefox-focus`, `focus`, `microsoft-edge`,
+`microsoft-edge-http`, `microsoft-edge-https`, `opera`, `opera-http`, `opera-https`, `touch-http`,
+`touch-https`, `brave`, `duckduckgo`, `ddgquicklink`, `samsunginternet`, `yandexbrowser-open-url`,
+`firefox-klar`, `onionhttp`, `onionhttps`).
+This list only removes the worst schemes; trust comes from the registration above.
 
-Takosumi 自身の識別子（Takosumi Mobile の bundle id・package・scheme、Takosumi のドメイン、予約した名前）は、
-公開の package の `@takosjp/takosumi-contract/native-client-identity` にあり、Takosumi Mobile も同じ値を使います。
+Takosumi's own identities (Takosumi Mobile's bundle id, package and scheme, Takosumi's domains,
+reserved names) are in the public package `@takosjp/takosumi-contract/native-client-identity`,
+which Takosumi Mobile uses too.
 
-## 追加した人に見えるもの
+## What the person adding sees
 
-1. インストールの最後に **起動を準備中…** と表示され、画面の URL が使えるようになるのを
-   待ちます。
-2. **インストールしました** の画面の **開く** で、画面が新しいタブで開きます。
-3. ホームの **あなたのアプリ** に、アイコンと `display.title`（無ければサービス名）のタイルが
-   出ます。押すと画面が新しいタブで開きます（スマホでは[スマホでの開き方](#スマホでの開き方)のとおり）。
-   アイコンが無いときは名前の頭文字が出ます。
-   タイルの下の **管理** で、アプリのページが開きます。
+1. At the end of installing, **Preparing to open…** appears while Takosumi waits for the screen's
+   URL.
+2. On **Installed**, **Open** opens the screen in a new tab.
+3. **Your apps** on the home screen shows a tile with the icon and `display.title` (or the
+   service name if there is no title). Clicking it opens the screen in a new tab (on a phone, as
+   in [How it opens on a phone](#how-it-opens-on-a-phone)). Without an icon,
+   the tile shows the name's initials. **Manage** under the tile opens the app's page.
 
-約 30 秒たっても URL を確かめられないと、「サービスは適用されましたが、起動リンクをまだ
-確認できません。再確認するか、サービスの詳細を開いてください。」と表示されます。デプロイは
-終わっているので、少し待ってから確かめ直します。
+If the URL cannot be confirmed within about 30 seconds, the screen says "The service was
+applied, but its launch link is not ready yet. Retry the check or open the service details."
+The deployment has finished, so wait a little and check again.
 
-## うまくいかないとき
+## When it does not work
 
-| 起きること | 原因 |
+| What happens | Cause |
 | --- | --- |
-| タイルを押すと、画面ではなくアプリのページが開く | `.well-known/takosumi.json` を JSON として読めない、形が規則に合わない、`install.modules` の key が module のフォルダと合わない。どれもエラーにならず、宣言が無いものとして追加されます |
-| 前は画面が開いたタイルが薄くなり、アプリのページが開く | アプリが更新中、アンインストール予定、停止中のどれかです。タイルの印で分かります |
-| 追加前の確認で「このバージョンの初期設定宣言は配布元による修正が必要です。」と表示され、**今は追加できません** になる | 形は正しいが、module と合わない（`outputName` の output が無い、`sensitive` になっている）か、運用している Takosumi が許可していない利用許可を頼んでいる |
-| 「サービスは適用されましたが、起動リンクをまだ確認できません。」が続く | output の値が上の URL の条件に合わない |
+| The tile opens the app's page instead of the screen | `.well-known/takosumi.json` is not valid JSON, breaks the shape rules, or its `install.modules` key does not match the module folder. None of these is an error: the service is added as if there were no declaration |
+| A tile that used to open the screen is muted and opens the app's page | The app is updating, scheduled for uninstall, or stopped. The tile's mark says which |
+| The pre-add check says "This app version's setup declaration needs to be fixed by its publisher." and shows **Cannot be added right now** | The shape is valid but does not fit the module (the `outputName` output is missing, or it is `sensitive`), or it asks for a permission the Takosumi you add to does not allow |
+| "The service was applied, but its launch link is not ready yet." keeps appearing | The output value does not meet the URL conditions above |
 
-運用している人が manifest の版を必須にしている場合は、読めない manifest や無い manifest でも、
-追加前の確認で止まります。
+If the people who run the Takosumi require a manifest version, an unreadable or missing manifest
+stops the pre-add check instead.
 
-形は公開の JSON Schema（[v2.4](/schemas/repository-manifest-v2.4.schema.json)）で確かめられます。
-ただし Takosumi の検査はこれより厳しいので、Schema に通っても追加できないことがあります。
+You can check the shape against the public JSON Schema
+([v2.4](/schemas/repository-manifest-v2.4.schema.json)). Takosumi checks more than the schema
+does, so a file that passes the schema can still be rejected.
 
-画面を開く場合は `ui.open`（`delivery` は `none`）、MCP を呼ぶ場合は `mcp.invoke`（`delivery` は
-`oauth2`）を使います。標準設定は、共有データ用の Storage 4 権限と `oauth2.app-data.v1` の
-[正確な組](../reference/repository-manifest.md)も受け入れます。
-これは利用権限の発行ではなく、現在の Link 承認と実行時の本人・アプリ確認は別に必要です。
-運用している Takosumi が設定を変えている場合は、その範囲に従います。
+Use `ui.open` to open a screen (with `delivery` `none`) and `mcp.invoke` to call an MCP
+server (with `delivery` `oauth2`). The standard settings also admit the exact shared-data
+profile of all four Storage permissions with `oauth2.app-data.v1`; see
+[Repository manifest](../reference/repository-manifest.md). Admission does not issue access:
+current Link approval and runtime identity/app checks remain necessary. If the people who
+run the Takosumi changed those settings, their settings apply.
 
-## 関連
+## Related
 
-- [追加リンクを配る](./install-link.md)
+- [Share an install link](./install-link.md)
 - [Repository manifest](../reference/repository-manifest.md)
-- [Interface](../concepts/interfaces.md)
-- [Takosumi App の互換条件](../reference/app-client.md)
+- [Interfaces](../concepts/interfaces.md)
+- [Takosumi App compatibility requirements](../reference/app-client.md)

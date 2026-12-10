@@ -1,25 +1,23 @@
 # Operations: Patch Management
 
-> このページでわかること: Takosumi platform worker、dashboard、runner
-> container、Bun/npm dependencies、operator reference template の patch
-> management 方針。
+> Scope: patch management policy for the Takosumi platform worker, dashboard,
+> runner container, Bun/npm dependencies, and operator reference templates.
 
-この runbook は **Takosumi operated environment** の patch management の正本 (正とする情報) です。
-operator は単一の Takosumi origin を運用し、storage / queue / lease / runner
-の実行基盤 adapter は明示 composition で選びます。Cloudflare Worker /
-Container は公開 reference composition であって、すべての Operator の必須
-実行基盤ではありません。Takos product worker や installable apps の patch
-gate はそれぞれの product docs が所有します。
+This runbook defines patch management for a **Takosumi operated environment**.
+Operators run a single Takosumi origin and select storage, queue, lease, and
+runner adapters through explicit composition. Cloudflare Workers/Containers is
+a public reference composition rather than a requirement for all operators.
+Patch gates for Takos or installable apps live in their own product repositories.
 
-production surfaceのdeployはこのrepositoryのentrypointを使います。共通ruleは
-`takos-control`の`engineering.policy.json`→`deploy`が正本です。
+Deploy production surfaces through this repository's entrypoint (`takos-control`
+`engineering.policy.json` -> `deploy` is the shared policy source of truth):
 
 ```bash
 bun run deploy
 ```
 
-以下のcheckはdeploy前のowner gateが集める証拠です。checkの成功やこのrunbook
-自体はdeployのauthorityになりません。
+The checks below produce pre-deploy evidence for the owner gate. Green checks or
+this runbook alone never authorize a production deploy.
 
 ## Scope
 
@@ -55,7 +53,7 @@ and commands, but never secret values, provider account ids, or raw object keys.
 Default window:
 
 - Tuesday 13:00-15:00 JST: dependency / image update review and staging deploy
-- Wednesday 13:00-15:00 JST: owner gate が green の場合に production deploy
+- Wednesday 13:00-15:00 JST: production deploy when the owner gate is green
 
 Emergency window:
 

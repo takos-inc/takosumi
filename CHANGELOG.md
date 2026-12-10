@@ -91,8 +91,7 @@ Read [the v2.0.0 release and upgrade notes](docs/releases/v2.0.0.md) before upda
   verified. Templates carry only `{origin}` / `{url}` (at most four);
   dangerous and browser-launching schemes, non-https links, Takosumi Mobile's
   own `com.takosumi`, Takosumi-owned domains, lookalike names (Latin
-  lookalikes, Japanese names compared by kana including `たこすみ` /
-  `タコスミ`, and any name that is neither ASCII after NFKD nor Japanese
+  lookalikes, Japanese kana lookalikes, and any name that is neither ASCII after NFKD nor Japanese
   without Latin letters, or keeps uncomposed combining marks) and store
   links of another app are refused, and invalid fields degrade to absence. The field is
   optional, so neither the Interface version nor any repository manifest
@@ -160,7 +159,7 @@ Read [the v2.0.0 release and upgrade notes](docs/releases/v2.0.0.md) before upda
   not roll back, or run mixed versions, while a manifest change is pending. See
   "Run-scoped generated secrets" in `docs/operations/secret-rotation.md` for
   recovery, including a key change.
-- **Breaking API change — automatic destruction:** for an applied Capsule,
+- **Breaking API change (automatic destruction):** for an applied Capsule,
   `DELETE /api/v1/capsules/{id}` now schedules uninstall with an OSS default
   **seven-day grace period**, followed by automatic destroy if the reservation
   is not cancelled and deadline authorization and safety checks succeed. It
@@ -203,7 +202,7 @@ Read [the v2.0.0 release and upgrade notes](docs/releases/v2.0.0.md) before upda
   and the operator metrics dashboard no longer requires a `workspace_id` label.
   Update collectors or dashboards that grouped by `takosumi.workspace_id`.
 
-## 1.0.0 — Canonical control-plane model
+## 1.0.0: Canonical control-plane model
 
 Breaking: the public control-plane vocabulary is aligned across the contract,
 control plane, account plane, dashboard, CLI, runner env, and HTTP routes.
@@ -225,7 +224,7 @@ control plane, account plane, dashboard, CLI, runner env, and HTTP routes.
   `PlatformHardeningContribution` definitions and one validator-emitted
   `TAKOSUMI_PLATFORM_HARDENING_EVIDENCE` gate bundle; provider/substrate checks
   are not fixed OSS env slots.
-- The provider-credential cluster collapses to three concepts —
+- The provider-credential cluster collapses to three concepts:
   `ProviderConnection`, `CredentialRecipe`, `ProviderBinding`. The Provider
   Catalog ownership axis and the `own_key` / `takos_provided` sentinels are
   removed; a provider binds to an explicit ProviderConnection id when it needs

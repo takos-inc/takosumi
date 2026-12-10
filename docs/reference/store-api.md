@@ -1,65 +1,70 @@
 # Store API
 
-Takosumi は、TCS 2.0 compatible Store を Capsule の発見 UI として利用できます。
-TCS の wire contract は Takosumi ではなく Store project が所有します。field、route、
-pagination、error envelope の正本 (正とする情報) は
-[TCS 2.0 specification](https://github.com/takos-inc/takosumi-store/blob/main/docs/SPEC-v2.md)、
-動く server の例は
+Takosumi can use any TCS 2.0-compatible Store as a Capsule discovery surface.
+The Store project, not Takosumi, owns the TCS wire contract. Consult the
+[TCS 2.0 specification](https://github.com/takos-inc/takosumi-store/blob/main/docs/SPEC-v2.md)
+for canonical fields, routes, pagination, and error envelopes, and the
 [Takosumi Store reference implementation](https://github.com/takos-inc/takosumi-store)
-を参照してください。このページでは Takosumi 側の integration boundary だけを定義します。
+for a working server. This page defines only Takosumi's integration boundary.
 
 ## Install handoff
 
-TCS 2.0 listing から install authority として Takosumi が受け取るのは Git repository
-URL だけです。suggested name や表示情報は UI の初期値にできますが、実行対象を決めません。
+The only install authority Takosumi accepts from a TCS 2.0 listing is its Git
+repository URL. A suggested name and presentation metadata may initialize the
+UI, but they do not select executable content.
 
-1. dashboard が listing の repository URL を受け取ります。
-2. Takosumi がその URL の Source を root から sync し、ref を immutable commit に固定します。
-3. exact SourceSnapshot の tracked OpenTofu file scan から module 候補と provider requirement
-   を取得します。候補が1件なら自動選択し、複数なら利用者が選択します。
-4. server が repository URL に一致する host policy override を一意に解決します。無い場合は
-   汎用 Git InstallConfig を使い、その policy ceiling の下で exact module の
-   compatibility check を実行します。
-5. 選択した module path を Workspace-scoped derived InstallConfig に保存し、通常の
-   review / Plan / Apply へ渡します。
+1. The dashboard receives the listing's repository URL.
+2. Takosumi syncs a Source from that repository root and pins its ref to an
+   immutable commit.
+3. Takosumi obtains module candidates and provider requirements from the exact
+   SourceSnapshot's tracked OpenTofu file scan. It auto-selects exactly one
+   candidate and asks the user to select when multiple candidates exist.
+4. The server uniquely resolves a host policy override matching the repository
+   URL. When none exists, it uses the generic Git InstallConfig and checks the
+   exact module within that policy ceiling.
+5. It persists the selected module path in a Workspace-scoped derived
+   InstallConfig and continues through the ordinary review, Plan, and Apply flow.
 
-Store client は `compileInstallUx: true` の request に `modulePath` や
-`installConfigId` を指定できません。候補が0件なら install 不可、1件なら自動選択、複数なら
-dashboard の chooser で exact path を明示します。host override が複数件なら fail closed
-です。override が0件でも optional repository manifest と
-汎用 host policy だけで install でき、Store へのサービス固有の InstallConfig 登録は不要です。
-host override は `sourceSelector.url` で一致する実行 policy であり、`store` 表示情報を
-持つ必要はありません。そのため lifecycle や credential policy を許可する operator
-設定が Store の別 listing として表示されることもありません。
+A Store client cannot send `modulePath` or `installConfigId` when requesting
+`compileInstallUx: true`. Zero candidates cannot be installed, exactly one is
+auto-selected, and multiple candidates require an exact dashboard choice.
+Multiple host overrides also fail closed; zero overrides use the generic host
+policy, so installing a service does not require registering a service-specific
+InstallConfig in the Store.
+A host override is execution policy matched by `sourceSelector.url`; it does
+not need `store` presentation metadata. Operator policy that permits lifecycle
+or credential use therefore cannot surface as a second Store listing.
 
 ## Authority boundary
 
-Store listing と `.well-known/tcs.json` は discovery / presentation metadata です。次の
-authority を持ちません。
+A Store listing and `.well-known/tcs.json` are discovery and presentation
+metadata. They have no authority to:
 
-- module path、ref、tag、commit、SourceSnapshot、InstallConfig の選択
-- input、secret、credential、provider、Interface grant、lifecycle policy の宣言
-- `.well-known/takosumi.json` の代理、cache、merge、override
+- select a module path, ref, tag, commit, SourceSnapshot, or InstallConfig;
+- declare inputs, secrets, credentials, providers, Interface grants, or
+  lifecycle policy; or
+- proxy, cache, merge, or override `.well-known/takosumi.json`.
 
-legacy response や presentation metadata に path が残っていても、Takosumi は module
-選択に使いません。Store を切り替えても、既存 Capsule、Source、InstallConfig、Plan、
-Run の authority は変わりません。
+Takosumi ignores any path retained by a legacy response or presentation
+document when selecting a module. Switching Store nodes does not change the
+authority of an existing Capsule, Source, InstallConfig, Plan, or Run.
 
 ## Discovery and local search
 
-Takosumi が Store に必須とする discovery interface は server info、paginated listings、
-listing detail だけです。Dashboard は取得済み listing の表示 metadata をローカル検索し、
-TCS 2.0 で予約されている `/tcs/v2/listings/search` を呼びません。未取得 page がある場合は
-「さらに読み込む」で検索対象を増やします。
+The required Store discovery interface is limited to server info, paginated
+listings, and listing detail. The dashboard searches presentation metadata from
+already fetched listings locally and does not call the reserved TCS 2.0
+`/tcs/v2/listings/search` route. When more pages remain, Load more expands the
+local search set.
 
-したがって server-side search の未実装や失敗を、Store 全体の到達不能、Git repository
-URL の発見失敗、または追加不可へ昇格させてはいけません。Store の目的は Git URL の発見で
-あり、検索 index や install policy の提供ではありません。
+An unavailable server-side search must therefore never make the Store, Git
+repository discovery, or the Add action unavailable. The Store exists to
+discover Git URLs, not to provide a search index or installation policy.
 
-## Third-party Store
+## Third-party Stores
 
-third-party Store は TCS 2.0 の read contract を実装すれば利用できます。Takosumi 固有の
-install field を追加する必要はありません。listing URL はブラウザから到達可能で、
-repository URL は Takosumi の Source policy を通る必要があります。authentication、
-moderation、publishing は各 Store の責任であり、Takosumi の Workspace authority とは
-別です。
+A third-party Store works by implementing the TCS 2.0 read contract; it does
+not need Takosumi-specific install fields. Listing endpoints must be reachable
+by the browser, and repository URLs remain subject to Takosumi's Source policy.
+Authentication, moderation, and publishing belong to each Store and do not
+grant Takosumi Workspace authority.

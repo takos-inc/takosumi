@@ -12,7 +12,7 @@ sets `revoked_at` on unrevoked PATs in one PostgreSQL transaction. It leaves
 Accounts subjects, upstream identities, passkeys, OIDC client registration,
 refresh-chain replay evidence, Workspace/Run/deployment state, and session
 hash/subject derivation keys untouched. Its output contains only row counts,
-database identity, and an aggregate row-generation checksum—never token hashes,
+database identity, and an aggregate row-generation checksum, never token hashes,
 raw tokens, keys, or account data.
 
 Use it only after an operator has separately authorized reauthentication for
@@ -78,94 +78,88 @@ possible while Accounts is stopped: after that offline proof, restart only the
 Accounts-capable service on an isolated internal path with ingress still
 blocked, and prove old session, PAT, and OAuth credentials are rejected before
 restoring ingress or the other controllers. If an isolated service path is not
-available, keep ingress blocked until that negative-auth proof can be made;
-do not call the recovery verified merely from zero rows. Then require fresh
+available, keep ingress blocked until that negative-auth proof can be made; do
+not call the recovery verified merely from zero rows. Then require fresh
 login/authorization. Run the plan/apply sequence separately for a second local
 stack. Never point the helper at production or a service-managed database.
 
-## 起動 / 停止
+## Start and stop
 
 ```bash
 cd takosumi/deploy/local-substrate
 
-# 起動 (Pebble + CoreDNS + Caddy。 minica と issuance root を auto-capture)
+# Ingress only (Pebble + CoreDNS + Caddy; auto-captures minica and issuance root)
 bash scripts/up.sh
 
-# Postgres profile: Bun+Postgres Takosumi service + Accounts + cloud worker.
+# Postgres profile: Bun + Postgres Takosumi service + Accounts + cloud worker
 bash scripts/up.sh --profile postgres
 
-# Workers profile: Accounts Worker on D1/R2 + Takosumi service Worker on
-# D1/R2/DO. app.takosumi.test remains the canonical platform host;
-# service*.takosumi.test is local-only worker probe ingress.
+# Workers profile: Accounts Worker on D1/R2 + Takosumi service Worker on D1/R2/DO
 bash scripts/up.sh --profile workers
 
-# 停止 (volume は残る)
+# Stop (preserves volumes)
 bash scripts/down.sh
 
-# 停止 + volume も消す (Pebble の issuance root が regen される)
+# Stop and delete volumes (Pebble regenerates its issuance root on next start)
 bash scripts/down.sh -v
 ```
 
-## ホスト初期設定 (一回だけ)
+## One-time host setup
 
 ```bash
-sudo bash scripts/ca-install.sh         # Pebble issuance root を host trust store に install
-sudo bash scripts/configure-dns.sh      # systemd-resolved per-domain split
+sudo bash scripts/ca-install.sh         # Install Pebble issuance root into host trust store
+sudo bash scripts/configure-dns.sh      # Configure systemd-resolved per-domain split DNS
 ```
 
-詳細は [root-ca-install.md](root-ca-install.md)。
+See [root-ca-install.md](root-ca-install.md) for details.
 
-## よくある障害
+## Common failures
 
-### `curl https://hello.takosumi.test/` が `SSL certificate problem` で失敗
+### `curl https://hello.takosumi.test/` fails with `SSL certificate problem`
 
-- `caddy/runtime/pebble-issuance-root.pem` が存在するか確認
-- `sudo bash scripts/ca-install.sh` を実行
-- Pebble を restart した直後は issuance root が変わるので再 install 必須
+- Check that `caddy/runtime/pebble-issuance-root.pem` exists.
+- Run `sudo bash scripts/ca-install.sh`.
+- Re-run `ca-install.sh` after any Pebble reset (`down -v`) because the root CA
+  rotates.
 
 ### `curl: (6) Could not resolve host: hello.takosumi.test`
 
-- `dig hello.takosumi.test @127.0.0.1` で CoreDNS 自体が答えているか確認
-- 答えていれば systemd-resolved の per-domain split 未設定 → `sudo bash scripts/configure-dns.sh`
-- 答えていなければ CoreDNS container が落ちている → `docker compose -f compose.ingress.yml logs coredns`
+- Check `dig hello.takosumi.test @127.0.0.1` directly against CoreDNS.
+- If CoreDNS answers, configure `systemd-resolved` with
+  `sudo bash scripts/configure-dns.sh`.
+- If CoreDNS does not answer, inspect `docker compose -f compose.ingress.yml logs coredns`.
 
-### Caddy が cert を obtain できない
+### Caddy cannot obtain certificates
 
 ```bash
 docker compose -f compose.ingress.yml logs caddy | grep -i "error\|acme"
 ```
 
-典型例:
+Common causes:
+- Missing `caddy/runtime/pebble.minica.pem`: re-run `bash scripts/up.sh`.
+- Pebble still initializing: let `up.sh`'s wait loop finish.
+- Newly added hostname alias in `compose.ingress.yml`: recreate Caddy with
+  `docker compose -f compose.ingress.yml up -d --force-recreate caddy` (a
+  Caddyfile reload alone does not update Docker network aliases).
 
-- `caddy/runtime/pebble.minica.pem` が無い → `bash scripts/up.sh` を再実行
-- Pebble が起動しきっていない → up.sh の `Waiting for Pebble` ループに任せる
-- 新しい hostname を `compose.ingress.yml` の Caddy network alias に追加した直後 → `docker compose -f compose.ingress.yml up -d --force-recreate caddy` で Caddy container を作り直す。Caddyfile reload だけでは Docker network alias は増えない。
+### Caddy admin API connection refused
 
-### Caddy admin API への curl が refused
+Phase 0 binds `127.0.0.1:2019` on the host (`curl http://127.0.0.1:2019/config/`).
+From inside containers, use `http://caddy:2019/config/`.
 
-Phase 0 では `127.0.0.1:2019` に bind 済み。 host から:
-
-```bash
-curl http://127.0.0.1:2019/config/
-```
-
-container 内からは `http://caddy:2019/config/` で接続する。
-
-## 状態確認
+## Status checks
 
 ```bash
-# 全 container の状態
+# Container status
 docker compose -f compose.ingress.yml ps
 
-# Pebble 管理 API
+# Pebble management API
 curl -sk https://127.0.0.1:15000/dir
 
-# CoreDNS 経由の wildcard 解決
+# Wildcard DNS via CoreDNS
 dig random-name.takosumi.test @127.0.0.1 +short
 
-# Postgres profile local-only worker probe
+# Local-only worker probes
 curl -sk --cacert caddy/runtime/pebble-issuance-root.pem https://service-worker.takosumi.test/healthz
-
-# Workers profile local-only worker probes
 curl -sk --cacert caddy/runtime/pebble-issuance-root.pem https://service.takosumi.test/healthz
 ```

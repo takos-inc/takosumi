@@ -92,12 +92,12 @@ test.describe("Takosumi docs page width", () => {
 });
 
 test.describe("Takosumi docs heading links", () => {
-  test("reaches a heading whose id has a voiced kana", async ({ page }) => {
-    await page.goto("/docs/self-host/bun-postgres#ローカルで安全に起動して確認する");
+  test("reaches a heading by fragment link", async ({ page }) => {
+    await page.goto("/docs/self-host/bun-postgres#local-loopback-check");
     await expect(page.locator("#VPContent main")).toBeVisible();
 
     // :target is the browser's own match of the URL fragment to an element id.
-    await expect(page.locator("h2:target")).toContainText("ローカルで安全に起動して確認する");
+    await expect(page.locator("h2:target")).toContainText("Local loopback check");
   });
 });
 
@@ -166,11 +166,13 @@ test.describe("Takosumi docs at desktop width", () => {
 });
 
 test.describe("Takosumi docs for keyboard and screen-reader users", () => {
-  test("names the page chrome in Japanese and keeps sidebar headers honest", async ({ page }) => {
+  test("names the page chrome in English and keeps sidebar headers honest", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto("/docs/getting-started/quickstart");
-    await expect(page.locator(".VPSkipLink")).toHaveText("本文へ移動");
-    await expect(page.locator("#sidebar-aria-label")).toHaveText("サイドバー");
+    await expect(page.locator("html")).toHaveAttribute("lang", /^en/u);
+    await expect(page.locator(".VPSkipLink")).toHaveText("Skip to content");
+    await expect(page.locator("#sidebar-aria-label")).toHaveText("Sidebar Navigation");
+    await expect(page.locator(".VPNavBarHamburger")).toHaveAttribute("aria-label", "mobile navigation");
 
     const sidebar = await page.evaluate(() => {
       const headers = [...document.querySelectorAll(".VPSidebarItem > .item")];
@@ -210,22 +212,5 @@ test.describe("Takosumi docs for keyboard and screen-reader users", () => {
     await expect(toggle).not.toHaveAttribute("aria-expanded", before ?? "");
     await page.keyboard.press(" ");
     await expect(toggle).toHaveAttribute("aria-expanded", before ?? "");
-  });
-
-  test("restores the English names after switching from Japanese", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto("/docs/getting-started/quickstart");
-    await expect(page.locator("#sidebar-aria-label")).toHaveText("サイドバー");
-
-    // Follow an in-app link to the English page, as the language menu does.
-    await page.evaluate(() => {
-      const link = [...document.querySelectorAll<HTMLAnchorElement>("a")].find((a) =>
-        /\/docs\/en\/getting-started\/quickstart/u.test(a.getAttribute("href") ?? ""),
-      );
-      link?.click();
-    });
-    await expect(page.locator("html")).toHaveAttribute("lang", /^en/u);
-    await expect(page.locator("#sidebar-aria-label")).toHaveText("Sidebar Navigation");
-    await expect(page.locator(".VPNavBarHamburger")).toHaveAttribute("aria-label", "mobile navigation");
   });
 });

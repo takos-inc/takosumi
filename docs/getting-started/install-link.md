@@ -1,182 +1,191 @@
-# 追加リンクを配る
+# Share an install link
 
-README やウェブサイトにインストールリンクを置くと、読んだ人は取得元が入ったアプリの
-インストール画面を開けます。リンクは入力を埋めるだけで、**開いただけでは何も作られません。**
-利用者が **設定を確認** を押すと Git のバージョンを読み、バージョンと構成を表示します。
-必要な接続・入力と料金を確認し、**インストール** を押すと適用します。
-接続先、アプリ名と任意設定は **構成**、作成するものの一覧は **リソースの詳細** から確認できます。
+Put an install link in a README or on a website, and readers can open the app install screen with
+the source already filled in. The link only fills in the form. **Opening it creates nothing.**
+Pressing **Review settings** reads the Git version and shows the version and configuration. The person checks
+required connections, inputs and the cost, then chooses **Install** to apply the changes.
+Open **Configuration** for connections, the app name and optional settings; the resource list is under **Resource details**.
 
-リポジトリは先に[追加できるリポジトリを用意する](./prepare-repository.md)の形にしておきます。
+Get the repository into the shape described in
+[Prepare a repository](./prepare-repository.md) first.
 
-## リンクの形
+## The link
 
 ```text
-https://<Takosumi の origin>/install?git=<Git の URL>&ref=<ブランチ・タグ・commit>&path=<module のフォルダ>
+https://<Takosumi origin>/install?git=<Git URL>&ref=<branch, tag, or commit>&path=<module folder>
 ```
 
-`<Takosumi の origin>` は、追加してもらう先の Takosumi の dashboard の origin（`https://` から
-ホスト名までの部分）です。公式の hosted service では `https://app.takosumi.com`、自分で運用している
-Takosumi ではその origin です。
+`<Takosumi origin>` is the dashboard origin (the part from `https://` to the host name) of the
+Takosumi people will add to. For the official hosted service it is `https://app.takosumi.com`.
+For a Takosumi you run yourself, it is your origin.
 
-README に置くときは、Markdown のリンクにします。
+In a README, make it a Markdown link:
 
 ```markdown
-[Takosumi でインストール](https://takosumi.example.com/install?git=https://github.com/acme/notes.git&ref=v1.2.0&path=deploy/opentofu)
+[Install with Takosumi](https://takosumi.example.com/install?git=https://github.com/acme/notes.git&ref=v1.2.0&path=deploy/opentofu)
 ```
 
-origin、リポジトリ、版、フォルダは自分のものに置き換えます。
+Replace the origin, repository, version, and folder with your own.
 
-値に `&`、`+`、`#`、`%`、空白が入るときは、その値を URL エンコードします。たとえば `+` は
-`%2B` と書きます。`+` をそのまま書くと空白として読まれます。
+URL-encode a value that contains `&`, `+`, `#`, `%`, or a space. For example, write `+` as
+`%2B`. A bare `+` is read as a space.
 
-## パラメータ
+## Parameters
 
-| パラメータ | 意味 |
+| Parameter | Meaning |
 | --- | --- |
-| `git` | module（OpenTofu の設定を置いたフォルダ）がある Git リポジトリの URL。`https://` で始まり、ユーザー名、パスワード、`?` 以降の query、`#` 以降の fragment を含まないもの |
-| `ref` | インストールする版。ブランチ、タグ、commit のどれか。省略すると既定のブランチ |
-| `path` | インストールする module のフォルダ。省略すると Takosumi が調べて決めます |
-| `sourcePath` | Takosumi が取得して調べる、リポジトリの中のフォルダ。省略するとリポジトリ全体（`.`） |
-| `name` | アプリ名。省略すると Git URL から小文字・数字・ハイフンの名前を提案します |
-| `source` | `git`、`ref`、`path` を 1 つにまとめた形（下の「1 つにまとめた形」） |
-| `product`、`return_uri` | インストールのあと、自分のアプリへ戻すときに組で使います（[App Handoff](../reference/app-handoff.md)） |
+| `git` | URL of the Git repository that holds the module (the folder with your OpenTofu configuration). It starts with `https://` and has no user name, password, `?` query, or `#` fragment |
+| `ref` | The version to install: a branch, tag, or commit. Without it, the default branch |
+| `path` | The folder of the module to install. Without it, Takosumi checks the repository and decides |
+| `sourcePath` | The folder inside the repository that Takosumi fetches and checks. Without it, the whole repository (`.`) |
+| `name` | App name. Without it, Takosumi proposes a lowercase name from the Git URL |
+| `source` | `git`, `ref`, and `path` packed into one value (see "Packed form" below) |
+| `product`, `return_uri` | Used as a pair to return to your own app after installation ([App Handoff](../reference/app-handoff.md)) |
 
-`git` か `source` のどちらか 1 つを必ず付けます。ほかは任意です。module の変数の値は
-リンクでは渡せません。インストール画面の **設定** で入力します。
+Every link needs exactly one of `git` or `source`. The rest are optional. Module variable values
+cannot travel in the link. The person enters them in **Settings** on the install screen.
 
-`name` は任意です。入力した名前はアプリ名として整えられます。名前を省略した場合は Git URL から
-名前が提案され、インストール画面で必要に応じて変更できます。
+`name` is optional. Supplied text is normalized as an app name. If it is omitted, Takosumi proposes a
+name from the Git URL. The person can edit the app name on the install screen.
 
-### 版の選び方
+### Choosing the version
 
-インストールするとき、Takosumi は `ref` をその時点の commit に固定します。そのあとの動きは `ref` の
-種類で変わります。
+When the app is installed, Takosumi pins `ref` to the commit it points to at that moment. What
+happens after that depends on the kind of `ref`:
 
-- **ブランチ**（`main` など）: インストールしたアプリはそのブランチを追跡します。新しい commit が
-  入ると **更新があります** になります。
-- **タグか commit**（`v1.2.0` など）: その版のままです。新しい版へは、インストールした人が
-  **バージョンを指定** で切り替えます（[新しい版に更新する](./after-adding.md#新しい版に更新する)）。
-  ただし、タグを別の commit に付け直すと、ブランチと同じように **更新があります** になります。
+- **A branch** (such as `main`): the app tracks that branch. When a new commit arrives, it
+  shows **Update available**.
+- **A tag or commit** (such as `v1.2.0`): the app stays on that version. The person who installed
+  it moves to a newer one with **Choose a version**
+  ([Update to a new version](./after-adding.md#update-to-a-new-version)). If you move the tag to
+  another commit, though, the app shows **Update available**, as it would for a branch.
 
-### `path` と `sourcePath`
+### `path` and `sourcePath`
 
-`path` は **`sourcePath` からの相対パス**です。リポジトリの最上位からではありません。
+`path` is **relative to `sourcePath`**, not to the top of the repository.
 
-| module の場所 | 書き方 |
+| Where the module is | What to write |
 | --- | --- |
-| リポジトリの `deploy/opentofu` | `path=deploy/opentofu` |
-| リポジトリの `infra/deploy/opentofu` で、`infra` の中だけを調べさせる | `sourcePath=infra&path=deploy/opentofu` |
-| リポジトリの最上位 | `path=.` |
+| `deploy/opentofu` in the repository | `path=deploy/opentofu` |
+| `infra/deploy/opentofu`, checking only inside `infra` | `sourcePath=infra&path=deploy/opentofu` |
+| The top of the repository | `path=.` |
 
-`sourcePath` は、テスト用や例の module が同じリポジトリにあって、調べる範囲を本体の module に
-絞りたいときに使います（[追加できなくなるもの](./prepare-repository.md#追加できなくなるもの)）。
+Use `sourcePath` when test or example modules live in the same repository and you want to
+narrow what is checked to the main module
+([What stops a module from being added](./prepare-repository.md#what-stops-a-module-from-being-added)).
 
-フォルダは `deploy/opentofu` のように書きます。`/` や `./` で始まるもの、`/` で終わるもの、
-空の区切り（`a//b`）、`.` や `..` の区切り、`\`、ドライブ名（`C:`）を含むもの、1,024 文字を
-超えるものは使えません。
+Write folders like `deploy/opentofu`. A folder cannot start with `/` or `./`, end with `/`,
+contain an empty part (`a//b`), a `.` or `..` part, `\`, or a drive name (`C:`), or be longer than
+1,024 characters.
 
-Takosumi は、利用者が **設定を確認** を押したあとにリポジトリを調べ、`path` をその結果と照らし
-合わせます。
+After the person presses **Review settings**, Takosumi checks the repository and compares `path` with
+what it found:
 
-- scan で `path` を確認できたとき: その module を使います。ほかに module があっても、選択画面は挟みません。
-- scan で `path` を確認できず、候補の module があるとき: **構成を選択** が開き、scan 済みの
-  module から選べます。
-- インストールできる module を特定できないとき: 「この版から、インストールできるモジュールを
-  特定できませんでした。」と表示されます。
+- The scan confirms `path`: Takosumi uses that module without a selection screen, even if other modules exist.
+- If the scan cannot confirm `path` but finds installable modules, **Choose a configuration** opens so
+  the person can choose one of the scanned modules.
+- No installable module can be identified: the screen says "No installable module could be
+  identified in this version."
 
-### 1 つにまとめた形
+### Packed form
 
-`source` には、OpenTofu の module の住所と同じ形で書きます。
+`source` takes the same shape as an OpenTofu module address:
 
 ```text
 https://takosumi.example.com/install?source=git::https://github.com/acme/notes.git//deploy/opentofu?ref=v1.2.0
 ```
 
-`//` の後ろが module のフォルダ、`?` の後ろが版です。どちらも省けます。`?` の後ろには `ref`
-だけを書けます。`git` と一緒には使えません。`ref` と `path` は、`source` の中と外のどちらか
-一方に書きます。`sourcePath` は `source` と一緒に使えます。
+What follows `//` is the module folder, and what follows `?` is the version. Both are optional.
+Only `ref` can follow `?`. `source` cannot be used together with `git`. Give `ref` and `path`
+either inside `source` or outside it, not both. `sourcePath` can be used with `source`.
 
-## 開いた人の Takosumi で開くリンク
+## A link that opens the visitor's own Takosumi
 
-追加してもらう Takosumi の origin が決まっているなら、上の origin つきのリンクを使います。
-どの Takosumi を使う人にも配りたいときは、origin を決めずに、リンクを開いた人が使っている
-Takosumi で開くリンクにできます。`https://<Takosumi の origin>/install` の代わりに
-`web+takosumi:install` を使います。パラメータと規則は同じで、読めないときに開く画面だけが
-違います（下の「リンクが使われないとき」）。
+If you know which Takosumi people will add to, use the link with an origin above. If you want one
+link for people on any Takosumi, leave the origin out so it opens in whichever Takosumi the person
+uses. Use `web+takosumi:install` instead of `https://<Takosumi origin>/install`. The parameters
+and rules are the same; only the screen for a link that cannot be read differs (see "When a link
+is not used" below).
 
 ```text
 web+takosumi:install?git=https://github.com/acme/notes.git&ref=v1.2.0&path=deploy/opentofu
 ```
 
-このリンクが開くのは、開いた人がブラウザに登録した Takosumi です。登録は、その Takosumi の
-dashboard の **アカウント** にある **ストアのインストールリンク** で **この端末を登録** を押し、
-ブラウザの確認に応じます。
+This link opens the Takosumi that the person registered in their browser. They register it in
+that Takosumi's dashboard: under **Account**, in **Store install links**, press **Register
+this device** and accept the browser's prompt.
 
-- 登録していないブラウザでは、このリンクは開けません。
-- 登録に対応していないブラウザでは、**アカウント** に「このブラウザはこの機能に未対応です。」と
-  表示されます。
-- GitHub の README のように、`https:` などの決まった形以外のリンクを取り除く表示先では、
-  リンクとして働かないことがあります。
+- In a browser that has not registered, this link does not open.
+- In a browser that cannot register, **Account** says "This browser doesn’t support this."
+- Places that remove links other than a few fixed kinds such as `https:`, like a GitHub README,
+  may not keep it working as a link.
 
-README には、origin つきのリンクと並べて置くと、どちらの人も開けます。
+In a README, put it next to the link with an origin, so everyone can open one of them.
 
-## リンクが使われないとき
+## When a link is not used
 
-`git` か `source` がある追加リンクが次のどれかに当たりストアの一覧へ戻ると、リンクの値はどれも使われず、
-インストールリンクが正しくないという案内が表示されます。配布元にリンクを確認するか、Git URLからインストールしてください。
+If an install link with `git` or `source` matches any of the following and returns to the
+store list, none of its values are used and a message explains that the link is invalid.
+Check the link with its publisher, or install the app using its Git URL.
 
-- 上の表にないパラメータがある。`utm_source` のような計測用のものや、変数の値を渡そうとする
-  `var.<変数名>` も含みます
-- 同じパラメータが 2 回ある
-- `git` と `source` の両方がある
-- `source` が `git::` で始まらない、`?` の後ろに `ref` 以外がある、`//` の後ろのフォルダが
-  上の規則に合わない
-- `ref` か `path` を、`source` の中と外の両方に書いている
-- 値が空（`ref=` など）か、値の前後に空白がある
-- `git` の URL が `https://` で始まらない、ユーザー名やパスワードを含む、`?` 以降の query か
-  `#` 以降の fragment を含む
-- `path` や `sourcePath` の書き方が上の規則に合わない
-- `name` が 96 文字を超える、`ref` が 512 文字を超える
-- `product` と `return_uri` の片方だけがある、または
-  [App Handoff](../reference/app-handoff.md#product-key-と-return-uri-の規則) の規則に合わない
+- A parameter that is not in the table above. This includes tracking parameters such as
+  `utm_source` and attempts to pass variable values such as `var.<name>`
+- The same parameter twice
+- Both `git` and `source`
+- A `source` that does not start with `git::`, has something other than `ref` after `?`, or has a
+  folder after `//` that breaks the rules above
+- `ref` or `path` given both inside and outside `source`
+- An empty value (such as `ref=`), or a value with spaces before or after it
+- A `git` URL that does not start with `https://`, contains a user name or password, or has a
+  `?` query or `#` fragment
+- A `path` or `sourcePath` that breaks the rules above
+- A `name` longer than 96 characters or a `ref` longer than 512 characters
+- Only one of `product` and `return_uri`, or values that break the
+  [App Handoff](../reference/app-handoff.md#product-key-and-return-uri-rules) rules
 
-`git` も `source` も無いリンクは、取得元を入れた追加画面ではなく、ストアの一覧を開きます。
+A link with neither `git` nor `source` opens the store list instead of a filled-in add
+screen.
 
-`web+takosumi:install` のリンクでは、規則に合わない場合のうち次のものだけが、`/install` と同じく
-ストアの一覧で不正な追加リンクの案内を表示します。それ以外（知らないパラメータ、空の値、`path` の書き方など）では、
-リンクの値を引き継がないストアの一覧が開き、追加リンクの案内は表示されません。デコードした長さが 4,096 文字を超えるリンクも同じです。
+For a `web+takosumi:install` link, only the following cases show the invalid-link message
+on the store list, as `/install` does. Every other failure of a `web+takosumi:install` link
+(an unknown parameter, an empty value, a broken `path`, and so on) opens the store list
+without carrying the link values or showing that message. A link longer than 4,096 characters
+once decoded behaves the same way.
 
-- `git` の URL の条件（`https://`、ユーザー名やパスワード、query、fragment）に合わない
-- `source` の中身が規則に合わない
-- `ref` か `path` を、`source` の中と外の両方に書いている
-- `name` が 96 文字を超える、`ref` が 512 文字を超える
+- The `git` URL breaks its conditions (`https://`, no user name or password, no query or
+  fragment)
+- The contents of `source` break its rules
+- `ref` or `path` is given both inside and outside `source`
+- `name` is longer than 96 characters, or `ref` is longer than 512 characters
 
-## 配る前に確かめる
+## Check before you share
 
-自分でリンクを開き、**このアプリについて** を開き、**取得元とバージョン** に、意図したリポジトリが表示されることを
-確かめます。`ref` を指定したリンクでは、そのバージョンも確かめます。**設定を確認** を押して、
-必要な接続・設定と作られるものを確認します。
-フォルダは、リンクの `path` が上の `sourcePath` の規則に合っているか確かめます。
-ストアの一覧へ戻り、不正な追加リンクの案内が表示されたら、上の規則を確認してください。
-最初の画面は[クイックスタート](./quickstart.md#_6-サンプルを追加する)の画面と同じです。
+Open the link yourself. On the app page, open **About this app**; **Source and version** should show the intended repository.
+If the link specifies `ref`, check that version too. Choose **Review settings** to check the required connections,
+settings, and planned changes.
+Check the link's `path` against the `sourcePath` rules above.
+If the store list opens with an invalid-link message, check the rules above.
+The first screen is the same one shown in the
+[Quickstart](./quickstart.md#_6-add-the-example).
 
-## 開いた人に見えるもの
+## What the person opening it sees
 
-1. サインインしていない人には、サインインの画面にインストールするアプリの案内が表示されます。
-   サインインするとインストール画面に戻ります。
-2. アプリ名と説明、短いバージョン選択が表示されます。取得元と固定された版は **このアプリについて** から確認できます。
-3. **設定を確認** を押すと、Takosumi は `ref` を commit に固定してリポジトリを調べます。
-   バージョンと構成、必要な接続・設定と料金を確認してから
-   **インストール** を押します。
-   ストアから Git URL を手入力する場合は、**Gitからインストール** を選び、URL を入力して
-   **続ける** を押します。すでにあるアプリには **開く** と **もう1つ設定する** も表示されます。
+1. Someone who is not signed in sees the sign-in screen with context for the app they are installing.
+   After signing in, they return to the install screen.
+2. The app page shows its name, description and a compact version choice. **About this app** contains the repository and pinned version.
+3. Pressing **Review settings** pins `ref` to a commit and checks the repository. The person checks the
+   version, configuration, required connections and settings, and cost, then chooses
+   **Install** to apply them. To enter a Git URL manually, choose **Install from Git** in the Store, enter the URL,
+   then choose **Continue**. An existing app
+   also offers **Open** and **Set up another app**.
 
-リンクの値はブラウザの履歴やログに残ります。リンクに秘密を入れないでください。
+Link values end up in browser history and logs. Keep secrets out of the link.
 
-## 関連
+## Related
 
-- [追加できるリポジトリを用意する](./prepare-repository.md)
-- [ホームにアプリを出す](./home-launcher.md)
-- [インストールしたアプリの更新・戻す・削除](./after-adding.md)
-- [Source と Capsule](../concepts/sources.md)
-- [App Handoff](../reference/app-handoff.md) — インストールのあと自分のアプリへ戻す、`web+takosumi:` の詳しい規則
+- [Prepare a repository](./prepare-repository.md)
+- [Show your app on the home screen](./home-launcher.md)
+- [Update, restore, or delete an app](./after-adding.md)
+- [Sources and Capsules](../concepts/sources.md)
+- [App Handoff](../reference/app-handoff.md): return to your own app after installation, and the
+  detailed `web+takosumi:` rules

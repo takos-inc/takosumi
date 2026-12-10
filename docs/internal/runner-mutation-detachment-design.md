@@ -1,70 +1,68 @@
-# Runner mutation の切り離し (第 2 段の設計メモ)
+# Runner Mutation Detachment (Phase 2 Design Memo)
 
-Status: 設計メモのみ。実装していない。live 環境での確認が前提で、
-[Core Spec](./core-spec.md) の at-most-once mutation 契約を上書きしない。
+Status: design memo only (not implemented). Live staging verification is
+required before implementation, and this memo does not override the
+at-most-once mutation contract in [Core Spec](./core-spec.md).
 
-## 背景
+## Background
 
-第 1 段 ([runtime lifecycle §4](./runtime-lifecycle.md)) で、Cloudflare
-composition の Plan / Apply は alarm の wall より前に runner 自身の期限で止まる
-ようになった。期限で止まった Apply は部分 state と completion receipt を残し、
-takeover はそれを採用できる。
+In phase 1 ([runtime lifecycle section 4](./runtime-lifecycle.md)), Plan and
+Apply runs in the Cloudflare composition stop on their own runner deadline
+before hitting the Durable Object alarm wall. An Apply stopped by deadline
+writes partial state and a completion receipt so takeover can adopt it.
 
-残っているのは、期限以外の理由で caller がいなくなる場合である。lease の更新失敗、
-isolate の再起動、alarm の想定外の停止などで caller の request が取り消されると、
-runner Durable Object から container への request も同じ `request.signal` で
-取り消される (`worker/src/durable/OpenTofuRunnerObject.ts` の
-`dispatchRequest`)。container は tofu を SIGKILL し、部分 state は container の
-一時ディスクと一緒に消える。completion receipt が無いので、takeover は
-`runner_mutation_indeterminate` としか答えられない。
+The remaining gap is caller disappearance for non-deadline reasons (lease
+renewal failure, isolate restart, or unexpected alarm stop). When the caller's
+request aborts, the runner Durable Object cancels the container request through
+the same `request.signal` (`dispatchRequest` in
+`worker/src/durable/OpenTofuRunnerObject.ts`). The container SIGKILLs `tofu`,
+partial state disappears with the ephemeral container disk, and without a
+completion receipt takeover can only report `runner_mutation_indeterminate`.
 
-第 2 段の目的は、caller がいなくなっても mutation の結果 (少なくとも部分 state) を
-失わないことである。provider の再実行は今と同じく許さない。
+Phase 2 aims to preserve at least partial state when the caller disconnects,
+while still forbidding duplicate provider execution.
 
-## 設計案
+## Proposed design
 
-1. **container への request を caller から切り離す。** Apply / Destroy の
-   container request には caller の `request.signal` ではなく、runner Durable
-   Object 自身が持つ AbortController の signal を渡す。Plan と読み取り専用の
-   作業は今の挙動のままにする。
-2. **caller がいなくなったら、止めてから集める。** caller の `request.signal` の
-   abort を受けた Durable Object は、container に graceful stop を依頼する
-   (新しい private endpoint、例: `POST /runs/:id/interrupt` で tofu に SIGINT)。
-   猶予の後も終わらなければ SIGKILL する。その後、container に残った state を
-   今と同じ経路で R2 に保存し、`providerExecutionFailed` の completion receipt を
-   記録する。「lease を失った executor は外部作業を止める」という不変条件
-   (`run_engine.ts` の `#withRunRenewal`) は、止める点では守ったまま、state だけを
-   残すことになる。
-3. **実行中の再送には「まだ終わっていない」と答える。** 記録が `dispatched` で、
-   同じ isolate に切り離された mutation が生きている間の再送には、indeterminate
-   ではなく retryable な型付きの「進行中」を返す。Core の takeover と run owner は
-   それを poll の対象として扱う (`PollSchedule` の範囲内)。完了後の再送は今と
-   同じく receipt を採用する。
-4. **credential と lease は延長しない。** caller がいなくなった後は、誰も
-   renewable credential を更新しない。止めてから集めるまでを猶予と state の保存
-   (目安 1〜2 分) に収め、capsule lease の TTL (15 分) より十分短く保つ。
-   後継の owner は採用しかできず、同じ Capsule の別 mutation は lease が切れる
-   まで始まらない。
+1. **Decouple container requests from the caller signal.** Pass an
+   `AbortController` owned by the runner Durable Object instead of
+   `request.signal` for Apply and Destroy requests. Keep current behavior for
+   Plan and read-only operations.
+2. **Stop gracefully, then collect state on caller disconnect.** On caller
+   `request.signal` abort, ask the container to stop gracefully (for example via
+   a private `POST /runs/:id/interrupt` endpoint sending SIGINT to `tofu`,
+   falling back to SIGKILL after a grace period). Persist any partial state to
+   R2 through the existing path and record a `providerExecutionFailed`
+   completion receipt. This preserves the lease invariant (`#withRunRenewal` in
+   `run_engine.ts`: an executor that loses its lease stops external work) while
+   retaining state.
+3. **Report in-progress on duplicate dispatch.** While the record is
+   `dispatched` and the detached mutation is still alive in the same isolate,
+   return a retryable typed "in progress" response instead of indeterminate.
+   Core takeover and the run owner poll it within `PollSchedule`. After
+   completion, duplicate dispatches adopt the receipt as today.
+4. **Do not extend credentials or leases.** Once the caller is gone, stop
+   renewing credentials. Keep graceful stop and state persistence within 1 to 2
+   minutes, well under the 15-minute Capsule lease TTL, so a successor owner can
+   only adopt the receipt and cannot start another mutation on the same Capsule
+   until the lease expires.
 
-## 実装前に staging で確かめること
+## Staging checks required before implementation
 
-- caller の request が取り消された後も、Durable Object が container への fetch を
-  待ち続け、storage と R2 に書けるか。Cloudflare の文書は「request、RPC、
-  pending I/O がある間は active」とだけ書いており、取り消された handler の扱いは
-  明記していない。
-- `@cloudflare/containers` の activity 判定 (`sleepAfter`) が、caller の無い
-  container fetch の間も container を止めないか。止めるなら、切り離した mutation
-  の間は activity を更新し続ける必要がある。
-- mutation の途中で Durable Object の isolate が再起動した場合の挙動。この場合は
-  誰も state を集められないので、今と同じ indeterminate が残る。container 側が
-  直接 R2 に書く案は、container に R2 の credential を渡すことになるので採らない。
+- Confirm whether a Durable Object continues awaiting an in-flight container
+  fetch and writing to DO storage and R2 after the incoming request aborts.
+- Confirm whether `@cloudflare/containers` `sleepAfter` keeps the container
+  alive during a detached mutation fetch, or whether activity heartbeats are
+  needed.
+- Isolate restarts mid-mutation still lose state and remain indeterminate;
+  writing directly to R2 from the container is rejected because it would expose
+  R2 credentials to the container.
 
-## リスク
+## Risks
 
-- 止めずに最後まで走らせる案は採らない。後継の owner と並んで provider を操作する
-  executor が生まれ、lease の不変条件が崩れるため。
-- 「進行中」の応答を足すと、Core と run owner に新しい待ち状態が増える。
-  `RetrySchedule` / `PollSchedule` の上限の中に収め、無期限の待ちを作らない。
-- 第 2 段は暫定策で、長い実行を alarm から出す本来の設計は architecture audit
-  A-01 (Workflow かステップ台帳、alarm は短い tick だけ) である。第 2 段を入れる
-  場合も、A-01 で置き換えられる形に留める。
+- Never let a mutation run to completion without stopping after lease loss; a
+  successor owner could otherwise mutate the same provider concurrently.
+- Bound any new "in progress" polling strictly inside `RetrySchedule` and
+  `PollSchedule` so no unbounded wait loop is introduced.
+- Keep phase 2 replaceable by moving long executions out of Durable Object
+  alarms (Workflow or step ledger with short alarm ticks).

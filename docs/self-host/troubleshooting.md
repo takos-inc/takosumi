@@ -1,10 +1,10 @@
-# トラブルシューティング
+# Troubleshooting
 
-ローカル smoke-test project で起動しない場合は、初回起動と同じ shell で
-`local_compose` helper を使って状態と診断出力を確認します。ローカル確認の `local_project` と
-`local_dir` は、[ローカルで安全に起動して確認する](./bun-postgres.md#ローカルで安全に起動して確認する)
-で設定したものです。production では、初回起動時と同じ project と Docker Compose file 引数を helper に
-設定してください。
+If the local smoke-test project does not start, use the `local_compose` helper in the same
+shell as its startup. For the local check, `local_project` and `local_dir` are the ones
+you set in [Local loopback check](./bun-postgres.md#local-loopback-check).
+For production, configure the helper with the same project and Compose file arguments
+used when it was started.
 
 ```bash
 set -euo pipefail
@@ -15,52 +15,54 @@ local_compose logs --tail=100 postgres migrations accounts
 curl -i http://localhost:26401/healthz # loopback-only local test
 ```
 
-`migrations` が失敗していれば `accounts` は起動しません。migration error と適用済み状態を
-保全してから修復します。`accounts` の health check は PostgreSQL 接続も確認します。
-production Caddy 構成では `https://<公開hostname>/healthz` を確認します。
+When `migrations` fails, `accounts` will not start. Preserve the migration error and applied
+state before repairing. The Accounts health check also checks its PostgreSQL connection.
+With the production Caddy composition, check `https://<public-hostname>/healthz`.
 
-## Bun と PostgreSQL の起動時に出るログ
+## Startup logs on Bun and PostgreSQL
 
-`local_compose logs accounts`（production では同じ helper の `logs accounts`）を見ます。起動を
-止めた原因は、`"event":"server.fatal"` の行の `error.message` に出ます。
+Look at `local_compose logs accounts` (in production, `logs accounts` through the same helper).
+What stopped the startup appears in the `error.message` of the `"event":"server.fatal"` line.
 
-| ログに含まれる文字列 | 原因と直し方 |
+| Text in the log | Cause and fix |
 | --- | --- |
-| `secret-store encryption key missing` | `TAKOSUMI_SECRET_STORE_PASSPHRASE` が無い。`.env` に入れる。production 以外の環境ではメッセージが `TAKOSUMI_DEV_MODE=1` も挙げるが、手元の確認用なので本番では使わない |
-| `secret-store globalPassphrase is too short` | `TAKOSUMI_SECRET_STORE_PASSPHRASE` が 32 バイト未満。`openssl rand -hex 32` で作った値にする |
-| `refusing to boot an https issuer` | issuer が https なのに安定した署名鍵が無い。`TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK` と `TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET` を入れる |
-| `Stable OIDC signing requires TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET` | 署名鍵だけを入れ、`TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET` が無い |
-| `Invalid keyData` | `TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK` を鍵として読めない。`.env.example` の仮の値（`replace-with-private-d`）が残っていないか確かめ、生成した JWK に置き換える |
-| `TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS requires TAKOSUMI_ACCOUNTS_SUBJECT_SECRET` | 上流の ID プロバイダを設定したのに `TAKOSUMI_ACCOUNTS_SUBJECT_SECRET` が無い |
-| `clientSecretEnv references missing runtime secret` | 記述子の `clientSecretEnv` に書いた名前の secret がコンテナに届いていない。`docker-compose.override.yml` の `accounts.environment` で渡す |
-| `dashboard SPA build not found` | dashboard の build が無く、画面が出ない（起動は続く）。Docker Compose の image には入っている。手で起動する場合は `bun run build:dashboard` を実行するか、`index.html` のあるディレクトリを `TAKOSUMI_ACCOUNTS_STATIC_DIR` に設定する |
+| `secret-store encryption key missing` | `TAKOSUMI_SECRET_STORE_PASSPHRASE` is not set. Put it in `.env`. Outside production the message also suggests `TAKOSUMI_DEV_MODE=1`; that is for local checks only, so do not set it in production |
+| `secret-store globalPassphrase is too short` | `TAKOSUMI_SECRET_STORE_PASSPHRASE` is under 32 bytes. Use a value from `openssl rand -hex 32` |
+| `refusing to boot an https issuer` | The issuer is https but there is no stable signing key. Set `TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK` and `TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET` |
+| `Stable OIDC signing requires TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET` | The signing key is set but `TAKOSUMI_ACCOUNTS_OIDC_PAIRWISE_SUBJECT_SECRET` is not |
+| `Invalid keyData` | `TAKOSUMI_ACCOUNTS_ES256_PRIVATE_JWK` cannot be read as a key. Check that the `.env.example` placeholder (`replace-with-private-d`) is gone, and use a generated JWK |
+| `TAKOSUMI_ACCOUNTS_UPSTREAM_PROVIDERS requires TAKOSUMI_ACCOUNTS_SUBJECT_SECRET` | An upstream identity provider is configured without `TAKOSUMI_ACCOUNTS_SUBJECT_SECRET` |
+| `clientSecretEnv references missing runtime secret` | The secret named in the descriptor's `clientSecretEnv` does not reach the container. Pass it under `accounts.environment` in `docker-compose.override.yml` |
+| `dashboard SPA build not found` | There is no dashboard build, so no screens appear (startup continues). The Compose image includes it. When starting by hand, run `bun run build:dashboard` or set `TAKOSUMI_ACCOUNTS_STATIC_DIR` to a directory that contains `index.html` |
 
-https で開けない、証明書が出ないときは `logs caddy` を見ます。公開する hostname がこのホストを
-指し、80 番と 443 番に外から届く必要があります。`/readyz` が `503` で `internalApiSecret` を返すのは、
-[動いていることを確かめる](../concepts/self-host.md#動いていることを確かめる)のとおりです。
+If https does not open or no certificate is issued, look at `logs caddy`. The public hostname
+must point at this host, and ports 80 and 443 must be reachable from outside. A `/readyz` `503`
+with `internalApiSecret` is expected, as described in
+[Confirming it works](../concepts/self-host.md#confirming-it-works).
 
-Run の問題は dashboard または認可された `GET /api/v1/runs/:runId` で status/errorCode を確認し、
-`GET /api/v1/runs/:runId/logs` と events で止まった phase を特定します。
+For Run failures, inspect status/errorCode in the dashboard or authorized `GET /api/v1/runs/:runId`, then
+use logs/events to identify the failing phase.
 
-| 症状 | 確認するもの |
+| Symptom | Check |
 | --- | --- |
-| source の取得失敗 | Git URL/ref、SourceSnapshot、Git 接続 |
-| 承認待ち | 保存済み Plan の内容と承認者 |
-| queued のまま | 同じサービス（Capsule）で別の Run が実行中なら、終わるまで待ちます。dashboard の デプロイ履歴で確認します。Cloudflare では、同時に動かせる runner コンテナ（`wrangler.toml` の `max_instances`、雛形は 10）が埋まっていると空きを待ちます。15 分ほど待っても空かなければ待つのをやめ、`bunx wrangler tail` のログに `takosumi.run_owner.controller_poll_deadline_exceeded` を出します。その後も Run は queued のまま残り、下の定期的な修復処理（sweep）が拾います。自分の `wrangler.toml` に雛形の `RUNNER` binding があるかも確認します |
-| runner_capability_missing | Bun と PostgreSQL の標準の構成には runner がありません。plan と apply には runner を組み込んだ構成が要ります（[構成を選ぶ](../concepts/self-host.md#構成を選ぶ)） |
-| migration が失敗する | `local_compose logs migrations postgres`、DB 接続、適用済み migration を確認。down migration は実行しない |
-| `/healthz` が応答しない | `local_compose ps`、accounts logs、公開 port と bind を確認。local test は `localhost:26401` |
-| dashboard は表示されるが sign-in できない | issuer、origin、redirect URI、upstream `clientSecretEnv` の明示 mapping を確認 |
-| provider の認証拒否 | その phase に渡る ProviderConnection、recipe、権限、失効 |
-| Plan ログで provider の起動が `fork/exec ... permission denied` になる | runner の実行ユーザーにバイナリの実行権限があるか、provider の格納先が実行禁止（`noexec`）でマウントされていないかを確認 |
-| state・排他制御の印（fence）・実行記録（receipt）が食い違う | 保存済みの記録、fence、現在の state を照合。apply を繰り返さず、結果を判定できない変更は operator が調査 |
+| Source fetch fails | Git URL/ref, SourceSnapshot, Git connection |
+| Waiting for approval | Stored Plan contents and approver |
+| Stays queued | If another Run is in progress on the same service (Capsule), it waits for that Run to finish; check Deploy history in the dashboard. On Cloudflare, it also waits while every runner container slot is in use (`max_instances` in `wrangler.toml`, 10 in the template). If no slot frees within about 15 minutes, it stops waiting and logs `takosumi.run_owner.controller_poll_deadline_exceeded`, which `bunx wrangler tail` shows. The Run then stays queued until the periodic repair sweep described below picks it up. Also check that your `wrangler.toml` keeps the template's `RUNNER` binding |
+| runner_capability_missing | The standard Bun and PostgreSQL composition has no runner. Plan and apply need a composition with a runner (see [Choosing a shape](../concepts/self-host.md#choosing-a-shape)) |
+| Migration fails | Check `local_compose logs migrations postgres`, database connectivity, and applied migrations. Do not run a down migration. |
+| `/healthz` does not respond | Check `local_compose ps`, Accounts logs, published port, and bind address. The local test uses `localhost:26401`. |
+| Dashboard loads but sign-in fails | Check issuer, origin, redirect URI, and explicit mapping for upstream `clientSecretEnv`. |
+| Provider authentication rejected | Phase-specific ProviderConnection, recipe, permissions, expiry |
+| Plan log shows `fork/exec ... permission denied` when starting the provider | Check execute permissions for the runner user and whether the provider directory is on a `noexec` mount. |
+| State/fence/receipt mismatch | Retained evidence and current state; investigate indeterminate mutations before retry |
 
-Cloudflare の修復処理（定期的な sweep）は、止まったままの Run を拾い直し、その件数を
-`takosumi_run_repair_total{outcome="rescheduled"}` で示します。失敗件数は
-`scheduled.run_repair_failures` と
-`takosumi_run_repair_total{outcome="ordinary_failure"}` / `{outcome="retirement_failure"}` で示します。
-source poll、stale auto-plan、drift の警告は phase を示し、例外本文や認証情報を出しません。
+The Cloudflare repair sweep picks up stalled Runs again and counts them as
+`takosumi_run_repair_total{outcome="rescheduled"}`. Repair failures appear in
+`scheduled.run_repair_failures` and
+`takosumi_run_repair_total{outcome="ordinary_failure"}` / `{outcome="retirement_failure"}`.
+Source-poll, stale-auto-plan, and drift warnings identify the phase without exception text
+or credentials.
 
-新しい Plan で直せる validation error と、provider mutation の結果が不明な失敗を区別します。
-後者は新しい Plan を作るだけでは解決しません。[実行モデル](../concepts/run-model.md)と
-[状態と出力](../concepts/state-and-outputs.md)を参照してください。
+Distinguish validation failures resolved by a new Plan from an unknown provider-mutation
+outcome. A new Plan alone cannot resolve the latter. See the
+[Run model](../concepts/run-model.md) and [state and outputs](../concepts/state-and-outputs.md).

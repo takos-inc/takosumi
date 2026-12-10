@@ -16,7 +16,6 @@ export const GENERALIZATION_SCAN_ROOTS = [
   "core",
   "dashboard/src",
   "deploy",
-  "docs/en/reference",
   "docs/operations",
   "docs/reference",
   "fixtures",

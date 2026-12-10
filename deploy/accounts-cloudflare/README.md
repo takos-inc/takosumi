@@ -1,4 +1,4 @@
-# Takosumi Accounts — in-process source module
+# Takosumi Accounts: in-process source module
 
 The ordinary Accounts module is an in-process component. The only dedicated
 official entry in this directory is the guarded **staging rehearsal** Worker
@@ -49,12 +49,12 @@ Outputs are referenced only through explicit Interface input mappings.
 
 ## Files
 
-- `src/handler.ts` — env parsing, D1 store construction, and cached Accounts
+- `src/handler.ts`: env parsing, D1 store construction, and cached Accounts
   handler construction. Exports `createCloudflareWorker`, consumed in-process by
   the host worker.
-- `src/routes.ts` — `isAccountsApiPath` / `isWorkerLocalPath` / `ACCOUNTS_API_PREFIXES`
+- `src/routes.ts`: `isAccountsApiPath` / `isWorkerLocalPath` / `ACCOUNTS_API_PREFIXES`
   path classification (also mirrored by `deploy/node-postgres/src/static-assets.ts`).
-- `src/routes_test.ts`, `src/worker_test.ts` — coverage for the kept
+- `src/routes_test.ts`, `src/worker_test.ts`: coverage for the kept
   handler/routes logic (path classification, issuer policy, fail-closed, and
   IPv6/CGNAT handling).
 

@@ -1,8 +1,8 @@
-# API だけ動かす
+# Run only the API
 
-開発中に API を確かめるための、最小の起動手順です。必要なものは Bun と Git です。
-`DATABASE_URL` などのデータベース設定がなければ、データはメモリ上に置かれ、再起動すると
-消えます。dashboard と runner は起動しません。
+This is the smallest setup for checking the API during development. It needs Bun
+and Git. Without a database setting such as `DATABASE_URL`, data stays in memory
+and is lost on restart. The dashboard and runner do not start.
 
 ```bash
 git clone https://github.com/takos-inc/takosumi.git
@@ -15,14 +15,15 @@ PORT=8788 \
 bun core/index.ts
 ```
 
-別のターミナルから確認します。
+In another terminal:
 
 ```bash
 curl http://127.0.0.1:8788/api/v1/capabilities \
   -H "authorization: Bearer dev-token"
 ```
 
-JSON が返れば API は動いています。
+If it returns JSON, the API is running.
 
-dashboard、サインイン、runner まで含めて試すときは[クイックスタート](./quickstart.md)を、
-production で運用するときは[自分で動かす](../concepts/self-host.md)を参照してください。
+To try the dashboard, sign-in, and runner as well, follow the
+[Quickstart](./quickstart.md). To operate a production installation, see
+[Running it yourself](../concepts/self-host.md).

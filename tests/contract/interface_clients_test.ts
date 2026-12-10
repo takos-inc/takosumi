@@ -883,21 +883,18 @@ describe("parseTrustedNativeClients", () => {
 });
 
 describe("the app author guide", () => {
-  test("lists exactly the blocked schemes, in Japanese and English", async () => {
-    for (const [path, lead] of [
-      ["../../docs/getting-started/home-launcher.md", "`open` で使えない scheme:"],
-      ["../../docs/en/getting-started/home-launcher.md", "Schemes `open` cannot use:"],
-    ] as const) {
-      const text = await Bun.file(new URL(path, import.meta.url)).text();
-      const start = text.indexOf(lead);
-      expect(start, path).toBeGreaterThan(-1);
-      const paragraph = text.slice(start + lead.length).split("\n\n")[0] ?? "";
-      const listed = [...paragraph.matchAll(/`([a-z][a-z0-9+.-]*)`/gu)].map(
-        (match) => match[1],
-      );
-      expect(new Set(listed).size, path).toBe(listed.length);
-      expect(new Set(listed), path).toEqual(new Set(INTERFACE_CLIENT_BLOCKED_SCHEMES));
-    }
+  test("lists exactly the blocked schemes", async () => {
+    const path = "../../docs/getting-started/home-launcher.md";
+    const lead = "Schemes `open` cannot use:";
+    const text = await Bun.file(new URL(path, import.meta.url)).text();
+    const start = text.indexOf(lead);
+    expect(start, path).toBeGreaterThan(-1);
+    const paragraph = text.slice(start + lead.length).split("\n\n")[0] ?? "";
+    const listed = [...paragraph.matchAll(/`([a-z][a-z0-9+.-]*)`/gu)].map(
+      (match) => match[1],
+    );
+    expect(new Set(listed).size, path).toBe(listed.length);
+    expect(new Set(listed), path).toEqual(new Set(INTERFACE_CLIENT_BLOCKED_SCHEMES));
   });
 });
 

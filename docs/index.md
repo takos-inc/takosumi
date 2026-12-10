@@ -1,97 +1,61 @@
 # Takosumi
 
-Takosumi は、Git に置いた OpenTofu / Terraform のソフトウェアを、接続したクラウドへ
-アプリのように追加して使うための管理サーバーです。追加や更新の前に、
-作成・変更・削除されるリソースの数を確かめてからデプロイできます。
+Takosumi is an open-source server that installs and operates Git-hosted OpenTofu and Terraform software on the clouds you connect. Before anything is added or updated, you inspect the exact resources to be created, changed, and deleted.
 
-使う module と provider はそのままで、Takosumi 専用の設定言語はありません。
+Your modules and providers stay unchanged, with no Takosumi-specific configuration language.
 
-## できること
+## What you can do
 
-- **選んで追加する** — ストアのサービスや Git URL を選び、必要な接続と設定を入れて追加します。
-- **デプロイする前に確かめる** — 作成・変更・削除されるリソースの数を見てからデプロイします。
-  削除・置き換え・import を含む変更は、承認するまで進みません。
-- **鍵を module に書かない** — クラウドの API key や token は Takosumi に保存します。
-  値は読み戻せず、変更の確認やデプロイを実行している間だけ runner に渡ります。
-- **記録を残し、戻せる** — 誰がどの commit をデプロイし、何が変わったかを記録します。
-  デプロイごとの state を版として output とともに残し、以前の版の取得元に戻す変更も、
-  確認してからデプロイできます。
+- **Single-path install**: pick an app from the Store or enter a Git URL, connect a provider (Cloudflare, AWS, a Takoform Edge v1 host such as Takoserver, and others), review the plan, and apply in one flow.
+- **Check before deploying**: review the resource create, update, and delete counts before applying. Changes that delete, replace, or import resources wait for explicit approval.
+- **Keep keys out of modules**: cloud API tokens, OAuth grants, and Takoform Direct Login credentials are stored encrypted in Takosumi. Values cannot be read back and reach the runner only while a review or deploy executes.
+- **Keep a record you can restore**: Takosumi records which Git commit was deployed, by whom, and what changed. Each deploy stores a state version with its outputs, and rolling back produces a reviewable plan before applying.
 
-## 始め方
+## Getting started
 
-目的に合わせて入口を選びます。
+Pick the entry point that matches what you want to do.
 
-- **公式ホスティングで使う** — [app.takosumi.com](https://app.takosumi.com/)
-  にサインインし、**ストア** でアプリを選ぶか、**Gitからインストール** で Git URL を
-  入れて追加します。公式ホスティング（Takosumi hosted service）は正式提供前（Pre-GA）です。手順、
-  料金、提供状況、サポートは[公式ホスティングのドキュメント](https://app.takosumi.com/docs/)に
-  あります。
-- **手元で追加からデプロイまで試す** — [クイックスタート](./getting-started/quickstart.md)
-  に従い、Linux 上で Docker と Bun を使って dashboard、サインイン、データベース、runner を
-  起動します。ローカル証明書と DNS の設定に `sudo` を使います。サンプルは外部リソースを
-  作らないため、クラウドの認証情報は要りません。macOS では、[API だけ動かす](./getting-started/api-only.md)
-  で API を確かめられます。
-- **自分の環境で運用する** — [自分で動かす](./concepts/self-host.md)で構成を選びます。
-  Cloudflare の雛形は runner を含みますが、apply と destroy には release tool が作る digest が
-  要ります（[apply と destroy について](./self-host/cloudflare.md#apply-と-destroy-について)）。
-  Bun と PostgreSQL の雛形で plan と apply を
-  実行するには、runner を別に組み込みます。ソフトウェアの利用料はなく、置き場所とサービスが
-  作るリソースの料金がかかります（[費用](./concepts/self-host.md#費用)）。
-- **API だけ動かす** — 開発中の API 確認用に、[API だけ動かす](./getting-started/api-only.md)
-  の手順でメモリ上の API サーバーを起動します。
+- **Use the hosted service**: sign in at [app.takosumi.com](https://app.takosumi.com/) and choose an app in the **Store**, or enter a Git URL under **Install from Git**. The hosted service is available as a free-tier launch with no credit card required; see the [hosted service documentation](https://app.takosumi.com/docs/) for quotas, endpoints, and support.
+- **Try adding and deploying locally**: follow the [Quickstart](./getting-started/quickstart.md) to run the dashboard, sign-in, database, and runner on Linux with Docker and Bun. It uses `sudo` to configure a local certificate authority and DNS. The sample creates no external cloud resources, so no cloud credentials are required. On macOS, test the API with [Run only the API](./getting-started/api-only.md).
+- **Run it in your own environment**: choose a topology in [Running it yourself](./concepts/self-host.md). The Cloudflare template includes a runner, though apply and destroy require release-tool digests ([About apply and destroy](./self-host/cloudflare.md#about-apply-and-destroy)); the Bun + PostgreSQL template needs a separately composed runner for plan and apply. The software itself has no fee; you pay only for hosting and the resources your apps create ([Costs](./concepts/self-host.md#costs)).
+- **Run only the API**: for API development and testing, start an in-memory API server with [Run only the API](./getting-started/api-only.md).
 
-## 仕組み
+## How it works
 
-dashboard では、ストアで選んで入れるものも、ホームに並ぶ追加済みのものも **アプリ** と呼びます。
-ホームから画面を持つアプリを直接開け、アプリ名を押すと **バージョン**・**設定**・**履歴**・**アンインストール**
-をまとめたアプリのページが開きます。docs と API では、この 1 単位を **Capsule** と呼びます。
-Git URL・ref・module path と、変数・接続をまとめたものです（[用語集](./reference/glossary.md)）。
+In the dashboard, Store listings and installed items on Home are called **apps**. Apps with a UI open directly from Home, and selecting an app opens its management page (**Version**, **Settings**, **History**, and **Uninstall**). In the docs and API, each deployed unit is a **Capsule**: a Git URL, ref, and module path paired with its variables and provider connections ([Glossary](./reference/glossary.md)). Each change to a Capsule is recorded as two Runs: a plan (shown as Review) and an apply (shown as Apply). The apply Run is pinned to the reviewed plan Run (`planRunId`), so the changes you read are the changes that execute.
 
-Capsule への変更は、変更の確認（plan）と適用（apply）を別々の Run として記録します。
-適用の Run は確認した変更の Run に固定される（`planRunId`）ため、読んだ差分と実際に
-適用する差分が一致します。
+Adding or updating an app follows these steps:
 
-追加や更新は、次の順に進みます。
+1. Select a Store app or provide a Git URL and module path.
+2. Connect the required providers and fill in inputs.
+3. Plan the changes.
+4. Review the plan, and approve any destructive or policy-gated changes.
+5. Apply the reviewed plan.
+6. Persist the new state version, outputs, and audit history.
 
-1. Git URL と module を指定する
-2. 接続と入力を確認する
-3. plan で変更内容を作る
-4. 変更内容を確認する。削除・置き換え・import を含む場合は承認する
-5. 適用（apply）する
-6. state・output・履歴を保存する
+Takosumi does not ship a first-party Terraform/OpenTofu provider. Cloudflare, AWS, Takoform (`takos-inc/edge`, `takos-inc/takoform`), and others execute through their existing upstream providers.
 
-Takosumi は first-party Terraform/OpenTofu provider を同梱しません。Cloudflare、AWS
-などは、それぞれの既存 provider が操作します。
+## Related products
 
-## 関連する製品との役割分担
+- **Takosumi** (these docs): the open-source server for installing, updating, and managing Git-hosted OpenTofu modules like apps.
+- **Takosumi hosted service** ([hosted service docs](https://app.takosumi.com/docs/)): the official hosted service at `app.takosumi.com`.
+- **[Takoserver](https://takoserver.com/)**: an independent, self-hostable cloud control plane and Takoform Host. You can connect to it from Takosumi as an external provider, though Takosumi OSS does not require it.
+- **[Takoform](https://takoform.com/)**: the independent portable Host API, Form specification, and OpenTofu providers.
 
-- **Takosumi**（このドキュメント） — Git の OpenTofu module をアプリのように追加・更新・管理する OSS の管理サーバーです。
-- **Takosumi hosted service**（[公式ホスティングのドキュメント](https://app.takosumi.com/docs/)） — `app.takosumi.com` で提供する公式ホスティングです。
-- **[Takoserver](https://takoserver.com/)** — 自分で運用できる独立したクラウド制御基盤・Takoform Host です。Takosumi から外部 provider の接続先として使えますが、Takosumi OSS の必須要件ではありません。
-- **[Takoform](https://takoform.com/)** — クラウド間で移植しやすい Form 定義と Host API・OpenTofu provider の仕様です。
+See [Product boundaries](./concepts/boundaries.md) for the full ownership split.
 
-詳しい責任分界は[製品の境界](./concepts/boundaries.md)にまとめています。
+## Where to go next
 
-## 次に読むもの
+- [Update, restore, delete](./getting-started/after-adding.md): update an installed app, roll back to an earlier version, or uninstall it
+- [Prepare a repository](./getting-started/prepare-repository.md): make your own software installable from Takosumi
+- [Share an install link](./getting-started/install-link.md): link from your README straight to the install screen
+- [Show your app on the home screen](./getting-started/home-launcher.md): add a Home launcher tile for your web UI
+- [Concepts](./concepts/index.md): core terminology and the deployment lifecycle
+- [Sources and Capsules](./concepts/sources.md): pinning a Git ref to a commit
+- [Run model](./concepts/run-model.md): plan, approval, apply, and destroy
+- [Credentials](./concepts/credentials.md): passing provider connections safely to runs
+- [Interfaces](./concepts/interfaces.md): declaring endpoints and granting access
+- [Running it yourself](./concepts/self-host.md): operating a self-hosted installation
+- [Repository manifest](./reference/repository-manifest.md), [Store API](./reference/store-api.md), [API](./reference/api.md), [CLI](./reference/cli.md), and [Configuration](./reference/configuration.md) references
 
-- [更新・戻す・削除](./getting-started/after-adding.md) — 追加したサービスを新しい版にする、
-  前の版に戻す、削除する
-- [リポジトリを用意する](./getting-started/prepare-repository.md) — 自分のソフトウェアを
-  Takosumi から追加できる形にする
-- [追加リンクを配る](./getting-started/install-link.md) — README などから、取得元が入った
-  追加画面を開けるようにする
-- [ホームにアプリを出す](./getting-started/home-launcher.md) — 画面を持つソフトウェアを、
-  dashboard のホームのタイルから開けるようにする
-- [全体像](./concepts/index.md) — 最小限の用語と、デプロイが進む順序
-- [Source と Capsule](./concepts/sources.md) — Git の ref を commit に固定する方法
-- [実行モデル](./concepts/run-model.md) — plan、承認、apply、destroy
-- [認証情報](./concepts/credentials.md) — provider に接続を渡す方法
-- [Interface](./concepts/interfaces.md) — デプロイの接続方法と利用許可
-- [自分で動かす](./concepts/self-host.md) — production を運用するための構成
-- [Repository manifest](./reference/repository-manifest.md) /
-  [Store API](./reference/store-api.md) /
-  [API](./reference/api.md) / [CLI](./reference/cli.md) /
-  [設定](./reference/configuration.md)
-
-旧 Resource Shape / Form Host API の資料は [Resource の移行メモ](./concepts/resources.md)
-にまとめています。新しい authoring surface ではありません。
+The legacy Resource Shape / Form Host API is documented only in the [Resource migration note](./concepts/resources.md); it is not a current authoring surface.

@@ -1,20 +1,18 @@
 # Operations: On-call and SEV Policy
 
-> このページでわかること: Takosumi operated environments の on-call
-> rotation、SEV 分類、paging path、escalation matrix、staging SEV-1
-> simulation の実施基準。
+> Scope: on-call rotation, SEV classification, paging paths, escalation matrix,
+> and staging SEV-1 simulation criteria for Takosumi operated environments.
 
-この runbook は operator が構成した Takosumi platform の汎用運用の正本 (正とする情報) です。
-対象は accounts plane、control plane、dashboard SPA、Run queue、coordination、
-runner 実行基盤、operator が選択した database / object storage です。公式 hosted
-deployment 固有の topology、provider、official SLA/support は host extension の
-readiness contribution と runbook が所有します。
-Takos product runtime / installable app runtime の incident は各 product docs が
-所有します。
+This runbook is the generic on-call baseline for operator-managed Takosumi
+deployments covering the accounts plane, control plane, dashboard SPA, Run
+queue, coordination, runner substrate, and chosen database/object storage.
+Official hosted topology, providers, and SLA/support belong to the hosted
+operator's readiness contributions and runbooks. Incidents for Takos or
+installable app runtimes live in their owning repositories.
 
 ## Scope
 
-対象:
+Covered components:
 
 - login / session / OIDC issuer
 - Workspace / Project / Capsule / Source / ProviderConnection / CredentialRecipe /

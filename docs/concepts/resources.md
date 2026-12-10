@@ -1,40 +1,43 @@
 # Resource migration internals
 
-> このページは supported product の使い方ではありません。Takosumi OSS は現在、Git
-> の OpenTofu / Terraform module を実行する 1 つの Stack flow を提供します。
-> Resource Shape、Form Host、TargetPool、SpacePolicy の schema と保存行は migration data
-> として保持します。旧 `/v1` HTTP と CLI surface は廃止済みで、常に `404` です。
+> This page is not a supported product guide. Takosumi OSS currently exposes
+> one Git-based OpenTofu/Terraform Stack flow. Resource Shape, Form Host,
+> TargetPool, and SpacePolicy schemas and retained rows are migration data only;
+> their former `/v1` HTTP and CLI surfaces are retired.
 
-## 現在の authority
+## Current authority
 
-Takoform は `registry.opentofu.org/takos-inc/edge` および `registry.opentofu.org/takos-inc/takoform` から使う通常の OpenTofu
-provider です。Form の定義、package、provider、conformance、および Form を保存して
-実体化する Host は Takoform または Takosumi hosted service など外部の project/operator が所有
-します。Takosumi OSS は Form Host を自動で提供せず、TargetPool や SpacePolicy を
-利用者向け authoring surface として公開しません。
+Takoform is an ordinary OpenTofu provider set installed from
+`registry.opentofu.org/takos-inc/edge` and `registry.opentofu.org/takos-inc/takoform`. Form definitions, packages,
+provider releases, conformance, and any Host that stores and realizes Forms are
+owned by Takoform or an external project/operator such as the Takosumi hosted service.
+Takosumi OSS does not automatically provide a Form Host or expose TargetPool
+and SpacePolicy as a user authoring surface.
 
-通常の利用者は、Git module に必要な provider と `ProviderConnection` /
-`ProviderBinding` を設定し、plan を確認してから Run を apply します。デプロイした
-module の接続方法は `Interface`、利用許可は `InterfaceBinding` が表します。
+Normal users configure the providers required by a Git module and its
+`ProviderConnection` / `ProviderBinding`, review a plan, and apply a Run.
+Deployments describe connection methods with `Interface` and grant use through
+`InterfaceBinding`.
 
-## 残るものの扱い
+## How retained pieces are treated
 
-既存の Resource 行、state、event、schema、migration は削除せず、読み取りや安全な
-移行に必要な範囲で保持します。次のような旧 API/CLI 文書は wire と保存データを調査
-するための内部資料で、今から新しい利用者が作成を始めるための契約ではありません。
+Existing Resource rows, state, events, schemas, and migrations are not deleted.
+They remain only as far as needed for reads and safe migration. The following
+old API/CLI documents are internal material for investigating wire and stored
+data, not contracts for starting new user-facing authoring:
 
-- 旧 Deploy / Resource lifecycle endpoint
-- `takosumi resources ...` CLI
+- the old Deploy / Resource lifecycle HTTP endpoints
+- the `takosumi resources ...` CLI
 - Form Registry / FormActivation / Form Host discovery
-- TargetPool / SpacePolicy / Resolver / Adapter の旧管理面
+- the old TargetPool / SpacePolicy / Resolver / Adapter administration
 
-旧データの移行や復旧が必要な場合は、operator が現在の migration runbook と対象
-endpoint の実装を確認してください。OSS dashboard には Resource 一覧、Resource editor、
-Resource detail route を表示しません。
+For legacy data migration or recovery, an operator must use the current
+migration runbook and inspect the target endpoint implementation. The OSS
+dashboard does not show Resource inventory, editors, detail routes, or links.
 
-## 関連する現行モデル
+## Related current model
 
-- [全体像](./index.md)
-- [Interface](./interfaces.md)
-- [実行モデル](./run-model.md)
-- [製品の境界](./boundaries.md)
+- [Overview](./index.md)
+- [Interfaces](./interfaces.md)
+- [Run model](./run-model.md)
+- [Product boundaries](./boundaries.md)

@@ -64,8 +64,8 @@ verified, installed, or reconstructed by a shipped Takosumi process.
 For this retained historical lane, production or hosted availability was
 separate evidence: exact installed package readback, an executable
 implementation and Adapter, active exact FormActivation, principal audience,
-real backend lifecycle, retained reverification, backup/restore, and—where
-applicable—an independent Offering and commercial binding. Current hosted
+real backend lifecycle, retained reverification, backup/restore, and (where
+applicable) an independent Offering and commercial binding. Current hosted
 capacity, production deployment, billing, maturity, and GA evidence belong to
 the owning external Host; repository conformance must not be represented as
 any of them.

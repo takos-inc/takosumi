@@ -104,14 +104,14 @@ combination is a fail-closed safety net, not an intended release phase.
 ## The realized config names a source identity, not a path
 
 A realized config declares no `main` and no `[assets] directory`. It declares
-what it *is* — account, Worker name, database ids, vars, bindings — and the
+what it *is* (account, Worker name, database ids, vars, bindings), and the
 source it deploys is named by identity in a sibling file:
 
 ```json
 // <realized config>.source.json, e.g. platform/wrangler.staging.source.json
 {
   "kind": "takosumi.platform-release-source@v1",
-  "repository": "https://github.com/tako0614/takosumi.git",
+  "repository": "https://github.com/takos-inc/takosumi.git",
   "commit": "<40 hex>"
 }
 ```
@@ -146,9 +146,9 @@ sealed by platform plan/execute and consumed by runner verify; operators do not
 maintain a runner-only config variant.
 
 Why: a path names a directory on one machine. The production realized config
-carried `main = "../../.release/TASK-0041-takosumi-production/..."` — a second
+carried `main = "../../.release/TASK-0041-takosumi-production/..."` (a second
 clone, absent from `git worktree list`, named after a task id the ledger has
-never contained — while staging pointed at a different tree entirely, so the two
+never contained), while staging pointed at a different tree entirely, so the two
 environments could no longer be released from one checkout, and neither config
 could say **which commit** it meant.
 
@@ -490,10 +490,9 @@ below. The official staging release admits only this exact optional third
     "id": "hosted-workspace-billing",
     "slot": "workspace.billing",
     "href": "/api/v1/billing",
-    "label": "使用量と課金",
+    "label": "Usage and billing",
     "labels": {
-      "en": "Usage and billing",
-      "ja": "使用量と課金"
+      "en": "Usage and billing"
     },
     "presentation": "link"
   }]
@@ -601,8 +600,8 @@ readback, while Takosumi owns the Run/StateVersion/Output/Audit lifecycle.
 The sponsorship descriptor's `providerCredentialBroker` accepts the existing
 exact seven-key credential-only shape, the exact ten-key protocol shape, or
 the opt-in exact twelve-key renewable shape. Six are the
-broker identity — `connectionId`, `recipeId`,
-`providerSource`, `displayName`, `exchangePath`, `envNames` — and
+broker identity (`connectionId`, `recipeId`,
+`providerSource`, `displayName`, `exchangePath`, `envNames`), and
 `runCredentialSettings` carries the provider floor for run-issued credentials.
 The protocol shape adds these three fields together; partial bundles are refused:
 

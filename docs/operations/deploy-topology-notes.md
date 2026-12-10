@@ -1,88 +1,68 @@
 # Deploy Topology Notes
 
-> このページでわかること: Takosumi operated environment の single-origin
-> topology、交換可能な実行基盤 adapter、再導入してはいけない
-> split-control-plane / manifest-era 前提。
+> Scope: Takosumi single-origin logical topology, swappable substrate adapters,
+> and retired architectural patterns that must not be reintroduced.
 
-## Canonical Topology
+## Canonical topology
 
-operator は accounts / control plane / dashboard を **単一の Takosumi
-origin** として公開します。これは論理的な product boundary であり、
-Cloudflare Worker、Bun + Postgres、Kubernetes、VM など特定の実行基盤を
-public contract に固定するものではありません。公開 repo の
-`deploy/platform` は Cloudflare reference composition、`deploy/node-postgres`
-は Bun + Postgres composition です。公式 Cloud の realized origin
-`app.takosumi.com` は Takosumi hosted service の運用値であり、一般の Operator の
-default hostname ではありません。
+Operators expose Accounts, control plane, and dashboard behind **one logical
+Takosumi origin**. That boundary is substrate-neutral: `deploy/platform` is the
+Cloudflare Workers/Containers reference composition and `deploy/node-postgres`
+is the Bun + PostgreSQL composition. `app.takosumi.com` is the official hosted
+service origin, not a default for third-party operators. Takos is a separate
+product worker deployed independently by its operator.
 
-Takos product worker はユーザーが自分のインフラに self-host する別 build
-target であり、Takosumi operator が暗黙に production hosting するものでは
-ありません。
+Surfaces behind the single origin:
 
-同じ origin が束ねる surface:
+- Accounts plane: identity, membership, bare-origin OIDC issuer, dashboard API
+- Control plane: `/api/v1` and `/hooks/*`
+- Dashboard SPA, static assets, and external install prefill (`/install?git=...`)
+- RunOwner / scheduled handlers and Capsule lease adapters
+- Runner adapter/pool selected via `RunnerProfile.executorId`
 
-- accounts plane: account / membership / bare-origin OIDC issuer / dashboard contract
-- control plane: `/api/v1` と `/hooks/*`
-- dashboard-owned external prefill entrypoint: `/install?git=...`
-- dashboard SPA / static assets
-- direct RunOwner / scheduled handlers（有効な composition の場合）
-- durable Run ownership / Capsule lease adapter
-- `RunnerProfile.executorId` で明示選択された runner adapter / pool
-
-`/internal/*` HTTP routes are reserved for executor callbacks, host-internal
-control seams, and operator hardening gates. OSS Takosumi does not expose
+`/internal/*` routes are reserved for executor callbacks, host-internal control
+seams, and operator hardening gates. OSS Takosumi does not expose
 provider-compatible Gateway bridges, provider `base_url` routes, or Gateway
-run-key exchange endpoints. Runner callbacks are not public API and are not a
-second control-plane product boundary.
+run-key exchange endpoints.
 
-## OpenTofu Capsule Boundary
+## OpenTofu Capsule boundary
 
 Takosumi registers Git URLs as OpenTofu/Terraform Capsules under a Workspace
-and Project. User repos stay plain Git repos containing OpenTofu
-module-compatible configuration and do not need a Takosumi-specific manifest.
-The durable control ledger is the source of truth for Workspace / Project /
-Capsule / Source / ProviderConnection / CredentialRecipe / ProviderBinding /
-Secret / Run / StateVersion / Output / Runner / AuditEvent / UsageEvent.
-Interface / InterfaceBinding declarations are service-side records that map
-explicitly to ordinary Outputs; Output names never become runtime discovery
-authority.
+and Project. Repositories remain plain Git repos and do not require a
+Takosumi-specific manifest. The durable control ledger is the authority for
+Workspace, Project, Capsule, Source, ProviderConnection, CredentialRecipe,
+ProviderBinding, Secret, Run, StateVersion, Output, Runner, AuditEvent, and
+UsageEvent. Interface and InterfaceBinding records map explicitly to ordinary
+Outputs. Legacy Space/Installation/Deployment rows, if present, are immutable
+migration state only.
 
-Legacy Space / Installation / StateSnapshot / OutputSnapshot / Deployment rows,
-if present, are immutable migration state rather than the target public model.
-Physical SQL table names and object-store paths are adapter-private layout.
+## Logical adapter ports
 
-## Logical Adapter Ports
+A Takosumi composition explicitly binds:
 
-Takosumi composition は次の logical capability を明示的に bind します。
-
-- durable accounts / control-plane stores
-- opaque source / artifact / state / backup stores
-- durable RunOwner または inline dispatch adapter
+- Durable Accounts and control-plane stores
+- Opaque source, artifact, state, and backup object stores
+- Durable RunOwner or inline dispatch adapter
 - Capsule lease / Run ownership adapter
-- executor-id ごとの runner adapter
-- dashboard static assets
+- Per-`executorId` runner adapter
+- Dashboard static assets
 
-Cloudflare reference composition では D1 / R2 / Durable Object /
-Container bindings がこれらを実装します。Bun + Postgres composition では
-Postgres と operator-provided artifact/runner adapters が実装します。実際の
-binding 名、database id、bucket、endpoint、secret は operator config/vault
-に置き、public repo に commit しません。私たちが運用する公式 Cloud の
-realized config は `takosumi-private` が所有しますが、第三者 Operator に同じ
-file layout を要求しません。
+Concrete binding names, database IDs, buckets, endpoints, and secrets stay in
+operator config/vault outside public repositories.
 
 ## Guardrails
 
 Do not reintroduce:
 
-- separate public accounts / control / dashboard product origins
-- retired `apps/control` or manifest-era deploy engine language
+- Separate public origins for accounts, control plane, and dashboard
+- Retired `apps/control` or manifest-era deploy engine terminology
 - GitHub-specific core identifiers such as `githubInstallationId`
-- source metadata files required in user repos
-- public HTTP service boundaries for runner internals
-- substrate names, binding names, or hosted URLs as scheduling authority
-- old runtime names such as `control-web`, `control-dispatch`, `runtime-host`,
-  `executor-host`, or `deployment-paas`
+- Required Takosumi metadata files in user repositories
+- Public HTTP boundaries for runner internals
+- Substrate names, binding names, or hosted URLs as scheduling authority
+- Retired runtime names (`control-web`, `control-dispatch`, `runtime-host`,
+  `executor-host`, `deployment-paas`)
 
-Local-substrate は同じ single-origin product boundary を
-`app.takosumi.test` で再現します。そこで使う process/container 数は
-production public contract ではありません。
+`deploy/local-substrate` reproduces the single-origin boundary at
+`app.takosumi.test`; its local process/container count is not a production
+contract.

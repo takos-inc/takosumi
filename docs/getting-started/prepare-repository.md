@@ -1,25 +1,24 @@
-# 追加できるリポジトリを用意する
+# Prepare a repository
 
-Takosumi に追加できるのは、Git に置いた OpenTofu の root module です。Takosumi 専用の
-設定ファイルは要りません。このページは、自分のソフトウェアを Takosumi から追加できる
-ようにするときに守ることをまとめます。
+Takosumi adds an OpenTofu root module kept in Git. No Takosumi-specific configuration file is
+needed. This page lists what to follow so that your software can be added from Takosumi.
 
-追加の途中で、Takosumi はリポジトリを調べます。追加する module に問題があると、追加の画面に
-**手直しが必要です** か **今は追加できません** と表示され、先に進めません。読む範囲の全体に
-関わる問題（下の最初の表）があると、追加そのものが失敗します。どちらの場合も、リポジトリを
-直して新しい commit を追加し直します。
+While adding, Takosumi checks the repository. If the module you add has a problem, the add
+screen shows **Needs manual changes** or **Cannot be added right now** and does not go further.
+If a problem affects the whole part that is read (the first table below), the add itself fails.
+In both cases, fix the repository and add the new commit again.
 
-## 最小の形
+## The smallest shape
 
 ```text
 deploy/opentofu/
-  main.tf        # resource と provider の宣言
-  variables.tf   # 利用者が入れる値（任意）
-  outputs.tf     # 少なくとも 1 つの output
+  main.tf        # resources and provider declarations
+  variables.tf   # values the user enters (optional)
+  outputs.tf     # at least one output
 ```
 
 ```hcl
-# examples/opentofu-null-provider/main.tf から抜粋（1 つのファイルにまとめても構いません）
+# Excerpt from examples/opentofu-null-provider/main.tf (one file is fine too)
 terraform {
   required_providers {
     null = {
@@ -45,100 +44,102 @@ output "example_label" {
 }
 ```
 
-- 設定ファイルは `.tf` か `.tofu` で書きます。`.tf.json` は今は追加できません。
-- Git で追跡しているファイルだけが読まれます。
-- `output` を少なくとも 1 つ置きます。1 つも無いと追加できません。
-- provider は `required_providers` に宣言します。`source` を省くと `hashicorp/<名前>` と
-  みなされるため、`hashicorp/` 以外の provider には `cloudflare/cloudflare` のように
-  `source` を必ず書きます。
-- provider block に認証情報を書きません。`token`、`api_token`、`api_key`、`access_key`、
-  `secret_key`、`client_secret`、`password` という名前の属性は、変数から渡す場合も
-  止められます。ほかの名前は調べられませんが、同じく書かないでください。認証情報は、実行の
-  ときに接続（Connection）から環境変数かファイルで渡ります（[認証情報](../concepts/credentials.md)）。
-- 動く例は [`examples/opentofu-basic`](https://github.com/takos-inc/takosumi/tree/main/examples/opentofu-basic)
-  （provider なし）と
+- Write configuration in `.tf` or `.tofu` files. `.tf.json` cannot be added yet.
+- Only files tracked by Git are read.
+- Declare at least one `output`. Without any, the module cannot be added.
+- Declare providers in `required_providers`. Without a `source`, a provider is taken to be
+  `hashicorp/<name>`, so always set `source` for a provider outside `hashicorp/`, for example
+  `cloudflare/cloudflare`.
+- Keep credentials out of provider blocks. Attributes named `token`, `api_token`, `api_key`,
+  `access_key`, `secret_key`, `client_secret`, or `password` are stopped even when set from a
+  variable. Other names are not checked, but keep them out too. Credentials reach the run from a
+  connection (Connection), as environment variables or files
+  ([Credentials](../concepts/credentials.md)).
+- Working examples are
+  [`examples/opentofu-basic`](https://github.com/takos-inc/takosumi/tree/main/examples/opentofu-basic)
+  (no provider) and
   [`examples/opentofu-null-provider`](https://github.com/takos-inc/takosumi/tree/main/examples/opentofu-null-provider)
-  （provider を 1 つ使う最小の例）です。
+  (the smallest example with one provider).
 
-## 追加できなくなるもの
+## What stops a module from being added
 
-Takosumi が読む範囲は、既定ではリポジトリ全体です。追加リンクの `sourcePath`（Source の
-`defaultPath`）は読む範囲、`path` はその中で追加する module のディレクトリです
-（[Source と Capsule](../concepts/sources.md)）。
+By default Takosumi reads the whole repository. In the add link, `sourcePath` (the Source's
+`defaultPath`) is the part of the repository that is read, and `path` is the directory of the
+module to add within it ([Sources and Capsules](../concepts/sources.md)).
 
-### 読む範囲の module がすべて止まるもの
+### Problems that stop every module in the part that is read
 
-次のどれかが読む範囲のどこかに 1 つでもあると、その範囲のどの module も追加できません。
-テスト用や例の module が同じリポジトリにあるときは、`sourcePath` で読む範囲を本体の module の
-ディレクトリに絞ります。
+If any of these appears anywhere in the part that is read, no module in it can be added. When
+test or example modules live in the same repository, narrow what is read to your module's
+directory with `sourcePath`.
 
-| 書いたもの | 直し方 |
+| What you wrote | How to fix it |
 | --- | --- |
-| registry や `git::` など、リモートの module source | 使う module をリポジトリに入れ、`./` から始まるパスで参照します。バージョンを固定していてもリモートは使えません |
-| 選んだ module のディレクトリの外を指す `../` の module source | 必要な module を、選ぶ module のディレクトリの中に置きます |
-| 文字列そのままでない module source、存在しないディレクトリを指す module source | `source` は `"./modules/app"` のような文字列で書き、そのディレクトリを commit します |
-| 1 つの module と、そこから呼ぶ local module のあいだで、同じ provider に違う固定バージョン | 同じバージョンを指定します |
-| 正確に読めない HCL や provider の宣言・使い方、同じファイルの重複 | OpenTofu で読める形に直します |
-| 読めない JSON の設定ファイル、上限を超える数や大きさ | 直すか、読む範囲を絞ります（下の「大きさの上限」） |
+| A remote module source, such as a registry address or `git::` | Copy the module into the repository and refer to it with a path starting with `./`. Remote sources are rejected even when the version is pinned |
+| A `../` module source that leaves the selected module's directory | Put the module inside the selected module's directory |
+| A module source that is not a plain string, or one that points to a missing directory | Write `source` as a string such as `"./modules/app"` and commit that directory |
+| Different exact versions of the same provider within one module and the local modules it calls | Use the same version |
+| HCL, or provider declarations or uses, that cannot be read exactly, or a duplicated file | Fix it so that OpenTofu reads it |
+| An unreadable JSON configuration file, or files over the count or size limits | Fix it, or narrow what is read (see "Size limits" below) |
 
-### その module だけが止まるもの
+### Problems that stop only that module
 
-| 書いたもの | 直し方 |
+| What you wrote | How to fix it |
 | --- | --- |
-| `.tf.json` の設定ファイル | 同じ内容を HCL（`.tf`）で書きます |
-| resource があるのに `required_providers` が無い | `required_providers` に provider を宣言します |
-| provisioner（`local-exec`、`remote-exec`、`file`） | 削除します。運用している人が許可した場合だけ使えます |
-| `external` data source | 削除します。運用している人が許可した場合だけ使えます |
-| 運用している人が許可していない provider、resource、data source | 許可されているものに変えるか、運用している人に相談します |
-| `path.root`、`abspath()`、`pathexpand()` | 使わずに、module の中のファイルか変数で渡します。コメントに書いただけでも止まります |
-| `file()` や `templatefile()` などに渡す、`/` や `~` から始まる文字列のパスや、`..` を含む文字列のパス | module の中のファイルを相対パスで読むか、変数で渡します |
-| `ephemeral` な root output、`sensitive` に `true`/`false` 以外の式 | `sensitive` と `ephemeral` は `true` か `false` をそのまま書きます |
-| 同じ root の変数を 2 回宣言している、override ファイルにしかない変数 | 変数は 1 回だけ宣言し、override ファイルでは宣言済みの変数だけを変えます |
-| commit した `.terraform.lock.hcl` の provider が、module の provider と合わない | lock を消すか、`tofu init` で作り直して commit します |
+| A `.tf.json` configuration file | Write the same thing in HCL (`.tf`) |
+| Resources but no `required_providers` | Declare the providers in `required_providers` |
+| A provisioner (`local-exec`, `remote-exec`, `file`) | Remove it. It works only if the people who run Takosumi allow it |
+| The `external` data source | Remove it. It works only if the people who run Takosumi allow it |
+| A provider, resource, or data source the people who run Takosumi do not allow | Use an allowed one, or ask them |
+| `path.root`, `abspath()`, or `pathexpand()` | Use a file inside the module or a variable instead. Even a mention in a comment stops it |
+| A string path passed to `file()`, `templatefile()`, and the like that starts with `/` or `~` or contains `..` | Read files inside the module with a relative path, or pass them in a variable |
+| An `ephemeral` root output, or `sensitive` set to anything other than `true`/`false` | Write `sensitive` and `ephemeral` as the literal `true` or `false` |
+| A root variable declared twice, or a variable that only an override file declares | Declare each variable once, and change only declared variables in override files |
+| A committed `.terraform.lock.hcl` whose providers do not match the module's | Delete the lock, or recreate it with `tofu init` and commit it |
 
-追跡している symbolic link や Git submodule があると、追加の画面より前の、リポジトリの取得の
-段階で失敗します。実体のファイルとしてリポジトリに入れます。
+A tracked symbolic link or Git submodule makes fetching the repository fail, before the add
+screen. Commit the actual files instead.
 
-## 変数と output
+## Variables and outputs
 
-- `default` の無い変数は、追加するときに入力が必須になります。`default = null` は任意です。
-- `string`、`number`、`bool` はそのまま入力し、`list`、`map`、`object` など、`type` の無い
-  変数も含めて、それ以外は JSON の値として入れます。
-- 変数の `sensitive = true` は、入力を秘密として扱う指定になりません。秘密の入力は
-  [Repository manifest](../reference/repository-manifest.md) の `inputs[].secret` で指定します。
-- `sensitive` でない output は、名前にかかわらず Workspace に記録されます（128 個、1 個 64 KiB、
-  合計 256 KiB まで。超えた分は記録されません）。
-- Workspace の外に公開されるのは、明示的に対応付けた output だけです。対応付けても、名前に
-  `token`、`secret`、`password`、`key`、`auth`、`session` などを `_` や `-` で区切って含むもの
-  （例: `public_key`、`auth_url`）や、値が秘密に見えるものは公開されません
-  （[状態と出力](../concepts/state-and-outputs.md)）。
+- A variable without a `default` must be filled in when adding. `default = null` makes it
+  optional.
+- `string`, `number`, and `bool` are entered as they are. Everything else, including `list`,
+  `map`, `object`, and variables without a `type`, is entered as a JSON value.
+- `sensitive = true` on a variable does not make the input secret. Mark secret inputs with
+  `inputs[].secret` in the [Repository manifest](../reference/repository-manifest.md).
+- Outputs that are not `sensitive` are recorded in the Workspace whatever their names (up to 128
+  outputs, 64 KiB each, 256 KiB in total; anything beyond is not recorded).
+- Only outputs you map explicitly are published outside the Workspace. Even when mapped, an output
+  is not published if its name contains a part such as `token`, `secret`, `password`, `key`,
+  `auth`, or `session`, separated by `_` or `-` (for example `public_key` or `auth_url`), or if
+  its value looks secret ([State and outputs](../concepts/state-and-outputs.md)).
 
-## 無くてもよいもの
+## What you can leave out
 
-- `.well-known/takosumi.json`（[Repository manifest](../reference/repository-manifest.md)）
-  は任意です。入力欄の説明、秘密の入力、Interface などを足したいときだけ置きます。
-- `.terraform.lock.hcl` は任意です。無ければ確認のときに作られ、変更の確認（plan）で固定
-  されます。置く場合は、OpenTofu（`tofu init`）が作り、module の provider と合っているものを
-  commit します。
+- `.well-known/takosumi.json` ([Repository manifest](../reference/repository-manifest.md)) is
+  optional. Add it only when you want input descriptions, secret inputs, Interfaces, and so on.
+- `.terraform.lock.hcl` is optional. Without one, it is created during the check and pinned by
+  the review (plan). If you commit one, commit a file that OpenTofu (`tofu init`) created and
+  that matches the module's providers.
 
-## 大きさの上限
+## Size limits
 
-| 対象 | 上限 |
+| What | Limit |
 | --- | --- |
-| 設定ファイル | 256 個、1 個 1 MiB、合計 4 MiB |
-| 見つかる root module | 32 個 |
-| パスの深さ | ファイル名を含めて 64 段まで |
-| 取得するリポジトリの範囲（archive） | 既定 50 MiB（運用している人が変えられます） |
+| Configuration files | 256 files, 1 MiB each, 4 MiB in total |
+| Root modules found | 32 |
+| Path depth | 64 parts, including the file name |
+| The part of the repository fetched (archive) | 50 MiB by default (the people who run Takosumi can change it) |
 
-## OpenTofu のバージョン
+## OpenTofu version
 
-標準の runner は OpenTofu 1.12.5 で実行します。`required_version` がこのバージョンを
-含まないと確認が失敗し、追加の画面には「追加できるかの確認を完了できませんでした。」と
-表示されます。画面はもう一度試すよう案内しますが、この原因では何度試しても同じなので、
-`required_version` を見直します。
+The standard runner uses OpenTofu 1.12.5. If `required_version` does not include it, the check
+fails and the add screen says "The pre-add check couldn't finish." The screen suggests trying
+again, but for this cause every retry gives the same result, so check `required_version`.
 
-## 次に
+## Next
 
-用意ができたら、[追加リンクを配る](./install-link.md)で、README などから追加画面を開ける
-ようにします。使う人が開く画面があるなら、[ホームにアプリを出す](./home-launcher.md)で
-dashboard のホームにタイルを出せます。
+When the repository is ready, [share an install link](./install-link.md) so people can open
+the add screen from your README or website. If your software has a screen people open,
+[show it on the home screen](./home-launcher.md) as a dashboard tile.

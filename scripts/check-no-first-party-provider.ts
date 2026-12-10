@@ -30,7 +30,6 @@ const forbiddenText = [
 const scanRoots = [
   "AGENTS.md",
   "README.md",
-  "README.en.md",
   "accounts",
   "app-docs",
   "cli",

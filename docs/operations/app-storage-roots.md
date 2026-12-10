@@ -12,10 +12,10 @@ not authorize a staging or production operation.
 
 | Object | New app (`apps/{cap}` root) | Existing Capsule (legacy root) | No Capsule |
 | --- | --- | --- | --- |
-| OpenTofu state, raw output, Restore stage (since 9.0) | `apps/{cap}/environments/…`, `apps/{cap}/runs/…` | under its frozen root | — |
+| OpenTofu state, raw output, Restore stage (since 9.0) | `apps/{cap}/environments/…`, `apps/{cap}/runs/…` | under its frozen root | - |
 | Backup sidecars of an app-scoped backup (`scope: "capsule"`) | `apps/{cap}/backups/{backup}/…` | `workspaces/{ws of its frozen root}/backups/{backup}/…` | Workspace export, labelled or not: `workspaces/{ws}/backups/…` |
 | Source archives of the app's own Source | `apps/{cap}/sources/{src}/snapshots/{snap}/source.tar.zst`, behind `TAKOSUMI_APP_SOURCE_ARCHIVE_ROOTS` | `workspaces/{ws}/sources/…` (unchanged) | Workspace Source: `workspaces/{ws}/sources/…` |
-| Resource-subject state | — | — | `workspaces/{ws}/resources/…`; Core allocates none |
+| Resource-subject state | - | - | `workspaces/{ws}/resources/…`; Core allocates none |
 
 - The allocator is `ObjectKeyArtifactReferenceAllocator`
   (`core/adapters/storage/artifact-references.ts`). Core passes the owner
