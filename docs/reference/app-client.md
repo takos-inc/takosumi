@@ -38,6 +38,15 @@ Hosted-specific session APIs, the Store, a Runner, and a native `oidcClientId` a
 Discovery’s `endpoints.openapi` points to the operator's API document. The App does not require access to that document.
 Rendering an ordinary web page does not require polling all these APIs. See the [API reference](./api.md#discovery) for the full response schemas and optional features.
 
+### Sign-in methods
+
+The site may offer passkeys, a password, or a federated provider according to its issuer's configuration.
+Starting federated sign-in requires the person's choice. The App does not select a provider based on the site's hostname or a provider already signed in on the device.
+Use the operating system's authentication surface for external OAuth and return after sign-in or cancellation. In ordinary browsing, the site identity remains available in the App's controls.
+
+For a native OAuth session, use the selected issuer's advertised client with Authorization Code and PKCE. Check the issuer, redirect URI, and request state on return. Keep the resulting native session separate from each Web profile's cookies.
+The connected site's own issuer decides which credentials belong to its account. Additional sign-in methods for an existing account preserve that account's access. A matching email address does not authorize account linking.
+
 ## Required behavior
 
 | Area | Minimum requirement |

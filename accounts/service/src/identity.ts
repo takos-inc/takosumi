@@ -48,12 +48,14 @@ export interface RegisterPasskeyCredentialInput {
 export interface AuthenticatePasskeyInput {
   store: AccountsStore;
   credentialId: string;
+  expectedSubject?: TakosumiSubject;
   expectedChallenge: string;
   expectedOrigin: string;
   rpId: string;
   authenticatorData: Uint8Array;
   clientDataJSON: Uint8Array;
   signature: Uint8Array;
+  requireUserVerification?: boolean;
   now?: number;
 }
 
@@ -192,7 +194,8 @@ export async function authenticatePasskey(
   const credential = await input.store.findPasskeyCredential(
     input.credentialId,
   );
-  if (!credential) {
+  if (!credential ||
+    (input.expectedSubject !== undefined && credential.subject !== input.expectedSubject)) {
     throw new TypeError("passkey credential is not registered");
   }
 
@@ -204,6 +207,7 @@ export async function authenticatePasskey(
     authenticatorData: input.authenticatorData,
     clientDataJSON: input.clientDataJSON,
     signature: input.signature,
+    requireUserVerification: input.requireUserVerification,
   });
   // Per Agent 6 item 5: always compare against the stored signCount, never
   // short-circuit on `stored === 0`. The stored value starts at 0 on

@@ -72,6 +72,7 @@ export function registerPasswordAuthCases(mode: DashboardE2EMode) {
 
     test("existing account sets and changes a password without a wrong proof signing it out", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.route("**/api/v1/auth/providers", (route) => route.fulfill({ status: 404, json: { error: "not_found" } }));
       let hasPassword = false;
       const writes: unknown[] = [];
       await page.route(/\/api\/v1\/account\/sign-in-methods(?:\/[^/?]+)?(?:\?.*)?$/u, (route) => {
@@ -99,6 +100,7 @@ export function registerPasswordAuthCases(mode: DashboardE2EMode) {
       await change.getByLabel("Confirm new password").fill(password);
       await change.getByRole("button", { name: "Change password" }).click();
       await expect(page.getByRole("alert")).toContainText("We couldn't verify these details");
+      await expect(page.getByRole("button", { name: "Add a passkey" })).toHaveCount(0);
       await expect(page).toHaveURL(/\/account$/u);
       await expect(page.locator("body")).not.toContainText("private proof detail");
       await change.getByLabel("Current password", { exact: true }).fill(password);

@@ -3,21 +3,56 @@ import { Button, FormField, Input, KVList } from "../../../components/ui/index.t
 import { type MessageKey, t } from "../../../i18n/index.ts";
 import { passwordErrorKey, readSignInMethods, setAccountPassword, validNewPassword } from "../lib/password-auth.ts";
 import { refreshSession } from "../lib/session.ts";
+import type { SessionRecord } from "../lib/session.ts";
+import {
+  enrollPasskey,
+  passkeyCreationSupported,
+  passkeyEnrollmentErrorKey,
+  readPasskeyEnrollmentAvailability,
+} from "../lib/passkey-enrollment.ts";
 import "../../../styles/password-auth.css";
 
-export default function SignInMethodsCard() {
+export default function SignInMethodsCard(props: {
+  readonly session: SessionRecord;
+  readonly issuerOwned: boolean;
+}) {
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
   const [methods, { refetch }] = createResource(readSignInMethods);
+  const [passkeyAvailable, { refetch: refetchPasskey }] = createResource(
+    () => props.issuerOwned && passkeyCreationSupported() ? true : undefined,
+    () => readPasskeyEnrollmentAvailability(controller.signal),
+  );
+  const available = () => passkeyAvailable.error ? undefined : passkeyAvailable();
   const data = () => methods.error ? undefined : methods();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<MessageKey>();
   const [saved, setSaved] = createSignal(false);
-  const controller = new AbortController();
-  onCleanup(() => controller.abort());
+  const [passkeyBusy, setPasskeyBusy] = createSignal(false);
+  const [passkeyError, setPasskeyError] = createSignal<MessageKey>();
+  const [passkeySaved, setPasskeySaved] = createSignal(false);
   const signInHref = "/sign-in?return=%2Faccount";
+
+  async function addPasskey() {
+    if (passkeyBusy() || busy() || !props.issuerOwned || available() !== true) return;
+    setPasskeyError(undefined);
+    setPasskeySaved(false);
+    setPasskeyBusy(true);
+    try {
+      const result = await enrollPasskey({ subject: props.session.subject }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (result.subject !== props.session.subject) throw new Error("Passkey enrollment could not be confirmed");
+      setPasskeySaved(true);
+    } catch (error) {
+      if (!controller.signal.aborted) setPasskeyError(passkeyEnrollmentErrorKey(error));
+    } finally {
+      if (!controller.signal.aborted) setPasskeyBusy(false);
+    }
+  }
 
   async function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
     event.preventDefault();
-    if (busy()) return;
+    if (busy() || passkeyBusy()) return;
     const form = event.currentTarget;
     const fields = new FormData(form);
     const username = String(fields.get("username") ?? "").trim();
@@ -44,7 +79,7 @@ export default function SignInMethodsCard() {
     }
   }
 
-  return <Show when={methods.loading || methods.error || data()}>
+  return <Show when={methods.loading || methods.error || data() || passkeyAvailable.loading || passkeyAvailable.error || available() === true}>
     <section class="tg-settings-section" aria-labelledby="account-sign-in-methods-heading">
       <h2 id="account-sign-in-methods-heading" class="tg-settings-heading">{t("password.methods.title")}</h2>
       <p class="tg-settings-note">{t("password.methods.body")}</p>
@@ -82,11 +117,29 @@ export default function SignInMethodsCard() {
                   <FormField label={t("password.confirmPassword")} required>
                     <Input aria-label={t("password.confirmPassword")} name="confirmPassword" type="password" autocomplete="new-password" required disabled={busy()} />
                   </FormField>
-                  <Button type="submit" variant="primary" busy={busy()}>{t(method().hasPassword ? "password.methods.change" : "password.methods.set")}</Button>
+                  <Button type="submit" variant="primary" disabled={passkeyBusy()} busy={busy()}>{t(method().hasPassword ? "password.methods.change" : "password.methods.set")}</Button>
                 </form>
               </Show>
             </Show>
           </>}
+        </Show>
+        <Show when={passkeyAvailable.loading && !available()}>
+          <p role="status">{t("common.loading")}</p>
+        </Show>
+        <Show when={passkeyAvailable.error}>
+          <p role="alert">{t("account.passkey.checkFailed")}</p>
+          <Button type="button" onClick={() => void refetchPasskey()}>{t("common.retry")}</Button>
+        </Show>
+        <Show when={available() === true}>
+          <div class="password-form">
+            <h3>{t("account.passkey.title")}</h3>
+            <p class="muted">{t("account.passkey.body")}</p>
+            <Button type="button" variant="primary" disabled={busy()} busy={passkeyBusy()} onClick={() => void addPasskey()}>
+              {t("account.passkey.add")}
+            </Button>
+            <Show when={passkeySaved()}><p role="status">{t("account.passkey.saved")}</p></Show>
+            <Show when={passkeyError()}><p class="sign-in-error" role="alert">{t(passkeyError()!)}</p></Show>
+          </div>
         </Show>
         <Show when={saved()}><p role="status">{t("password.methods.saved")}</p></Show>
         <Show when={error()}><p class="sign-in-error" role="alert">{t(error()!)}</p></Show>

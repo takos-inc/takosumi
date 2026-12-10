@@ -196,8 +196,80 @@ export function registerSharedSignInCases(mode: DashboardE2EMode): void {
       await page.goto("/sign-in");
       await expect(page.getByRole("button", { name: "Continue with Company SSO", exact: true })).toBeEnabled();
       await expect(page.getByRole("button", { name: /Continue with Disabled SSO/u })).toBeDisabled();
-      await expect(page.locator(".sign-in-buttons button")).toHaveCount(2);
+      await expect(page.getByRole("button", { name: /Sign in with a passkey/u })).toBeEnabled();
+      await expect(page.locator(".sign-in-buttons button")).toHaveCount(3);
       await expect(page.locator(".sign-in-buttons a")).toHaveCount(0);
+    });
+
+    test("explicit passkey click completes a discoverable assertion and preserves the OIDC return", async ({ page }) => {
+      await signedOut(page);
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator.credentials, "get", {
+          configurable: true,
+          value: async () => ({
+            type: "public-key",
+            rawId: Uint8Array.from([251, 255]).buffer,
+            response: {
+              authenticatorData: Uint8Array.from([0, 1]).buffer,
+              clientDataJSON: Uint8Array.from([2, 3]).buffer,
+              signature: Uint8Array.from([4, 5]).buffer,
+              userHandle: Uint8Array.from([6, 7]).buffer,
+            },
+          }),
+        });
+      });
+      let signedIn = false;
+      const bodies: unknown[] = [];
+      await page.route("**/api/v1/account/session/me", (route) => route.fulfill({
+        json: signedIn ? { subject: "tsub_passkey_user" } : { session: null },
+      }));
+      await page.route("**/api/v1/auth/providers", (route) => route.fulfill({ json: {
+        providers: [
+          { id: "passkey", enabled: true, label: "Passkey", protocol: "webauthn" },
+          { id: "company", enabled: true, label: "Company SSO", protocol: "oidc" },
+        ],
+      } }));
+      await page.route("**/api/v1/auth/passkeys/authenticate/options", (route) => {
+        bodies.push(route.request().postDataJSON());
+        return route.fulfill({ json: {
+          challenge: "AQID", rpId: "127.0.0.1", allowCredentials: [], userVerification: "required",
+        } });
+      });
+      await page.route("**/api/v1/auth/passkeys/authenticate/complete", (route) => {
+        bodies.push(route.request().postDataJSON());
+        signedIn = true;
+        return route.fulfill({ json: { subject: "tsub_passkey_user" } });
+      });
+      await page.route("**/oauth/authorize?**", (route) => route.fulfill({
+        contentType: "text/html", body: "<!doctype html><title>OIDC return reached</title>",
+      }));
+      const destination = "/oauth/authorize?client_id=fixture&state=keep";
+      await page.goto(`/sign-in?return=${encodeURIComponent(destination)}`);
+      const passkey = page.getByRole("button", { name: /Sign in with a passkey/u });
+      await expect(passkey).toBeEnabled();
+      expect(bodies).toEqual([]);
+      await page.evaluate(() => {
+        window.addEventListener("pagehide", () => {
+          const otherMethod = document.querySelector<HTMLButtonElement>('button[data-provider="company"]');
+          sessionStorage.setItem("qa-other-sign-in-locked", String(otherMethod?.disabled));
+        }, { once: true });
+      });
+      await passkey.click();
+      await expect(page).toHaveTitle("OIDC return reached");
+      expect(await page.evaluate(() => sessionStorage.getItem("qa-other-sign-in-locked"))).toBe("true");
+      expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(destination);
+      expect(bodies).toEqual([
+        { discoverable: true },
+        {
+          discoverable: true,
+          expectedChallenge: "AQID",
+          credentialId: "-_8",
+          authenticatorData: "AAE",
+          clientDataJSON: "AgM",
+          signature: "BAU",
+          userHandle: "Bgc",
+        },
+      ]);
     });
 
     for (const failure of ["unavailable", "ambiguous-absence", "malformed"] as const) {

@@ -21,6 +21,7 @@ export interface PasskeyRegistrationOptionsInput {
   user: PasskeyUser;
   challenge?: string | Uint8Array;
   timeout?: number;
+  discoverable?: boolean;
 }
 
 export interface PasskeyAuthenticationOptionsInput {
@@ -28,6 +29,7 @@ export interface PasskeyAuthenticationOptionsInput {
   allowCredentials?: readonly PasskeyCredentialDescriptor[];
   challenge?: string | Uint8Array;
   timeout?: number;
+  requireUserVerification?: boolean;
 }
 
 export interface PasskeyAssertionVerificationInput {
@@ -38,6 +40,7 @@ export interface PasskeyAssertionVerificationInput {
   authenticatorData: Uint8Array;
   clientDataJSON: Uint8Array;
   signature: Uint8Array;
+  requireUserVerification?: boolean;
 }
 
 export interface PasskeyAssertionVerificationResult {
@@ -106,8 +109,8 @@ export function createPasskeyRegistrationOptions(
     timeout: input.timeout ?? 60_000,
     attestation: "none",
     authenticatorSelection: {
-      residentKey: "preferred",
-      userVerification: "preferred",
+      residentKey: input.discoverable ? "required" : "preferred",
+      userVerification: input.discoverable ? "required" : "preferred",
     },
   };
 }
@@ -120,7 +123,7 @@ export function createPasskeyAuthenticationOptions(
     rpId: input.rpId,
     allowCredentials: input.allowCredentials ?? [],
     timeout: input.timeout ?? 60_000,
-    userVerification: "preferred",
+    userVerification: input.requireUserVerification ? "required" : "preferred",
   };
 }
 
@@ -436,6 +439,9 @@ export async function verifyPasskeyAssertion(
   assertAuthenticatorData(input.authenticatorData);
   await assertRpIdHash(input.authenticatorData, input.rpId);
   assertUserPresent(input.authenticatorData);
+  if (input.requireUserVerification && (input.authenticatorData[32]! & 0x04) === 0) {
+    throw new TypeError("passkey assertion requires user verification");
+  }
 
   const signedData = concatBytes(
     input.authenticatorData,
@@ -661,8 +667,8 @@ export interface PublicKeyCredentialCreationOptionsJSON {
   timeout: number;
   attestation: "none";
   authenticatorSelection: {
-    residentKey: "preferred";
-    userVerification: "preferred";
+    residentKey: "preferred" | "required";
+    userVerification: "preferred" | "required";
   };
 }
 
@@ -671,5 +677,5 @@ export interface PublicKeyCredentialRequestOptionsJSON {
   rpId: string;
   allowCredentials: readonly PasskeyCredentialDescriptor[];
   timeout: number;
-  userVerification: "preferred";
+  userVerification: "preferred" | "required";
 }
