@@ -168,7 +168,6 @@ export default function AppAttentionSection(props: {
   const cards = createMemo(() =>
     consolidateAttentionProblems(
       app().problems,
-      showUninstallCard(),
       uninstallFailed(),
       Boolean(uninstallConnectionNotice()),
     ),

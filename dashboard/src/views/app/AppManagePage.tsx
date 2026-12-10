@@ -146,6 +146,7 @@ import { AppManagementRow, AppSection, AppSectionVisibility, OpenAppButton, Rela
 import { currentOpenPlatform, rememberedOpenChoice } from "../../lib/open-choice-state.ts";
 import { phoneClient } from "../../lib/open-routing.ts";
 import AppAttentionSection from "./AppAttentionSection.tsx";
+import { attentionBannerRendersPrimaryAction } from "./app-attention-problems.ts";
 import AppPhoneSection from "./AppPhoneSection.tsx";
 import AppVersionSection from "./AppVersionSection.tsx";
 import AppReAdoptionInputs from "./AppReAdoptionInputs.tsx";
@@ -2020,14 +2021,36 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
       danger: true,
     });
     if (uninstallConfirmation === confirmation) uninstallConfirmation = undefined;
-    if (!ok || !ownsUninstall(selection) || uninstallBusy() || reviewBusy() || sectionError()?.uninstallPlanUnconfirmed) return;
-    if (isDiscard) {
+    const currentInst = capsule();
+    const currentView = app();
+    if (
+      !ok ||
+      !currentInst ||
+      !currentView ||
+      !isOwner() ||
+      !ownsUninstall(selection) ||
+      uninstallBusy() ||
+      reviewBusy() ||
+      Boolean(uninstallRecovery()) ||
+      Boolean(sectionError()?.uninstallPlanUnconfirmed)
+    ) {
+      return;
+    }
+    const currentIsDiscard = currentView.uninstall.mode === "discard" || !applied();
+    if (!currentIsDiscard) {
+      if (uninstallConnectionNotice() || appUninstallRecoveryMode(currentView) === "unavailable") {
+        openSection("danger");
+        return;
+      }
+      if (runMutationOutcomeUnknown(currentView.latestRun)) return;
+    }
+    if (currentIsDiscard) {
       const operation = { ...selection, epoch: ++uninstallEpoch };
       setUninstallBusy(true);
       setUninstallError(undefined);
       setUninstallRecovery(undefined);
       try {
-        const result = await deleteCapsule(inst.id, { isCurrent: () => ownsUninstall(operation) });
+        const result = await deleteCapsule(currentInst.id, { isCurrent: () => ownsUninstall(operation) });
         if (!ownsUninstall(operation)) return;
         if (result.capsule?.status === "destroyed" || result.abandoned) {
           leaveRemovedApp();
@@ -2060,12 +2083,13 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
       queueMicrotask(() => scrollToSection("review"));
       return;
     }
+    const currentLatestRun = currentView.latestRun;
     void startReview(
       "attention",
       "uninstall",
-      async (isCurrent) => extractRunId(await deleteCapsule(inst.id, {
+      async (isCurrent) => extractRunId(await deleteCapsule(currentInst.id, {
         immediate: true,
-        idempotencyKey: immediateUninstallKey(inst.currentStateVersionId, isAppRemovalRun(latestRun?.type) ? latestRun?.id : undefined),
+        idempotencyKey: immediateUninstallKey(currentInst.currentStateVersionId, isAppRemovalRun(currentLatestRun?.type) ? currentLatestRun?.id : undefined),
         isCurrent,
       })),
       { restartable: false, action: "uninstall_now", seamless: true },
@@ -2080,7 +2104,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     const view = app();
     if (!capsule() || !view || appRole() === undefined || !ownsPage()) return;
     initialUninstallHandled = true;
-    navigate(appPageHref(capsuleId(), "danger"), { replace: true, scroll: false });
+    navigate(appPageHref(capsuleId(), isOwner() ? "danger" : undefined), { replace: true, scroll: false });
     if (
       isOwner() &&
       !destroyed() &&
@@ -2252,11 +2276,12 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
   const primaryOpenInPlace = (view: CapsuleAppView) =>
     (view.primaryAction === "review" && review()?.section === "attention" && !switchableUninstallReview(view)) ||
     (view.primaryAction === "view_resources" && managed()) ||
-    ((view.primaryAction === "fix_connection" || view.primaryAction === "retry") &&
-      sectionVisible("attention") &&
+    (sectionVisible("attention") &&
       !review() &&
-      view.problems.length > 0 &&
-      !(view.primaryAction === "fix_connection" && view.uninstall.scheduled));
+      attentionBannerRendersPrimaryAction(view, {
+        canUninstall: isOwner(),
+        canFixConnection: isOwner(),
+      }));
   const primaryBusy = (view: CapsuleAppView) =>
     starting()?.action === view.primaryAction ||
     (view.primaryAction === "cancel_uninstall" && uninstallBusy()) ||

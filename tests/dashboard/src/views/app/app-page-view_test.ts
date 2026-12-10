@@ -295,11 +295,17 @@ describe("installed app page", () => {
     expect(page).toContain("<AppUninstallFlow");
     const now = page.slice(page.indexOf("const confirmAndUninstall = async () =>"), page.indexOf("const matchesUninstallReplacementRows"));
     expect(now).toContain('"uninstall",');
-    expect(now).toMatch(/deleteCapsule\(inst.id, \{\s*immediate: true,\s*idempotencyKey: immediateUninstallKey/u);
+    expect(now).toMatch(/deleteCapsule\(currentInst\.id, \{\s*immediate: true,\s*idempotencyKey: immediateUninstallKey/u);
     expect(now).toContain("isCurrent,");
     expect(now).toContain("restartable: false");
+    // Re-reads fresh state after confirm() and routes non-owner ?action=uninstall cleanly to Overview.
+    expect(now).toContain("const currentInst = capsule();");
+    expect(now).toContain("const currentView = app();");
+    expect(now).toContain('navigate(appPageHref(capsuleId(), isOwner() ? "danger" : undefined)');
     // Seamless 2-step uninstall flow fails closed when policy is not passing and handles indeterminate apply safely.
     expect(uninstallFlow).toContain('latest.status === "waiting_approval" && latest.policyStatus === "pass"');
+    expect(uninstallFlow).toContain("isUninstallPolicyBlocked(runLatest())");
+    expect(uninstallFlow).toContain("<Match when={props.blockedReason}>");
     expect(uninstallFlow).toContain("approveRun(");
     expect(uninstallFlow).toContain("createApplyRun(");
     expect(uninstallFlow).toContain("ControlApiIndeterminateError");

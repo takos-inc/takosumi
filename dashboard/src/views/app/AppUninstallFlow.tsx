@@ -44,6 +44,12 @@ import {
 } from "../new/install-run-polling.ts";
 import { t } from "../../i18n/index.ts";
 import RunPolicyReasons from "./RunPolicyReasons.tsx";
+import {
+  canCompleteUninstall,
+  isUninstallInProgress,
+  isUninstallMissingWorkspace,
+  isUninstallPolicyBlocked,
+} from "./app-uninstall-flow-state.ts";
 
 export interface AppUninstallFlowProps {
   readonly planRunId: string;
@@ -374,7 +380,11 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
       return;
     }
     if (latest.status === "succeeded" && latest.policyStatus === "pass") {
-      if (attemptedApply.has(latest.id) || !latest.workspaceId) return;
+      if (isUninstallMissingWorkspace(latest)) {
+        setError(t("common.fetchFailedGeneric"));
+        return;
+      }
+      if (attemptedApply.has(latest.id)) return;
       attemptedApply.add(latest.id);
       const attempt = applyAttempt(latest);
       setApplying(true);
@@ -426,31 +436,24 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
     }
   });
 
-  // Notify parent once when destroy_apply finishes cleanly.
+  // Notify parent once when destroy_apply finishes cleanly while this app is still current.
   let removalDoneFor: string | undefined;
   createEffect(() => {
     const latest = runLatest();
     if (
-      latest?.type === "destroy_apply" &&
-      latest.status === "succeeded" &&
-      removalDoneFor !== latest.id
+      canCompleteUninstall({
+        latest,
+        removalDoneFor,
+        disposed,
+        isAppCurrent: props.isAppCurrent?.() ?? true,
+      })
     ) {
-      removalDoneFor = latest.id;
+      removalDoneFor = latest!.id;
       props.onDone();
     }
   });
 
-  const policyBlocked = () => {
-    const latest = runLatest();
-    if (!latest || latest.type !== "destroy_plan") return false;
-    return (
-      latest.errorCode === "policy_denied" ||
-      latest.policyStatus === "deny" ||
-      (latest.status === "succeeded" &&
-        latest.policyStatus !== undefined &&
-        latest.policyStatus !== "pass")
-    );
-  };
+  const policyBlocked = () => isUninstallPolicyBlocked(runLatest());
 
   const runFailed = () => {
     const latest = runLatest();
@@ -477,12 +480,15 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
 
   const currentStep = () => (isStep2() ? 2 : 1);
   const inProgress = () =>
-    !policyBlocked() &&
-    !runFailed() &&
-    !error() &&
-    !refusedConnectionPlan() &&
-    !applyUnconfirmed() &&
-    !(run.error && !runLatest());
+    isUninstallInProgress({
+      blockedReason: props.blockedReason,
+      policyBlocked: policyBlocked(),
+      runFailed: runFailed(),
+      error: error(),
+      refusedConnectionPlan: refusedConnectionPlan(),
+      applyUnconfirmed: applyUnconfirmed(),
+      initialLoadFailed: Boolean(run.error && !runLatest()),
+    });
 
   const formattedLogs = createMemo(() => {
     const data = logLatest()?.logs;
@@ -640,6 +646,24 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
               </Button>
             </div>
           </div>
+        </Match>
+
+        <Match when={props.blockedReason}>
+          {(reason) => (
+            <div class="ap-uninstall-state ap-uninstall-state-warn" role="status" data-testid="app-uninstall-blocked">
+              <div class="ap-uninstall-head">
+                <AlertCircle size={18} aria-hidden="true" />
+                <strong>{t("app.uninstall.blockedTitle")}</strong>
+              </div>
+              <p class="ap-muted">{reason()}</p>
+              {technicalDetails()}
+              <div class="ap-row-actions">
+                <Button variant="secondary" type="button" onClick={props.onClose}>
+                  {t("app.review.close")}
+                </Button>
+              </div>
+            </div>
+          )}
         </Match>
 
         <Match when={inProgress()}>
