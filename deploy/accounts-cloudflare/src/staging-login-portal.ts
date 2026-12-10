@@ -16,6 +16,10 @@ const portalCopy = {
     fresh: "Sign in again to continue.",
     start: "Start sign-in from Takosumi Hosted or Takoserver.",
     githubFresh: "Use Google to sign in again.",
+    passkey: "Continue with a passkey",
+    passkeyUnavailable: "Passkey sign-in is unavailable. Try again or choose another method.",
+    passkeyFailed: "We couldn't complete passkey sign-in. Try again or choose another method.",
+    passkeyUnsupported: "Passkey sign-in isn't available in this browser.",
     provider: (label: string) => `Continue with ${label}`,
   },
   ja: {
@@ -30,6 +34,10 @@ const portalCopy = {
     fresh: "もう一度ログインしてください。",
     start: "Takosumi または Takoserver を開いて、サインインを始めてください。",
     githubFresh: "再ログインには Google を使ってください。",
+    passkey: "パスキーで続ける",
+    passkeyUnavailable: "パスキーでログインできませんでした。もう一度お試しいただくか、別の方法をお使いください。",
+    passkeyFailed: "パスキーでログインできませんでした。もう一度お試しいただくか、別の方法をお使いください。",
+    passkeyUnsupported: "このブラウザーではパスキーを利用できません。",
     provider: (label: string) => `${label} で続ける`,
   },
 } as const;
@@ -72,11 +80,11 @@ export async function handleStagingLoginPortal(input: {
     const providerResponse = await input.accountsHandler(new Request(`${stagingIssuer}/api/v1/auth/providers`, {
       headers: { accept: "application/json" },
     }));
-    const { providers, passwordEnabled } = await readProviders(providerResponse);
-    if (providers.length === 0 && !passwordEnabled) return portalResponse(input.request, copy.unavailable, 503);
+    const { providers, passwordEnabled, passkeyEnabled } = await readProviders(providerResponse);
+    if (providers.length === 0 && !passwordEnabled && !passkeyEnabled) return portalResponse(input.request, copy.unavailable, 503);
     if (continuation.returnTo === "/account" && !passwordEnabled) return portalResponse(input.request, copy.invalid, 400);
     const returnTo = continuation.returnTo ?? (passwordEnabled ? "/account" : undefined);
-    const choices = providers.map((provider) => {
+    const choices = providers.filter((provider) => provider.id !== "passkey").map((provider) => {
       const label = escapeHtml(provider.label);
       const icon = providerIcon(provider.id);
       if (!returnTo) return `<li class="auth-provider-label">${icon}${label}</li>`;
@@ -96,6 +104,7 @@ export async function handleStagingLoginPortal(input: {
     return portalResponse(input.request, explanation, 200, {}, {
       choices,
       passwordReturn: passwordEnabled ? returnTo : undefined,
+      passkeyReturn: passkeyEnabled ? returnTo : undefined,
       product: continuation.product,
     });
   } catch {
@@ -159,7 +168,7 @@ function validateContinuation(url: URL): { returnTo?: string; fresh: boolean; ma
   };
 }
 
-async function readProviders(response: Response): Promise<{ providers: TakosumiAccountsAuthProvider[]; passwordEnabled: boolean }> {
+async function readProviders(response: Response): Promise<{ providers: TakosumiAccountsAuthProvider[]; passwordEnabled: boolean; passkeyEnabled: boolean }> {
   if (response.status !== 200 || !/^application\/json(?:\s*;|$)/iu.test(response.headers.get("content-type") ?? "")) {
     throw new TypeError("provider discovery is unavailable");
   }
@@ -190,6 +199,7 @@ async function readProviders(response: Response): Promise<{ providers: TakosumiA
   }
   const result: TakosumiAccountsAuthProvider[] = [];
   const seen = new Set<string>();
+  let passkeyEnabled = false;
   for (const provider of body.providers) {
     if (!isRecord(provider) || typeof provider.id !== "string" || !/^[a-z][a-z0-9._-]{0,127}$/u.test(provider.id) ||
       seen.has(provider.id) || typeof provider.enabled !== "boolean" || typeof provider.label !== "string" ||
@@ -199,9 +209,11 @@ async function readProviders(response: Response): Promise<{ providers: TakosumiA
     }
     seen.add(provider.id);
     if ((provider.id === "google" && provider.protocol !== "oidc") ||
-      (provider.id === "github" && provider.protocol !== "oauth2")) {
+      (provider.id === "github" && provider.protocol !== "oauth2") ||
+      (provider.id === "passkey" && provider.protocol !== "webauthn")) {
       throw new TypeError("stage provider protocol is not configured");
     }
+    if (provider.id === "passkey" && provider.enabled) passkeyEnabled = true;
     if (provider.enabled && (provider.id === "google" || provider.id === "github")) {
       result.push({ id: provider.id, enabled: true, label: provider.label.trim(), protocol: provider.protocol });
     }
@@ -209,7 +221,7 @@ async function readProviders(response: Response): Promise<{ providers: TakosumiA
   if (body.password !== undefined && (!isRecord(body.password) || typeof body.password.enabled !== "boolean")) {
     throw new TypeError("invalid password capability");
   }
-  return { providers: result, passwordEnabled: isRecord(body.password) && body.password.enabled === true };
+  return { providers: result, passwordEnabled: isRecord(body.password) && body.password.enabled === true, passkeyEnabled };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -221,13 +233,13 @@ function portalResponse(
   message: string,
   status: number,
   extraHeaders: Record<string, string> = {},
-  { choices = "", passwordReturn, product }: { choices?: string; passwordReturn?: string; product?: string } = {},
+  { choices = "", passwordReturn, passkeyReturn, product }: { choices?: string; passwordReturn?: string; passkeyReturn?: string; product?: string } = {},
 ): Response {
   const language = authLanguage(request);
   const copy = portalCopy[language];
   const nonce = crypto.randomUUID();
-  const password = passwordReturn ? passwordForm(language, nonce, passwordReturn) : "";
-  const divider = password && choices ? `<p class="auth-divider">${copy.otherMethods}</p>` : "";
+  const form = passwordReturn || passkeyReturn ? signInForm(language, nonce, passwordReturn, passkeyReturn) : "";
+  const divider = form && choices ? `<p class="auth-divider">${copy.otherMethods}</p>` : "";
   const providers = choices ? `<ul class="auth-providers">${choices}</ul>` : "";
   const setup = passwordReturn?.startsWith("/oauth/authorize?")
     ? `<p class="auth-summary"><a class="auth-setup-link" href="/account">${copy.setUsername}</a></p>`
@@ -235,7 +247,7 @@ function portalResponse(
   const html = authPage({
     language, nonce, issuer: stagingIssuer, badge: copy.stage,
     title: product ? authSignInTitle(language, product) : copy.title,
-    description: message, body: password + divider + providers + setup,
+    description: message, body: form + divider + providers + setup,
   });
   return new Response(request.method === "HEAD" ? null : html, {
     status,
@@ -244,7 +256,7 @@ function portalResponse(
       "cache-control": "no-store",
       "content-language": language,
       "x-content-type-options": "nosniff",
-      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; ${passwordReturn ? `script-src 'nonce-${nonce}'; connect-src 'self'; ` : ''}base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
+      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; ${passwordReturn || passkeyReturn ? `script-src 'nonce-${nonce}'; connect-src 'self'; ` : ''}base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
       "referrer-policy": "no-referrer",
       ...extraHeaders,
     },
@@ -265,54 +277,145 @@ const passwordCopy = {
   },
 } as const;
 
-function passwordForm(language: "ja" | "en", nonce: string, returnTo: string): string {
+function signInForm(language: "ja" | "en", nonce: string, passwordReturn?: string, passkeyReturn?: string): string {
   const copy = passwordCopy[language];
+  const methods = portalCopy[language];
   const h = escapeHtml;
   const messages = JSON.stringify(copy).replace(/</gu, "\\u003c");
+  const passkeyMessages = JSON.stringify({
+    failed: methods.passkeyFailed,
+    unsupported: methods.passkeyUnsupported,
+  }).replace(/</gu, "\\u003c");
+  const returnTo = passwordReturn ?? passkeyReturn!;
+  const passkeyButton = passkeyReturn ? `<button class="auth-button auth-button--primary" id="passkey-sign-in" type="button" hidden>${h(methods.passkey)}</button>` : "";
+  const passwordFields = passwordReturn ? `<form id="password-form" method="post" action="/api/v1/auth/password/login" aria-label="${h(copy.title)}"><fieldset id="password-fields">
+<label>${h(copy.username)}<input name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+<label>${h(copy.password)}<input name="password" type="password" autocomplete="current-password" required></label>
+<button class="auth-button auth-button--primary" type="submit">${h(copy.title)}</button>
+</fieldset></form>` : "";
   return `<style nonce="${h(nonce)}">
 .auth-password fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: var(--auth-space-sm); min-width: 0; }
 .auth-password label { display: grid; gap: .25rem; font-size: .8125rem; }
 .auth-password input { width: 100%; min-width: 0; min-height: 2.75rem; padding: .5rem; border: 1px solid var(--auth-control-border); border-radius: .5rem; background: var(--auth-panel); color: var(--auth-fg); font: 400 1rem var(--auth-font); }
 .auth-password input:focus-visible { outline: 2px solid var(--auth-accent); outline-offset: 2px; }
-#password-error:empty { display: none; }
+#passkey-sign-in[hidden] { display: none; }
+#sign-in-error:empty { display: none; }
 .auth-setup-link { color: var(--auth-fg); text-underline-offset: .2em; }
 </style>
-<section class="auth-password" id="password-root" data-return-path="${h(returnTo)}">
-<form id="password-form" method="post" action="/api/v1/auth/password/login" aria-label="${h(copy.title)}"><fieldset id="password-fields">
-<label>${h(copy.username)}<input name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
-<label>${h(copy.password)}<input name="password" type="password" autocomplete="current-password" required></label>
-<button class="auth-button auth-button--primary" type="submit">${h(copy.title)}</button>
-</fieldset></form><p class="warn" id="password-error" role="alert"></p><noscript><p>${h(copy.noScript)}</p></noscript></section>
+<section class="auth-password" id="sign-in-root" data-return-path="${h(returnTo)}">
+${passkeyButton}${passwordFields}<p class="warn" id="sign-in-error" role="alert"></p>${passwordReturn ? `<noscript><p>${h(copy.noScript)}</p></noscript>` : ""}</section>
 <script nonce="${h(nonce)}">(() => {
 "use strict";
 const copy = ${messages};
-const root = document.getElementById("password-root");
+const passkeyCopy = ${passkeyMessages};
+const root = document.getElementById("sign-in-root");
 const form = document.getElementById("password-form");
 const fields = document.getElementById("password-fields");
-const error = document.getElementById("password-error");
-const controller = new AbortController();
+const passkeyButton = document.getElementById("passkey-sign-in");
+const error = document.getElementById("sign-in-error");
+let controller = new AbortController();
 let busy = false;
-addEventListener("pagehide", () => { controller.abort(); form.reset(); });
+let navigating = false;
+let generation = 0;
+addEventListener("pagehide", () => { controller.abort(); if (form) form.reset(); });
+function setBusy(value) {
+  busy = value;
+  if (fields) fields.disabled = value;
+  if (passkeyButton) passkeyButton.disabled = value;
+}
+addEventListener("pageshow", (event) => {
+  if (!event.persisted) return;
+  generation++;
+  controller = new AbortController();
+  navigating = false;
+  setBusy(false);
+  error.textContent = "";
+  if (passkeyButton) passkeyButton.hidden = !passkeyAvailable();
+});
 document.addEventListener("click", (event) => {
   if (busy && event.target instanceof Element && event.target.closest(".auth-providers a")) event.preventDefault();
 });
-form.addEventListener("submit", async (event) => {
+if (form) form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (busy) return;
+  const attempt = ++generation;
+  const activeController = controller;
   const values = new FormData(form);
-  busy = true; fields.disabled = true; error.textContent = "";
+  setBusy(true); error.textContent = "";
   try {
-    const response = await fetch("/api/v1/auth/password/login", { method: "POST", credentials: "same-origin", redirect: "error", signal: controller.signal,
+    const response = await fetch("/api/v1/auth/password/login", { method: "POST", credentials: "same-origin", redirect: "error", signal: activeController.signal,
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({ username: String(values.get("username") || "").trim(), password: String(values.get("password") || "") }) });
     if (!response.ok) { error.textContent = response.status === 429 ? copy.rateLimited : response.status === 401 || response.status === 403 ? copy.credentials : response.status === 404 || response.status === 503 ? copy.unavailable : copy.failed; return; }
     const result = await response.json();
     if (!result || typeof result.subject !== "string" || !result.subject) throw new Error("invalid response");
-    if (controller.signal.aborted) return;
-    form.reset(); location.assign(root.dataset.returnPath);
-  } catch { if (!controller.signal.aborted) error.textContent = copy.failed; }
-  finally { busy = false; fields.disabled = false; }
+    if (activeController.signal.aborted || attempt !== generation) return;
+    form.reset(); navigating = true; location.assign(root.dataset.returnPath);
+  } catch { if (!activeController.signal.aborted && attempt === generation) error.textContent = copy.failed; }
+  finally { if (attempt === generation && !navigating) setBusy(false); }
 });
+function fromBase64Url(value) {
+  if (typeof value !== "string" || !value || !/^[A-Za-z0-9_-]+$/.test(value) || value.length % 4 === 1) throw new Error("invalid passkey data");
+  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+}
+function toBase64Url(value) {
+  let binary = "";
+  for (const byte of new Uint8Array(value)) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/=/g, "").replace(/\\+/g, "-").replace(/\\//g, "_");
+}
+function passkeyAvailable() {
+  return window.isSecureContext !== false && typeof PublicKeyCredential !== "undefined" &&
+    typeof navigator.credentials?.get === "function";
+}
+if (passkeyButton) {
+  if (passkeyAvailable()) passkeyButton.hidden = false;
+  else error.textContent = passkeyCopy.unsupported;
+  passkeyButton.addEventListener("click", async () => {
+    if (busy || !passkeyAvailable()) return;
+    const attempt = ++generation;
+    const activeController = controller;
+    setBusy(true); error.textContent = "";
+    try {
+      const optionsResponse = await fetch("/api/v1/auth/passkeys/authenticate/options", {
+        method: "POST", credentials: "same-origin", redirect: "error", signal: activeController.signal,
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ discoverable: true }),
+      });
+      if (!optionsResponse.ok) throw new Error("passkey unavailable");
+      const options = await optionsResponse.json();
+      if (!options || typeof options.challenge !== "string" || typeof options.rpId !== "string" || !Array.isArray(options.allowCredentials)) throw new Error("invalid passkey options");
+      const publicKey = {
+        challenge: fromBase64Url(options.challenge), rpId: options.rpId,
+        allowCredentials: options.allowCredentials.map((item) => {
+          if (!item || item.type !== "public-key" || typeof item.id !== "string") throw new Error("invalid passkey options");
+          return { type: item.type, id: fromBase64Url(item.id), transports: Array.isArray(item.transports) ? item.transports : undefined };
+        }),
+        timeout: options.timeout, userVerification: options.userVerification,
+      };
+      const credential = await navigator.credentials.get({ publicKey, signal: activeController.signal });
+      if (!credential || credential.type !== "public-key") throw new Error("passkey cancelled");
+      const assertion = credential.response;
+      if (!assertion?.authenticatorData?.byteLength || !assertion.clientDataJSON?.byteLength ||
+          !assertion.signature?.byteLength || !assertion.userHandle?.byteLength) throw new Error("invalid passkey assertion");
+      const response = await fetch("/api/v1/auth/passkeys/authenticate/complete", {
+        method: "POST", credentials: "same-origin", redirect: "error", signal: activeController.signal,
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ discoverable: true, expectedChallenge: options.challenge,
+          credentialId: toBase64Url(credential.rawId), authenticatorData: toBase64Url(assertion.authenticatorData),
+          clientDataJSON: toBase64Url(assertion.clientDataJSON), signature: toBase64Url(assertion.signature),
+          userHandle: toBase64Url(assertion.userHandle) }),
+      });
+      if (!response.ok) throw new Error("passkey failed");
+      const result = await response.json();
+      if (!result || typeof result.subject !== "string" || !result.subject || activeController.signal.aborted || attempt !== generation) throw new Error("invalid passkey response");
+      navigating = true; location.assign(root.dataset.returnPath);
+    } catch {
+      if (!activeController.signal.aborted && attempt === generation) error.textContent = passkeyCopy.failed;
+    } finally { if (attempt === generation && !navigating) setBusy(false); }
+  });
+}
 })();</script>`;
 }
 

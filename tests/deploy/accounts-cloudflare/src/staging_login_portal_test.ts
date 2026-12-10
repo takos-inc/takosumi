@@ -45,8 +45,10 @@ test("stage login uses only configured public providers and preserves the entire
     expect(target.searchParams.get("code_verifier")).toBeNull();
   }
   expect(html).not.toContain("Company");
-  expect(html).not.toContain("Passkey");
-  expect(html).not.toContain("<script");
+  expect(html).toContain("Continue with a passkey");
+  expect(html).toContain('id="passkey-sign-in" type="button" hidden');
+  expect(html).toContain("#passkey-sign-in[hidden] { display: none; }");
+  expect(html).toContain("<script nonce=");
   expect(html).not.toContain("client_secret");
 });
 
@@ -215,9 +217,60 @@ test("missing return explains the app entry without creating an invalid authoriz
   expect(html).toContain("GitHub");
 });
 
+test("enabled discoverable passkey renders an explicit supported-browser action and preserves the validated OIDC return", async () => {
+  let requests: Request[] = [];
+  const passkey = { id: "passkey", label: "Passkey", protocol: "webauthn", enabled: true };
+  const response = await handleStagingLoginPortal({ request: new Request(signInUrl()), issuer,
+    accountsHandler: (request) => { requests.push(request); return Response.json({ providers: [passkey] }); } });
+  expect(response?.status).toBe(200);
+  expect(requests.map((request) => request.url)).toEqual([`${issuer}/api/v1/auth/providers`]);
+  const html = await response!.text();
+  expect(html).toContain('id="passkey-sign-in" type="button" hidden>Continue with a passkey</button>');
+  expect(html).toContain(`data-return-path="${returnTo.replaceAll("&", "&amp;")}"`);
+  expect(html).not.toContain("/oauth/upstream/authorize");
+  expect(html).not.toContain('href="/account"');
+  const script = html.match(/<script nonce="([^"]+)">([\s\S]*?)<\/script>/u)!;
+  expect(script).toBeTruthy();
+  expect(() => new Function(script[2]!)).not.toThrow();
+  expect(script[2]).toContain("if (passkeyAvailable()) passkeyButton.hidden = false");
+  expect(script[2]).toContain('body: JSON.stringify({ discoverable: true })');
+  expect(script[2]).toContain('fetch("/api/v1/auth/passkeys/authenticate/options"');
+  expect(script[2]).toContain('fetch("/api/v1/auth/passkeys/authenticate/complete"');
+  expect(script[2]).toContain("expectedChallenge: options.challenge");
+  expect(script[2]).toContain("userHandle: toBase64Url(assertion.userHandle)");
+  expect(script[2]).toContain("credentials: \"same-origin\"");
+  expect(script[2]).toContain("let busy = false");
+  expect(script[2]).toContain("let navigating = false");
+  expect(script[2]).toContain('addEventListener("pageshow", (event) => {');
+  expect(script[2]).toContain("if (!event.persisted) return");
+  expect(script[2]).toContain("generation++");
+  expect(script[2]).toContain("attempt === generation");
+  expect(script[2]).toContain("finally { if (attempt === generation && !navigating) setBusy(false); }");
+  expect(script[2]).toContain("location.assign(root.dataset.returnPath)");
+  const nonce = script[1];
+  expect(response!.headers.get("content-security-policy")).toBe(`default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`);
+  expect(response!.headers.get("cache-control")).toBe("no-store");
+  expect(response!.headers.get("set-cookie")).toBeNull();
+});
+
+test("passkey remains an explicit option beside password and upstream providers", async () => {
+  const response = await handleStagingLoginPortal({ request: new Request(signInUrl()), issuer,
+    accountsHandler: () => Response.json({ providers: [...descriptors, { id: "passkey", label: "Passkey", protocol: "webauthn", enabled: true }], password: { enabled: true } }) });
+  const html = await response!.text();
+  expect(html.indexOf('id="passkey-sign-in"')).toBeLessThan(html.indexOf('id="password-form"'));
+  expect(html).toContain('name="username" type="text" autocomplete="username"');
+  expect(links(html).map((target) => target.searchParams.get("provider"))).toEqual(["google", "github"]);
+  const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/u)![1]!;
+  expect(script).toContain('form.addEventListener("submit"');
+  expect(script).toContain('passkeyButton.addEventListener("click"');
+  expect(script).toContain("if (busy) return");
+  expect(() => new Function(script)).not.toThrow();
+});
+
 test("empty, malformed, disabled, mismatched and oversized provider discovery fails closed", async () => {
   for (const providers of [[], [{ ...descriptors[0], enabled: false }], [{ id: "other", label: "Other", protocol: "oidc", enabled: true }],
     [descriptors[0], descriptors[0]], [{ ...descriptors[1], protocol: "oidc" }], [{ ...descriptors[0], label: "" }],
+    [{ id: "passkey", label: "Passkey", protocol: "oidc", enabled: true }],
     [{ ...descriptors[0], label: "x".repeat(161) }], [{ ...descriptors[0], enabled: "true" }], null]) {
     expect((await render(signInUrl(), providers))?.status).toBe(503);
   }

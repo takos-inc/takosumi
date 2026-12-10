@@ -147,7 +147,7 @@ export default function ProfileSection(props: {
         <p class="tg-settings-note">{t("account.profile.nameHint")}</p>
       </section>
 
-      <SignInMethodsCard />
+      <SignInMethodsCard session={props.session} issuerOwned={!sharedAccount} />
       {props.children}
 
       <Show

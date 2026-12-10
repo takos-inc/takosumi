@@ -20,7 +20,7 @@
 // internal expiry, mirroring `consumeAuthorizationCode`. This module only owns
 // the opaque key composition the routes use.
 
-export type PasskeyChallengeIntent = "register" | "authenticate";
+export type PasskeyChallengeIntent = "register" | "authenticate" | "authenticate-discoverable";
 
 /**
  * Compose the opaque challenge key the passkey routes pass to the store. The
