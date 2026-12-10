@@ -1,7 +1,8 @@
-// takos-secret-scan: synthetic — local route/auth tests with synthetic credentials only.
+// takos-secret-scan: synthetic - local route/auth tests with synthetic credentials only.
 import { describe, expect, test } from "bun:test";
 import { handleAuthenticatedControlRoute } from "../../../../accounts/service/src/control-routes.ts";
 import { handleConnections } from "../../../../accounts/service/src/control/connections.ts";
+import { createEphemeralAccountsHandler } from "../../../../accounts/service/src/mod.ts";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import { PartitionedSecretBoundaryCrypto } from "../../../../core/adapters/secret-store/memory.ts";
@@ -56,14 +57,14 @@ function callUsageRoute(input: {
   readonly operations: ControlPlaneOperations;
   readonly store: InMemoryAccountsStore;
   readonly connectionId: string;
+  readonly rawConnectionSegment?: string;
   readonly subject: string;
   readonly method?: string;
   readonly appIds?: readonly string[];
 }) {
   const method = input.method ?? "GET";
-  const url = new URL(
-    `https://app.example.test/api/v1/connections/${encodeURIComponent(input.connectionId)}/usage`,
-  );
+  const segment = input.rawConnectionSegment ?? encodeURIComponent(input.connectionId);
+  const url = new URL(`https://app.example.test/api/v1/connections/${segment}/usage`);
   const request = new Request(url.toString(), { method });
   if (input.appIds !== undefined) {
     return handleConnections(
@@ -77,7 +78,7 @@ function callUsageRoute(input: {
           appIds: input.appIds,
         },
       },
-      ["connections", encodeURIComponent(input.connectionId), "usage"],
+      ["connections", segment, "usage"],
       method,
     );
   }
@@ -98,10 +99,9 @@ describe("GET /api/v1/connections/:id/usage", () => {
       fetchImpl: async (url) => {
         if (url === "https://host.example/.well-known/takoform") {
           return Response.json({
-            v1: {
-              baseUrl: "https://host.example/takoform/v1",
-              manageUrl: "https://host.example/billing",
-            },
+            api: "takoform.com/v1",
+            baseUrl: "https://host.example/takoform/v1",
+            manageUrl: "https://host.example/billing",
           });
         }
         if (url === "https://host.example/takoform/v1/billing/summary") {
@@ -113,15 +113,16 @@ describe("GET /api/v1/connections/:id/usage", () => {
             ],
           });
         }
-        if (url === "https://host.example/takoform/v1/allowances") {
+        if (url === "https://host.example/takoform/v1/allowances?status=active") {
           return Response.json({
-            allowances: [
+            items: [
               {
                 id: "alw_1",
                 status: "active",
                 asset: "USD",
-                fundedAmount: "5.00",
-                remainingAmount: "4.60",
+                maxAmount: "5.00",
+                chargedAmount: "0.40",
+                availableAmount: "4.60",
               },
             ],
           });
@@ -132,7 +133,7 @@ describe("GET /api/v1/connections/:id/usage", () => {
 
     const created = await operations.createConnection(
       {
-        ownerAccountId: "tsub_alice",
+        ownerAccountId: "tsub_usage_owner_1",
         scope: "personal",
         provider: "registry.opentofu.org/takos-inc/edge",
         credentialRecipe: {
@@ -147,7 +148,7 @@ describe("GET /api/v1/connections/:id/usage", () => {
         },
       },
       undefined,
-      "tsub_alice",
+      "tsub_usage_owner_1",
     );
     await controlStore.putConnection({
       ...created.connection,
@@ -160,7 +161,7 @@ describe("GET /api/v1/connections/:id/usage", () => {
       operations,
       store,
       connectionId: created.connection.id,
-      subject: "tsub_alice",
+      subject: "tsub_usage_owner_1",
     });
     expect(okRes).toBeDefined();
     expect(okRes!.status).toBe(200);
@@ -180,7 +181,7 @@ describe("GET /api/v1/connections/:id/usage", () => {
       operations,
       store,
       connectionId: created.connection.id,
-      subject: "tsub_bob",
+      subject: "tsub_usage_bob",
     });
     expect(bobRes!.status).toBe(404);
 
@@ -189,17 +190,27 @@ describe("GET /api/v1/connections/:id/usage", () => {
       operations,
       store,
       connectionId: created.connection.id,
-      subject: "tsub_alice",
+      subject: "tsub_usage_owner_1",
       appIds: ["cap_1"],
     });
     expect(appRes!.status).toBe(404);
+
+    // Malformed percent-encoding in connection ID returns 404 (never throws URIError).
+    const malformedRes = await callUsageRoute({
+      operations,
+      store,
+      connectionId: "unused",
+      rawConnectionSegment: "%ZZ",
+      subject: "tsub_usage_owner_1",
+    });
+    expect(malformedRes!.status).toBe(404);
 
     // Non-GET returns 405.
     const postRes = await callUsageRoute({
       operations,
       store,
       connectionId: created.connection.id,
-      subject: "tsub_alice",
+      subject: "tsub_usage_owner_1",
       method: "POST",
     });
     expect(postRes!.status).toBe(405);
@@ -209,7 +220,7 @@ describe("GET /api/v1/connections/:id/usage", () => {
     const { operations, store, controlStore } = await buildUsageHarness();
     const awsConn = await operations.createConnection(
       {
-        ownerAccountId: "tsub_alice",
+        ownerAccountId: "tsub_usage_owner_2",
         scope: "personal",
         provider: "registry.opentofu.org/hashicorp/aws",
         credentialRecipe: {
@@ -223,7 +234,7 @@ describe("GET /api/v1/connections/:id/usage", () => {
         },
       },
       undefined,
-      "tsub_alice",
+      "tsub_usage_owner_2",
     );
     await controlStore.putConnection({
       ...awsConn.connection,
@@ -235,7 +246,7 @@ describe("GET /api/v1/connections/:id/usage", () => {
       operations,
       store,
       connectionId: awsConn.connection.id,
-      subject: "tsub_alice",
+      subject: "tsub_usage_owner_2",
     });
     expect(unsupportedRes!.status).toBe(200);
     const body = (await unsupportedRes!.json()) as { usage: { status: string } };
@@ -252,76 +263,137 @@ describe("GET /api/v1/connections/:id/usage", () => {
       operations,
       store,
       connectionId: "conn_operator_1",
-      subject: "tsub_alice",
+      subject: "tsub_usage_owner_2",
     });
     expect(opRes!.status).toBe(404);
   });
 
-  test("vault strips any accidental secret echo from a driver usage summary", async () => {
+  test("vault strips secret echoes and internal/SSRF manageUrls from driver usage summaries", async () => {
     const secretToken = "synthetic-leaked-secret-value-123456";
-    const leakyDrivers: CredentialRecipeDriverRegistry = {
-      ...REFERENCE_CREDENTIAL_RECIPE_DRIVERS,
-      "takoform-v1/token": {
-        evidenceIssuer: "takoform_v1",
-        async readUsage() {
-          return {
-            status: "available",
-            budgets: [
-              {
-                asset: "USD",
-                remaining: "10.00",
-                label: `Plan with ${secretToken}`,
-              },
-            ],
-            manageUrl: "javascript:alert(1)",
-            reason: `token=${secretToken}`,
-          };
+    for (const unsafeUrl of [
+      "javascript:alert(1)",
+      "https://localhost/billing",
+      "https://foo.localhost/billing",
+      "https://metadata.google.internal/billing",
+      "https://foo.local/billing",
+      "https://foo.home.arpa/billing",
+      "https://example.com./billing",
+      "https://accounts/billing",
+      "https://10.0.0.1/billing",
+    ]) {
+      const leakyDrivers: CredentialRecipeDriverRegistry = {
+        ...REFERENCE_CREDENTIAL_RECIPE_DRIVERS,
+        "takoform-v1/token": {
+          evidenceIssuer: "takoform_v1",
+          async readUsage() {
+            return {
+              status: "available",
+              budgets: [
+                {
+                  asset: "USD",
+                  remaining: "10.00",
+                  label: `Plan with ${secretToken}`,
+                },
+              ],
+              manageUrl: unsafeUrl,
+              reason: `token=${secretToken}`,
+            };
+          },
         },
-      },
-    };
-    const { operations, store, controlStore } = await buildUsageHarness({
-      drivers: leakyDrivers,
-    });
-    const conn = await operations.createConnection(
-      {
-        ownerAccountId: "tsub_alice",
-        scope: "personal",
-        provider: "registry.opentofu.org/takos-inc/edge",
-        credentialRecipe: {
-          id: "takoform-v1",
-          authMode: "token",
-          secretPartition: "provider-credentials",
+      };
+      const { operations, store, controlStore } = await buildUsageHarness({
+        drivers: leakyDrivers,
+      });
+      const conn = await operations.createConnection(
+        {
+          ownerAccountId: "tsub_usage_vault_sanitize",
+          scope: "personal",
+          provider: "registry.opentofu.org/takos-inc/edge",
+          credentialRecipe: {
+            id: "takoform-v1",
+            authMode: "token",
+            secretPartition: "provider-credentials",
+          },
+          values: {
+            TAKOFORM_ENDPOINT: "https://host.example",
+            TAKOFORM_TOKEN: secretToken,
+          },
         },
-        values: {
-          TAKOFORM_ENDPOINT: "https://host.example",
-          TAKOFORM_TOKEN: secretToken,
-        },
-      },
-      undefined,
-      "tsub_alice",
-    );
-    await controlStore.putConnection({
-      ...conn.connection,
-      status: "verified",
-      updatedAt: new Date().toISOString(),
-    });
+        undefined,
+        "tsub_usage_vault_sanitize",
+      );
+      await controlStore.putConnection({
+        ...conn.connection,
+        status: "verified",
+        updatedAt: new Date().toISOString(),
+      });
 
-    const res = await callUsageRoute({
+      const res = await callUsageRoute({
+        operations,
+        store,
+        connectionId: conn.connection.id,
+        subject: "tsub_usage_vault_sanitize",
+      });
+      expect(res!.status).toBe(200);
+      const raw = await res!.text();
+      expect(raw).not.toContain(secretToken);
+      const parsed = JSON.parse(raw) as {
+        usage: { budgets?: { label?: string; remaining?: string }[]; manageUrl?: string; reason?: string };
+      };
+      expect(parsed.usage.budgets?.[0]?.remaining).toBe("10.00");
+      expect(parsed.usage.budgets?.[0]?.label).toBeUndefined();
+      expect(parsed.usage.manageUrl).toBeUndefined();
+      expect(parsed.usage.reason).toBeUndefined();
+    }
+  });
+
+  test("enforces bounded per-subject and Accounts IP rate limits with 429 and Retry-After", async () => {
+    const { operations, store } = await buildUsageHarness();
+    const subject = "tsub_usage_ratelimit_burst";
+    for (let i = 0; i < 60; i += 1) {
+      const res = await callUsageRoute({
+        operations,
+        store,
+        connectionId: "conn_missing",
+        subject,
+      });
+      expect(res!.status).toBe(404);
+    }
+    const limited = await callUsageRoute({
       operations,
       store,
-      connectionId: conn.connection.id,
-      subject: "tsub_alice",
+      connectionId: "conn_missing",
+      subject,
     });
-    expect(res!.status).toBe(200);
-    const raw = await res!.text();
-    expect(raw).not.toContain(secretToken);
-    expect(raw).not.toContain("javascript:");
-    const parsed = JSON.parse(raw) as {
-      usage: { budgets?: { label?: string; remaining?: string }[]; manageUrl?: string; reason?: string };
+    expect(limited!.status).toBe(429);
+    expect(Number(limited!.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(limited!.headers.get("cache-control")).toBe("no-store");
+
+    // Accounts service edge IP limiter enforces configurable budget on GET /api/v1/connections/:id/usage
+    const accounts = await createEphemeralAccountsHandler({
+      issuer: "http://127.0.0.1:8788",
+      store: new InMemoryAccountsStore(),
+      controlPlaneOperations: operations,
+      rateLimiters: {
+        connectionUsageMaxPerMinute: 2,
+      },
+    });
+    const reqInit = {
+      method: "GET",
+      headers: { "cf-connecting-ip": "198.51.100.42" },
     };
-    expect(parsed.usage.budgets?.[0]?.remaining).toBe("10.00");
-    expect(parsed.usage.budgets?.[0]?.label).toBeUndefined();
-    expect(parsed.usage.manageUrl).toBeUndefined();
-    expect(parsed.usage.reason).toBeUndefined();
+    const r1 = await accounts(
+      new Request("http://127.0.0.1:8788/api/v1/connections/conn_missing/usage", reqInit),
+    );
+    const r2 = await accounts(
+      new Request("http://127.0.0.1:8788/api/v1/connections/conn_missing/usage", reqInit),
+    );
+    const r3 = await accounts(
+      new Request("http://127.0.0.1:8788/api/v1/connections/conn_missing/usage", reqInit),
+    );
+    expect(r1.status).not.toBe(429);
+    expect(r2.status).not.toBe(429);
+    expect(r3.status).toBe(429);
+    expect(Number(r3.headers.get("retry-after"))).toBeGreaterThan(0);
   });
 });

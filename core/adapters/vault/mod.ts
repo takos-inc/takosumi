@@ -43,6 +43,7 @@ import {
   sameProviderSource,
 } from "takosumi-contract/provider-env-rules";
 import { containsSecretLikeString } from "takosumi-contract/redaction";
+import { assertHostNotBlocked } from "takosumi-contract/reference/host-blocklist";
 import {
   canonicalRunCredentialSettings,
   hasLegacyManagedProviderScopeHints,
@@ -4724,6 +4725,20 @@ function sanitizeConnectionUsageSummary(
       if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
         return undefined;
       }
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host.length === 0 ||
+        host.endsWith(".") ||
+        !host.includes(".") ||
+        host === "localhost" ||
+        host.endsWith(".localhost") ||
+        host.endsWith(".local") ||
+        host.endsWith(".internal") ||
+        host.endsWith(".home.arpa")
+      ) {
+        return undefined;
+      }
+      assertHostNotBlocked(host, "Provider manage URL");
       return parsed.toString();
     } catch {
       return undefined;

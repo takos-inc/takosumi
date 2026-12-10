@@ -95,6 +95,7 @@ import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 const INSTALL_RETURN_STORAGE_KEY = "takosumi.dashboard.installReturn";
 const PERSONAL_CONNECTION_USAGE_SOURCE = "personal";
 const EXPIRING_SOON_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_AUTO_CONNECTION_USAGE_READS = 12;
 
 function expiringSoonDays(connection: ProviderConnection): number | undefined {
   if (connection.status !== "verified" || !connection.expiresAt) return undefined;
@@ -350,7 +351,10 @@ export default function ConnectionsTab(props: {
     for (const id of fetchedUsageRevision.keys()) {
       if (!activeIds.has(id)) fetchedUsageRevision.delete(id);
     }
-    for (const row of rows) {
+    const eligible = rows.filter(
+      (row) => row.scope !== "operator" && row.status === "verified",
+    );
+    for (const row of eligible.slice(0, MAX_AUTO_CONNECTION_USAGE_READS)) {
       refreshProviderUsageForConnection(row);
     }
   });
@@ -921,6 +925,7 @@ export default function ConnectionsTab(props: {
                 <li class="tg-settings-list-item">
                   <details class="conn-details" onToggle={(event) => {
                     if (event.currentTarget.open && !props.embedded) void loadUsage();
+                    if (event.currentTarget.open && !props.embedded) refreshProviderUsageForConnection(connection());
                   }}>
                     <summary class="tg-settings-row tg-settings-link">
                       <span class="tg-settings-symbol"><Plug size={17} aria-hidden="true" /></span>

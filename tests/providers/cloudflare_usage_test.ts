@@ -1,4 +1,4 @@
-// takos-secret-scan: synthetic — local unit tests with fake Cloudflare API responses only.
+// takos-secret-scan: synthetic - local unit tests with fake Cloudflare API responses only.
 import { describe, expect, test } from "bun:test";
 import type { ProviderConnection } from "takosumi-contract/connections";
 import { readCloudflareUsage } from "../../providers/cloudflare/usage.ts";
@@ -114,7 +114,7 @@ describe("Cloudflare native usage driver", () => {
     });
   });
 
-  test("returns unavailable on 401 or network error without throwing", async () => {
+  test("returns unavailable on 401, redirects, opaqueredirect, or network error without throwing", async () => {
     const unauth = await readCloudflareUsage({
       connection: fakeCloudflareConnection(),
       values: {
@@ -128,6 +128,45 @@ describe("Cloudflare native usage driver", () => {
     });
     expect(unauth.status).toBe("unavailable");
     expect(unauth.reason).toBe("unauthorized");
+
+    const redirected = await readCloudflareUsage({
+      connection: fakeCloudflareConnection(),
+      values: {
+        CLOUDFLARE_API_TOKEN: "synthetic-token",
+        CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID,
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://evil.example" },
+        }),
+    });
+    expect(redirected.status).toBe("unavailable");
+    expect(redirected.reason).toBe("provider_unreachable");
+
+    const opaque = await readCloudflareUsage({
+      connection: fakeCloudflareConnection(),
+      values: {
+        CLOUDFLARE_API_TOKEN: "synthetic-token",
+        CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID,
+      },
+      files: [],
+      now: () => NOW,
+      staticEvidence,
+      fetch: async () =>
+        ({
+          type: "opaqueredirect",
+          ok: false,
+          status: 0,
+          body: null,
+          text: async () => "",
+        }) as unknown as Response,
+    });
+    expect(opaque.status).toBe("unavailable");
+    expect(opaque.reason).toBe("provider_unreachable");
 
     const network = await readCloudflareUsage({
       connection: fakeCloudflareConnection(),

@@ -228,6 +228,7 @@ describe("接続 shows which apps use each connection", () => {
       "utf8",
     );
     expect(source).toContain("getConnectionUsage(");
+    expect(source).toContain("MAX_AUTO_CONNECTION_USAGE_READS = 12");
     expect(source).toContain("<ConnectionUsageBlock");
     expect(source).toContain("conn-summary-badges");
     expect(connectionsView).toContain("actions={");

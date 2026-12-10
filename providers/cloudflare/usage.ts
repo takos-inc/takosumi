@@ -184,6 +184,12 @@ async function safeCloudflareGet(
   } catch {
     return { kind: "network" };
   }
+  if (
+    response.type === "opaqueredirect" ||
+    (response.status >= 300 && response.status < 400)
+  ) {
+    return { kind: "network" };
+  }
   const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
   if (text === undefined) {
     return { kind: "http", ok: false, status: response.status, json: undefined };
@@ -235,7 +241,10 @@ async function readBoundedText(
 
 function parseNonNegativeAmount(value: unknown): string | undefined {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-    return String(value);
+    const raw = String(value);
+    if (!/[eE]/u.test(raw)) return raw;
+    const fixed = value.toFixed(12).replace(/\.?0+$/u, "");
+    return fixed === "-0" ? "0" : fixed;
   }
   if (typeof value === "string" && /^\d+(?:\.\d+)?$/u.test(value.trim())) {
     return value.trim();

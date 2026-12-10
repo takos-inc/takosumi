@@ -3,9 +3,9 @@
  *
  * Works against any standards-compliant Takoform v1 Host discovered via
  * `/.well-known/takoform` (no hostnames or vendors are hardcoded). Queries
- * Settlement `GET {root}/billing/summary` (spec §3.3) and `GET {root}/allowances`
- * (spec §4.1) with bounded timeouts, SSRF-safe public HTTPS checks, and strict
- * response size caps.
+ * Settlement `GET {root}/billing/summary` (spec §3.3) and
+ * `GET {root}/allowances?status=active` (spec §4.1) with bounded timeouts,
+ * full SSRF public HTTPS validation, and strict response size caps.
  */
 import type {
   ConnectionUsageBudget,
@@ -29,11 +29,10 @@ interface AllowanceItem {
   readonly id?: string;
   readonly status?: string;
   readonly asset?: string;
-  readonly fundedAmount?: string;
   readonly maxAmount?: string;
+  readonly fundedAmount?: string;
   readonly remainingAmount?: string;
   readonly spentAmount?: string;
-  readonly usedAmount?: string;
   readonly periodStart?: string;
   readonly periodEnd?: string;
   readonly label?: string;
@@ -122,8 +121,18 @@ export async function readTakoformV1Usage(
     };
 
     const [summaryRes, allowancesRes] = await Promise.all([
-      safeJsonGet(`${discovery.baseUrl}/billing/summary`, authHeaders, input.fetch, controller.signal),
-      safeJsonGet(`${discovery.baseUrl}/allowances`, authHeaders, input.fetch, controller.signal),
+      safeJsonGet(
+        `${discovery.baseUrl}/billing/summary`,
+        authHeaders,
+        input.fetch,
+        controller.signal,
+      ),
+      safeJsonGet(
+        `${discovery.baseUrl}/allowances?status=active`,
+        authHeaders,
+        input.fetch,
+        controller.signal,
+      ),
     ]);
 
     if (summaryRes.kind === "network" && allowancesRes.kind === "network") {
@@ -184,6 +193,15 @@ export async function readTakoformV1Usage(
       parsedAllowances,
       activeAllowanceId,
     );
+    const manageUrl = parsedSummary?.manageUrl ?? discovery.manageUrl;
+
+    if (budgets.length === 0) {
+      return {
+        status: "unsupported",
+        asOf,
+        ...(manageUrl ? { manageUrl } : {}),
+      };
+    }
 
     const periodStart =
       parsedSummary?.periodStart ??
@@ -191,14 +209,13 @@ export async function readTakoformV1Usage(
     const periodEnd =
       parsedSummary?.periodEnd ??
       budgets.find((budget) => budget.periodEnd)?.periodEnd;
-    const manageUrl = parsedSummary?.manageUrl ?? discovery.manageUrl;
 
     return {
       status: "available",
       asOf,
       ...(periodStart ? { periodStart } : {}),
       ...(periodEnd ? { periodEnd } : {}),
-      ...(budgets.length > 0 ? { budgets } : {}),
+      budgets,
       ...(manageUrl ? { manageUrl } : {}),
     };
   } finally {
@@ -220,8 +237,15 @@ async function discoverTakoformV1(
   if (res.kind !== "http" || !res.ok || !isRecord(res.json)) {
     return undefined;
   }
-  const v1 = isRecord(res.json.v1) ? res.json.v1 : res.json;
-  const rawBaseUrl = nonEmpty(readString(v1, "baseUrl")) ?? nonEmpty(readString(v1, "root"));
+  const doc = res.json;
+  if (doc.api !== "takoform.com/v1") {
+    return undefined;
+  }
+  const v1 = isRecord(doc.v1) ? doc.v1 : undefined;
+  const rawBaseUrl =
+    nonEmpty(readString(doc, "baseUrl")) ??
+    nonEmpty(readString(v1, "baseUrl")) ??
+    nonEmpty(readString(v1, "root"));
   if (!rawBaseUrl) return undefined;
 
   let baseUrl: string;
@@ -231,22 +255,25 @@ async function discoverTakoformV1(
       parsed.protocol !== "https:" ||
       parsed.username ||
       parsed.password ||
+      parsed.search ||
+      parsed.hash ||
       parsed.origin !== origin
     ) {
       return undefined;
     }
-    assertHostNotBlocked(parsed.hostname, "Takoform discovery baseUrl");
+    assertPublicHttpsHostname(parsed.hostname, "Takoform discovery baseUrl");
     baseUrl = `${parsed.origin}${parsed.pathname.replace(/\/+$/u, "")}`;
   } catch {
     return undefined;
   }
 
   const manageUrl =
+    parseSafeHttpsUrl(readString(doc, "manageUrl")) ??
+    parseSafeHttpsUrl(readString(doc, "billingUrl")) ??
+    parseSafeHttpsUrl(readString(doc, "dashboardUrl")) ??
     parseSafeHttpsUrl(readString(v1, "manageUrl")) ??
     parseSafeHttpsUrl(readString(v1, "billingUrl")) ??
-    parseSafeHttpsUrl(readString(v1, "dashboardUrl")) ??
-    parseSafeHttpsUrl(readString(res.json, "manageUrl")) ??
-    parseSafeHttpsUrl(readString(res.json, "dashboardUrl"));
+    parseSafeHttpsUrl(readString(v1, "dashboardUrl"));
 
   return {
     baseUrl,
@@ -280,16 +307,18 @@ function parseBillingSummary(payload: unknown): {
     if (!asset) continue;
     const spent =
       parseDecimal(entry.estimatedSpend) ??
+      parseDecimal(entry.chargedAmount) ??
       parseDecimal(entry.spent) ??
       parseDecimal(entry.used);
     const remaining =
       parseDecimal(entry.availableBalance) ??
+      parseDecimal(entry.availableAmount) ??
       parseDecimal(entry.remaining) ??
       parseDecimal(entry.balance);
     const limit =
+      parseDecimal(entry.maxAmount) ??
       parseDecimal(entry.limit) ??
-      parseDecimal(entry.fundedAmount) ??
-      parseDecimal(entry.maxAmount);
+      parseDecimal(entry.fundedAmount);
     const activeAllowances = parseNonNegativeInt(entry.activeAllowances);
     const label = boundedText(readString(entry, "label"), 80);
     currencies.push({
@@ -314,10 +343,10 @@ function parseBillingSummary(payload: unknown): {
 function parseAllowances(payload: unknown): readonly AllowanceItem[] {
   const list = Array.isArray(payload)
     ? payload
-    : isRecord(payload) && Array.isArray(payload.allowances)
-      ? payload.allowances
-      : isRecord(payload) && Array.isArray(payload.items)
-        ? payload.items
+    : isRecord(payload) && Array.isArray(payload.items)
+      ? payload.items
+      : isRecord(payload) && Array.isArray(payload.allowances)
+        ? payload.allowances
         : [];
   const items: AllowanceItem[] = [];
   for (const entry of list) {
@@ -326,16 +355,29 @@ function parseAllowances(payload: unknown): readonly AllowanceItem[] {
     if (status && status !== "active" && status !== "open") continue;
     const asset = normalizeAsset(readString(entry, "asset") ?? readString(entry, "currency"));
     const id = boundedText(readString(entry, "id") ?? readString(entry, "allowanceId"), 128);
+    // Canonical Takoform v1 Settlement fields first, with fallbacks for alternate aliases.
+    const maxAmount =
+      parseDecimal(entry.maxAmount) ??
+      parseDecimal(entry.fundedAmount) ??
+      parseDecimal(entry.limit);
     const fundedAmount = parseDecimal(entry.fundedAmount);
-    const maxAmount = parseDecimal(entry.maxAmount) ?? parseDecimal(entry.limit);
-    const remainingAmount = parseDecimal(entry.remainingAmount) ?? parseDecimal(entry.remaining);
-    const spentAmount = parseDecimal(entry.spentAmount) ?? parseDecimal(entry.spent);
-    const usedAmount = parseDecimal(entry.usedAmount) ?? parseDecimal(entry.used);
+    const remainingAmount =
+      parseDecimal(entry.availableAmount) ??
+      parseDecimal(entry.remainingAmount) ??
+      parseDecimal(entry.remaining);
+    const spentAmount =
+      parseDecimal(entry.chargedAmount) ??
+      parseDecimal(entry.spentAmount) ??
+      parseDecimal(entry.spent) ??
+      parseDecimal(entry.usedAmount) ??
+      parseDecimal(entry.used);
     const periodStart =
+      parseIsoString(readString(entry, "windowStartedAt")) ??
       parseIsoString(readString(entry, "periodStart")) ??
       parseIsoString(readString(entry, "startsAt")) ??
       parseIsoString(readString(entry, "createdAt"));
     const periodEnd =
+      parseIsoString(readString(entry, "windowExpiresAt")) ??
       parseIsoString(readString(entry, "periodEnd")) ??
       parseIsoString(readString(entry, "expiresAt"));
     const label = boundedText(readString(entry, "label") ?? readString(entry, "name"), 80);
@@ -343,11 +385,10 @@ function parseAllowances(payload: unknown): readonly AllowanceItem[] {
       ...(id ? { id } : {}),
       ...(status ? { status } : {}),
       ...(asset ? { asset } : {}),
-      ...(fundedAmount !== undefined ? { fundedAmount } : {}),
       ...(maxAmount !== undefined ? { maxAmount } : {}),
+      ...(fundedAmount !== undefined ? { fundedAmount } : {}),
       ...(remainingAmount !== undefined ? { remainingAmount } : {}),
       ...(spentAmount !== undefined ? { spentAmount } : {}),
-      ...(usedAmount !== undefined ? { usedAmount } : {}),
       ...(periodStart ? { periodStart } : {}),
       ...(periodEnd ? { periodEnd } : {}),
       ...(label ? { label } : {}),
@@ -392,9 +433,9 @@ function mergeBudgets(
 
     const limit =
       summary?.limit ??
-      primary?.fundedAmount ??
       primary?.maxAmount ??
-      sumDecimals(assetAllowances.map((a) => a.fundedAmount ?? a.maxAmount));
+      primary?.fundedAmount ??
+      sumDecimals(assetAllowances.map((a) => a.maxAmount ?? a.fundedAmount));
     const remaining =
       summary?.remaining ??
       primary?.remainingAmount ??
@@ -402,8 +443,7 @@ function mergeBudgets(
     const spent =
       summary?.spent ??
       primary?.spentAmount ??
-      primary?.usedAmount ??
-      sumDecimals(assetAllowances.map((a) => a.spentAmount ?? a.usedAmount));
+      sumDecimals(assetAllowances.map((a) => a.spentAmount));
     const activeAllowances =
       summary?.activeAllowances ??
       (assetAllowances.length > 0 ? assetAllowances.length : undefined);
@@ -455,6 +495,12 @@ async function safeJsonGet(
       signal,
     });
   } catch {
+    return { kind: "network" };
+  }
+  if (
+    response.type === "opaqueredirect" ||
+    (response.status >= 300 && response.status < 400)
+  ) {
     return { kind: "network" };
   }
   const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
@@ -511,6 +557,23 @@ async function readBoundedText(
   return new TextDecoder().decode(combined);
 }
 
+function assertPublicHttpsHostname(hostname: string, label: string): void {
+  const host = hostname.toLowerCase();
+  if (
+    host.length === 0 ||
+    host.endsWith(".") ||
+    !host.includes(".") ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".home.arpa")
+  ) {
+    throw new Error(`${label} must be a public HTTPS host`);
+  }
+  assertHostNotBlocked(host, label);
+}
+
 function validatePublicHttpsOrigin(raw: string): string {
   const parsed = new URL(raw);
   if (
@@ -523,7 +586,7 @@ function validatePublicHttpsOrigin(raw: string): string {
   ) {
     throw new Error("Takoform endpoint must be an origin-only https URL");
   }
-  assertHostNotBlocked(parsed.hostname, "Takoform endpoint");
+  assertPublicHttpsHostname(parsed.hostname, "Takoform endpoint");
   return parsed.origin;
 }
 
@@ -534,7 +597,7 @@ function parseSafeHttpsUrl(raw: string | undefined): string | undefined {
     if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
       return undefined;
     }
-    assertHostNotBlocked(parsed.hostname, "Provider manage URL");
+    assertPublicHttpsHostname(parsed.hostname, "Provider manage URL");
     return parsed.toString();
   } catch {
     return undefined;
@@ -547,9 +610,19 @@ function normalizeAsset(raw: string | undefined): string | undefined {
   return /^[A-Z0-9_-]{2,16}$/u.test(trimmed) ? trimmed : undefined;
 }
 
+function finiteNumberToDecimal(value: number): string | undefined {
+  if (!Number.isFinite(value)) return undefined;
+  if (Object.is(value, -0)) return "0";
+  const raw = String(value);
+  if (!/[eE]/u.test(raw)) return raw;
+  const fixed = value.toFixed(12).replace(/\.?0+$/u, "");
+  return fixed === "-0" ? "0" : fixed;
+}
+
 function parseDecimal(value: unknown): string | undefined {
   if (typeof value === "number") {
-    return Number.isFinite(value) ? String(value) : undefined;
+    const formatted = finiteNumberToDecimal(value);
+    return formatted && DECIMAL_AMOUNT_PATTERN.test(formatted) ? formatted : undefined;
   }
   if (typeof value === "string") {
     const trimmed = value.trim();
