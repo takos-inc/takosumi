@@ -49,6 +49,7 @@ import type {
   RunExecutionAuthority,
   TestConnectionResponse,
 } from "@takosumi/internal/deploy-control-api";
+import type { ConnectionUsageSummary } from "takosumi-contract/connections";
 import type {
   Capsule,
   CapsuleAdoptedSourceRevision,
@@ -1590,6 +1591,18 @@ export class OpenTofuController {
     actorAccountId: string | null,
   ): Promise<TestConnectionResponse> {
     return await this.#connections.testConnection(
+      connectionId,
+      expectedWorkspaceManagementAuthority,
+      actorAccountId,
+    );
+  }
+
+  async readConnectionUsage(
+    connectionId: string,
+    expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
+    actorAccountId: string | null,
+  ): Promise<ConnectionUsageSummary> {
+    return await this.#connections.readConnectionUsage(
       connectionId,
       expectedWorkspaceManagementAuthority,
       actorAccountId,

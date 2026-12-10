@@ -1027,20 +1027,20 @@ export const ja = {
   "controlError.slotLimitReached":
     "利用できる枠の上限に達しました。不要なアプリをアンインストールするか、運営者にお問い合わせください。",
   "controlError.runQuotaConcurrency":
-    "同時実行の上限に達しています。現在進行中の処理が完了してからもう一度お試しください。",
+    "いま別のアプリ操作が進行中です。進行中の操作が終わってからもう一度お試しください。",
   "controlError.runQuotaDaily":
-    "直近24時間の実行回数上限に達しています。時間をおいてもう一度お試しください。",
+    "直近24時間の操作回数が上限に達しました。利用枠は時間経過で順に回復します。少し時間をおいてからお試しください。",
   "controlError.runQuotaMonthly":
-    "直近30日間の実行回数上限に達しています。時間をおいてもう一度お試しください。",
+    "直近30日間の操作回数が上限に達しました。利用枠は時間経過で順に回復します。「料金と利用量」で現在の利用状況を確認できます。",
   "controlError.freeQuotaCapsules":
-    "作成できるアプリ数の上限に達しています。不要なアプリを削除してからもう一度お試しください。",
+    "作成できるアプリ数の上限に達しました。ホームから不要なアプリをアンインストールすると、新しいアプリを追加できます。",
   "controlError.freeQuotaDraftCapsules":
-    "未完了の下書きアプリ数が上限に達しています。不要な下書きを完了または破棄してからもう一度お試しください。",
+    "インストール途中の下書きが上限に達しました。不要な下書きを破棄するか完了してから、もう一度お試しください。",
   "controlError.freeQuotaSources":
-    "登録できるソース数の上限に達しています。不要なソースを削除してからもう一度お試しください。",
+    "登録できるソース数の上限に達しました。不要なソースを削除してからもう一度お試しください。",
   "controlError.freeQuotaConnections":
-    "登録できる接続数の上限に達しています。不要な接続を削除してからもう一度お試しください。",
-  "controlError.quotaUsageSuffix": "（現在 {current} / 上限 {limit}）",
+    "登録できる接続数の上限に達しました。「接続」から使っていない接続を削除してから、もう一度お試しください。",
+  "controlError.quotaUsageSuffix": "（現在 {current} / {limit}）",
   "controlError.quotaRetryAfterSeconds": "約 {seconds} 秒後にもう一度お試しください。",
   "controlError.quotaRetryAfterMinutes": "約 {minutes} 分後にもう一度お試しください。",
   "controlError.quotaRetryAfterHours": "約 {hours} 時間後にもう一度お試しください。",
@@ -1078,7 +1078,7 @@ export const ja = {
   "runError.backupFailed":
     "復元ポイントの作成に失敗しました。もう一度お試しください。",
   "runError.allowanceExhausted":
-    "接続先ホストの利用枠またはクレジット上限に達しました。接続先アカウントの利用枠を確認するか、不要なアプリを整理してからもう一度お試しください。",
+    "接続先クラウドの利用枠または残高が不足しています。「接続」から接続先の残高を確認するか、不要なアプリを整理してからもう一度お試しください。",
   "run.summary.connectionVerificationRequired":
     "接続済みアカウントの確認が必要です。",
   "run.summary.connectionVerificationHint": "この実行を作成した後に接続状態が変わった可能性があります。もう一度内容を確認してから適用してください。",
@@ -1229,17 +1229,26 @@ export const ja = {
   "conn.byok.unavailable": "ここでは、一覧にないクラウドをつなげません。運営者に確認してください。",
   "conn.genericEnv.providerHint":
     "アプリのインストール画面に表示されるクラウドの名前（例: cloudflare/cloudflare）です。",
-  "conn.genericEnv.removeRow": "この行を消す",
+  "conn.genericEnv.removeRow": "この行を削除",
   "conn.remove.cta": "削除",
   "conn.remove.confirm": "削除する",
   "conn.remove.unconfirmed": "接続の削除結果を確認できませんでした。操作をやり直す前に接続一覧を確認してください。",
   "conn.remove.affectsApps":
-    "{apps} がこの接続を使っています。取り除きたいアプリがあれば、アンインストールが完了してから接続を削除してください。先に接続を削除すると、予約済みのアンインストールも止まります。",
+    "{apps} がこの接続を使っています。不要なアプリがあれば、先にアンインストールを完了してから接続を削除してください。",
   "conn.remove.noApps": "この接続を使っているアプリはありません。",
   "conn.remove.appsUnknown":
     "この接続を使っているアプリを確認できませんでした。使っているアプリがあれば、更新やアンインストールが止まることがあります。",
   "conn.remove.keepsResources":
-    "保存したキーは Takosumi から削除され、元に戻せません。アプリが作ったリソースは削除されません。外部プロバイダーの OAuth 認可やセッションを完全に無効化する場合は、接続先側でも取り消してください。",
+    "保存した認証情報は Takosumi から削除されます。アプリが作ったクラウドリソースは削除されません。",
+  "conn.remove.oauthRevokeNote":
+    "外部プロバイダー側の認可やセッションも無効化したい場合は、接続先でも取り消してください。",
+  "conn.usage.remaining": "残り {amount}",
+  "conn.usage.remainingOf": "残り {remaining} / {limit}",
+  "conn.usage.spent": "利用済み {amount}",
+  "conn.usage.period": "期間: {start} - {end}",
+  "conn.usage.periodEnd": "期限: {end}",
+  "conn.usage.manage": "接続先で管理",
+  "conn.usage.unavailable": "利用状況を取得できませんでした",
   "conn.expiresAt": "期限: {date}",
   "conn.expiringSoon": "あと {days} 日で期限切れ",
   "conn.expiringToday": "まもなく期限切れ",
@@ -1295,7 +1304,7 @@ export const ja = {
   "conn.guided.openProvider": "{provider} のアクセス設定を開く",
   "conn.byok.title": "キーを入力してクラウドをつなぐ",
   "conn.byok.body":
-    "このクラウドには案内付きの接続方法がありません。クラウドの管理画面で作ったキーを、そのクラウドが求める名前で入力します。",
+    "このクラウドは一覧に案内がありません。クラウドの管理画面で発行したキーをそのまま入力してください。",
   "conn.byok.noBillingNote":
     "Takosumi の料金があるときは、インストール内容の確認で表示されます。クラウドの料金は、そのクラウドから請求されます。",
   "conn.byok.usePreset": "一覧から選ぶ",
@@ -1319,7 +1328,7 @@ export const ja = {
   "conn.error.invalidProvider": "このクラウドには、ここから接続できません。",
   "conn.error.fieldRequired": "{field} は必須です。",
   "conn.empty.title": "まだクラウドをつないでいません",
-  "conn.empty.message": "接続を追加すると、このクラウドをアプリから使えます。",
+  "conn.empty.message": "クラウド接続を追加すると、アプリを動かせるようになります。",
   "conn.test": "接続を確認",
   "conn.testing": "確認中…",
   "conn.test.notReady": "この接続はまだ使えません（状態: {status}）。",
@@ -1436,11 +1445,11 @@ export const ja = {
   "account.section.me": "自分",
   "account.section.cli": "CLI・APIから使う",
   "account.section.devices": "通知を受け取る端末",
-  "account.devices.help": "Takosumi Mobileでこのinstanceの通知をオンにすると、その端末がここに出ます。使っていない端末は消せます。",
+  "account.devices.help": "Takosumi Mobileでこのinstanceの通知をオンにすると、その端末がここに出ます。使っていない端末は削除できます。",
   "account.devices.unavailable.secret": "このinstanceは通知を送れません(運用者がsecret storeのpassphraseを設定していません)。",
   "account.devices.unavailable.relay": "このinstanceは通知を送れません(運用者が通知の中継を設定していません)。",
   "account.devices.unavailable.issuer": "このinstanceは通知を送れません(Accountsのissuerがhttpsではありません)。",
-  "account.devices.error": "端末を消せませんでした: {message}",
+  "account.devices.error": "端末を削除できませんでした: {message}",
   "account.devices.listLabel": "登録された端末",
   "account.devices.empty": "まだ端末はありません。",
   "account.devices.working": "届いています",
@@ -1449,10 +1458,10 @@ export const ja = {
   "account.devices.added": "{date} に登録",
   "account.devices.lastDelivered": "最後に届いた:",
   "account.devices.lastFailed": "最後に失敗:",
-  "account.devices.failingHelp": "最後の通知が届きませんでした。端末でTakosumi Mobileを開き直すと登録し直します。使っていない端末なら消してください。",
-  "account.devices.remove": "消す",
+  "account.devices.failingHelp": "最後の通知が届きませんでした。端末でTakosumi Mobileを開き直すと登録し直します。使っていない端末なら削除してください。",
+  "account.devices.remove": "削除",
   "account.devices.removeConsequence": "この端末には通知が届かなくなります。",
-  "account.devices.removeConfirm": "端末を消す",
+  "account.devices.removeConfirm": "端末を削除",
   "account.profile.title": "サインイン中のアカウント",
   "account.profile.displayName": "名前",
   "account.profile.email": "メール",
@@ -1527,7 +1536,7 @@ export const ja = {
   "billing.usage.minutes": "{quantity} 分",
   "billing.usage.operations": "{quantity} 回",
   "billing.usage.quantityLine": "量 {quantity}",
-  "billing.usage.amountUnknown": "金額不明",
+  "billing.usage.amountUnknown": "対象外",
   "billing.usage.removedApp": "削除済みのアプリ",
   "billing.usage.title": "利用量",
   "billing.usage.subtitle": "あなたが支払うアプリの利用記録です。",
@@ -1538,16 +1547,21 @@ export const ja = {
   "billing.usage.kind.operation": "アプリの操作",
   "billing.usage.kind.compute": "コンピュート",
   "billing.usage.kind.storage": "ストレージ",
+  "billing.providerUsage.title": "接続先クラウドの利用状況",
+  "billing.providerUsage.subtitle": "対応しているクラウド接続の残高や利用枠を表示します。",
+  "billing.providerUsage.empty": "利用状況を表示できる接続はまだありません。",
+  "billing.providerUsage.openConnections": "接続を管理",
   "billing.quota.title": "実行上限の利用状況",
   "billing.quota.active": "同時実行",
   "billing.quota.today": "過去24時間",
   "billing.quota.month": "過去30日間",
   "billing.quota.apps": "アプリ",
   "billing.quota.connections": "接続",
-  "billing.quota.sources": "ソース",
   "billing.quota.maxDuration": "1回の最大実行時間",
   "billing.quota.durationMinutes": "{minutes} 分",
-  "billing.quota.ratio": "{used} / {limit}",
+  "billing.quota.ratioRuns": "{used} / {limit} 回",
+  "billing.quota.ratioItems": "{used} / {limit} 件",
+  "billing.quota.viewUsage": "料金と利用量を見る",
   "billing.commercial.description":
     "プリペイドクレジットはTakosumiの使用量に充当され、有効期限はありません。",
   "billing.commercial.loadError":

@@ -29,7 +29,7 @@
   --tg-line: #262629;
   --tg-line-subtle: color-mix(in srgb, var(--tg-fg) 6%, transparent);
   --tg-line-strong: #37373d;
-  --tg-bg-header: color-mix(in srgb, var(--tg-bg) 82%, transparent);
+  --tg-bg-header: color-mix(in srgb, var(--tg-bg) 96%, transparent);
   --tg-code-bg: #1c1c1f;
   --tg-code-fg: #ededf0;
   --tg-fixed-light-bg: #ffffff;
@@ -199,7 +199,7 @@
   --tg-line: #e6e6e9;
   --tg-line-subtle: color-mix(in srgb, var(--tg-fg) 7%, transparent);
   --tg-line-strong: #d6d6db;
-  --tg-bg-header: color-mix(in srgb, var(--tg-bg) 84%, transparent);
+  --tg-bg-header: color-mix(in srgb, var(--tg-bg) 96%, transparent);
   --tg-code-bg: #f1f1f3;
   --tg-code-fg: #27272a;
   --tg-fixed-light-bg: #ffffff;

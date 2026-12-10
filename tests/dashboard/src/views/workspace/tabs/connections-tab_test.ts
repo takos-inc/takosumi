@@ -213,5 +213,25 @@ describe("接続 shows which apps use each connection", () => {
     expect(source).toContain('connection.scope !== "operator"');
     // One primary action per card: test is the action, remove is quiet.
     expect(source).not.toContain('variant="danger"');
+    // OAuth revocation hint appears only for OAuth / Direct Login connections.
+    expect(source).toContain('t("conn.remove.oauthRevokeNote")');
+    expect(ja["conn.remove.keepsResources"]).not.toContain("OAuth");
+    expect(en["conn.remove.keepsResources"]).not.toContain("OAuth");
+  });
+
+  test("native provider usage is loaded read-only and ConnectionsView places + Add in PageHeader actions", () => {
+    const connectionsView = readFileSync(
+      resolve(
+        import.meta.dir,
+        "../../../../../../dashboard/src/views/workspace/ConnectionsView.tsx",
+      ),
+      "utf8",
+    );
+    expect(source).toContain("getConnectionUsage(");
+    expect(source).toContain("<ConnectionUsageBlock");
+    expect(source).toContain("conn-summary-badges");
+    expect(connectionsView).toContain("actions={");
+    expect(connectionsView).toContain('t("conn.add.open")');
+    expect(connectionsView).toContain("hideInlineAddButton");
   });
 });

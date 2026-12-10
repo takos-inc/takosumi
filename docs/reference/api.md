@@ -416,7 +416,7 @@ well-known, health/metrics, and operator-only `/internal/v1` remain separate
 protocol and authority surfaces.
 
 The authoritative session-route inventory is
-`accounts/service/src/control-route-inventory.ts`; it currently contains 123
+`accounts/service/src/control-route-inventory.ts`; it currently contains 124
 public route descriptors, listed below. Accounts compositions include the same routes in `/openapi.json` and publish their count as `x-takos-public-session-endpoint-count`. Core-only processes omit the unmounted Accounts routes. The descriptions follow the inventory's summaries,
 lightly edited for readers.
 
@@ -442,7 +442,7 @@ Home shows launch and lifecycle state. Update availability is checked on the app
 | GET | `/api/v1/connections?capsuleId=…&projection=labels` | The owner's or a member's own session or personal access token (including appIds-scoped ones); the connections this app can bind (the owner's verified connections, operator-provided bindable connections and the current bindings) as `{ id, provider, displayName }` only, so a member can switch among them; no values, status, scope or other details. An installed app's OAuth token gets only the connections already bound to that app. Each request reads at most one fixed-size page of the owner's connections (`owner_account_id` has no index yet) and continues with `nextCursor`; a page can hold fewer than `limit` rows because unbindable connections are skipped. Binding and credential mint (connection owner must be the app owner) remain the authority |
 | POST | `/api/v1/connections/oauth/{helperId}/start` | Account credential (not Workspace-bound). The OAuth state carries no Workspace; the callback authorizes from the signed subject alone and the connection is the caller's. Without workspaceId it is a personal connection; a legacy request with workspaceId asks for a Workspace-scoped connection, which is recorded in the caller's own namespace (the named Workspace is not read). A callback with an older state that still names a Workspace mints nothing (`oauth_failed`) |
 | GET | `/api/v1/connections?workspaceId=…`, `/api/v1/provider-connections?workspaceId=…` | Legacy lists: only the caller's own connections that record that Workspace (plus bindable operator connections for provider-connections); Workspace members never see other people's connections |
-| POST | `/api/v1/connections/{connectionId}/test`, `/revoke` | The connection's owner only. A Workspace-scoped connection is its owner's; being the Workspace's owner or admin grants nothing (a legacy row without a recorded owner belongs to the owner of the Workspace it records). Everyone else gets a non-disclosing `404 connection_not_found` |
+| POST, GET | `/api/v1/connections/{connectionId}/test`, `/revoke`, `/usage` | The connection's owner only. A Workspace-scoped connection is its owner's; being the Workspace's owner or admin grants nothing (a legacy row without a recorded owner belongs to the owner of the Workspace it records). Everyone else gets a non-disclosing `404 connection_not_found` |
 | POST | `authConnectionId` on `/api/v1/sources` and `PATCH /api/v1/sources/{sourceId}` | A Source no app owns takes only the caller's own connection; an app's Source only its owner's (enforced by the Source service). Workspace membership never lends someone else's credential |
 | GET | `/api/v1/source-ref-resolutions?url=…` | Account credential with write scope; starts a runner to resolve a public Git source's stable SemVer tag |
 | POST | `/api/v1/install-plans` | Account credential, or a designated delegate app's token acting for its user; an install attempt (`mode: "attempt"`) or the plain install-plan body of the Workspace route (no `mode`, stops at review), never a workspace field; caller (the user, for a delegate) owns app. A malformed plain body is refused before any internal namespace is created |
@@ -1079,6 +1079,7 @@ change again instead of the Source's default ref.
 | GET | `/api/v1/connections` | List Connections |
 | POST | `/api/v1/connections` | Create a write-only credential Connection |
 | POST | `/api/v1/connections/{connectionId}/test` | Verify a Connection |
+| GET | `/api/v1/connections/{connectionId}/usage` | Read provider-reported usage and headroom for a Connection |
 | POST | `/api/v1/connections/{connectionId}/revoke` | Revoke a Connection |
 | POST | `/api/v1/connections/oauth/{helperId}/start` | Start an installed credential OAuth helper |
 | GET | `/api/v1/connections/oauth/{helperId}/callback` | Complete an installed credential OAuth helper |

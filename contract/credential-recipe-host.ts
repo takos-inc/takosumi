@@ -1,5 +1,6 @@
 import type {
   ConnectionScopeHints,
+  ConnectionUsageSummary,
   ProviderBinding,
   ProviderConnection,
 } from "./connections.ts";
@@ -167,6 +168,13 @@ export interface CredentialRecipeRuntimeDriver {
   mint?(
     input: CredentialRecipeDriverContext,
   ): Promise<CredentialRecipeDriverMintResult>;
+  /**
+   * Optional read-only provider usage/headroom lookup. Must never mutate
+   * remote state or leak credential material in returned fields.
+   */
+  readUsage?(
+    input: CredentialRecipeDriverContext,
+  ): Promise<ConnectionUsageSummary>;
 }
 
 export type CredentialRecipeDriverRegistry = Readonly<
@@ -551,7 +559,10 @@ function isCredentialRecipeDriverRegistry(
       ((driver as { readonly hasVerifiedAccountScope?: unknown }).hasVerifiedAccountScope === undefined ||
         typeof (driver as { readonly hasVerifiedAccountScope?: unknown }).hasVerifiedAccountScope === "function") &&
       ((driver as { readonly mint?: unknown }).mint === undefined ||
-        typeof (driver as { readonly mint?: unknown }).mint === "function"),
+        typeof (driver as { readonly mint?: unknown }).mint === "function") &&
+      ((driver as { readonly readUsage?: unknown }).readUsage === undefined ||
+        typeof (driver as { readonly readUsage?: unknown }).readUsage ===
+          "function"),
   );
 }
 

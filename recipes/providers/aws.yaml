@@ -26,10 +26,10 @@ auth_modes:
       setup_guide:
         url: https://console.aws.amazon.com/iam/home#/users
         steps:
-          - en: Open IAM and select the user used for OpenTofu.
-            ja: IAM を開き、OpenTofu で使うユーザーを選びます。
-          - en: Create an access key with only the permissions this stack needs.
-            ja: この Stack に必要な権限だけを持つアクセスキーを作成します。
+          - en: Open IAM and select the user for your apps.
+            ja: IAM を開き、アプリを動かすためのユーザーを選びます。
+          - en: Create an access key with only the permissions this app needs.
+            ja: このアプリに必要な権限だけを持つアクセスキーを作成します。
           - en: Copy the access key ID and secret access key into this form.
             ja: アクセスキー ID とシークレットアクセスキーをこのフォームへ入力します。
     input_hints:

@@ -1013,19 +1013,19 @@ export const en: Record<keyof typeof ja, string> = {
   "controlError.slotLimitReached":
     "You've reached your limit. Uninstall an app you no longer need, or contact your operator.",
   "controlError.runQuotaConcurrency":
-    "Concurrent run limit reached. Wait for the active run to finish and try again.",
+    "Another app operation is currently running. Wait for it to finish, then try again.",
   "controlError.runQuotaDaily":
-    "Daily run limit reached (rolling 24-hour window). Please try again later.",
+    "You have reached the rolling 24-hour operation limit. Your limit recovers automatically over time; try again shortly.",
   "controlError.runQuotaMonthly":
-    "Monthly run limit reached (rolling 30-day window). Please try again later.",
+    "You have reached the rolling 30-day operation limit. Your limit recovers over time; check Billing and usage for current headroom.",
   "controlError.freeQuotaCapsules":
-    "App limit reached. Remove an existing app before installing another.",
+    "You have reached the app limit. Uninstall an unused app from Home to make room for a new one.",
   "controlError.freeQuotaDraftCapsules":
-    "Pending draft app limit reached. Finish or discard an existing draft app before creating another.",
+    "You have reached the limit for unfinished app drafts. Discard or finish an existing draft, then try again.",
   "controlError.freeQuotaSources":
     "Source limit reached. Remove an existing source before creating another.",
   "controlError.freeQuotaConnections":
-    "Connection limit reached. Remove an existing connection before creating another.",
+    "You have reached the connection limit. Remove an unused connection in Connections, then try again.",
   "controlError.quotaUsageSuffix": " (currently {current} of {limit})",
   "controlError.quotaRetryAfterSeconds": "Try again in about {seconds} seconds.",
   "controlError.quotaRetryAfterMinutes": "Try again in about {minutes} minutes.",
@@ -1064,7 +1064,7 @@ export const en: Record<keyof typeof ja, string> = {
   "runError.backupFailed":
     "The restore point could not be created. Please try again.",
   "runError.allowanceExhausted":
-    "The connected host's allowance or credit limit has been reached. Check your allowance on the connected host or remove unused apps, then try again.",
+    "Your connected cloud is out of allowance or remaining balance. Check your balance in Connections or remove unused apps, then try again.",
   "run.summary.failedHint":
     "See the diagnostic logs for the cause.",
   "run.summary.connectionVerificationRequired":
@@ -1225,12 +1225,21 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.remove.confirm": "Remove",
   "conn.remove.unconfirmed": "Couldn't confirm the removal. Check the connection list before trying again.",
   "conn.remove.affectsApps":
-    "{apps} use this connection. Finish uninstalling any apps you want to remove before removing this connection. Removing it first also stops scheduled uninstalls.",
+    "{apps} use this connection. Finish uninstalling any apps you want to remove before removing this connection.",
   "conn.remove.noApps": "No app uses this connection.",
   "conn.remove.appsUnknown":
     "Which apps use this connection couldn't be checked. Removing it may stop updates and uninstalls for those apps.",
   "conn.remove.keepsResources":
-    "Saved credentials are deleted from Takosumi only and can't be recovered. Resources your apps created are not deleted. To fully revoke upstream OAuth grants or host sessions, revoke them on the provider side as well.",
+    "Saved credentials are deleted from Takosumi only. Resources your apps created stay untouched.",
+  "conn.remove.oauthRevokeNote":
+    "To revoke upstream OAuth grants or host sessions completely, revoke them on the provider side as well.",
+  "conn.usage.remaining": "{amount} remaining",
+  "conn.usage.remainingOf": "{remaining} of {limit} remaining",
+  "conn.usage.spent": "{amount} spent",
+  "conn.usage.period": "Period: {start} - {end}",
+  "conn.usage.periodEnd": "Until {end}",
+  "conn.usage.manage": "Manage on provider",
+  "conn.usage.unavailable": "Usage unavailable",
   "conn.expiresAt": "Expires: {date}",
   "conn.expiringSoon": "Expires in {days}d",
   "conn.expiringToday": "Expiring soon",
@@ -1288,7 +1297,7 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.guided.openProvider": "Open {provider} access page",
   "conn.byok.title": "Connect a cloud with its keys",
   "conn.byok.body":
-    "This cloud has no guided way to connect. Enter the keys you created in the cloud's console, under the names it expects.",
+    "This cloud has no guided setup. Enter the keys created in your cloud's console.",
   "conn.byok.noBillingNote":
     "Any Takosumi charge appears when you review an install. The cloud bills its own charges.",
   "conn.byok.usePreset": "Choose from the list",
@@ -1312,7 +1321,7 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.error.invalidProvider": "This cloud can't be connected from here.",
   "conn.error.fieldRequired": "{field} is required.",
   "conn.empty.title": "No cloud connected yet",
-  "conn.empty.message": "Connect a cloud to use it with your apps.",
+  "conn.empty.message": "Add a cloud connection to run your apps.",
   "conn.test": "Test connection",
   "conn.testing": "Checking…",
   "conn.test.unconfirmed": "Couldn't confirm the result. Check the status in Connections.",
@@ -1536,7 +1545,7 @@ export const en: Record<keyof typeof ja, string> = {
   "billing.usage.minutes": "{quantity} min",
   "billing.usage.operations": "Count: {quantity}",
   "billing.usage.quantityLine": "Quantity {quantity}",
-  "billing.usage.amountUnknown": "Amount unknown",
+  "billing.usage.amountUnknown": "Not billed",
   "billing.usage.removedApp": "Removed app",
   "billing.usage.title": "Usage",
   "billing.usage.subtitle": "Usage recorded for apps you pay for.",
@@ -1547,16 +1556,21 @@ export const en: Record<keyof typeof ja, string> = {
   "billing.usage.kind.operation": "App operation",
   "billing.usage.kind.compute": "Compute",
   "billing.usage.kind.storage": "Storage",
+  "billing.providerUsage.title": "Connected cloud usage",
+  "billing.providerUsage.subtitle": "Live balance and headroom reported by your connected clouds.",
+  "billing.providerUsage.empty": "No connected clouds currently report live usage.",
+  "billing.providerUsage.openConnections": "Manage connections",
   "billing.quota.title": "Run quota usage",
   "billing.quota.active": "Active runs",
   "billing.quota.today": "Last 24 hours",
   "billing.quota.month": "Last 30 days",
   "billing.quota.apps": "Apps",
   "billing.quota.connections": "Connections",
-  "billing.quota.sources": "Sources",
   "billing.quota.maxDuration": "Max run duration",
   "billing.quota.durationMinutes": "{minutes} min",
-  "billing.quota.ratio": "{used} / {limit}",
+  "billing.quota.ratioRuns": "{used} / {limit}",
+  "billing.quota.ratioItems": "{used} / {limit}",
+  "billing.quota.viewUsage": "View billing and usage",
   "billing.commercial.description":
     "Prepaid credits fund Takosumi usage and do not expire.",
   "billing.commercial.loadError":

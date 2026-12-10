@@ -25,6 +25,8 @@ export const CONNECTION_TEST_PATH = (id: string): string =>
   `${INTERNAL_V1_PREFIX}/connections/${encodeURIComponent(id)}/test`;
 export const CONNECTION_REVOKE_PATH = (id: string): string =>
   `${INTERNAL_V1_PREFIX}/connections/${encodeURIComponent(id)}/revoke`;
+export const CONNECTION_USAGE_PATH = (id: string): string =>
+  `${INTERNAL_V1_PREFIX}/connections/${encodeURIComponent(id)}/usage`;
 
 export type ConnectionScopeKind = "operator" | "workspace" | "personal";
 
@@ -573,4 +575,45 @@ export interface TestConnectionResponse {
     "verified" | "pending" | "expired"
   >;
   readonly detail?: string;
+}
+
+/** Provider-reported budget / allowance / spend figure for one asset. */
+export interface ConnectionUsageBudget {
+  readonly asset: string;
+  readonly spent?: string;
+  readonly remaining?: string;
+  readonly limit?: string;
+  readonly activeAllowances?: number;
+  readonly periodStart?: string;
+  readonly periodEnd?: string;
+  readonly label?: string;
+}
+
+/** Provider-reported countable resource quota item. */
+export interface ConnectionUsageQuotaItem {
+  readonly key: string;
+  readonly label?: string;
+  readonly used: number;
+  readonly limit: number;
+  readonly unit?: string;
+  readonly resetsAt?: string;
+}
+
+/**
+ * Provider-neutral read-only usage / headroom summary returned by a
+ * Connection's Credential Recipe driver (`GET /api/v1/connections/:id/usage`).
+ */
+export interface ConnectionUsageSummary {
+  readonly status: "available" | "unsupported" | "unavailable";
+  readonly asOf?: string;
+  readonly periodStart?: string;
+  readonly periodEnd?: string;
+  readonly budgets?: readonly ConnectionUsageBudget[];
+  readonly quotas?: readonly ConnectionUsageQuotaItem[];
+  readonly manageUrl?: string;
+  readonly reason?: string;
+}
+
+export interface ConnectionUsageResponse {
+  readonly usage: ConnectionUsageSummary;
 }

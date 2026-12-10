@@ -37,8 +37,8 @@ auth_modes:
         steps:
           - en: Open the API Tokens page in Cloudflare.
             ja: Cloudflare の API Tokens 画面を開きます。
-          - en: Create a token with only the permissions required by this stack.
-            ja: この Stack に必要な権限だけを持つトークンを作成します。
+          - en: Create a token with only the permissions required by this app.
+            ja: このアプリに必要な権限だけを持つトークンを作成します。
           - en: Copy the token and any optional account or zone scope below.
             ja: トークンと、必要ならアカウントまたはゾーンの範囲を入力します。
     input_hints:

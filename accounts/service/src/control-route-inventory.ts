@@ -614,6 +614,12 @@ export const PUBLIC_SESSION_CONTROL_ENDPOINTS: readonly PublicSessionControlEndp
       auth: "account-session",
     },
     {
+      method: "GET",
+      path: "/api/v1/connections/{connectionId}/usage",
+      summary: "Read provider-reported usage and headroom for a Connection",
+      auth: "account-session",
+    },
+    {
       method: "POST",
       path: "/api/v1/connections/{connectionId}/revoke",
       summary: "Revoke a Connection",

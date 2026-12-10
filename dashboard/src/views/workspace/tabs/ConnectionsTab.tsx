@@ -22,6 +22,7 @@
  */
 import "../../../styles/wave-c.css";
 import {
+  createEffect,
   createMemo,
   createResource,
   createSignal,
@@ -52,10 +53,12 @@ import {
 } from "../../../lib/install-return-context.ts";
 import {
   type ConnectionOAuthSetup,
+  type ConnectionUsageSummary,
   type ProviderConnection,
   type TakoformV1DirectLoginStartResponse,
   connectionSetupCatalog,
   appOwnershipAvailable,
+  getConnectionUsage,
   listProviderConnections,
   pollTakoformV1DirectLogin,
   revokeConnection,
@@ -82,6 +85,9 @@ import {
   Toast,
 } from "../../../components/ui/index.ts";
 import ConnectionCreateForm from "../connections/ConnectionCreateForm.tsx";
+import ConnectionUsageBlock, {
+  connectionUsageInlineSummary,
+} from "../connections/ConnectionUsageBlock.tsx";
 import { appPageHref, uninstallReturnHref } from "../../../lib/app-links.ts";
 import { isUninstallReplacementReady } from "../../../lib/capsule-uninstall.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
@@ -151,6 +157,10 @@ export default function ConnectionsTab(props: {
   readonly embedded?: boolean;
   readonly initialProviderSource?: string;
   readonly onChanged?: () => void;
+  readonly createFormOpen?: boolean;
+  readonly onCreateFormOpenChange?: (open: boolean) => void;
+  readonly onHasConnectionsChange?: (hasConnections: boolean) => void;
+  readonly hideInlineAddButton?: boolean;
 }) {
   const { confirm } = useConfirmDialog();
   const workspaceId = () => props.workspaceId;
@@ -260,9 +270,17 @@ export default function ConnectionsTab(props: {
   const inUninstallReturnContext = () => uninstallReturn !== undefined &&
     currentUninstallReturn() === uninstallReturn;
   const installReturn = props.embedded || uninstallReturn ? undefined : currentInstallReturnContext();
-  const [createFormOpen, setCreateFormOpen] = createSignal(
-    Boolean(installReturn || uninstallReturn || props.embedded),
-  );
+  const initialCreateOpen = Boolean(installReturn || uninstallReturn || props.embedded);
+  const [internalCreateFormOpen, setInternalCreateFormOpen] = createSignal(initialCreateOpen);
+  if (initialCreateOpen) {
+    props.onCreateFormOpenChange?.(true);
+  }
+  const createFormOpen = () =>
+    props.createFormOpen !== undefined ? props.createFormOpen : internalCreateFormOpen();
+  const setCreateFormOpen = (open: boolean) => {
+    setInternalCreateFormOpen(open);
+    props.onCreateFormOpenChange?.(open);
+  };
   let settingsList!: HTMLDivElement;
   const openCreateForm = () => {
     setCreateFormOpen(true);
@@ -276,7 +294,8 @@ export default function ConnectionsTab(props: {
   const closeCreateForm = () => {
     setCreateFormOpen(false);
     requestAnimationFrame(() => {
-      settingsList.querySelector<HTMLElement>("[data-add-connection]")?.focus();
+      const host = settingsList.closest(".acct-page") ?? settingsList;
+      host.querySelector<HTMLElement>("[data-add-connection]")?.focus();
     });
   };
   // Solid's .latest still suspends until the resource has resolved once.
@@ -289,7 +308,52 @@ export default function ConnectionsTab(props: {
   };
   const providerConnectionRows = () => currentConnectionList()?.connections ?? [];
   const hasProviderConnections = () => providerConnectionRows().length > 0;
+  createEffect(() => {
+    props.onHasConnectionsChange?.(hasProviderConnections());
+  });
   const shouldShowCreateForm = () => createFormOpen();
+
+  // Provider-reported live usage/headroom keyed by connection id (non-embedded only).
+  const [providerUsageById, setProviderUsageById] = createSignal<
+    Record<string, ConnectionUsageSummary | undefined>
+  >({});
+  const fetchedUsageRevision = new Map<string, string>();
+  const refreshProviderUsageForConnection = (
+    connection: ProviderConnection,
+    force = false,
+  ) => {
+    if (props.embedded || connection.scope === "operator" || connection.status !== "verified") {
+      return;
+    }
+    const revision = `${connection.updatedAt}:${connection.status}`;
+    if (!force && fetchedUsageRevision.get(connection.id) === revision) return;
+    fetchedUsageRevision.set(connection.id, revision);
+    const sessionIsCurrent = currentSessionCheck();
+    const isCurrent = () => !disposed && sessionIsCurrent();
+    void getConnectionUsage(connection.id, {
+      signal: requests.signal,
+      isCurrent,
+    })
+      .then((summary) => {
+        if (!isCurrent()) return;
+        setProviderUsageById((prev) => ({ ...prev, [connection.id]: summary }));
+      })
+      .catch(() => {
+        if (!isCurrent()) return;
+        // Fail-soft: connection list stays crisp even if a provider usage read fails.
+      });
+  };
+  createEffect(() => {
+    if (props.embedded) return;
+    const rows = providerConnectionRows();
+    const activeIds = new Set(rows.map((row) => row.id));
+    for (const id of fetchedUsageRevision.keys()) {
+      if (!activeIds.has(id)) fetchedUsageRevision.delete(id);
+    }
+    for (const row of rows) {
+      refreshProviderUsageForConnection(row);
+    }
+  });
 
   const refreshConnections = async (isCurrent?: () => boolean) => {
     await refetchProviderConnections(isCurrent);
@@ -550,9 +614,17 @@ export default function ConnectionsTab(props: {
         : apps.length === 0
           ? t("conn.remove.noApps")
           : t("conn.remove.affectsApps", { apps: appNames(apps) });
+    const isOAuthOrSession =
+      connection.materialization === "oauth" ||
+      connection.credentialRecipe?.authMode === "oauth" ||
+      connection.credentialRecipe?.authMode === "direct_login";
     const ok = await confirm({
       title: t("conn.remove.confirmTitle", { name }),
-      message: `${consequence} ${t("conn.remove.keepsResources")}`,
+      message: [
+        consequence,
+        t("conn.remove.keepsResources"),
+        ...(isOAuthOrSession ? [t("conn.remove.oauthRevokeNote")] : []),
+      ].join(" "),
       confirmText: t("conn.remove.confirm"),
       danger: true,
     });
@@ -745,6 +817,7 @@ export default function ConnectionsTab(props: {
         }
       }
       if (!isCurrent() || controller.signal.aborted) return;
+      fetchedUsageRevision.delete(connection.id);
       await refreshConnections(isCurrent);
       if (isCurrent()) {
         setReconnectNotice(t("conn.reconnect.success", { name }));
@@ -857,19 +930,31 @@ export default function ConnectionsTab(props: {
                           {(note) => <span class="tg-settings-note">{note()}</span>}
                         </Show>
                       </span>
-                      <Show when={expiringSoonDays(connection()) !== undefined}>
-                        <Badge tone="warn" data-testid="conn-expiring-badge">
-                          {expiringSoonDays(connection()) === 0
-                            ? t("conn.expiringToday")
-                            : t("conn.expiringSoon", { days: expiringSoonDays(connection())! })}
+                      <span class="conn-summary-badges">
+                        <Show when={connectionUsageInlineSummary(providerUsageById()[id])}>
+                          {(summaryText) => (
+                            <span class="conn-usage-inline-pill" data-testid="conn-usage-inline">
+                              {summaryText()}
+                            </span>
+                          )}
+                        </Show>
+                        <Show when={expiringSoonDays(connection()) !== undefined}>
+                          <Badge tone="warn" data-testid="conn-expiring-badge">
+                            {expiringSoonDays(connection()) === 0
+                              ? t("conn.expiringToday")
+                              : t("conn.expiringSoon", { days: expiringSoonDays(connection())! })}
+                          </Badge>
+                        </Show>
+                        <Badge tone={providerConnectionTone(connection().status)}>
+                          {providerConnectionStatusLabel(connection().status)}
                         </Badge>
-                      </Show>
-                      <Badge tone={providerConnectionTone(connection().status)}>
-                        {providerConnectionStatusLabel(connection().status)}
-                      </Badge>
+                      </span>
                       <ChevronRight class="conn-chevron" size={16} aria-hidden="true" />
                     </summary>
                     <div class="conn-detail-body">
+                      <Show when={providerUsageById()[id]}>
+                        {(summary) => <ConnectionUsageBlock usage={summary()} />}
+                      </Show>
                       <Show when={connection().scope === "operator" || connection().expiresAt || method()}>
                         <div class="conn-card-meta">
                           <Show when={method()}>
@@ -1104,7 +1189,7 @@ export default function ConnectionsTab(props: {
         )}
       </Show>
 
-      <Show when={hasProviderConnections() && !createFormOpen()}>
+      <Show when={!props.hideInlineAddButton && hasProviderConnections() && !createFormOpen()}>
         <div class="conn-add-action">
           <Button
             variant="secondary"

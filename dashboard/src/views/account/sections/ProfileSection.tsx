@@ -1,6 +1,6 @@
 /** Profile, browser preferences, and the current device's sign-out. */
 import { createResource, createSignal, For, Show, Suspense, type JSX } from "solid-js";
-import { useNavigate } from "@solidjs/router";
+import { A, useNavigate } from "@solidjs/router";
 import { ExternalLink } from "lucide-solid";
 import { readSharedAccountProfile, signOutSession, type SessionRecord } from "../lib/session.ts";
 import SignInMethodsCard from "../components/SignInMethodsCard.tsx";
@@ -80,6 +80,11 @@ export default function ProfileSection(props: {
     },
   );
   const quotaRows = () => runQuotaDisplayRows(readyOrUndefined(accountQuota));
+  const compactQuotaRows = () => {
+    const rows = quotaRows();
+    const preferred = rows.filter((row) => row.key === "today" || row.key === "apps");
+    return preferred.length > 0 ? preferred : rows.slice(0, 2);
+  };
   const quotaMaxDurationMinutes = () =>
     runQuotaMaxDurationMinutes(readyOrUndefined(accountQuota));
   const profile = () => sharedAccount ? sharedProfile() : props.session;
@@ -161,30 +166,29 @@ export default function ProfileSection(props: {
           <h2 id="account-quota-heading" class="tg-settings-heading">
             {t("billing.quota.title")}
           </h2>
-          <dl class="tg-settings-group tg-settings-values">
-            <For each={quotaRows()}>
-              {(row) => (
-                <div class="tg-settings-row" data-quota-metric={row.key}>
-                  <dt class="tg-settings-label">{t(row.labelKey)}</dt>
-                  <dd class="tg-settings-value">
-                    {t("billing.quota.ratio", { used: row.used, limit: row.limit })}
-                  </dd>
-                </div>
-              )}
-            </For>
-            <Show when={quotaMaxDurationMinutes()}>
-              {(minutes) => (
-                <div class="tg-settings-row" data-quota-metric="maxDuration">
-                  <dt class="tg-settings-label">
-                    {t("billing.quota.maxDuration")}
-                  </dt>
-                  <dd class="tg-settings-value">
-                    {t("billing.quota.durationMinutes", { minutes: minutes() })}
-                  </dd>
-                </div>
-              )}
-            </Show>
-          </dl>
+          <div class="tg-settings-group">
+            <div class="tg-settings-row acct-quota-compact">
+              <div class="acct-quota-compact-metrics">
+                <For each={compactQuotaRows()}>
+                  {(row) => (
+                    <span data-quota-metric={row.key}>
+                      {t(row.labelKey)}: {t(row.ratioKey, { used: row.used, limit: row.limit })}
+                    </span>
+                  )}
+                </For>
+                <Show when={compactQuotaRows().length === 0 && quotaMaxDurationMinutes()}>
+                  {(minutes) => (
+                    <span data-quota-metric="maxDuration">
+                      {t("billing.quota.maxDuration")}: {t("billing.quota.durationMinutes", { minutes: minutes() })}
+                    </span>
+                  )}
+                </Show>
+              </div>
+              <A class="acct-quota-compact-link" href="/account/usage">
+                {t("billing.quota.viewUsage")}
+              </A>
+            </div>
+          </div>
         </section>
       </Show>
 

@@ -161,7 +161,7 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
           maxSources: 10,
         },
       }).map((row) => row.key),
-    ).toEqual(["today", "month", "active", "apps", "connections", "sources"]);
+    ).toEqual(["today", "month", "active", "apps", "connections"]);
   });
 
   test("StoreBrowser and InstallView gate in_development listings while keeping source link", () => {

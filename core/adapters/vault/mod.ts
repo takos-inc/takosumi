@@ -42,12 +42,16 @@ import {
   canonicalProviderSource,
   sameProviderSource,
 } from "takosumi-contract/provider-env-rules";
+import { containsSecretLikeString } from "takosumi-contract/redaction";
 import {
   canonicalRunCredentialSettings,
   hasLegacyManagedProviderScopeHints,
   isCapsuleRunCredentialIssuance,
   isWorkspaceBindableOperatorConnection,
   sameCapsuleRunCredentialIssuance,
+  type ConnectionUsageBudget,
+  type ConnectionUsageQuotaItem,
+  type ConnectionUsageSummary,
 } from "takosumi-contract/connections";
 import type {
   ProviderConnectionCredentialVerification,
@@ -275,6 +279,16 @@ export interface ConnectionVault {
   ): Promise<ProviderConnection>;
   test(connectionId: string, expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null): Promise<TestConnectionResult>;
+  /**
+   * Read-only provider usage/headroom lookup through the Connection's
+   * installed Credential Recipe driver. Never mutates sealed material or
+   * exposes secret values.
+   */
+  readUsage?(
+    connectionId: string,
+    expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
+    actorAccountId: string | null,
+  ): Promise<ConnectionUsageSummary>;
   revoke(id: string, expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
     actorAccountId: string | null): Promise<boolean>;
   /**
@@ -1696,6 +1710,64 @@ export class StaticSecretConnectionVault implements ConnectionVault {
     }
     await this.#commitTestResult(testSnapshot, verifiedConnection);
     return { status: "verified" };
+  }
+
+  async readUsage(
+    connectionId: string,
+    expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
+    actorAccountId: string | null,
+  ): Promise<ConnectionUsageSummary> {
+    if (actorAccountId !== null) requireNonEmpty(actorAccountId, "actorAccountId");
+    const originalAuthority =
+      expectedWorkspaceManagementAuthority === undefined
+        ? undefined
+        : structuredClone(expectedWorkspaceManagementAuthority);
+    const connection = structuredClone(await this.#requireConnection(connectionId));
+    const asOf = this.#now().toISOString();
+    await this.#captureManagementAuthority(connection.workspaceId, originalAuthority);
+    if (connection.scope === "personal") {
+      this.#requirePersonalActor(actorAccountId, ownerAccountIdForConnection(connection));
+    } else {
+      await this.#captureConnectionActorAuthority(connection.workspaceId, actorAccountId);
+    }
+    if (isSourceGitKind(connection.kind)) {
+      return { status: "unsupported", asOf };
+    }
+    if (connection.status === "revoked") {
+      return { status: "unavailable", asOf, reason: "connection_revoked" };
+    }
+    if (connection.status === "expired" || connectionIsExpired(connection, this.#now())) {
+      return { status: "unavailable", asOf, reason: "connection_expired" };
+    }
+    const driver = this.#credentialDriver(connection);
+    if (!driver?.readUsage) {
+      return { status: "unsupported", asOf };
+    }
+    let observed: ObservedProviderSecretMaterial;
+    try {
+      observed = await this.#observeProviderMaterialForConnection(connection);
+    } catch {
+      return { status: "unavailable", asOf, reason: "credentials_unavailable" };
+    }
+    const material = observed.material;
+    const sensitiveValues = sensitiveMaterialValues(
+      connection,
+      material,
+      this.#credentialRecipeResolver,
+    );
+    try {
+      const summary = await driver.readUsage({
+        connection,
+        values: material.env,
+        files: material.files,
+        fetch: this.#fetch,
+        now: this.#now,
+        staticEvidence: () => staticCredentialEvidence(connection, this.#now()),
+      });
+      return sanitizeConnectionUsageSummary(summary, sensitiveValues, asOf);
+    } catch {
+      return { status: "unavailable", asOf, reason: "provider_error" };
+    }
   }
 
   async revoke(id: string, expectedWorkspaceManagementAuthority: WorkspaceManagementAuthority | undefined,
@@ -4606,4 +4678,135 @@ function base64ToBytes(value: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+const MAX_USAGE_BUDGETS = 16;
+const MAX_USAGE_QUOTAS = 32;
+const USAGE_DECIMAL_PATTERN = /^-?\d+(?:\.\d+)?$/u;
+
+function sanitizeConnectionUsageSummary(
+  summary: ConnectionUsageSummary,
+  sensitiveValues: readonly string[],
+  fallbackAsOf: string,
+): ConnectionUsageSummary {
+  const status =
+    summary.status === "available" ||
+    summary.status === "unsupported" ||
+    summary.status === "unavailable"
+      ? summary.status
+      : "unavailable";
+  const isSafeText = (value: string | undefined, maxLength: number): string | undefined => {
+    if (typeof value !== "string") return undefined;
+    const trimmed = value.trim().replace(/[\u0000-\u001f\u007f]/gu, "");
+    if (!trimmed) return undefined;
+    const bounded = trimmed.slice(0, maxLength);
+    if (containsSecretLikeString(bounded)) return undefined;
+    for (const secret of sensitiveValues) {
+      if (secret.length >= 6 && bounded.includes(secret)) return undefined;
+    }
+    return bounded;
+  };
+  const safeIso = (value: string | undefined): string | undefined => {
+    const clean = isSafeText(value, 64);
+    if (!clean) return undefined;
+    const parsed = Date.parse(clean);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : undefined;
+  };
+  const safeDecimal = (value: string | undefined): string | undefined => {
+    const clean = isSafeText(value, 40);
+    return clean && USAGE_DECIMAL_PATTERN.test(clean) ? clean : undefined;
+  };
+  const safeHttpsUrl = (value: string | undefined): string | undefined => {
+    const clean = isSafeText(value, 512);
+    if (!clean) return undefined;
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+        return undefined;
+      }
+      return parsed.toString();
+    } catch {
+      return undefined;
+    }
+  };
+
+  const budgets: ConnectionUsageBudget[] = [];
+  if (Array.isArray(summary.budgets)) {
+    for (const entry of summary.budgets) {
+      if (!entry || typeof entry !== "object") continue;
+      const asset = isSafeText(entry.asset, 16);
+      if (!asset) continue;
+      const spent = safeDecimal(entry.spent);
+      const remaining = safeDecimal(entry.remaining);
+      const limit = safeDecimal(entry.limit);
+      const activeAllowances =
+        typeof entry.activeAllowances === "number" &&
+        Number.isInteger(entry.activeAllowances) &&
+        entry.activeAllowances >= 0
+          ? entry.activeAllowances
+          : undefined;
+      const periodStart = safeIso(entry.periodStart);
+      const periodEnd = safeIso(entry.periodEnd);
+      const label = isSafeText(entry.label, 80);
+      budgets.push({
+        asset,
+        ...(spent !== undefined ? { spent } : {}),
+        ...(remaining !== undefined ? { remaining } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(activeAllowances !== undefined ? { activeAllowances } : {}),
+        ...(periodStart ? { periodStart } : {}),
+        ...(periodEnd ? { periodEnd } : {}),
+        ...(label ? { label } : {}),
+      });
+      if (budgets.length >= MAX_USAGE_BUDGETS) break;
+    }
+  }
+
+  const quotas: ConnectionUsageQuotaItem[] = [];
+  if (Array.isArray(summary.quotas)) {
+    for (const entry of summary.quotas) {
+      if (!entry || typeof entry !== "object") continue;
+      const key = isSafeText(entry.key, 64);
+      if (
+        !key ||
+        typeof entry.used !== "number" ||
+        !Number.isFinite(entry.used) ||
+        entry.used < 0 ||
+        typeof entry.limit !== "number" ||
+        !Number.isFinite(entry.limit) ||
+        entry.limit < 0
+      ) {
+        continue;
+      }
+      const label = isSafeText(entry.label, 80);
+      const unit = isSafeText(entry.unit, 24);
+      const resetsAt = safeIso(entry.resetsAt);
+      quotas.push({
+        key,
+        ...(label ? { label } : {}),
+        used: entry.used,
+        limit: entry.limit,
+        ...(unit ? { unit } : {}),
+        ...(resetsAt ? { resetsAt } : {}),
+      });
+      if (quotas.length >= MAX_USAGE_QUOTAS) break;
+    }
+  }
+
+  const asOf = safeIso(summary.asOf) ?? fallbackAsOf;
+  const periodStart = safeIso(summary.periodStart);
+  const periodEnd = safeIso(summary.periodEnd);
+  const manageUrl = safeHttpsUrl(summary.manageUrl);
+  const reason = isSafeText(summary.reason, 64);
+
+  return {
+    status,
+    asOf,
+    ...(periodStart ? { periodStart } : {}),
+    ...(periodEnd ? { periodEnd } : {}),
+    ...(budgets.length > 0 ? { budgets } : {}),
+    ...(quotas.length > 0 ? { quotas } : {}),
+    ...(manageUrl ? { manageUrl } : {}),
+    ...(reason ? { reason } : {}),
+  };
 }

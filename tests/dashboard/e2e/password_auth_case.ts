@@ -87,12 +87,14 @@ export function registerPasswordAuthCases(mode: DashboardE2EMode) {
         return route.fulfill({ json: { subject: "sub_portable_e2e" } });
       });
       await page.goto("/account");
+      await page.getByRole("button", { name: "Set a password", exact: true }).click();
       const first = page.getByRole("form", { name: "Set a password" });
       await first.getByLabel("Username", { exact: true }).fill(username);
       await first.getByLabel("New password", { exact: true }).fill(password);
       await first.getByLabel("Confirm new password").fill(password);
       await first.getByRole("button", { name: "Set a password" }).click();
       await expect(page.getByRole("status").filter({ hasText: "Your sign-in settings have been updated." })).toBeVisible();
+      await page.getByRole("button", { name: "Change password", exact: true }).click();
       const change = page.getByRole("form", { name: "Change password" });
       await change.getByLabel("Current password", { exact: true }).fill("wrong");
       await change.getByLabel("New password", { exact: true }).fill(password);

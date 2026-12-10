@@ -116,8 +116,8 @@
   inset-block-start: 0;
   z-index: var(--tg-z-header);
   background: var(--tg-bg-header);
-  backdrop-filter: saturate(180%) blur(12px);
-  -webkit-backdrop-filter: saturate(180%) blur(12px);
+  backdrop-filter: saturate(180%) blur(16px);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
   border-block-end: 1px solid var(--tg-hairline-soft);
 }
 .topbar-inner, .sidebar, .sidebar-brand, .sidebar-nav, .topbar-actions {
@@ -639,12 +639,23 @@
     gap: var(--tg-s-1);
     margin-inline-start: auto;
   }
+  .app-shell-main {
+    padding-bottom: calc(
+      var(--tg-mobile-tab-h) + var(--tg-s-4) +
+        env(safe-area-inset-bottom, 0px)
+    );
+  }
   .app-shell-content {
-    padding: var(--tg-s-5) var(--tg-content-pad)
-      calc(
-        var(--tg-mobile-tab-h) + var(--tg-s-4) +
-          env(safe-area-inset-bottom, 0px)
-      );
+    padding: var(--tg-s-5) var(--tg-content-pad) var(--tg-s-4);
+  }
+  .app-shell-footer {
+    padding: var(--tg-s-3) var(--tg-content-pad) var(--tg-s-4);
+  }
+  .app-shell-footer-links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding-inline: var(--tg-s-1);
   }
   .mobile-tabs {
     position: fixed;
@@ -656,8 +667,8 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(56px, 1fr));
     background: var(--tg-bg-header);
-    backdrop-filter: saturate(180%) blur(14px);
-    -webkit-backdrop-filter: saturate(180%) blur(14px);
+    backdrop-filter: saturate(180%) blur(16px);
+    -webkit-backdrop-filter: saturate(180%) blur(16px);
     border-top: 1px solid var(--tg-hairline-soft);
     z-index: var(--tg-z-nav);
   }

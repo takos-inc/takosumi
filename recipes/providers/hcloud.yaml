@@ -16,8 +16,8 @@ auth_modes:
       setup_guide:
         url: https://console.hetzner.cloud/
         steps:
-          - en: Open the Hetzner Cloud project used by this stack.
-            ja: この Stack で使う Hetzner Cloud プロジェクトを開きます。
+          - en: Open the Hetzner Cloud project for your apps.
+            ja: アプリを動かす Hetzner Cloud プロジェクトを開きます。
           - en: Create a project API token with the required permissions.
             ja: 必要な権限を持つプロジェクト API トークンを作成します。
           - en: Copy the token below.

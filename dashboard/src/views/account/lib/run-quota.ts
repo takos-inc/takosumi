@@ -7,14 +7,14 @@ export interface RunQuotaDisplayRow {
     | "today"
     | "month"
     | "apps"
-    | "connections"
-    | "sources";
+    | "connections";
   readonly labelKey: MessageKey;
+  readonly ratioKey: "billing.quota.ratioRuns" | "billing.quota.ratioItems";
   readonly used: number;
   readonly limit: number;
 }
 
-/** Projects configured free-tier quota limits into ordered display rows. */
+/** Projects configured free-tier quota limits into ordered user-facing rows. */
 export function runQuotaDisplayRows(
   quota: RunQuotaUsageSummary | undefined,
 ): readonly RunQuotaDisplayRow[] {
@@ -24,6 +24,7 @@ export function runQuotaDisplayRows(
     rows.push({
       key: "today",
       labelKey: "billing.quota.today",
+      ratioKey: "billing.quota.ratioRuns",
       used: quota.usedToday,
       limit: quota.maxPerDay,
     });
@@ -32,6 +33,7 @@ export function runQuotaDisplayRows(
     rows.push({
       key: "month",
       labelKey: "billing.quota.month",
+      ratioKey: "billing.quota.ratioRuns",
       used: quota.usedMonth,
       limit: quota.maxPerMonth,
     });
@@ -40,6 +42,7 @@ export function runQuotaDisplayRows(
     rows.push({
       key: "active",
       labelKey: "billing.quota.active",
+      ratioKey: "billing.quota.ratioRuns",
       used: quota.active,
       limit: quota.maxConcurrent,
     });
@@ -48,6 +51,7 @@ export function runQuotaDisplayRows(
     rows.push({
       key: "apps",
       labelKey: "billing.quota.apps",
+      ratioKey: "billing.quota.ratioItems",
       used: quota.resources.capsules,
       limit: quota.resources.maxCapsules,
     });
@@ -56,16 +60,9 @@ export function runQuotaDisplayRows(
     rows.push({
       key: "connections",
       labelKey: "billing.quota.connections",
+      ratioKey: "billing.quota.ratioItems",
       used: quota.resources.connections,
       limit: quota.resources.maxConnections,
-    });
-  }
-  if (quota.resources?.maxSources !== undefined) {
-    rows.push({
-      key: "sources",
-      labelKey: "billing.quota.sources",
-      used: quota.resources.sources,
-      limit: quota.resources.maxSources,
     });
   }
   return rows;

@@ -47,6 +47,10 @@ import type {
   ProviderBindings as ContractProviderBindings,
   ProviderBindingSet as ContractProviderBindingSet,
   ProviderConnection as ContractProviderConnection,
+  ConnectionUsageBudget,
+  ConnectionUsageQuotaItem,
+  ConnectionUsageResponse,
+  ConnectionUsageSummary,
   ProviderResolution as ContractProviderResolution,
   RepositoryInstallUxCompatibilityResult as ContractRepositoryInstallUxCompatibilityResult,
   PublicStateVersion as ContractPublicStateVersion,
@@ -620,6 +624,11 @@ export type ConnectionScopeHints = NonNullable<
 export type ProviderConnectionMaterialization =
   ContractProviderConnection["materialization"];
 export type ProviderConnection = ContractProviderConnection;
+export type {
+  ConnectionUsageBudget,
+  ConnectionUsageQuotaItem,
+  ConnectionUsageSummary,
+};
 
 export type CredentialRecipe = ContractCredentialRecipe;
 
@@ -3210,6 +3219,45 @@ export async function testConnection(
     return { status: result.status, ...(typeof result.detail === "string" ? { detail: result.detail } : {}) };
   }
   return { status: "unconfirmed" };
+}
+
+/**
+ * Reads provider-reported usage/headroom for an owned Connection
+ * (`GET /api/v1/connections/:id/usage`). Returns `{ status: "unsupported" }`
+ * cleanly when the server is older (404) or the provider driver does not expose
+ * usage. Never throws on non-fatal unsupported responses.
+ */
+export async function getConnectionUsage(
+  connectionId: string,
+  options: ControlReadScope = {},
+): Promise<ConnectionUsageSummary> {
+  try {
+    const body = await withControlDeadline("Connection usage", options, (scope) =>
+      controlFetch<ConnectionUsageResponse>(
+        `${BASE}/connections/${encodeURIComponent(connectionId)}/usage`,
+        scope,
+      ),
+    );
+    if (
+      body &&
+      typeof body === "object" &&
+      body.usage &&
+      (body.usage.status === "available" ||
+        body.usage.status === "unsupported" ||
+        body.usage.status === "unavailable")
+    ) {
+      return body.usage;
+    }
+    return { status: "unavailable" };
+  } catch (error) {
+    if (isMissingControlRoute(error)) {
+      return { status: "unsupported" };
+    }
+    if (error instanceof ControlApiError && error.status === 404) {
+      return { status: "unavailable" };
+    }
+    throw error;
+  }
 }
 
 /**

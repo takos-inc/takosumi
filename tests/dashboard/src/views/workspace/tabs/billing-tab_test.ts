@@ -52,10 +52,19 @@ test("BillingTab shows usage directly, as cards, with paging", () => {
   expect(source).toContain('t("billing.usage.removedApp")');
 });
 
-test("BillingTab distinguishes unpriced usage from a rated zero, and says unknown", () => {
+test("BillingTab distinguishes unpriced usage from a rated zero with calm copy", () => {
   expect(source).toContain('event.ratingStatus === "rated"');
   expect(source).toContain('t("billing.usage.amountUnknown")');
-  expect(ja["billing.usage.amountUnknown"]).toContain("不明");
+  expect(ja["billing.usage.amountUnknown"]).toBe("対象外");
+  expect(en["billing.usage.amountUnknown"]).toBe("Not billed");
+});
+
+test("BillingTab surfaces provider-neutral connected cloud usage alongside Takosumi run quota", () => {
+  expect(source).toContain("getConnectionUsage");
+  expect(source).toContain("listProviderConnections");
+  expect(source).toContain('data-testid="provider-usage-section"');
+  expect(source).toContain("<ConnectionUsageBlock");
+  expect(source).not.toMatch(/takoform|takoserver|cloudflare/iu);
 });
 
 test("billing copy is plain: no showback, recording mode or provider-neutral jargon", () => {
