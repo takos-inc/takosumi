@@ -3,7 +3,10 @@ import {
   appendTakosumiAppHandoff,
   createTakosumiAppConnectHref,
   createTakosumiAppHandoffUrl,
+  createTakosumiAppInstallScheme,
   isSafeLinkHref,
+  parseTakosumiAppHandoffNonce,
+  parseTakosumiAppInstallScheme,
   parseTakosumiAppProductKey,
   parseTakosumiAppReturnUri,
   takosumiAppHandoffFromSearch,
@@ -151,5 +154,131 @@ describe("Takosumi App Handoff contract", () => {
     ).toBe(
       "https://app.example/connect?host_url=https%3A%2F%2Fhost.example&product=notes-app&run_id=run_1&capsule_id=cap_1",
     );
+  });
+
+  test("validates, preserves, and echoes optional handoff_nonce across handoff and scheme flows", () => {
+    const nonce = "nonce_roundtrip.0123456789-ABCD";
+    expect(parseTakosumiAppHandoffNonce(nonce)).toBe(nonce);
+    for (const bad of [
+      "",
+      "short_15_chars!",
+      "a".repeat(129),
+      ` ${nonce}`,
+      `${nonce} `,
+      "valid_prefix_1234/slash",
+      "valid_prefix_1234\nline",
+      12345,
+    ]) {
+      expect(parseTakosumiAppHandoffNonce(bad)).toBeUndefined();
+    }
+
+    const installUrl = createTakosumiAppHandoffUrl({
+      baseUrl: "https://operator.example/install?handoff_nonce=stale_nonce_0123456789",
+      product: "yurucommu",
+      returnUri: "yurucommu://connect",
+      handoffNonce: nonce,
+      git: "https://github.com/acme/yurucommu.git",
+      path: "deploy/takoform-edge-v1",
+    });
+    const parsedUrl = new URL(installUrl);
+    expect(parsedUrl.searchParams.get("handoff_nonce")).toBe(nonce);
+
+    const handoff = takosumiAppHandoffFromSearch(parsedUrl.search);
+    expect(handoff).toEqual({
+      product: "yurucommu",
+      returnUri: "yurucommu://connect",
+      handoffNonce: nonce,
+    });
+    expect(appendTakosumiAppHandoff("/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fyurucommu.git", handoff)).toBe(
+      `/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fyurucommu.git&product=yurucommu&return_uri=yurucommu%3A%2F%2Fconnect&handoff_nonce=${nonce}`,
+    );
+    expect(
+      createTakosumiAppConnectHref({
+        handoff: handoff!,
+        hostUrl: "https://community.example/app",
+        runId: "run_42",
+        capsuleId: "cap_42",
+      }),
+    ).toBe(
+      `yurucommu://connect?host_url=https%3A%2F%2Fcommunity.example&product=yurucommu&run_id=run_42&capsule_id=cap_42&handoff_nonce=${nonce}`,
+    );
+
+    const scheme = createTakosumiAppInstallScheme({
+      git: "https://github.com/acme/yurucommu.git",
+      product: "yurucommu",
+      returnUri: "yurucommu://connect",
+      handoffNonce: nonce,
+    });
+    expect(parseTakosumiAppInstallScheme(scheme)).toEqual({
+      git: "https://github.com/acme/yurucommu.git",
+      product: "yurucommu",
+      returnUri: "yurucommu://connect",
+      handoffNonce: nonce,
+    });
+  });
+
+  test("rejects lone, duplicate, or invalid handoff_nonce cleanly (fail-closed)", () => {
+    const nonce = "nonce_roundtrip_0123456789";
+    // Lone handoff_nonce without product + return_uri is rejected everywhere.
+    expect(() =>
+      createTakosumiAppHandoffUrl({
+        baseUrl: "https://operator.example/install",
+        git: "https://github.com/acme/notes.git",
+        handoffNonce: nonce,
+      }),
+    ).toThrow("App handoff product key is invalid.");
+    expect(() =>
+      createTakosumiAppHandoffUrl({
+        baseUrl: "https://operator.example/install",
+        git: "https://github.com/acme/notes.git",
+        product: "notes-app",
+        returnUri: "notesapp://connect",
+        handoffNonce: "too-short",
+      }),
+    ).toThrow("App handoff handoff_nonce is invalid.");
+    expect(() =>
+      createTakosumiAppInstallScheme({
+        git: "https://github.com/acme/notes.git",
+        handoffNonce: nonce,
+      }),
+    ).toThrow("Install scheme product key is invalid.");
+
+    for (const search of [
+      `?handoff_nonce=${nonce}`,
+      `?product=notes-app&handoff_nonce=${nonce}`,
+      `?return_uri=notesapp%3A%2F%2Fconnect&handoff_nonce=${nonce}`,
+      "?product=notes-app&return_uri=notesapp%3A%2F%2Fconnect&handoff_nonce=short",
+      `?product=notes-app&return_uri=notesapp%3A%2F%2Fconnect&handoff_nonce=${nonce}&handoff_nonce=${nonce}`,
+    ]) {
+      expect(takosumiAppHandoffFromSearch(search), search).toBeUndefined();
+    }
+
+    expect(
+      parseTakosumiAppInstallScheme(
+        `web+takosumi:install?git=https%3A%2F%2Fgithub.com%2Facme%2Fnotes.git&handoff_nonce=${nonce}`,
+      ),
+    ).toBeUndefined();
+    expect(
+      parseTakosumiAppInstallScheme(
+        "web+takosumi:install?git=https%3A%2F%2Fgithub.com%2Facme%2Fnotes.git&product=notes-app&return_uri=notesapp%3A%2F%2Fconnect&handoff_nonce=bad",
+      ),
+    ).toBeUndefined();
+    expect(
+      createTakosumiAppConnectHref({
+        handoff: {
+          product: "notes-app",
+          returnUri: "notesapp://connect",
+          handoffNonce: "bad",
+        },
+        hostUrl: "https://host.example",
+      }),
+    ).toBeUndefined();
+    expect(
+      appendTakosumiAppHandoff("/new", {
+        product: "notes-app",
+        returnUri: "notesapp://connect",
+        handoffNonce: "bad",
+      }),
+    ).toBe("/new");
   });
 });

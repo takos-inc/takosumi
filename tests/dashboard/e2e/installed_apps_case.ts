@@ -810,6 +810,49 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(h.errors).toEqual([]);
     });
 
+    test("app install roundtrip preserves handoff_nonce, hides raw return_uri, and offers 1-tap connect to an existing app", async ({ page }) => {
+      const h = await fixture(page, [app("cap_repository_office", "office-personal")]);
+      await page.route("**/api/v1/apps", (route) => {
+        if (new URL(route.request().url()).searchParams.has("projection")) return route.fallback();
+        return route.fulfill({ json: { apps: [{
+          capsuleId: "cap_repository_office",
+          name: "office-personal",
+          role: "owner",
+          ownerDisplayName: "Portable E2E",
+          state: "installed",
+          primaryAction: "open",
+          screens: [{ interfaceId: "if_office_web", url: "https://office.example.test/home", title: "共有オフィス" }],
+        }] } });
+      });
+      const nonce = "nonce_e2e_roundtrip_0123456789";
+      const query = new URLSearchParams({
+        git: `${repository}.git`,
+        path: modulePath,
+        product: "yurucommu",
+        return_uri: "yurucommu://connect",
+        handoff_nonce: nonce,
+      });
+      await page.goto(`/install?${query}`);
+      await expect(page).toHaveURL((url) =>
+        url.pathname === "/new" && url.searchParams.get("handoff_nonce") === nonce
+      );
+      const notice = page.getByTestId("install-handoff-notice");
+      await expect(notice).toBeVisible();
+      await expect(notice).toContainText("準備が終わったら Yurucommu に戻って接続します。");
+      await expect(notice).not.toContainText("yurucommu://connect");
+
+      const connectExisting = page.getByTestId("install-existing-connect");
+      await expect(connectExisting).toBeVisible();
+      await expect(connectExisting).toContainText("既存のアプリに接続して Yurucommu に戻る");
+      await expect(connectExisting).toHaveAttribute(
+        "href",
+        `yurucommu://connect?host_url=https%3A%2F%2Foffice.example.test&product=yurucommu&capsule_id=cap_repository_office&handoff_nonce=${nonce}`,
+      );
+      await expect(page.getByRole("button", { name: "新しく作成する", exact: true })).toBeEnabled();
+      expect(h.mutations).toEqual([]);
+      expect(h.errors).toEqual([]);
+    });
+
     for (const failure of [{ status: 403, code: "forbidden" }, { status: 404, code: "not_found" }]) {
       test(`does not use the legacy install route after a business ${failure.status} response`, async ({ page }) => {
         const h = await fixture(page, []);

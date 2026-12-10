@@ -164,6 +164,28 @@ describe("parseInstallPrefill", () => {
     // junk
     expect(parseInstallPrefill("?git=nonsense")).toBeUndefined();
   });
+
+  test("accepts handoff_nonce only with valid product and return_uri", () => {
+    const nonce = "nonce_roundtrip_0123456789";
+    expect(
+      parseInstallPrefill(
+        `?git=https://github.com/acme/repo.git&path=deploy/takoform-edge-v1&product=yurucommu&return_uri=yurucommu%3A%2F%2Fconnect&handoff_nonce=${nonce}`,
+      ),
+    ).toEqual({
+      git: "https://github.com/acme/repo.git",
+      ref: "",
+      sourcePath: ".",
+      path: "deploy/takoform-edge-v1",
+    });
+    for (const invalid of [
+      `?git=https://github.com/acme/repo.git&handoff_nonce=${nonce}`,
+      `?git=https://github.com/acme/repo.git&product=yurucommu&handoff_nonce=${nonce}`,
+      "?git=https://github.com/acme/repo.git&product=yurucommu&return_uri=yurucommu%3A%2F%2Fconnect&handoff_nonce=short",
+      `?git=https://github.com/acme/repo.git&product=yurucommu&return_uri=yurucommu%3A%2F%2Fconnect&handoff_nonce=${nonce}&handoff_nonce=${nonce}`,
+    ]) {
+      expect(parseInstallPrefill(invalid), invalid).toBeUndefined();
+    }
+  });
 });
 
 describe("isSafeHttpsGitUrl", () => {

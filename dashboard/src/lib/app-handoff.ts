@@ -3,13 +3,18 @@ import {
   createTakosumiAppConnectHref,
   createTakosumiAppHandoffUrl,
   isSafeLinkHref,
+  normalizeTakosumiAppHandoffHostUrl,
   parseTakosumiAppInstallScheme,
   takosumiAppHandoffFromSearch,
   takosumiAppProductLabel,
   type TakosumiAppHandoff,
 } from "takosumi-contract";
 
-export { createTakosumiAppHandoffUrl, parseTakosumiAppInstallScheme };
+export {
+  createTakosumiAppHandoffUrl,
+  normalizeTakosumiAppHandoffHostUrl,
+  parseTakosumiAppInstallScheme,
+};
 
 export type { TakosumiAppHandoff as AppHandoff } from "takosumi-contract";
 export type { TakosumiAppInstallSchemeFields } from "takosumi-contract";
@@ -30,9 +35,20 @@ export function appendAppHandoff(
 export function createAppHandoffConnectHref(
   handoff: TakosumiAppHandoff | undefined,
   hostUrl: string | undefined,
+  extra?: {
+    readonly runId?: string;
+    readonly capsuleId?: string;
+    readonly setupTicket?: string;
+  },
 ): string | undefined {
   if (!handoff || !hostUrl) return undefined;
-  const href = createTakosumiAppConnectHref({ handoff, hostUrl });
+  const href = createTakosumiAppConnectHref({
+    handoff,
+    hostUrl,
+    ...(extra?.runId ? { runId: extra.runId } : {}),
+    ...(extra?.capsuleId ? { capsuleId: extra.capsuleId } : {}),
+    ...(extra?.setupTicket ? { setupTicket: extra.setupTicket } : {}),
+  });
   // The connect href is built from the `return_uri` query parameter, and the
   // run screen renders it as a clickable anchor. Re-check the scheme at the
   // render boundary so a script-capable URI can never reach an href even if it
@@ -66,6 +82,7 @@ export function installHandoffTarget(handoff: string): string {
   if (fields.name) fresh.set("name", fields.name);
   if (fields.product) fresh.set("product", fields.product);
   if (fields.returnUri) fresh.set("return_uri", fields.returnUri);
+  if (fields.handoffNonce) fresh.set("handoff_nonce", fields.handoffNonce);
   const query = fresh.toString();
   return query ? `/new?${query}` : "/new";
 }

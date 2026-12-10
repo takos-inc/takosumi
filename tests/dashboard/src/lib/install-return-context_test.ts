@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   installReturnContext,
+  installReturnPathFromContext,
   installReturnPathFromPrefill,
   installReturnPathFromReturnParam,
   providerConnectionsHrefForInstallReturn,
@@ -208,9 +209,10 @@ describe("installReturnContext", () => {
     });
   });
 
-  test("preserves App Handoff params through Provider Connections return hrefs", () => {
+  test("preserves App Handoff params including handoff_nonce through Provider Connections and sign-in return hrefs", () => {
+    const nonce = "nonce_roundtrip_0123456789";
     const returnPath =
-      "/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fworker.git&ref=main&path=deploy%2Fopentofu&product=notes-app&return_uri=notesapp%3A%2F%2Fconnect";
+      `/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fworker.git&ref=main&path=deploy%2Fopentofu&product=notes-app&return_uri=notesapp%3A%2F%2Fconnect&handoff_nonce=${nonce}`;
     const href = providerConnectionsHrefForInstallReturn(returnPath);
     const url = new URL(href, "https://app.takosumi.test");
 
@@ -219,6 +221,25 @@ describe("installReturnContext", () => {
     expect(
       installReturnPathFromReturnParam(url.searchParams.get("return")),
     ).toEqual(returnPath);
+    const ctx = installReturnContext(url.searchParams.get("return"));
+    expect(ctx?.handoff).toEqual({
+      product: "notes-app",
+      returnUri: "notesapp://connect",
+      handoffNonce: nonce,
+    });
+    expect(installReturnPathFromContext(ctx!)).toEqual(returnPath);
+
+    // Lone or malformed handoff_nonce is rejected cleanly.
+    expect(
+      installReturnPathFromReturnParam(
+        `/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fworker.git&handoff_nonce=${nonce}`,
+      ),
+    ).toBeUndefined();
+    expect(
+      installReturnPathFromReturnParam(
+        "/new?git=https%3A%2F%2Fgithub.com%2Facme%2Fworker.git&product=notes-app&return_uri=notesapp%3A%2F%2Fconnect&handoff_nonce=bad",
+      ),
+    ).toBeUndefined();
   });
 
   test("omits return parameters for unsafe install return material", () => {

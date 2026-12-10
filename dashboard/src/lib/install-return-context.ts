@@ -3,7 +3,11 @@ import {
   parseInstallPrefill,
   type InstallPrefill,
 } from "./install-link.ts";
-import { appendAppHandoff, appHandoffFromSearch } from "./app-handoff.ts";
+import {
+  appendAppHandoff,
+  appHandoffFromSearch,
+  type AppHandoff,
+} from "./app-handoff.ts";
 
 export interface InstallReturnContext {
   readonly git: string;
@@ -11,6 +15,7 @@ export interface InstallReturnContext {
   readonly sourcePath: string;
   readonly path: string;
   readonly name?: string;
+  readonly handoff?: AppHandoff;
   readonly label: string;
   readonly host: string;
   readonly sourceLabel: string;
@@ -39,9 +44,11 @@ export function installReturnContext(
 
   const prefill = parseInstallPrefill(parsed.search);
   if (!prefill) return undefined;
+  const handoff = appHandoffFromSearch(parsed.search);
 
   return {
     ...prefill,
+    ...(handoff ? { handoff } : {}),
     label: prefill.name || capsuleNameFromUrl(prefill.git),
     host: new URL(prefill.git).host,
     sourceLabel: sourceLabelFromGit(prefill.git),
@@ -78,10 +85,13 @@ export function installReturnPathFromPrefill(
 export function installReturnPathFromContext(
   context: Pick<
     InstallReturnContext,
-    "git" | "ref" | "sourcePath" | "path" | "name"
+    "git" | "ref" | "sourcePath" | "path" | "name" | "handoff"
   >,
 ): string | undefined {
-  return installReturnPathFromPrefill(context);
+  return appendAppHandoff(
+    installReturnPathFromPrefill(context),
+    context.handoff,
+  );
 }
 
 export function installReturnPathFromReturnParam(

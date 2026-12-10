@@ -28,6 +28,7 @@ export type TakosumiAppProductKey = string;
 export interface TakosumiAppHandoff {
   readonly product: TakosumiAppProductKey;
   readonly returnUri: string;
+  readonly handoffNonce?: string;
 }
 
 export interface CreateTakosumiAppHandoffUrlInput {
@@ -35,6 +36,7 @@ export interface CreateTakosumiAppHandoffUrlInput {
   readonly baseUrl: string;
   readonly product?: TakosumiAppProductKey;
   readonly returnUri?: string;
+  readonly handoffNonce?: string;
   readonly source?: string;
   readonly git?: string;
   readonly ref?: string;
@@ -59,10 +61,25 @@ export function takosumiAppHandoffFromSearch(
   const params = new URLSearchParams(
     search.startsWith("?") ? search : `?${search}`,
   );
+  if (
+    params.getAll("product").length > 1 ||
+    params.getAll("return_uri").length > 1 ||
+    params.getAll("handoff_nonce").length > 1
+  ) {
+    return undefined;
+  }
   const product = parseTakosumiAppProductKey(params.get("product"));
   if (!product) return undefined;
   const returnUri = parseTakosumiAppReturnUri(params.get("return_uri"));
-  return returnUri ? { product, returnUri } : undefined;
+  if (!returnUri) return undefined;
+  if (params.has("handoff_nonce")) {
+    const handoffNonce = parseTakosumiAppHandoffNonce(
+      params.get("handoff_nonce"),
+    );
+    if (!handoffNonce) return undefined;
+    return { product, returnUri, handoffNonce };
+  }
+  return { product, returnUri };
 }
 
 export function appendTakosumiAppHandoff(
@@ -76,6 +93,11 @@ export function appendTakosumiAppHandoff(
   const product = parseTakosumiAppProductKey(handoff.product);
   const returnUri = parseTakosumiAppReturnUri(handoff.returnUri);
   if (!product || !returnUri) return path;
+  let handoffNonce: string | undefined;
+  if (handoff.handoffNonce !== undefined) {
+    handoffNonce = parseTakosumiAppHandoffNonce(handoff.handoffNonce);
+    if (!handoffNonce) return path;
+  }
 
   try {
     const base = "https://takosumi.invalid";
@@ -83,6 +105,8 @@ export function appendTakosumiAppHandoff(
     if (url.origin !== base) return path;
     url.searchParams.set("product", product);
     url.searchParams.set("return_uri", returnUri);
+    if (handoffNonce) url.searchParams.set("handoff_nonce", handoffNonce);
+    else url.searchParams.delete("handoff_nonce");
     return `${url.pathname}${url.search}${url.hash}`;
   } catch {
     return path;
@@ -103,6 +127,7 @@ export function createTakosumiAppHandoffUrl(
     "name",
     "product",
     "return_uri",
+    "handoff_nonce",
   ]) {
     url.searchParams.delete(key);
   }
@@ -127,7 +152,7 @@ export function createTakosumiAppHandoffUrl(
   const ref = optionalQueryValue(input.ref, "App handoff ref");
   const name = optionalQueryValue(input.name, "App handoff name");
 
-  if (input.product || input.returnUri) {
+  if (input.product || input.returnUri || input.handoffNonce !== undefined) {
     const product = requireTakosumiAppProductKey(
       input.product ?? "",
       "App handoff product",
@@ -137,6 +162,12 @@ export function createTakosumiAppHandoffUrl(
       "return_uri",
       requireTakosumiAppReturnUri(input.returnUri ?? ""),
     );
+    if (input.handoffNonce !== undefined) {
+      url.searchParams.set(
+        "handoff_nonce",
+        requireTakosumiAppHandoffNonce(input.handoffNonce),
+      );
+    }
   }
   if (source) url.searchParams.set("source", source);
   if (!source && git) url.searchParams.set("git", git);
@@ -154,6 +185,11 @@ export function createTakosumiAppConnectHref(
   const returnUri = parseTakosumiAppReturnUri(input.handoff.returnUri);
   const hostUrl = normalizeTakosumiAppHandoffHostUrl(input.hostUrl);
   if (!product || !returnUri || !hostUrl) return undefined;
+  let handoffNonce: string | undefined;
+  if (input.handoff.handoffNonce !== undefined) {
+    handoffNonce = parseTakosumiAppHandoffNonce(input.handoff.handoffNonce);
+    if (!handoffNonce) return undefined;
+  }
 
   const url = new URL(returnUri);
   url.searchParams.set("host_url", hostUrl);
@@ -162,6 +198,7 @@ export function createTakosumiAppConnectHref(
   if (input.capsuleId) url.searchParams.set("capsule_id", input.capsuleId);
   if (input.setupTicket)
     url.searchParams.set("setup_ticket", input.setupTicket);
+  if (handoffNonce) url.searchParams.set("handoff_nonce", handoffNonce);
   return url.toString();
 }
 
@@ -179,6 +216,7 @@ export interface TakosumiAppInstallSchemeFields {
   readonly name?: string;
   readonly product?: TakosumiAppProductKey;
   readonly returnUri?: string;
+  readonly handoffNonce?: string;
 }
 
 /**
@@ -207,7 +245,7 @@ export function createTakosumiAppInstallScheme(
   const ref = optionalQueryValue(input.ref, "Install scheme ref");
   const name = optionalQueryValue(input.name, "Install scheme name");
   const url = new URL(TAKOSUMI_APP_INSTALL_SCHEME_BASE);
-  if (input.product || input.returnUri) {
+  if (input.product || input.returnUri || input.handoffNonce !== undefined) {
     url.searchParams.set(
       "product",
       requireTakosumiAppProductKey(input.product ?? "", "Install scheme product"),
@@ -216,6 +254,15 @@ export function createTakosumiAppInstallScheme(
       "return_uri",
       requireTakosumiAppReturnUri(input.returnUri ?? ""),
     );
+    if (input.handoffNonce !== undefined) {
+      url.searchParams.set(
+        "handoff_nonce",
+        requireTakosumiAppHandoffNonce(
+          input.handoffNonce,
+          "Install scheme handoff_nonce",
+        ),
+      );
+    }
   }
   if (source) url.searchParams.set("source", source);
   if (!source && git) url.searchParams.set("git", git);
@@ -231,9 +278,9 @@ export function createTakosumiAppInstallScheme(
  * install fields, or undefined when the scheme/action/payload is invalid.
  * Guards (in order): length cap, CR/LF/NUL screen on the whole string, exact
  * `web+takosumi:` scheme + `install` action, exactly one of git/source,
- * product/return_uri travel together. Note: this does not apply the browser's
- * https-only git guard — the dashboard prefill path re-checks git via
- * `isSafeHttpsGitUrl` in `install-link.ts`.
+ * product/return_uri travel together (with optional handoff_nonce). Note: this
+ * does not apply the browser's https-only git guard — the dashboard prefill
+ * path re-checks git via `isSafeHttpsGitUrl` in `install-link.ts`.
  */
 export function parseTakosumiAppInstallScheme(
   raw: unknown,
@@ -267,6 +314,7 @@ export function parseTakosumiAppInstallScheme(
     "name",
     "product",
     "return_uri",
+    "handoff_nonce",
   ]);
   for (const key of params.keys()) {
     if (!allowed.has(key) || params.getAll(key).length !== 1) return undefined;
@@ -311,11 +359,17 @@ export function parseTakosumiAppInstallScheme(
     returnUri = parseTakosumiAppReturnUri(params.get("return_uri"));
     if (!returnUri) invalid = true;
   }
+  let handoffNonce: string | undefined;
+  if (params.has("handoff_nonce")) {
+    handoffNonce = parseTakosumiAppHandoffNonce(params.get("handoff_nonce"));
+    if (!handoffNonce) invalid = true;
+  }
 
   if (invalid) return undefined;
   if (source && git) return undefined;
   if (!source && !git) return undefined;
   if (Boolean(product) !== Boolean(returnUri)) return undefined;
+  if (handoffNonce && (!product || !returnUri)) return undefined;
 
   return {
     ...(git ? { git } : {}),
@@ -326,7 +380,30 @@ export function parseTakosumiAppInstallScheme(
     ...(name ? { name } : {}),
     ...(product ? { product } : {}),
     ...(returnUri ? { returnUri } : {}),
+    ...(handoffNonce ? { handoffNonce } : {}),
   };
+}
+
+const TAKOSUMI_APP_HANDOFF_NONCE_PATTERN = /^[A-Za-z0-9._-]{16,128}$/u;
+
+export function parseTakosumiAppHandoffNonce(
+  value: unknown,
+): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed !== value || !TAKOSUMI_APP_HANDOFF_NONCE_PATTERN.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+export function requireTakosumiAppHandoffNonce(
+  value: string,
+  label = "App handoff handoff_nonce",
+): string {
+  const nonce = parseTakosumiAppHandoffNonce(value);
+  if (nonce) return nonce;
+  throw new Error(`${label} is invalid.`);
 }
 
 export function parseTakosumiAppProductKey(

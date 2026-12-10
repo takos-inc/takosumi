@@ -100,6 +100,10 @@
 .iv-provenance code { font-family: var(--tg-font-mono); font-size: var(--tg-fs-xs); color: var(--tg-fg); overflow-wrap: anywhere; }
 .iv-handoff { width: min(100%, 46rem); margin: 0 auto var(--tg-s-5); padding: var(--tg-s-3) var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); background: var(--tg-bg-subtle); }
 .iv-handoff p { margin: var(--tg-s-1) 0 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); overflow-wrap: anywhere; }
+.iv-handoff-fallback { display: grid; gap: var(--tg-s-2); margin-top: var(--tg-s-4); padding: var(--tg-s-3) var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); background: var(--tg-bg-subtle); }
+.iv-handoff-fallback > .iv-muted { margin: 0; }
+.iv-handoff-fallback-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--tg-s-2) var(--tg-s-3); min-width: 0; }
+.iv-handoff-host { flex: 1 1 14rem; min-width: 0; font-family: var(--tg-font-mono); font-size: var(--tg-fs-xs); color: var(--tg-fg); overflow-wrap: anywhere; }
 .iv-start-hint { margin: var(--tg-s-3) 0 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); line-height: 1.6; }
 .iv-configure-page .iv-workbench > .tg-btn { width: 100%; min-height: 3.25rem; justify-content: center; }
 /* The install sheet: what the app will create, the connections it needs and

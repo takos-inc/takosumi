@@ -13,7 +13,7 @@
  */
 import { createEffect, createMemo, createResource, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
 import { type Location, Navigate, useLocation, useNavigate } from "@solidjs/router";
-import { ArrowLeft, ArrowRight, ChevronDown, ExternalLink } from "lucide-solid";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Copy, ExternalLink } from "lucide-solid";
 import { matchingInstalledApps, normalizeInstallConfigSourceUrl, type GitInstallPlan } from "takosumi-contract";
 import Page from "../account/components/auth/Page.tsx";
 import { currentSessionCheck } from "../account/lib/session.ts";
@@ -37,6 +37,7 @@ import {
   appHandoffFromSearch,
   appHandoffProductLabel,
   createAppHandoffConnectHref,
+  normalizeTakosumiAppHandoffHostUrl,
 } from "../../lib/app-handoff.ts";
 import {
   fetchTcsListing,
@@ -152,11 +153,14 @@ const NON_LAUNCHABLE_STATES = new Set([
   "stopped",
 ]);
 
-function useInstalledOpenRoutes(
+function useInstalledAppTargets(
   enabled: () => boolean,
   principalId: () => string,
   accountId: () => string,
-): () => ReadonlyMap<string, OpenRoute> {
+): {
+  readonly openRoutes: () => ReadonlyMap<string, OpenRoute>;
+  readonly appUrls: () => ReadonlyMap<string, string>;
+} {
   const [accessibleApps] = createResource(
     () =>
       enabled()
@@ -168,18 +172,24 @@ function useInstalledOpenRoutes(
         : false,
     () => listAccessibleApps().catch(() => undefined),
   );
-  return createMemo(() => {
+  const resolved = createMemo(() => {
     const routes = new Map<string, OpenRoute>();
+    const urls = new Map<string, string>();
     const apps = readyOrUndefined(accessibleApps);
-    if (!apps) return routes;
+    if (!apps) return { routes, urls };
     for (const app of apps) {
       if (NON_LAUNCHABLE_STATES.has(app.state)) continue;
       const first = openableScreens(app.screens ?? [])[0];
       if (!first) continue;
       routes.set(app.capsuleId, screenOpenRoute(app.capsuleId, first));
+      urls.set(app.capsuleId, first.url);
     }
-    return routes;
+    return { routes, urls };
   });
+  return {
+    openRoutes: () => resolved().routes,
+    appUrls: () => resolved().urls,
+  };
 }
 
 type StoreHandoff = NonNullable<ReturnType<typeof storeHandoff>>;
@@ -380,7 +390,7 @@ function StorePage(props: {
     }),
     ({ workspaceId }) => listInstalledApps(workspaceId),
   );
-  const openRoutes = useInstalledOpenRoutes(
+  const { openRoutes } = useInstalledAppTargets(
     () => (readyOrUndefined(installedApps)?.installedApps.length ?? 0) > 0,
     () => props.principalId,
     () => props.accountId,
@@ -595,6 +605,11 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
   const clearCompletion = () => {
     completionRead?.abort();
     completionRead = undefined;
+    if (copyFeedbackTimer !== undefined) {
+      clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = undefined;
+    }
+    setCopiedHostUrl(false);
     setCompleted(undefined);
   };
   createEffect(on(attemptId, clearCompletion, { defer: true }));
@@ -719,11 +734,25 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
   const installedLabel = () => existingApps().length === 1
     ? t("installStore.installed")
     : t("installStore.installedCount", { count: existingApps().length });
-  const openRoutes = useInstalledOpenRoutes(
+  const { openRoutes, appUrls } = useInstalledAppTargets(
     () => existingApps().length > 0,
     () => props.principalId,
     () => props.accountId,
   );
+  const [copiedHostUrl, setCopiedHostUrl] = createSignal(false);
+  let copyFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    if (copyFeedbackTimer !== undefined) clearTimeout(copyFeedbackTimer);
+  });
+  const copyHostUrl = (url: string) => {
+    const value = normalizeTakosumiAppHandoffHostUrl(url) ?? url;
+    void navigator.clipboard?.writeText(value).then(() => {
+      if (disposed) return;
+      setCopiedHostUrl(true);
+      if (copyFeedbackTimer !== undefined) clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = setTimeout(() => setCopiedHostUrl(false), 2500);
+    }).catch(() => {});
+  };
 
   // Private repositories may use a verified Git connection from the current
   // account list, or the existing legacy Workspace list on older servers.
@@ -1106,12 +1135,15 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
         </header>
 
         <Show when={handoff()}>
-          {(context) => (
-            <aside class="iv-handoff" role="status">
-              <strong>{appHandoffProductLabel(context().product)} {t("installStore.title")}</strong>
-              <p>{context().returnUri}</p>
-            </aside>
-          )}
+          {(context) => {
+            const product = () => appHandoffProductLabel(context().product);
+            return (
+              <aside class="iv-handoff" role="status" data-testid="install-handoff-notice">
+                <strong>{product()}</strong>
+                <p>{t("installStore.handoffReturnHint", { product: product() })}</p>
+              </aside>
+            );
+          }}
         </Show>
 
         <Show when={listingUnavailable()}>
@@ -1183,23 +1215,49 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
                           const multiple = () => existingApps().length > 1;
                           const label = () => multiple() ? app.name : app.displayName?.[locale()] || title();
                           const route = () => openRoutes().get(app.capsuleId);
+                          const connectHref = () => createAppHandoffConnectHref(
+                            handoff(),
+                            appUrls().get(app.capsuleId),
+                            { capsuleId: app.capsuleId },
+                          );
                           const anchor = () => {
                             const resolved = route();
                             return resolved ? openRouteAnchor(resolved) : { href: appPageHref(app.capsuleId) };
                           };
                           return (
                             <>
-                              <Button
-                                variant="primary"
-                                size="lg"
-                                href={anchor().href}
-                                target={anchor().target}
-                                rel={anchor().rel}
-                                icon={route()?.kind === "web" ? <ExternalLink size={16} /> : undefined}
-                                aria-label={`${t("installStore.open")}: ${label()}`}
+                              <Show
+                                when={connectHref()}
+                                fallback={
+                                  <Button
+                                    variant="primary"
+                                    size="lg"
+                                    href={anchor().href}
+                                    target={anchor().target}
+                                    rel={anchor().rel}
+                                    icon={route()?.kind === "web" ? <ExternalLink size={16} /> : undefined}
+                                    aria-label={`${t("installStore.open")}: ${label()}`}
+                                  >
+                                    {t("installStore.open")}<Show when={multiple()}> · {label()}</Show>
+                                  </Button>
+                                }
                               >
-                                {t("installStore.open")}<Show when={multiple()}> · {label()}</Show>
-                              </Button>
+                                {(href) => {
+                                  const product = () => appHandoffProductLabel(handoff()!.product);
+                                  return (
+                                    <Button
+                                      variant="primary"
+                                      size="lg"
+                                      href={href()}
+                                      data-testid="install-existing-connect"
+                                      aria-label={`${t("installStore.connectExistingAndReturn", { product: product() })}: ${label()}`}
+                                    >
+                                      {t("installStore.connectExistingAndReturn", { product: product() })}
+                                      <Show when={multiple()}> · {label()}</Show>
+                                    </Button>
+                                  );
+                                }}
+                              </Show>
                               <Button
                                 variant="secondary"
                                 href={appPageHref(app.capsuleId)}
@@ -1229,7 +1287,7 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
                         busy={attempt.mutating() === "start"}
                         disabled={!canStartInstall() || verifyingInstalled()}
                       >
-                        {t("installStore.prepareAnother")}
+                        {handoff() ? t("installStore.createNewAnother") : t("installStore.prepareAnother")}
                       </Button>
                       <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
                     </div>
@@ -1309,11 +1367,11 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
                         </Show>
                       }
                     >
-                      <Show when={createAppHandoffConnectHref(handoff(), done().url)} fallback={
+                      <Show when={createAppHandoffConnectHref(handoff(), done().url, { capsuleId: done().capsuleId })} fallback={
                         <Show when={done().screen === "reading"}><Spinner size={18} /></Show>
                       }>
                         {(href) => (
-                          <Button href={href()} variant="primary" size="lg">
+                          <Button href={href()} variant="primary" size="lg" data-testid="install-complete-handoff-open">
                             {t("run.appHandoff.open", { app: appHandoffProductLabel(handoff()!.product) })}
                           </Button>
                         )}
@@ -1333,6 +1391,29 @@ function AppInstallPage(props: { readonly principalId: string; readonly accountI
                   </div>
                 }
               />
+              <Show when={handoff() && done().url ? normalizeTakosumiAppHandoffHostUrl(done().url!) : undefined}>
+                {(hostUrl) => {
+                  const product = () => appHandoffProductLabel(handoff()!.product);
+                  return (
+                    <div class="iv-handoff-fallback" data-testid="install-complete-host-fallback">
+                      <p class="iv-muted">{t("installStore.completeFallbackHint", { product: product() })}</p>
+                      <div class="iv-handoff-fallback-row">
+                        <code class="iv-handoff-host">{hostUrl()}</code>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          data-testid="install-copy-host-url"
+                          icon={copiedHostUrl() ? <Check size={15} /> : <Copy size={15} />}
+                          onClick={() => copyHostUrl(hostUrl())}
+                        >
+                          {copiedHostUrl() ? t("installStore.copiedHostUrl") : t("installStore.copyHostUrl")}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                }}
+              </Show>
             </section>
             <Show when={!handoff() && done().url}>
               {(url) => <Suspense><AppPhoneSection url={url()} appName={title()} /></Suspense>}

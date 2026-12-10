@@ -51,7 +51,9 @@ export function parseInstallPrefill(
   const hasSource = params.has("source");
   if (hasGit === hasSource) return undefined;
   if (
-    (params.has("product") || params.has("return_uri")) &&
+    (params.has("product") ||
+      params.has("return_uri") ||
+      params.has("handoff_nonce")) &&
     !takosumiAppHandoffFromSearch(search)
   ) {
     return undefined;
@@ -187,6 +189,7 @@ const INSTALL_QUERY_KEYS = new Set([
   "name",
   "product",
   "return_uri",
+  "handoff_nonce",
 ]);
 
 function hasOnlyKnownUniqueInstallParams(params: URLSearchParams): boolean {

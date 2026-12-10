@@ -254,4 +254,38 @@ describe("web+takosumi: install scheme", () => {
     expect(installHandoffTarget("not-a-scheme")).toBe("/new");
     expect(installHandoffTarget("web+takosumi:install?name=only")).toBe("/new");
   });
+
+  test("preserves handoff_nonce across scheme parsing, installHandoffTarget, and connect hrefs", () => {
+    const nonce = "nonce_mobile_roundtrip_123456";
+    const scheme = createTakosumiAppInstallScheme({
+      git: "https://github.com/acme/repo.git",
+      path: "deploy/takoform-edge-v1",
+      product: "yurucommu",
+      returnUri: "yurucommu://connect",
+      handoffNonce: nonce,
+    });
+    const target = installHandoffTarget(scheme);
+    const url = new URL(target, "https://app.takosumi.com");
+    expect(url.pathname).toBe("/new");
+    expect(url.searchParams.get("handoff_nonce")).toBe(nonce);
+
+    const parsed = appHandoffFromSearch(url.search);
+    expect(parsed).toEqual({
+      product: "yurucommu",
+      returnUri: "yurucommu://connect",
+      handoffNonce: nonce,
+    });
+    expect(
+      createAppHandoffConnectHref(parsed, "https://my-host.example/app", {
+        capsuleId: "cap_existing1",
+      }),
+    ).toBe(
+      `yurucommu://connect?host_url=https%3A%2F%2Fmy-host.example&product=yurucommu&capsule_id=cap_existing1&handoff_nonce=${nonce}`,
+    );
+    expect(
+      installHandoffTarget(
+        `web+takosumi:install?git=https%3A%2F%2Fgithub.com%2Facme%2Frepo.git&handoff_nonce=${nonce}`,
+      ),
+    ).toBe("/new");
+  });
 });
