@@ -32,10 +32,7 @@ async function loadFromServer(endpoint: string | undefined): Promise<void> {
     return app.fetch(new Request(url));
   };
   await loadTakosumiRuntimeCapabilities(fetchImpl, origin);
-  expect(requests).toEqual([
-    `${origin}/.well-known/takosumi`,
-    `${origin}/api/v1/capabilities`,
-  ]);
+  expect(requests).toEqual([`${origin}/.well-known/takosumi?include=capabilities`]);
 }
 
 test("server runtime Store configuration reaches dashboard discovery without a rebuild", async () => {
