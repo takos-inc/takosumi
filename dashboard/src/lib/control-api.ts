@@ -773,9 +773,10 @@ export async function createWorkspace(input: {
   return body.workspace;
 }
 
-export async function getWorkspace(workspaceId: string): Promise<Workspace> {
+export async function getWorkspace(workspaceId: string, options: ControlReadScope = {}): Promise<Workspace> {
   const body = await controlFetch<WorkspaceEnvelope>(
     `${BASE}/workspaces/${encodeURIComponent(workspaceId)}`,
+    options,
   );
   return body.workspace;
 }
@@ -920,10 +921,11 @@ export interface PublicWorkspaceMember {
  */
 export async function listMembers(
   workspaceId: string,
+  options: ControlReadScope = {},
 ): Promise<readonly PublicWorkspaceMember[]> {
   const body = await controlFetch<{
     members?: readonly PublicWorkspaceMember[];
-  }>(`${BASE}/workspaces/${encodeURIComponent(workspaceId)}/members`);
+  }>(`${BASE}/workspaces/${encodeURIComponent(workspaceId)}/members`, options);
   return body.members ?? [];
 }
 
@@ -1974,6 +1976,7 @@ export async function getCapsuleApp(
     app.kind !== CAPSULE_APP_VIEW_KIND ||
     app.capsuleId !== capsuleId ||
     (options.workspaceId !== undefined && app.workspaceId !== options.workspaceId) ||
+    (app.viewerRole !== undefined && app.viewerRole !== null && app.viewerRole !== "owner" && app.viewerRole !== "member") ||
     typeof app.state !== "string" ||
     typeof app.primaryAction !== "string" ||
     !Array.isArray(app.problems) ||

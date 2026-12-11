@@ -18,6 +18,8 @@ export interface TakosumiWellKnownDocument {
   readonly api_versions: readonly [typeof TAKOSUMI_API_VERSION];
   readonly features: TakosumiWellKnownFeatures;
   readonly endpoints: TakosumiWellKnownEndpoints;
+  /** The canonical public capability document when requested with include=capabilities. */
+  readonly capabilities?: TakosumiProductCapabilities;
 }
 
 export interface TakosumiWellKnownFeatures {
@@ -199,6 +201,7 @@ export function normalizePublicStoreEndpoint(value: unknown): string | undefined
 
 export function createTakosumiWellKnownDocument(
   options: CreateTakosumiDiscoveryOptions,
+  includeCapabilities = false,
 ): TakosumiWellKnownDocument {
   const capabilities = createTakosumiProductCapabilities(options);
   const origin = trimTrailingSlash(options.origin);
@@ -213,6 +216,7 @@ export function createTakosumiWellKnownDocument(
     auth: { oidc: true, password: false },
     apiBaseUrl: `${origin}/api/v1`,
     api_versions: [TAKOSUMI_API_VERSION],
+    ...(includeCapabilities ? { capabilities } : {}),
     features: {
       stacks: capabilities.resources.Stack,
       opentofu_runner: capabilities.adapters.opentofu,

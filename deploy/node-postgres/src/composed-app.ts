@@ -628,6 +628,7 @@ export async function buildComposedApp(
           opentofuRunnerConfigured,
           runtimeEnv,
         ),
+        c.req.query("include") === "capabilities",
       ),
       200,
       discoveryHeaders,

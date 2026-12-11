@@ -21,6 +21,8 @@ import {
   getRun,
   getRunCostInfo,
   getRunLogs,
+  getStateVersion,
+  isMissingControlRoute,
   listCapsuleActivity,
   listStateVersions,
   openRunStream,
@@ -213,6 +215,7 @@ export interface BoundedReadOptions {
 }
 
 export interface InstallReadinessReaders {
+  readonly getStateVersion: typeof getStateVersion;
   readonly listStateVersions: (
     capsuleId: string,
     opts?: { readonly signal?: AbortSignal },
@@ -242,6 +245,7 @@ function throwReadAbort(signal: AbortSignal): never {
 }
 
 const defaultReadinessReaders: InstallReadinessReaders = {
+  getStateVersion,
   listStateVersions,
   listCapsuleActivity,
 };
@@ -287,6 +291,7 @@ export async function readInstallReadiness(
   key: string,
   readers: InstallReadinessReaders = defaultReadinessReaders,
   retry: BoundedReadOptions = {},
+  stateVersionId?: string,
 ): Promise<StateVersionReadiness> {
   const parsed = JSON.parse(key) as unknown;
   if (
@@ -300,16 +305,34 @@ export async function readInstallReadiness(
     string,
     string,
   ];
+  const readVersion = async () => {
+    if (stateVersionId) {
+      try {
+        const version = await readers.getStateVersion(stateVersionId, { signal: retry.signal });
+        if (version?.id !== stateVersionId || version.capsuleId !== capsuleId ||
+            version.createdByRunId !== applyRunId) {
+          throw new ControlApiError(502, "invalid_state_version_response", "State version did not match this Apply.");
+        }
+        return version;
+      } catch (error) {
+        if (!isMissingControlRoute(error)) {
+          // A committed version can become visible after the terminal Run.
+          if (error instanceof ControlApiError && error.status === 404 && error.code === "not_found") {
+            return undefined;
+          }
+          throw error;
+        }
+      }
+    }
+    const versions = await readers.listStateVersions(capsuleId, { signal: retry.signal });
+    return versions.find((version) => version.createdByRunId === applyRunId);
+  };
   return await boundedRead(async () => {
-    const [versions, activity] = await Promise.all([
-      readers.listStateVersions(capsuleId, { signal: retry.signal }),
+    const [version, activity] = await Promise.all([
+      readVersion(),
       readers.listCapsuleActivity(capsuleId, 100, { signal: retry.signal }),
     ]);
-    return stateVersionReadinessAfterApply(
-      versions.find((version) => version.createdByRunId === applyRunId),
-      activity,
-      capsuleId,
-    );
+    return stateVersionReadinessAfterApply(version, activity, capsuleId);
   }, retry);
 }
 
@@ -548,6 +571,12 @@ export default function InstallExecution(props: Props) {
       const controller = new AbortController();
       activeReadinessController = controller;
       const { signal } = controller;
+      const latest = runLatest();
+      const evidence = latest?.executionEvidence;
+      const stateVersionId = evidence?.action === "apply" && evidence.outcome === "committed" &&
+          evidence.runId === latest?.id && evidence.planRunId === latest?.planRunId
+        ? evidence.commit?.stateVersionId
+        : undefined;
       let deadline: ReturnType<typeof setTimeout> | undefined;
       const waitLimit = new Promise<InstallReadinessResult>((resolve) => {
         deadline = setTimeout(() => {
@@ -557,7 +586,7 @@ export default function InstallExecution(props: Props) {
       });
       const poll = async (): Promise<InstallReadinessResult> => {
         while (!signal.aborted) {
-          const state = await readInstallReadiness(key, defaultReadinessReaders, { signal });
+          const state = await readInstallReadiness(key, defaultReadinessReaders, { signal }, stateVersionId);
           if (state === "ready" || state === "activation_failed") {
             return { kind: "state", value: state };
           }

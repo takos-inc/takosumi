@@ -25,12 +25,34 @@ const capabilities = {
   extensions: [],
 } as const;
 
+test("dashboard reads valid projected capabilities in one request", async () => {
+  const requests: string[] = [];
+  const fetchImpl: typeof fetch = async (input) => {
+    requests.push(String(input));
+    return Response.json({ capabilities });
+  };
+
+  expect(await loadTakosumiRuntimeCapabilities(fetchImpl, "https://operator.example"))
+    .toEqual(capabilities);
+  expect(requests).toEqual(["https://operator.example/.well-known/takosumi?include=capabilities"]);
+});
+
+test("dashboard falls back to the canonical endpoint for an invalid projection", async () => {
+  const fetchImpl: typeof fetch = async (input) =>
+    new URL(String(input)).pathname === "/.well-known/takosumi"
+      ? Response.json({ capabilities: { identity: {} } })
+      : Response.json(capabilities);
+
+  expect(await loadTakosumiRuntimeCapabilities(fetchImpl, "https://operator.example"))
+    .toEqual(capabilities);
+});
+
 test("dashboard loads feature truth from same-origin Takosumi discovery", async () => {
   const requests: string[] = [];
   const fetchImpl: typeof fetch = async (input) => {
     const url = String(input);
     requests.push(url);
-    if (url.endsWith("/.well-known/takosumi")) {
+    if (url.endsWith("/.well-known/takosumi?include=capabilities")) {
       return Response.json({
         api_versions: ["takosumi.dev/v1alpha1"],
         features: {},
@@ -52,7 +74,7 @@ test("dashboard loads feature truth from same-origin Takosumi discovery", async 
 
   expect(loaded.operator.usage_showback).toBe(true);
   expect(requests).toEqual([
-    "https://operator.example/.well-known/takosumi",
+    "https://operator.example/.well-known/takosumi?include=capabilities",
     "https://operator.example/custom/capabilities",
   ]);
 });
@@ -78,7 +100,7 @@ test("dashboard rejects cross-origin capability endpoints", async () => {
 test("runtime discovery selects a store without rebuilding and clears stale endpoints", async () => {
   let endpoint: string | undefined = "https://store.operator.example/public/";
   const fetchImpl: typeof fetch = async (input) =>
-    String(input).endsWith("/.well-known/takosumi")
+    String(input).endsWith("/.well-known/takosumi?include=capabilities")
       ? Response.json({ endpoints: { extensions: { "takosumi.tcs-store.v1": endpoint } } })
       : Response.json(capabilities);
   try {
@@ -97,7 +119,7 @@ test("runtime discovery selects a store without rebuilding and clears stale endp
 
 test("dashboard rejects capability documents without provider-neutral resources", async () => {
   const fetchImpl: typeof fetch = async (input) => {
-    if (String(input).endsWith("/.well-known/takosumi")) {
+    if (String(input).endsWith("/.well-known/takosumi?include=capabilities")) {
       return Response.json({
         api_versions: ["takosumi.dev/v1alpha1"],
         features: {},

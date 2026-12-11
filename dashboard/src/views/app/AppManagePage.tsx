@@ -239,13 +239,17 @@ type AppManageProps = {
 
 type AppConfigurationContext = Awaited<ReturnType<typeof getCapsuleConfigurationContext>>;
 type AppReadTrigger = AbortSignal | CapsuleAppReadOptions;
+type ScopedAppView = {
+  readonly value: CapsuleAppView;
+  readonly isCurrent: () => boolean;
+};
 
 type AppManagementReads = {
   readonly readOptions: (id: string, trigger?: AppReadTrigger | boolean) => CapsuleAppReadOptions & { readonly isCurrent: () => boolean };
   readonly context: Resource<AppConfigurationContext>;
   readonly contextLatest: Accessor<AppConfigurationContext | undefined>;
   readonly refetchContext: ResourceActions<AppConfigurationContext | undefined, AppReadTrigger>["refetch"];
-  readonly appView: Resource<CapsuleAppView>;
+  readonly appView: Resource<ScopedAppView>;
   readonly app: Accessor<CapsuleAppView | undefined>;
   readonly refetchApp: ResourceActions<CapsuleAppView | undefined, AppReadTrigger>["refetch"];
 };
@@ -349,18 +353,22 @@ export default function AppManagePage(props: AppManageProps): JSX.Element {
       ...readOptions(id, refetching), reuseRecentSharedAuthProbe: !refetching,
     }),
   );
-  const [appView, { refetch: refetchApp }] = createResource<CapsuleAppView, string, AppReadTrigger>(
-    capsuleId,
-    (id, { refetching }) => {
+  const appViewSource = createMemo(() => ({ id: capsuleId(), account: props.accountId, principal: props.principalId }));
+  const [appView, { refetch: refetchAppView }] = createResource<ScopedAppView, ReturnType<typeof appViewSource>, AppReadTrigger>(
+    appViewSource,
+    async ({ id }, { refetching }) => {
       const options = readOptions(id, refetching);
-      return getCapsuleApp(id, options);
+      const { isCurrent } = readOptions(id, false);
+      return { value: await getCapsuleApp(id, options), isCurrent };
     },
   );
+  const refetchApp: AppManagementReads["refetchApp"] = async (trigger) => (await refetchAppView(trigger))?.value;
   // Retain a view through transport failures while the app is still readable.
   const contextLatest = createLastGoodValue(context, (value) => value.capsule.id === capsuleId(),
     (error) => !isAppReadRefusal(error));
-  const app = createLastGoodValue(appView, (value) => value.capsuleId === capsuleId(),
+  const appProjection = createLastGoodValue(appView, (view) => view.isCurrent(),
     (error) => !isAppReadRefusal(error));
+  const app = () => appProjection()?.value;
   const [refusal, setRefusal] = createSignal<ControlApiError>();
   const [retrying, setRetrying] = createSignal(false);
   const resourceRefusal = () => isAppReadRefusal(context.error) ? context.error :
@@ -382,7 +390,7 @@ export default function AppManagePage(props: AppManageProps): JSX.Element {
       const [freshContext, freshApp] = await Promise.all([refetchContext(options), refetchApp(options)]);
       if (options.isCurrent() && freshContext?.capsule.id === id && freshApp?.capsuleId === id &&
         freshContext.capsule.workspaceId === freshApp.workspaceId &&
-        freshContext === readyOrUndefined(context) && freshApp === readyOrUndefined(appView)) {
+        freshContext === readyOrUndefined(context) && freshApp === readyOrUndefined(appView)?.value) {
         if (refusal()) resetAppOwnershipCache();
         setRefusal(undefined);
       }
@@ -513,11 +521,31 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
   const capsule = () => contextLatest()?.capsule;
   const authorityGuard = () => contextLatest()?.authorityGuard;
   const workspaceId = () => capsule()?.workspaceId;
-  const [role, { refetch: refetchRole }] = createResource(
-    () => capsule() ? { capsuleId: capsuleId(), workspaceId: workspaceId(), accountId: props.accountId, principalId: props.principalId } : null,
-    resolveAppRole,
+  const roleView = createMemo(() => {
+    const view = app();
+    const workspace = workspaceId();
+    return workspace === undefined || view?.workspaceId === workspace ? view : undefined;
+  });
+  const projectedRole = createMemo(() => roleView()?.viewerRole);
+  const needsLegacyRole = createMemo(() => roleView() !== undefined && projectedRole() === undefined);
+  const legacyRoleInput = createMemo(() => needsLegacyRole()
+    ? { capsuleId: capsuleId(), workspaceId: workspaceId(), accountId: props.accountId, principalId: props.principalId }
+    : undefined);
+  type LegacyRoleInput = NonNullable<ReturnType<typeof legacyRoleInput>>;
+  type LegacyRoleResult = {
+    readonly value: Awaited<ReturnType<typeof resolveAppRole>>;
+    readonly input: LegacyRoleInput;
+    readonly isCurrent: () => boolean;
+  };
+  const [role, { refetch: refetchRole }] = createResource<LegacyRoleResult, LegacyRoleInput>(legacyRoleInput,
+    async (input, { refetching }) => {
+      const options = reads.readOptions(input.capsuleId, refetching === false ? false : { cache: "no-store" });
+      return { value: await resolveAppRole(input, options), input, isCurrent: options.isCurrent };
+    },
   );
-  const appRole = () => role.error ? undefined : role();
+  const legacyRole = createLastGoodValue(role,
+    (result) => result.input === legacyRoleInput() && result.isCurrent(), () => false);
+  const appRole = () => projectedRole() === undefined ? legacyRole()?.value : projectedRole() ?? undefined;
   const isOwner = () => appRole() === "owner";
   const [sharingAvailable, setSharingAvailable] = createSignal<boolean>();
   const [memberChoices, { refetch: refetchMemberChoices }] = createResource(
@@ -2822,7 +2850,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                 </AppSection>
               </Show>
 
-              <Show when={role.error}>
+              <Show when={legacyRoleInput() && role.error}>
                 <Toast tone="error">{friendlyError(role.error, t).message}
                   <Button variant="secondary" onClick={() => void refetchRole()}>{t("common.retry")}</Button>
                 </Toast>

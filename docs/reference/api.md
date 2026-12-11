@@ -714,6 +714,9 @@ a window of Workspace-wide Runs.
 
 - `state`: `installing` / `installed` / `updating` / `needs_attention` /
   `stopped` / `uninstall_scheduled` / `uninstalling` / `uninstalled`
+- `viewerRole`: the authorized browser session's `owner` or `member` role on
+  this app. `null` covers Workspace-only access, destroyed apps and other
+  credentials. Older servers omit this field. Each action checks authorization when requested.
 - `primaryAction`: `open` / `view_resources` / `review` / `retry` /
   `retry_screen` / `fix_connection` / `fix_interface_link` / `continue_install` /
   `cancel_uninstall` / `uninstall_now` / `reinstall` / `none` (`review_interface_link` is a problem card's own action and never the `primaryAction`)

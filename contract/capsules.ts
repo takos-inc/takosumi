@@ -16,6 +16,7 @@
  * execution policy. User repos carry NO Takosumi manifest.
  */
 
+import type { AppRole } from "./app-access.ts";
 import type { PublicRun, Run, RunStatus, RunType } from "./runs.ts";
 import type { InstallConfigStoreText } from "./install-configs.ts";
 import type { InterfaceDisplayIcon } from "./interface-display.ts";
@@ -1010,6 +1011,8 @@ export interface CapsuleAppView {
   readonly kind: typeof CAPSULE_APP_VIEW_KIND;
   readonly capsuleId: string;
   readonly workspaceId: string;
+  /** Browser session's role on an owned, non-destroyed app. Null means no app role. Older servers omit it. */
+  readonly viewerRole?: AppRole | null;
   readonly projectId: string;
   readonly name: string;
   readonly environment: string;

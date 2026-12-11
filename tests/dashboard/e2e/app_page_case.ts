@@ -151,6 +151,39 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
   test.describe("Installed app page", () => {
     test.skip(mode !== "portable", "deterministic app page fixture; not production evidence");
 
+    test("app management uses the detail viewer role without scanning the app list", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const listReads: string[] = [];
+      let viewerRole: "owner" | "member" | null = "owner";
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, (route) => route.fulfill({
+        json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, { viewerRole }) },
+      }));
+      await page.route((url) => url.pathname === "/api/v1/apps", (route) => {
+        const { search } = new URL(route.request().url());
+        listReads.push(search);
+        // The shell may probe support using the first page, which does not
+        // contain the target. Role lookup must not follow this cursor.
+        return route.fulfill(search
+          ? { status: 503, json: { error: { code: "service_unavailable" } } }
+          : { json: { apps: [], nextCursor: "unrelated-apps" } });
+      });
+
+      await page.goto(`/apps/${CAPSULE_ID}`);
+      await expect(appOverviewRow(page, "danger")).toBeVisible();
+      await expect(appOverviewRow(page, "sharing")).toBeVisible();
+      viewerRole = "member";
+      await page.reload();
+      await expect(appOverviewRow(page, "sharing")).toBeVisible();
+      await expect(appOverviewRow(page, "danger")).toHaveCount(0);
+      viewerRole = null;
+      await page.reload();
+      await expect(page.getByTestId("app-management")).toBeVisible();
+      await expect(appOverviewRow(page, "sharing")).toHaveCount(0);
+      await expect(appOverviewRow(page, "danger")).toHaveCount(0);
+      expect(listReads.filter(Boolean)).toEqual([]);
+      expect(listReads.length).toBeLessThanOrEqual(3);
+    });
+
     test("launch opens only the exact current HTTPS screen with fresh reads and replaces the app route", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const launchReads = await trackAppLaunchReads(page);

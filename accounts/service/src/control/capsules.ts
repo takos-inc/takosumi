@@ -598,10 +598,15 @@ export async function handleCapsules(
       return jsonStatus({ backup } satisfies CreateBackupResponse, 201);
     }
     if (leaf === "app" && segments.length === 3) {
+      // Keep the role tied to the authorization of this read. Workspace-only
+      // access and retained history do not enable app management controls.
+      const viewerRole = ctx.session.credential === "session" && auth.authority === "app" && capsule.status !== "destroyed"
+        ? auth.access.role
+        : null;
       const owner = directUninstallRequester && ctx.session.uninstallRequester?.subject === actor &&
         auth.authority === "app" && auth.access.role === "owner" && auth.access.ownerAccountId === actor
         ? auth.access : undefined;
-      return await handleCapsuleApp(ctx, capsule, method, owner);
+      return await handleCapsuleApp(ctx, capsule, method, viewerRole, owner);
     }
     if (leaf === "activity" && segments.length === 3) {
       return await handleCapsuleActivity(ctx, capsule, method);

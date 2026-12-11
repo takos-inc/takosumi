@@ -48,6 +48,7 @@ export async function loadTakosumiRuntimeCapabilities(
   origin: string,
 ): Promise<TakosumiProductCapabilities> {
   const wellKnownUrl = new URL("/.well-known/takosumi", origin);
+  wellKnownUrl.searchParams.set("include", "capabilities");
   const wellKnownResponse = await fetchImpl(wellKnownUrl, {
     headers: { accept: "application/json" },
     credentials: "same-origin",
@@ -64,14 +65,17 @@ export async function loadTakosumiRuntimeCapabilities(
   if (capabilitiesUrl.origin !== wellKnownUrl.origin) {
     throw new Error("Takosumi capabilities endpoint must be same-origin");
   }
-  const response = await fetchImpl(capabilitiesUrl, {
-    headers: { accept: "application/json" },
-    credentials: "same-origin",
-  });
-  if (!response.ok) {
-    throw new Error(`Takosumi capabilities failed (${response.status})`);
+  let capabilities: unknown = wellKnown.capabilities;
+  if (!isTakosumiProductCapabilities(capabilities)) {
+    const response = await fetchImpl(capabilitiesUrl, {
+      headers: { accept: "application/json" },
+      credentials: "same-origin",
+    });
+    if (!response.ok) {
+      throw new Error(`Takosumi capabilities failed (${response.status})`);
+    }
+    capabilities = await response.json();
   }
-  const capabilities = (await response.json()) as unknown;
   if (!isTakosumiProductCapabilities(capabilities)) {
     throw new Error("Takosumi capabilities response is invalid");
   }

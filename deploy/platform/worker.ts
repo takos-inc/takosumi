@@ -791,6 +791,7 @@ const platformWorker = {
       return Response.json(
         createTakosumiWellKnownDocument(
           platformDiscoveryOptions(url.origin, env),
+          url.searchParams.get("include") === "capabilities",
         ),
       );
     }

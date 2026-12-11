@@ -102,6 +102,19 @@ test("role is app-specific; only missing app routes consult legacy owner", async
   await expect(resolveAppRole({ capsuleId: "a", workspaceId: "old" })).rejects.toBeInstanceOf(ControlApiError);
   expect(calls).toHaveLength(1);
 });
+
+test("a retired legacy role lookup discards the response and does not start a Workspace lookup", async () => {
+  let current = true;
+  stub(() => {
+    current = false;
+    return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
+  });
+  await expect(resolveAppRole(
+    { capsuleId: "a", accountId: "previous", workspaceId: "old" },
+    { isCurrent: () => current },
+  )).rejects.toMatchObject({ name: "AbortError" });
+  expect(calls.map((call) => call.path)).toEqual(["/api/v1/apps"]);
+});
 test("sharing reads hide only on404 and sends explicit connection/code consent", async () => {
   stub(() => Response.json({ transferId: "tr_one", state: "pending" }));
   await inviteAppMember("app /a", "member@example.test", "connections_and_code");
@@ -286,6 +299,15 @@ test("legacy viewer membership is not widened into app management", async () => 
     return Response.json({ workspace: { ownerUserId: "other" } });
   });
   expect(await resolveAppRole({ capsuleId: "a", accountId: "me", workspaceId: "old" })).toBeUndefined();
+});
+
+test("missing Workspace owner metadata does not confer ownership on a legacy role lookup", async () => {
+  stub((path) => {
+    if (path === "/api/v1/apps") return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
+    if (path.endsWith("/members")) return Response.json({ members: [] });
+    return Response.json({ workspace: {} });
+  });
+  expect(await resolveAppRole({ capsuleId: "a", workspaceId: "old" })).toBeUndefined();
 });
 
 test("one account app read serves roles, providers, OAuth, and connection creation until reset", async () => {

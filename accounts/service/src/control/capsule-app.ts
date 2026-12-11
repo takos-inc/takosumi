@@ -4,7 +4,7 @@ import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsul
 import { capsuleInstallConfigReAdoptionAuthoritySnapshot, readPendingRepositoryReAdoption, readPendingRepositoryReAdoptionReceipt } from "./install-config-re-adoptions.ts";
 import { matchesCurrentRevision, revisionTargetIdentity } from "./install-config-re-adoption-context.ts";
 import { sameGitName } from "./revision-plans.ts";
-import type { AppAccess } from "takosumi-contract/app-access";
+import type { AppAccess, AppRole } from "takosumi-contract/app-access";
 /**
  * Per-app reads for the installed-app page (TASK-0115):
  *
@@ -15,7 +15,7 @@ import type { AppAccess } from "takosumi-contract/app-access";
  *   keyset cursor, so history no longer depends on a Workspace-wide window.
  *
  * The caller (`handleCapsules`) has already resolved the Capsule and enforced
- * the same Workspace access as reading the Capsule. Every projection here is
+ * app or legacy Workspace access. Every projection here is
  * value-free: no secret, credential, Output value or Interface input other
  * than the checked launch URL of an authorized screen.
  */
@@ -154,6 +154,7 @@ export async function handleCapsuleApp(
   ctx: ControlDispatchContext,
   capsule: Capsule,
   method: string,
+  viewerRole: AppRole | null,
   owner?: AppAccess,
 ): Promise<Response> {
   if (method !== "GET") return methodNotAllowed("GET");
@@ -162,7 +163,7 @@ export async function handleCapsuleApp(
   if (typeof ctx.operations.listCapsuleRunsPage !== "function") {
     return controlPlaneUnavailable();
   }
-  const app = await readCapsuleAppView(ctx, capsule, Date.now(), owner);
+  const app = { ...(await readCapsuleAppView(ctx, capsule, Date.now(), owner)), viewerRole };
   return json({ app } satisfies CapsuleAppResponse, 200, {
     "cache-control": "no-store",
   });

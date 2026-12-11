@@ -1,3 +1,4 @@
+import { createTakosumiWellKnownDocument } from "../../../contract/capabilities.ts";
 import { registerHomeSearchCases } from "./home_search_case.ts";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../providers/credential-recipes.generated.ts";
 import { INSTALLED_APP_PROJECTION } from "../../../contract/installed-apps.ts";
@@ -565,6 +566,7 @@ async function startReadinessBrowserFixture(
   onReadinessRead: ReadinessRouteHandler,
   onActivityRead?: ReadinessRouteHandler,
   applyErrorCode?: "apply_failed" | "runner_mutation_indeterminate",
+  committedStateVersionId?: string,
 ): Promise<ReadinessBrowserFixture> {
   const applyPosts: string[] = [];
   const readinessRequests: string[] = [];
@@ -576,6 +578,10 @@ async function startReadinessBrowserFixture(
     type: "apply",
     status: applyErrorCode ? "failed" : "succeeded",
     ...(applyErrorCode ? { errorCode: applyErrorCode } : {}),
+    ...(committedStateVersionId ? { executionEvidence: {
+      runId: "run_provider_apply_e2e", planRunId: "run_provider_plan_e2e",
+      action: "apply", outcome: "committed", commit: { stateVersionId: committedStateVersionId },
+    } } : {}),
     createdBy: "portable-e2e",
     createdAt: "2026-08-01T00:00:00.000Z",
   };
@@ -605,7 +611,8 @@ async function startReadinessBrowserFixture(
         body: "",
       });
     }
-    if (path === "/api/v1/capsules/cap_provider_destination_e2e/state-versions") {
+    if (path === "/api/v1/capsules/cap_provider_destination_e2e/state-versions" ||
+        (committedStateVersionId && path === `/api/v1/state-versions/${committedStateVersionId}`)) {
       readinessRequests.push(`${request.method()} ${path}`);
       return onReadinessRead(route);
     }
@@ -901,16 +908,23 @@ test.describe("Takosumi dashboard browser surface", () => {
     await assertNoPageErrors(errors);
   });
 
-  test("install readiness uses app Activity when Workspace reads are forbidden", async ({ page }) => {
+  test("install readiness reads the committed version and app Activity without scanning history", async ({ page }) => {
     test.skip(mode !== "portable", "controlled app readiness fixture only");
     const errors = pageErrors(page);
     const activityReads: string[] = [];
-    const fixture = await startReadinessBrowserFixture(page, async (route) =>
-      route.fulfill({ json: { stateVersions: [{
+    let versionReads = 0;
+    const fixture = await startReadinessBrowserFixture(page, async (route) => {
+      if (++versionReads === 1) {
+        return route.fulfill({
+          status: 404,
+          json: { error: { code: "not_found", message: "StateVersion was not found." } },
+        });
+      }
+      return route.fulfill({ json: { stateVersion: {
         id: "sv_provider_apply_e2e", capsuleId: "cap_provider_destination_e2e",
         createdByRunId: "run_provider_apply_e2e",
-      }] } }),
-      async (route) => {
+      } } });
+    }, async (route) => {
         const url = new URL(route.request().url());
         activityReads.push(`${url.pathname}${url.search}`);
         if (url.pathname.startsWith("/api/v1/workspaces/")) {
@@ -922,6 +936,8 @@ test.describe("Takosumi dashboard browser surface", () => {
           createdAt: "2026-11-04T00:00:00Z",
         }] } : { events: [], nextCursor: "hidden_rows" } });
       },
+      undefined,
+      "sv_provider_apply_e2e",
     );
     await fixture.startApply();
     await expect(page.getByTestId("install-apply-progress").getByText("Almost ready to open…", { exact: true })).toBeVisible();
@@ -931,6 +947,10 @@ test.describe("Takosumi dashboard browser surface", () => {
       "/api/v1/capsules/cap_provider_destination_e2e/activity?limit=100&cursor=hidden_rows",
     ]);
     expect(activityReads.some((path) => path.startsWith("/api/v1/workspaces/"))).toBe(false);
+    await expect.poll(() => versionReads).toBeGreaterThanOrEqual(2);
+    expect([...new Set(fixture.readinessRequests)]).toEqual([
+      "GET /api/v1/state-versions/sv_provider_apply_e2e",
+    ]);
     expect(fixture.applyPosts).toHaveLength(1);
     await assertNoPageErrors(errors);
   });
@@ -1522,6 +1542,27 @@ test.describe("Takosumi dashboard browser surface", () => {
     expect(legacyReads).toEqual([]);
     await assertNoPageErrors(errors);
     traffic.assertNoFailures();
+  });
+
+  test("Home starts with one public read when discovery includes capabilities", async ({ page }) => {
+    test.skip(mode !== "portable", "uses the isolated discovery fixture");
+    const publicReads: string[] = [];
+    page.on("request", (request) => {
+      const { pathname, search } = new URL(request.url());
+      if (pathname === "/.well-known/takosumi" || pathname === "/api/v1/capabilities") {
+        publicReads.push(pathname + search);
+      }
+    });
+    await page.route(url => url.pathname === "/.well-known/takosumi", (route) =>
+      route.fulfill({
+        json: createTakosumiWellKnownDocument(
+          { origin: new URL(route.request().url()).origin },
+          true,
+        ),
+      }));
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("home-app").first()).toBeVisible();
+    expect(publicReads).toEqual(["/.well-known/takosumi?include=capabilities"]);
   });
 
   test("Home downloads its code during discovery and waits to read private apps", async ({ page }) => {

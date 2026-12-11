@@ -151,7 +151,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         const reads: string[] = [];
         const writes: string[] = [];
         let returning = false;
-        await page.route("**/.well-known/takosumi", route => route.fulfill({
+        await page.route(url => url.pathname === "/.well-known/takosumi", route => route.fulfill({
           json: createTakosumiWellKnownDocument({ extensions, origin: new URL(route.request().url()).origin }),
         }));
         await page.route(`**${TAKOSUMI_SHARED_DASHBOARD_SESSION_PATH}`, route => route.fulfill({
@@ -324,7 +324,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         let actionClicked = false;
         let readyForWritePreflight = !retry;
         let heldPreflight = false;
-        await page.route("**/.well-known/takosumi", (route) => route.fulfill({
+        await page.route(url => url.pathname === "/.well-known/takosumi", (route) => route.fulfill({
           json: createTakosumiWellKnownDocument({ ...capability, origin: new URL(route.request().url()).origin }),
         }));
         await page.route(`**${TAKOSUMI_SHARED_DASHBOARD_SESSION_PATH}`, (route) => route.fulfill({
@@ -1869,7 +1869,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           }
         });
         const capability = { extensions: [TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY] };
-        await page.route("**/.well-known/takosumi", (route) => route.fulfill({
+        await page.route(url => url.pathname === "/.well-known/takosumi", (route) => route.fulfill({
           json: createTakosumiWellKnownDocument({ ...capability, origin: new URL(route.request().url()).origin }),
         }));
         await page.route(`**${TAKOSUMI_SHARED_DASHBOARD_SESSION_PATH}`, (route) => route.fulfill({
