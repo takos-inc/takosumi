@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { loadTakosumiRuntimeCapabilities, runtimeStoreUrl } from "../../../../dashboard/src/lib/runtime-capabilities.ts";
+import { initializeTakosumiRuntimeCapabilities, loadTakosumiRuntimeCapabilities, runtimeDiscoveryState, runtimeStoreUrl } from "../../../../dashboard/src/lib/runtime-capabilities.ts";
 import { getTcsServers } from "../../../../dashboard/src/lib/tcs-servers.ts";
 
 const capabilities = {
@@ -138,4 +138,24 @@ test("dashboard rejects capability documents without provider-neutral resources"
   await expect(
     loadTakosumiRuntimeCapabilities(fetchImpl, "https://operator.example"),
   ).rejects.toThrow("response is invalid");
+});
+
+test("runtime discovery shares startup and can retry a failed read", async () => {
+  const first = Promise.withResolvers<Response>();
+  let reads = 0;
+  const fetchImpl: typeof fetch = async (_input, request) => {
+    expect(request?.signal).toBeInstanceOf(AbortSignal);
+    return ++reads === 1 ? first.promise : Response.json({ capabilities });
+  };
+  const origin = "https://operator.example";
+  const inflight = initializeTakosumiRuntimeCapabilities(fetchImpl, origin);
+  expect(initializeTakosumiRuntimeCapabilities(fetchImpl, origin)).toBe(inflight);
+  expect(runtimeDiscoveryState()).toBe("loading");
+  first.resolve(Response.json({}, { status: 503 }));
+  expect(await inflight).toBeUndefined();
+  expect(runtimeDiscoveryState()).toBe("unavailable");
+
+  await expect(initializeTakosumiRuntimeCapabilities(fetchImpl, origin)).resolves.toEqual(capabilities);
+  expect(runtimeDiscoveryState()).toBe("ready");
+  expect(reads).toBe(2);
 });

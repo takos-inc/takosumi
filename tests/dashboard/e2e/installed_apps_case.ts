@@ -69,7 +69,7 @@ async function fixture(page: Page, apps: readonly InstalledAppSummary[], complet
       state: row.capsuleId === options.updateAvailableFor ? "update_available" : row.state,
       primaryAction: "open",
     }));
-    await page.route("**/api/v1/apps", (route) => route.fulfill({ json: { apps: appRows } }));
+    await page.route((url) => url.pathname === "/api/v1/apps", (route) => route.fulfill({ json: { apps: appRows } }));
     await page.route(isInstalledProjection, (route) => route.fulfill({
       json: {
         projection: INSTALLED_APP_PROJECTION,
@@ -483,8 +483,8 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
           return route.fulfill({ json: matched ?? officeListing });
         },
       );
-      await page.route("**/api/v1/apps", (route) => {
-        if (new URL(route.request().url()).searchParams.has("projection")) return route.fallback();
+      await page.route((url) => url.pathname === "/api/v1/apps", (route) => {
+        if (new URL(route.request().url()).searchParams.get("projection") === INSTALLED_APP_PROJECTION) return route.fallback();
         return route.fulfill({ json: { apps: [{
           capsuleId: "cap_repository_office",
           name: "office-personal",
@@ -812,8 +812,8 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
 
     test("app install roundtrip preserves handoff_nonce, hides raw return_uri, and offers 1-tap connect to an existing app", async ({ page }) => {
       const h = await fixture(page, [app("cap_repository_office", "office-personal")]);
-      await page.route("**/api/v1/apps", (route) => {
-        if (new URL(route.request().url()).searchParams.has("projection")) return route.fallback();
+      await page.route((url) => url.pathname === "/api/v1/apps", (route) => {
+        if (new URL(route.request().url()).searchParams.get("projection") === INSTALLED_APP_PROJECTION) return route.fallback();
         return route.fulfill({ json: { apps: [{
           capsuleId: "cap_repository_office",
           name: "office-personal",

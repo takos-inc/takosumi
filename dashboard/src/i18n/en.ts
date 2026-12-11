@@ -319,6 +319,7 @@ export const en: Record<keyof typeof ja, string> = {
   "installStore.error.continueUnconfirmed": "We couldn't confirm that the server received this; showing the current state.",
   // --- common -------------------------------------------------------------
   "common.loading": "Loading…",
+  "common.discoveryUnavailable": "Could not load this server’s settings.",
   "common.retry": "Retry",
   "common.refresh": "Refresh",
   "common.cancel": "Cancel",

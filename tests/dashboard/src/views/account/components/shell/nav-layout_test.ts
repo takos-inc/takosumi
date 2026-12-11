@@ -57,7 +57,8 @@ describe("dashboard shell navigation layout", () => {
     expect(shellLayoutSource).toMatch(
       /<AppShell\b[^>]*>\s*\{props\.children\}\s*<\/AppShell>/u,
     );
-    expect(indexSource).toContain("<Route component={ShellLayout}>");
+    expect(indexSource).toContain("<Route component={ReadyShellLayout}>");
+    expect(indexSource).toMatch(/<RuntimeDiscovery\b[^>]*><ShellLayout \{\.\.\.props\} \/><\/RuntimeDiscovery>/u);
     for (const rel of [
       "views/apps/AppListView.tsx",
       "views/new/InstallView.tsx",

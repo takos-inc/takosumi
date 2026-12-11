@@ -9,6 +9,9 @@ import type {
 const [runtimeCapabilities, setRuntimeCapabilities] =
   createSignal<TakosumiProductCapabilities>();
 const [runtimeStoreUrlSignal, setRuntimeStoreUrl] = createSignal<string>();
+const [runtimeDiscoveryState, setRuntimeDiscoveryState] =
+  createSignal<"loading" | "ready" | "unavailable">("loading");
+export { runtimeDiscoveryState };
 
 export function runtimeStoreUrl(): string | undefined {
   return runtimeStoreUrlSignal();
@@ -31,13 +34,16 @@ export function initializeTakosumiRuntimeCapabilities(
 ): Promise<TakosumiProductCapabilities | undefined> {
   if (capabilityLoad) return capabilityLoad;
   if (!origin) return Promise.resolve(undefined);
+  setRuntimeDiscoveryState("loading");
   capabilityLoad = loadTakosumiRuntimeCapabilities(fetchImpl, origin)
     .then((capabilities) => {
       setRuntimeCapabilities(capabilities);
+      setRuntimeDiscoveryState("ready");
       return capabilities;
     })
     .catch(() => {
-      setRuntimeCapabilities(undefined);
+      capabilityLoad = undefined;
+      setRuntimeDiscoveryState("unavailable");
       return undefined;
     });
   return capabilityLoad;
@@ -47,11 +53,13 @@ export async function loadTakosumiRuntimeCapabilities(
   fetchImpl: typeof fetch,
   origin: string,
 ): Promise<TakosumiProductCapabilities> {
+  const signal = AbortSignal.timeout(10_000);
   const wellKnownUrl = new URL("/.well-known/takosumi", origin);
   wellKnownUrl.searchParams.set("include", "capabilities");
   const wellKnownResponse = await fetchImpl(wellKnownUrl, {
     headers: { accept: "application/json" },
     credentials: "same-origin",
+    signal,
   });
   if (!wellKnownResponse.ok) {
     throw new Error(`Takosumi discovery failed (${wellKnownResponse.status})`);
@@ -70,6 +78,7 @@ export async function loadTakosumiRuntimeCapabilities(
     const response = await fetchImpl(capabilitiesUrl, {
       headers: { accept: "application/json" },
       credentials: "same-origin",
+      signal,
     });
     if (!response.ok) {
       throw new Error(`Takosumi capabilities failed (${response.status})`);

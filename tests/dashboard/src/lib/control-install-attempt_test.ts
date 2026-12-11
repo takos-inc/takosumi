@@ -36,7 +36,10 @@ function record(reply: (call: Call) => unknown = () => ({
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     };
     calls.push(call);
-    return new Response(JSON.stringify(call.url === "/api/v1/apps" ? { apps: [] } : reply(call)), { headers: { "content-type": "application/json" } });
+    const body = call.url === "/api/v1/apps?projection=home"
+      ? { projection: "home", apps: [] }
+      : call.url === "/api/v1/apps" ? { apps: [] } : reply(call);
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   return calls;
 }
@@ -48,7 +51,7 @@ test("starting sends the value-free attempt body with the caller's key", async (
     { mode: "attempt", source: { url: "https://github.com/example/office.git" } },
     "key_one",
   );
-  expect(calls).toEqual([{ url: "/api/v1/apps", method: "GET", key: null, body: undefined }, {
+  expect(calls).toEqual([{ url: "/api/v1/apps?projection=home", method: "GET", key: null, body: undefined }, {
     url: "/api/v1/install-plans",
     method: "POST",
     key: "key_one",
@@ -68,7 +71,7 @@ test.each([
   try {
     resetAppOwnershipCache();
     globalThis.fetch = (async (input, init) => {
-      if (String(input) === "/api/v1/apps") return Response.json({ apps: [] });
+      if (String(input) === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
       writes.push(init ?? {});
       return {
         status,
@@ -110,7 +113,7 @@ test("a retired install cannot dispatch its create after account discovery", asy
   let current = true;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(`${init?.method ?? "GET"} ${String(input)}`);
-    if (String(input) !== "/api/v1/apps") throw new Error("unexpected create");
+    if (String(input) !== "/api/v1/apps?projection=home") throw new Error("unexpected create");
     requested.resolve();
     return await discovery.promise;
   }) as typeof fetch;
@@ -124,7 +127,7 @@ test("a retired install cannot dispatch its create after account discovery", asy
   current = false;
   discovery.resolve(Response.json({ apps: [] }));
   await expect(result).rejects.toMatchObject({ name: "AbortError" });
-  expect(calls).toEqual(["GET /api/v1/apps"]);
+  expect(calls).toEqual(["GET /api/v1/apps?projection=home"]);
 });
 
 test("a current legacy install can use a workspace created before its first caller left", async () => {
@@ -137,7 +140,7 @@ test("a current legacy install can use a workspace created before its first call
   let creates = 0;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
-    if (path === "/api/v1/apps") return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
+    if (path === "/api/v1/apps?projection=home") return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
     if (path.startsWith("/api/v1/workspaces?")) {
       listings += 1;
       if (listings === 2) secondList.resolve();

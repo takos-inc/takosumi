@@ -170,6 +170,22 @@ export function registerHomeSearchCases(mode: string): void {
       } finally { held.release(); }
     });
 
+    test("Home sends the strict projection selector for browse and applied-query search", async ({ page }) => {
+      const selectors: string[] = [];
+      await page.route("**/api/v1/apps**", (route) => {
+        const url = new URL(route.request().url());
+        selectors.push(url.searchParams.get("projection") ?? "");
+        const q = url.searchParams.get("q") ?? "";
+        return route.fulfill({ json: { projection: "home", apps: [app(q || "initial", q ? "Archive app" : "Initial app")],
+          ...(q ? { appliedQuery: q } : {}) } });
+      });
+      const home = await openHome(page);
+      await expect(home.getByTestId("home-app")).toContainText("Initial app");
+      await page.getByRole("searchbox").fill("archive");
+      await expect(home.getByTestId("home-app")).toContainText("Archive app");
+      expect(selectors).toEqual(["home", "home"]);
+    });
+
     test("a delayed old query cannot replace the current search or append stale rows", async ({ page }) => {
       const held = heldResponse();
       let oldStarted = false;
@@ -196,9 +212,11 @@ export function registerHomeSearchCases(mode: string): void {
     });
 
     test("legacy ignored-q pages remain searchable and a failed page cannot claim no matches", async ({ page }) => {
+      const selectors: string[] = [];
       let fail = true;
       await page.route("**/api/v1/apps**", async (route) => {
         const url = new URL(route.request().url());
+        selectors.push(url.searchParams.get("projection") ?? "");
         const q = url.searchParams.get("q");
         if (!q) return route.fulfill({ json: { apps: [app("alpha", "Alpha mail")] } });
         if (!url.searchParams.has("cursor")) {
@@ -219,6 +237,8 @@ export function registerHomeSearchCases(mode: string): void {
       fail = false;
       await home.getByRole("button", { name: "Retry", exact: true }).click();
       await expect(home.locator(".av-search-empty")).toHaveText("No matching apps. Try another name.");
+      expect(selectors.length).toBeGreaterThan(0);
+      expect(selectors.every((selector) => selector === "home")).toBe(true);
     });
 
     test("a first search-page failure preserves the search and can retry or clear", async ({ page }) => {

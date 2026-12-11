@@ -7,6 +7,7 @@
  * (390x844) screenshots of each surface.
  */
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { createTakosumiWellKnownDocument } from "../../../contract/capabilities.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../providers/credential-recipes.generated.ts";
@@ -185,6 +186,55 @@ export function registerNavigationAccountCases(mode: string): void {
   test.describe("Navigation, connections and account", () => {
     test.skip(mode !== "portable", "controlled API fixture; not production evidence");
 
+    test("public legal navigation appears while operator discovery is pending", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const discovery = Promise.withResolvers<void>();
+      await page.route(url => url.pathname === "/.well-known/takosumi", async route => {
+        await discovery.promise;
+        return route.fulfill({
+          json: createTakosumiWellKnownDocument({
+            origin: new URL(route.request().url()).origin,
+            legal: { operatorName: "Fixture Operator" },
+          }, true),
+        });
+      });
+
+      try {
+        await page.goto("/legal/privacy-policy", { waitUntil: "domcontentloaded" });
+        await expect(page.getByRole("heading", { name: "Privacy Policy" })).toBeVisible();
+        await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+        await expect(page.locator(".legal-lead")).toHaveCount(0);
+      } finally {
+        discovery.resolve();
+      }
+      await expect(page.locator(".legal-lead")).toContainText("Fixture Operator");
+    });
+
+    test("protected Home can retry discovery before making a session read", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      let discoveryReads = 0;
+      let privateReads = 0;
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname === "/auth/oidc/session" || pathname === "/api/v1/dashboard/bootstrap" ||
+            pathname === "/api/v1/apps") privateReads++;
+      });
+      await page.route(url => url.pathname === "/.well-known/takosumi", async route => {
+        if (++discoveryReads === 1) return route.fulfill({ status: 503, json: {} });
+        return route.fulfill({
+          json: createTakosumiWellKnownDocument({
+            origin: new URL(route.request().url()).origin,
+          }, true),
+        });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect(page.getByRole("alert")).toContainText("Could not load this server");
+      expect(privateReads).toBe(0);
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      expect(discoveryReads).toBe(2);
+    });
+
     for (const [language, scenario] of [
       ["ja", "shared"],
       ["en", "shared"],
@@ -347,7 +397,10 @@ export function registerNavigationAccountCases(mode: string): void {
             screens: [{ interfaceId: `if_${capsuleId}`, name: "app.launcher", title: name, url: PORTABLE_EXPECTATIONS.appUrl }],
           };
         });
-        await page.route("**/api/v1/apps", (route) => route.fulfill({ json: { apps: homeApps } }));
+        await page.route(
+          url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home",
+          (route) => route.fulfill({ json: { projection: "home", apps: homeApps } }),
+        );
         await page.addInitScript(({ language, theme }) => {
           localStorage.setItem("tg_lang", language);
           localStorage.setItem("tg_theme", theme);

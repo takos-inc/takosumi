@@ -30,7 +30,7 @@ test("OAuth popup accepts a personal result with a stale selector and follows an
       };
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const path = String(input);
-        if (path === "/api/v1/apps") return Response.json({ apps: [] });
+        if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
         if (path === "/api/v1/connections") return Response.json({ connections: navigated ? [connection] : [] });
         if (path === "/api/v1/provider-connections?workspaceId=stale") {
           legacyReads += 1;
@@ -98,7 +98,7 @@ test("OAuth popup forwards reconnectConnectionId and resolves the existing recon
     };
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
-      if (path === "/api/v1/apps") return Response.json({ apps: [] });
+      if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
       if (path === "/api/v1/connections") return Response.json({ connections: [existing] });
       if (path.endsWith("/oauth/helper/start")) {
         const body = JSON.parse(String(init?.body)) as { reconnectConnectionId?: string };
@@ -167,7 +167,7 @@ test("[P0-11] OAuth popup detects closed window promptly instead of hanging for 
     };
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const path = String(input);
-      if (path === "/api/v1/apps") return Response.json({ apps: [] });
+      if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
       if (path === "/api/v1/connections") {
         pollCount += 1;
         return Response.json({ connections: [] });
@@ -224,7 +224,7 @@ test("[P0-11] OAuth flow supports blocked popups (null window) and server-poll c
     };
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const path = String(input);
-      if (path === "/api/v1/apps") return Response.json({ apps: [] });
+      if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
       if (path === "/api/v1/connections") {
         polls += 1;
         // First read = snapshot (empty); second read = saved on server without BroadcastChannel!

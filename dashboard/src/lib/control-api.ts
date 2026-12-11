@@ -3623,15 +3623,18 @@ export async function listAccessibleAppsPage(
   signal?: AbortSignal,
   q = "",
   owner: Pick<RequestOpts, "cache" | "isCurrent"> = {},
+  projection?: "home",
 ): Promise<{
   readonly apps: readonly AccessibleApp[];
   readonly nextCursor?: string;
   /** Absent on legacy servers that ignore q. */
   readonly appliedQuery?: string;
+  /** Absent only when an older server ignored the Home selector. */
+  readonly projection?: "home";
 } | undefined> {
   throwIfAborted(signal);
   const search = q.trim().toLowerCase();
-  const path = `${BASE}/apps${query({ cursor, q: search || undefined })}`;
+  const path = `${BASE}/apps${query({ cursor, q: search || undefined, projection })}`;
   let body;
   try {
     // Keep typed searches and scoped reads out of the account-wide cache.
@@ -3651,12 +3654,19 @@ export async function listAccessibleAppsPage(
   throwIfReadRetired({ signal, ...owner });
   if (!isRecord(body) || !Array.isArray(body.apps) || !body.apps.every(isHomeAppSummary) ||
     (body.nextCursor !== undefined && (typeof body.nextCursor !== "string" || !body.nextCursor)) ||
-    (body.appliedQuery !== undefined && body.appliedQuery !== search)) {
+    (body.appliedQuery !== undefined && body.appliedQuery !== search) ||
+    (projection === "home" && body.projection !== undefined && body.projection !== "home")) {
     if (!owner.isCurrent && owner.cache !== "no-store") appsPageCache.delete(path);
     throw new ControlApiError(502, "invalid_apps_response", "Apps returned an invalid response.");
   }
   return { apps: body.apps as readonly AccessibleApp[], nextCursor: body.nextCursor || undefined,
-    ...(typeof body.appliedQuery === "string" ? { appliedQuery: body.appliedQuery } : {}) };
+    ...(typeof body.appliedQuery === "string" ? { appliedQuery: body.appliedQuery } : {}),
+    ...(body.projection === "home" ? { projection: "home" as const } : {}) };
+}
+
+/** Home's optimized read model; the base account projection remains available to other callers. */
+export function listHomeAppsPage(cursor?: string, signal?: AbortSignal, q = "") {
+  return listAccessibleAppsPage(cursor, signal, q, {}, "home");
 }
 
 /** One account app read is shared by role, provider and OAuth consumers. */
@@ -3723,7 +3733,10 @@ async function withAppReadSignal<T>(request: Promise<T>, signal?: AbortSignal): 
 export async function appOwnershipAvailable(signal?: AbortSignal): Promise<boolean> {
   throwIfAborted(signal);
   if (!appOwnershipCache) {
-    const request = listAccessibleAppsPage().then((page) => page !== undefined).catch((error: unknown) => {
+    // Probe with the same compact, role-bearing first page Home uses. The
+    // request cache coalesces this with Home startup, including old servers
+    // that ignore the selector and return their legacy apps shape.
+    const request = listHomeAppsPage().then((page) => page !== undefined).catch((error: unknown) => {
       if (appOwnershipCache === request) appOwnershipCache = undefined;
       throw error;
     });

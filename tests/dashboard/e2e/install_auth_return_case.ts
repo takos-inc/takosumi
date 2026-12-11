@@ -242,7 +242,7 @@ function knownAppRead(url: URL): boolean {
   }
   if (["/api/v1/capabilities", "/__takosumi/platform/contributions", "/api/v1/account/session/me"].includes(url.pathname)) return url.search === "";
   if (url.pathname === "/api/v1/apps") return exactKeys(p, ["cursor", "limit", "projection"]) &&
-    (p.get("projection") === null || p.get("projection") === "installed") &&
+    (p.get("projection") === null || p.get("projection") === "installed" || p.get("projection") === "home") &&
     (p.get("limit") === null || /^\d+$/u.test(p.get("limit")!)) && (p.get("cursor")?.length ?? 0) <= 2048;
   if (url.pathname === "/api/v1/dashboard/bootstrap") {
     return exactKeys(p, ["includeWorkspaces", "workspaceLimit", "workspaceId", "includeNotifications"]) &&
@@ -1113,7 +1113,7 @@ function registerInstallReturnInputCases(): void {
     });
     test("browser transport recognizes existing bootstrap and Workspace REST reads", () => {
       const input = liveInstallInputs(environment());
-      for (const path of ["/api/v1/account/session/me", "/api/v1/dashboard/bootstrap?includeWorkspaces=false", "/api/v1/dashboard/bootstrap?includeWorkspaces=true&workspaceLimit=50", "/api/v1/workspaces?limit=50&order=updated_desc", "/api/v1/workspaces/ws_owned/activity?limit=50", "/__takosumi/platform/contributions", "/.well-known/takosumi", "/.well-known/takosumi?include=capabilities", "/api/v1/capabilities"]) {
+      for (const path of ["/api/v1/account/session/me", "/api/v1/dashboard/bootstrap?includeWorkspaces=false", "/api/v1/dashboard/bootstrap?includeWorkspaces=true&workspaceLimit=50", "/api/v1/workspaces?limit=50&order=updated_desc", "/api/v1/workspaces/ws_owned/activity?limit=50", "/__takosumi/platform/contributions", "/.well-known/takosumi", "/.well-known/takosumi?include=capabilities", "/api/v1/capabilities", "/api/v1/apps?projection=home"]) {
         expect(classifyTransport({ url: input.app + path, method: "GET", resourceType: "fetch", mainNavigation: false }, input, {})).toBe("app-read");
       }
       expect(() => classifyTransport({ url: input.app + "/api/v1/workspaces?limit=all", method: "GET", resourceType: "fetch", mainNavigation: false }, input, {})).toThrow();

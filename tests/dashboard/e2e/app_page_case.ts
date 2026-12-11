@@ -6038,7 +6038,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       let reads = 0;
       const details: string[] = [];
       page.on("request", (request) => { if (/\/capsules\/[^/]+\/app$/u.test(new URL(request.url()).pathname)) details.push(request.url()); });
-      await page.route("**/api/v1/apps", (route) => route.fulfill({ json: { apps: [{
+      await page.route((url) => url.pathname === "/api/v1/apps", (route) => route.fulfill({ json: { apps: [{
         capsuleId: "cap_partial_collection", name: "Fixture", role: "owner", state: "installed", primaryAction: "open",
         screens: ++reads === 1 ? [] : [{ interfaceId: "if_fixture", name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }],
         ...(reads === 1 ? { incomplete: ["screens"] } : {}),
@@ -6058,7 +6058,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         capsuleId: `cap_long_${i}`, name: i === 0 ? "Yurucommu" : `共有されたアプリのとても長い名前を持つテスト ${i}`, role: "member", ownerDisplayName: "とても長い名前の共有元チームの担当者",
         state: "needs_attention", primaryAction: "retry", screens: [{ interfaceId: `if_long_${i}`, name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }],
       }));
-      await page.route("**/api/v1/apps", (route) => route.fulfill({ json: { apps } }));
+      await page.route((url) => url.pathname === "/api/v1/apps", (route) => route.fulfill({ json: { apps } }));
       await page.goto("/", { waitUntil: "domcontentloaded" });
       for (const size of [{ width: 1440, height: 900 }, { width: 375, height: 812 }, { width: 320, height: 720 }]) {
         await page.setViewportSize(size);
@@ -6116,7 +6116,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       let inventoryReads = 0;
       let appReads = 0;
       const id = "cap_library_partial";
-      await page.route("**/api/v1/apps", (route) => {
+      await page.route((url) => url.pathname === "/api/v1/apps", (route) => {
         inventoryReads++;
         return route.fulfill({ json: { apps: [
           { capsuleId: id, name: "Fixture app", role: "owner", state: "installed", primaryAction: "open" },

@@ -18,9 +18,11 @@ const realFetch = globalThis.fetch;
 function stubFetch(): () => readonly string[] {
   const calls: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
-    calls.push(typeof input === "string" ? input : String(input));
+    const path = typeof input === "string" ? input : String(input);
+    calls.push(path);
     return new Response(
       JSON.stringify({
+        ...(path === "/api/v1/apps?projection=home" ? { projection: "home" } : {}),
         apps: [],
         connections: [],
         providerConnections: [],
@@ -60,7 +62,7 @@ describe("connection list clients", () => {
     expect(await listConnections()).toEqual([]);
     expect(await listProviderConnections()).toEqual([]);
     expect(calls()).toEqual([
-      "/api/v1/apps", "/api/v1/connections",
+      "/api/v1/apps?projection=home", "/api/v1/connections",
       "/api/v1/connections",
     ]);
   });
@@ -69,13 +71,13 @@ describe("connection list clients", () => {
     const calls: string[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input); calls.push(url);
-      return Response.json(url === "/api/v1/apps" ? { error: { code: "route_not_found" } } : {}, { status: url === "/api/v1/apps" ? 404 : 200 });
+      return Response.json(url === "/api/v1/apps?projection=home" ? { error: { code: "route_not_found" } } : {}, { status: url === "/api/v1/apps?projection=home" ? 404 : 200 });
     }) as typeof fetch;
     expect(await listConnections(" space_1 ")).toEqual([]);
     expect(await listProviderConnections(" space_1 ")).toEqual([]);
     expect(await listReleaseOwnedProviderConnectionsWithSignal(" space_1 ")).toEqual([]);
     expect(calls).toEqual([
-      "/api/v1/apps", "/api/v1/connections?workspaceId=space_1",
+      "/api/v1/apps?projection=home", "/api/v1/connections?workspaceId=space_1",
       "/api/v1/provider-connections?workspaceId=space_1",
       "/api/v1/provider-connections?workspaceId=space_1&projection=release-owned",
     ]);
@@ -89,13 +91,15 @@ describe("connection list clients", () => {
       calls.push(url);
       if (calls.length === 1) return shared.promise;
       expect(init?.cache).toBe("no-store");
-      return Response.json(url === "/api/v1/apps" ? { apps: [] } : { connections: [{ id: "conn_git" }] });
+      return Response.json(url === "/api/v1/apps?projection=home"
+        ? { projection: "home", apps: [] }
+        : url === "/api/v1/apps" ? { apps: [] } : { connections: [{ id: "conn_git" }] });
     }) as typeof fetch;
     const oldCapability = appOwnershipAvailable();
     try {
       await expect(listConnections("selected", { cache: "no-store", isCurrent: () => true }))
         .resolves.toEqual([{ id: "conn_git" }]);
-      expect(calls).toEqual(["/api/v1/apps", "/api/v1/apps", "/api/v1/connections"]);
+      expect(calls).toEqual(["/api/v1/apps?projection=home", "/api/v1/apps", "/api/v1/connections"]);
     } finally {
       shared.resolve(Response.json({ apps: [] }));
       await oldCapability;
@@ -130,7 +134,7 @@ describe("connection list clients", () => {
   test("propagate cancellation to both connection discovery requests", async () => {
     const signals: AbortSignal[] = [];
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input) === "/api/v1/apps") return Promise.resolve(Response.json({ apps: [] }));
+      if (String(input) === "/api/v1/apps?projection=home") return Promise.resolve(Response.json({ projection: "home", apps: [] }));
       return (
       new Promise<Response>((_resolve, reject) => {
         const signal = init?.signal;

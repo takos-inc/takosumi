@@ -330,6 +330,7 @@ export const ja = {
   "installStore.error.continueUnconfirmed": "確定がサーバーに届いたか確認できませんでした。最新の状態を表示しています。",
   // --- common -------------------------------------------------------------
   "common.loading": "読み込み中…",
+  "common.discoveryUnavailable": "接続先の情報を読み込めませんでした。",
   "common.retry": "再試行",
   "common.refresh": "更新",
   "common.cancel": "キャンセル",

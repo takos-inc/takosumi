@@ -4,7 +4,7 @@ import {
   createConnection, createGitInstallAttempt, getAppConnectionChoices, getAppMembers, getCapsuleConfigurationContext,
   inviteAppMember, listAccessibleApps, listAccessibleAppsPage, listConnections, listPersonalUsagePage,
   removeAppMember, resolveStableSourceTag, transferAppOwnership, resetAppOwnershipCache,
-  appOwnershipAvailable, legacyInstallWorkspaceId, startConnectionOAuth, isMissingControlRoute,
+  appOwnershipAvailable, legacyInstallWorkspaceId, startConnectionOAuth, isMissingControlRoute, listHomeAppsPage,
   listAppOwnershipTransfers, listIncomingOwnershipTransfers,
   type CapsuleAppView,
 } from "../../../../dashboard/src/lib/control-api.ts";
@@ -63,6 +63,27 @@ test("Home search supports only a missing first-page route fallback and preserve
   stub(() => Response.json({ apps: [] }));
   await expect(listAccessibleAppsPage(undefined, abort.signal, "mail")).rejects.toMatchObject({ name: "AbortError" });
   expect(calls).toHaveLength(0);
+});
+
+test("Home requests the strict projection and accepts only the marker or an old ignored-selector shape", async () => {
+  stub((path) => {
+    const url = new URL(path, "https://dashboard.test");
+    const q = url.searchParams.get("q") ?? "";
+    return Response.json({ projection: "home", apps: [{ capsuleId: "home", role: "owner" }],
+      ...(q ? { appliedQuery: q } : {}) });
+  });
+  expect(await listHomeAppsPage(undefined, undefined, " Mail ")).toMatchObject({
+    projection: "home", appliedQuery: "mail", apps: [{ capsuleId: "home" }],
+  });
+  expect(calls[0]?.path).toBe("/api/v1/apps?q=mail&projection=home");
+  stub(() => Response.json({ apps: [{ capsuleId: "old", role: "owner" }] }));
+  expect(await listHomeAppsPage()).toMatchObject({ apps: [{ capsuleId: "old" }] });
+  stub(() => Response.json({ projection: "account", apps: [] }));
+  await expect(listHomeAppsPage()).rejects.toMatchObject({ code: "invalid_apps_response" });
+  for (const status of [400, 503]) {
+    stub(() => Response.json({ error: { code: "invalid_projection" } }, { status }));
+    await expect(listHomeAppsPage()).rejects.toMatchObject({ status });
+  }
 });
 test("search abort reaches fetch and malformed Home pages are never retained", async () => {
   resetAppOwnershipCache();
@@ -182,7 +203,7 @@ test("member label choices reject full connection metadata and old marker projec
   await expect(getAppConnectionChoices("a")).rejects.toMatchObject({ code: "not_found" });
 });
 test("personal connections omit legacy workspace scope;403 cannot select legacy connections", async () => {
-  stub((path) => Response.json(path === "/api/v1/apps" ? { apps: [] } : { connections: [{ id: "personal" }] }));
+  stub((path) => Response.json(path.startsWith("/api/v1/apps") ? { apps: [] } : { connections: [{ id: "personal" }] }));
   expect(await listConnections("old")).toEqual([{ id: "personal" }]);
   expect(calls.at(-1)?.path).toBe("/api/v1/connections");
   await createConnection({ workspaceId: "old", provider: "p", credentialRecipe: { id: "r", authMode: "key", secretPartition: "p" }, values: {} });
@@ -201,27 +222,27 @@ test("personal usage preserves the payer response and never substitutes legacy w
 });
 test("install capability selects the personal or legacy path and preserves the request/key", async () => {
   const body = { mode: "attempt", source: { url: "https://example.test/app.git" } } as const;
-  stub((path) => Response.json(path === "/api/v1/apps" ? { apps: [] } : { installPlan: { id: "plan" } }));
+  stub((path) => Response.json(path.startsWith("/api/v1/apps") ? { apps: [] } : { installPlan: { id: "plan" } }));
   await createGitInstallAttempt(undefined, body, "key"); expect(calls[1]?.path).toBe("/api/v1/install-plans"); expect(calls[1]?.body).toEqual(body);
-  stub((path) => ["/api/v1/install-plans", "/api/v1/apps"].includes(path) ? Response.json({ error: { code: "route_not_found" } }, { status: 404 }) : Response.json({}));
-  await createGitInstallAttempt("old", body, "key"); expect(calls.map((call) => [call.path, call.key, call.body])).toEqual([["/api/v1/apps", null, undefined], ["/api/v1/workspaces/old/install-plans", "key", body]]);
+  stub((path) => ["/api/v1/install-plans", "/api/v1/apps?projection=home"].includes(path) ? Response.json({ error: { code: "route_not_found" } }, { status: 404 }) : Response.json({}));
+  await createGitInstallAttempt("old", body, "key"); expect(calls.map((call) => [call.path, call.key, call.body])).toEqual([["/api/v1/apps?projection=home", null, undefined], ["/api/v1/workspaces/old/install-plans", "key", body]]);
   stub(() => Response.json({}, { status: 403 })); await expect(createGitInstallAttempt("old", body, "key")).rejects.toMatchObject({ status: 403 }); expect(calls).toHaveLength(1);
 });
 test("stable ref resolver uses B public GET and falls back only to the legacy POST route", async () => {
   const url = "https://example.test/app.git";
   const resolved = { tag: "v1.0.0", commit: "a".repeat(40) };
-  stub((path) => Response.json(path === "/api/v1/apps" ? { apps: [] } : resolved));
+  stub((path) => Response.json(path.startsWith("/api/v1/apps") ? { apps: [] } : resolved));
   expect(await resolveStableSourceTag("old", url)).toEqual(resolved);
   expect(calls.map(({ path, method, body }) => ({ path, method, body }))).toEqual([
-    { path: "/api/v1/apps", method: "GET", body: undefined },
+    { path: "/api/v1/apps?projection=home", method: "GET", body: undefined },
     { path: "/api/v1/source-ref-resolutions?url=https%3A%2F%2Fexample.test%2Fapp.git", method: "GET", body: undefined },
   ]);
-  stub((path) => path === "/api/v1/apps" ? Response.json({ apps: [] }) : path.startsWith("/api/v1/source-ref-resolutions?") ?
+  stub((path) => path.startsWith("/api/v1/apps") ? Response.json({ apps: [] }) : path.startsWith("/api/v1/source-ref-resolutions?") ?
     Response.json({ error: { code: "route_not_found" } }, { status: 404 }) : Response.json(resolved));
   expect(await resolveStableSourceTag("old", url)).toEqual(resolved);
   expect(calls.at(-1)).toMatchObject({ path: "/api/v1/workspaces/old/source-ref-resolutions/stable-semver", method: "POST", body: { url } });
   for (const [status, code] of [[404, "source_not_found"], [403, "app_access_denied"], [503, "unavailable"]] as const) {
-    stub((path) => path === "/api/v1/apps" ? Response.json({ apps: [] }) : Response.json({ error: { code } }, { status }));
+    stub((path) => path.startsWith("/api/v1/apps") ? Response.json({ apps: [] }) : Response.json({ error: { code } }, { status }));
     await expect(resolveStableSourceTag("old", url)).rejects.toMatchObject({ status, code });
     expect(calls).toHaveLength(2);
   }
@@ -268,7 +289,7 @@ test("app detail accepts capsule authority without a legacy workspace", async ()
 });
 
 test("a semantic404 from install does not create a legacy attempt", async () => {
-  stub((path) => path === "/api/v1/apps" ? Response.json({ apps: [] }) : Response.json({ error: { code: "source_not_found", message: "Repository unavailable" } }, { status: 404 }));
+  stub((path) => path.startsWith("/api/v1/apps") ? Response.json({ apps: [] }) : Response.json({ error: { code: "source_not_found", message: "Repository unavailable" } }, { status: 404 }));
   await expect(createGitInstallAttempt("old", { mode: "attempt", source: { url: "https://example.test/app.git" } }, "key")).rejects.toMatchObject({ code: "source_not_found" });
   expect(calls).toHaveLength(2);
 });
@@ -281,13 +302,13 @@ test("missing personal usage without legacy context stays unavailable rather tha
 
 test("direct entry discovers an existing legacy context only after a new route404, without creating one", async () => {
   stub((path) => {
-    if (["/api/v1/install-plans", "/api/v1/apps"].includes(path)) return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
+    if (["/api/v1/install-plans", "/api/v1/apps", "/api/v1/apps?projection=home"].includes(path)) return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
     if (path.startsWith("/api/v1/workspaces?")) return Response.json({ workspaces: [{ id: "existing" }] });
     return Response.json({ installPlan: { id: "legacy" } });
   });
   await createGitInstallAttempt(undefined, { mode: "attempt", source: { url: "https://example.test/app.git" } }, "same-key");
   expect(calls.map((call) => [call.method, call.path])).toEqual([
-    ["GET", "/api/v1/apps"], ["GET", "/api/v1/workspaces?limit=50&order=updated_desc"], ["POST", "/api/v1/workspaces/existing/install-plans"],
+    ["GET", "/api/v1/apps?projection=home"], ["GET", "/api/v1/workspaces?limit=50&order=updated_desc"], ["POST", "/api/v1/workspaces/existing/install-plans"],
   ]);
   expect(calls[2]?.key).toBe("same-key");
 });
@@ -312,7 +333,7 @@ test("missing Workspace owner metadata does not confer ownership on a legacy rol
 
 test("one account app read serves roles, providers, OAuth, and connection creation until reset", async () => {
   stub((path) => {
-    if (path === "/api/v1/apps") return Response.json({ apps: [{ capsuleId: "a", role: "member" }] });
+    if (path.startsWith("/api/v1/apps")) return Response.json({ apps: [{ capsuleId: "a", role: "member" }] });
     if (path === "/api/v1/connections") return Response.json({ connections: [], connection: { id: "created" } });
     return Response.json({ authorizationUrl: "https://provider.example.test/authorize", state: "state" });
   });
@@ -321,11 +342,12 @@ test("one account app read serves roles, providers, OAuth, and connection creati
   await listConnections("stale");
   await createConnection({ workspaceId: "stale", provider: "p", credentialRecipe: { id: "r", authMode: "key", secretPartition: "p" }, values: {} });
   await startConnectionOAuth({ helperId: "helper", workspaceId: "stale" });
-  expect(calls.filter((call) => call.path === "/api/v1/apps")).toHaveLength(1);
+  expect(calls.filter((call) => call.path.startsWith("/api/v1/apps"))).toHaveLength(2);
+  expect(calls.map((call) => call.path).filter((path) => path === "/api/v1/apps?projection=home")).toHaveLength(1);
   expect(calls.filter((call) => call.method === "POST").every((call) => !Object.hasOwn(call.body as object, "workspaceId"))).toBe(true);
   resetAppOwnershipCache();
   await appOwnershipAvailable();
-  expect(calls.filter((call) => call.path === "/api/v1/apps")).toHaveLength(2);
+  expect(calls.filter((call) => call.path.startsWith("/api/v1/apps"))).toHaveLength(3);
 });
 
 test("aborting one app reader leaves the shared capability request available to other views", async () => {
@@ -333,9 +355,12 @@ test("aborting one app reader leaves the shared capability request available to 
   const pending = new Promise<Response>((resolve) => { finish = resolve; });
   resetAppOwnershipCache();
   let reads = 0;
-  globalThis.fetch = (async () => { reads += 1; return await pending; }) as typeof fetch;
+  let requestedPath = "";
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    reads += 1; requestedPath = String(input); return await pending;
+  }) as typeof fetch;
   const abort = new AbortController();
-  const abandoned = listAccessibleApps(abort.signal);
+  const abandoned = listHomeAppsPage(undefined, abort.signal);
   const active = appOwnershipAvailable();
   abort.abort();
   await expect(abandoned).rejects.toMatchObject({ name: "AbortError" });
@@ -343,6 +368,7 @@ test("aborting one app reader leaves the shared capability request available to 
   expect(await active).toBe(true);
   expect(await appOwnershipAvailable()).toBe(true);
   expect(reads).toBe(1);
+  expect(requestedPath).toBe("/api/v1/apps?projection=home");
 });
 
 test("app data expires after ten seconds while provider availability remains session-cached", async () => {
@@ -350,16 +376,16 @@ test("app data expires after ten seconds while provider availability remains ses
   let now = realNow();
   Date.now = () => now;
   try {
-    stub((path) => path === "/api/v1/apps" ? Response.json({ apps: [] }) : Response.json({ connections: [] }));
+    stub((path) => path.startsWith("/api/v1/apps") ? Response.json({ apps: [] }) : Response.json({ connections: [] }));
     await appOwnershipAvailable();
     now += 10_001;
     await listConnections("stale");
-    expect(calls.filter((call) => call.path === "/api/v1/apps")).toHaveLength(1);
+    expect(calls.filter((call) => call.path.startsWith("/api/v1/apps"))).toHaveLength(1);
     await listAccessibleApps();
-    expect(calls.filter((call) => call.path === "/api/v1/apps")).toHaveLength(2);
+    expect(calls.filter((call) => call.path.startsWith("/api/v1/apps"))).toHaveLength(2);
     await inviteAppMember("app", "member@example.test", "connections_and_code");
     await listAccessibleApps();
-    expect(calls.filter((call) => call.path === "/api/v1/apps")).toHaveLength(3);
+    expect(calls.filter((call) => call.path.startsWith("/api/v1/apps"))).toHaveLength(3);
   } finally {
     Date.now = realNow;
   }
@@ -383,7 +409,7 @@ test("route absence uses machine-readable markers; generic business not_found ne
 test("only missing apps may create a legacy personal install context for a zero-workspace account", async () => {
   stub((path, method) => {
     // Actual legacy dispatcher envelope, scoped to the GET /apps probe.
-    if (path === "/api/v1/apps") return Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 });
+    if (path.startsWith("/api/v1/apps")) return Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 });
     if (method === "POST") return Response.json({ workspace: { id: "created" } });
     return Response.json({ workspaces: [] });
   });
@@ -394,19 +420,21 @@ test("only missing apps may create a legacy personal install context for a zero-
 
   stub(() => Response.json({ apps: [] }));
   expect(await legacyInstallWorkspaceId("stale")).toBeUndefined();
-  expect(calls.map((call) => call.path)).toEqual(["/api/v1/apps"]);
+  expect(calls.map((call) => call.path)).toEqual(["/api/v1/apps?projection=home"]);
 });
 
 test("a modern install business not_found never selects the legacy install route", async () => {
-  stub((path) => path === "/api/v1/apps" ? Response.json({ apps: [] }) : Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 }));
+  stub((path) => path.startsWith("/api/v1/apps") ? Response.json({ apps: [] }) : Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 }));
   await expect(createGitInstallAttempt("stale", { mode: "attempt", source: { url: "https://example.test/app.git" } }, "key")).rejects.toMatchObject({ code: "not_found" });
-  expect(calls.map((call) => call.path)).toEqual(["/api/v1/apps", "/api/v1/install-plans"]);
+  expect(calls.map((call) => call.path)).toEqual(["/api/v1/apps?projection=home", "/api/v1/install-plans"]);
 });
 
 test("an absent later app page cannot downgrade the present account API to legacy", async () => {
-  stub((path) => path === "/api/v1/apps" ? Response.json({ apps: [], nextCursor: "next" }) : Response.json({ error: { code: "route_not_found" } }, { status: 404 }));
+  stub((path) => path === "/api/v1/apps?projection=home" ? Response.json({ apps: [], nextCursor: "next" }) :
+    path.startsWith("/api/v1/apps?cursor=") ? Response.json({ error: { code: "route_not_found" } }, { status: 404 }) :
+      Response.json({ apps: [], nextCursor: "next" }));
   expect(await appOwnershipAvailable()).toBe(true);
-  expect(calls.map((call) => call.path)).toEqual(["/api/v1/apps"]);
+  expect(calls.map((call) => call.path)).toEqual(["/api/v1/apps?projection=home"]);
   await expect(listAccessibleAppsPage("next")).rejects.toMatchObject({ status: 502, code: "invalid_apps_response" });
   await expect(listAccessibleApps()).rejects.toMatchObject({ status: 502, code: "invalid_apps_response" });
   expect(calls.every((call) => !call.path.includes("workspaces"))).toBe(true);
@@ -414,7 +442,7 @@ test("an absent later app page cannot downgrade the present account API to legac
 
 test("personal OAuth starts without workspace and falls back only on an absent route", async () => {
   stub((path, _method, body) => {
-    if (path === "/api/v1/apps") return Response.json({ apps: [] });
+    if (path.startsWith("/api/v1/apps")) return Response.json({ apps: [] });
     if (!(body as { workspaceId?: string })?.workspaceId) return Response.json({ error: { code: "route_not_found" } }, { status: 404 });
     return Response.json({ authorizationUrl: "https://provider.example.test/authorize", state: "state" });
   });
@@ -422,7 +450,7 @@ test("personal OAuth starts without workspace and falls back only on an absent r
   expect(calls.filter((call) => call.method === "POST").map((call) => call.body)).toEqual([{}, { workspaceId: "old" }]);
 
   for (const body of [{ error: { code: "not_found", message: "Unknown helper" } }, { error: { code: "permission_denied" } }]) {
-    stub((path) => path === "/api/v1/apps" ? Response.json({ apps: [] }) : Response.json(body, { status: 404 }));
+    stub((path) => path.startsWith("/api/v1/apps") ? Response.json({ apps: [] }) : Response.json(body, { status: 404 }));
     await expect(startConnectionOAuth({ helperId: "helper", workspaceId: "old" })).rejects.toMatchObject({ status: 404 });
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
   }

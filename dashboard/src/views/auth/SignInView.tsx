@@ -32,6 +32,7 @@ import {
 } from "../../lib/theme.ts";
 import {
   dashboardProductName,
+  initializeTakosumiRuntimeCapabilities,
   isSharedAuthSessionExplicitlyAbsent,
 } from "../../lib/runtime-capabilities.ts";
 import type { MessageKey } from "../../i18n/index.ts";
@@ -124,10 +125,13 @@ export function SignInPanel() {
     setSharedAuth(false);
     setPassword(undefined);
     setPasskeyAdvertised(false);
-    void probeInitialSharedAuthSession(undefined, {
-      capabilityDeclaredAbsent: isSharedAuthSessionExplicitlyAbsent(),
-    })
-      .then(async ({ route }) => {
+    void initializeTakosumiRuntimeCapabilities()
+      .then(async (capabilities) => {
+        if (!capabilities) throw new Error("Takosumi discovery is unavailable");
+        if (check !== providerCheck) return;
+        const { route } = await probeInitialSharedAuthSession(undefined, {
+          capabilityDeclaredAbsent: isSharedAuthSessionExplicitlyAbsent(),
+        });
         if (check !== providerCheck) return;
         if (route === "present") {
           // Presence selects the login entrypoint; it grants no session or

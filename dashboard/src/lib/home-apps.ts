@@ -1,6 +1,6 @@
 import { batch, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js";
 import { sortHomeApps } from "./home-launcher.ts";
-import { getCapsuleApp, listAccessibleAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api.ts";
+import { getCapsuleApp, listHomeAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api.ts";
 import { currentWorkspaceId, selectAvailableWorkspaceId, setCurrentWorkspaceId } from "./workspace-state.ts";
 import { listWorkspacesCached } from "./workspace-list.ts";
 import { listCapsulesCached } from "./capsule-list.ts";
@@ -29,6 +29,7 @@ export interface HomeApp {
 interface HomePage {
   readonly apps: readonly HomeApp[];
   readonly nextCursor?: string;
+  readonly projection?: "home";
   readonly surfacesFailed?: boolean;
   readonly workspaceId: string;
   readonly requestedQuery: string;
@@ -71,7 +72,7 @@ function installedSummaries(entries: readonly AccessibleApp[]): readonly HomeApp
 
 /** Only absence of the account collection route selects the old Workspace list. */
 async function loadHome(workspaceId: string, q: string, signal: AbortSignal): Promise<HomePage> {
-  const first = await listAccessibleAppsPage(undefined, signal, q);
+  const first = await listHomeAppsPage(undefined, signal, q);
   const scope = { workspaceId, requestedQuery: q };
   if (first) return { ...first, ...scope, apps: installedSummaries(first.apps) };
   const workspaces = await listWorkspacesCached();
@@ -247,9 +248,11 @@ export function createHomeLibrary(initialQuery = "") {
     const isCurrent = () => !signal.aborted && q === term() && workspaceId === currentWorkspaceId();
     setLoadingMore(true);
     setMoreFailed(false);
-    pendingPage = listAccessibleAppsPage(next, signal, q).then((data) => {
+    pendingPage = listHomeAppsPage(next, signal, q).then((data) => {
       if (!isCurrent()) return false;
-      if (!data || data.appliedQuery !== appliedQuery) { setMoreFailed(true); return false; }
+      if (!data || data.projection !== firstPage()?.projection || data.appliedQuery !== appliedQuery) {
+        setMoreFailed(true); return false;
+      }
       if (data.nextCursor && (data.nextCursor === next || seenCursors.has(data.nextCursor))) {
         setMoreFailed(true);
         return false;

@@ -4,6 +4,7 @@ import {
   clearSession,
   initialSessionOptions,
   onSessionStateChange,
+  onSessionInvalidationSignal,
   readSharedAccountProfile,
   readSession,
   readSessionState,
@@ -925,11 +926,16 @@ describe("dashboard session bootstrap", () => {
 
   test("app ownership cache survives same-account refresh and resets on account change and sign-out", async () => {
     let subject = "account-a";
-    let appReads = 0;
+    let homeProjectionReads = 0;
+    let fullAccessReads = 0;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
+      if (path === "/api/v1/apps?projection=home") {
+        homeProjectionReads += 1;
+        return Response.json({ projection: "home", apps: [{ capsuleId: subject, role: "owner" }] });
+      }
       if (path === "/api/v1/apps") {
-        appReads += 1;
+        fullAccessReads += 1;
         return Response.json({ apps: [{ capsuleId: subject, role: "owner" }] });
       }
       if (init?.method === "DELETE") return new Response(null, { status: 204 });
@@ -939,15 +945,22 @@ describe("dashboard session bootstrap", () => {
     await refreshSession();
     expect(await appOwnershipAvailable()).toBe(true);
     await refreshSession();
+    expect(await appOwnershipAvailable()).toBe(true);
     expect((await listAccessibleApps())?.[0]?.capsuleId).toBe("account-a");
-    expect(appReads).toBe(1);
+    expect((await listAccessibleApps())?.[0]?.capsuleId).toBe("account-a");
+    expect(homeProjectionReads).toBe(1);
+    expect(fullAccessReads).toBe(1);
     subject = "account-b";
     await refreshSession();
+    expect(await appOwnershipAvailable()).toBe(true);
     expect((await listAccessibleApps())?.[0]?.capsuleId).toBe("account-b");
-    expect(appReads).toBe(2);
+    expect(homeProjectionReads).toBe(2);
+    expect(fullAccessReads).toBe(2);
     clearSession();
     await appOwnershipAvailable();
-    expect(appReads).toBe(3);
+    await listAccessibleApps();
+    expect(homeProjectionReads).toBe(3);
+    expect(fullAccessReads).toBe(3);
   });
 
   test("Home return supersedes a previous session GET and discards its late identity", async () => {
@@ -1123,5 +1136,44 @@ describe("dashboard session bootstrap", () => {
       }
     });
   }
+
+  test("confirmed sign-out emits only a non-authoritative cross-tab check hint", async () => {
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const target = new EventTarget();
+    let signaledKey: string | undefined;
+    let signaledValue: string | undefined;
+    Object.defineProperty(globalThis, "window", { configurable: true, value: target });
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: { setItem: (key: string, value: string) => { signaledKey = key; signaledValue = value; } },
+    });
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "DELETE"
+        ? new Response(null, { status: 204 })
+        : Response.json({ session: { subject: "account-a" } })
+    ) as typeof fetch;
+    let checks = 0;
+    const off = onSessionInvalidationSignal(() => { checks++; });
+    try {
+      await refreshSession();
+      expect(await signOutSession()).toBe(true);
+      expect(signaledKey).toBe("takosumi.session-check");
+      expect(typeof signaledValue).toBe("string");
+      const event = new Event("storage");
+      Object.defineProperties(event, {
+        key: { value: signaledKey },
+        newValue: { value: signaledValue },
+      });
+      target.dispatchEvent(event);
+      expect(checks).toBe(1);
+    } finally {
+      off();
+      if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+      if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
 
 });

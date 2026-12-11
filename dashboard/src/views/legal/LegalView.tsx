@@ -13,6 +13,7 @@ import {
 } from "../../lib/runtime-capabilities.ts";
 import { locale, setDocumentTitle, t } from "../../i18n/index.ts";
 import NotFoundView from "../NotFoundView.tsx";
+import RuntimeDiscovery from "../../components/RuntimeDiscovery.tsx";
 
 type LegalPage =
   | "terms-of-service"
@@ -298,37 +299,39 @@ export default function LegalView(props: Props) {
           </nav>
           <article class="legal-content">
             <h1 id="legal-title">{copy().title}</h1>
-            <p class="legal-lead">{copy().lead}</p>
-            <For each={copy().sections}>
-              {(section) => (
-                <section class="legal-section">
-                  <h2>{section.heading}</h2>
-                  <For each={section.paragraphs}>
-                    {(paragraph) => <p>{paragraph}</p>}
-                  </For>
+            <RuntimeDiscovery>
+              <p class="legal-lead">{copy().lead}</p>
+              <For each={copy().sections}>
+                {(section) => (
+                  <section class="legal-section">
+                    <h2>{section.heading}</h2>
+                    <For each={section.paragraphs}>
+                      {(paragraph) => <p>{paragraph}</p>}
+                    </For>
+                  </section>
+                )}
+              </For>
+              <Show when={page() === "support" && (legal()?.supportEmail || legal()?.supportUrl)}>
+                <section class="legal-section" data-testid="legal-operator-contact">
+                  <Show when={legal()?.supportEmail}>
+                    {(email) => (
+                      <p>
+                        <a href={`mailto:${email()}`}>{email()}</a>
+                      </p>
+                    )}
+                  </Show>
+                  <Show when={legal()?.supportUrl}>
+                    {(url) => (
+                      <p>
+                        <a href={url()} target="_blank" rel="noopener noreferrer">
+                          {url()}
+                        </a>
+                      </p>
+                    )}
+                  </Show>
                 </section>
-              )}
-            </For>
-            <Show when={page() === "support" && (legal()?.supportEmail || legal()?.supportUrl)}>
-              <section class="legal-section" data-testid="legal-operator-contact">
-                <Show when={legal()?.supportEmail}>
-                  {(email) => (
-                    <p>
-                      <a href={`mailto:${email()}`}>{email()}</a>
-                    </p>
-                  )}
-                </Show>
-                <Show when={legal()?.supportUrl}>
-                  {(url) => (
-                    <p>
-                      <a href={url()} target="_blank" rel="noopener noreferrer">
-                        {url()}
-                      </a>
-                    </p>
-                  )}
-                </Show>
-              </section>
-            </Show>
+              </Show>
+            </RuntimeDiscovery>
           </article>
         </section>
       </main>

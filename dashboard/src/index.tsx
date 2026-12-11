@@ -5,6 +5,7 @@ import {
   Navigate,
   Route,
   Router,
+  type RouteSectionProps,
   useLocation,
   useParams,
 } from "@solidjs/router";
@@ -15,6 +16,7 @@ import { installHandoffTarget } from "./lib/app-handoff.ts";
 import { parseInstallPrefill } from "./lib/install-link.ts";
 import { resolveLegacyAppUrl } from "./lib/app-links.ts";
 import ErrorBoundary from "./components/ErrorBoundary.tsx";
+import RuntimeDiscovery from "./components/RuntimeDiscovery.tsx";
 import "./lib/theme.ts";
 
 // System fonts keep Japanese and Latin UI text consistent and avoid a font
@@ -162,12 +164,20 @@ function RedirectLegacyWorkspaceSettingsTab() {
   return <RedirectWithQuery to={legacyWorkspaceSettingsTarget(params.tab)} />;
 }
 
+function ReadyShellLayout(props: RouteSectionProps) {
+  return <RuntimeDiscovery retainInitialStatus><ShellLayout {...props} /></RuntimeDiscovery>;
+}
+
+function ReadySignInCallbackView() {
+  return <RuntimeDiscovery retainInitialStatus><SignInCallbackView /></RuntimeDiscovery>;
+}
+
 function App() {
   return (
     <Router>
       {/* Public — no session required. */}
       <Route path="/sign-in" component={SignInView} />
-      <Route path="/sign-in/callback" component={SignInCallbackView} />
+      <Route path="/sign-in/callback" component={ReadySignInCallbackView} />
       <Route path="/install" component={InstallEntryRoute} />
       <Route path="/oauth" component={ServerOwnedRouteReload} />
       <Route path="/oauth/*path" component={ServerOwnedRouteReload} />
@@ -189,7 +199,7 @@ function App() {
           page), /connections (接続), /account (アカウント: profile and usage). An app's page
           (`/apps/:id`, canonical) and the run details opened from its history
           stay routable. */}
-      <Route component={ShellLayout}>
+      <Route component={ReadyShellLayout}>
         <Route path="/" component={AppListView} />
         <Route path="/new" component={NewRoute} />
         <Route path="/connections" component={ConnectionsView} />
@@ -365,13 +375,13 @@ if (entryPath === "/") {
   void AppListView.preload().catch(() => {});
 }
 
-const runtimeReady = initializeTakosumiRuntimeCapabilities().catch(() => {});
+const runtimeReady = initializeTakosumiRuntimeCapabilities();
 if (signedInEntry) {
   // Select the session route from discovery, then check it alongside the
   // dictionary and screen chunks. AuthGuard shares this read on mount.
   void Promise.all([runtimeReady, import("./views/account/lib/session.ts")])
-    .then(([, session]) => {
-      if (window.location.pathname === entryPath) session.preloadInitialSession();
+    .then(([capabilities, session]) => {
+      if (capabilities && window.location.pathname === entryPath) session.preloadInitialSession();
     })
     .catch(() => {});
 }
@@ -382,18 +392,14 @@ if (entryPath === "/new" && !window.location.search) {
     runtimeReady,
     import("./lib/tcs-aggregate.ts"),
     import("./lib/tcs-servers.ts"),
-  ]).then(([, catalog, stores]) =>
-    catalog.prefetchDefaultTcsPage(stores.normalizeBase(stores.defaultStoreUrl())),
-  ).catch(() => {});
+  ]).then(([capabilities, catalog, stores]) => {
+    if (capabilities) return catalog.prefetchDefaultTcsPage(stores.normalizeBase(stores.defaultStoreUrl()));
+  }).catch(() => {});
 }
 
-// Server capabilities are composition truth for the first route too. Mounting
-// before discovery completes can permanently select an OSS fallback inside an
-// untracked list item even after the capability signal updates.
-void Promise.all([
-  runtimeReady,
-  initializeI18n(),
-]).then(([, i18nReady]) => {
+// Mount public chrome once its language is ready. Routes wait for discovery
+// only where they use composition-specific content or controls.
+void initializeI18n().then((i18nReady) => {
   if (i18nReady) mountDashboard();
   else showI18nRecovery();
 }).catch(showI18nRecovery);

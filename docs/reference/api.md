@@ -422,9 +422,11 @@ lightly edited for readers.
 
 ### App ownership and personal resources
 
-`GET /api/v1/apps?cursor&limit` lists the caller's owned and shared apps, with a live `role`, owner display name, app state and primary action. Using an app does not grant management access.
+`GET /api/v1/apps?cursor&limit` lists the caller's owned and shared apps, with a live `role`, owner display name, app state and primary action. `projection=home` selects the Home launcher response `{ projection: "home", apps, nextCursor?, appliedQuery? }`; it keeps the same safe launcher fields and authorization checks, reads dependency facts that affect lifecycle health, and omits uninstall-admission reads. Connection inventory is read only for apps with bindings. Unknown projections return `400`; an absent projection keeps the legacy response. An action is a navigation hint; the destination rechecks authority before acting. Using an app does not grant management access.
 
-Each entry also includes authorized `screens` and optional `incomplete` sections. Home can launch from the collection without fetching every app detail again. State and primary action use the same rules as the detail view; source/version history and linked-app display metadata are read only for details. Install configs are batched per page, and connection and screen-failure inventories are shared only within the request.
+For `projection=home&q=...`, the server can examine up to three candidate pages in one request. Each candidate is checked against current access before matching. A response with `nextCursor` can have more matches on later pages, even when it contains no apps. The cursor is scoped to the same account, query and projection.
+
+Each entry also includes authorized `screens` and optional `incomplete` sections. An empty `screens` array means no authorized launch screens were found; `incomplete` containing `screens` means the read was unavailable or incomplete. Home can launch from the collection without fetching every app detail again. State uses the shared status derivation; source/version history and linked-app display metadata are read only for details. Install configs are batched per page, and screen-failure reads are shared only within the request.
 
 Home shows launch and lifecycle state. Update availability is checked on the app detail page, where version history is read, rather than scanning that history while loading the launcher.
 

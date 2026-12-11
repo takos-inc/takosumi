@@ -5,6 +5,67 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
   test.describe("Session identity boundary", () => {
     test.skip(mode !== "portable", "isolated account-switch fixture only");
 
+    test("a protected non-Home route verifies a cookie switch made in another tab", async ({ page, context }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      let subject = "account-a";
+      let returning = false;
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const reads: string[] = [];
+      const sharedRead = { "x-takosumi-shared-auth-read": "1" };
+      await context.route("**/auth/oidc/session", route => route.fulfill({ json: { authenticated: true } }));
+      await context.route("**/api/v1/dashboard/bootstrap?**", async route => {
+        const path = new URL(route.request().url()).pathname + new URL(route.request().url()).search;
+        reads.push(path);
+        if (returning && path === "/api/v1/dashboard/bootstrap?includeWorkspaces=false") {
+          entered.resolve();
+          await release.promise;
+        }
+        return route.fulfill({ headers: sharedRead, json: { session: { subject }, notifications: [] } });
+      });
+      await context.route("**/api/v1/connections**", route => route.fulfill({ headers: sharedRead, json: { connections: [] } }));
+      await context.route("**/__fixture/switch-account", async route => {
+        subject = "account-b";
+        return route.fulfill({ status: 204 });
+      });
+
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      await expect(page.locator("main#main")).toBeVisible();
+      await page.evaluate(() => {
+        document.documentElement.dataset.identityProof = "original";
+        document.querySelector("main#main")?.setAttribute("data-identity-proof", "original");
+      });
+
+      const secondTab = await context.newPage();
+      await secondTab.goto("/sign-in", { waitUntil: "domcontentloaded" });
+      await secondTab.evaluate(async () => {
+        const response = await fetch("/__fixture/switch-account", { method: "POST" });
+        if (!response.ok) throw new Error("fixture account switch failed");
+      });
+      returning = true;
+      try {
+        await page.evaluate(() => {
+          for (const state of ["hidden", "visible"]) {
+            Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+            document.dispatchEvent(new Event("visibilitychange"));
+          }
+        });
+        await entered.promise;
+        await expect(page).toHaveURL(/\/connections$/u);
+        await expect(page.locator("main#main")).toHaveAttribute("data-identity-proof", "original");
+        await expect(page.locator(".auth-loading")).toHaveCount(0);
+        release.resolve();
+        await expect(page.locator("main#main")).not.toHaveAttribute("data-identity-proof", "original");
+        await expect(page).toHaveURL(/\/connections$/u);
+        await expect(page.locator(".auth-loading")).toHaveCount(0);
+      } finally {
+        release.resolve();
+        await secondTab.close();
+      }
+      expect(subject).toBe("account-b");
+      expect(reads.filter(path => path === "/api/v1/dashboard/bootstrap?includeWorkspaces=false")).toHaveLength(2);
+    });
+
     for (const samePerson of [false, true]) {
       test(`Home verifies the current session on tab return (same person: ${samePerson})`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));

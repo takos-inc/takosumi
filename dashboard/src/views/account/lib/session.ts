@@ -96,6 +96,7 @@ export type SessionState =
 const SESSION_ME_PATH = SESSION_ME;
 const CACHE_TTL_MS = 30_000;
 const SESSION_READ_DEADLINE_MS = 10_000;
+const SESSION_INVALIDATION_SIGNAL_KEY = "takosumi.session-check";
 
 const listeners = new Set<(s: SessionRecord | null) => void>();
 const stateListeners = new Set<(state: SessionState) => void>();
@@ -651,6 +652,30 @@ function clearLocalSession(): void {
   notifyState({ kind: "unauthenticated", preserveReturn: false });
 }
 
+/**
+ * Notify other same-origin tabs that a confirmed local invalidation occurred.
+ * The storage event carries no identity or authority; listeners must verify
+ * the current cookie with the server before changing their session mirror.
+ */
+function signalOtherTabsToCheckSession(): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(SESSION_INVALIDATION_SIGNAL_KEY, `${Date.now()}:${Math.random()}`);
+  } catch {
+    // Storage can be disabled; visibility return still performs verification.
+  }
+}
+
+/** Listen for a same-origin invalidation hint. The hint itself is not trusted. */
+export function onSessionInvalidationSignal(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === SESSION_INVALIDATION_SIGNAL_KEY && event.newValue !== null) listener();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
 /** Clear an expired session and request best-effort server cleanup. */
 export function clearSession(): void {
   clearLocalSession();
@@ -733,6 +758,7 @@ export function signOutSession(): Promise<boolean> {
     }
     if (!confirmed || !stillCurrent()) return false;
     clearLocalSession();
+    signalOtherTabsToCheckSession();
     return true;
   })().finally(() => {
     signOutInFlight = null;
