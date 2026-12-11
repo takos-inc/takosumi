@@ -17,12 +17,27 @@ import type { TcsServer } from "./tcs-servers.ts";
 export type TcsLocale = "ja" | "en";
 const DEFAULT_PAGE_LIMIT = 24;
 
-export interface AggregatedTcsListing extends TcsListing {
-  readonly seenOn: string[];
+interface TcsListingAtStore extends TcsListing {
   readonly primaryServer: string;
   readonly primaryDefault: boolean;
   readonly serverRank?: number;
   readonly serverRecommended?: boolean;
+}
+
+export interface AggregatedTcsListing extends TcsListingAtStore {
+  readonly seenOn: string[];
+  readonly alternateListings?: readonly TcsListingAtStore[];
+}
+
+/** Resolve a listing's identity and metadata as published by one Store. */
+export function tcsListingForStore(
+  listing: AggregatedTcsListing,
+  base: string,
+): AggregatedTcsListing | undefined {
+  if (listing.primaryServer === base) return listing;
+  if (!listing.seenOn.includes(base)) return undefined;
+  const alternate = listing.alternateListings?.find((item) => item.primaryServer === base);
+  return alternate ? { ...alternate, seenOn: listing.seenOn } : undefined;
 }
 
 export interface TcsServerStatus {
@@ -80,8 +95,8 @@ function withTimeout(ms: number): { signal: AbortSignal; cancel: () => void } {
 }
 
 function isBetterPrimary(
-  candidate: AggregatedTcsListing,
-  current: AggregatedTcsListing,
+  candidate: TcsListingAtStore,
+  current: TcsListingAtStore,
 ): boolean {
   if (candidate.primaryDefault !== current.primaryDefault) {
     return candidate.primaryDefault;
@@ -113,30 +128,30 @@ export function mergeTcsListingBatches(
         serverRank: offset + idx,
         ...(recommended !== undefined ? { serverRecommended: recommended } : {}),
       };
-      if (!prev) {
-        map.set(key, {
-          ...listing,
-          seenOn: [base],
-          primaryServer: base,
-          primaryDefault: isDefault,
-          ...rankFields,
-        });
-        continue;
-      }
-      const seenOn = prev.seenOn.includes(base)
-        ? prev.seenOn
-        : [...prev.seenOn, base];
-      const candidate: AggregatedTcsListing = {
+      const candidate: TcsListingAtStore = {
         ...listing,
-        seenOn,
         primaryServer: base,
         primaryDefault: isDefault,
         ...rankFields,
       };
-      map.set(
-        key,
-        isBetterPrimary(candidate, prev) ? candidate : { ...prev, seenOn },
-      );
+      if (!prev) {
+        map.set(key, { ...candidate, seenOn: [base] });
+        continue;
+      }
+
+      const { seenOn, alternateListings = [], ...primary } = prev;
+      const variants = [primary, ...alternateListings];
+      const sameStore = variants.findIndex((variant) => variant.primaryServer === base);
+      if (sameStore === -1) variants.push(candidate);
+      else if (isBetterPrimary(candidate, variants[sameStore]!)) variants[sameStore] = candidate;
+      else continue;
+
+      const preferred = isBetterPrimary(candidate, primary) ? candidate : primary;
+      map.set(key, {
+        ...preferred,
+        seenOn: sameStore === -1 ? [...seenOn, base] : seenOn,
+        alternateListings: variants.filter((variant) => variant.primaryServer !== preferred.primaryServer),
+      });
     }
   }
   return [...map.values()];

@@ -1960,6 +1960,52 @@ test.describe("Takosumi dashboard browser surface", () => {
     expect(mutations).toEqual([]);
   });
 
+  test("the selected Store keeps its own listing and module for a shared repository", async ({ page }) => {
+    test.skip(mode !== "portable", "controlled catalogs");
+    const first = "https://first-store.example.test";
+    const second = "https://second-store.example.test";
+    const git = "https://github.com/example/shared-repo.git";
+    const items = new Map([
+      [first, { id: "first/repo", name: { en: "First listing" }, source: { git, path: "deploy/first" }, updatedAt: "2026-12-11T00:00:00Z" }],
+      [second, { id: "second/repo", name: { en: "Second listing" }, source: { git, path: "deploy/second" }, updatedAt: "2026-12-10T00:00:00Z" }],
+    ]);
+    const controlWrites: string[] = [];
+    const detailRequests: string[] = [];
+    await page.addInitScript(({ first, second }) => {
+      localStorage.setItem("tg_lang", "en");
+      localStorage.setItem("tcs.stores", JSON.stringify([first, second]));
+    }, { first, second });
+    await page.route("**/*", async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const item = items.get(url.origin);
+      if (url.hostname === "127.0.0.1") {
+        if (request.method() === "GET") return route.continue();
+        controlWrites.push(request.method());
+      }
+      if (!item || request.method() !== "GET") return route.abort();
+      if (url.pathname.endsWith("/reviews")) return route.fulfill({ json: { items: [] } });
+      const listing = { ...item, createdAt: "2026-12-01T00:00:00Z", suggestedName: "shared-repo" };
+      if (url.pathname === "/tcs/v2/listings") return route.fulfill({ json: { items: [listing] } });
+      detailRequests.push(url.pathname);
+      if (url.pathname !== `/tcs/v2/listings/${item.id}`) return route.fulfill({ status: 404 });
+      return route.fulfill({ json: listing });
+    });
+    await page.goto("/new", { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("button", { name: "First listing", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Second listing", exact: true })).toHaveCount(0);
+    await page.locator(".tcs-display-options").click();
+    await page.locator('select[name="storeSource"]').selectOption(second);
+    await page.getByRole("button", { name: "Second listing", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Second listing", exact: true })).toBeVisible();
+    const detail = new URL(page.url()).searchParams;
+    expect(detail.get("tcsBase")).toBe(second);
+    expect(detail.get("tcsListing")).toBe("second/repo");
+    expect(detail.get("path")).toBe("deploy/second");
+    expect(detailRequests).toEqual(["/tcs/v2/listings/second/repo"]);
+    expect(controlWrites).toEqual([]);
+  });
+
   test("renders the single Store install view on desktop and mobile", async ({
     page,
   }) => {

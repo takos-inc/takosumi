@@ -20,6 +20,7 @@ import {
   initTcsState,
   loadMoreTcs,
   sortTcsItems,
+  tcsListingForStore,
   type AggregatedTcsListing,
   type TcsAggregateState,
   type TcsLocale,
@@ -384,15 +385,21 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   // Store nodes are the single source of installable listings; the dashboard
   // no longer hardcodes a built-in template list.
-  const allItems = createMemo(() => {
+  const storeScopedItems = createMemo(() => {
+    const base = activeStore();
+    const items = base
+      ? agg().items
+        .map((listing) => tcsListingForStore(listing, base))
+        .filter((listing) => listing !== undefined)
+      : agg().items;
     if (sort() === "recommended") {
-      return rankStoreListings(agg().items, {
+      return rankStoreListings(items, {
         locale: props.locale,
         nowMs: rankingNow(),
         useServerOrder: true,
       });
     }
-    return sortTcsItems(agg().items, sort(), props.locale);
+    return sortTcsItems(items, sort(), props.locale);
   });
 
   const storeChoices = createMemo(() => agg().status.map((st) => st.base));
@@ -408,38 +415,11 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       agg().status.some((st) => !st.ok),
   );
 
-  const listingForActiveStore = (
-    listing: AggregatedTcsListing,
-  ): AggregatedTcsListing => {
-    const base = activeStore();
-    if (
-      !base ||
-      !listing.seenOn.includes(base) ||
-      listing.primaryServer === base
-    ) {
-      return listing;
-    }
-    const status = agg().status.find((st) => st.base === base);
-    return {
-      ...listing,
-      primaryServer: base,
-      primaryDefault: status?.isDefault ?? false,
-    };
-  };
-
-  const storeScopedItems = createMemo(() =>
-    allItems().filter(
-      (l) => !activeStore() || l.seenOn.includes(activeStore()),
-    ),
-  );
-
   // Search is deliberately local. Store discovery only needs the canonical
   // paginated listings interface; an optional server-side search route must
   // never become an availability dependency for adding an app by Git URL.
   const displayed = createMemo(() =>
-    filterTcsItems(storeScopedItems(), searchInput()).map((listing) =>
-      listingForActiveStore(listing),
-    ),
+    filterTcsItems(storeScopedItems(), searchInput()),
   );
   const catalogAnnouncement = () => {
     if (!catalogStarted()) return "";

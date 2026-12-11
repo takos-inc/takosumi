@@ -162,9 +162,8 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserCss).toContain(".tcs-card-by");
     expect(storeBrowserCss).toContain(".tcs-card-cat");
     expect(storeBrowserSource).toContain('name="storeSource"');
-    expect(storeBrowserSource).toContain("l.seenOn.includes(activeStore())");
-    expect(storeBrowserSource).toContain("listingForActiveStore");
-    expect(storeBrowserSource).toContain("primaryServer: base");
+    expect(storeBrowserSource).toContain("tcsListingForStore(listing, base)");
+    expect(storeBrowserSource).toContain("filterTcsItems(storeScopedItems(), searchInput())");
     expect(storeBrowserSource).toContain("data-tcs-listing-id={listing.id}");
     expect(storeBrowserSource).not.toContain("canQuickInstall");
     expect(storeBrowserSource).not.toContain("installState");

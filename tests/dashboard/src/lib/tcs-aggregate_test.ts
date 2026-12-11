@@ -1,5 +1,5 @@
 /**
- * Client-side TCS aggregation: merge across servers, de-dup by (url,path)
+ * Client-side TCS aggregation: merge across servers, de-dup by repository URL
  * with seenOn, isolate failures, filter loaded metadata locally, and paginate
  * per server. fetch is stubbed so these run without network.
  */
@@ -11,6 +11,7 @@ import {
   mergeTcsListingBatches,
   prefetchDefaultTcsPage,
   sortTcsItems,
+  tcsListingForStore,
   type AggregatedTcsListing,
 } from "../../../../dashboard/src/lib/tcs-aggregate.ts";
 import type { TcsListing } from "../../../../dashboard/src/lib/tcs-client.ts";
@@ -263,6 +264,34 @@ describe("tcs aggregate", () => {
       "https://a.test",
       "https://b.test",
     ]);
+  });
+
+  test("selects the source Store's own listing ID, module, and metadata through pagination", () => {
+    const url = "https://github.com/o/shared.git";
+    const first = "https://a.test";
+    const second = "https://b.test";
+    const combined = mergeTcsListingBatches([], [
+      { base: first, isDefault: true, items: [L("a/app", { url, path: "deploy/a" })] },
+      { base: second, isDefault: false, items: [L("b/app", { url, path: "deploy/b" })], rankOffset: 4 },
+    ]);
+    const [listing] = mergeTcsListingBatches(combined, [
+      {
+        base: second, isDefault: false, rankOffset: 9,
+        items: [L("b/latest", { url, path: "deploy/b-next" }, "2026-02-01T00:00:00Z")],
+      },
+      {
+        base: second, isDefault: false,
+        items: [L("b/older", { url, path: "deploy/b-old" }, "2025-12-01T00:00:00Z")],
+      },
+    ]);
+
+    expect(listing?.id).toBe("a/app");
+    expect(tcsListingForStore(listing!, first)?.source.path).toBe("deploy/a");
+    expect(tcsListingForStore(listing!, second)).toMatchObject({
+      id: "b/latest", name: text("b/latest"), primaryServer: second,
+      source: { url, path: "deploy/b-next" }, serverRank: 9,
+    });
+    expect(tcsListingForStore(listing!, "https://other.test")).toBeUndefined();
   });
 
   test("does not prefer a store listing just because it carries a ref hint", () => {
