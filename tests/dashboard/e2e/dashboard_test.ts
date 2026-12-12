@@ -1104,36 +1104,58 @@ test.describe("Takosumi dashboard browser surface", () => {
       localStorage.setItem("tg_lang", "en");
       localStorage.setItem("tcs.stores", JSON.stringify(["https://store.example.test"]));
     });
-    await page.route("https://store.example.test/tcs/v2/listings**", async (route) => {
-      await route.fulfill({ json: { items: [
-        {
-          id: "fixtures/noise-service",
-          source: { git: "https://github.com/example/noise-service.git" },
-          suggestedName: "noise-service",
-          name: { ja: "Noise Service", en: "Noise Service" },
-          description: { ja: "Not the selected fixture.", en: "Not the selected fixture." },
-          badge: { ja: "Add", en: "Add" },
-          createdAt: "2026-08-04T00:00:00.000Z",
-          updatedAt: "2026-08-04T00:00:00.000Z",
-        },
-        {
-          id: "fixtures/readiness-service",
-          source: { git: "https://github.com/example/cloudflare-service.git" },
-          suggestedName: "readiness-service",
-          name: { ja: "Readiness Service", en: "Readiness Service" },
-          description: { ja: "Synthetic fixture: input and activation gated.", en: "Synthetic fixture: input and activation gated." },
-          badge: { ja: "Add", en: "Add" },
-          createdAt: "2026-08-04T00:00:00.000Z",
-          updatedAt: "2026-08-04T00:00:00.000Z",
-        },
-      ] } });
+    const listings = [
+      {
+        id: "fixtures/noise-service",
+        source: { git: "https://github.com/example/noise-service.git" },
+        suggestedName: "noise-service",
+        name: { ja: "Noise Service", en: "Noise Service" },
+        description: { ja: "Not the selected fixture.", en: "Not the selected fixture." },
+        badge: { ja: "Add", en: "Add" },
+        createdAt: "2026-08-04T00:00:00.000Z",
+        updatedAt: "2026-08-04T00:00:00.000Z",
+      },
+      {
+        id: "fixtures/readiness-service",
+        source: { git: "https://github.com/example/cloudflare-service.git" },
+        suggestedName: "readiness-service",
+        name: { ja: "Readiness Service", en: "Readiness Service" },
+        description: { ja: "Synthetic fixture: input and activation gated.", en: "Synthetic fixture: input and activation gated." },
+        badge: { ja: "Add", en: "Add" },
+        createdAt: "2026-08-04T00:00:00.000Z",
+        updatedAt: "2026-08-04T00:00:00.000Z",
+      },
+    ];
+    const listingPath = "/tcs/v2/listings/fixtures/readiness-service";
+    await page.route("https://store.example.test/**", async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "POST" && path === `${listingPath}/events`) return route.fulfill({ status: 204 });
+      if (request.method() !== "GET") return route.abort();
+      if (path === "/tcs/v2/listings") return route.fulfill({ json: { items: listings } });
+      if (path === listingPath) return route.fulfill({ json: listings[1] });
+      if (path === `${listingPath}/reviews`) return route.fulfill({ json: { items: [] } });
+      return route.fulfill({ status: 404 });
     });
     const install = await stubProviderDestinationFixture(page, undefined, undefined, {
       variables: [{ name: "region", type: "string", required: true, sensitive: false, label: { en: "Region", ja: "Region" } }],
     });
     await page.route("**/api/v1/**", async (route) => {
       const request = route.request();
-      const path = new URL(request.url()).pathname;
+      const url = new URL(request.url());
+      const path = url.pathname;
+      // A legacy /apps row without its Source means incomplete inventory.
+      // This case starts from known inventory and exercises activation retries.
+      if (request.method() === "GET" && path === "/api/v1/apps" &&
+        url.searchParams.get("projection") === INSTALLED_APP_PROJECTION) {
+        return route.fulfill({ json: {
+          projection: INSTALLED_APP_PROJECTION, complete: true,
+          installedApps: applyPosts.length ? [{
+            capsuleId: "cap_provider_destination_e2e", name: "cloudflare-service", state: "installed",
+            installedFrom: { url: "https://github.com/example/cloudflare-service.git", path: "." },
+          }] : [],
+        } });
+      }
       if (path === "/api/v1/capsule-configs/cfg-default-opentofu-capsule") {
         return route.fulfill({ json: { installConfig: {
           id: "cfg-default-opentofu-capsule",
@@ -1252,6 +1274,8 @@ test.describe("Takosumi dashboard browser surface", () => {
     await expect(page.locator(".iv-app-summary")).toContainText("Synthetic fixture: input and activation gated.");
     await expect(page.getByTestId("install-source-fields").locator(":scope > summary")).toContainText("Latest");
     await expect(page.getByTestId("install-source-fields").locator("input")).not.toBeVisible();
+    await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Retry Store details" })).toHaveCount(0);
     await prepareInlineFixture(page);
     const sheet = page.getByTestId("install-configuration");
     await expect(sheet.getByTestId("install-version-choice")).not.toBeVisible();
