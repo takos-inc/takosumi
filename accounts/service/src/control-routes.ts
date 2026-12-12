@@ -31,6 +31,7 @@ import {
   type AccountsBearerRequiredScope,
 } from "./account-session.ts";
 import type { AccountsStore } from "./store.ts";
+import type { TakoformV1ApprovedAllowance } from "../../../core/api/takoform_v1_direct_login.ts";
 import type { RunReadWaiter } from "./control/run-read-deadline.ts";
 import type { ControlPlaneOperations } from "./control-operations.ts";
 import {
@@ -229,6 +230,13 @@ interface ControlRouteContext {
   readonly request: Request;
   readonly url: URL;
   readonly store: AccountsStore;
+  /** Trusted composition resolver; never derived from the login request body. */
+  readonly resolveTakoformV1ApprovedAllowance?: (
+    request: Request,
+    session: ControlSession,
+    workspaceId: string,
+    endpoint: string,
+  ) => Promise<TakoformV1ApprovedAllowance | undefined>;
   readonly operations?: ControlPlaneOperations;
   readonly resolveOperations?: () => Promise<
     ControlPlaneOperations | undefined
@@ -664,6 +672,9 @@ async function dispatchAuthenticatedControlRouteForSession(
           tail,
           operations,
           store: context.store,
+          ...(context.resolveTakoformV1ApprovedAllowance
+            ? { resolveTakoformV1ApprovedAllowance: context.resolveTakoformV1ApprovedAllowance }
+            : {}),
           ...(context.diagnostics ? { diagnostics: context.diagnostics } : {}),
           ...(context.issuer ? { issuer: context.issuer } : {}),
           ...(context.runStreamTiming ? { runStreamTiming: context.runStreamTiming } : {}),
@@ -863,6 +874,7 @@ interface DispatchInput {
   readonly tail: string;
   readonly operations: ControlPlaneOperations;
   readonly store: AccountsStore;
+  readonly resolveTakoformV1ApprovedAllowance?: ControlRouteContext["resolveTakoformV1ApprovedAllowance"];
   readonly issuer?: string;
   readonly session: ControlSession;
   readonly runStreamTiming?: RunStreamTiming;
@@ -898,6 +910,9 @@ async function dispatch(input: DispatchInput): Promise<Response> {
       url: input.url,
       operations: input.operations,
       store: input.store,
+      ...(input.resolveTakoformV1ApprovedAllowance
+        ? { resolveTakoformV1ApprovedAllowance: input.resolveTakoformV1ApprovedAllowance }
+        : {}),
       ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
       ...(input.issuer ? { issuer: input.issuer } : {}),
       ...(input.runStreamTiming ? { runStreamTiming: input.runStreamTiming } : {}),

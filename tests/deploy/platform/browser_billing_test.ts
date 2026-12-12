@@ -1330,3 +1330,39 @@ test("billing phase logger failure cannot alter a preflight 503 or its closed ph
   expect(result.headers.get("x-takosumi-failure-phase")).toBe("preflight");
   expect(await result.json()).toEqual({ error: "billing_unavailable" });
 });
+
+test("Next checkout uses a dedicated opted-in Workspace route and the existing private RP session", async () => {
+  const f = fixture();
+  const next = "/api/v1/billing/account";
+  const selected = "?workspaceId=ws_selected";
+  const value = request(next + selected);
+  expect((await fetch(value, f.env)).status).toBe(503);
+  expect(f.seen.dashboard).toHaveLength(0);
+  f.env.TAKOSUMI_PLATFORM_EXTENSIONS = JSON.stringify([{
+    ...f.route,
+    contributions: [{ id: "next-billing", slot: "workspace.billing", href: next, label: "Billing", presentation: "link" }],
+  }]);
+  const get = await fetch(request(next + selected + "&orderId=order-1"), f.env);
+  expect(get.status).toBe(200);
+  expect(f.seen.dashboard[0]!.session).toEqual({ authKind: "session", subject: "tsub_canonical" });
+  expect(f.seen.dashboard[0]!.request.headers.get("cookie")).toBe(cookie);
+  const send = (suffix: string, fields: Record<string, string>, from = origin) =>
+    fetch(request(next + suffix + selected, { method: "POST", headers: {
+      origin: from, "content-type": "application/x-www-form-urlencoded",
+    }, body: new URLSearchParams(fields).toString() }), f.env);
+  const quote = { maximumUsd: "10", paymentMethodId: "method-1", runtime: "1", key: "quote-next-0000001" };
+  expect((await send("/quote", quote)).status).toBe(200);
+  expect(await f.seen.dashboard[1]!.request.text()).toBe(new URLSearchParams(quote).toString());
+  expect((await send("/quote", { ...quote, organization: "other" })).status).toBe(400);
+  expect((await send("/approve", { order: "{}" }, "https://other.example")).status).toBe(403);
+  expect((await send("/cancel", { service: "management", key: "cancel-next-0000001" })).status).toBe(200);
+  expect((await fetch(request(next + selected + "&workspaceId=other"), f.env)).status).toBe(400);
+  expect((await fetch(request(next + "/unknown" + selected), f.env)).status).toBe(404);
+  expect(f.seen.generic).toHaveLength(0);
+  f.rpc.fetchWorkspaceDashboard = async () => new Response(null, { status: 303, headers: { location: next + selected + "&orderId=order-1" } });
+  expect((await send("/approve", { order: "{}" })).status).toBe(303);
+  for (const location of ["https://other.example/", next + "?workspaceId=other", next + selected + "&unknown=x"]) {
+    f.rpc.fetchWorkspaceDashboard = async () => new Response(null, { status: 303, headers: { location } });
+    expect((await send("/approve", { order: "{}" })).status).toBe(503);
+  }
+});

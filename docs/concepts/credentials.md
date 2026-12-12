@@ -54,6 +54,18 @@ Verify a Connection with `/test`. To take one out of service, use `/revoke` rath
 deleting it. A revoked Connection cannot be used by later Runs, and the records of past
 Runs remain.
 
+Takoform v1 Direct Login exchanges a Host credential and can connect to a Core-only or
+free Host without billing. Login and federated auto-connect do not request, purchase,
+select, or renew an Allowance. A Host integration that sells metered use must obtain
+separate approval with the organization Principal, payment method, currency, spending
+cap, exact Host origin, and charge rights. A trusted server-only resolver supplies
+`approvedAllowance` when Direct Login is polled; browser fields cannot supply it.
+The ID can then be attached while creating or reconnecting a Connection.
+Before writing it, Core reads the same Host's Discovery, `/me`, Allowance, and optional
+Offering revision; mismatches fail. The Host still checks charge permission on each
+Resource operation. A purchase screen and approval authority belong to the Host
+integration, not this OSS login route.
+
 For some supported providers, a Connection can keep renewing a short-lived credential while
 a Run is executing (credential renewal during a Run). To use it, explicitly choose that
 Connection when setting up the Capsule's provider assignment. It works only when the

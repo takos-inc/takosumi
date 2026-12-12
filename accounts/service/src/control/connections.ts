@@ -237,6 +237,7 @@ export async function handleConnections(
       operations,
       store,
       ctx.session,
+      ctx.resolveTakoformV1ApprovedAllowance,
     );
   }
 
@@ -1494,7 +1495,6 @@ async function startTakoformV1DirectLogin(
   let endpoint = stringValue(body.endpoint);
   let provider = stringValue(body.provider);
   const displayName = stringValue(body.displayName);
-  const allowanceLimit = stringValue(body.allowanceLimit);
   let reconnectTarget: ProviderConnection | undefined;
   if (reconnectConnectionId) {
     if (
@@ -1570,7 +1570,6 @@ async function startTakoformV1DirectLogin(
     ...(endpoint ? { endpoint } : {}),
     ...(provider ? { provider } : {}),
     ...(signedDisplayName ? { displayName: signedDisplayName } : {}),
-    ...(allowanceLimit ? { allowanceLimit } : {}),
   });
   if (reconnectTarget) {
     const stateDigest = await stableJsonDigest(started.state);
@@ -1603,6 +1602,7 @@ async function pollTakoformV1DirectLogin(
   operations: ControlPlaneOperations,
   store: AccountsStore,
   session: ControlSession,
+  resolveApprovedAllowance?: ControlDispatchContext["resolveTakoformV1ApprovedAllowance"],
 ): Promise<Response> {
   if (!operations.takoformV1DirectLogin) {
     return errorJson(
@@ -1675,12 +1675,47 @@ async function pollTakoformV1DirectLogin(
       ...(workspaceId ? { workspaceId } : {}),
     });
   }
+  const currentApprovalForHost = async () => {
+    if (!workspaceId || session.credential !== "session" || !resolveApprovedAllowance) return undefined;
+    // The endpoint is decrypted from the subject-bound login state. A Hosted
+    // grant for another Host is irrelevant to this portable Connection.
+    const candidate = await resolveApprovedAllowance(request, session, workspaceId, stateMeta.endpoint)
+      .catch(() => undefined);
+    return candidate?.hostOrigin === stateMeta.endpoint ? candidate : undefined;
+  };
+  const approvedAllowance = await currentApprovalForHost();
   const result = await operations.takoformV1DirectLogin.poll({
     subject: session.subject,
     state,
+    ...(approvedAllowance ? { approvedAllowance } : {}),
   });
   if (result.status !== "approved") {
     return json(result, 200, { "cache-control": "no-store" });
+  }
+  if (session.reauthorizeBearer && await session.reauthorizeBearer() !== "current") {
+    return errorJson("app_access_denied", "Account session changed before connection creation.", 403);
+  }
+  if (workspaceId) {
+    const currentAccess = await requireWorkspaceAccess({ operations, store, workspaceId, session });
+    if (!currentAccess.ok) return currentAccess.response;
+    if ((await operations.workspaces.getWorkspace(workspaceId)).ownerUserId !== session.subject) {
+      return errorJson("app_owner_only", "Only the connection owner can create this connection.", 403);
+    }
+    if (approvedAllowance) {
+      const currentApproval = await currentApprovalForHost();
+      if (!currentApproval ||
+        currentApproval.hostOrigin !== approvedAllowance.hostOrigin ||
+        currentApproval.id !== approvedAllowance.id ||
+        currentApproval.principal !== approvedAllowance.principal ||
+        currentApproval.method !== approvedAllowance.method ||
+        currentApproval.asset !== approvedAllowance.asset ||
+        currentApproval.maximumAmount !== approvedAllowance.maximumAmount ||
+        currentApproval.chargeAllowed !== true ||
+        currentApproval.offering?.id !== approvedAllowance.offering?.id ||
+        currentApproval.offering?.revision !== approvedAllowance.offering?.revision) {
+        return errorJson("failed_precondition", "Runtime spending approval changed before connection creation.", 409);
+      }
+    }
   }
   const signedReconnectId = parseSignedReconnectConnectionId(result.request.displayName);
   if (store.createConnectionOAuthAttempt) {
@@ -2117,7 +2152,6 @@ async function readBoundedResponseText(
 function parseFederatedLoginResponse(jsonBody: unknown):
   | {
       readonly token: string;
-      readonly allowanceId?: string;
       readonly expiresAt?: string;
     }
   | undefined {
@@ -2139,17 +2173,6 @@ function parseFederatedLoginResponse(jsonBody: unknown):
         ? jsonBody.token.trim()
         : "";
   if (!rawToken || rawToken.length > 16_384) return undefined;
-  const allowanceObj = isRecord(jsonBody.allowance)
-    ? jsonBody.allowance
-    : undefined;
-  const rawAllowanceId =
-    typeof jsonBody.allowanceId === "string"
-      ? jsonBody.allowanceId.trim()
-      : typeof allowanceObj?.id === "string"
-        ? allowanceObj.id.trim()
-        : "";
-  const allowanceId =
-    rawAllowanceId && rawAllowanceId.length <= 256 ? rawAllowanceId : undefined;
   const sessionObj = isRecord(jsonBody.session) ? jsonBody.session : undefined;
   const rawExpiresAt =
     typeof credential?.expiresAt === "string"
@@ -2165,7 +2188,6 @@ function parseFederatedLoginResponse(jsonBody: unknown):
       : undefined;
   return {
     token: rawToken,
-    ...(allowanceId ? { allowanceId } : {}),
     ...(expiresAt ? { expiresAt } : {}),
   };
 }
@@ -2378,18 +2400,6 @@ export async function ensureAutoConnectedTakoformPresets(
               logAutoConnectPresetFailure(preset.id, "assertion_empty");
               return false;
             }
-            // Only emit `allowance` when `defaultAllowanceLimit` is configured;
-            // omitting `allowance` lets the Host apply its default free-tier policy.
-            const allowance =
-              preset.defaultAllowanceLimit !== undefined
-                ? {
-                    limit: preset.defaultAllowanceLimit,
-                    ...(preset.defaultAllowanceWindow !== undefined
-                      ? { window: preset.defaultAllowanceWindow }
-                      : {}),
-                  }
-                : undefined;
-
             const controller = new AbortController();
             const timer = setTimeout(() => {
               abortedByTimeout = true;
@@ -2398,8 +2408,7 @@ export async function ensureAutoConnectedTakoformPresets(
             let parsedResponse:
               | {
                   readonly token: string;
-                  readonly allowanceId?: string;
-                  readonly expiresAt?: string;
+                              readonly expiresAt?: string;
                 }
               | undefined;
             try {
@@ -2414,7 +2423,6 @@ export async function ensureAutoConnectedTakoformPresets(
                   body: JSON.stringify({
                     assertion,
                     label: preset.label,
-                    ...(allowance ? { allowance } : {}),
                   }),
                   redirect: "manual",
                   signal: controller.signal,
@@ -2489,9 +2497,6 @@ export async function ensureAutoConnectedTakoformPresets(
             const values: Record<string, string> = {
               [envNames.endpointEnvName]: origin,
               [envNames.tokenEnvName]: parsedResponse.token,
-              ...(parsedResponse.allowanceId
-                ? { [envNames.allowanceEnvName]: parsedResponse.allowanceId }
-                : {}),
             };
             const created = await operations.createConnection(
               {

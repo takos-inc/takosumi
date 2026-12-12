@@ -3362,8 +3362,6 @@ export interface TakoformV1PresetHost {
   readonly label: string;
   readonly labels?: Readonly<Record<string, string>>;
   readonly endpoint: string;
-  readonly defaultAllowanceLimit?: string;
-  readonly defaultAllowanceWindow?: "utc-month" | "standing";
 }
 
 export interface TakoformV1DirectLoginCatalog {
@@ -3423,7 +3421,6 @@ export async function startTakoformV1DirectLogin(input: {
   readonly endpoint?: string;
   readonly provider?: string;
   readonly displayName?: string;
-  readonly allowanceLimit?: string;
   readonly reconnectConnectionId?: string;
 }): Promise<TakoformV1DirectLoginStartResponse> {
   return await controlFetch<TakoformV1DirectLoginStartResponse>(

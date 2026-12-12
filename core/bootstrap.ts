@@ -14,12 +14,6 @@ import type {
 } from "./api/deploy_control_shared.ts";
 import {
   createTakoformV1DirectLoginServiceFromEnv,
-  parseTakoformV1PresetHosts,
-  refreshTakoformV1ConnectionAllowanceIfNeeded,
-  resolveTakoformV1EnvNamesForRecipe,
-  TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
-  TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID,
-  TAKOFORM_V1_PRESET_HOSTS_ENV,
   type TakoformV1DirectLoginService,
 } from "./api/takoform_v1_direct_login.ts";
 import {
@@ -1329,9 +1323,6 @@ export async function createTakosumiService(
   // missing — provider plan/apply + private-git source_sync had no vault to mint).
   const appAccess = options.appAccessResolver ?? appOwnershipStore;
   const appMintLeases = options.appMintLeaseStore ?? (options.sqlClient ? new SqlAppMintLeaseStore(options.sqlClient) : undefined);
-  const takoformV1Presets =
-    options.takoformV1DirectLogin?.descriptor().presets ??
-    parseTakoformV1PresetHosts(runtimeEnv[TAKOFORM_V1_PRESET_HOSTS_ENV]);
   const opentofuConnectionVault =
     options.opentofuConnectionVault ??
     (options.secretCrypto
@@ -1348,29 +1339,6 @@ export async function createTakosumiService(
             ? { runCredentialIssuer: options.runCredentialIssuer }
             : {}),
           sourceCredentialDrivers: options.sourceCredentialDrivers ?? {},
-          bestEffortMaterialRefresher: async ({ connection, env, now, fetch }) => {
-            const recipe = connection.credentialRecipe;
-            if (!recipe || recipe.id !== TAKOFORM_V1_DIRECT_LOGIN_RECIPE_ID) {
-              return undefined;
-            }
-            const names = resolveTakoformV1EnvNamesForRecipe(
-              credentialRecipeById.get(recipe.id),
-              recipe.authMode,
-            );
-            if (!names) return undefined;
-            const refreshed = await refreshTakoformV1ConnectionAllowanceIfNeeded({
-              env,
-              presets: takoformV1Presets,
-              endpointEnvName: names.endpointEnvName,
-              tokenEnvName: names.tokenEnvName,
-              allowanceEnvName: names.allowanceEnvName,
-              allowCreateWhenMissing:
-                recipe.authMode === TAKOFORM_V1_DIRECT_LOGIN_AUTH_MODE,
-              fetchImpl: fetch,
-              now: () => now.getTime(),
-            });
-            return refreshed.refreshed ? refreshed.env : undefined;
-          },
         })
       : undefined);
   const runtimeSecretFileMaterializer =

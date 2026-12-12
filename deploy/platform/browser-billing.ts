@@ -13,8 +13,10 @@ import type { PlatformExtensionRoute } from "./platform_extensions.ts";
 
 const basePath = "/api/v1/billing";
 const failurePhaseHeader = "x-takosumi-failure-phase";
-const readPaths = new Set([basePath, `${basePath}/subscription`, `${basePath}/top-up`]);
+const accountPath = "/api/v1/billing/account";
+const readPaths = new Set([accountPath, basePath, `${basePath}/subscription`, `${basePath}/top-up`]);
 const actionPaths = new Set([
+  `${accountPath}/quote`, `${accountPath}/approve`, `${accountPath}/cancel`,
   basePath,
   `${basePath}/subscription`, `${basePath}/subscription/cancel`,
   `${basePath}/subscription/plan`, `${basePath}/top-up`,
@@ -162,6 +164,7 @@ export async function handlePlatformBrowserBillingRequest(
   route: PlatformExtensionRoute | undefined,
 ): Promise<Response | undefined> {
   const url = new URL(request.url);
+  const account = url.pathname === accountPath || url.pathname.startsWith(`${accountPath}/`);
   if (!(url.pathname === basePath || url.pathname.startsWith(`${basePath}/`)) ||
     !sharedAuthConfigured(env)) return undefined;
   const method = request.method;
@@ -207,6 +210,9 @@ export async function handlePlatformBrowserBillingRequest(
     return result;
   };
   if (!route || route.basePath !== basePath || route.matchMode === "exact" ||
+    (account && (!route.contributions?.some(item => item.slot === "workspace.billing" && item.presentation === "link" && item.href === accountPath) ||
+      route.handlerKey !== "HOSTED" || route.workspaceContext !== "query-required" ||
+      route.ownsPathSubtree !== true || route.capabilities?.includes("billing.commercial.v1"))) ||
     (route.authMode ?? "platform") !== "platform" || route.authDelivery !== "context" ||
     !binding || typeof binding !== "object" ||
     Reflect.get(env, route.handlerKey) !== binding) {
@@ -265,7 +271,13 @@ export async function handlePlatformBrowserBillingRequest(
   if (foreignOrigin || (method === "POST" && origin !== url.origin) || foreignSite) {
     return response(403, "csrf_failed");
   }
-  const allowedQuery = method === "GET" ? ["workspaceId", "format"] : ["workspaceId"];
+  const allowedQuery = account
+    ? method === "GET" ? ["workspaceId", "orderId"] : ["workspaceId"]
+    : method === "GET" ? ["workspaceId", "format"] : ["workspaceId"];
+  if (account && (!exactViewWorkspace(selectedWorkspace) ||
+    (query.has("orderId") && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(query.get("orderId") ?? "")))) {
+    return response(400, "invalid_billing_request");
+  }
   if (baseView) allowedQuery.push("lang");
   if ([...query.keys()].some((key) => !allowedQuery.includes(key) || query.getAll(key).length !== 1) ||
     (query.has("format") && query.get("format") !== "json") ||
@@ -288,15 +300,18 @@ export async function handlePlatformBrowserBillingRequest(
     if (contentType !== "application/json" && contentType !== "application/x-www-form-urlencoded") {
       return response(415, "unsupported_media_type");
     }
+    if (account && contentType !== "application/x-www-form-urlencoded") return response(415, "unsupported_media_type");
+    const limit = account ? 8192 : bodyLimit;
     const length = headers.get("content-length");
-    if (length !== null && (!/^(0|[1-9][0-9]*)$/u.test(length) || Number(length) > bodyLimit)) {
+    if (length !== null && (!/^(0|[1-9][0-9]*)$/u.test(length) || Number(length) > limit)) {
       return response(413, "billing_body_too_large");
     }
     try {
-      body = await readBoundedBody(request, signal);
+      body = await readBoundedBody(request, signal, limit);
       const text = new TextDecoder("utf-8", { fatal: true }).decode(body);
       const fields = contentType === "application/json" ? flatJson(text) : formFields(text);
-      if (!validAction(url.pathname, fields, contentType === "application/x-www-form-urlencoded") ||
+      if (account ? !accountFields(url.pathname, fields)
+        : !validAction(url.pathname, fields, contentType === "application/x-www-form-urlencoded") ||
         (selectedWorkspace !== null && fields.workspaceId !== selectedWorkspace)) {
         return response(400, "invalid_billing_request");
       }
@@ -371,6 +386,14 @@ export async function handlePlatformBrowserBillingRequest(
       return signInRequired();
     }
     let selectedResult = result;
+    if (account && result.status >= 300 && result.status < 400) {
+      const location = result.headers.get("location");
+      if (method !== "POST" || result.status !== 303 || !location ||
+        !validAccountReturn(location, url, selectedWorkspace)) {
+        void result.body?.cancel().catch(() => undefined);
+        return failed("dispatch-invalid-redirect", response(503, "billing_unavailable"));
+      }
+    }
     if (baseView && method === "POST" && result.status === 303) {
       const confirmation = viewNavigationConfirmation(result, billingLanguageFromHeader(acceptLanguage));
       if (!confirmation) return failed("dispatch-invalid-redirect", response(503, "billing_unavailable"));
@@ -396,9 +419,32 @@ export async function handlePlatformBrowserBillingRequest(
   }
 }
 
+// The private receiver checks the exact, previously displayed terms. The
+// gateway accepts only a bounded browser form with no caller-supplied scope.
+function accountFields(path: string, fields: Record<string, unknown>): boolean {
+  const names = Object.keys(fields);
+  if (path === `${accountPath}/approve`) return names.length === 1 && typeof fields.order === "string" && !!fields.order;
+  if (typeof fields.key !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{15,127}$/u.test(fields.key)) return false;
+  if (path === `${accountPath}/cancel`) return names.length === 2 && (fields.service === "management" || fields.service === "runtime");
+  return path === `${accountPath}/quote` && names.every(name =>
+    ["key", "paymentMethodId", "maximumUsd", "management", "runtime"].includes(name)) &&
+    !!fields.paymentMethodId && !!fields.maximumUsd && (fields.management === "1" || fields.runtime === "1") &&
+    (fields.management === undefined || fields.management === "1") && (fields.runtime === undefined || fields.runtime === "1");
+}
+function validAccountReturn(location: string, source: URL, workspace: string | null): boolean {
+  try {
+    const target = new URL(location, source);
+    const query = target.searchParams;
+    return target.origin === source.origin && !target.username && !target.password && !target.hash &&
+      target.pathname === accountPath && query.get("workspaceId") === workspace &&
+      [...query.keys()].every(name => (name === "workspaceId" || name === "orderId") && query.getAll(name).length === 1) &&
+      (!query.has("orderId") || /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(query.get("orderId") ?? ""));
+  } catch { return false; }
+}
+
 class BillingBodyTimeout extends Error {}
 
-async function readBoundedBody(request: Request, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+async function readBoundedBody(request: Request, signal: AbortSignal, limit: number): Promise<Uint8Array<ArrayBuffer>> {
   if (signal.aborted || request.bodyUsed || !request.body) throw new TypeError("invalid body");
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -419,7 +465,7 @@ async function readBoundedBody(request: Request, signal: AbortSignal): Promise<U
       if (signal.aborted) throw new TypeError("request aborted");
       if (next.done) break;
       length += next.value.byteLength;
-      if (length > bodyLimit) throw new RangeError("body too large");
+      if (length > limit) throw new RangeError("body too large");
       chunks.push(next.value);
     }
   } catch (error) {

@@ -228,8 +228,6 @@ describe("Operator preset autoConnect federated login hook", () => {
             id: "hosted-default",
             label: "Hosted Default Host",
             endpoint: PRESET_HOST,
-            defaultAllowanceLimit: "1.50",
-            defaultAllowanceWindow: "utc-month",
             autoConnect: true,
             federatedAudience: PRESET_AUDIENCE,
           },
@@ -313,10 +311,7 @@ describe("Operator preset autoConnect federated login hook", () => {
       expect(call.method).toBe("POST");
       expect(call.redirect).toBe("manual");
       expect(call.body.label).toBe("Hosted Default Host");
-      expect(call.body.allowance).toEqual({
-        limit: "1.50",
-        window: "utc-month",
-      });
+      expect("allowance" in call.body).toBe(false);
       const verified = await signer.verifyJwt(String(call.body.assertion));
       expect(verified.header).toEqual({
         alg: "ES256",
@@ -374,7 +369,7 @@ describe("Operator preset autoConnect federated login hook", () => {
       );
       expect(minted.env.TAKOFORM_ENDPOINT).toBe(PRESET_HOST);
       expect(minted.env.TAKOFORM_TOKEN).toBe(`tf1_federated_token_${mode}`);
-      expect(minted.env.TAKOFORM_ALLOWANCE_ID).toBe(`allow_${mode}_1`);
+      expect(minted.env.TAKOFORM_ALLOWANCE_ID).toBeUndefined();
 
       // Subsequent list call does NOT call federated endpoint again.
       const repeat = await callControl("/api/v1/connections");
@@ -528,7 +523,7 @@ describe("Operator preset autoConnect federated login hook", () => {
     expect(swept.deleted).toBe(1);
   });
 
-  test("[P1-1] omits allowance in federated login POST when defaultAllowanceLimit is absent and trims account email", async () => {
+  test("[P1-1] omits allowance in federated login POST and trims account email", async () => {
     const store = new InMemoryAccountsStore();
     const { sessionId, operations } = await createHarness({
       store,
@@ -538,7 +533,6 @@ describe("Operator preset autoConnect federated login hook", () => {
           id: "window-only-preset",
           label: "Default Free Host",
           endpoint: PRESET_HOST,
-          defaultAllowanceWindow: "utc-month",
           autoConnect: true,
         },
       ]),
@@ -568,8 +562,7 @@ describe("Operator preset autoConnect federated login hook", () => {
     });
     expect(res?.status).toBe(200);
     expect(seenBodies).toHaveLength(1);
-    // Takoserver rejects `{ allowance: { window } }` without `limit`; omitting
-    // `allowance` lets the Host apply its own default free allowance.
+    // A login assertion never requests an Allowance or approves a purchase.
     expect("allowance" in seenBodies[0]!).toBe(false);
     expect(seenBodies[0]!.label).toBe("Default Free Host");
 
@@ -843,8 +836,6 @@ describe("Operator preset autoConnect federated login hook", () => {
         id: "hosted-staging",
         label: "Hosted Staging Host",
         endpoint: PRESET_HOST,
-        defaultAllowanceLimit: "1.50",
-        defaultAllowanceWindow: "utc-month",
         autoConnect: true,
         federatedAudience: PRESET_AUDIENCE,
       },
@@ -1194,7 +1185,7 @@ describe("Operator preset autoConnect federated login hook", () => {
 
   test("cold-start timeout headroom, shorter timeout cooldown, and value-free structured failure diagnostics (D1)", async () => {
     // 1. Timeout invariants: connection-list timeout comfortably exceeds a
-    //    cold remote JWKS fetch (5s) + first-time allowance provisioning (~3s),
+    //    cold remote JWKS fetch (5s),
     //    while bootstrap stays safely below the 10s dashboard session deadline.
     expect(FEDERATED_AUTO_CONNECT_TIMEOUT_MS).toBeGreaterThanOrEqual(10_000);
     expect(FEDERATED_AUTO_CONNECT_BOOTSTRAP_TIMEOUT_MS).toBeGreaterThanOrEqual(
@@ -1503,6 +1494,6 @@ describe("Operator preset autoConnect federated login hook", () => {
     );
     expect(minted.env.TAKOFORM_ENDPOINT).toBe(PRESET_HOST);
     expect(minted.env.TAKOFORM_TOKEN).toBe("tf1_live_rehearsal_token");
-    expect(minted.env.TAKOFORM_ALLOWANCE_ID).toBe("allow_rehearsal_free_1");
+    expect(minted.env.TAKOFORM_ALLOWANCE_ID).toBeUndefined();
   });
 });

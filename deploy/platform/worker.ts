@@ -84,7 +84,8 @@ import {
   type LegacyWorkspaceSelector,
   type LegacyWorkspaceUse,
 } from "../../accounts/service/src/legacy-workspace-telemetry.ts";
-import type { RunStreamTiming } from "../../accounts/service/src/control/shared.ts";
+import type { ControlSession, RunStreamTiming } from "../../accounts/service/src/control/shared.ts";
+import type { TakoformV1ApprovedAllowance } from "../../core/api/takoform_v1_direct_login.ts";
 import { errorJson as accountsErrorJson } from "../../accounts/service/src/http-helpers.ts";
 import type { OwnNotificationOperations } from "../../core/domains/notifications/compose.ts";
 import {
@@ -2188,6 +2189,30 @@ export async function handlePlatformSharedAuthControlRequest(
 ): Promise<Response | undefined> {
   if (!sharedAuthConfigured(env)) return undefined;
   const url = new URL(request.url);
+  // Preserve the original RP authentication headers before the control route
+  // consumes the POST body. The private read never forwards browser payload.
+  const runtimeAuthHeaders = new Headers();
+  for (const name of ["cookie", "origin", "sec-fetch-site", "accept"]) {
+    const value = request.headers.get(name);
+    if (value !== null) runtimeAuthHeaders.set(name, value);
+  }
+  const hostedBinding = env.HOSTED;
+  const runtimeAuthorizationMethod = hostedBinding && typeof hostedBinding === "object"
+    ? Reflect.get(hostedBinding, "readNextRuntimeAuthorization")
+    : undefined;
+  const resolveTakoformV1ApprovedAllowance = typeof runtimeAuthorizationMethod === "function"
+    ? async (originalRequest: Request, session: ControlSession, workspaceId: string, endpoint: string): Promise<TakoformV1ApprovedAllowance | undefined> => {
+        if (session.credential !== "session" || session.workspaceId !== undefined || session.appIds !== undefined ||
+          originalRequest.url !== request.url || originalRequest.method !== request.method) return undefined;
+        const approved = await Reflect.apply(runtimeAuthorizationMethod, hostedBinding, [
+          new Request(request.url, { method: request.method, headers: runtimeAuthHeaders, signal: request.signal }),
+          { authKind: "session", subject: session.subject }, workspaceId,
+        ]) as unknown;
+        if (!approved || typeof approved !== "object") return undefined;
+        const grant = approved as TakoformV1ApprovedAllowance;
+        return grant.hostOrigin === endpoint ? grant : undefined;
+      }
+    : undefined;
   const resource = controlInventoryResourceKey(url.pathname);
   if (!resource || !CONTROL_DISPATCH_RESOURCE_KEYS.includes(resource)) return undefined;
   const initialDashboardSession = dependencies.initialDashboardSession &&
@@ -2207,6 +2232,7 @@ export async function handlePlatformSharedAuthControlRequest(
     const oauthCallback = connectionOAuthCallbackHelperId(url.pathname, request.method);
     const controlOptions = () => ({
       ...platformLegacyWorkspaceSunsetOption(env),
+      ...(resolveTakoformV1ApprovedAllowance ? { resolveTakoformV1ApprovedAllowance } : {}),
       ...(parseAppOwnershipMutationsFrozen(env.TAKOSUMI_APP_OWNERSHIP_MUTATIONS) ? { appOwnershipMutationsFrozen: true } : {}),
       trustedNativeClients: trustedNativeClientsFromEnv(env.TAKOSUMI_ACCOUNTS_TRUSTED_NATIVE_CLIENTS),
       ...platformActivityCursorSealerOption(env),

@@ -240,7 +240,7 @@ export interface CloudflareWorkerEnv extends Record<string, unknown> {
   readonly TAKOSUMI_APP_SOURCE_ARCHIVE_ROOTS?: string;
   /**
    * Optional JSON array of operator-curated Takoform v1 Host presets exposed to
-   * the Direct Login UI (`[{ id, label, labels?, endpoint, defaultAllowanceLimit? }]`).
+   * the Direct Login UI (`[{ id, label, labels?, endpoint }]`).
    */
   readonly TAKOSUMI_TAKOFORM_V1_PRESET_HOSTS?: string;
   /** Dedicated AES-GCM/HKDF state secret for Takoform v1 Direct Login flows. */
