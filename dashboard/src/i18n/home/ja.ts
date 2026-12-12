@@ -1,5 +1,8 @@
+import { bootMessages } from "../boot.ts";
+
 /** Shared shell, session recovery and Home / Store copy. Other screens load the remaining messages on demand. */
 export const jaHome = {
+  ...bootMessages.ja,
   "controlError.appAccessDenied": "このアプリを管理する権限がありません。共有しているアカウントでサインインしてください。",
   "controlError.appOwnerOnly": "この操作はアプリの所有者だけが行えます。",
   "controlError.connectionNotOwned": "このアプリの所有者の接続を選んでください。",
@@ -44,7 +47,6 @@ export const jaHome = {
   "installStore.sourceUrl": "Git URL",
   "installStore.title": "ストア",
   "installStore.fromGit": "Gitからインストール",
-  "common.loading": "読み込み中…",
   "common.discoveryUnavailable": "接続先の情報を読み込めませんでした。",
   "common.retry": "再試行",
   "common.refresh": "更新",
@@ -155,7 +157,6 @@ export const jaHome = {
   "errorBoundary.routeBody":
     "予期しないエラーが起きました。ほかの画面は引き続き使えます。もう一度試すか、ページを再読み込みしてください。",
   "errorBoundary.tryAgain": "もう一度表示",
-  "errorBoundary.reload": "再読み込み",
 
   // --- status labels ----------------------------------------------------
   // `active` = 直近の apply が成功し state generation が前進した状態。readiness

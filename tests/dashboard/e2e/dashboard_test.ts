@@ -1636,6 +1636,60 @@ test.describe("Takosumi dashboard browser surface", () => {
     });
   }
 
+  test("during translation loading the app prefetch yields to session startup, never to its reply", async ({ page }) => {
+    test.skip(mode !== "portable", "uses isolated startup requests and build chunks");
+    // Once the dictionary is ready, the router can load a matched route
+    // directly. Hold it to observe only the speculative startup queue.
+    await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+    const language = Promise.withResolvers<void>();
+    await page.route(/\/assets\/en-[^/]+\.js$/u, async route => {
+      await language.promise;
+      await route.continue();
+    });
+    const sessionCode = Promise.withResolvers<void>();
+    const sessionReply = Promise.withResolvers<void>();
+    let codePaused = false;
+    let shellDownloaded = false;
+    let bootstrapReads = 0;
+    let appBundle = false;
+    let appReads = 0;
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (/^\/assets\/AppPage-[^/]+\.js$/u.test(pathname)) appBundle = true;
+      if (pathname === "/api/v1/apps" || pathname.startsWith("/api/v1/capsules/")) appReads++;
+    });
+    page.on("requestfinished", (request) => {
+      if (/^\/assets\/ShellLayout-[^/]+\.js$/u.test(new URL(request.url()).pathname)) shellDownloaded = true;
+    });
+    await page.route(/\/assets\/session-[^/]+\.js$/u, async (route) => {
+      codePaused = true;
+      await sessionCode.promise;
+      await route.continue();
+    });
+    await page.route(url => url.pathname === "/api/v1/dashboard/bootstrap", async (route) => {
+      bootstrapReads++;
+      await sessionReply.promise;
+      await route.continue();
+    });
+    try {
+      await page.goto("/apps/cap_repository_office", { waitUntil: "domcontentloaded" });
+      await expect.poll(() => codePaused && shellDownloaded).toBe(true);
+      expect(appBundle).toBe(false);
+      expect(bootstrapReads).toBe(0);
+      sessionCode.resolve();
+      await expect.poll(() => [appBundle, bootstrapReads]).toEqual([true, 1]);
+      expect(appReads).toBe(0);
+      await expect(page.getByTestId("app-management")).toHaveCount(0);
+    } finally {
+      sessionCode.resolve();
+      sessionReply.resolve();
+      language.resolve();
+    }
+    await expect(page.getByTestId("app-management")).toBeVisible();
+    expect(bootstrapReads).toBe(1);
+    expect(appReads).toBeGreaterThan(0);
+  });
+
   test("Home downloads its code during discovery and waits to read private apps", async ({ page }) => {
     test.skip(mode !== "portable", "uses the isolated discovery fixture");
     let release!: () => void;
@@ -1819,6 +1873,137 @@ test.describe("Takosumi dashboard browser surface", () => {
       }
       await expect(page.getByTestId("home-app").first()).toBeVisible();
       expect(reads).toBe(2);
+    });
+  }
+
+  for (const [module, reload] of [
+    ["session", false], ["session", true], ["en", false], ["ConnectionsView", false], ["SignInView", false],
+  ] as const) {
+    test(`a stalled ${module} load offers one recovery action and ${reload ? "reloads only on request" : "can finish without reloading"}`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses a held local startup module");
+      const signIn = module === "SignInView";
+      const path = signIn ? "/sign-in" : "/connections";
+      const language = reload ? "ja" : "en";
+      await page.addInitScript(lang => localStorage.setItem("tg_lang", lang), language);
+      const start = Date.parse("2026-12-09T00:00:00Z");
+      await page.clock.install({ time: start });
+      await page.clock.pauseAt(start + 30_000);
+      const held = Promise.withResolvers<void>();
+      // Spend part of the initial wait before ShellLayout can mount. The
+      // fallback for the first screen must not restart the ten-second wait.
+      const languageGate = Promise.withResolvers<void>();
+      const waitBeforeShell = module === "ConnectionsView" ? 6_000 : 0;
+      if (waitBeforeShell) {
+        await page.route(/\/assets\/en-[^/]+\.js$/u, async route => {
+          await languageGate.promise;
+          await route.continue();
+        });
+      }
+      let documents = 0;
+      let writes = 0;
+      let blocked = false;
+      page.on("request", request => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes++;
+      });
+      await page.route(url => url.pathname.startsWith(`/assets/${module}-`) && url.pathname.endsWith(".js"), async route => {
+        // Keep interception installed across the requested reload. Only the
+        // first document is held, even if its request is still being cleared.
+        if (!blocked) {
+          blocked = true;
+          await held.promise;
+        }
+        await route.continue();
+      });
+      const boot = page.locator("#dashboard-boot-loading");
+      const pending = module === "ConnectionsView" ? page.locator("[data-route-pending]") : boot;
+      const button = pending.getByRole("button", { name: reload ? "再読み込み" : "Reload", exact: true });
+      try {
+        await page.goto(path, { waitUntil: "domcontentloaded" });
+        await expect.poll(() => blocked).toBe(true);
+        if (waitBeforeShell) {
+          await expect(boot.getByRole("status")).toHaveText("Loading…");
+          await page.clock.fastForward(waitBeforeShell);
+          languageGate.resolve();
+        }
+        await expect(pending.getByRole("status")).toHaveText(reload ? "読み込み中…" : "Loading…");
+        await expect(page.getByRole("status")).toHaveCount(1);
+        await page.clock.fastForward(9_999 - waitBeforeShell);
+        await expect(button).toHaveCount(0);
+        await page.clock.fastForward(1);
+        await expect(button).toBeEnabled();
+        await expect(page.getByRole("status")).toHaveText(reload ? "読み込みに時間がかかっています。" : "Loading is taking longer than usual.");
+        await page.context().setOffline(true);
+        await expect(button).toBeDisabled();
+        await expect(page.getByRole("status")).toContainText(reload ? "オフライン" : "offline");
+        await page.context().setOffline(false);
+        await expect(button).toBeEnabled();
+        expect(documents).toBe(1);
+        if (reload) {
+          await Promise.all([page.waitForEvent("domcontentloaded"), button.press("Enter")]);
+        }
+      } finally {
+        languageGate.resolve();
+        held.resolve();
+        await page.context().setOffline(false);
+        await page.clock.resume();
+      }
+      await expect(page.locator(signIn ? ".sign-in-panel" : "main .conn-list")).toBeVisible();
+      await expect(button).toHaveCount(0);
+      await expect(boot).toHaveCount(0);
+      expect(new URL(page.url()).pathname).toBe(path);
+      expect(documents).toBe(reload ? 2 : 1);
+      expect(writes).toBe(0);
+    });
+  }
+
+  for (const language of ["ja", "en"] as const) {
+    test(`lost language downloads leave a usable offline screen in ${language}`, async ({ page }) => {
+      test.skip(mode !== "portable", "blocks the local dictionary modules");
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.addInitScript(lang => {
+        localStorage.setItem("tg_lang", lang);
+        document.addEventListener("DOMContentLoaded", () => document.documentElement.style.fontSize = "200%");
+      }, language);
+      let documents = 0;
+      let writes = 0;
+      const failed = new Set<string>();
+      const release = Promise.withResolvers<void>();
+      page.on("request", request => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes++;
+      });
+      await page.route(/\/assets\/(?:en|ja)-[^/]+\.js$/u, async route => {
+        if (documents !== 1) return route.continue();
+        failed.add(new URL(route.request().url()).pathname.split("-")[0]);
+        await release.promise;
+        await route.abort();
+      });
+      const retry = page.getByRole("button", { name: language === "ja" ? "再読み込み" : "Reload", exact: true });
+      try {
+        await page.goto("/new", { waitUntil: "domcontentloaded" });
+        await expect.poll(() => failed.size).toBe(1);
+        await page.context().setOffline(true);
+        release.resolve();
+        await expect(page.getByRole("heading", {
+          name: language === "ja" ? "読み込めません" : "Couldn't open this screen",
+        })).toBeVisible();
+        await expect(retry).toBeDisabled();
+        await expect(retry).toBeInViewport({ ratio: 1 });
+        await expect(page.getByRole("status")).toContainText(language === "ja" ? "オフライン" : "offline");
+        await expect(page.locator("#dashboard-boot-loading")).toHaveCount(0);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+        expect(failed.size).toBe(2);
+        expect(documents).toBe(1);
+      } finally {
+        release.resolve();
+        await page.context().setOffline(false);
+      }
+      await expect(retry).toBeEnabled();
+      await retry.click();
+      await expect(page.getByRole("heading", { name: language === "ja" ? "ストア" : "Store", exact: true })).toBeVisible();
+      expect(documents).toBe(2);
+      expect(writes).toBe(0);
     });
   }
 

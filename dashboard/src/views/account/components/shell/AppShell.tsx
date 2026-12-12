@@ -3,6 +3,7 @@ import { A, useIsRouting, useLocation } from "@solidjs/router";
 import TopBar from "./TopBar.tsx";
 import MobileTabs from "./MobileTabs.tsx";
 import { ConfirmDialogRenderer } from "../../../../components/ConfirmDialogRenderer.tsx";
+import { StartupStatus } from "../../../../components/StartupStatus.tsx";
 import RouteErrorBoundary from "../../../../components/RouteErrorBoundary.tsx";
 import { Spinner } from "../../../../components/ui/index.ts";
 import { t, type MessageKey } from "../../../../i18n/index.ts";
@@ -121,7 +122,9 @@ export default function AppShell(props: Props) {
               fallback={
                 <div class="route-loading" data-route-pending>
                   <Show when={loadingPageTitle()}>{(key) => <h1 class="tg-page-title">{t(key())}</h1>}</Show>
-                  <p role="status"><Spinner decorative size={18} />{t("common.loading")}</p>
+                  <StartupStatus>
+                    <p role="status"><Spinner decorative size={18} />{t("common.loading")}</p>
+                  </StartupStatus>
                 </div>
               }
             >

@@ -782,6 +782,26 @@
   position: relative;
   z-index: 1;
 }
+.startup-recovery, #dashboard-boot-loading, .route-loading p {
+  overflow-wrap: anywhere;
+  word-break: auto-phrase;
+  text-wrap: balance;
+}
+.startup-recovery {
+  gap: var(--tg-s-3);
+  text-align: center;
+}
+.startup-recovery h1 {
+  margin: 0;
+  font-size: var(--tg-fs-lg);
+  line-height: 1.35;
+}
+.startup-recovery p {
+  margin: 0 0 var(--tg-s-2);
+  max-width: 34ch;
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
+}
 .auth-flow {
   width: min(100%, 416px);
   display: flex;

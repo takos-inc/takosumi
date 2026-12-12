@@ -1,7 +1,9 @@
+import { bootMessages } from "../boot.ts";
 import type { jaHome } from "./ja.ts";
 
 /** Shared shell, session recovery and Home / Store copy. Other screens load the remaining messages on demand. */
 export const enHome: Record<keyof typeof jaHome, string> = {
+  ...bootMessages.en,
   "controlError.appAccessDenied": "You cannot manage this app. Sign in with an account that has access.",
   "controlError.appOwnerOnly": "Only the app owner can do this.",
   "controlError.connectionNotOwned": "Choose a connection belonging to this app’s owner.",
@@ -46,7 +48,6 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "installStore.sourceUrl": "Git URL",
   "installStore.title": "Store",
   "installStore.fromGit": "Install from Git",
-  "common.loading": "Loading…",
   "common.discoveryUnavailable": "Could not load this server’s settings.",
   "common.retry": "Retry",
   "common.refresh": "Refresh",
@@ -155,7 +156,6 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "errorBoundary.routeBody":
     "An unexpected error stopped this page. The rest of the dashboard still works; try again or reload the page.",
   "errorBoundary.tryAgain": "Try again",
-  "errorBoundary.reload": "Reload",
 
   // --- status labels ----------------------------------------------------
   // `active` = the last apply succeeded and the state generation advanced; it

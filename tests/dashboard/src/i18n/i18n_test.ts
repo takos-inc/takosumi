@@ -33,7 +33,7 @@ describe("i18n dictionaries", () => {
     const entrySources = [
       "index.tsx", "views/apps/*.tsx", "views/new/InstallView.tsx",
       "views/account/components/{shell,auth}/*.{ts,tsx}",
-      "components/{RouteErrorBoundary,ConfirmDialogRenderer,ErrorBoundary,RuntimeDiscovery}.tsx",
+      "components/{RouteErrorBoundary,ConfirmDialogRenderer,ErrorBoundary,RuntimeDiscovery,StartupStatus}.tsx",
       "lib/{app-launch-link,home-apps,error-copy}.ts",
     ];
     const missing = new Set<string>();

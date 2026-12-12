@@ -12,11 +12,12 @@ import {
 import { SHELL_ENTRY_PATH } from "./lib/shell-entry.ts";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
 import { initializeTakosumiRuntimeCapabilities } from "./lib/runtime-capabilities.ts";
-import { ensurePageMessages, initializeI18n, t } from "./i18n/index.ts";
+import { ensurePageMessages, initializeI18n } from "./i18n/index.ts";
 import { installHandoffTarget } from "./lib/app-handoff.ts";
 import { parseInstallPrefill } from "./lib/install-link.ts";
 import { resolveLegacyAppUrl } from "./lib/app-links.ts";
 import ErrorBoundary from "./components/ErrorBoundary.tsx";
+import { retainBootStatus, StartupFailure } from "./components/StartupStatus.tsx";
 import RuntimeDiscovery from "./components/RuntimeDiscovery.tsx";
 import "./lib/theme.ts";
 
@@ -327,22 +328,7 @@ function App() {
   );
 }
 
-function mountDashboard(): void {
-  const root = document.getElementById("root");
-  if (!root) throw new Error("dashboard mount target #root not found");
-  const boot = document.getElementById("dashboard-boot-loading");
-  if (boot) {
-    const message = t("common.loading");
-    if (boot.textContent?.trim() !== message) boot.textContent = message;
-    // Lazy routes and the first session probe may leave the mount empty. Keep
-    // the original status until the first page or recovery screen is inserted.
-    const observer = new MutationObserver(() => {
-      if (!root.firstElementChild) return;
-      boot.remove();
-      observer.disconnect();
-    });
-    observer.observe(root, { childList: true });
-  }
+function mountDashboard(root: HTMLElement): void {
   render(
     () => (
       <ErrorBoundary>
@@ -353,43 +339,29 @@ function mountDashboard(): void {
   );
 }
 
-function showI18nRecovery(): void {
-  const root = document.getElementById("root");
-  if (!root) return;
-  const main = document.createElement("main");
-  const heading = document.createElement("h1");
-  const message = document.createElement("p");
-  const retry = document.createElement("button");
-  heading.textContent = "言語データを読み込めません / Unable to load language data";
-  message.textContent = "再読み込みしてください。 / Reload to try again.";
-  retry.type = "button";
-  retry.textContent = "再読み込み / Reload";
-  retry.addEventListener("click", () => window.location.reload());
-  main.append(heading, message, retry);
-  document.getElementById("dashboard-boot-loading")?.remove();
-  root.replaceChildren(main);
-}
-
 // Fetch just the requested screen alongside discovery. The router still
 // waits for capabilities and a verified session before mounting private UI.
 const entryPath = window.location.pathname;
 // Only direct entries under ShellLayout can reuse the early session read.
 // Public auth pages and compatibility redirects keep their own startup flow.
 const signedInEntry = SHELL_ENTRY_PATH.test(entryPath);
+const root = document.getElementById("root");
+if (!root) throw new Error("dashboard mount target #root not found");
+const boot = document.getElementById("dashboard-boot-loading");
+// Leave single-use callbacks and server redirects in their owning flows.
+if (boot) retainBootStatus(boot, root, signedInEntry || /^\/(?:sign-in|legal\/[^/]+|support)\/?$/u.test(entryPath));
 const runtimeReady = initializeTakosumiRuntimeCapabilities();
 if (signedInEntry) {
   // Select the session route from discovery, then check it alongside the
   // dictionary and screen chunks. AuthGuard shares this read on mount.
-  void Promise.all([runtimeReady, import("./views/account/lib/session.ts")])
+  const sessionStarted = Promise.all([runtimeReady, import("./views/account/lib/session.ts")])
     .then(([capabilities, session]) => {
       if (capabilities && window.location.pathname === entryPath) session.preloadInitialSession();
     })
     .catch(() => {});
 
-  // Queue the small session graph before the destination imports. A phone
-  // with few concurrent connections can start the one authenticated read
-  // without waiting for unrelated route assets.
-  void ShellLayout.preload().catch(() => {});
+  // The shared shell can load while discovery is still pending.
+  const shellReady = ShellLayout.preload().catch(() => {});
   const entryScreen = {
     "": AppListView,
     new: InstallView,
@@ -401,7 +373,12 @@ if (signedInEntry) {
     "run-groups": RunGroupView,
   };
   const section = entryPath.split("/")[1]?.toLowerCase() as keyof typeof entryScreen;
-  void entryScreen[section]?.preload().catch(() => {});
+  // Give the session request a chance to leave before the larger screen
+  // imports fill the browser's queue. Never wait for its response. A slow
+  // discovery must not block screen downloads once the shell code is ready.
+  void Promise.race([sessionStarted, shellReady]).then(() => {
+    if (window.location.pathname === entryPath) void entryScreen[section]?.preload().catch(() => {});
+  });
 }
 
 if (entryPath === "/new" && !window.location.search) {
@@ -418,7 +395,12 @@ if (entryPath === "/new" && !window.location.search) {
 
 // Mount public chrome once its language is ready. Routes wait for discovery
 // only where they use composition-specific content or controls.
+const showStartupFailure = () => {
+  root.replaceChildren();
+  render(() => <StartupFailure />, root);
+};
+
 void initializeI18n().then((i18nReady) => {
-  if (i18nReady) mountDashboard();
-  else showI18nRecovery();
-}).catch(showI18nRecovery);
+  if (i18nReady) mountDashboard(root);
+  else showStartupFailure();
+}).catch(showStartupFailure);

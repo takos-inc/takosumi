@@ -105,6 +105,13 @@ export default defineConfig(({ isSsrBuild }) => ({
             includeDependenciesRecursively: false,
             groups: [
               {
+                // Merge the entry's static imports into one startup request.
+                // Route modules and dictionaries remain dynamic imports.
+                name: "startup",
+                test: /\/dashboard\/src\/index\.tsx$/,
+                includeDependenciesRecursively: true,
+              },
+              {
                 name: "controls",
                 test: /\/(?:node_modules\/lucide-solid\/|src\/components\/ui\/)/,
                 minShareCount: 3,
