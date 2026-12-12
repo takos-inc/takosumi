@@ -1,3 +1,5 @@
+import { ja as jaMessages } from "../../../../../../dashboard/src/i18n/ja.ts";
+import { en as enMessages } from "../../../../../../dashboard/src/i18n/en.ts";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -167,7 +169,7 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
   test("StoreBrowser and InstallView gate in_development listings while keeping source link", () => {
     const storeBrowser = readDashboard("views/store/StoreBrowser.tsx");
     const storeBrowserCss = readDashboard("views/store/StoreBrowser.css");
-    const installView = readDashboard("views/new/InstallView.tsx");
+    const installView = readDashboard("views/new/AppInstallPage.tsx");
     expect(storeBrowser).toContain('listing.badges?.includes("in_development")');
     expect(storeBrowser).toContain('inDevelopment: { ja: "開発中", en: "In development" }');
     expect(storeBrowser).toContain('data-testid="tcs-in-development"');
@@ -186,8 +188,8 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     const appList = readDashboard("views/apps/AppListView.tsx");
     const installView = readDashboard("views/new/InstallView.tsx");
     const legalView = readDashboard("views/legal/LegalView.tsx");
-    const ja = readDashboard("i18n/ja.ts");
-    const en = readDashboard("i18n/en.ts");
+    const ja = Object.values(jaMessages).join("\n");
+    const en = Object.values(enMessages).join("\n");
 
     expect(returnCtx).not.toContain("STANDALONE_EXAMPLE_INSTALL");
     expect(returnCtx).not.toContain("tako0614/takosumi");

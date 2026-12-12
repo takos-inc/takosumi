@@ -350,6 +350,22 @@ test("one account app read serves roles, providers, OAuth, and connection creati
   expect(calls.filter((call) => call.path.startsWith("/api/v1/apps"))).toHaveLength(3);
 });
 
+test("a small shell support probe does not truncate Home or read unrelated pages", async () => {
+  const probe = "/api/v1/apps?projection=home&limit=1";
+  const home = "/api/v1/apps?projection=home";
+  stub(path => Response.json({ projection: "home", apps: [], ...(path === probe ? { nextCursor: "more" } : {}) }));
+  expect(await appOwnershipAvailable(undefined, { probeOnly: true })).toBe(true);
+  expect(await appOwnershipAvailable()).toBe(true);
+  expect(calls.map(call => call.path)).toEqual([probe]);
+  expect((await listHomeAppsPage())?.nextCursor).toBeUndefined();
+  expect(calls.map(call => call.path)).toEqual([probe, home]);
+  resetAppOwnershipCache();
+  const loading = listHomeAppsPage();
+  expect(await appOwnershipAvailable(undefined, { probeOnly: true })).toBe(true);
+  await loading;
+  expect(calls.map(call => call.path)).toEqual([probe, home, home]);
+});
+
 test("aborting one app reader leaves the shared capability request available to other views", async () => {
   let finish!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => { finish = resolve; });

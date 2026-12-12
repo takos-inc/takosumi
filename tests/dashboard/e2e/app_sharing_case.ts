@@ -349,6 +349,8 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
         await page.goto("/", { waitUntil: "domcontentloaded" });
         await transferRead;
         await expect(firstTile).toBeInViewport();
+        const add = page.getByRole("link", { name: "アプリを探す", exact: true });
+        await add.focus();
         tileTopBefore = await firstTile.evaluate((element) => element.getBoundingClientRect().top);
         await expect(accept).toHaveCount(0);
       } finally {
@@ -357,6 +359,8 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       await expect(page.locator('input[name="ownership-transfer-id"]')).toHaveCount(0);
       const transferLink = page.getByRole("link", { name: "譲渡を確認", exact: true });
       await expect(transferLink).toBeInViewport();
+      await expect(page.getByRole("link", { name: "アプリを探す", exact: true })).toBeFocused();
+      await expect(page.getByRole("searchbox")).toBeInViewport();
       expect(await firstTile.evaluate((element) => element.getBoundingClientRect().top)).toBe(tileTopBefore);
       await transferLink.press("Enter");
       await expect(page.getByRole("region").filter({ has: accept })).toBeFocused();

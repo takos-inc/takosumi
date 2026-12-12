@@ -12,7 +12,8 @@ import { t } from "../../../../i18n/index.ts";
 export default function WorkspaceSwitcher() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [legacy] = createResource(async () => !await appOwnershipAvailable());
+  const browsesApps = location.pathname === "/" || /^\/new\/?$/iu.test(location.pathname);
+  const [legacy] = createResource(async () => !await appOwnershipAvailable(undefined, { probeOnly: !browsesApps }));
   const [workspaces, { refetch }] = createResource(
     () => !legacy.error && legacy() === true,
     () => listWorkspacesCached({ selectedWorkspaceId: currentWorkspaceId() || undefined }),

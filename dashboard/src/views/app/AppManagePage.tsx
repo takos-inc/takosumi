@@ -147,17 +147,9 @@ import { currentOpenPlatform, rememberedOpenChoice } from "../../lib/open-choice
 import { phoneClient } from "../../lib/open-routing.ts";
 import AppAttentionSection from "./AppAttentionSection.tsx";
 import { attentionBannerRendersPrimaryAction } from "./app-attention-problems.ts";
-import AppPhoneSection from "./AppPhoneSection.tsx";
-import AppVersionSection from "./AppVersionSection.tsx";
-import AppReAdoptionInputs from "./AppReAdoptionInputs.tsx";
 import { reAdoptionRevisionFromApp, reAdoptionRevisionFromError } from "../../lib/re-adoption-inputs.ts";
-import AppCreatedSection from "./AppCreatedSection.tsx";
-import AppHistorySection from "./AppHistorySection.tsx";
 import { forgetAppHistory, historyReturnKey, historyReturnOlder, readAppHistoryReturn, rememberAppHistory } from "./app-history-return.ts";
-import AppLinkedSection from "./AppLinkedSection.tsx";
-import AppSharingSection from "./AppSharingSection.tsx";
 import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx";
-import AppUninstallFlow from "./AppUninstallFlow.tsx";
 import { appPrimaryAllowed, isAppRemovalRun, resolveAppRole } from "../../lib/app-access.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import RunPolicyReasons from "./RunPolicyReasons.tsx";
@@ -165,6 +157,27 @@ import { nativeHomeShortcutHref } from "../../lib/app-launch.ts";
 
 const AppSettingsSection = lazy(() => import("./AppSettingsSection.tsx"));
 const InstallExecution = lazy(() => import("../new/InstallExecution.tsx"));
+const AppVersionSection = lazy(() => import("./AppVersionSection.tsx"));
+const AppReAdoptionInputs = lazy(() => import("./AppReAdoptionInputs.tsx"));
+const AppCreatedSection = lazy(() => import("./AppCreatedSection.tsx"));
+const AppHistorySection = lazy(() => import("./AppHistorySection.tsx"));
+const AppLinkedSection = lazy(() => import("./AppLinkedSection.tsx"));
+const AppPhoneSection = lazy(() => import("./AppPhoneSection.tsx"));
+const AppSharingSection = lazy(() => import("./AppSharingSection.tsx"));
+const AppUninstallFlow = lazy(() => import("./AppUninstallFlow.tsx"));
+
+// The overview needs none of these modules. Preload only the selected pane so
+// direct fragment navigation can focus its real heading after the chunk mounts.
+const appPanePreloads: Partial<Record<AppPageSection, () => Promise<unknown>>> = {
+  version: () => AppVersionSection.preload(),
+  settings: () => AppSettingsSection.preload(),
+  connections: () => AppSettingsSection.preload(),
+  created: () => AppCreatedSection.preload(),
+  history: () => AppHistorySection.preload(),
+  links: () => AppLinkedSection.preload(),
+  phone: () => AppPhoneSection.preload(),
+  sharing: () => AppSharingSection.preload(),
+};
 
 /** Runs read per history page (the server accepts at most 100). */
 export const APP_HISTORY_PAGE_SIZE = 20;
@@ -447,7 +460,7 @@ export default function AppManagePage(props: AppManageProps): JSX.Element {
         )}
       </Match>
       <Match when={!contextLatest() || !app()}>
-        <div class="ap-page">
+        <div class="ap-page" data-app-initial-load>
           <Skeleton variant="block" />
         </div>
       </Match>
@@ -494,6 +507,33 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
   const settingsVisited = () => sectionVisited("settings", "connections");
   const settingsPane = () => activeSection() === "connections" ? "connections" : "settings";
   const resourcesVisited = () => sectionVisited("created");
+  const sectionLoading = (section?: AppPageSection) => (
+    <p
+      class="ap-muted"
+      role="status"
+      data-app-loading={section}
+      hidden={section ? activeSection() !== section : undefined}
+    >
+      {t("common.loading")}
+    </p>
+  );
+  const [activePaneReady] = createResource(
+    () => {
+      const section = activeSection();
+      return section && appPanePreloads[section] ? section : null;
+    },
+    async (section) => {
+      await appPanePreloads[section]!();
+      return section;
+    },
+  );
+  const focusPaneReady = () => {
+    const section = activeSection();
+    // Settings and connections have a synchronous AppSection heading outside
+    // the lazy form, so their focus must not wait for the form chunk.
+    return !section || section === "settings" || section === "connections" ||
+      !appPanePreloads[section] || activePaneReady() === section;
+  };
   const [previousVersionsOpen, setPreviousVersionsOpen] = createSignal(false);
   const [shownVersionIds, setShownVersionIds] = createSignal<readonly string[]>([]);
   const versionHistoryNeeded = () => sectionVisited("history") || previousVersionsOpen();
@@ -520,7 +560,10 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
 
   const capsule = () => contextLatest()?.capsule;
   const authorityGuard = () => contextLatest()?.authorityGuard;
-  const workspaceId = () => capsule()?.workspaceId;
+  // The context and app arrive independently during a readback. A fresh
+  // Capsule object in the same Workspace is not an ownership change. Retiring
+  // the legacy role here would cancel the paired app read just as it arrives.
+  const workspaceId = createMemo(() => capsule()?.workspaceId);
   const roleView = createMemo(() => {
     const view = app();
     const workspace = workspaceId();
@@ -936,8 +979,9 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
   createEffect(on([
     activeSection,
     () => Boolean(capsule() && app()),
-  ], ([section, ready], previous) => {
-    if (!ready || (!section && !previous?.[0])) return;
+    focusPaneReady,
+  ], ([section, ready, codeReady], previous) => {
+    if (!ready || !codeReady || (!section && !previous?.[0])) return;
     let restoreFrame = 0;
     const frame = requestAnimationFrame(() => {
       if (section) {
@@ -1497,6 +1541,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
               </>
             }
           >
+            <Suspense fallback={sectionLoading()}>
             <AppUninstallFlow
               planRunId={active().planRunId}
               {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
@@ -1512,6 +1557,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                 refreshAfterReview();
               }}
             />
+            </Suspense>
           </Show>
         </div>
       )}
@@ -2876,6 +2922,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
               </Show>
               {reservedRemovalControl(submittedRemovalReceipt)}
               <Show when={managed() && sectionVisited("version")}>
+                <Suspense fallback={sectionLoading("version")}>
                 <AppVersionSection
                   version={view().version}
                   versionIncomplete={appViewIncomplete(view(), "version")}
@@ -2907,18 +2954,19 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                   }}
                   targetInputs={
                     <Show when={reAdoptionTargetId()}>
-                      {target => <AppReAdoptionInputs
+                      {target => <Suspense fallback={sectionLoading("version")}><AppReAdoptionInputs
                         capsuleId={capsuleId()}
                         revisionPlanId={target()}
                         principalId={props.principalId}
                         busy={reviewBusy() || versionChangeBusy(view())}
                         onReview={create => startReview("version", "update", create, { restartable: false })}
                         onChanged={() => void Promise.allSettled([refetchContext(), refetchApp()])}
-                      />}
+                      /></Suspense>}
                     </Show>
                   }
                   review={reviewPanel("version")}
                 />
+                </Suspense>
               </Show>
               <Show when={managed() && settingsVisited()}>
                 <AppSection
@@ -2972,10 +3020,13 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
               </Show>
               <Show when={managed() && sectionVisited("links") &&
                 JSON.stringify([capsuleId(), props.accountId, props.principalId])} keyed>
+                <Suspense fallback={sectionLoading("links")}>
                 <AppLinkedSection app={view()} active={activeSection() === "links"} isAppCurrent={ownsPage}
                   onChanged={async (scope) => { await refetchApp({ ...scope, cache: "no-store" }); }} />
+                </Suspense>
               </Show>
               <Show when={managed() && resourcesVisited()}>
+                <Suspense fallback={sectionLoading("created")}>
                 <AppCreatedSection
                   inventory={inventoryValue()}
                   inventoryLoading={inventory.loading}
@@ -2988,6 +3039,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                   usageFailed={Boolean(usage.error)}
                   hosted={settledValue(hosted) ?? []}
                 />
+                </Suspense>
               </Show>
 
               {/* Wherever Open is offered, the same screen can go to a phone,
@@ -2995,6 +3047,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
               <Show when={sectionVisited("phone") && (view().primaryAction === "open" || secondaryScreens(view()))
                 ? chooserScreen() : undefined}>
                 {(screen) => (
+                  <Suspense fallback={sectionLoading("phone")}>
                   <AppPhoneSection
                     url={screen().url}
                     appName={displayName()}
@@ -3003,10 +3056,12 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                     clients={screen().clients}
                     missing={missingScreenId !== undefined && missingScreenId === screen().interfaceId}
                   />
+                  </Suspense>
                 )}
               </Show>
 
               <Show when={sectionVisited("history")}>
+              <Suspense fallback={sectionLoading("history")}>
               <AppHistorySection
                 events={historyRows.events}
                 loading={historyFirst.loading && !historyFirstValue()}
@@ -3019,9 +3074,11 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                 onMore={() => void loadMoreHistory()}
                 onOpenRun={openHistoryRun}
               />
+              </Suspense>
               </Show>
 
               <Show when={sectionVisited("sharing") && !destroyed()}>
+              <Suspense fallback={sectionLoading("sharing")}>
               <AppSharingSection
                 capsuleId={capsuleId()}
                 routeIsCurrent={props.routeIsCurrent}
@@ -3031,6 +3088,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                 onChanged={refreshAll}
                 onAvailability={setSharingAvailable}
               />
+              </Suspense>
               </Show>
               <Show
                 when={

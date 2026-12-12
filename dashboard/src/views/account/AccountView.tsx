@@ -2,16 +2,19 @@
 import "../../styles/wave-b.css";
 import "../../styles/wave-c.css";
 import "../../styles/account-views.css";
-import { createEffect, For, Match, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
 import { A, Navigate, useBeforeLeave, useIsRouting, useParams } from "@solidjs/router";
 import { ArrowLeft, Bell, ChevronRight, KeyRound, Receipt } from "lucide-solid";
 import Page from "./components/auth/Page.tsx";
 import type { SessionRecord } from "./lib/session.ts";
 import ProfileSection from "./sections/ProfileSection.tsx";
-import TakosumiApiKeysCard from "./components/TakosumiApiKeysCard.tsx";
-import NotificationDevicesCard from "./components/NotificationDevicesCard.tsx";
-import BillingTab from "../workspace/tabs/BillingTab.tsx";
 import { type MessageKey, setDocumentTitle, t } from "../../i18n/index.ts";
+
+// Keep settings for keys, devices and billing out of a profile visit. The
+// shell's existing Suspense boundary keeps the previous view while navigating.
+const TakosumiApiKeysCard = lazy(() => import("./components/TakosumiApiKeysCard.tsx"));
+const NotificationDevicesCard = lazy(() => import("./components/NotificationDevicesCard.tsx"));
+const BillingTab = lazy(() => import("../workspace/tabs/BillingTab.tsx"));
 
 export type AccountSection = "me" | "usage" | "cli" | "devices";
 

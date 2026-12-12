@@ -1,5 +1,5 @@
 import { createEffect, onCleanup, Show } from "solid-js";
-import { Icons } from "../lib/Icons.tsx";
+import { AlertTriangle } from "lucide-solid";
 import { t } from "../i18n/index.ts";
 import {
   useConfirmDialogActions,
@@ -61,7 +61,7 @@ export function ConfirmDialogRenderer() {
             class="tg-confirm-icon"
             classList={{ danger: Boolean(state().danger) }}
           >
-            <Icons.AlertTriangle
+            <AlertTriangle
               style={{ width: "1.25rem", height: "1.25rem" }}
               aria-hidden="true"
             />

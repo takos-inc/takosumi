@@ -127,22 +127,25 @@ describe("dashboard shell navigation layout", () => {
     );
   });
 
-  test("top bar keeps the bell and profile without a workspace selector", () => {
+  test("top bar keeps one quiet menu trigger beside the workspace selector", () => {
     expect(topBarSource).not.toContain('href="/new"');
-    expect(topBarSource).toContain('href="/notifications"');
-    expect(topBarSource).toContain('aria-current={loc.pathname === "/notifications" ? "page" : undefined}');
-    expect(topBarSource).toContain('<Bell size={18} aria-hidden="true" />');
+    expect(topBarSource).not.toContain('href="/notifications"');
+    expect(topBarSource).not.toContain("refreshNotificationFeed");
+    expect(topBarSource).not.toContain("refreshWorkspaceNotificationFeed");
     expect(topBarSource).toContain("<UserMenu />");
     expect(topBarSource).toContain("WorkspaceSwitcher");
-    expect(shellCssSource).toContain('.topbar-icon-btn[aria-current="page"]');
+    expect(userMenuSource).toContain('t("shell.menu")');
+    expect(userMenuSource).toContain('href="/notifications"');
+    expect(userMenuSource).not.toContain("topbar-avatar");
+    expect(shellCssSource).toContain("overflow-y: auto");
     const switcher = read("views/account/components/shell/WorkspaceSwitcher.tsx");
-    expect(switcher).toContain("!await appOwnershipAvailable()");
+    expect(switcher).toContain("!await appOwnershipAvailable(undefined, { probeOnly: !browsesApps })");
     expect(switcher).toContain("legacy() === true");
     expect(sidebarSource).not.toContain("WorkspaceSwitcher");
     expect(topBarSource).not.toContain("Wordmark");
   });
 
-  test("the profile menu matches the nav: account, docs, display, sign-out last", () => {
+  test("the menu matches the nav: notifications, account, docs, display, sign-out last", () => {
     expect(userMenuSource).toContain('href="/account"');
     expect(userMenuSource).not.toContain('href="/runs"');
     expect(userMenuSource).not.toContain('href="/settings');

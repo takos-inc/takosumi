@@ -55,9 +55,7 @@ export default function AuthGuard(props: Props) {
   // re-probing /session/me and flashing a full-screen spinner every time.
   // App-owned screens need only the session. Legacy Workspace screens fetch
   // their own list without making it a prerequisite for signing in.
-  const cached = readSessionState(initialSessionOptions, {
-    returningHome: props.insideMain === true && loc.pathname === "/",
-  });
+  const cached = readSessionState(initialSessionOptions);
   const [session, setSession] = createSignal<SessionRecord | null>(
     cached.kind === "authenticated" ? cached.session : null,
   );

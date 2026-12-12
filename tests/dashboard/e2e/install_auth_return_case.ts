@@ -8,6 +8,19 @@ import { parseInstallPrefill } from "../../../dashboard/src/lib/install-link.ts"
 
 /** The existing built SPA must reach the server-owned login route as a document. */
 export function registerInstallAuthReturnCase(mode: DashboardE2EMode): void {
+  test("anonymous discovery works while app and account reads stay private", async ({ context }) => {
+    test.skip(mode !== "portable", "This test checks only the local portable server.");
+    await context.clearCookies();
+    const origin = resolvePortableOrigin();
+    for (const path of ["/.well-known/takosumi?include=capabilities", "/api/v1/capabilities"]) {
+      const result = await context.request.get(origin + path);
+      expect(result.status()).toBe(200);
+      expect(await result.json()).toMatchObject({ apiVersion: "takosumi.dev/v1alpha1" });
+    }
+    for (const path of ["/api/v1/account/session/me", "/api/v1/dashboard/bootstrap", "/api/v1/apps"]) {
+      expect((await context.request.get(origin + path)).status()).toBe(401);
+    }
+  });
   test("installed app sign-in reaches the server with its complete local return", async ({ page, context }) => {
     test.skip(mode !== "portable", "This test supplies only local portable authentication responses.");
     const origin = resolvePortableOrigin();

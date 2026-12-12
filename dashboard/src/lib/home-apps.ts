@@ -213,28 +213,42 @@ export function createHomeLibrary(initialQuery = "") {
   };
   const cursor = () => firstPage()?.requestedQuery !== serverQuery() || term() !== serverQuery()
     ? undefined : extra() ? extra()?.nextCursor : firstPage()?.nextCursor;
+  const pageCount = () => 1 + (extra()?.pages.length ?? 0);
+  // Pages are immutable. Appending a page should not sort all prior pages.
+  const sortedPages = createMemo(() => {
+    const language = locale();
+    const sorted = new WeakMap<readonly HomeApp[], readonly HomeApp[]>();
+    return (page: readonly HomeApp[]) => {
+      const existing = sorted.get(page);
+      if (existing) return existing;
+      const rows = sortHomeApps(page, homeAppName, language);
+      sorted.set(page, rows);
+      return rows;
+    };
+  });
   const apps = createMemo(() => {
     const byId = new Map<string, HomeApp>();
     // Keep earlier pages in place when the server returns more apps.
     for (const batch of [firstPage()?.apps ?? [], ...(extra()?.pages ?? [])]) {
-      for (const app of sortHomeApps(batch, homeAppName, locale())) {
+      for (const app of sortedPages()(batch)) {
         if (!byId.has(app.id)) byId.set(app.id, app);
       }
     }
     return [...byId.values()];
   });
   const names = createMemo(() => new Map(apps().map((app) => [app.id, homeAppName(app)])));
-  const searchable = createMemo(() => apps().map((app) => ({
-    app,
-    keys: [app.name, ...(typeof app.displayName === "string" ? [app.displayName] : Object.values(app.displayName ?? {})),
-      app.role === "member" ? app.ownerDisplayName ?? "" : ""].map((part) => part.toLowerCase()),
-  })));
   const matches = createMemo(() => {
     const search = term();
-    if (firstPage()?.appliedQuery === search) return apps();
-    return search
-      ? searchable().filter(({ keys }) => keys.some((part) => part.includes(search))).map(({ app }) => app)
-      : apps();
+    if (!search || firstPage()?.appliedQuery === search) return apps();
+    // Only a local preview or a legacy server needs client-side matching.
+    const contains = (part?: string) => part?.toLowerCase().includes(search);
+    return apps().filter((app) =>
+      contains(app.name) ||
+      (typeof app.displayName === "string"
+        ? contains(app.displayName)
+        : Object.values(app.displayName ?? {}).some(contains)) ||
+      (app.role === "member" && contains(app.ownerDisplayName)),
+    );
   });
 
   function loadNext(): Promise<boolean> {
@@ -328,6 +342,6 @@ export function createHomeLibrary(initialQuery = "") {
     setRetryScreens((n) => n + 1);
   }
 
-  return { home, firstPage, cursor, apps, names, query, setQuery, term, matches,
+  return { home, firstPage, cursor, pageCount, apps, names, query, setQuery, term, matches,
     searchComplete, searching, setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext };
 }

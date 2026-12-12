@@ -1,5 +1,5 @@
 /* @refresh reload */
-import { lazy, onMount, untrack } from "solid-js";
+import { type Component, lazy, onMount, untrack } from "solid-js";
 import { render } from "solid-js/web";
 import {
   Navigate,
@@ -11,7 +11,7 @@ import {
 } from "@solidjs/router";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
 import { initializeTakosumiRuntimeCapabilities } from "./lib/runtime-capabilities.ts";
-import { initializeI18n, t } from "./i18n/index.ts";
+import { ensurePageMessages, initializeI18n, t } from "./i18n/index.ts";
 import { installHandoffTarget } from "./lib/app-handoff.ts";
 import { parseInstallPrefill } from "./lib/install-link.ts";
 import { resolveLegacyAppUrl } from "./lib/app-links.ts";
@@ -36,15 +36,24 @@ import "./styles/app-views.css";
 
 installStaleAssetReload();
 
+// Home and Store browsing share a small entry dictionary. Other routes
+// load their copy alongside their code, before rendering the destination.
+function page<T extends Component>(load: () => Promise<{ default: T }>) {
+  return lazy(async () => {
+    const [module] = await Promise.all([load(), ensurePageMessages()]);
+    return module;
+  });
+}
+
 // --- auth (public) ----------------------------------------------------------
-const SignInView = lazy(() => import("./views/auth/SignInView.tsx"));
-const SignInCallbackView = lazy(() =>
+const SignInView = page(() => import("./views/auth/SignInView.tsx"));
+const SignInCallbackView = page(() =>
   import("./views/auth/SignInView.tsx").then((m) => ({
     default: m.SignInCallbackView,
   })),
 );
-const LegalView = lazy(() => import("./views/legal/LegalView.tsx"));
-const NotFoundView = lazy(() => import("./views/NotFoundView.tsx"));
+const LegalView = page(() => import("./views/legal/LegalView.tsx"));
+const NotFoundView = page(() => import("./views/NotFoundView.tsx"));
 
 // --- Signed-in surface ---------------------------------------------------------
 // Every authenticated screen nests under ShellLayout (AuthGuard + AppShell) —
@@ -54,15 +63,15 @@ const ShellLayout = lazy(
   () => import("./views/account/components/shell/ShellLayout.tsx"),
 );
 const AppListView = lazy(() => import("./views/apps/AppListView.tsx"));
-const AppPage = lazy(() => import("./views/app/AppPage.tsx"));
+const AppPage = page(() => import("./views/app/AppPage.tsx"));
 const InstallView = lazy(() => import("./views/new/InstallView.tsx"));
-const RunView = lazy(() => import("./views/runs/RunView.tsx"));
-const RunGroupView = lazy(() => import("./views/runs/RunGroupView.tsx"));
-const NotificationsView = lazy(
+const RunView = page(() => import("./views/runs/RunView.tsx"));
+const RunGroupView = page(() => import("./views/runs/RunGroupView.tsx"));
+const NotificationsView = page(
   () => import("./views/notifications/NotificationsView.tsx"),
 );
-const ConnectionsView = lazy(() => import("./views/workspace/ConnectionsView.tsx"));
-const AccountView = lazy(() => import("./views/account/AccountView.tsx"));
+const ConnectionsView = page(() => import("./views/workspace/ConnectionsView.tsx"));
+const AccountView = page(() => import("./views/account/AccountView.tsx"));
 
 // --- redirects ---------------------------------------------------------------
 
@@ -360,21 +369,13 @@ function showI18nRecovery(): void {
   root.replaceChildren(main);
 }
 
-// Fetch the Home modules alongside discovery; the router still waits for the
-// server's capabilities, and the shell still checks the session before mounting
-// private content. Other entry routes do not pay for Home's code.
+// Fetch just the requested screen alongside discovery. The router still
+// waits for capabilities and a verified session before mounting private UI.
 const entryPath = window.location.pathname;
 // Only direct entries under ShellLayout can reuse the early session read.
 // Public auth pages and compatibility redirects keep their own startup flow.
 const signedInEntry = entryPath === "/" ||
   /^\/(?:new|connections|notifications|account(?:\/[^/]+)?|(?:apps|runs|run-groups)\/[^/]+)\/?$/iu.test(entryPath);
-if (signedInEntry) {
-  void ShellLayout.preload().catch(() => {});
-}
-if (entryPath === "/") {
-  void AppListView.preload().catch(() => {});
-}
-
 const runtimeReady = initializeTakosumiRuntimeCapabilities();
 if (signedInEntry) {
   // Select the session route from discovery, then check it alongside the
@@ -384,7 +385,25 @@ if (signedInEntry) {
       if (capabilities && window.location.pathname === entryPath) session.preloadInitialSession();
     })
     .catch(() => {});
+
+  // Queue the small session graph before the destination imports. A phone
+  // with few concurrent connections can start the one authenticated read
+  // without waiting for unrelated route assets.
+  void ShellLayout.preload().catch(() => {});
+  const entryScreen = {
+    "": AppListView,
+    new: InstallView,
+    connections: ConnectionsView,
+    notifications: NotificationsView,
+    account: AccountView,
+    apps: AppPage,
+    runs: RunView,
+    "run-groups": RunGroupView,
+  };
+  const section = entryPath.split("/")[1]?.toLowerCase() as keyof typeof entryScreen;
+  void entryScreen[section]?.preload().catch(() => {});
 }
+
 if (entryPath === "/new" && !window.location.search) {
   // The catalog is public. Give it a head start on the signed-in shell, and let
   // the mounted Store reuse its response before it reads account-specific state.

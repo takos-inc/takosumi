@@ -17,9 +17,8 @@ body {
   margin: 0;
   overflow-x: clip;
 }
-html {
-  scroll-behavior: smooth;
-}
+/* Route changes and Back restore a precise position. A global scroll
+   animation can finish after the destination has returned focus. */
 body {
   font-family: var(--tg-font-body);
   background: var(--tg-bg);
@@ -177,8 +176,5 @@ main {
   *::after {
     transition: none !important;
     animation: none !important;
-  }
-  html {
-    scroll-behavior: auto;
   }
 }

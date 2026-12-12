@@ -140,10 +140,11 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
     expect(src).toContain("readAcknowledgedAt()");
   });
 
-  test("TopBar bell badge reads live attention count while preserving PR #1433 steady shell layout", () => {
-    const src = read("views/account/components/shell/TopBar.tsx");
+  test("the account menu reads live attention count without adding a bell to the steady shell", () => {
+    const src = read("views/account/components/auth/UserMenu.tsx");
     expect(src).toContain("liveAttentionBadgeCount");
-    // Steady shell chrome: bell & profile remain in header without introducing workspace selectors or jitter.
+    const topBar = read("views/account/components/shell/TopBar.tsx");
+    expect(topBar).not.toContain('href="/notifications"');
     expect(src).toContain('href="/notifications"');
   });
 

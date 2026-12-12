@@ -32,7 +32,7 @@ export function registerHomeSearchCases(mode: string): void {
         const path = new URL(request.url()).pathname;
         if (path.startsWith("/api/v1/") && request.method() !== "GET") writes.push(path);
       });
-      await page.route(url => url.pathname === "/api/v1/apps" && !url.search, async route => {
+      await page.route(url => url.pathname === "/api/v1/apps" && url.search === "?projection=home", async route => {
         if (++reads === 1) return route.fulfill({ json: { apps: [app("initial", "Initial app")] } });
         entered.resolve();
         await release.ready;
@@ -168,6 +168,180 @@ export function registerHomeSearchCases(mode: string): void {
         await expect(home.locator(".av-search-empty")).toHaveCount(0);
         expect(queries).toEqual(["archive", "archive"]);
       } finally { held.release(); }
+    });
+
+    for (const oldFailsFirst of [false, true]) test(oldFailsFirst
+      ? "a route waits for the selected language when the previous dictionary fails first"
+      : "an in-flight route follows a language change even if the previous dictionary fails", async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.goto("/");
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      const held = heldResponse();
+      const started = Promise.withResolvers<void>();
+      const lateLanguage = /\/assets\/ja-[^/]+\.js$/u;
+      const english = heldResponse();
+      if (oldFailsFirst) await page.route(/\/assets\/en-[^/]+\.js$/u, async route => {
+        await english.ready;
+        await route.fallback();
+      });
+      const reloads: string[] = [];
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      page.on("request", request => {
+        if (request.isNavigationRequest()) reloads.push(new URL(request.url()).pathname);
+      });
+      await page.route(lateLanguage, async route => {
+        started.resolve();
+        await held.ready;
+        await route.abort();
+      });
+      try {
+        await page.locator('.mobile-tabs a[href="/account"]').click();
+        await started.promise;
+        await page.locator(".topbar-user").click();
+        await page.getByRole("button", { name: "English", exact: true }).click();
+        if (oldFailsFirst) {
+          await expect(page.locator(".user-menu-lang[aria-busy]")).toHaveAttribute("aria-busy", "true");
+        } else {
+          // The old request is still stalled. The loaded language can open Account immediately.
+          await expect(page.locator("main h1")).toHaveText("Account", { timeout: 3_000 });
+        }
+        const retired = page.waitForEvent("requestfailed", request => lateLanguage.test(request.url()));
+        held.release();
+        await retired;
+        if (oldFailsFirst) {
+          // Give the failed import a turn to settle before allowing the new language to finish.
+          await page.evaluate(() => new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+          english.release();
+        }
+        await expect(page.locator("html")).toHaveAttribute("lang", "en");
+        await expect(page.locator('select[name="language"]')).toHaveValue("en");
+        await expect(page.locator("main h1")).toHaveText("Account");
+        expect(reloads).toEqual([]);
+        expect(errors).toEqual([]);
+      } finally {
+        held.release();
+        english.release();
+      }
+    });
+
+    test("phone Home and Store only fetch the selected entry language until a full page opens", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 390, height: 844 });
+      const languages = { ja: new Set<string>(), en: new Set<string>() };
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (/^\/assets\/ja-[^/]+\.js$/u.test(path)) languages.ja.add(path);
+        if (/^\/assets\/en-[^/]+\.js$/u.test(path)) languages.en.add(path);
+      });
+      await page.goto("/");
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      const tabs = page.locator(".mobile-tabs");
+      await tabs.locator('a[href="/new"]').click();
+      await expect(page.locator(".iv-git-link")).toHaveText("Gitからインストール");
+      expect(languages.ja.size).toBe(1);
+      expect(languages.en.size).toBe(0);
+      await tabs.locator('a[href="/account"]').click();
+      await expect(page.locator("main h1")).toHaveText("アカウント");
+      const language = page.locator('select[name="language"]');
+      await expect(language).toHaveValue("ja");
+      expect(languages.ja.size).toBe(2);
+      expect(languages.en.size).toBe(0);
+      await language.selectOption("en");
+      await expect(page.locator("main h1")).toHaveText("Account");
+      await expect(page.locator("html")).toHaveAttribute("lang", "en");
+      await tabs.locator('a[href="/"]').click();
+      await expect(page.getByRole("searchbox", { name: "Search your apps" })).toBeVisible();
+      expect(languages.en.size).toBe(2);
+      expect(languages.ja.size).toBe(2);
+    });
+
+    test("composing Japanese text keeps the grid stable and submits only the confirmed search", async ({ page }) => {
+      const reads: string[] = [];
+      await page.clock.install();
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const q = new URL(route.request().url()).searchParams.get("q");
+        if (q) reads.push(q);
+        return route.fulfill({ json: {
+          projection: "home", apps: [app(q ? "match" : "initial", q || "Initial app")],
+          ...(q ? { appliedQuery: q } : {}),
+        } });
+      });
+      const home = await openHome(page);
+      const search = home.getByRole("searchbox");
+      await search.focus();
+      await search.evaluate((field: HTMLInputElement) => {
+        field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        field.value = "しゃ";
+        field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: true }));
+      });
+      await page.clock.fastForward(500);
+      await expect(search).toHaveValue("しゃ");
+      await expect(home.getByTestId("home-app")).toContainText("Initial app");
+      expect(reads).toEqual([]);
+      await search.evaluate((field: HTMLInputElement) => {
+        field.value = "写真";
+        field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "写真" }));
+        field.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      });
+      await page.clock.fastForward(250);
+      await expect(home.getByTestId("home-app")).toContainText("写真");
+      await expect(search).toBeFocused();
+      expect(reads).toEqual(["写真"]);
+      await search.press("Escape");
+      await expect(search).toHaveValue("");
+      await expect(home.getByTestId("home-app")).toContainText("Initial app");
+    });
+
+    test.describe("phone launcher", () => {
+      test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+      test("the right edge of an icon opens it and Back restores a tile on the second page", async ({ page }) => {
+        const targetId = "cap_repository_office";
+        const rows = Array.from({ length: 100 }, (_, i) =>
+          app(i === 99 ? targetId : "entry_" + i, "App " + String(i).padStart(3, "0")));
+        const reads: number[] = [];
+        const writes: string[] = [];
+        page.on("request", request => {
+          if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+        });
+        await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route => {
+          const offset = Number(new URL(route.request().url()).searchParams.get("cursor") || 0);
+          reads.push(offset);
+          return route.fulfill({ json: {
+            projection: "home", apps: rows.slice(offset, offset + 50),
+            ...(offset === 0 ? { nextCursor: "50" } : {}),
+          } });
+        });
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const grid = page.getByTestId("home-apps");
+        const tile = grid.locator('[data-capsule-id="cap_repository_office"] .av-tile');
+        await expect(grid.getByTestId("home-app").first()).toBeVisible();
+        const scrollToEnd = () => page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" }));
+        await scrollToEnd();
+        await expect.poll(() => reads.length).toBe(2);
+        await expect.poll(async () => {
+          await scrollToEnd();
+          return tile.count();
+        }).toBe(1);
+        await tile.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+        const top = await tile.evaluate(el => el.getBoundingClientRect().top);
+        const face = await tile.locator(".av-tile-face").boundingBox();
+        if (!face) throw new Error("Missing app icon");
+        await page.touchscreen.tap(face.x + face.width - 3, face.y + 10);
+        await expect(page.getByTestId("app-management")).toBeVisible();
+        await expect(page).toHaveURL(/\/apps\/cap_repository_office$/u);
+        await page.goBack();
+        await expect(tile).toBeFocused();
+        await expect(tile).toBeInViewport({ ratio: 1 });
+        expect(Math.abs(await tile.evaluate(el => el.getBoundingClientRect().top) - top)).toBeLessThan(2);
+        expect(await grid.getByTestId("home-app").count()).toBeLessThan(50);
+        expect(reads).toEqual([0, 50]);
+        expect(writes).toEqual([]);
+      });
     });
 
     test("Home sends the strict projection selector for browse and applied-query search", async ({ page }) => {

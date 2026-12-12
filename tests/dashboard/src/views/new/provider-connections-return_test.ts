@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../../../../../");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 const sheet = read("dashboard/src/views/new/InstallSheet.tsx");
-const view = read("dashboard/src/views/new/InstallView.tsx");
+const view = read("dashboard/src/views/new/AppInstallPage.tsx");
 const controller = read("dashboard/src/views/new/use-install-attempt.ts");
 const connections = read(
   "dashboard/src/views/workspace/tabs/ConnectionsTab.tsx",

@@ -430,12 +430,26 @@
   margin-top: auto;
 }
 .tcs-page-list .tcs-card-actions {
+  display: grid;
   position: relative;
   z-index: 1;
   align-self: center;
   margin-top: 0;
   flex: none;
 }
+/* Reserve the localized Install width while checking existing apps. Otherwise
+   the category can jump to a new line on every card and displace Back focus. */
+.tcs-page-list .tcs-card-actions::before {
+  content: attr(data-action-label);
+  visibility: hidden;
+  border: 1px solid transparent;
+}
+.tcs-page-list .tcs-card-actions::before,
+.tcs-page-list .tcs-card-actions > * {
+  grid-area: 1 / 1;
+  justify-content: center;
+}
+.tcs-page-list .tcs-card-actions::before,
 .tcs-page-list .tcs-card-actions .tcs-btn {
   display: inline-flex;
   align-items: center;
@@ -941,6 +955,8 @@
 }
 
 @media (max-width: 720px) {
+  /* Match the desktop placeholder depth once the grid becomes one column. */
+  .tcs-page-list .tcs-card-skeleton:nth-child(n + 4) { display: none; }
   .tcs-page-list .tcs-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
@@ -965,6 +981,7 @@
     -webkit-line-clamp: 1;
     line-clamp: 1;
   }
+  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     width: auto;
     min-width: 78px;
@@ -1006,6 +1023,7 @@
   .tcs-page-list .tcs-app-mono {
     font-size: 1rem;
   }
+  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     min-width: 72px;
     padding-inline: 11px;
@@ -1021,6 +1039,7 @@
   .tcs-btn.tcs-sm,
   .tcs-active-chip,
   .tcs-select-label .tcs-sort,
+  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     min-height: 44px;
   }

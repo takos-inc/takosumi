@@ -8,7 +8,7 @@ import {
   type FeedEntry,
   isNotificationAcknowledged,
   liveAttentionBadgeCount,
-  primeHomeNotificationFeed,
+  refreshNotificationFeed,
   readAcknowledgedAt,
   refreshWorkspaceNotificationFeed,
   setNotificationSubject,
@@ -384,7 +384,7 @@ describe("Workspace-scoped TopBar notification feed", () => {
     expect(first).toEqual(second);
   });
 
-  test("syncLiveNeedsAttentionAppsCount(0) preserves legacy fallback when server omitted liveAttention, and updates normally once primed", () => {
+  test("syncLiveNeedsAttentionAppsCount(0) preserves legacy fallback when server omitted liveAttention, and updates normally once primed", async () => {
     clearNotificationFeeds();
     // Server returned no liveAttention (legacy / minimal mock) -> syncing 0 must NOT clobber fallback.
     expect(liveAttentionBadgeCount()).toBeUndefined();
@@ -399,9 +399,14 @@ describe("Workspace-scoped TopBar notification feed", () => {
 
     // Server-primed liveAttention updates cleanly to 0 while preserving pendingApprovals.
     clearNotificationFeeds();
-    primeHomeNotificationFeed([], {
-      liveAttention: { needsAttentionApps: 1, pendingApprovals: 1 },
-    });
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (!String(input).includes("includeNotifications=true")) return new Response(null, { status: 404 });
+      return Response.json({
+        notifications: [],
+        liveAttention: { needsAttentionApps: 1, pendingApprovals: 1 },
+      });
+    }) as typeof fetch;
+    await refreshNotificationFeed({ force: true });
     expect(liveAttentionBadgeCount()).toBe(2);
     syncLiveNeedsAttentionAppsCount(0);
     expect(liveAttentionBadgeCount()).toBe(1);

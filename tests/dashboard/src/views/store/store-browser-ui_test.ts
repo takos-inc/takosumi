@@ -15,10 +15,9 @@ const storeBrowserCss = readFileSync(
   "utf8",
 );
 // The store grid has exactly one host: the merged ストア/追加 page.
-const storeHostSource = readFileSync(
-  resolve(here, "../../../../../dashboard/src/views/new/InstallView.tsx"),
-  "utf8",
-);
+const storeHostSource = ["InstallView.tsx", "AppInstallPage.tsx"].map((file) =>
+  readFileSync(resolve(here, "../../../../../dashboard/src/views/new", file), "utf8")
+).join("\n");
 
 describe("StoreBrowser install UI", () => {
   test("the local STR table follows the product vocabulary the i18n guard enforces", () => {
@@ -235,6 +234,16 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("q: activeQuery");
     expect(storeBrowserSource).not.toContain("search the whole store");
     expect(storeBrowserSource).not.toContain("ストア全体を検索");
+  });
+
+  test("restores Store scroll with the focused listing after returning from details", () => {
+    // Browser cases exercise the actual relative position and reflow. This
+    // host contract keeps the selection scoped to the route's catalogue.
+    expect(storeBrowserSource).toContain("readonly focusTop?: number;");
+    expect(storeBrowserSource).toContain("focusListing: listingKey(listing)");
+    expect(storeBrowserSource).toContain("restoreListFocus(button, browse.focusTop, card ?? button)");
+    expect(storeBrowserSource).toContain("restoreListFocus(searchEl)");
+    expect(storeBrowserSource).toContain("onListInteraction(finishReturn)");
   });
 
   test("provides search clear button, Escape shortcut, active filter chip, and empty-result filter recovery", () => {

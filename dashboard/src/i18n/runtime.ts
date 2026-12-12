@@ -1,6 +1,7 @@
 /** Shared locale signal, translation, formatting, and persistence behavior. */
 import { batch, createSignal } from "solid-js";
 import type { ja as JaDictionary } from "./ja.ts";
+import type { jaHome } from "./home/ja.ts";
 import { dashboardProductName } from "../lib/runtime-capabilities.ts";
 
 export type Locale = "ja" | "en";
@@ -27,15 +28,17 @@ function detectLocale(): Locale {
 }
 
 const [locale, setLocaleSignal] = createSignal<Locale>(detectLocale());
-const [currentDictionary, setCurrentDictionary] = createSignal<Dictionary>();
+export type LauncherDictionary = Pick<Dictionary, keyof typeof jaHome>;
+const [currentDictionary, setCurrentDictionary] = createSignal<Partial<Dictionary>>();
 export { locale };
+export const [localeLoadState, setLocaleLoadState] = createSignal<"idle" | "loading" | "failed">("idle");
 
 if (typeof document !== "undefined") document.documentElement.lang = locale();
 
 /** Install a loaded dictionary and optionally save the visitor's preference. */
 export function applyLocale(
   next: Locale,
-  dictionary: Dictionary,
+  dictionary: Dictionary | LauncherDictionary,
   persist: boolean,
 ): void {
   batch(() => {

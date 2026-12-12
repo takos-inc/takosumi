@@ -45,7 +45,6 @@ import {
   getRunLogs,
   getSource,
   listCapsuleActivity,
-  listStateVersions,
   listProviderConnectionsWithSignal,
   listReleaseOwnedProviderConnectionsWithSignal,
   listPlanApplyRunsWithDeadline,
@@ -58,6 +57,7 @@ import {
   type RunLogs,
 } from "../../lib/control-api.ts";
 import { readRunCost, runCostDisplayState } from "../../lib/run-cost.ts";
+import { committedStateVersionIdForApply, readAppliedRunStateVersion } from "../../lib/applied-run-state-version.ts";
 import { isActionablePlanResource } from "../../lib/run-plan-resources.ts";
 import { readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import {
@@ -698,21 +698,6 @@ function Inner(props: { readonly session: SessionRecord }) {
         );
       },
     );
-  // Activity feeds post-apply readiness, so fetch it only for a succeeded
-  // apply/destroy-apply run, then poll only while release activation remains
-  // unsettled. Runtime launch URLs are read separately from Interface.
-  const [activity, { refetch: refetchActivity }] = createResource<
-    Awaited<ReturnType<typeof listCapsuleActivity>>, string
-  >(
-    () => {
-      const r = runLatest();
-      if (!r?.capsuleId) return null;
-      return isSucceededApplyRun(r) ? r.capsuleId : null;
-    },
-    (id, { refetching }) => listCapsuleActivity(id, 100, {
-      ...readOptions(), reuseRecentSharedAuthProbe: !refetching,
-    }),
-  );
   // The owning app, for the plain-language summary sentence + back link.
   const capsuleId = createMemo(() => runLatest()?.capsuleId ?? null);
   const completedAppActionId = () => isSucceededApplyRun(runLatest()) ? capsuleId() : undefined;
@@ -795,15 +780,19 @@ function Inner(props: { readonly session: SessionRecord }) {
     if (!id || !r || r.type !== "apply" || r.status !== "succeeded") {
       return undefined;
     }
-    return `${id}:${r.id}`;
+    return JSON.stringify([id, r.id, r.workspaceId, r.environment, committedStateVersionIdForApply(r)]);
   });
   const [stateVersions, { refetch: refetchStateVersions }] = createResource<
-    Awaited<ReturnType<typeof listStateVersions>>, string
+    Awaited<ReturnType<typeof readAppliedRunStateVersion>>, string
   >(
     appliedRunStateVersionKey,
     async (key, { refetching }) => {
-      const [id] = key.split(":");
-      return await listStateVersions(id, { ...readOptions(), reuseRecentSharedAuthProbe: !refetching });
+      const [capsuleId, runId, workspaceId, environment, stateVersionId] = JSON.parse(key) as
+        [string, string, string, string | null, string | null];
+      return await readAppliedRunStateVersion({
+        capsuleId, runId, workspaceId, environment: environment ?? undefined,
+        stateVersionId: stateVersionId ?? undefined,
+      }, undefined, { ...readOptions(), reuseRecentSharedAuthProbe: !refetching });
     },
   );
   const completedRunStateVersion = createMemo(() => {
@@ -812,10 +801,32 @@ function Inner(props: { readonly session: SessionRecord }) {
       return undefined;
     }
     // Use a settled read; Solid can retain the previous value while reloading.
-    return readyOrUndefined(stateVersions)?.find((row) =>
-      row.createdByRunId === r.id && row.capsuleId === r.capsuleId && row.workspaceId === r.workspaceId,
-    );
+    const version = readyOrUndefined(stateVersions);
+    return version?.createdByRunId === r.id && version.capsuleId === r.capsuleId &&
+      version.workspaceId === r.workspaceId &&
+      (r.environment === undefined || version.environment === r.environment) &&
+      (committedStateVersionIdForApply(r) === undefined ||
+        version.id === committedStateVersionIdForApply(r)) ? version : undefined;
   });
+  // Activity is useful only after this Run's StateVersion is visible. Starting
+  // it then also prevents an older Activity read from authorizing a late version.
+  const [activity, { refetch: refetchActivity }] = createResource<
+    Awaited<ReturnType<typeof listCapsuleActivity>>, string
+  >(
+    () => {
+      const r = runLatest();
+      const version = completedRunStateVersion();
+      return version && r?.type === "apply" && r.status === "succeeded" &&
+        r.capsuleId === version.capsuleId
+        ? JSON.stringify([r.capsuleId, r.id, version.id]) : null;
+    },
+    (key, { refetching }) => {
+      const [id] = JSON.parse(key) as [string, string, string];
+      return listCapsuleActivity(id, 100, {
+        ...readOptions(), reuseRecentSharedAuthProbe: !refetching,
+      });
+    },
+  );
   const completedRunReadiness = createMemo((): StateVersionReadiness | "historical" => {
     const r = runLatest();
     if (!r || r.type !== "apply" || r.status !== "succeeded") {
@@ -927,7 +938,9 @@ function Inner(props: { readonly session: SessionRecord }) {
     if (readiness === "ready" || readiness === "activation_failed" || readiness === "historical") return;
     const timer = setTimeout(() => {
       void Promise.all([
-        capsule.loading ? undefined : refetchCapsule(), refetchStateVersions(), refetchActivity(),
+        capsule.loading ? undefined : refetchCapsule(),
+        stateVersions.loading || completedRunStateVersion() ? undefined : refetchStateVersions(),
+        activity.loading || !completedRunStateVersion() ? undefined : refetchActivity(),
       ]);
     }, RELEASE_ACTIVATION_POLL_MS);
     onCleanup(() => clearTimeout(timer));

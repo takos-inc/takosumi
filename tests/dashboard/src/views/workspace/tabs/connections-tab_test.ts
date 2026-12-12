@@ -235,4 +235,34 @@ describe("接続 shows which apps use each connection", () => {
     expect(connectionsView).toContain('t("conn.add.open")');
     expect(connectionsView).toContain("hideInlineAddButton");
   });
+
+  test("failed provider usage reads can be retried from the open connection detail", () => {
+    expect(source).toContain('status: "loading" | "error"');
+    expect(source).toContain('status: "error" },');
+    expect(source).toContain('<Show when={providerUsageReadState(connection())}>');
+    expect(source).toContain('role="alert"');
+    expect(source).toContain('onClick={(event) => refreshProviderUsageForConnection(connection(), event.currentTarget)}');
+    expect(source).toContain('t("common.retry")');
+    expect(source).toContain('aria-disabled={readState().status === "loading"}');
+    // Auto-read and disclosure-open reads share the same in-flight request;
+    // only the explicit retry bypasses the per-revision attempt cache.
+    expect(source).toContain('providerUsageReadState(connection)?.status === "loading"');
+    expect(source).toContain('if (!retryButton && fetchedUsageRevision.get(connection.id) === revision) return;');
+    expect(source).toContain('providerUsageRequestById.get(connection.id) === requestId');
+    expect(source).toContain('current.id === connection.id && providerUsageRevision(current) === revision');
+    // The retry button stays mounted and keeps its Retry label during loading;
+    // the adjacent status span is the only loading message, preserving focus.
+    const detailBody = source.slice(
+      source.indexOf('<div class="conn-detail-body">'),
+      source.indexOf('<Show when={connection().scope === "operator"', source.indexOf('<div class="conn-detail-body">')),
+    );
+    expect(detailBody.match(/t\("common.loading"\)/gu)).toHaveLength(1);
+    expect(detailBody).toContain('{t("conn.usage.retry")}');
+  });
+
+  test("provider usage is read at startup because closed rows show its inline summary", () => {
+    expect(source).toContain('const eligible = rows.filter(');
+    expect(source).toContain('refreshProviderUsageForConnection(row);');
+    expect(source).toContain('connectionUsageInlineSummary(providerUsageById()[id])');
+  });
 });

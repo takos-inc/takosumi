@@ -53,9 +53,18 @@ async function fixture(page: Page, apps: readonly InstalledAppSummary[], complet
     if (reply) return route.fulfill({ status: reply.status, json: reply.json });
     return route.fallback();
   });
-  await page.route("https://store.example.test/tcs/v2/listings**", (route) => route.fulfill({
-    json: new URL(route.request().url()).pathname === "/tcs/v2/listings" ? { items: [listing] } : listing,
-  }));
+  // Match nested paths explicitly. A trailing glob attached to "listings"
+  // misses the slash in a detail URL and lets the browser contact a fake host.
+  await page.route(url => url.origin === "https://store.example.test", (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const detail = "/tcs/v2/listings/" + listing.id;
+    if (path === "/tcs/v2/listings") return route.fulfill({ json: { items: [listing] } });
+    if (path === detail) return route.fulfill({ json: listing });
+    if (path === detail + "/reviews") return route.fulfill({ json: { items: [] } });
+    if (path === detail + "/events") return route.fulfill({ status: request.method() === "POST" ? 202 : 204 });
+    return route.fulfill({ status: 404, json: { error: "fixture_route_not_found" } });
+  });
   if (options.legacy) {
     await page.route((url) => url.pathname === "/api/v1/apps", (route) =>
       route.fulfill({ status: 404, json: { error: "route_not_found" } }));
@@ -182,6 +191,169 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(f.errors).toEqual([]);
     });
 
+    test("a partial recheck stops one-tap installation and Retry reveals the existing app", async ({ page }) => {
+      const f = await fixture(page, [app("cap_repository_office", "office-personal")]);
+      let reads = 0;
+      const checking = Promise.withResolvers<void>();
+      await page.route(isInstalledProjection, async route => {
+        const current = ++reads;
+        if (current > 2) return route.fallback();
+        if (current === 2) await checking.promise;
+        return route.fulfill({ json: {
+          projection: INSTALLED_APP_PROJECTION, installedApps: [], complete: current === 1,
+        } });
+      });
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      await card.getByRole("button", { name: "インストール: 共有オフィス" }).click();
+      try {
+        await expect.poll(() => reads).toBe(2);
+        await expect(page.getByTestId("install-starting-progress")).toBeVisible();
+        await expect(page.getByTestId("install-start")).toHaveCount(0);
+        expect(f.mutations).toEqual([]);
+      } finally { checking.resolve(); }
+      const start = page.getByTestId("install-start");
+      await expect(start.getByRole("alert")).toHaveText("インストール済みのアプリを確認できませんでした。");
+      await expect(start.locator('button[type="submit"]')).toBeDisabled();
+      await start.getByRole("button", { name: "再試行", exact: true }).click();
+      await expect(page.getByTestId("install-existing-apps")).toBeVisible();
+      await expect(start.getByRole("button", { name: "もう1つインストール", exact: true })).toBeEnabled();
+      expect(reads).toBe(3);
+      expect(f.mutations).toEqual([]);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("Store shares Home screens, crosses an empty page and stops at the installed app", async ({ page }) => {
+      const id = "cap_repository_office";
+      const f = await fixture(page, [app(id, "office-personal")]);
+      const requests: string[] = [];
+      await page.route(url => url.pathname === "/api/v1/apps" && !isInstalledProjection(url), async route => {
+        const url = new URL(route.request().url());
+        requests.push(url.search);
+        if (url.search === "?projection=home") {
+          return route.fulfill({ json: { projection: "home", apps: [], nextCursor: "second" } });
+        }
+        if (url.search === "?cursor=second&projection=home") {
+          return route.fulfill({ json: { projection: "home", apps: [{
+            capsuleId: id, name: "office-personal", role: "owner", applied: true, state: "installed",
+            screens: [{ interfaceId: "if_office_web", url: "https://office.example.test/", title: "共有オフィス" }],
+          }], nextCursor: "unrelated" } });
+        }
+        return route.fulfill({ status: 503, json: { error: "unexpected_list" } });
+      });
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      await expect(card.locator("a.tcs-open-btn")).toHaveAttribute("href", "https://office.example.test/");
+      await card.getByRole("heading").getByRole("button").click();
+      const installed = page.getByTestId("install-existing-apps");
+      await expect(installed.locator('a[href="https://office.example.test/"]').first()).toBeVisible();
+      await page.goBack();
+      await expect(card.locator("a.tcs-open-btn")).toHaveAttribute("href", "https://office.example.test/");
+      expect(requests).toEqual(["?projection=home", "?cursor=second&projection=home"]);
+      expect(f.mutations).toEqual([]);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("a changed launcher projection mid-page keeps Store on the app management route", async ({ page }) => {
+      const id = "cap_repository_office";
+      const f = await fixture(page, [app(id, "office-personal")]);
+      const requests: string[] = [];
+      await page.route(url => url.pathname === "/api/v1/apps" && !isInstalledProjection(url), route => {
+        const url = new URL(route.request().url());
+        requests.push(url.search);
+        if (!url.searchParams.has("cursor")) {
+          return route.fulfill({ json: { projection: "home", apps: [], nextCursor: "second" } });
+        }
+        return route.fulfill({ json: { apps: [{
+          capsuleId: id, role: "member", state: "installed",
+          screens: [{ interfaceId: "if_office_web", url: "https://mismatched.example.test/" }],
+        }] } });
+      });
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      await expect.poll(() => requests).toEqual(["?projection=home", "?cursor=second&projection=home"]);
+      await expect(card.locator("a.tcs-open-btn")).toHaveAttribute("href", "/apps/" + id);
+      await card.getByRole("heading").getByRole("button").click();
+      await expect(page.getByTestId("install-existing-apps")).toBeVisible();
+      await expect(page.locator('a[href^="https://mismatched.example.test/"]')).toHaveCount(0);
+      expect(requests).toHaveLength(2);
+      expect(f.mutations).toEqual([]);
+    });
+
+    test("Store Install starts once after the delayed app page chunk loads", async ({ page }) => {
+      const f = await fixture(page, []);
+      await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,
+        (route) => route.fulfill({ json: listing }));
+      const chunkRequested = Promise.withResolvers<void>();
+      const releaseChunk = Promise.withResolvers<void>();
+      let chunkReads = 0;
+      await page.route("**/assets/AppInstallPage-*.js", async (route) => {
+        chunkReads += 1;
+        chunkRequested.resolve();
+        await releaseChunk.promise;
+        await route.continue();
+      });
+
+      await page.goto("/new");
+      const install = page.getByRole("button", { name: "インストール: 共有オフィス", exact: true });
+      await expect(install).toBeVisible();
+      expect(chunkReads).toBe(0);
+      expect(f.mutations).toEqual([]);
+
+      await install.dblclick();
+      await chunkRequested.promise;
+      expect(f.mutations).toEqual([]);
+      releaseChunk.resolve();
+
+      await expect.poll(() => f.mutations.filter((entry) => entry === "POST /api/v1/install-plans").length).toBe(1);
+      await expect(page).toHaveURL((url) => url.searchParams.has("installPlan"));
+      expect(chunkReads).toBe(1);
+      expect(f.mutations.filter((entry) => entry === "POST /api/v1/install-plans")).toHaveLength(1);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("leaving before the delayed app page loads consumes the Store Install click", async ({ page }) => {
+      const f = await fixture(page, []);
+      await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,
+        (route) => route.fulfill({ json: listing }));
+      const chunkRequested = Promise.withResolvers<void>();
+      const releaseChunk = Promise.withResolvers<void>();
+      await page.route("**/assets/AppInstallPage-*.js", async (route) => {
+        chunkRequested.resolve();
+        await releaseChunk.promise;
+        // Back can cancel the original request; the forward navigation must
+        // still be able to load the same chunk without reviving its click.
+        await route.continue().catch(() => {});
+      });
+
+      await page.goto("/");
+      await page.getByRole("link", { name: "ストア", exact: true }).click();
+      await expect(page).toHaveURL(/\/new$/u);
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      await card.getByRole("button", { name: "インストール: 共有オフィス", exact: true }).click();
+      await chunkRequested.promise;
+      expect(f.mutations).toEqual([]);
+
+      // The pending page has its own entry. Back must return to this Store
+      // rather than skipping it or carrying the one-shot click into Forward.
+      try {
+        await expect(page).toHaveURL(/\/new\?/u);
+        await expect(page.getByTestId("pending-store-app")).toContainText("共有オフィス");
+        await page.goBack();
+        await expect(page).toHaveURL(/\/new$/u);
+        await expect(card).toBeVisible();
+        expect(f.mutations).toEqual([]);
+      } finally {
+        releaseChunk.resolve();
+      }
+      await page.goForward();
+      await expect(page).toHaveURL(/\/new\?/u);
+      await expect(page.getByTestId("install-start")).toBeVisible();
+      expect(new URL(page.url()).searchParams.has("installPlan")).toBe(false);
+      expect(f.mutations).toEqual([]);
+      expect(f.errors).toEqual([]);
+    });
+
     for (const detail of ["repointed", "removed"] as const) {
       test(`keeps the shared Git source and installed destination when Store detail is ${detail}`, async ({ page }) => {
         const h = await fixture(page, [app("cap_repository_office", "office-personal")]);
@@ -304,9 +476,10 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await page.setViewportSize({ width: 320, height: 720 });
       const h = await fixture(page, []);
       const preview = { ...listing, badges: ["in_development"] };
-      await page.route("https://store.example.test/tcs/v2/listings**", (route) => route.fulfill({
-        json: new URL(route.request().url()).pathname === "/tcs/v2/listings" ? { items: [preview] } : preview,
-      }));
+      await page.route(url => url.origin === "https://store.example.test" &&
+        ["/tcs/v2/listings", "/tcs/v2/listings/" + listing.id].includes(url.pathname), (route) => route.fulfill({
+          json: new URL(route.request().url()).pathname === "/tcs/v2/listings" ? { items: [preview] } : preview,
+        }));
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
       const title = card.getByRole("button", { name: "共有オフィス", exact: true });
@@ -634,7 +807,10 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
       await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
       await expect(page.getByText("インストール済みのアプリを確認できませんでした。", { exact: true })).toBeVisible();
-      await expect(page.getByRole("button", { name: "インストール", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "別のアプリとしてインストール", exact: true })).toBeEnabled();
+      await expect(page.getByText(hint, { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "再試行", exact: true })).toBeEnabled();
+      expect(h.mutations).toEqual([]);
       expect(h.errors).toEqual([]);
     });
 

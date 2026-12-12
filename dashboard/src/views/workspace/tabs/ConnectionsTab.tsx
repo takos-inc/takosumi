@@ -318,38 +318,96 @@ export default function ConnectionsTab(props: {
   const [providerUsageById, setProviderUsageById] = createSignal<
     Record<string, ConnectionUsageSummary | undefined>
   >({});
+  type ProviderUsageReadState = {
+    readonly revision: string;
+    readonly status: "loading" | "error";
+    readonly retrying?: boolean;
+  };
+  const [providerUsageReadStateById, setProviderUsageReadStateById] = createSignal<
+    Record<string, ProviderUsageReadState | undefined>
+  >({});
   const fetchedUsageRevision = new Map<string, string>();
+  const providerUsageRequestById = new Map<string, symbol>();
+  const providerUsageRevision = (connection: ProviderConnection) =>
+    JSON.stringify([connectionListWorkspaceId(), connection.updatedAt, connection.status]);
+  const providerUsageReadState = (connection: ProviderConnection) => {
+    const state = providerUsageReadStateById()[connection.id];
+    const revision = providerUsageRevision(connection);
+    return state?.revision === revision ? state : undefined;
+  };
   const refreshProviderUsageForConnection = (
     connection: ProviderConnection,
-    force = false,
+    retryButton?: HTMLButtonElement,
   ) => {
     if (props.embedded || connection.scope === "operator" || connection.status !== "verified") {
       return;
     }
-    const revision = `${connection.updatedAt}:${connection.status}`;
-    if (!force && fetchedUsageRevision.get(connection.id) === revision) return;
+    const revision = providerUsageRevision(connection);
+    if (providerUsageReadState(connection)?.status === "loading") return;
+    if (!retryButton && fetchedUsageRevision.get(connection.id) === revision) return;
     fetchedUsageRevision.set(connection.id, revision);
+    const workspaceId = connectionListWorkspaceId();
+    const requestId = Symbol(connection.id);
+    providerUsageRequestById.set(connection.id, requestId);
+    setProviderUsageById((prev) => ({ ...prev, [connection.id]: undefined }));
+    setProviderUsageReadStateById((prev) => ({
+      ...prev,
+      [connection.id]: { revision, status: "loading", retrying: Boolean(retryButton) },
+    }));
     const sessionIsCurrent = currentSessionCheck();
-    const isCurrent = () => !disposed && sessionIsCurrent();
+    const isCurrent = () => !disposed &&
+      sessionIsCurrent() &&
+      connectionListWorkspaceId() === workspaceId &&
+      providerUsageRequestById.get(connection.id) === requestId &&
+      providerConnectionRows().some((current) =>
+        current.id === connection.id && providerUsageRevision(current) === revision);
     void getConnectionUsage(connection.id, {
       signal: requests.signal,
       isCurrent,
     })
       .then((summary) => {
         if (!isCurrent()) return;
+        providerUsageRequestById.delete(connection.id);
+        // Move focus only if the retry control that will disappear still owns it.
+        if (retryButton && document.activeElement === retryButton) {
+          retryButton.closest("details")?.querySelector("summary")?.focus({ preventScroll: true });
+        }
         setProviderUsageById((prev) => ({ ...prev, [connection.id]: summary }));
+        setProviderUsageReadStateById((prev) => ({ ...prev, [connection.id]: undefined }));
       })
       .catch(() => {
         if (!isCurrent()) return;
-        // Fail-soft: connection list stays crisp even if a provider usage read fails.
+        providerUsageRequestById.delete(connection.id);
+        // Keep connection management available and offer retry in this detail row.
+        setProviderUsageReadStateById((prev) => ({
+          ...prev,
+          [connection.id]: { revision, status: "error" },
+        }));
       });
   };
   createEffect(() => {
     if (props.embedded) return;
     const rows = providerConnectionRows();
-    const activeIds = new Set(rows.map((row) => row.id));
+    const revisions = new Map(rows.map((row) => [row.id, providerUsageRevision(row)]));
+    const removedIds: string[] = [];
     for (const id of fetchedUsageRevision.keys()) {
-      if (!activeIds.has(id)) fetchedUsageRevision.delete(id);
+      if (revisions.get(id) !== fetchedUsageRevision.get(id)) {
+        removedIds.push(id);
+        fetchedUsageRevision.delete(id);
+        providerUsageRequestById.delete(id);
+      }
+    }
+    if (removedIds.length > 0) {
+      setProviderUsageById((prev) => {
+        const next = { ...prev };
+        for (const id of removedIds) delete next[id];
+        return next;
+      });
+      setProviderUsageReadStateById((prev) => {
+        const next = { ...prev };
+        for (const id of removedIds) delete next[id];
+        return next;
+      });
     }
     const eligible = rows.filter(
       (row) => row.scope !== "operator" && row.status === "verified",
@@ -959,6 +1017,33 @@ export default function ConnectionsTab(props: {
                     <div class="conn-detail-body">
                       <Show when={providerUsageById()[id]}>
                         {(summary) => <ConnectionUsageBlock usage={summary()} />}
+                      </Show>
+                      <Show when={providerUsageReadState(connection())}>
+                        {(readState) => (
+                          <div
+                            class="conn-apps"
+                            aria-busy={readState().status === "loading"}
+                          >
+                            <Show when={readState().status === "loading"}>
+                              <span class="muted" role="status">{t("common.loading")}</span>
+                            </Show>
+                            <Show when={readState().status === "error"}>
+                              <span class="muted" role="alert">{t("conn.usage.unavailable")}</span>
+                            </Show>
+                            <Show when={readState().status === "error" || readState().retrying}>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                type="button"
+                                icon={<RefreshCw size={14} />}
+                                aria-disabled={readState().status === "loading"}
+                                onClick={(event) => refreshProviderUsageForConnection(connection(), event.currentTarget)}
+                              >
+                                {t("conn.usage.retry")}
+                              </Button>
+                            </Show>
+                          </div>
+                        )}
                       </Show>
                       <Show when={connection().scope === "operator" || connection().expiresAt || method()}>
                         <div class="conn-card-meta">

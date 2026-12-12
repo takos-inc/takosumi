@@ -15,7 +15,7 @@ export default function ConnectionsView() {
   return (
     <Page title={t("nav.connections")}>
       {() => (
-        <div class="acct-page tg-settings-page">
+        <div class="acct-page tg-settings-page connections-page">
           <PageHeader
             title={t("nav.connections")}
             actions={

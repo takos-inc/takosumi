@@ -189,7 +189,11 @@ test("readInstallReadiness forwards one cancellation signal to both readers", as
       getStateVersion: async () => { throw new Error("run has no committed version ID"); },
       listStateVersions: async (_capsuleId, options) => {
         stateVersionsSignal = options?.signal;
-        return [];
+        return [{
+          id: "sv_1", workspaceId: "ws_1", capsuleId: "capsule_1",
+          environment: "production", generation: 1, createdByRunId: "run_apply_1",
+          createdAt: "2026-12-12T00:00:00.000Z",
+        }];
       },
       listCapsuleActivity: async (_capsuleId, _limit, options) => {
         activitySignal = options?.signal;
@@ -199,16 +203,42 @@ test("readInstallReadiness forwards one cancellation signal to both readers", as
     { signal: controller.signal },
   );
 
-  expect(readiness).toBe("settling");
+  expect(readiness).toBe("ready");
   expect(stateVersionsSignal).toBe(controller.signal);
   expect(activitySignal).toBe(controller.signal);
+});
+
+test("an aborted version read never starts Activity", async () => {
+  const controller = new AbortController();
+  let activityReads = 0;
+  await expect(readInstallReadiness(
+    JSON.stringify(["capsule_1", "run_apply_1"]),
+    {
+      getStateVersion: async () => { throw new Error("unexpected direct read"); },
+      listStateVersions: async () => {
+        controller.abort();
+        return [{
+          id: "sv_1", workspaceId: "ws_1", capsuleId: "capsule_1",
+          environment: "production", generation: 1, createdByRunId: "run_apply_1",
+          createdAt: "2026-12-12T00:00:00.000Z",
+        }];
+      },
+      listCapsuleActivity: async () => { activityReads += 1; return []; },
+    },
+    { attempts: 1, signal: controller.signal },
+  )).rejects.toMatchObject({ name: "AbortError" });
+  expect(activityReads).toBe(0);
 });
 
 test("install readiness with an exact committed version reads it without fetching history", async () => {
   const realFetch = globalThis.fetch;
   const requests: string[] = [];
   const key = JSON.stringify(["cap_shared", "apply_shared"]);
-  const version = { id: "sv_shared", capsuleId: "cap_shared", createdByRunId: "apply_shared" };
+  const version = {
+    id: "sv_shared", workspaceId: "ws_shared", capsuleId: "cap_shared",
+    environment: "production", generation: 1, createdByRunId: "apply_shared",
+  };
+  let versionVisible = true;
   let reply: () => Response = () => Response.json({ stateVersion: version });
   globalThis.fetch = (async (input) => {
     const path = String(input);
@@ -216,6 +246,11 @@ test("install readiness with an exact committed version reads it without fetchin
     if (path === "/api/v1/state-versions/sv_shared") return reply();
     if (path === "/api/v1/capsules/cap_shared/state-versions") {
       return Response.json({ stateVersions: [version] });
+    }
+    if (path.includes("/activity")) {
+      return versionVisible
+        ? Response.json({ events: [] })
+        : Response.json({ error: { code: "activity_unavailable" } }, { status: 503 });
     }
     return Response.json({ events: [] });
   }) as typeof fetch;
@@ -239,9 +274,16 @@ test("install readiness with an exact committed version reads it without fetchin
     expect(requests).not.toContain("/api/v1/capsules/cap_shared/state-versions");
 
     requests.length = 0;
+    versionVisible = false;
     reply = () => Response.json({ error: { code: "not_found", message: "StateVersion was not found." } }, { status: 404 });
     expect(await check()).toBe("settling");
-    expect(requests).not.toContain("/api/v1/capsules/cap_shared/state-versions");
+    expect(requests).toEqual(["/api/v1/state-versions/sv_shared"]);
+
+    requests.length = 0;
+    versionVisible = true;
+    reply = () => Response.json({ stateVersion: version });
+    expect(await check()).toBe("ready");
+    expect(requests).toContain("/api/v1/capsules/cap_shared/activity?limit=100");
 
     requests.length = 0;
     reply = () => Response.json({ error: { code: "route_not_found" } }, { status: 404 });
@@ -260,7 +302,8 @@ test("install readiness reads the app's sparse Activity without requiring Worksp
     calls.push(path);
     if (path.includes("/state-versions")) {
       return Response.json({ stateVersions: [{
-        id: "sv_shared", capsuleId: "cap_shared", createdByRunId: "apply_shared",
+        id: "sv_shared", workspaceId: "ws_internal", capsuleId: "cap_shared",
+        environment: "production", generation: 1, createdByRunId: "apply_shared",
       }] });
     }
     if (path.startsWith("/api/v1/capsules/cap_shared/activity")) {

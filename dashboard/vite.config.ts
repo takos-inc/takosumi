@@ -46,6 +46,29 @@ export default defineConfig(({ isSsrBuild }) => ({
     emptyOutDir: true,
     sourcemap: false,
     minify: "esbuild",
+    // Avoid paying for dozens of tiny shared chunks on the first mobile
+    // visit. Keep route entries, locale dictionaries and their dependencies
+    // independently lazy. The embedded and SSR builds own their own graph.
+    ...(!isSsrBuild && {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            includeDependenciesRecursively: false,
+            groups: [
+              {
+                name: "controls",
+                test: /\/(?:node_modules\/lucide-solid\/|src\/components\/ui\/)/,
+                minShareCount: 3,
+              },
+              {
+                name: "shell-tools",
+                test: /\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog))\.tsx?$/,
+              },
+            ],
+          },
+        },
+      },
+    }),
   },
   server: {
     host: true,

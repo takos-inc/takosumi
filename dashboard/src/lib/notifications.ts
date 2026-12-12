@@ -1,8 +1,8 @@
 /**
  * Shared notification-feed primitives.
  *
- * The app-owned page and bell share the server's bounded app Activity
- * projection. Legacy hosts retain a separate Workspace-scoped bell snapshot.
+ * The app-owned page and menu share the server's bounded app Activity
+ * projection. Legacy hosts retain a separate Workspace-scoped menu snapshot.
  * Both surfaces use the same failure predicate and count helper.
  *
  * Honesty contract (inherited from the original feed): only values the backend
@@ -233,10 +233,9 @@ export function attentionEvents(
   return open;
 }
 
-// --- shared feed snapshot (TopBar badge + /notifications banner) -------------
+// --- shared feed snapshot (menu count + /notifications banner) ---------------
 
-/** Navigation-driven refresh throttle — no polling loop, just "don't refetch
- * the whole cross-Workspace trail on every route change". */
+/** Throttle repeated reads while opening the menu and visiting notifications. */
 const NOTIF_FEED_TTL_MS = 30_000;
 
 const [sharedFeed, setSharedFeed] = createSignal<
@@ -246,7 +245,6 @@ let sharedFeedFetchedAt = 0;
 let sharedFeedScope = "";
 let requestedSharedFeedScope = "";
 const sharedFeedInflight = new Map<string, Promise<readonly FeedEntry[]>>();
-let homeSessionFeed: Promise<readonly FeedEntry[]> | undefined;
 
 interface WorkspaceFeedSnapshot {
   readonly workspaceId: string;
@@ -261,24 +259,6 @@ const workspaceFeedInflight = new Map<string, Promise<readonly FeedEntry[]>>();
 let requestedWorkspaceId = "";
 let notificationEpoch = 0;
 
-/** The Home badge will refresh its previously loaded app feed on navigation. */
-export function shouldShareHomeNotificationRead(): boolean {
-  return requestedSharedFeedScope === "" && sharedFeedScope === "" && untrack(sharedFeed) !== undefined &&
-    Date.now() - sharedFeedFetchedAt >= NOTIF_FEED_TTL_MS &&
-    !sharedFeedInflight.has("");
-}
-
-/** While the session owner is reading the Home feed, share its settled snapshot. */
-export function shareHomeNotificationRefresh(sessionRefresh: Promise<unknown>): void {
-  const request: Promise<readonly FeedEntry[]> = sessionRefresh
-    .then(() => homeSessionFeed === request ? untrack(sharedFeed) ?? [] : [])
-    .finally(() => {
-      if (homeSessionFeed === request) homeSessionFeed = undefined;
-    });
-  homeSessionFeed = request;
-  void request.catch(() => undefined);
-}
-
 export interface LiveAttentionSummary {
   readonly needsAttentionApps: number;
   readonly pendingApprovals: number;
@@ -286,7 +266,7 @@ export interface LiveAttentionSummary {
 
 const [liveAttention, setLiveAttention] = createSignal<LiveAttentionSummary | undefined>(undefined);
 
-/** Live TopBar badge count from actual needs_attention apps + pending approvals. */
+/** Live menu count from actual needs_attention apps + pending approvals. */
 export function liveAttentionBadgeCount(): number | undefined {
   const current = liveAttention();
   return current ? current.needsAttentionApps + current.pendingApprovals : undefined;
@@ -298,27 +278,12 @@ export function syncLiveNeedsAttentionAppsCount(needsAttentionApps: number): voi
   const previous = untrack(liveAttention);
   // When the server did not provide `liveAttention` (older hosts or minimal mocks)
   // and Home reports 0 apps needing attention, keep `liveAttention` undefined so
-  // TopBar preserves its legacy `attentionCount` fallback.
+  // The menu preserves its legacy `attentionCount` fallback.
   if (previous === undefined && count === 0) return;
   setLiveAttention({
     needsAttentionApps: count,
     pendingApprovals: previous?.pendingApprovals ?? 0,
   });
-}
-
-export function primeHomeNotificationFeed(
-  entries: readonly FeedEntry[],
-  meta?: {
-    readonly acknowledgedAt?: string;
-    readonly liveAttention?: LiveAttentionSummary;
-  },
-): void {
-  if (requestedSharedFeedScope !== "") return;
-  sharedFeedFetchedAt = Date.now();
-  sharedFeedScope = "";
-  setSharedFeed(entries.slice(0, NOTIF_FEED_LIMIT));
-  if (meta?.acknowledgedAt) syncServerNotificationAcknowledgedAt(meta.acknowledgedAt);
-  if (meta?.liveAttention) setLiveAttention(meta.liveAttention);
 }
 
 /** Discard the previous session's snapshots and fence its pending reads. */
@@ -333,7 +298,6 @@ export function clearNotificationFeeds(): void {
   sharedFeedScope = "";
   requestedSharedFeedScope = "";
   sharedFeedInflight.clear();
-  homeSessionFeed = undefined;
   setWorkspaceFeedSnapshot(undefined);
   requestedWorkspaceId = "";
   workspaceFeedInflight.clear();
@@ -354,7 +318,7 @@ export function workspaceNotificationFeed(
 }
 
 /** Unsettled failures currently in the feed for a Workspace — the count both
- * the TopBar bell badge and the /notifications page's 要対応 banner show, from
+ * the menu and the /notifications page's 要対応 banner show, from
  * one shared derivation ({@link attentionEvents}). The count is scoped to the
  * CURRENT Workspace when `workspaceId` is given — the feed itself stays
  * cross-Workspace (the page labels other Workspaces' entries). An empty/absent
@@ -497,14 +461,8 @@ export function acknowledgeNotifications(
   }
 }
 
-const ackListeners = new Set<() => void>();
-export function onNotificationsAcknowledged(listener: () => void): () => void {
-  ackListeners.add(listener);
-  return () => ackListeners.delete(listener);
-}
 function notifyAcknowledged(): void {
   setAcknowledgedVersion((n) => n + 1);
-  for (const listener of [...ackListeners]) listener();
 }
 
 /**
@@ -520,9 +478,8 @@ export async function refreshNotificationFeed(
   } = {},
 ): Promise<readonly FeedEntry[]> {
   const scope = options.selectedWorkspaceId?.trim() ?? "";
-  if (!options.force && !scope && homeSessionFeed) return homeSessionFeed;
-  // A navigation effect may call this cache accessor. Cache invalidation must
-  // not subscribe that effect and restart a read during session teardown.
+  // Cache invalidation must not subscribe a caller and restart a read during
+  // session teardown.
   const current = untrack(sharedFeed);
   if (
     !options.force &&
@@ -570,7 +527,7 @@ export async function refreshNotificationFeed(
 }
 
 /**
- * Refresh the TopBar badge from exactly one Workspace Activity endpoint.
+ * Refresh the legacy menu count from exactly one Workspace Activity endpoint.
  *
  * Navigation used to call {@link refreshNotificationFeed}, which first listed
  * every Workspace and then opened one Activity request for every result. A

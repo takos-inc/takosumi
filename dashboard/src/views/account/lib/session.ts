@@ -30,7 +30,6 @@ import {
   DashboardBootstrapError,
   dashboardFailureKind,
   dashboardResponseErrorDetails,
-  type DashboardBootstrapResponse,
 } from "../../../lib/dashboard-bootstrap.ts";
 import { TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY } from "takosumi-contract";
 import {
@@ -41,10 +40,7 @@ import { SESSION_ME } from "./paths.ts";
 import { beginControlSessionVerification, clearControlSessionProjections, type Workspace } from "../../../lib/control-api.ts";
 import {
   clearNotificationFeeds,
-  primeHomeNotificationFeed,
   setNotificationSubject,
-  shareHomeNotificationRefresh,
-  shouldShareHomeNotificationRead,
 } from "../../../lib/notifications.ts";
 import { clearCapsuleListCache } from "../../../lib/capsule-list.ts";
 import { clearInstallConfigListCache } from "../../../lib/install-config-list.ts";
@@ -182,8 +178,6 @@ interface SessionRefreshOptions {
   readonly includeWorkspaces?: boolean;
   /** Only the first guarded shell read waits for the existing RP health path. */
   readonly initialSharedAuthPreflight?: boolean;
-  /** The signed-in Home navigation can share the active app badge refresh. */
-  readonly shareHomeNotificationRead?: boolean;
 }
 
 /** The guarded shell's first session read (AuthGuard). */
@@ -195,9 +189,6 @@ export const initialSessionOptions: SessionRefreshOptions = {
 interface SessionProbeResult {
   readonly session: SessionRecord | null;
   readonly workspaces?: readonly Workspace[];
-  readonly notifications?: DashboardBootstrapResponse["notifications"];
-  readonly notificationsAcknowledgedAt?: DashboardBootstrapResponse["notificationsAcknowledgedAt"];
-  readonly liveAttention?: DashboardBootstrapResponse["liveAttention"];
 }
 
 function clearSessionProjections(): void {
@@ -237,30 +228,7 @@ async function fetchSessionMe(
     }
     const sharedAuthRoute = initialHealth?.route ??
       (isKnownSharedAuthRoutePresent() ? "present" : "absent");
-    const shareHomeNotificationRead = options.shareHomeNotificationRead && sharedAuthRoute === "present";
-    if (shareHomeNotificationRead) {
-      try {
-        // The badge waits for the session owner. Keep its HTTP request out of
-        // the shared transport cache so a later navigation gets the current cookie.
-        const dashboard = await withSessionDeadline(SESSION_READ_DEADLINE_MS, freshSignal =>
-          fetchDashboardBootstrap({ includeNotifications: true, initialHealthTicket: initialHealth?.ticket, freshSignal }));
-        const session = dashboard && pickResponseRecord(dashboard);
-        if (session) {
-          return {
-            session,
-            notifications: dashboard.notifications,
-            notificationsAcknowledgedAt: dashboard.notificationsAcknowledgedAt,
-            liveAttention: dashboard.liveAttention,
-          };
-        }
-      } catch (error) {
-        if (error instanceof DashboardBootstrapError && error.status === 401) return { session: null };
-        if (error instanceof SharedAuthSessionPreflightError ||
-          (error instanceof DashboardBootstrapError && error.kind === "maintenance")) throw error;
-      }
-    }
-    // The notification bootstrap already used the initial health ticket.
-    const initialHealthTicket = shareHomeNotificationRead ? undefined : initialHealth?.ticket;
+    const initialHealthTicket = initialHealth?.ticket;
     // The health result grants nothing. Canonical bootstrap must still
     // authenticate the Cookie (and authorize any explicitly requested list).
     const data = options.includeWorkspaces
@@ -458,7 +426,7 @@ function startSessionRefresh(
     return cachedSession;
   }
   const request = read()
-    .then(({ session: s, workspaces, notifications, notificationsAcknowledgedAt, liveAttention }) => {
+    .then(({ session: s, workspaces }) => {
       verification?.finish();
       if (epoch !== sessionEpoch || inflight !== request || verification?.signal?.aborted) return replacement();
       // A refresh can observe revocation before the sign-out response arrives.
@@ -479,12 +447,6 @@ function startSessionRefresh(
       // Prime only the new authenticated identity's projection, after clearing
       // the previous identity. Preserve the legacy combined bootstrap sharing.
       if (s && workspaces) primeWorkspaceListCache(workspaces);
-      if (sameSession && Array.isArray(notifications)) {
-        primeHomeNotificationFeed(notifications, {
-          ...(notificationsAcknowledgedAt ? { acknowledgedAt: notificationsAcknowledgedAt } : {}),
-          ...(liveAttention ? { liveAttention } : {}),
-        });
-      }
       notify(s);
       notifyState(
         s ? { kind: "authenticated", session: s } : { kind: "unauthenticated", preserveReturn },
@@ -577,7 +539,6 @@ export function readSession(
 /** Synchronous session/auth state mirror for guards and shell composition. */
 export function readSessionState(
   options: SessionRefreshOptions = {},
-  navigation?: { readonly returningHome: boolean },
 ): SessionState {
   if (stopStartupVisibilityWatch &&
     (document.visibilityState === "hidden" || (initialized && !cacheIsFresh()))) {
@@ -587,14 +548,9 @@ export function readSessionState(
   if (!initialized && !inflight) {
     void refreshSession(options).catch(() => undefined);
   } else if (!inflight && !cacheIsFresh()) {
-    const shareHomeNotificationRead = navigation?.returningHome && isKnownSharedAuthRoutePresent() && cachedSession &&
-      (cachedSession.expiresAt === 0 || cachedSession.expiresAt >= Date.now()) &&
-      !signOutInFlight?.stillCurrent() && shouldShareHomeNotificationRead();
-    if (shareHomeNotificationRead) {
-      shareHomeNotificationRefresh(refreshSession({ ...options, shareHomeNotificationRead: true }));
-    } else {
-      void refreshSession(options).catch(() => undefined);
-    }
+    // Notification history is a separate, on-demand read. Session freshness
+    // must never wait for the activity projection or reuse its errors.
+    void refreshSession(options).catch(() => undefined);
   }
   if (
     cachedSession &&

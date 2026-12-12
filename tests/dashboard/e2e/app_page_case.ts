@@ -163,9 +163,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         listReads.push(search);
         // The shell may probe support using the first page, which does not
         // contain the target. Role lookup must not follow this cursor.
-        return route.fulfill(search
-          ? { status: 503, json: { error: { code: "service_unavailable" } } }
-          : { json: { apps: [], nextCursor: "unrelated-apps" } });
+        return route.fulfill(search === "?projection=home&limit=1"
+          ? { json: { projection: "home", apps: [], nextCursor: "unrelated-apps" } }
+          : { status: 503, json: { error: { code: "service_unavailable" } } });
       });
 
       await page.goto(`/apps/${CAPSULE_ID}`);
@@ -180,8 +180,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(page.getByTestId("app-management")).toBeVisible();
       await expect(appOverviewRow(page, "sharing")).toHaveCount(0);
       await expect(appOverviewRow(page, "danger")).toHaveCount(0);
-      expect(listReads.filter(Boolean)).toEqual([]);
-      expect(listReads.length).toBeLessThanOrEqual(3);
+      expect(listReads).toEqual(Array(3).fill("?projection=home&limit=1"));
     });
 
     test("launch opens only the exact current HTTPS screen with fresh reads and replaces the app route", async ({ page }) => {
@@ -1589,6 +1588,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const configurationBodies: unknown[] = [];
       const capsuleId = "cap_beta_office";
       const configId = `cfg_${capsuleId}`;
+      let mismatchedAppWorkspace = false;
       page.on("request", (request) => {
         const url = new URL(request.url());
         if (url.pathname === "/api/v1/connections") requests.push(`${request.method()} ${url.pathname}${url.search}`);
@@ -1619,6 +1619,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         }
         if (path === `/api/v1/capsules/${capsuleId}/app`) {
           return route.fulfill({ json: { app: appView(capsuleId, "Beta Office", {
+            // This legacy response omits viewerRole; its Workspace must match
+            // the Capsule before the app-list role can authorize label reads.
+            workspaceId: mismatchedAppWorkspace ? "ws_alpha" : "ws_beta",
             version: { updateAvailable: false, stale: false, autoUpdate: false },
             uninstall: { mode: "scheduled", graceDays: 7, impact: { usedBy: [] } },
           }) } });
@@ -1680,6 +1683,16 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         interfaceBlueprints: [],
         expected: { authorityGuard: AUTHORITY_GUARD },
       });
+
+      // A stale or cross-Workspace app projection cannot borrow the member
+      // role from the app list to expose owner connection labels or writes.
+      mismatchedAppWorkspace = true;
+      await page.goto(`/apps/${capsuleId}`, { waitUntil: "domcontentloaded" });
+      await openAppPane(page, "connections");
+      await expect(settings.getByText(/Only the owner’s connections can be used/u).first()).toBeVisible();
+      await expect(settings.getByTestId("app-connection-row").locator("select")).toHaveCount(0);
+      expect(requests).toEqual([`GET /api/v1/connections?capsuleId=${capsuleId}&projection=labels`]);
+      expect(configurationBodies).toHaveLength(1);
     });
 
     test("target user inputs recover a failed update and stop at explicit Plan review", async ({ page }) => {
@@ -2091,6 +2104,59 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await openAppPane(page, "settings");
         await expect(form).toBeVisible();
         expect(settingsReads).toBe(1);
+        expect(errors).toEqual([]);
+      } finally {
+        release();
+      }
+    });
+
+    test("a deferred pane cannot leave loading or steal focus after another pane opens", async ({ page }) => {
+      const errors = pageErrors(page);
+      const deferredChunks: string[] = [];
+      let historyReads = 0;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      page.on("request", (request) => {
+        const name = new URL(request.url()).pathname.match(
+          /\/assets\/(AppVersionSection|AppLinkedSection|AppCreatedSection|AppHistorySection|AppSharingSection|AppPhoneSection)-[^/]+\.js$/u,
+        )?.[1];
+        if (name) deferredChunks.push(name);
+      });
+      await page.route("**/assets/AppHistorySection-*.js", async (route) => {
+        historyReads += 1;
+        await held;
+        await route.continue();
+      });
+      try {
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        await expect(page.getByTestId("app-management")).toBeVisible();
+        expect(deferredChunks).toEqual([]);
+
+        await openAppPane(page, "history");
+        await expect.poll(() => historyReads).toBe(1);
+        const loading = page.locator('[data-app-loading="history"]');
+        await expect(loading).toBeVisible();
+
+        await showAppOverview(page);
+        await expect(loading).toBeHidden();
+        await expect(appOverviewRow(page, "history")).toBeFocused();
+        await openAppPane(page, "settings");
+        const settingsHeading = page.locator("#settings-title");
+        await expect(settingsHeading).toBeFocused();
+        await expect(loading).toBeHidden();
+
+        const historyResponse = page.waitForResponse((response) =>
+          /\/assets\/AppHistorySection-[^/]+\.js$/u.test(new URL(response.url()).pathname));
+        release();
+        await historyResponse;
+        await expect(loading).toHaveCount(0);
+        await expect(settingsHeading).toBeFocused();
+
+        await showAppOverview(page);
+        await expect(appOverviewRow(page, "settings")).toBeFocused();
+        await openAppPane(page, "history");
+        await expect(page.locator("#history-title")).toBeFocused();
+        expect(historyReads).toBe(1);
         expect(errors).toEqual([]);
       } finally {
         release();
@@ -3914,6 +3980,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         : firstRemovalRefusal || unusedUnavailable || unusedOnlyUnavailable || noReplacement ? "uninstall_immediate"
           : reviewDifferentConnection || staleUninstallReview || openReviewFailure ? "uninstall_stale_review" : "uninstall_scheduled";
       let connectionRemoved = noReplacement;
+      let cancelledUninstallReservation = false;
       let replacementAvailable = reverifyReplacement || (!noReplacement && !restoreOriginal);
       let replacementVerified = !noReplacement;
       let incompleteReplacementTested = false;
@@ -3962,11 +4029,14 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const capsule = () => ({
         id: ID, workspaceId: "ws_alpha", name: NAME, slug: "state-echo", sourceId: "src_states_e", installConfigId: "cfg_states_e",
         environment: "production",
-        ...(scene === "installing" || scene === "install_stalled" || scene === "awaiting_input" || scene === "awaiting_your_input" || scene === "uninstalled" ? { currentStateGeneration: 0 } : { currentStateVersionId: "sv_states_e", currentStateGeneration: 1 }),
+        ...(scene === "installing" || scene === "install_stalled" || scene === "awaiting_input" || scene === "awaiting_your_input" || scene === "uninstalled" ? { currentStateVersionId: undefined, currentStateGeneration: 0 } : { currentStateVersionId: stateVersion.id, currentStateGeneration: 1 }),
         status: scene === "uninstall_scheduled" ? "uninstalled" : scene === "uninstalled" ? "destroyed" : scene === "installing" || scene === "install_stalled" || scene === "awaiting_input" || scene === "awaiting_your_input" ? "pending" : "active",
         ...(scene === "uninstall_scheduled" ? { uninstall: {
           id: uninstallReservationId, revision: 1, phase: "scheduled", requestedAt: now,
           scheduledDestroyAt: deleteAfter, previousStatus: "active",
+        } } : cancelledUninstallReservation && scene === "incomplete" ? { uninstall: {
+          id: uninstallReservationId, revision: 2, phase: "cancelled", requestedAt: now,
+          scheduledDestroyAt: deleteAfter, previousStatus: "active", cancelledAt: "2026-10-20T01:00:00.000Z",
         } } : {}),
         createdAt: now, updatedAt: now,
       });
@@ -4415,6 +4485,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           } });
         }
         if (path === `${base}/cancel-uninstall-reservation` && request.method() === "POST") {
+          cancelledUninstallReservation = true;
           scene = "incomplete";
           return route.fulfill({ json: { capsule: capsule() } });
         }
@@ -5501,6 +5572,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.reload({ waitUntil: "domcontentloaded" });
       await header.getByRole("button", { name: "Cancel uninstall", exact: true }).click();
       await expect(app).toHaveAttribute("data-app-state", "installed");
+      cancelledUninstallReservation = false;
 
       // An immediate-mode app with a revoked binding can still start a reviewed
       // recovery plan; it does not skip directly to destructive uninstall.

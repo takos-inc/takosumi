@@ -3622,7 +3622,7 @@ export async function listAccessibleAppsPage(
   cursor?: string,
   signal?: AbortSignal,
   q = "",
-  owner: Pick<RequestOpts, "cache" | "isCurrent"> = {},
+  { limit, ...owner }: Pick<RequestOpts, "cache" | "isCurrent"> & { readonly limit?: 1 } = {},
   projection?: "home",
 ): Promise<{
   readonly apps: readonly AccessibleApp[];
@@ -3634,7 +3634,7 @@ export async function listAccessibleAppsPage(
 } | undefined> {
   throwIfAborted(signal);
   const search = q.trim().toLowerCase();
-  const path = `${BASE}/apps${query({ cursor, q: search || undefined, projection })}`;
+  const path = `${BASE}/apps${query({ cursor, q: search || undefined, projection, limit })}`;
   let body;
   try {
     // Keep typed searches and scoped reads out of the account-wide cache.
@@ -3730,13 +3730,19 @@ async function withAppReadSignal<T>(request: Promise<T>, signal?: AbortSignal): 
   });
 }
 
-export async function appOwnershipAvailable(signal?: AbortSignal): Promise<boolean> {
+export async function appOwnershipAvailable(
+  signal?: AbortSignal,
+  options: { readonly probeOnly?: boolean } = {},
+): Promise<boolean> {
   throwIfAborted(signal);
   if (!appOwnershipCache) {
-    // Probe with the same compact, role-bearing first page Home uses. The
-    // request cache coalesces this with Home startup, including old servers
-    // that ignore the selector and return their legacy apps shape.
-    const request = listHomeAppsPage().then((page) => page !== undefined).catch((error: unknown) => {
+    // Home and Store use the first launcher page. Elsewhere the shell only
+    // needs to know which routes exist, even for accounts with many apps.
+    expireAccessibleAppsData();
+    const firstPage = options.probeOnly && !appsPageCache.has(`${BASE}/apps?projection=home`)
+      ? listAccessibleAppsPage(undefined, undefined, "", { limit: 1 }, "home")
+      : listHomeAppsPage();
+    const request = firstPage.then((page) => page !== undefined).catch((error: unknown) => {
       if (appOwnershipCache === request) appOwnershipCache = undefined;
       throw error;
     });

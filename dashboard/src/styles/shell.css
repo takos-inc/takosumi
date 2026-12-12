@@ -399,50 +399,6 @@
   font-size: var(--tg-fs-xs);
   line-height: 1.4;
 }
-/* ===== Bell badge ===== */
-.topbar-bell {
-  position: relative;
-}
-.topbar-badge {
-  position: absolute;
-  top: 4px;
-  right: 2px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: var(--tg-r-full);
-  background: var(--tg-danger-emphasis);
-  color: var(--tg-danger-fg);
-  box-shadow: 0 0 0 2px var(--tg-bg);
-  font-size: 10px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  line-height: 16px;
-  text-align: center;
-}
-.topbar-icon-btn {
-  width: var(--tg-control-height);
-  height: var(--tg-control-height);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--tg-r-md);
-  background: transparent;
-  color: var(--tg-fg-muted);
-  border: 1px solid transparent;
-  text-decoration: none;
-  transition:
-    background var(--tg-dur) var(--tg-ease),
-    color var(--tg-dur) var(--tg-ease);
-}
-.topbar-icon-btn:hover {
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg);
-}
-.topbar-icon-btn[aria-current="page"] {
-  background: var(--tg-bg-subtle);
-  color: var(--tg-accent-text);
-}
 .topbar-user {
   display: inline-flex;
   align-items: center;
@@ -450,35 +406,33 @@
   min-width: var(--tg-control-height);
   min-height: var(--tg-control-height);
   border: 0;
+  border-radius: var(--tg-r-md);
   background: transparent;
-  padding: 0;
-}
-.topbar-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--tg-r-full);
-  background: var(--tg-bg-hi);
-  box-shadow: inset 0 0 0 1px var(--tg-line);
-  color: var(--tg-fg);
-  font-weight: 650;
+  padding: 0 var(--tg-s-2);
+  color: var(--tg-fg-muted);
+  font-family: var(--tg-font-body);
   font-size: var(--tg-fs-sm);
-  transition: box-shadow var(--tg-dur) var(--tg-ease);
+  white-space: nowrap;
+  cursor: pointer;
 }
-.topbar-user:hover .topbar-avatar {
-  box-shadow: inset 0 0 0 1px var(--tg-line-strong);
+.topbar-user:hover, .topbar-user[aria-expanded="true"] {
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg);
 }
 /* ===== User menu popover ===== */
 .user-menu {
   position: relative;
+  flex: none;
 }
 .user-menu-pop {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
   min-width: 240px;
+  width: min(300px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--tg-topbar-h) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--tg-bg-elev);
   border: 1px solid var(--tg-line);
   border-radius: var(--tg-r-md);
@@ -503,6 +457,7 @@
   font-weight: 600;
   font-size: var(--tg-fs-sm);
   color: var(--tg-fg);
+  overflow-wrap: anywhere;
 }
 .user-menu-sub {
   font-size: var(--tg-fs-xs);
@@ -531,13 +486,35 @@
   color: var(--tg-fg);
   text-decoration: none;
 }
+.user-menu-item[aria-current="page"] {
+  background: var(--tg-bg-subtle);
+  color: var(--tg-accent-text);
+}
+.user-menu-count {
+  margin-inline-start: auto;
+  min-width: 20px;
+  padding: 1px 5px;
+  border-radius: var(--tg-r-full);
+  background: var(--tg-danger-emphasis);
+  color: var(--tg-danger-fg);
+  font-size: var(--tg-fs-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
 .user-menu-lang {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--tg-s-2);
   padding: var(--tg-s-2) var(--tg-s-3);
   border-top: 1px solid var(--tg-line);
   margin-top: var(--tg-s-2);
+}
+.user-menu-notice {
+  margin: 0;
+  padding: var(--tg-s-1) var(--tg-s-3);
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
 }
 .user-menu-lang-label {
   font-size: var(--tg-fs-xs);
@@ -566,18 +543,10 @@
 }
 
 /* ===== Touch targets (WCAG 2.5.8 / M37) =====
- * Coarse-pointer only: enlarge the chrome's compact icon buttons + toggles to a
+ * Coarse-pointer only: enlarge the chrome's compact controls to a
  * comfortable tap size. Desktop (fine pointer) keeps the dense sizing. */
 @media (pointer: coarse) {
-  .topbar-icon-btn {
-    width: 44px;
-    height: 44px;
-  }
-  /* Keep the 32px avatar as the visual; grow only the hit area to 44px. */
   .topbar-user {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     min-width: 44px;
     min-height: 44px;
   }
@@ -1053,6 +1022,12 @@
   padding: var(--tg-s-4) var(--tg-content-pad) var(--tg-s-6);
   display: flex;
   justify-content: center;
+}
+/* During a direct visit, the footer would appear in the first viewport
+   and jump below the fold as the requested screen replaces its placeholder.
+   Reserve its space and keep a focused link reachable during transitions. */
+.app-shell-content:has([data-route-pending], [data-app-initial-load]) + .app-shell-footer:not(:focus-within) {
+  visibility: hidden;
 }
 .app-shell-footer-links {
   display: flex;

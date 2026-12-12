@@ -52,7 +52,7 @@ describe("workspace and account surfaces", () => {
     expect(accountViewSource).not.toContain("WorkspaceCreateForm");
     expect(sidebarSource).not.toContain("WorkspaceSwitcher");
     expect(topBarSource).toContain("WorkspaceSwitcher");
-    expect(read("account/components/shell/WorkspaceSwitcher.tsx")).toContain("!await appOwnershipAvailable()");
+    expect(read("account/components/shell/WorkspaceSwitcher.tsx")).toContain("!await appOwnershipAvailable(undefined, { probeOnly: !browsesApps })");
   });
 
   test("connections never render raw ids, sources, or env names", () => {

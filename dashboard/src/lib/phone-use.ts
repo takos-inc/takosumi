@@ -10,6 +10,8 @@
  */
 import { hasCredentialQueryParams, isSafeLinkHref } from "takosumi-contract";
 import { encode } from "uqr";
+import type { PhonePlatform } from "./phone-platform.ts";
+export { detectPhonePlatform, type PhonePlatform } from "./phone-platform.ts";
 
 /** Light modules around the code, as the QR specification asks for. */
 export const QR_QUIET_ZONE = 4;
@@ -141,21 +143,6 @@ export async function shareOrCopyUrl(data: ShareData & { readonly url: string },
 
 function isAbort(cause: unknown): boolean {
   return typeof cause === "object" && cause !== null && (cause as { name?: unknown }).name === "AbortError";
-}
-
-export type PhonePlatform = "ios" | "android";
-
-/** The phone this page runs on, if it is one: iPhone, iPad (also iPadOS's desktop agent) or Android. */
-export function detectPhonePlatform(input: {
-  readonly userAgent: string;
-  readonly maxTouchPoints?: number;
-}): PhonePlatform | undefined {
-  const agent = input.userAgent;
-  if (/android/iu.test(agent)) return "android";
-  if (/iphone|ipad|ipod/iu.test(agent)) return "ios";
-  // iPadOS 13+ asks for desktop pages with a Mac agent; a Mac has no touch.
-  if (/macintosh/iu.test(agent) && (input.maxTouchPoints ?? 0) > 1) return "ios";
-  return undefined;
 }
 
 /** Both phones' steps are always shown; the detected phone's come first. */

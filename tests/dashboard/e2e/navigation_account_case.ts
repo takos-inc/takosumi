@@ -936,6 +936,7 @@ export function registerNavigationAccountCases(mode: string): void {
       });
       await language.selectOption("ja");
       await expect.poll(() => failedLocaleRequests).toBeGreaterThan(0);
+      await expect(page.locator("main").getByRole("alert").filter({ hasText: "Could not change the language." })).toBeVisible();
       await expect(documentRoot).toHaveAttribute("lang", "en");
       await expect(language).toHaveValue("en");
       expect(await page.evaluate(() => localStorage.getItem("tg_lang"))).toBe("en");
@@ -957,8 +958,10 @@ export function registerNavigationAccountCases(mode: string): void {
       );
       await language.selectOption("ja");
       await expect.poll(() => heldJapaneseRequests).toBeGreaterThan(0);
+      await expect(language).toHaveAttribute("aria-busy", "true");
       await expect(language).toHaveValue("en");
       await language.selectOption("en");
+      await expect(language).toHaveAttribute("aria-busy", "false");
       releaseJapanese();
       await japaneseLoaded;
       await expect(documentRoot).toHaveAttribute("lang", "en");
@@ -1223,7 +1226,7 @@ export function registerNavigationAccountCases(mode: string): void {
       });
     }
 
-    test("notifications mark-all-read updates the banner, bell badge, focus, and live region immediately", async ({ page }) => {
+    test("notifications mark-all-read updates the banner, menu count, focus, and live region immediately", async ({ page }) => {
       const errors = collectPageErrors(page);
       await page.addInitScript(() => {
         localStorage.setItem("tg_lang", "ja");
@@ -1263,19 +1266,26 @@ export function registerNavigationAccountCases(mode: string): void {
       await page.goto("/notifications", { waitUntil: "domcontentloaded" });
       const summary = page.locator(".wc-notif-summary");
       const markAll = page.getByRole("button", { name: "すべて既読にする", exact: true });
-      const badge = page.locator(".topbar-badge");
+      const toggle = page.locator("button.topbar-user");
+      const notifications = page.locator('.user-menu-item[href="/notifications"]');
+      const badge = notifications.locator(".user-menu-count");
       await expect(summary).toContainText("要対応の出来事が 1 件あります。");
       await expect(markAll).toBeVisible();
+      await toggle.click();
       await expect(badge).toHaveText("1");
+      await page.keyboard.press("Escape");
+      await expect(toggle).toBeFocused();
 
       await markAll.click();
       await expect(summary).toHaveCount(0);
       await expect(markAll).toHaveCount(0);
-      await expect(badge).toHaveCount(0);
       await expect(page.locator("#main")).toBeFocused();
       await expect(page.locator('p.sr-only[role="status"]')).toHaveText(
         "要対応の出来事が 0 件あります。",
       );
+      await toggle.click();
+      await expect(notifications).toBeVisible();
+      await expect(badge).toHaveCount(0);
       expect(errors).toEqual([]);
     });
 

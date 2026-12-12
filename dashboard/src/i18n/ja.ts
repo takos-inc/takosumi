@@ -1,3 +1,4 @@
+import { jaHome } from "./home/ja.ts";
 /**
  * Japanese master dictionary. This file owns the key set: `en.ts` is
  * type-checked against `keyof typeof ja`, so adding/removing a key here forces
@@ -16,46 +17,14 @@
  *   出さない。
  */
 export const ja = {
-  "controlError.appAccessDenied": "このアプリを管理する権限がありません。共有しているアカウントでサインインしてください。",
-  "controlError.appOwnerOnly": "この操作はアプリの所有者だけが行えます。",
-  "controlError.connectionNotOwned": "このアプリの所有者の接続を選んでください。",
-  "controlError.ownershipTransferPending": "所有権の譲渡中です。完了または取り消しの後にもう一度お試しください。",
-  "controlError.retiredManagement": "この操作は利用できなくなりました。メンバーはアプリの共有から管理してください。",
-  "controlError.appOwnershipMutationsFrozen": "メンテナンス中のため、メンバーと所有者は変更できません。しばらくしてからもう一度お試しください。",
-  "controlError.interfaceLinkApprovalRequired": "連携先を変更するには連携先アプリの承認が必要なため、変更しませんでした。今の連携はそのまま使えます。今の連携を取り消してから選び直すと、連携先アプリの所有者かメンバーが承認できます。",
+  ...jaHome,
   "account.apiKeys.scopeRestricted": "制限あり",
   "account.section.usage": "料金と利用量",
   "installStore.error.sourceRefRequired": "インストールするバージョンを入力してください。",
-  "workspace.switcherAria": "アプリの場所を切り替え（現在: {name}）",
-  "app.sharing.title": "共有",
-  "app.sharing.owner": "所有者",
-  "app.sharing.sharedBadge": "共有されたアプリ",
-  "app.sharing.sharedBy": "{name}さんから共有",
-  "app.sharing.email": "メールアドレス",
-  "app.sharing.invite": "招待",
-  "app.sharing.consent": "このメンバーは、あなたの接続「{names}」を使ってこのアプリを変更できます（リポジトリの変更を含む）",
-  "app.sharing.noConnections": "現在接続なし",
-  "app.sharing.remove": "メンバーを削除",
-  "app.sharing.removeConfirm": "{name}さんをこのアプリの共有から削除します。待機中の変更も取り消されます。",
-  "app.sharing.leave": "共有から退出",
-  "app.sharing.leaveConfirm": "このアプリの共有から退出します。あなたの待機中の変更も取り消されます。",
-  "app.sharing.transferRecipient": "新しい所有者",
-  "app.sharing.chooseRecipient": "メンバーを選択",
-  "app.sharing.transfer": "所有権を譲渡",
-  "app.sharing.transferConfirm": "受け取り後、現在のメンバーとの共有と接続は解除され、新しい所有者が自分の接続を設定します。料金の支払いも新しい所有者に切り替わります。",
-  "app.sharing.pending": "所有権の受け取りを待っています。",
-  "app.sharing.incoming": "所有権の譲渡が届いています。",
-  "app.sharing.incomingApp": "アプリの所有権の譲渡",
-  "app.sharing.transfersUnavailable": "このサーバーでは所有権の譲渡を確認できません。",
-  "app.sharing.removeAria": "{name}さんをメンバーから削除",
-  "app.sharing.cancelTransfer": "譲渡を取り消す",
-  "app.sharing.acceptTransfer": "所有権を受け取る",
-  "app.sharing.acceptConfirm": "このアプリの所有者となり、利用料金を支払います。現在のメンバーとの共有と接続は解除されるため、自分の接続と共有するメンバーを設定してください。",
-  "app.sharing.ownerConnectionsOnly": "所有者の接続だけを使えます。接続の選択肢が取得できないため、現在の接続を保持します。",
-  "app.sharing.saved": "共有を更新しました。",
   "installStore.installed": "インストール済み",
   "installStore.installedCount": "{count}件インストール済み",
   "installStore.prepare": "インストール",
+  "installStore.installSeparate": "別のアプリとしてインストール",
   "installStore.prepareAnother": "もう1つインストール",
   "installStore.privateSourceOptions": "非公開リポジトリ",
   "installStore.connectGit": "Git接続を作成",
@@ -117,16 +86,10 @@ export const ja = {
   "installStore.interfaces.duplicate": "このアプリは別の連携先に選択されています。別のアプリを選ぶか、あとで連携してください。",
   "installStore.interfaces.later": "あとで連携する",
   "installStore.interfaces.automatic": "自動選択",
-  "installStore.title": "ストア",
-  "installStore.browseTitle": "アプリを探す",
-  "installStore.fromGit": "Gitからインストール",
-  "installStore.fromGitFooter": "Git リポジトリから直接インストール",
-  "installStore.connectFirst": "接続を先に設定する",
   "installStore.inDevelopment": "開発中",
   "installStore.metaCategory": "カテゴリー",
   "installStore.metaPublisher": "提供元",
   "installStore.metaSource": "取得元",
-  "installStore.back": "ストアに戻る",
   "installStore.detailsDisclosure": "詳細情報",
   "installStore.showDetails": "詳細を見る",
   "installStore.provenance": "取得元とバージョン",
@@ -198,7 +161,6 @@ export const ja = {
   "installStore.moduleTitle": "構成を選択",
   "installStore.moduleHint": "使う構成を選んでください。",
   "installStore.name": "アプリ名",
-  "installStore.sourceUrl": "Git URL",
   "installStore.sourceRef": "バージョン（省略可）",
   "installStore.sourceAuth": "Git接続",
   "installStore.sourceConnectionsLoadFailed": "Git接続を読み込めませんでした。",
@@ -222,7 +184,6 @@ export const ja = {
   "installStore.chooseConnection": "ホスト / アカウントを選択",
   "installStore.destination": "ホスト / アカウント",
   "installStore.connect": "接続する",
-  "installStore.continue": "続ける",
   "installStore.setupTitle": "設定",
   "installStore.reviewing": "変更内容を確認しています",
   "installStore.reviewingHint": "インストールする前に変更内容を確認しています。",
@@ -266,8 +227,6 @@ export const ja = {
   "installStore.restartWithLatestSource": "最新のソースでやり直す",
   "installStore.open": "開く",
   "installStore.chooseAnother": "別のアプリを探す",
-  "installStore.invalidSource": "有効なhttpsのGit URLを入力してください。",
-  "installStore.invalidInstallLink": "インストールリンクが正しくありません。配布元に確認するか、Git URLからインストールしてください。",
   "installStore.invalidName":
     "アプリ名は半角小文字・数字・ハイフンで入力してください。",
   "installStore.planMissing": "変更の確認を開始できたか確認できませんでした。",
@@ -328,53 +287,8 @@ export const ja = {
   "installStore.error.settingsInvalid": "設定の入力を確認してください。",
   "installStore.error.unavailable": "このインストールを確認できませんでした。",
   "installStore.error.continueUnconfirmed": "確定がサーバーに届いたか確認できませんでした。最新の状態を表示しています。",
-  // --- common -------------------------------------------------------------
-  "common.loading": "読み込み中…",
-  "common.discoveryUnavailable": "接続先の情報を読み込めませんでした。",
-  "common.retry": "再試行",
-  "common.refresh": "更新",
-  "common.cancel": "キャンセル",
-  "common.none": "なし",
-  "common.unknown": "不明",
-  "common.dismiss": "閉じる",
-  "common.details": "詳細",
-  "common.fetchFailed": "取得に失敗しました: {message}",
-  "common.fetchFailedGeneric":
-    "読み込めませんでした。時間をおいてもう一度お試しください。",
-  "common.ok": "OK",
-  "common.justNow": "たった今",
-  "common.minutesAgo": "{n}分前",
-  "common.hoursAgo": "{n}時間前",
-  "common.daysAgo": "{n}日前",
-  "common.empty": "データがありません",
-
-  // --- nav / shell ----------------------------------------------------------
-  "nav.home": "ホーム",
-  "nav.store": "ストア",
-  "nav.connections": "接続",
-  "nav.primary": "主なメニュー",
-  "nav.notifications": "通知",
-  "nav.account": "アカウント",
-  "nav.docs": "ドキュメント",
-  "nav.backToTakos": "Takos に戻る",
-  "nav.deployContext": "アプリの管理",
-  "shell.skipToContent": "本文へスキップ",
-  "shell.userMenu": "ユーザーメニュー",
-  "shell.signOut": "サインアウト",
-  "shell.language": "言語",
-  "shell.theme": "表示",
-  "shell.notificationsAria": "通知（要対応 {n} 件）",
-  "theme.system": "自動",
-  "theme.light": "ライト",
-  "theme.dark": "ダーク",
-
-  // --- workspaces (スペース in the Japanese UI) -----------------------------------
-  "workspace.unnamed": "名前なし",
 
   // --- auth -----------------------------------------------------------------
-  "auth.signIn": "サインイン",
-  "legal.policiesNav": "運営者のポリシー",
-  "auth.signInSub": "サインインすると、自分のアプリと設定を開けます。",
   "password.username": "ユーザー名",
   "password.usernameHint": "半角英数字と . _ - で3〜32文字。先頭は英数字にしてください。",
   "password.error.usernameUnavailable": "このユーザー名はすでに使われています。",
@@ -401,165 +315,6 @@ export const ja = {
   "password.methods.linkRequired": "パスワードを設定するには、GoogleまたはGitHubの連携が必要です。",
   "password.methods.reauthenticate": "サインインし直す",
   "password.methods.saved": "サインイン設定を更新しました。",
-  "auth.singleSignOn": "シングルサインオン",
-  "auth.continueWith": "{provider} で続ける",
-  "auth.passkeySignIn": "パスキーでサインイン",
-  "auth.passkeyExistingOnly": "このアカウントに登録済みのパスキーを使います",
-  "auth.passkeyUnsupported": "このブラウザーではパスキーを利用できません。別の方法でサインインしてください。",
-  "auth.passkeyCancelled": "パスキーのサインインを中断しました。もう一度試すか、別の方法を使えます。",
-  "auth.passkeyUnavailable": "このパスキーではサインインできません。別のパスキーか方法をお試しください。",
-  "auth.passkeyFailed": "パスキーのサインインを完了できませんでした。もう一度試すか、別の方法をお使いください。",
-  "auth.passkeySessionFailed": "サインインを確認できませんでした。もう一度続けてください。",
-  "auth.providerChecking": "利用可否を確認中です",
-  "auth.providerUnavailable": "現在利用できません",
-  "auth.providerRetryNeeded": "確認できませんでした",
-  "auth.noProvidersTitle": "現在サインインできません",
-  "auth.noProvidersMessage":
-    "現在利用できるサインイン方法がありません。しばらくしてから再試行してください。続く場合はサポートに連絡してください。",
-  "auth.noProvidersMessageWithInstall":
-    "追加内容はこの画面に保持されています。サインインが利用可能になってから再試行してください。",
-  "auth.providersLoadFailedTitle": "サインイン方法を確認できませんでした",
-  "auth.providersLoadFailedMessage": "通信状態を確認して再試行してください。",
-  "auth.providersLoadFailedMessageWithInstall":
-    "通信状態を確認して再試行してください。追加内容はこの画面に保持されています。",
-  "auth.retryProviderCheck": "もう一度確認",
-  "auth.sessionCouldNotVerify": "ログイン状態を確認できません",
-  "auth.sessionSignInAgainHint": "ログインし直すと、この画面に戻ります。",
-  "auth.sessionSignInAgain": "ログインし直す",
-  "auth.sessionMaintenanceTitle": "ダッシュボードは一時的に利用できません",
-  "auth.sessionMaintenanceBody":
-    "メンテナンス中です。しばらくしてからもう一度お試しください。",
-  "auth.installContextAria": "サインイン後に続けるアプリ",
-  "auth.installContextKicker": "インストールするアプリ",
-  "auth.installSignInTitle": "サインインして続ける",
-  "auth.installSignInSub":
-    "サインイン後、{name} のインストール画面に戻ります。サインインしただけではインストールされません。",
-  "auth.installContextTitle": "サインイン後に続行します",
-  "auth.installContextRef": "バージョン {ref}",
-  "auth.installContextDefaultRef": "既定のバージョン",
-  "auth.installContextRootPath": "フォルダはインストール時に調べます",
-  "auth.termsPrefix": "続行することで",
-  "auth.termsOfService": "利用規約",
-  "auth.and": "と",
-  "auth.privacyPolicy": "プライバシーポリシー",
-  "auth.support": "サポート",
-  "auth.termsSuffix": "に同意したものとみなします。",
-  "auth.startFailed":
-    "サインインを開始できませんでした。もう一度お試しください。",
-  "auth.startInsecureContext":
-    "この接続ではサインインを開始できません。HTTPS（または localhost）でダッシュボードを開いてください。",
-  "auth.processing": "サインイン処理中…",
-  "auth.failed": "サインインに失敗しました",
-  "auth.backToSignIn": "サインインへ戻る",
-  "auth.retryableCallbackFailure":
-    "このブラウザタブからサインインを完了できませんでした。もう一度サインインしてください。",
-  "auth.retryableCallbackFailureWithDetail":
-    "サインインを完了できませんでした。もう一度お試しください。詳細: {message}",
-
-  // --- 404 --------------------------------------------------------------
-  "notFound.title": "ページが見つかりません",
-  "notFound.message": "URL をご確認ください。移動した可能性があります。",
-  "notFound.goHome": "ホームへ",
-
-  // --- errors / error boundary ------------------------------------------
-  "error.generic":
-    "問題が発生しました。しばらくしてからもう一度お試しください。",
-  "error.planReconcileTimeout":
-    "変更内容の準備を待つのを停止しました。サーバー側では処理が続いている可能性があります。もう一度始める前にアプリの履歴を確認してください。",
-  "errorBoundary.title": "問題が発生しました",
-  "errorBoundary.body":
-    "予期しないエラーで画面を表示できませんでした。ページを再読み込みしてください。",
-  "errorBoundary.routeTitle":
-    "この画面を表示できませんでした",
-  "errorBoundary.routeBody":
-    "予期しないエラーが起きました。ほかの画面は引き続き使えます。もう一度試すか、ページを再読み込みしてください。",
-  "errorBoundary.tryAgain": "もう一度表示",
-  "errorBoundary.reload": "再読み込み",
-
-  // --- status labels ----------------------------------------------------
-  "status.capsule.pending": "準備中",
-  "status.capsule.needsAttention": "確認が必要",
-  // `active` = 直近の apply が成功し state generation が前進した状態。readiness
-  // 検証ではない（health probe は別）ので「稼働中」とは言わず実態どおりにする。
-  "status.capsule.active": "インストール済み",
-  "status.capsule.stale": "更新があります",
-  "status.capsule.error": "エラー",
-  "status.capsule.disabled": "無効",
-  "status.capsule.uninstalled": "削除予定",
-  "status.capsule.destroyed": "削除済み",
-  "status.run.queued": "待機中",
-  "status.run.running": "実行中",
-  "status.run.waiting_approval": "承認待ち",
-  "status.run.succeeded": "成功",
-  "status.run.failed": "失敗",
-  "status.run.cancelled": "キャンセル",
-  "status.run.expired": "期限切れ",
-  "status.run.ready_to_deploy": "適用待ち",
-  "status.policy.pass": "問題なし",
-  "status.policy.warn": "警告あり",
-  "status.policy.deny": "拒否",
-  "status.connection.pending": "未確認",
-  "status.connection.verified": "確認済み",
-  "status.connection.revoked": "無効化済み",
-  "status.connection.expired": "期限切れ",
-  "status.connection.error": "エラー",
-  "status.providerConnection.ready": "利用できます",
-  "status.providerConnection.needs_setup": "未確認",
-  "status.providerConnection.expired": "期限切れ",
-  "status.providerConnection.blocked": "利用停止",
-
-  // --- run operation nouns (shared by run view / feeds) -------------------
-  "op.plan": "内容の確認",
-  "op.apply": "適用",
-  "op.destroy_plan": "アンインストールの確認",
-  "op.destroy_apply": "アンインストール",
-  "op.drift_check": "ズレの確認",
-  "op.source_sync": "内容の取得",
-  "op.compatibility_check": "インストール前の確認",
-  "op.artifact": "成果物の準備",
-  "op.backup": "バックアップ",
-  "op.restore": "復元",
-  "op.state_recovery": "状態の復旧",
-  // Internal plan-operation nouns recorded on Activity metadata
-  // (create/update/destroy) — mapped so feeds never fall back to 操作.
-  "op.create": "インストール",
-  "op.update": "更新",
-  "op.generic": "操作",
-
-  // --- Home -------------------------------------------------------------------
-  "apps.title": "アプリ",
-  "apps.browse": "アプリを探す",
-  "apps.incomingTransfer": "譲渡を確認",
-  "apps.state.needsAttention": "要対応",
-  "apps.state.updateAvailable": "更新あり",
-  "apps.state.installing": "インストール中",
-  "apps.state.uninstalling": "アンインストール中",
-  "apps.state.uninstallScheduled": "削除予定",
-  "apps.state.stopped": "停止中",
-  "apps.sectionYours": "あなたのアプリ",
-  "apps.chooseToManage": "管理するアプリを選択",
-  "apps.manageApps": "管理",
-  "apps.doneManaging": "完了",
-  "apps.manage": "管理",
-  "apps.manageAria": "{name} を管理",
-  "apps.menuAria": "{name} のメニュー",
-  "apps.menuManage": "管理・設定",
-  "apps.menuUninstall": "アンインストール",
-  "apps.shared": "共有アプリ",
-  "apps.search": "アプリを検索",
-  "apps.clearSearch": "検索をクリア",
-  "apps.showAllApps": "すべてのアプリを表示",
-  "apps.noMatches": "該当するアプリがありません。別の名前で検索してください。",
-  "apps.openApp": "アプリを開く",
-  "apps.start.aria": "最初のアプリ",
-  "apps.start.titleEmpty": "アプリがありません",
-  "apps.start.subtitleEmpty": "ストアからアプリを選ぶだけで、自分のクラウドですぐ使い始められます。",
-  "apps.start.optionStore": "アプリを探す",
-  "apps.start.optionConnect": "接続を設定する",
-  "apps.moreFailed": "続きのアプリを読み込めませんでした。",
-  "apps.listIncomplete": "一部のアプリの起動情報を読み込めませんでした。",
-
-
 
   // --- Installed app page -----------------------------------------------------
   "app.notFound": "アプリが見つかりません",
@@ -567,7 +322,6 @@ export const ja = {
   "app.refreshFailed":
     "最新の状態を取得できませんでした。表示は最後に取得した内容です。",
   "app.notFoundMessage": "アンインストールされたか、リンクが違う可能性があります。",
-  "app.pageTitle": "アプリ",
   "app.backHome": "ホームへ",
   "app.installedNotice": "インストールしました。ここから開いたり、更新・設定の変更・アンインストールができます。",
   "app.backToOverview": "概要に戻る",
@@ -588,15 +342,6 @@ export const ja = {
   "app.state.sentence.uninstalling": "アンインストールを予約しています。",
   "app.state.sentence.uninstalled": "アンインストール済みです。",
   "app.state.sentence.stopped": "停止しています。",
-  "app.open.cta": "開く",
-  "app.open.aria": "{name} を新しいタブで開く",
-  "app.open.more": "ほかの画面",
-  "app.open.screenN": "画面 {n}",
-  "app.open.reload": "画面を読み込み直す",
-  "app.open.ariaNative": "{name} を {app} で開く",
-  "app.open.ariaChoose": "{name} の開き方を選ぶ",
-  "app.open.change": "開き方を変える",
-  "app.open.changeFor": "開き方を変える（{name}）",
   "app.launch.unavailable": "このアプリまたは画面を利用できません。再試行するか、ホームへ戻ってください。",
   "app.homeShortcut.add": "端末のホーム画面に追加",
   "app.homeShortcut.addFor": "{name} を端末のホーム画面に追加",
@@ -630,7 +375,6 @@ export const ja = {
   "app.phone.connectsTo": "接続先: {host}",
   "app.phone.verifiedBadge": "確認済み",
   "app.phone.unverifiedBadge": "未確認",
-  "app.phone.unverifiedName": "未確認のアプリ（{target}）",
   "app.phone.unverifiedNameStandalone": "未確認のアプリ（{target}）",
   "app.phone.unverifiedWarning": "Takosumiはこのアプリを確認していません。開く前に、下の開く先が思っているアプリか確かめてください。",
   "app.phone.unverifiedNoRemember": "未確認のアプリは、この端末で覚えません。開くたびにここで確かめます。",
@@ -874,29 +618,15 @@ export const ja = {
   "app.uninstall.bannerConnectionRemoved": "{name} のアンインストールは保留中です。",
   "app.uninstall.connectionRemoved": "このアプリの削除に使っていたクラウド接続が失われています。",
   "app.uninstall.chooseReplacement": "削除に使う接続を選ぶ",
-  "app.uninstall.replacementCloudflareAccount": "{name} · Cloudflareアカウント {accountId}",
-  "app.uninstall.replacementOriginalConnection": "{name} · 元の接続",
-  "app.uninstall.replacementNeedsVerification": "{name} · クラウド接続でアカウントを確認",
-  "app.uninstall.replacementHint": "元と同じクラウドアカウントの接続を選んでください。",
-  "app.uninstall.replacementPermissionsHint": "接続に対象リソースの削除権限があるか確認してください。別の接続を使う場合は、元と同じクラウドアカウントの接続を選んでください。",
-  "app.uninstall.replacementPlaceholder": "接続を選択",
   "app.uninstall.keepConnection": "この接続を使う",
   "app.uninstall.noReplacement": "選べる確認済みの接続がありません。",
   "app.uninstall.refreshConnections": "接続一覧を再読み込み",
-  "app.uninstall.replacementLoadFailed": "クラウド接続を読み込めませんでした。",
-  "app.uninstall.replacementSelectionChanged": "クラウド接続が変わりました。このアンインストールに使う接続を選び直してください。",
   "app.uninstall.reviewRemoval": "削除内容を確認",
-  "app.uninstall.replacementReviewUnconfirmed": "変更先の接続で削除レビューが作られたか確認できません。再読み込みして状況を確認してください。",
   "app.uninstall.checkSubmittedReview": "送信した削除レビューを確認",
   "app.uninstall.submittedReviewUnconfirmed": "送信した削除レビューはまだ確認できません。",
   "app.uninstall.reviewReplaced": "新しい削除レビューが用意されました。続けるにはそちらを開いてください。",
   "app.uninstall.openLatestReview": "新しい削除レビューを開く",
   "app.uninstall.reviewConnectionUnavailable": "削除の確認に使った接続は現在利用できません。元と同じクラウドアカウントの確認済み接続を選び、削除内容を確認し直してください。",
-  "app.uninstall.replacementUnproven": "選んだ接続が元と同じクラウドアカウントと設定を使うことを確認できませんでした。",
-  "app.uninstall.replacementVerifyFirst": "選んだ接続のクラウドアカウントを確認できません。クラウド接続で確認し直すか、元と同じアカウントの確認済み接続を選んでください。",
-  "app.uninstall.replacementAuthModeMismatch": "選んだ接続は、アプリの導入時と認証方式が異なります。同じクラウドアカウントに元と同じ認証方式で接続し、その確認済みの接続を選んでください。",
-  "app.uninstall.replacementSettingsMismatch": "現在の接続は、アプリに適用したクラウドアカウントと設定に一致しません。元の構成に合う接続か確認してください。",
-  "app.uninstall.replacementAppliedEvidenceUnavailable": "アプリに適用した接続の記録を確認できません。接続を選び直す前に、アプリの画面を更新してください。",
   "app.uninstall.connectionUnavailable": "このアプリのクラウド接続が使える状態になるまで、リソースは残ります。",
   "app.uninstall.viewConnections": "クラウド接続を確認",
   "app.uninstall.exportExported": "アンインストールの前にデータを書き出しました。",
@@ -1000,7 +730,6 @@ export const ja = {
   "run.title.plan": "変更の確認",
   "run.title.apply": "適用",
   "run.title.destroy": "削除",
-  "run.title.other": "実行",
   "run.notFoundTitle": "この実行は見つかりませんでした",
   "run.notFoundMessage":
     "この実行は削除されたか、URL が正しくない可能性があります。",
@@ -1040,79 +769,6 @@ export const ja = {
   "run.summary.removed": "削除が完了しました。",
   "run.summary.failed": "{operation}に失敗しました。",
   "run.summary.failedHint": "診断ログで原因を確認できます。",
-  "controlError.stateGenerationMismatch":
-    "別の変更が先に適用されました。もう一度内容を確認してから適用してください。",
-  "controlError.dependencyRetired":
-    "このアプリには廃止済みのアプリ連携が残っています。必要な値をこのアプリ自身の設定または Git 設定へ移し、operator に旧 record の削除を依頼してから変更を確認してください。",
-  "controlError.sourceChanged":
-    "取得元の内容が変わりました。もう一度変更を確認してください。",
-  "controlError.sourceRevisionMismatch":
-    "取得元の識別情報または指定したバージョンが変わりました。いまのアプリを確認し直してください。",
-  "controlError.invalidSourceRevision":
-    "変更を確認する前に、Git のブランチ、タグ、またはコミットを指定してください。",
-  "controlError.compatibilityStale":
-    "確認結果が古くなりました。もう一度確認してください。",
-  "controlError.runnerUnavailable":
-    "実行環境をいま利用できません。時間をおいてもう一度お試しください。",
-  "controlError.sourceSyncPending":
-    "リポジトリの内容をまだ取得しています。少し待ってからもう一度お試しください。",
-  "controlError.planFailed":
-    "変更内容を準備できませんでした。アプリの履歴で状況を確認してから、もう一度お試しください。",
-  "controlError.slotLimitReached":
-    "利用できる枠の上限に達しました。不要なアプリをアンインストールするか、運営者にお問い合わせください。",
-  "controlError.runQuotaConcurrency":
-    "いま別のアプリ操作が進行中です。進行中の操作が終わってからもう一度お試しください。",
-  "controlError.runQuotaDaily":
-    "直近24時間の操作回数が上限に達しました。利用枠は時間経過で順に回復します。少し時間をおいてからお試しください。",
-  "controlError.runQuotaMonthly":
-    "直近30日間の操作回数が上限に達しました。利用枠は時間経過で順に回復します。「料金と利用量」で現在の利用状況を確認できます。",
-  "controlError.freeQuotaCapsules":
-    "作成できるアプリ数の上限に達しました。ホームから不要なアプリをアンインストールすると、新しいアプリを追加できます。",
-  "controlError.freeQuotaDraftCapsules":
-    "インストール途中の下書きが上限に達しました。不要な下書きを破棄するか完了してから、もう一度お試しください。",
-  "controlError.freeQuotaSources":
-    "登録できるソース数の上限に達しました。不要なソースを削除してからもう一度お試しください。",
-  "controlError.freeQuotaConnections":
-    "登録できる接続数の上限に達しました。「接続」から使っていない接続を削除してから、もう一度お試しください。",
-  "controlError.quotaUsageSuffix": "（現在 {current} / {limit}）",
-  "controlError.quotaRetryAfterSeconds": "約 {seconds} 秒後にもう一度お試しください。",
-  "controlError.quotaRetryAfterMinutes": "約 {minutes} 分後にもう一度お試しください。",
-  "controlError.quotaRetryAfterHours": "約 {hours} 時間後にもう一度お試しください。",
-  "controlError.autoSyncDisabled":
-    "この環境では自動同期が無効になっています。手動で更新を確認してください。",
-  "controlError.sourceBuildDisabled":
-    "この環境ではリポジトリからのビルド実行が無効になっています。ビルド済み成果物を使うか、運営者にお問い合わせください。",
-  "controlError.capsuleNotFound":
-    "対象のアプリが見つかりません。アンインストールされた可能性があります。",
-  "controlError.configNotFound":
-    "このアプリの設定が見つかりません。インストールし直してください。",
-  "controlError.revisionInProgress":
-    "このアプリでは別の更新を準備しています。終わってからもう一度お試しください。",
-  "controlError.revisionAlreadyCurrent":
-    "いまのバージョンが最新です。commit で固定しているときは、「バージョンを指定」で branch や tag に切り替えられます。",
-  "runError.sourceSyncFailed":
-    "アプリの内容を取得できませんでした。リンクとバージョンを確認して、もう一度お試しください。",
-  "runError.sourceRefNotFound":
-    "指定されたバージョンが見つかりませんでした。バージョンを確認して、もう一度お試しください。",
-  "runError.stateGenerationMismatch":
-    "別の変更が先に適用されました。もう一度内容を確認してから適用してください。",
-  "runError.providerCredentialEnvConflict":
-    "選んだキーが、この実行で共通の設定に異なる値を渡しています。接続を確認し、同じプロバイダーの対象行には同じ確認済み接続を選んでください。プロバイダーが異なる場合は競合する設定を直し、変更内容をもう一度確認してください。",
-  "runError.mutationIndeterminate":
-    "操作が完了したか確認できません。実行を繰り返す前に、管理者に結果の確認を依頼してください。",
-  "runError.outputProjectionFailed":
-    "変更は適用され、状態も保存されました。アプリの出力を利用できません。削除内容を確認するか、管理者に復旧を相談してください。",
-  "runError.resourcePreconditionFailed":
-    "アプリが定める条件を満たしていません。アプリの導入手順と設定・接続を確認してから、もう一度変更内容を確認してください。",
-  "runError.planFailed":
-    "変更内容の確認に失敗しました。詳細を確認して、もう一度お試しください。",
-  "runError.applyFailed":
-    "理由とログを確認してから、もう一度お試しください。",
-  "runError.runFailed": "実行に失敗しました。もう一度お試しください。",
-  "runError.backupFailed":
-    "復元ポイントの作成に失敗しました。もう一度お試しください。",
-  "runError.allowanceExhausted":
-    "接続先クラウドの利用枠または残高が不足しています。「接続」から接続先の残高を確認するか、不要なアプリを整理してからもう一度お試しください。",
   "run.summary.connectionVerificationRequired":
     "接続済みアカウントの確認が必要です。",
   "run.summary.connectionVerificationHint": "この実行を作成した後に接続状態が変わった可能性があります。もう一度内容を確認してから適用してください。",
@@ -1246,11 +902,6 @@ export const ja = {
   "run.audit.empty": "活動記録はありません。",
   "run.audit.detail": "記録の詳細",
 
-  // --- add flow (/new) -------------------------------------------------------
-
-  // --- members ---------------------------------------------------------------
-  "members.unnamed": "メンバー（{id}）",
-
   // --- connections -------------------------------------------------------------
   "conn.operatorProvided": "運営者が用意した接続",
   "conn.apps.label": "使っているアプリ",
@@ -1282,6 +933,7 @@ export const ja = {
   "conn.usage.period": "期間: {start} - {end}",
   "conn.usage.periodEnd": "期限: {end}",
   "conn.usage.manage": "接続先で管理",
+  "conn.usage.retry": "利用状況を再取得",
   "conn.usage.unavailable": "利用状況を取得できませんでした",
   "conn.expiresAt": "期限: {date}",
   "conn.expiringSoon": "あと {days} 日で期限切れ",
@@ -1477,7 +1129,6 @@ export const ja = {
   "activity.actorSystem": "Takosumi（自動）",
 
   // --- run group ---------------------------------------------------------------
-  "runGroup.title": "アプリの更新",
   "runGroup.subtitle": "複数のアプリをまとめて更新した、以前の記録です。",
   "runGroup.approvalRetired":
     "まとめての承認は終了しました。下の各アプリの変更内容を開いて、1 つずつ確認・承認してください。",
@@ -1544,11 +1195,6 @@ export const ja = {
   "account.installTarget.unsupported":
     "このブラウザは登録に対応していません。ストアでこのダッシュボードの URL を入力してください。",
   "account.morePages.title": "運営者のページ",
-  "account.signOut.title": "サインアウト",
-  "account.signOut.cta": "このブラウザからサインアウト",
-  "account.signOut.confirm": "サインアウトしますか？",
-  "account.signOut.pending": "サインアウトしています…",
-  "account.signOut.unavailable": "サインアウトを確認できませんでした。通信状態を確認して再試行してください。",
   "account.apiKeys.subtitle":
     "Takosumi CLI や自動化から、あなたとして操作するためのキーです。CLI では --token にキーを渡します。",
   "account.apiKeys.apiHelp":

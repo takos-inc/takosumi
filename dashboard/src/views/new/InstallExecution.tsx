@@ -22,7 +22,6 @@ import {
   getRunCostInfo,
   getRunLogs,
   getStateVersion,
-  isMissingControlRoute,
   listCapsuleActivity,
   listStateVersions,
   openRunStream,
@@ -32,6 +31,7 @@ import { type MessageKey, t } from "../../i18n/index.ts";
 import { Badge, Button, Checkbox, Spinner } from "../../components/ui/index.ts";
 import { fetchFailedMessage, friendlyError } from "../../lib/error-copy.ts";
 import { createLastGoodValue } from "../../lib/resource-read.ts";
+import { committedStateVersionIdForApply, readAppliedRunStateVersion } from "../../lib/applied-run-state-version.ts";
 import {
   formatUsdMicros,
   readRunCost,
@@ -292,6 +292,8 @@ export async function readInstallReadiness(
   readers: InstallReadinessReaders = defaultReadinessReaders,
   retry: BoundedReadOptions = {},
   stateVersionId?: string,
+  workspaceId?: string,
+  environment?: string,
 ): Promise<StateVersionReadiness> {
   const parsed = JSON.parse(key) as unknown;
   if (
@@ -305,33 +307,18 @@ export async function readInstallReadiness(
     string,
     string,
   ];
-  const readVersion = async () => {
-    if (stateVersionId) {
-      try {
-        const version = await readers.getStateVersion(stateVersionId, { signal: retry.signal });
-        if (version?.id !== stateVersionId || version.capsuleId !== capsuleId ||
-            version.createdByRunId !== applyRunId) {
-          throw new ControlApiError(502, "invalid_state_version_response", "State version did not match this Apply.");
-        }
-        return version;
-      } catch (error) {
-        if (!isMissingControlRoute(error)) {
-          // A committed version can become visible after the terminal Run.
-          if (error instanceof ControlApiError && error.status === 404 && error.code === "not_found") {
-            return undefined;
-          }
-          throw error;
-        }
-      }
-    }
-    const versions = await readers.listStateVersions(capsuleId, { signal: retry.signal });
-    return versions.find((version) => version.createdByRunId === applyRunId);
-  };
   return await boundedRead(async () => {
-    const [version, activity] = await Promise.all([
-      readVersion(),
-      readers.listCapsuleActivity(capsuleId, 100, { signal: retry.signal }),
-    ]);
+    const version = await readAppliedRunStateVersion(
+      { capsuleId, runId: applyRunId, workspaceId, environment, stateVersionId },
+      readers,
+      { signal: retry.signal },
+    );
+    // The commit can lag the terminal Run. Activity cannot establish readiness
+    // without its validated StateVersion, and a temporary Activity failure must
+    // not turn that normal settling interval into an error.
+    if (!version) return "settling";
+    if (retry.signal?.aborted) throwReadAbort(retry.signal);
+    const activity = await readers.listCapsuleActivity(capsuleId, 100, { signal: retry.signal });
     return stateVersionReadinessAfterApply(version, activity, capsuleId);
   }, retry);
 }
@@ -559,7 +546,7 @@ export default function InstallExecution(props: Props) {
 
   const readinessKey = () => {
     const latest = runLatest();
-    return latest?.type === "apply" && latest.status === "succeeded"
+    return latest?.type === "apply" && latest.status === "succeeded" && latest.capsuleId === props.capsuleId
       ? JSON.stringify([props.capsuleId, latest.id])
       : null;
   };
@@ -572,11 +559,7 @@ export default function InstallExecution(props: Props) {
       activeReadinessController = controller;
       const { signal } = controller;
       const latest = runLatest();
-      const evidence = latest?.executionEvidence;
-      const stateVersionId = evidence?.action === "apply" && evidence.outcome === "committed" &&
-          evidence.runId === latest?.id && evidence.planRunId === latest?.planRunId
-        ? evidence.commit?.stateVersionId
-        : undefined;
+      const stateVersionId = committedStateVersionIdForApply(latest);
       let deadline: ReturnType<typeof setTimeout> | undefined;
       const waitLimit = new Promise<InstallReadinessResult>((resolve) => {
         deadline = setTimeout(() => {
@@ -586,7 +569,10 @@ export default function InstallExecution(props: Props) {
       });
       const poll = async (): Promise<InstallReadinessResult> => {
         while (!signal.aborted) {
-          const state = await readInstallReadiness(key, defaultReadinessReaders, { signal }, stateVersionId);
+          const state = await readInstallReadiness(
+            key, defaultReadinessReaders, { signal }, stateVersionId,
+            latest?.workspaceId, latest?.environment,
+          );
           if (state === "ready" || state === "activation_failed") {
             return { kind: "state", value: state };
           }

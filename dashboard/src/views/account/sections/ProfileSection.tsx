@@ -4,7 +4,7 @@ import { A, useNavigate } from "@solidjs/router";
 import { ExternalLink } from "lucide-solid";
 import { readSharedAccountProfile, signOutSession, type SessionRecord } from "../lib/session.ts";
 import SignInMethodsCard from "../components/SignInMethodsCard.tsx";
-import { intlLocale, locale, setLocale, t } from "../../../i18n/index.ts";
+import { intlLocale, locale, localeLoadState, setLocale, t } from "../../../i18n/index.ts";
 import type { MessageKey } from "../../../i18n/index.ts";
 import {
   setThemePreference,
@@ -199,6 +199,7 @@ export default function ProfileSection(props: {
             <span class="tg-settings-label">{t("account.language.title")}</span>
             <Select
               name="language"
+              aria-busy={localeLoadState() === "loading"}
               class="tg-settings-select"
               aria-label={t("account.language.title")}
               value={locale()}
@@ -217,6 +218,9 @@ export default function ProfileSection(props: {
               <option value="en" lang="en" selected={locale() === "en"}>English</option>
             </Select>
           </label>
+          <Show when={localeLoadState() === "failed"}>
+            <p class="tg-settings-note" role="alert">{t("shell.languageUnavailable")}</p>
+          </Show>
           <label class="tg-settings-row">
             <span class="tg-settings-label">{t("account.theme.title")}</span>
             <Select

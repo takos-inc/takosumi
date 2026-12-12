@@ -424,12 +424,34 @@
   .av-section-head h1 { font-size: var(--tg-fs-xl); }
   .av-home-browse { padding-inline: var(--tg-s-3); }
 }
+/* A late transfer notice must not move the grid or replace the add
+   action under the pointer. Share the existing search row at every width. */
+.av-home-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-3);
+  margin-bottom: var(--tg-s-5);
+}
+.av-home-transfer {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--tg-s-1);
+  min-height: 44px;
+  font-size: var(--tg-fs-sm);
+  font-weight: 600;
+  color: var(--tg-fg);
+  text-decoration: none;
+}
+.av-home-transfer:hover { text-decoration: underline; }
 .av-home-search {
   position: relative;
   display: flex;
   align-items: center;
+  flex: 1;
+  min-width: 0;
   max-width: 28rem;
-  margin-bottom: var(--tg-s-5);
   color: var(--tg-fg-muted);
 }
 .av-home-search > svg {
@@ -438,6 +460,7 @@
   pointer-events: none;
 }
 .av-home-search input {
+  min-width: 0;
   min-height: 44px;
   padding-inline: var(--tg-s-7);
 }
@@ -629,8 +652,11 @@
   outline-offset: 1px;
 }
 @media (hover: none), (pointer: coarse) {
-  .av-tile-menu-btn {
-    opacity: 0.72;
+  /* A 44px overlay steals taps on the icon itself. Long press and Manage
+     cover touch. Retain a named, visible button when navigating by keyboard. */
+  .av-tile-wrap .av-tile-menu-btn:not(:focus-visible) {
+    pointer-events: none;
+    opacity: 0;
   }
 }
 /* Manage mode visual affordance on tiles: clear card border + settings icon badge. */
@@ -1135,6 +1161,19 @@
   text-align: center;
   overflow: hidden;
 }
+.av-tile-owner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.av-tile-owner > svg {
+  flex-shrink: 0;
+}
+.av-tile-owner > span[aria-hidden] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .av-tile-state-info::before,
 .av-tile-state-warn::before,
 .av-tile-state-alert::before {
@@ -1275,6 +1314,19 @@
 }
 @media (max-width: 640px) {
   .av-home-search { max-width: none; }
+  .av-home-toolbar { gap: var(--tg-s-1); margin-inline-start: auto; }
+  .av-home-manage-toggle {
+    padding-inline: var(--tg-s-2);
+    border-color: transparent;
+    color: var(--tg-fg);
+  }
+  .av-home-add {
+    justify-content: center;
+    width: 44px;
+    padding: 0;
+    border-radius: var(--tg-r-full);
+  }
+  .av-home-add > span { display: none; }
   .av-launcher { --home-column-min: 108px; gap: var(--tg-s-2); }
   .av-tile-wrap { max-width: none; gap: var(--tg-s-1); }
   .av-tile-face, .av-tile-skel { width: 3.5rem; height: 3.5rem; }

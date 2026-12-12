@@ -40,6 +40,7 @@ import {
 } from "../../lib/tcs-servers.ts";
 import { Search, SlidersHorizontal, X } from "lucide-solid";
 import { openModalDialog } from "../../lib/modal-dialog.ts";
+import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import AppFace from "../../components/AppFace.tsx";
 import { appMonogramTone } from "../../lib/app-face.ts";
@@ -226,6 +227,7 @@ export interface StoreCatalogCache {
     readonly store: string;
     readonly sort: TcsSort;
     readonly focusListing?: string;
+    readonly focusTop?: number;
   };
 }
 
@@ -279,7 +281,20 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   });
 
   let reqToken = 0;
-  onCleanup(() => { reqToken++; });
+  const returnTarget = props.catalogCache?.browse?.focusListing;
+  let stopListening: (() => void) | undefined;
+  function finishReturn() {
+    stopListening?.();
+    const cache = props.catalogCache;
+    if (cache?.browse && cache.browse.focusListing === returnTarget) {
+      const { search, store, sort } = cache.browse;
+      cache.browse = { search, store, sort };
+    }
+  }
+  onCleanup(() => {
+    reqToken++;
+    stopListening?.();
+  });
   const cacheKey = (state: TcsAggregateState) => JSON.stringify([state.sort, state.servers]);
   const remember = (state: TcsAggregateState) => {
     if (props.catalogCache) {
@@ -316,6 +331,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   }
 
   onMount(() => {
+    if (returnTarget) stopListening = onListInteraction(finishReturn);
     if (props.loadRemoteOnMount ?? true) void rebuild(true);
     setCatalogStarted(true);
   });
@@ -449,11 +465,13 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const selectListing = (listing: AggregatedTcsListing) => {
     if (props.onSelectListing) {
       if (props.catalogCache) {
+        const button = listingButtons.get(listingKey(listing));
         props.catalogCache.browse = {
           search: searchInput(),
           store: activeStore(),
           sort: sort(),
           focusListing: listingKey(listing),
+          focusTop: button?.closest("[data-tcs-listing-id]")?.getBoundingClientRect().top,
         };
       }
       props.onSelectListing(listing);
@@ -463,19 +481,26 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     }
   };
   createEffect(() => {
-    const target = props.catalogCache?.browse?.focusListing;
-    if (!target || !catalogStarted()) return;
-    const present = displayed().some((listing) => listingKey(listing) === target);
-    if (!present && (agg().loading || !agg().done)) return;
-    queueMicrotask(() => {
-      const cache = props.catalogCache;
-      if (cache?.browse?.focusListing !== target) return;
-      const button = present ? listingButtons.get(target) : undefined;
-      if (document.activeElement === document.body || document.activeElement === document.documentElement) {
-        (button?.isConnected ? button : searchEl)?.focus();
+    if (!returnTarget || props.catalogCache?.browse?.focusListing !== returnTarget || !catalogStarted()) return;
+    // Wait for every source in this page to settle. After a cache miss the
+    // result may now be on a different page; don't auto-load the whole Store.
+    if (agg().loading) return;
+    const frame = requestAnimationFrame(() => {
+      const browse = props.catalogCache?.browse;
+      if (browse?.focusListing !== returnTarget) return;
+      const button = listingButtons.get(returnTarget);
+      const active = document.activeElement;
+      if (active === document.body || active === document.documentElement || active === searchEl?.closest("main")) {
+        if (button?.isConnected) {
+          const card = button.closest<HTMLElement>("[data-tcs-listing-id]");
+          restoreListFocus(button, browse.focusTop, card ?? button);
+        } else if (searchEl?.isConnected) {
+          restoreListFocus(searchEl);
+        }
       }
-      cache.browse = { ...cache.browse, focusListing: undefined };
+      finishReturn();
     });
+    onCleanup(() => cancelAnimationFrame(frame));
   });
 
   // Store-listing byline. Presentation only — publisher identity never grants
@@ -752,7 +777,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
               <p class="tcs-card-by">{publisherLabel(listing)}</p>
             </Show>
           </div>
-          <div class="tcs-card-actions">
+          <div class="tcs-card-actions" data-action-label={s("install", props.locale)}>
             {storeCardAction(listing)}
           </div>
         </div>

@@ -10,7 +10,7 @@ import {
   Switch,
 } from "solid-js";
 import { useIsRouting, useLocation, useSearchParams } from "@solidjs/router";
-import { ExternalLink, Inbox, MoreVertical, Plus, Search, Settings2, Trash2, X } from "lucide-solid";
+import { ExternalLink, Inbox, MoreVertical, Plus, Search, Settings2, Trash2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
 import HomeLauncherSkeleton from "./HomeLauncherSkeleton.tsx";
 import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
@@ -26,6 +26,7 @@ import { appPageHref } from "../../lib/app-links.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
 import { PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
+import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { syncLiveNeedsAttentionAppsCount } from "../../lib/notifications.ts";
@@ -35,6 +36,8 @@ type MarkKind = "alert" | "info" | "warn" | "quiet";
 type HomeFocus = {
   readonly capsuleId: string;
   readonly query: string;
+  readonly top: number;
+  readonly pages: number;
 };
 const HOME_RETURN_FOCUS = "takosumiHomeReturnFocus";
 const HOME_TOAST_KEY = "takosumiHomeToast";
@@ -53,12 +56,14 @@ function homeFocus(state: unknown): HomeFocus | undefined {
   return saved && state[HOME_RETURN_FOCUS] === saved.key && saved.isCurrent() ? saved : undefined;
 }
 
-function rememberHomeFocus(event: MouseEvent, focus: HomeFocus) {
+function rememberHomeFocus(event: MouseEvent, focus: Omit<HomeFocus, "top">) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const key = ++homeNavigation;
   const sameSession = currentSessionCheck();
   const workspaceId = currentWorkspaceId();
-  savedHomeFocus = { ...focus, key, isCurrent: () => sameSession() && workspaceId === currentWorkspaceId() };
+  const tile = (event.currentTarget as HTMLElement).closest("[data-capsule-id]")?.querySelector(".av-tile");
+  const top = tile?.getBoundingClientRect().top ?? 0;
+  savedHomeFocus = { ...focus, top, key, isCurrent: () => sameSession() && workspaceId === currentWorkspaceId() };
   window.history.replaceState({ ...window.history.state, [HOME_RETURN_FOCUS]: key }, "");
 }
 
@@ -76,7 +81,7 @@ export default function AppListView() {
 
 function Inner() {
   const location = useLocation();
-  const { home, firstPage, cursor, apps, names, query, setQuery, term, matches,
+  const { home, firstPage, cursor, pageCount, apps, names, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
     searching, searchComplete } = createHomeLibrary(homeFocus(location.state)?.query);
   const [searchParams, setSearchParams] = useSearchParams<{ manage?: string }>();
@@ -101,17 +106,34 @@ function Inner() {
   });
   let library: HTMLDivElement | undefined;
   createEffect(() => {
-    const target = restoreFocus();
-    if (!target || !matches().some((app) => app.id === target.capsuleId)) return;
+    if (!restoreFocus()) return;
+    // Explicit input takes priority even if the library is still loading.
     const state = location.state;
-    // Wait for the router's main-area focus and the virtual grid to settle.
+    onCleanup(onListInteraction(() => setHandledRestore(state)));
+  });
+  createEffect(() => {
+    const target = restoreFocus();
+    if (!target || home.loading || loadingMore()) return;
+    const state = location.state;
+    if (home.error || moreFailed() || query() !== target.query) {
+      setHandledRestore(state);
+      return;
+    }
+    if (!matches().some((app) => app.id === target.capsuleId)) {
+      // Follow only the current response's cursors and at most as far as
+      // we already browsed. Never use a prior session's tile as data.
+      if (cursor() && pageCount() < target.pages) void loadNext();
+      else setHandledRestore(state);
+      return;
+    }
+    // Wait for the router's main-area focus and measured grid positions.
     const frame = requestAnimationFrame(() => {
-      const selector = `[data-capsule-id="${CSS.escape(target.capsuleId)}"]`;
-      const tile = library?.querySelector(selector);
+      const tile = library?.querySelector<HTMLElement>(
+        `[data-capsule-id="${CSS.escape(target.capsuleId)}"] .av-tile`,
+      );
       const active = document.activeElement;
-      if (active === document.body || active === library?.closest("main")) {
-        tile?.querySelector<HTMLElement>(".av-tile")
-          ?.focus({ preventScroll: true });
+      if (tile && (active === document.body || active === library?.closest("main"))) {
+        restoreListFocus(tile, target.top);
       }
       setHandledRestore(state);
     });
@@ -139,6 +161,7 @@ function Inner() {
     return Boolean(firstPage() && (apps().length > 0 || cursor()));
   }, false);
   let searchInput: HTMLInputElement | undefined;
+  let composing = false;
   function clearSearch() { setQuery(""); searchInput?.focus(); }
 
   return (
@@ -169,55 +192,63 @@ function Inner() {
                     {t(managing() ? "apps.doneManaging" : "apps.manageApps")}
                   </button>
                 </Show>
-                <Show when={pendingTransfer()} fallback={
-                  <a class="av-home-browse" href="/new">
-                    <Plus size={18} aria-hidden="true" />
-                    {t("apps.browse")}
-                  </a>
-                }>
-                  <a
-                    class="av-home-browse"
-                    href={`#${transferSectionId}`}
-                    onClick={(event) => {
-                      const section = document.getElementById(transferSectionId);
-                      if (!section) return;
-                      event.preventDefault();
-                      section.focus({ preventScroll: true });
-                      section.scrollIntoView({ block: "start" });
-                    }}
-                  >
-                    <Inbox size={18} aria-hidden="true" />
-                    {t("apps.incomingTransfer")}
-                  </a>
-                </Show>
+                <a class="av-home-browse av-home-add" href="/new" aria-label={t("apps.browse")}>
+                  <Plus size={20} aria-hidden="true" />
+                  <span>{t("apps.browse")}</span>
+                </a>
               </div>
             </Show>
           </div>
         </Show>
         <Show when={showSearch()}>
-          <div class="av-home-search" role="search" aria-label={t("apps.search")}>
-            <Search size={18} aria-hidden="true" />
-            <Input
-              ref={searchInput}
-              name="homeSearch"
-              type="search"
-              maxLength={200}
-              aria-label={t("apps.search")}
-              placeholder={t("apps.search")}
-              value={query()}
-              onInput={(event) => setQuery(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && !isImeComposing(event) && query()) {
+          <div class="av-home-tools">
+            <div class="av-home-search" role="search" aria-label={t("apps.search")}>
+              <Search size={18} aria-hidden="true" />
+              <Input
+                ref={searchInput}
+                name="homeSearch"
+                type="search"
+                maxLength={200}
+                aria-label={t("apps.search")}
+                placeholder={t("apps.search")}
+                value={query()}
+                onCompositionStart={() => { composing = true; }}
+                onCompositionEnd={(event) => {
+                  composing = false;
+                  setQuery(event.currentTarget.value);
+                }}
+                onInput={(event) => {
+                  if (!composing && !event.isComposing) setQuery(event.currentTarget.value);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !composing && !isImeComposing(event) && query()) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    clearSearch();
+                  }
+                }}
+              />
+              <Show when={query() && !home.error}>
+                <button type="button" aria-label={t("apps.clearSearch")} onClick={clearSearch}>
+                  <X size={18} aria-hidden="true" />
+                </button>
+              </Show>
+            </div>
+            <Show when={pendingTransfer()}>
+              <a
+                class="av-home-transfer"
+                href={`#${transferSectionId}`}
+                onClick={(event) => {
+                  const section = document.getElementById(transferSectionId);
+                  if (!section) return;
                   event.preventDefault();
-                  event.stopPropagation();
-                  clearSearch();
-                }
-              }}
-            />
-            <Show when={query() && !home.error}>
-              <button type="button" aria-label={t("apps.clearSearch")} onClick={clearSearch}>
-                <X size={18} aria-hidden="true" />
-              </button>
+                  section.focus({ preventScroll: true });
+                  section.scrollIntoView({ block: "start" });
+                }}
+              >
+                <Inbox size={18} aria-hidden="true" />
+                {t("apps.incomingTransfer")}
+              </a>
             </Show>
           </div>
         </Show>
@@ -261,7 +292,7 @@ function Inner() {
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
                 render={(app, position) => <HomeAppTile managing={managing} position={position} name={names().get(app.id) ?? app.name}
                   app={{ ...app, ...screens().get(app.id)?.detail }}
-                  onNavigate={(event) => rememberHomeFocus(event, { capsuleId: app.id, query: query() })} />}
+                  onNavigate={(event) => rememberHomeFocus(event, { capsuleId: app.id, query: query(), pages: pageCount() })} />}
               />
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
             </Show>
@@ -303,6 +334,8 @@ function HomeAppTile(props: {
     return STATE_MARK[props.app.state];
   };
   const shared = () => props.app.role === "member";
+  const owner = () => props.app.ownerDisplayName?.trim();
+  const sharedLabel = () => owner() ? t("app.sharing.sharedBy", { name: owner()! }) : t("apps.shared");
   const canUninstallFromMenu = () =>
     props.app.role === "owner" && props.app.state !== "uninstalling";
   const captionId = createUniqueId();
@@ -530,7 +563,11 @@ function HomeAppTile(props: {
                   {(state) => <span class={`av-tile-state av-tile-state-${state().kind}`}>{t(state().label)}</span>}
                 </Show>
                 <Show when={shared()}>
-                  <span class="av-tile-state">{props.app.ownerDisplayName ? t("app.sharing.sharedBy", { name: props.app.ownerDisplayName }) : t("apps.shared")}</span>
+                  <span class="av-tile-state av-tile-owner" title={sharedLabel()}>
+                    <Users size={13} aria-hidden="true" />
+                    <span aria-hidden="true">{owner() || t("apps.shared")}</span>
+                    <span class="sr-only">{sharedLabel()}</span>
+                  </span>
                 </Show>
               </span>
             </Show>

@@ -417,7 +417,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const git = "https://github.com/example/cloudflare-service.git";
       const secret = "git-credential-history-fixture";
       await page.goto("/new");
-      await page.getByRole("link", { name: "Install directly from a Git repository", exact: true }).click();
+      await page.getByRole("link", { name: "Install from Git", exact: true }).click();
       const input = page.getByRole("textbox", { name: "Git URL", exact: true });
       await input.fill(git);
       await page.goBack();
@@ -441,7 +441,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
 
       // Adjacent entries can have the same URL and initially have no app state.
       await page.goBack();
-      await page.getByRole("link", { name: "Install directly from a Git repository", exact: true }).click();
+      await page.getByRole("link", { name: "Install from Git", exact: true }).click();
       await expect(input).toHaveValue("");
       await page.evaluate(() => history.pushState(null, "", location.href));
       await input.fill(git);
@@ -1134,7 +1134,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         badge: { en: "Selected Store note" }, updatedAt: "2026-10-26T01:00:00.000Z",
       };
       await page.route(`${primaryStore}/tcs/v2/listings?**`, (route) => route.fulfill({ json: { items: [primary] } }));
-      await page.route(`${selectedStore}/tcs/v2/listings?**`, (route) => route.fulfill({ json: { items: [selected] } }));
+      // The selected Store owns both its card and its detail. Simulate that
+      // Store changing the module between its catalogue and detail responses.
+      const selectedCard = { ...primary, name: { en: "Selected catalog card" } };
+      await page.route(`${selectedStore}/tcs/v2/listings?**`, (route) => route.fulfill({ json: { items: [selectedCard] } }));
       await page.route(`${selectedStore}/tcs/v2/listings/example/service/reviews**`, (route) => route.fulfill({ json: { items: [] } }));
       const detailPath = `${selectedStore}/tcs/v2/listings/example/service`;
       const reading = Promise.withResolvers<void>();
@@ -1152,7 +1155,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await page.goto("/new", { waitUntil: "domcontentloaded" });
         await page.getByRole("button", { name: "Display options", exact: true }).click();
         await page.getByRole("combobox", { name: "Store", exact: true }).selectOption(selectedStore);
-        await page.getByRole("button", { name: "Primary catalog card", exact: true }).click();
+        await expect(page.getByRole("button", { name: "Primary catalog card", exact: true })).toHaveCount(0);
+        await page.getByRole("button", { name: "Selected catalog card", exact: true }).click();
       }
       const header = page.getByTestId("install-app-header");
       const primaryNote = header.getByText("Primary Store note", { exact: true });
@@ -3505,8 +3509,37 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
       expect(f.mutations.some((m) => m.startsWith("DELETE"))).toBe(false);
       await (await scheduleRemovalButton(section)).click();
-      await page.getByRole("dialog").getByRole("button", { name: "Schedule removal", exact: true }).click();
+
+      // This server omits viewerRole. Deliver the new capsule first while
+      // the app read is still pending. The Workspace and the owner did not
+      // change, so neither a new role lookup nor a lost receipt is expected.
+      const releaseApp = Promise.withResolvers<void>();
+      let appHeld = false;
+      let roleLookups = 0;
+      await page.route((url) => url.pathname === `/api/v1/capsules/${capId}/app`, async (route) => {
+        if (!appHeld && f.capsule().uninstall?.phase === "scheduled") {
+          appHeld = true;
+          await releaseApp.promise;
+        }
+        await route.fallback();
+      });
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname === "/api/v1/apps") roleLookups++;
+      });
+      const context = page.waitForResponse((response) => response.request().method() === "GET" &&
+        new URL(response.url()).pathname === `/api/v1/capsules/${capId}` && f.capsule().uninstall?.phase === "scheduled");
+      try {
+        await page.getByRole("dialog").getByRole("button", { name: "Schedule removal", exact: true }).click();
+        await (await context).finished();
+        await expect.poll(() => appHeld).toBe(true);
+        await page.evaluate(() => new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      } finally {
+        releaseApp.resolve();
+      }
       await expect(appPage).toHaveAttribute("data-app-state", "uninstall_scheduled");
+      expect(roleLookups).toBe(0);
+      await expect(page.getByTestId("app-uninstall-recovery")).toHaveCount(0);
       await page.reload(); await expect(appPage).toHaveAttribute("data-app-state", "uninstall_scheduled");
       expect(f.mutations.filter((m) => m === `DELETE /api/v1/capsules/${capId}`)).toHaveLength(1);
       // The scheduled uninstall is this app's problem until it runs.

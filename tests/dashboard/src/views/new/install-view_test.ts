@@ -11,10 +11,14 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../../../../../");
 const read = (path: string): string =>
   readFileSync(resolve(root, path), "utf8");
-const view = read("dashboard/src/views/new/InstallView.tsx");
+const storeView = read("dashboard/src/views/new/InstallView.tsx");
+const appView = read("dashboard/src/views/new/AppInstallPage.tsx");
+const route = read("dashboard/src/views/new/install-route.ts");
+const view = [storeView, route, appView].join("\n");
 const sheet = read("dashboard/src/views/new/InstallSheet.tsx");
 const controller = read("dashboard/src/views/new/use-install-attempt.ts");
 const state = read("dashboard/src/views/new/install-attempt.ts");
+const urlState = read("dashboard/src/views/new/install-attempt-url.ts");
 const pageSources = [view, sheet, controller, state];
 
 function between(source: string, start: string, end: string): string {
@@ -68,7 +72,10 @@ describe("attempt-driven install page", () => {
   });
 
   test("opening a Store app detail is read-only; direct Install arms in-memory only and clears legacy localStorage ghost receipts", () => {
-    const store = between(view, "function StorePage(", "// --- One app, not installed yet");
+    const store = between(storeView, "function StorePage(", "function GitInstallPage(");
+    expect(storeView).toContain('import("./AppInstallPage.tsx")');
+    expect(storeView).not.toContain("useInstallAttempt(");
+    expect(appView).toContain("useInstallAttempt(");
     expect(store).toContain("clearLegacyStoreInstallReceipts()");
     expect(store).toContain("onConfigure={installFromStore}");
     expect(store).toContain("onSelectListing={choose}");
@@ -135,7 +142,15 @@ describe("attempt-driven install page", () => {
     for (const call of view.match(/navigate\([^;]*/gu) ?? []) {
       expect(call).not.toMatch(/drafts|variables|value/u);
     }
-    expect(between(state, "export function withInstallAttempt(", "/** The query without")).toContain("params.set(ATTEMPT_PARAM, attemptId)");
+    expect(between(urlState, "export function withInstallAttempt(", "export function hasGitInstallEntry(")).toContain("params.set(ATTEMPT_PARAM, attemptId)");
+  });
+
+  test("Store route matching imports URL helpers without loading attempt state", () => {
+    expect(storeView).toContain('from "./install-attempt-url.ts"');
+    expect(storeView).not.toContain('from "./install-attempt.ts"');
+    expect(route).toContain('from "./install-attempt-url.ts"');
+    expect(route).not.toContain('from "./install-attempt.ts"');
+    expect(state).toContain('from "./install-attempt-url.ts"');
   });
 
   test("setting values leave memory only inside the confirming answer", () => {
@@ -262,7 +277,7 @@ describe("attempt-driven install page", () => {
     expect(view).toContain('name="gitUrl"');
     expect(view).toContain("setDocumentTitle(t(\"installStore.fromGit\"))");
     expect(view).toContain("setDocumentTitle(title() || t(\"installStore.title\"))");
-    const gitEntry = between(view, "function GitInstallPage(", "// --- One app, not installed yet");
+    const gitEntry = storeView.slice(storeView.indexOf("function GitInstallPage("));
     expect(gitEntry).toContain('<a class="iv-back-link" href="/new">');
     // Selecting a listing reflects it into the URL so back and share work.
     expect(view).toContain("const target = `/new?${buildNewQuery(listing)}`;");

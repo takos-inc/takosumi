@@ -358,6 +358,10 @@ describe("Run review ProviderConnection evidence", () => {
     );
     expect(runViewSource).toContain("refetchStateVersions()");
     expect(runViewSource).toContain("refetchActivity()");
+    expect(runViewSource).toContain("readAppliedRunStateVersion");
+    expect(runViewSource).toContain("committedStateVersionIdForApply(r)");
+    expect(runViewSource).not.toContain("listStateVersions(");
+    expect(runViewSource).toContain("activity.loading || !completedRunStateVersion() ? undefined : refetchActivity()");
     expect(runViewSource).toContain('t("run.summary.activationPending")');
     expect(runViewSource).toContain('t("run.summary.activationFailed")');
     expect(runViewSource).toContain('t("run.summary.activationPending")');
