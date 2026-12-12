@@ -1791,6 +1791,7 @@ async function listLegacyInstalledApps(workspaceId?: string, firstPage?: Record<
   // The account-owned app list is the same authority used by listAccessibleApps,
   // but this discovery read has a strict ceiling so a long account cannot make
   // Store load an unbounded number of detail/config requests.
+  const cache = appsReadCache("account");
   const apps: Pick<StoreInstalledApp, "capsuleId" | "state" | "updateAvailable">[] = [];
   const seenIds = new Set<string>();
   const seenCursors = new Set<string>();
@@ -1802,7 +1803,7 @@ async function listLegacyInstalledApps(workspaceId?: string, firstPage?: Record<
     try {
       body = cursor === undefined && firstPage
         ? firstPage
-        : await readCachedAppsPage(`${BASE}/apps${cursor ? query({ cursor }) : ""}`);
+        : await readCachedAppsPage(cache, `${BASE}/apps${cursor ? query({ cursor }) : ""}`);
     } catch (error) {
       if (isMissingControlRoute(error) && cursor === undefined) {
         const legacyId = await legacyWorkspaceFor404(workspaceId);
@@ -3538,17 +3539,26 @@ export interface AccessibleApp {
   readonly screens?: CapsuleAppView["screens"];
   readonly incomplete?: CapsuleAppView["incomplete"];
 }
-let accessibleAppsCache: Promise<readonly AccessibleApp[] | undefined> | undefined;
 let appOwnershipCache: Promise<boolean> | undefined;
 const ACCESSIBLE_APPS_CACHE_MS = 10_000;
-let appsDataExpiresAt = 0;
-const appsPageCache = new Map<string, Promise<{ nextCursor?: string } & Record<string, unknown>>>();
+type AppsPageBody = { nextCursor?: string } & Record<string, unknown>;
+interface AppsReadCache {
+  readonly pages: Map<string, Promise<AppsPageBody>>;
+  expiresAt?: number;
+  all?: Promise<readonly AccessibleApp[] | undefined>;
+}
 
-function expireAccessibleAppsData(): void {
-  if (appsDataExpiresAt === 0 || Date.now() < appsDataExpiresAt) return;
-  accessibleAppsCache = undefined;
-  appsPageCache.clear();
-  appsDataExpiresAt = 0;
+type AppsReadKind = "home" | "account" | "probe";
+const appsReadCaches = new Map<AppsReadKind, AppsReadCache>();
+
+// A slow Store fallback must not renew Home, or discard a fresh account read
+// when Home expires. Cursors in one list share the first response's deadline.
+function appsReadCache(kind: AppsReadKind): AppsReadCache {
+  const cached = appsReadCaches.get(kind);
+  if (cached && (cached.expiresAt === undefined || Date.now() < cached.expiresAt)) return cached;
+  const next: AppsReadCache = { pages: new Map() };
+  appsReadCaches.set(kind, next);
+  return next;
 }
 
 function normalizeAppsRouteError(path: string, error: unknown): unknown {
@@ -3587,33 +3597,30 @@ function isHomeAppSummary(value: unknown): boolean {
         screen.icon.kind === "glyph" && typeof screen.icon.glyph === "string")))));
 }
 
-function readCachedAppsPage(path: string): Promise<{ nextCursor?: string } & Record<string, unknown>> {
-  expireAccessibleAppsData();
-  const cached = appsPageCache.get(path);
+function readCachedAppsPage(cache: AppsReadCache, path: string): Promise<AppsPageBody> {
+  const cached = cache.pages.get(path);
   if (cached) return cached;
   // Bound the shared transport, so every waiter sees the same result and an
   // expired request is evicted. Each view still cancels only its own wait.
   const request = withControlDeadline("Apps read", {}, (scope) =>
-    controlFetch<{ nextCursor?: string } & Record<string, unknown>>(path, { ...scope, reuseRecentSharedAuthProbe: true }),
+    controlFetch<AppsPageBody>(path, { ...scope, reuseRecentSharedAuthProbe: true }),
   ).then((body) => {
-    if (appsPageCache.get(path) === request) appsDataExpiresAt = Date.now() + ACCESSIBLE_APPS_CACHE_MS;
+    cache.expiresAt ??= Date.now() + ACCESSIBLE_APPS_CACHE_MS;
     return body;
   }).catch((error: unknown) => {
     error = normalizeAppsRouteError(path, error);
-    if (!isMissingControlRoute(error) && appsPageCache.get(path) === request) appsPageCache.delete(path);
-    if (isMissingControlRoute(error) && appsPageCache.get(path) === request) appsDataExpiresAt = Date.now() + ACCESSIBLE_APPS_CACHE_MS;
+    if (isMissingControlRoute(error)) cache.expiresAt ??= Date.now() + ACCESSIBLE_APPS_CACHE_MS;
+    else if (cache.pages.get(path) === request) cache.pages.delete(path);
     throw error;
   });
-  appsPageCache.set(path, request);
+  cache.pages.set(path, request);
   return request;
 }
 
 /** Reset after signing out, changing accounts, or changing app access. */
 export function resetAppOwnershipCache(): void {
-  accessibleAppsCache = undefined;
   appOwnershipCache = undefined;
-  appsDataExpiresAt = 0;
-  appsPageCache.clear();
+  appsReadCaches.clear();
   legacyInstallWorkspace = undefined;
 }
 
@@ -3635,14 +3642,17 @@ export async function listAccessibleAppsPage(
   throwIfAborted(signal);
   const search = q.trim().toLowerCase();
   const path = `${BASE}/apps${query({ cursor, q: search || undefined, projection, limit })}`;
+  // Keep typed searches and scoped reads out of the account-wide cache.
+  const cache = search || owner.cache === "no-store" || owner.isCurrent
+    ? undefined : appsReadCache(limit ? "probe" : projection ?? "account");
+  const shared = cache && readCachedAppsPage(cache, path);
   let body;
   try {
-    // Keep typed searches and scoped reads out of the account-wide cache.
-    body = search || owner.cache === "no-store" || owner.isCurrent
-      ? await withControlDeadline("Apps read", { signal, ...owner }, (scope) =>
-        controlFetch<{ nextCursor?: string } & Record<string, unknown>>(path, { ...scope, reuseRecentSharedAuthProbe: true }),
-      )
-      : await withAppReadSignal(readCachedAppsPage(path), signal);
+    body = shared
+      ? await withAppReadSignal(shared, signal)
+      : await withControlDeadline("Apps read", { signal, ...owner }, (scope) =>
+        controlFetch<AppsPageBody>(path, { ...scope, reuseRecentSharedAuthProbe: true }),
+      );
   } catch (error) {
     throwIfReadRetired({ signal, ...owner });
     error = normalizeAppsRouteError(path, error);
@@ -3656,7 +3666,7 @@ export async function listAccessibleAppsPage(
     (body.nextCursor !== undefined && (typeof body.nextCursor !== "string" || !body.nextCursor)) ||
     (body.appliedQuery !== undefined && body.appliedQuery !== search) ||
     (projection === "home" && body.projection !== undefined && body.projection !== "home")) {
-    if (!owner.isCurrent && owner.cache !== "no-store") appsPageCache.delete(path);
+    if (cache && cache.pages.get(path) === shared) cache.pages.delete(path);
     throw new ControlApiError(502, "invalid_apps_response", "Apps returned an invalid response.");
   }
   return { apps: body.apps as readonly AccessibleApp[], nextCursor: body.nextCursor || undefined,
@@ -3691,8 +3701,8 @@ export async function listAccessibleApps(
     // Removal can describe unknown impact, but never from a partial list.
     throw new ControlApiError(502, "invalid_apps_response", "Apps pagination did not finish.");
   }
-  expireAccessibleAppsData();
-  if (!accessibleAppsCache) {
+  const cache = appsReadCache("account");
+  if (!cache.all) {
     const request = fetchAllPages<AccessibleApp>(`${BASE}/apps`, (body) => {
       if (!Array.isArray(body.apps)) {
         throw new ControlApiError(502, "invalid_apps_response", "Apps returned an invalid response.");
@@ -3700,7 +3710,7 @@ export async function listAccessibleApps(
       return body.apps as readonly AccessibleApp[];
     }, { readPage: async (path) => {
       try {
-        return await readCachedAppsPage(path);
+        return await readCachedAppsPage(cache, path);
       } catch (error) {
         if (path !== `${BASE}/apps` && isMissingControlRoute(error)) {
           throw new ControlApiError(502, "invalid_apps_response", "Apps pagination became unavailable.");
@@ -3709,12 +3719,12 @@ export async function listAccessibleApps(
       }
     } }).catch((error: unknown) => {
       if (isMissingControlRoute(error)) return undefined;
-      if (accessibleAppsCache === request) accessibleAppsCache = undefined;
+      if (cache.all === request) cache.all = undefined;
       throw error;
     });
-    accessibleAppsCache = request;
+    cache.all = request;
   }
-  return await withAppReadSignal(accessibleAppsCache, signal);
+  return await withAppReadSignal(cache.all, signal);
 }
 
 async function withAppReadSignal<T>(request: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -3738,8 +3748,7 @@ export async function appOwnershipAvailable(
   if (!appOwnershipCache) {
     // Home and Store use the first launcher page. Elsewhere the shell only
     // needs to know which routes exist, even for accounts with many apps.
-    expireAccessibleAppsData();
-    const firstPage = options.probeOnly && !appsPageCache.has(`${BASE}/apps?projection=home`)
+    const firstPage = options.probeOnly && !appsReadCache("home").pages.has(`${BASE}/apps?projection=home`)
       ? listAccessibleAppsPage(undefined, undefined, "", { limit: 1 }, "home")
       : listHomeAppsPage();
     const request = firstPage.then((page) => page !== undefined).catch((error: unknown) => {

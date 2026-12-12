@@ -387,6 +387,70 @@ test("aborting one app reader leaves the shared capability request available to 
   expect(requestedPath).toBe("/api/v1/apps?projection=home");
 });
 
+test("a late Store fallback cannot renew Home, and refreshing Home keeps the fresh account list", async () => {
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  const delayed = Promise.withResolvers<Response>();
+  const home = "/api/v1/apps?projection=home";
+  const paths: string[] = [];
+  resetAppOwnershipCache();
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const path = String(input);
+    paths.push(path);
+    if (path === home) return Response.json({ apps: [{ capsuleId: paths.length === 1 ? "initial" : "current", role: "owner" }] });
+    return delayed.promise;
+  }) as typeof fetch;
+  try {
+    expect((await listHomeAppsPage())?.apps[0]?.capsuleId).toBe("initial");
+    now += 9_999;
+    const account = listAccessibleApps();
+    expect((await listHomeAppsPage())?.apps[0]?.capsuleId).toBe("initial");
+    expect(paths).toEqual([home, "/api/v1/apps"]);
+    now += 2;
+    delayed.resolve(Response.json({ apps: [{ capsuleId: "account", role: "owner" }] }));
+    expect((await account)?.[0]?.capsuleId).toBe("account");
+    expect((await listHomeAppsPage())?.apps[0]?.capsuleId).toBe("current");
+    expect((await listAccessibleApps())?.[0]?.capsuleId).toBe("account");
+    expect(paths).toEqual([home, "/api/v1/apps", home]);
+  } finally {
+    Date.now = realNow;
+    resetAppOwnershipCache();
+  }
+});
+
+test("the next page does not postpone expiry of the first page or the complete account list", async () => {
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    stub(path => {
+      if (path.includes("cursor=")) {
+        now += 500;
+        return Response.json({ apps: [{ capsuleId: "second", role: "member" }] });
+      }
+      return Response.json({ apps: [{ capsuleId: "first", role: "owner" }], nextCursor: "next" });
+    });
+    await listAccessibleApps();
+    await listHomeAppsPage();
+    now += 8_999;
+    await listHomeAppsPage("next");
+    await listAccessibleApps();
+    expect(calls).toHaveLength(4);
+    now += 1;
+    await listAccessibleApps();
+    await listHomeAppsPage();
+    expect(calls.map(call => call.path)).toEqual([
+      "/api/v1/apps", "/api/v1/apps?cursor=next",
+      "/api/v1/apps?projection=home", "/api/v1/apps?cursor=next&projection=home",
+      "/api/v1/apps", "/api/v1/apps?cursor=next", "/api/v1/apps?projection=home",
+    ]);
+  } finally {
+    Date.now = realNow;
+    resetAppOwnershipCache();
+  }
+});
+
 test("app data expires after ten seconds while provider availability remains session-cached", async () => {
   const realNow = Date.now;
   let now = realNow();
