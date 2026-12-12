@@ -88,10 +88,9 @@ export function initTcsState(
   };
 }
 
-function withTimeout(ms: number): { signal: AbortSignal; cancel: () => void } {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), ms);
-  return { signal: ctrl.signal, cancel: () => clearTimeout(timer) };
+function withTimeout(ms: number, controller = new AbortController()) {
+  const timer = setTimeout(() => controller.abort(), ms);
+  return { controller, cancel: () => clearTimeout(timer) };
 }
 
 function isBetterPrimary(
@@ -235,10 +234,12 @@ interface PageResult {
   readonly error?: string;
 }
 
+const PAGE_TIMEOUT_MS = 8_000;
 const EARLY_CATALOG_WINDOW_MS = 10_000;
 let earlyCatalog: {
   readonly base: string;
   readonly expires: number;
+  readonly controller: AbortController;
   readonly page: Promise<PageResult>;
 } | undefined;
 
@@ -247,27 +248,39 @@ export function prefetchDefaultTcsPage(base: string): void {
   if (!base || (earlyCatalog?.base === base && earlyCatalog.expires > Date.now())) return;
   const server = { base, isDefault: true };
   const state = initTcsState([server], { sort: "recommended", locale: "en" });
+  const { controller, cancel } = withTimeout(PAGE_TIMEOUT_MS);
   earlyCatalog = {
     base,
+    controller,
     expires: Date.now() + EARLY_CATALOG_WINDOW_MS,
-    page: fetchPage(state, server, 8_000),
+    page: fetchPage(state, server, controller.signal).finally(cancel),
   };
 }
 
 async function readPage(state: TcsAggregateState, server: TcsServer, timeoutMs: number): Promise<PageResult> {
-  const early = earlyCatalog;
-  if (early && server.isDefault && early.base === server.base && state.sort === "recommended" &&
+  const candidate = earlyCatalog;
+  let early: typeof earlyCatalog;
+  if (candidate && server.isDefault && candidate.base === server.base && state.sort === "recommended" &&
       state.limitPerServer === DEFAULT_PAGE_LIMIT && state.cursors[server.base] === undefined) {
     earlyCatalog = undefined;
-    if (early.expires > Date.now()) {
-      const page = await early.page;
-      if (page.ok) return page;
-    }
+    if (candidate.expires > Date.now() && !candidate.controller.signal.aborted) early = candidate;
   }
-  return fetchPage(state, server, timeoutMs);
+
+  // An early failure can recover with one normal read, but time spent
+  // waiting for the prefetch counts toward this request's deadline.
+  const { controller, cancel } = withTimeout(timeoutMs, early?.controller);
+  try {
+    if (early) {
+      const page = await early.page;
+      if (page.ok || controller.signal.aborted) return page;
+    }
+    return await fetchPage(state, server, controller.signal);
+  } finally {
+    cancel();
+  }
 }
 
-async function fetchPage(state: TcsAggregateState, server: TcsServer, timeoutMs: number): Promise<PageResult> {
+async function fetchPage(state: TcsAggregateState, server: TcsServer, signal: AbortSignal): Promise<PageResult> {
   const cursor = state.cursors[server.base];
   const effectiveSort: TcsSort =
     state.sort === "recommended" && state.serverSortFallbacks?.[server.base] === "updated"
@@ -278,7 +291,6 @@ async function fetchPage(state: TcsAggregateState, server: TcsServer, timeoutMs:
     limit: state.limitPerServer,
     ...(typeof cursor === "string" ? { cursor } : {}),
   };
-  const { signal, cancel } = withTimeout(timeoutMs);
   try {
     const page = await fetchTcsListingsPage(server.base, { ...query, signal });
     return {
@@ -293,8 +305,6 @@ async function fetchPage(state: TcsAggregateState, server: TcsServer, timeoutMs:
       server, ok: false, items: [], nextCursor: null,
       error: String((err as Error)?.message ?? err),
     };
-  } finally {
-    cancel();
   }
 }
 
@@ -356,7 +366,7 @@ function applyPages(
 /** Merge completed pages while leaving other servers free to finish. */
 export async function loadMoreTcs(
   state: TcsAggregateState,
-  timeoutMs = 8000,
+  timeoutMs = PAGE_TIMEOUT_MS,
   onProgress?: (partial: TcsAggregateState) => void,
 ): Promise<TcsAggregateState> {
   const targets = state.servers.filter((s) => state.cursors[s.base] !== null);

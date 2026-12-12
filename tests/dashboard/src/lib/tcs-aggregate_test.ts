@@ -3,7 +3,7 @@
  * with seenOn, isolate failures, filter loaded metadata locally, and paginate
  * per server. fetch is stubbed so these run without network.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import {
   initTcsState,
   filterTcsItems,
@@ -109,6 +109,67 @@ describe("tcs aggregate", () => {
     const result = await loadMoreTcs(initTcsState([server!], { sort: "recommended", locale: "ja" }));
     expect(result.items.map((item) => item.id)).toEqual(["recovered"]);
     expect(calls).toBe(2);
+  });
+
+  test("a stalled catalog prefetch reaches Retry once and a manual retry uses a fresh request", async () => {
+    jest.useFakeTimers();
+    try {
+      let requests = 0;
+      globalThis.fetch = ((_: RequestInfo | URL, init?: RequestInit) => {
+        if (++requests > 1) return Promise.resolve(json({ items: [W("recovered")] }));
+        return new Promise<Response>((_, reject) => {
+          init!.signal!.addEventListener("abort", () => reject(new Error("unavailable")), { once: true });
+        });
+      }) as typeof fetch;
+      const server = SERVERS[0]!;
+      const initial = initTcsState([server], { sort: "recommended", locale: "ja" });
+      prefetchDefaultTcsPage(server.base);
+      jest.advanceTimersByTime(500);
+      const loading = loadMoreTcs(initial);
+      jest.advanceTimersByTime(7_500);
+      const result = await loading;
+      expect(requests).toBe(1);
+      expect(result.loading).toBe(false);
+      expect(result.status[0]?.ok).toBe(false);
+      const retry = await loadMoreTcs(initial);
+      expect(requests).toBe(2);
+      expect(retry.items.map((item) => item.id)).toEqual(["recovered"]);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("a shorter catalog deadline covers both a speculative read and its fallback", async () => {
+    jest.useFakeTimers();
+    try {
+      const signals: AbortSignal[] = [];
+      let failEarly!: () => void;
+      let onFallback!: () => void;
+      const fallbackStarted = new Promise<void>((resolve) => { onFallback = resolve; });
+      globalThis.fetch = ((_: RequestInfo | URL, init?: RequestInit) => {
+        signals.push(init!.signal!);
+        return new Promise<Response>((resolve, reject) => {
+          if (signals.length === 1) failEarly = () => resolve(json({}, 503));
+          else onFallback();
+          init!.signal!.addEventListener("abort", () => reject(new Error("unavailable")), { once: true });
+        });
+      }) as typeof fetch;
+      const server = SERVERS[0]!;
+      prefetchDefaultTcsPage(server.base);
+      const loading = loadMoreTcs(initTcsState([server], { sort: "recommended", locale: "ja" }), 80);
+      jest.advanceTimersByTime(60);
+      failEarly();
+      await fallbackStarted;
+      jest.advanceTimersByTime(19);
+      expect(signals[1]?.aborted).toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(signals[1]?.aborted).toBe(true);
+      expect((await loading).status[0]?.ok).toBe(false);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("preserves server recommended rank across pages and remembers 400 fallback per server", async () => {
