@@ -9,6 +9,7 @@ import {
   useLocation,
   useParams,
 } from "@solidjs/router";
+import { SHELL_ENTRY_PATH } from "./lib/shell-entry.ts";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
 import { initializeTakosumiRuntimeCapabilities } from "./lib/runtime-capabilities.ts";
 import { ensurePageMessages, initializeI18n, t } from "./i18n/index.ts";
@@ -374,8 +375,7 @@ function showI18nRecovery(): void {
 const entryPath = window.location.pathname;
 // Only direct entries under ShellLayout can reuse the early session read.
 // Public auth pages and compatibility redirects keep their own startup flow.
-const signedInEntry = entryPath === "/" ||
-  /^\/(?:new|connections|notifications|account(?:\/[^/]+)?|(?:apps|runs|run-groups)\/[^/]+)\/?$/iu.test(entryPath);
+const signedInEntry = SHELL_ENTRY_PATH.test(entryPath);
 const runtimeReady = initializeTakosumiRuntimeCapabilities();
 if (signedInEntry) {
   // Select the session route from discovery, then check it alongside the

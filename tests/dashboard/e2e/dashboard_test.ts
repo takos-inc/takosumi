@@ -1601,6 +1601,41 @@ test.describe("Takosumi dashboard browser surface", () => {
     expect(publicReads).toEqual(["/.well-known/takosumi?include=capabilities"]);
   });
 
+  for (const path of ["/", "/legal/privacy-policy"]) {
+    test(`session code hints stay on signed-in routes before the entry module runs on ${path}`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses the built entry with a held application module");
+      const entry = Promise.withResolvers<void>();
+      const reads: string[] = [];
+      await page.addInitScript(() => {
+        document.addEventListener("load", (event) => {
+          if (event.target instanceof HTMLScriptElement && event.target.src.includes("/assets/preload-session-")) {
+            document.documentElement.dataset.sessionHintsLoaded = "true";
+          }
+        }, true);
+      });
+      page.on("request", (request) => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith("/api/") || pathname.startsWith("/auth/")) reads.push(pathname);
+      });
+      await page.route(/\/assets\/index-[^/]+\.js$/u, async (route) => {
+        await entry.promise;
+        await route.continue();
+      });
+      try {
+        await page.goto(path, { waitUntil: "commit" });
+        await expect(page.locator("html")).toHaveAttribute("data-session-hints-loaded", "true");
+        const hints = page.locator('link[rel="modulepreload"][href^="/assets/session-"]');
+        await expect(hints).toHaveCount(path === "/" ? 1 : 0);
+        expect(reads).toEqual([]);
+      } finally {
+        entry.resolve();
+      }
+      await expect(page.locator("#dashboard-boot-loading")).toHaveCount(0);
+      if (path === "/") await expect(page.getByTestId("home-app").first()).toBeVisible();
+      else expect(reads.filter((path) => path !== "/api/v1/capabilities")).toEqual([]);
+    });
+  }
+
   test("Home downloads its code during discovery and waits to read private apps", async ({ page }) => {
     test.skip(mode !== "portable", "uses the isolated discovery fixture");
     let release!: () => void;
