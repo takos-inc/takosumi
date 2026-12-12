@@ -490,14 +490,21 @@ below. The official staging release admits only this exact optional third
     "id": "hosted-workspace-billing",
     "slot": "workspace.billing",
     "href": "/api/v1/billing",
-    "label": "Usage and billing",
+    "label": "使用量と課金",
     "labels": {
-      "en": "Usage and billing"
+      "en": "Usage and billing",
+      "ja": "使用量と課金"
     },
     "presentation": "link"
   }]
 }
 ```
+
+To opt into the Next Account screen in staging, replace just the single
+`href` above with `/api/v1/billing/account`. Preserve the ID, labels and
+presentation. The selected Workspace is added at navigation time. This
+choice does not supply payment authority or configure the Hosted operator
+binding. Without that binding the private handler stays unavailable.
 
 The official recipe requires `TAKOSUMI_SHARED_AUTH_PROFILE=shared-account` and
 `TAKOSUMI_SHARED_AUTH_ORIGIN=https://app-staging.takosumi.com` in the staging
@@ -510,12 +517,14 @@ an alias handler is not accepted. Contributions may be omitted to add no
 Dashboard entries; the descriptor's catalog entry and capability declarations
 are unaffected. Each supplied contribution must be an explicit
 `workspace.billing` link to `/api/v1/billing`, `/api/v1/billing/subscription`,
-or `/api/v1/billing/top-up`. The Dashboard adds the selected `workspaceId` to
+`/api/v1/billing/top-up`, or `/api/v1/billing/account`. The Dashboard adds the selected `workspaceId` to
 the full-document URL. Native presentation, omitted presentation and
 inline-frame/embed are unsupported, and `billing.commercial.v1` must not be
 advertised by this descriptor. Duplicate descriptors are checked after merge.
 
-The bridge accepts GET on those three documents. It also accepts
+The bridge accepts GET on those documents. The Account page requires its
+own link and only admits its dedicated quote, approve and cancel POST
+forms with the selected Workspace and same-origin checks. The bridge also accepts
 `POST /api/v1/billing?workspaceId=<selected>` for a command-free selected
 Workspace view: the bounded JSON or form body must contain only `workspaceId`,
 equal to the one required query selector. The existing private bridge retains

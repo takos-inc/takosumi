@@ -2386,6 +2386,35 @@ TAKOSUMI_PLATFORM_EXTENSIONS = '${JSON.stringify([
       TAKOSUMI_SHARED_AUTH_ORIGIN: vars.TAKOSUMI_SHARED_AUTH_ORIGIN as string,
     });
   };
+  // Only the landing document can change. A second link or an action URL
+  // cannot widen the one shared-account staging contribution.
+  const nextLink = { ...billingDescriptor.contributions[0]!, href: "/api/v1/billing/account" };
+  const nextBilling = { ...billingDescriptor, contributions: [nextLink] };
+  const nextConfig = stagingSource([nextBilling]);
+  expect(() => assertConfigTargetsSource(nextConfig, "staging")).not.toThrow();
+  expect(() => runtimeRoutesFor(nextConfig)).not.toThrow();
+  for (const contributions of [
+    [nextLink, ...billingDescriptor.contributions],
+    [{ ...nextLink, href: nextLink.href + "/approve" }],
+    [{ ...nextLink, href: nextLink.href + "?workspaceId=fixture" }],
+    [{ ...nextLink, presentation: "native" }],
+    [{ ...nextLink, labels: { en: "Other" } }],
+  ]) {
+    expect(() => assertConfigTargetsSource(
+      stagingSource([{ ...nextBilling, contributions }]), "staging",
+    )).toThrow("platform_worker_release_config_source_invalid");
+  }
+  expect(() =>
+    assertConfigTargetsSource(stagingSource([nextBilling], "disabled"), "staging"),
+  ).toThrow("platform_worker_release_config_source_invalid");
+  expect(() =>
+    assertConfigTargetsSource(
+      source("takosumi-hosted", true, "/api/v1/account/subscription", true, true, {}, {
+        descriptors: [nextBilling],
+      }),
+      "production",
+    ),
+  ).toThrow("platform_worker_release_config_source_invalid");
   const conflictingRoutes = [
     {
       route: { ...secondaryRoute, basePath: "/api/v1/billing" },

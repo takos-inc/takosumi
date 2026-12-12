@@ -8291,7 +8291,8 @@ function matchesHostedWorkspaceBillingRoute(value: unknown): boolean {
     exactKeys(contribution, ["href", "id", "label", "labels", "presentation", "slot"]) &&
     contribution.id === "hosted-workspace-billing" &&
     contribution.slot === "workspace.billing" &&
-    contribution.href === "/api/v1/billing" &&
+    (contribution.href === "/api/v1/billing" ||
+      contribution.href === "/api/v1/billing/account") &&
     contribution.presentation === "link" &&
     contribution.label === "使用量と課金" &&
     record(contribution.labels) &&
