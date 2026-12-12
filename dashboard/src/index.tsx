@@ -9,6 +9,7 @@ import {
   useLocation,
   useParams,
 } from "@solidjs/router";
+import { routeModule } from "./lib/route-module.ts";
 import { SHELL_ENTRY_PATH } from "./lib/shell-entry.ts";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
 import { initializeTakosumiRuntimeCapabilities } from "./lib/runtime-capabilities.ts";
@@ -41,8 +42,9 @@ installStaleAssetReload();
 // Home and Store browsing share a small entry dictionary. Other routes
 // load their copy alongside their code, before rendering the destination.
 function page<T extends Component>(load: () => Promise<{ default: T }>) {
+  const loadPage = routeModule(load);
   return lazy(async () => {
-    const [module] = await Promise.all([load(), ensurePageMessages()]);
+    const [module] = await Promise.all([loadPage(), ensurePageMessages()]);
     return module;
   });
 }
@@ -62,11 +64,11 @@ const NotFoundView = page(() => import("./views/NotFoundView.tsx"));
 // views no longer wrap themselves in the chrome. The primary destinations are
 // the primary destinations in views/account/components/shell/nav.ts.
 const ShellLayout = lazy(
-  () => import("./views/account/components/shell/ShellLayout.tsx"),
+  routeModule(() => import("./views/account/components/shell/ShellLayout.tsx")),
 );
-const AppListView = lazy(() => import("./views/apps/AppListView.tsx"));
+const AppListView = lazy(routeModule(() => import("./views/apps/AppListView.tsx")));
 const AppPage = page(() => import("./views/app/AppPage.tsx"));
-const InstallView = lazy(() => import("./views/new/InstallView.tsx"));
+const InstallView = lazy(routeModule(() => import("./views/new/InstallView.tsx")));
 const RunView = page(() => import("./views/runs/RunView.tsx"));
 const RunGroupView = page(() => import("./views/runs/RunGroupView.tsx"));
 const NotificationsView = page(

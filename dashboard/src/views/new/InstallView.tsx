@@ -40,6 +40,7 @@ import { tcsListingIdentity, type TcsListing } from "../../lib/tcs-client.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
+import { routeModule } from "../../lib/route-module.ts";
 import { installAttemptId, legacyCapsuleLocator, withoutInstallContext, hasGitInstallEntry } from "./install-attempt-url.ts";
 import { clearLegacyStoreInstallReceipts } from "./install-start-receipt.ts";
 import {
@@ -53,8 +54,9 @@ import {
 } from "./install-route.ts";
 import "./install-view.css";
 
+const loadInstallPage = routeModule(() => import("./AppInstallPage.tsx"));
 const AppInstallPage = lazy(async () => {
-  const [page] = await Promise.all([import("./AppInstallPage.tsx"), ensurePageMessages()]);
+  const [page] = await Promise.all([loadInstallPage(), ensurePageMessages()]);
   return page;
 });
 

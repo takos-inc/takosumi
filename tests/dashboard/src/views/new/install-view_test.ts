@@ -32,7 +32,7 @@ function between(source: string, start: string, end: string): string {
 describe("attempt-driven install page", () => {
   test("routes every install entry to the one /new view", () => {
     const router = read("dashboard/src/index.tsx");
-    expect(router).toContain('const InstallView = lazy(() => import("./views/new/InstallView.tsx"))');
+    expect(router).toContain('const InstallView = lazy(routeModule(() => import("./views/new/InstallView.tsx")))');
     expect(router).toContain('<Route path="/new" component={NewRoute} />');
     expect(router).toContain("<InstallView />");
     expect(router).toContain('<Route path="/install" component={InstallEntryRoute} />');

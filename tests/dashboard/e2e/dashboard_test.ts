@@ -2670,6 +2670,76 @@ test.describe("Takosumi dashboard browser surface", () => {
     await assertNoPageErrors(errors);
   });
 
+  for (const failure of ["one", "both", "persistent", "retry"] as const) {
+    test(`a Store stylesheet interruption stays on the same document (${failure})`, async ({ page }) => {
+      test.skip(mode !== "portable", "interrupts local CSS requests");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const requests = new Map<string, number>();
+      const release = Promise.withResolvers<void>();
+      let documents = 0;
+      let writes = 0;
+      page.on("request", request => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes++;
+      });
+      await page.route(/\/assets\/(?:InstallView|install-view)-[^/]+\.css$/u, async route => {
+        const path = new URL(route.request().url()).pathname;
+        const count = (requests.get(path) ?? 0) + 1;
+        requests.set(path, count);
+        if (failure === "one" && path.includes("/install-view-")) return route.continue();
+        if (count === 1) return route.abort();
+        await release.promise;
+        if (count === 2 && (failure === "persistent" || (failure === "retry" && path.includes("/install-view-")))) {
+          return route.abort();
+        }
+        await route.continue();
+      });
+      const home = page.getByTestId("home-app").first();
+      const store = page.getByRole("heading", { name: "Store", exact: true });
+      const counts = () => [...requests.values()].sort();
+      const expected = failure === "one" ? [1, 2] : [2, 2];
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect(home).toBeVisible();
+      const shell = await page.evaluateHandle(() => document.querySelector(".app-shell"));
+      try {
+        await page.locator('.sidebar-nav a[href="/new"]').click();
+        await expect.poll(counts).toEqual(expected);
+        // The previous screen remains usable until all its replacement's
+        // styles are available. No flash of the unstyled destination.
+        await expect(home).toBeVisible();
+        await expect(store).toHaveCount(0);
+        expect(documents).toBe(1);
+      } finally {
+        release.resolve();
+      }
+      if (failure === "persistent" || failure === "retry") {
+        await expect(page.getByRole("heading", { name: "This page couldn't be shown" })).toBeVisible();
+        await expect(page.getByText(rootReloadCard)).toHaveCount(0);
+        expect(counts()).toEqual([2, 2]);
+        if (failure === "persistent") {
+          // Vite has seen both URLs. A fresh visit still needs both.
+          await homeLink(page).click();
+          await expect(home).toBeVisible();
+          await page.locator('.sidebar-nav a[href="/new"]').click();
+        } else {
+          // Only the remaining failed stylesheet needs a third request.
+          await page.getByRole("button", { name: "Try again", exact: true }).click();
+        }
+      }
+      await expect(store).toBeVisible();
+      expect(counts()).toEqual(failure === "persistent" ? [3, 3] : failure === "retry" ? [2, 3] : expected);
+      expect(await page.evaluate(paths => paths.every(path => {
+        const sheets = [...document.styleSheets].filter(sheet => sheet.href && new URL(sheet.href).pathname === path);
+        return sheets.length === 1 && sheets[0].cssRules.length > 0;
+      }), [...requests.keys()])).toBe(true);
+      expect(await shell.evaluate(node => node?.isConnected)).toBe(true);
+      expect(documents).toBe(1);
+      expect(writes).toBe(0);
+      await assertNoPageErrors(errors);
+    });
+  }
+
   test("a page that fails to load keeps the nav and recovers on navigation", async ({
     page,
   }) => {
