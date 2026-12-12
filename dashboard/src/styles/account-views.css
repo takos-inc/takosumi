@@ -450,6 +450,13 @@
   padding-block: var(--tg-s-1);
   border: 0;
 }
+@container dashboard-shell (width < 18rem) {
+  .acct-account .tg-settings-values > .tg-settings-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    padding-block: var(--tg-s-2);
+  }
+}
 .acct-account .tg-settings-values .tg-settings-label {
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);

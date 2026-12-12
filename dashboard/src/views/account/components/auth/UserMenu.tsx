@@ -13,7 +13,7 @@ import {
   Show,
 } from "solid-js";
 import { useLocation, useNavigate } from "@solidjs/router";
-import { Bell, HelpCircle, LogOut, UserCircle2 } from "lucide-solid";
+import { Bell, HelpCircle, LogOut, Menu, UserCircle2 } from "lucide-solid";
 import {
   onSessionChange,
   readSession,
@@ -169,7 +169,8 @@ export default function UserMenu() {
         ref={triggerRef}
         onClick={() => setOpen(!open())}
       >
-        {t("shell.menu")}
+        <span class="topbar-user-label">{t("shell.menu")}</span>
+        <Menu class="topbar-user-icon" size={20} aria-hidden="true" />
       </button>
       <Show when={open()}>
         <div

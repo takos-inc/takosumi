@@ -299,6 +299,77 @@ export function registerHomeSearchCases(mode: string): void {
     test.describe("phone launcher", () => {
       test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
+      test("large text keeps the launcher, app management and account navigation usable", async ({ page }) => {
+        await page.setViewportSize({ width: 320, height: 640 });
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const writes: string[] = [];
+        page.on("request", request => {
+          if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+        });
+        await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+          route.fulfill({ json: {
+            projection: "home", apps: [app("cap_repository_office", "Repository Office"), app("cap_beta_office", "Beta Office")],
+          } }));
+        await page.goto("/");
+        const grid = page.getByTestId("home-apps");
+        const tile = grid.locator('[data-capsule-id="cap_repository_office"] .av-tile');
+        await expect(tile).toBeVisible();
+        // Change text size after the virtual grid has measured its first row.
+        // The container width and browser viewport stay identical.
+        const layout = grid.locator(".av-home-grid");
+        await expect.poll(() => layout.evaluate(el => el.style.gridTemplateColumns !== "")).toBe(true);
+        for (const size of ["200%", "100%", "200%"]) {
+          await page.evaluate(size => { document.documentElement.style.fontSize = size; }, size);
+          await expect.poll(() => layout.evaluate(el => {
+            const row = parseFloat(getComputedStyle(el).gridAutoRows);
+            return Math.abs(el.clientHeight - row) < 1 && el.scrollHeight <= el.clientHeight + 1 &&
+              el.getBoundingClientRect().bottom <= document.querySelector(".app-shell-footer")!.getBoundingClientRect().top;
+          })).toBe(true);
+        }
+        const tabs = page.locator(".mobile-tabs");
+        await expect(tabs.getByRole("link")).toHaveCount(4);
+        await expect.poll(() => tabs.locator(".mobile-tab-label").evaluateAll(labels =>
+          labels.every(el => el.clientWidth >= el.scrollWidth && el.clientHeight >= el.scrollHeight)
+        )).toBe(true);
+        await expect(page.locator(".wordmark")).toHaveAccessibleName("Takosumi");
+        expect(await page.locator(".topbar").evaluate(header => {
+          const brand = header.querySelector(".wordmark")!.getBoundingClientRect();
+          return brand.width >= 44 && brand.right <= header.querySelector(".topbar-user")!.getBoundingClientRect().left;
+        })).toBe(true);
+        await expect.poll(() => grid.locator(".av-tile-face").evaluateAll(faces => {
+          const rects = faces.map(face => face.getBoundingClientRect());
+          return rects.length === 2 && rects.every(r => r.left >= 0 && r.right <= innerWidth) && rects[0]!.right <= rects[1]!.left;
+        })).toBe(true);
+        await tile.locator(".av-tile-face").tap();
+        const management = page.getByTestId("app-management");
+        await expect(management).toBeVisible();
+        const rows = management.locator(".ap-menu-row");
+        await expect(rows.first()).toBeVisible();
+        expect(await rows.evaluateAll(links => links.every(link => {
+          const r = link.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth && r.height >= 44 && link.scrollWidth <= link.clientWidth + 1;
+        }))).toBe(true);
+        await page.goBack();
+        await expect(tile).toBeFocused();
+        await tabs.locator('a[href="/account"]').tap();
+        const identity = page.locator(".tg-settings-values .tg-settings-row").first();
+        await expect(identity).toBeVisible();
+        expect(await identity.evaluate(row => row.querySelector("dt")!.getBoundingClientRect().bottom <=
+          row.querySelector("dd")!.getBoundingClientRect().top)).toBe(true);
+        const lastLink = page.locator(".app-shell-footer a").last();
+        await lastLink.focus();
+        await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
+        await expect(lastLink).toBeFocused();
+        expect(await lastLink.evaluate(link => {
+          const rect = link.getBoundingClientRect();
+          const bar = document.querySelector(".mobile-tabs")!.getBoundingClientRect();
+          const reserve = getComputedStyle(document.querySelector(".app-shell-main")!).paddingBottom;
+          return parseFloat(reserve) >= bar.height && rect.bottom <= bar.top &&
+            link.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+        })).toBe(true);
+        expect(writes).toEqual([]);
+      });
+
       test("the right edge of an icon opens it and Back restores a tile on the second page", async ({ page }) => {
         const targetId = "cap_repository_office";
         const rows = Array.from({ length: 100 }, (_, i) =>

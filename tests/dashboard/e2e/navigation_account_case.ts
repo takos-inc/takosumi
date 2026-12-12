@@ -530,6 +530,35 @@ export function registerNavigationAccountCases(mode: string): void {
       expect(errors).toEqual([]);
     });
 
+    test("Tab and Shift+Tab keep account controls clear of the sticky header and bottom navigation", async ({ page }) => {
+      const fixture = await accountFixture(page);
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.goto("/account", { waitUntil: "domcontentloaded" });
+      const language = page.getByRole("combobox", { name: "言語", exact: true });
+      const lastLink = page.locator(".app-shell-footer a").last();
+      await expect(language).toHaveValue("ja");
+      await expect(page.locator(".mobile-tabs")).toBeVisible();
+      await language.focus();
+      for (const [key, destination] of [["Tab", lastLink], ["Shift+Tab", language]] as const) {
+        for (let i = 0; i < 24; i++) {
+          await page.keyboard.press(key);
+          const visible = await page.evaluate(() => {
+            const target = document.activeElement!;
+            const rect = target.getBoundingClientRect();
+            const top = document.querySelector(".topbar")!.getBoundingClientRect().bottom;
+            const bottom = document.querySelector(".mobile-tabs")!.getBoundingClientRect().top;
+            const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+            return rect.top >= top && rect.bottom <= bottom && target.contains(hit);
+          });
+          expect(visible).toBe(true);
+          if (await destination.evaluate(el => el === document.activeElement)) break;
+        }
+        await expect(destination).toBeFocused();
+      }
+      expect(fixture.mutations).toEqual([]);
+    });
+
     test("legacy workspace selection remains available only after the apps route is missing", async ({ page }) => {
       await page.addInitScript(() => { localStorage.setItem("tg_lang", "ja"); localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha"); });
       await page.route("**/api/v1/apps**", (route) => route.fulfill({ status: 404, json: { error: { code: "route_not_found" } } }));
@@ -537,6 +566,29 @@ export function registerNavigationAccountCases(mode: string): void {
       const selector = page.locator(".topbar select.workspace-switcher");
       await expect(selector).toBeVisible();
       await expect(page.getByTestId("home-apps")).toContainText(PORTABLE_EXPECTATIONS.appName);
+      const menu = page.getByRole("button", { name: /ユーザーメニュー|User menu/u });
+      const tabs = page.locator(".mobile-tabs");
+      await page.setViewportSize(DESKTOP);
+      await expect(page.locator(".sidebar-nav")).toBeVisible();
+      await expect(tabs).toBeHidden();
+      await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      for (const width of [900, 320]) {
+        await page.setViewportSize({ width, height: 640 });
+        await expect(tabs).toBeVisible();
+        await expect(page.locator(".sidebar-nav")).toBeHidden();
+        await expect(menu).toBeVisible();
+        expect(await selector.evaluate(node => {
+          const select = node.getBoundingClientRect();
+          const wordmark = document.querySelector(".wordmark")!.getBoundingClientRect();
+          const button = document.querySelector(".topbar-user")!.getBoundingClientRect();
+          return wordmark.right < select.left && select.width >= 100 &&
+            select.right < button.left && button.width >= 44 && button.right <= innerWidth;
+        })).toBe(true);
+      }
+      await menu.click();
+      await expect(page.getByRole("group", { name: /ユーザーメニュー|User menu/u })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(menu).toBeFocused();
       await selector.selectOption("ws_beta");
       await expect(page.getByTestId("home-apps")).toContainText("Beta Office");
       await expect(page.getByTestId("home-apps")).not.toContainText(PORTABLE_EXPECTATIONS.appName);

@@ -13,7 +13,7 @@ export default function HomeAppGrid(props: {
   readonly onNearEnd: () => void;
 }) {
   let grid!: HTMLUListElement;
-  const [viewport, setViewport] = createSignal({ start: 0, end: 16, columns: 0, pitch: 0, gap: 0 });
+  const [viewport, setViewport] = createSignal({ start: 0, end: 16, columns: 0 });
   const [focusedId, setFocusedId] = createSignal<string>();
   const count = () => props.apps.length;
   const visible = createMemo(() => props.apps.slice(viewport().start, viewport().end), [], {
@@ -36,10 +36,12 @@ export default function HomeAppGrid(props: {
     "grid-column": index % viewport().columns + 1,
   });
   const layout = (): JSX.CSSProperties => {
-    const { columns, pitch, gap } = viewport();
+    const { columns } = viewport();
     if (!columns) return {};
+    // Let CSS size rows in rem. A saved pixel height prevents ResizeObserver
+    // from seeing text-size changes when the viewport width stays the same.
     return {
-      height: `${Math.max(0, Math.ceil(count() / columns) * pitch - gap)}px`,
+      "--home-row-count": Math.ceil(count() / columns),
       "grid-template-columns": `repeat(${columns}, minmax(0, 1fr))`,
     };
   };
@@ -53,16 +55,16 @@ export default function HomeAppGrid(props: {
     const minimum = columnSize.endsWith("%") ? grid.clientWidth * parseFloat(columnSize) / 100 : parseFloat(columnSize);
     const columnGap = parseFloat(css.columnGap) || 0;
     const columns = Math.max(1, Math.floor((grid.clientWidth + columnGap) / (minimum + columnGap)));
-    const gap = parseFloat(css.rowGap) || 0;
-    const pitch = parseFloat(css.gridAutoRows) + gap;
+    const pitch = parseFloat(css.gridAutoRows) + (parseFloat(css.rowGap) || 0);
     if (!Number.isFinite(pitch) || pitch <= 0) return;
     const top = grid.getBoundingClientRect().top;
     const firstRow = Math.max(0, Math.floor(-top / pitch) - 2);
     const lastRow = Math.max(firstRow + 1, Math.ceil((innerHeight - top) / pitch) + 2);
     const start = Math.min(firstRow * columns, Math.max(0, Math.floor((count() - 1) / columns) * columns));
     const end = Math.max(start, Math.min(count(), lastRow * columns));
-    const next = { start, end, columns, pitch, gap };
-    setViewport((old) => old.start === start && old.end === end && old.columns === columns && old.pitch === pitch && old.gap === gap ? old : next);
+    setViewport((old) => old.start === start && old.end === end && old.columns === columns
+      ? old
+      : { start, end, columns });
     if (end >= count()) props.onNearEnd();
   }
   function schedule() { if (!frame) frame = requestAnimationFrame(measure); }

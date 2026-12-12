@@ -506,12 +506,13 @@
    or % because HomeAppGrid measures it to sync virtual rows and CSS columns. */
 .av-launcher {
   --home-column-min: 160px;
+  --home-row-gap: var(--tg-s-4);
   list-style: none;
   margin: 0;
   padding: var(--tg-s-1) 0 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--home-column-min)), 1fr));
-  gap: var(--tg-s-4);
+  gap: var(--home-row-gap);
   justify-items: center;
 }
 .av-launcher > li {
@@ -1038,8 +1039,7 @@
   }
   .av-launcher {
     --home-column-min: 112px;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--home-column-min)), 1fr));
-    gap: var(--tg-s-4) var(--tg-s-3);
+    column-gap: var(--tg-s-3);
   }
   .av-run-history-row {
     grid-template-columns: 1fr;
@@ -1264,7 +1264,11 @@
   border-radius: var(--tg-r-sm);
 }
 .av-home-grid {
-  grid-auto-rows: 10rem;
+  --home-row-height: 10rem;
+  grid-auto-rows: var(--home-row-height);
+  /* Natural height on first paint. Virtual rows keep the same dimensions
+     as the visible ones, even when text is enlarged without a resize. */
+  height: calc(var(--home-row-count) * (var(--home-row-height) + var(--home-row-gap)) - var(--home-row-gap));
   padding-block: 0;
   align-content: start;
   overflow-anchor: none;
@@ -1327,17 +1331,25 @@
     border-radius: var(--tg-r-full);
   }
   .av-home-add > span { display: none; }
-  .av-launcher { --home-column-min: 108px; gap: var(--tg-s-2); }
+  .av-launcher { --home-column-min: 108px; --home-row-gap: var(--tg-s-2); column-gap: var(--tg-s-2); }
   .av-tile-wrap { max-width: none; gap: var(--tg-s-1); }
   .av-tile-face, .av-tile-skel { width: 3.5rem; height: 3.5rem; }
   .av-tile-icon { width: 3.5rem; height: 3.5rem; }
   .av-tile { max-width: none; gap: var(--tg-s-1); padding: var(--tg-s-2) var(--tg-s-1) var(--tg-s-1); }
   .av-tile-name { font-size: 0.8125rem; }
-  .av-home-grid { grid-auto-rows: 9.5rem; }
+  .av-home-grid { --home-row-height: 9.5rem; }
 }
 @media (max-width: 480px) {
   .av-launcher { --home-column-min: 100px; }
 }
 @media (max-width: 360px) {
   .av-launcher { --home-column-min: 88px; }
+}
+@container dashboard-shell (width < 18rem) {
+  .av-section-head h1 { font-size: var(--tg-fs-lg); }
+  .av-launcher { --home-column-min: 46%; }
+  .av-tile-face, .av-tile-skel, .av-tile-icon {
+    width: min(3.5rem, 80px);
+    height: min(3.5rem, 80px);
+  }
 }

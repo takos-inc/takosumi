@@ -1031,6 +1031,19 @@
   }
 }
 
+/* Let the title use the row before reserving space for the action. */
+@container dashboard-shell (width < 18rem) {
+  .tcs-page-list .tcs-card-top { grid-template-columns: auto minmax(0, 1fr); }
+  .tcs-page-list .tcs-card-actions { grid-column: 1 / -1; justify-self: start; min-width: 0; }
+  .tcs-page-list .tcs-card-actions::before,
+  .tcs-page-list .tcs-card-actions .tcs-btn {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* Touch targets (WCAG 2.5.8 / M37): coarse pointers get a >=44px tap size on the
    store's compact buttons, chips, and selects; fine pointers keep dense sizing.
    Kept at the bottom so coarse-pointer minimums always beat narrow-width rules. */

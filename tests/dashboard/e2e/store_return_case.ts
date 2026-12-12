@@ -86,6 +86,32 @@ export function registerStoreReturnCases(mode: string): void {
   test.describe("Store search return", () => {
     test.skip(mode !== "portable", "synthetic Store fixtures; no live Store reads");
 
+    test("large text leaves a readable Store title and a distinct install target", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      const fixture = await storeFixture(page, origin);
+      await page.addInitScript((store) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
+      }, `${origin}/tcs-fixture/alpha`);
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.goto("/new");
+      const title = page.getByRole("button", { name: "Needle alpha app 01", exact: true });
+      await expect(title).toBeVisible();
+      await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      const card = page.locator(".tcs-card").filter({ has: title });
+      const action = card.locator(".tcs-card-actions .tcs-btn");
+      await expect(action).toBeVisible();
+      expect(await card.evaluate(block => {
+        const text = block.querySelector(".tcs-card-main")!.getBoundingClientRect();
+        const action = block.querySelector(".tcs-card-actions")!.getBoundingClientRect();
+        return text.width >= block.clientWidth / 2 && action.top >= text.bottom && action.right <= innerWidth;
+      })).toBe(true);
+      await action.click({ trial: true });
+      await title.click();
+      await expect(page.getByRole("heading", { name: "Needle alpha app 01", level: 1 })).toBeVisible();
+      await expect.poll(fixture.detailReads).toBe(1);
+    });
+
     test("back restores the filtered card and scroll without rereading the catalogue", async ({ page, baseURL }) => {
       const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
       const fixture = await storeFixture(page, origin);
@@ -115,6 +141,9 @@ export function registerStoreReturnCases(mode: string): void {
       await page.keyboard.press("Enter");
       await expect(page).toHaveURL(/\/new\?/u);
       await expect(page.getByRole("heading", { name: "Needle alpha app 48", exact: true })).toBeVisible();
+      // The pending page already shows the selected name. Wait for the
+      // detail read before leaving on each completed round trip.
+      await expect.poll(fixture.detailReads).toBe(1);
       const readsAtDetail = Object.fromEntries(fixture.listReads);
 
       await page.goBack({ waitUntil: "domcontentloaded" });
@@ -133,6 +162,7 @@ export function registerStoreReturnCases(mode: string): void {
       await target.click();
       await expect(page).toHaveURL(/\/new\?/u);
       await expect(page.getByRole("heading", { name: "Needle alpha app 48", exact: true })).toBeVisible();
+      await expect.poll(fixture.detailReads).toBe(2);
       await page.goBack({ waitUntil: "domcontentloaded" });
       await expect(target).toBeFocused();
       await expect(target).toBeInViewport();
@@ -143,6 +173,7 @@ export function registerStoreReturnCases(mode: string): void {
       await target.click();
       await expect(page).toHaveURL(/\/new\?/u);
       await expect(page.getByRole("heading", { name: "Needle alpha app 48", exact: true })).toBeVisible();
+      await expect.poll(fixture.detailReads).toBe(3);
       await page.setViewportSize({ width: 844, height: 390 });
       await page.goBack({ waitUntil: "domcontentloaded" });
       await expect(target).toBeFocused();
@@ -182,6 +213,7 @@ export function registerStoreReturnCases(mode: string): void {
       await target.click();
       await expect(page).toHaveURL(/\/new\?/u);
       await expect(page.getByRole("heading", { name: "Needle alpha app 48", exact: true })).toBeVisible();
+      await expect.poll(fixture.detailReads).toBe(1);
       fixture.removeAlpha();
       await page.evaluate(({ beta }) => localStorage.setItem("tcs.stores", JSON.stringify([beta])), {
         beta: `${origin}/tcs-fixture/beta`,

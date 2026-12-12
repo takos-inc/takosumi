@@ -6,6 +6,7 @@
 
 /* ===== App shell grid ===== */
 .app-shell {
+  container: dashboard-shell / inline-size;
   display: flex;
   flex-direction: column;
   min-height: 100svh;
@@ -33,6 +34,11 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+/* Keyboard focus scrolls against the viewport, including the space under
+   sticky controls. Leave enough room for the header and focus outline. */
+.app-shell-main :focus-visible {
+  scroll-margin-block-start: calc(var(--tg-topbar-h) + 12px);
 }
 .app-shell-content {
   position: relative;
@@ -133,9 +139,27 @@
   gap: var(--tg-s-4);
 }
 .sidebar { flex: 1; gap: clamp(1rem, 4vw, 3rem); }
-.sidebar-brand { gap: var(--tg-s-2); }
+/* Keep the mark and name together when they fit. Otherwise the complete
+   name wraps out of view, leaving the original accessible name and target.
+   The embedded wordmark is a span and the standalone one is a link. */
+.sidebar-brand { gap: var(--tg-s-2); min-width: var(--tg-control-height); }
+.sidebar .wordmark {
+  min-width: var(--tg-control-height);
+  height: max(var(--tg-control-height), 1.5rem);
+  flex-wrap: wrap;
+  align-content: flex-start;
+  overflow: clip;
+}
+.sidebar .wordmark > span {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 100%;
+  white-space: nowrap;
+  line-height: 1.2;
+}
 .sidebar-context-label { font-size: var(--tg-fs-xs); color: var(--tg-fg-muted); }
-.sidebar-nav { gap: var(--tg-s-1); }
+.sidebar-nav { flex: none; gap: var(--tg-s-1); }
 .sidebar-link {
   display: inline-flex;
   align-items: center;
@@ -163,7 +187,7 @@
   box-shadow: inset 0 -2px 0 var(--tg-accent);
 }
 .topbar-actions { margin-inline-start: auto; gap: var(--tg-s-2); }
-.topbar-actions > select { max-width: min(26vw, 14rem); min-width: 0; }
+.topbar-actions > select { max-width: min(26vw, 14rem); min-width: 0; text-overflow: ellipsis; }
 /* ===== Workspace switcher (only with two or more workspaces) ===== */
 .topbar-mobile-workspace {
   display: none;
@@ -415,6 +439,7 @@
   white-space: nowrap;
   cursor: pointer;
 }
+.topbar-user-icon { display: none; }
 .topbar-user:hover, .topbar-user[aria-expanded="true"] {
   background: var(--tg-bg-subtle);
   color: var(--tg-fg);
@@ -563,11 +588,24 @@
   display: none;
 }
 @media (max-width: 880px) {
+  .app-shell { --tg-content-pad: clamp(16px, 4vw, 3rem); }
+}
+@container dashboard-shell (width < 66rem) {
+  .sidebar-context-label, .sidebar-link-back .sidebar-link-label { display: none; }
+  .sidebar-link-back {
+    min-width: var(--tg-control-height);
+    justify-content: center;
+    padding-inline: var(--tg-s-2);
+  }
+  .topbar-inner:has(.workspace-switcher) .sidebar { gap: var(--tg-s-1); }
+}
+/* Text enlargement can exhaust a wide header even at desktop widths.
+   Keep navigation together and leave room for the legacy workspace picker. */
+@container dashboard-shell (width <= max(880px, 55rem)) {
   .sidebar-nav { display: none; }
   .topbar-inner { padding-inline: var(--tg-content-pad); gap: var(--tg-s-1); }
-  .sidebar { gap: var(--tg-s-1); }
-  .sidebar-context-label, .sidebar-link-back .sidebar-link-label { display: none; }
-  .sidebar-link-back { padding-inline: var(--tg-s-2); }
+  .sidebar { min-width: var(--tg-control-height); gap: var(--tg-s-1); }
+  .sidebar:has(.sidebar-link-back) { min-width: calc(2 * var(--tg-control-height) + var(--tg-s-1)); }
   .topbar-mobile-workspace {
     display: block;
     flex: 1 1 auto;
@@ -604,6 +642,7 @@
     min-width: 0;
     max-width: calc(100vw - var(--tg-s-3) - var(--tg-s-3));
   }
+  .topbar-actions > select { max-width: min(56vw, 14rem); }
   .topbar-actions {
     gap: var(--tg-s-1);
     margin-inline-start: auto;
@@ -613,6 +652,15 @@
       var(--tg-mobile-tab-h) + var(--tg-s-4) +
         env(safe-area-inset-bottom, 0px)
     );
+  }
+  .app-shell-main :focus-visible {
+    scroll-margin-block-end: calc(var(--tg-mobile-tab-h) + 8px + env(safe-area-inset-bottom, 0px));
+  }
+  /* A tall launcher tile can fill the available space in landscape. */
+  @media (max-height: 400px) {
+    .app-shell-main .av-tile:focus-visible {
+      scroll-margin-block: calc(var(--tg-topbar-h) + 2px) calc(var(--tg-mobile-tab-h) + 2px + env(safe-area-inset-bottom, 0px));
+    }
   }
   .app-shell-content {
     padding: var(--tg-s-5) var(--tg-content-pad) var(--tg-s-4);
@@ -676,6 +724,28 @@
   .mobile-tab[aria-current="page"] svg {
     stroke-width: 2.5;
   }
+}
+/* A phone with large text still needs all four destination names.
+   Reserve both rows so the last action can scroll clear of the bar. */
+@container dashboard-shell (width < 18rem) {
+  .topbar-actions:has(> select) .topbar-user-label { display: none; }
+  .topbar-actions:has(> select) .topbar-user-icon { display: block; }
+  .app-shell-main, .mobile-tabs { --tg-mobile-tab-h: 96px; }
+  .mobile-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    background: var(--tg-canvas);
+  }
+  .mobile-tab { min-height: 48px; flex-direction: row; gap: var(--tg-s-2); }
+  .mobile-tab-label {
+    line-height: 1.5;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
+  .mobile-tab[aria-current="page"] { background: var(--tg-bg-subtle); }
+}
+@container dashboard-shell (width < 14rem) {
+  .mobile-tab svg { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .app-shell *,
