@@ -2677,6 +2677,7 @@ test.describe("Takosumi dashboard browser surface", () => {
       const errors = pageErrors(page);
       const requests = new Map<string, number>();
       const release = Promise.withResolvers<void>();
+      const retryResponse = Promise.withResolvers<void>();
       let documents = 0;
       let writes = 0;
       page.on("request", request => {
@@ -2693,10 +2694,12 @@ test.describe("Takosumi dashboard browser surface", () => {
         if (count === 2 && (failure === "persistent" || (failure === "retry" && path.includes("/install-view-")))) {
           return route.abort();
         }
+        if (failure === "retry" && count === 3) await retryResponse.promise;
         await route.continue();
       });
       const home = page.getByTestId("home-app").first();
       const store = page.getByRole("heading", { name: "Store", exact: true });
+      const search = page.getByRole("searchbox", { name: "Search apps…" });
       const counts = () => [...requests.values()].sort();
       const expected = failure === "one" ? [1, 2] : [2, 2];
       await page.goto("/", { waitUntil: "domcontentloaded" });
@@ -2724,10 +2727,21 @@ test.describe("Takosumi dashboard browser surface", () => {
           await page.locator('.sidebar-nav a[href="/new"]').click();
         } else {
           // Only the remaining failed stylesheet needs a third request.
-          await page.getByRole("button", { name: "Try again", exact: true }).click();
+          try {
+            await page.getByRole("button", { name: "Try again", exact: true }).click();
+            await expect.poll(counts).toEqual([2, 3]);
+            // The shell can show the destination title while the remaining
+            // stylesheet is still pending. No unstyled controls may appear.
+            await expect(page.locator("[data-route-pending]")).toBeVisible();
+            await expect(search).toHaveCount(0);
+          } finally {
+            retryResponse.resolve();
+          }
         }
       }
+      await expect(search).toBeVisible();
       await expect(store).toBeVisible();
+      await expect(page.locator("[data-route-pending]")).toHaveCount(0);
       expect(counts()).toEqual(failure === "persistent" ? [3, 3] : failure === "retry" ? [2, 3] : expected);
       expect(await page.evaluate(paths => paths.every(path => {
         const sheets = [...document.styleSheets].filter(sheet => sheet.href && new URL(sheet.href).pathname === path);
