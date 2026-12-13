@@ -4,11 +4,18 @@ import { locale } from "../../i18n/index.ts";
 import AppFace from "../../components/AppFace.tsx";
 import { listViewport, restoreListFocus } from "../../lib/list-return.ts";
 
+export interface InstallFace {
+  readonly label?: string;
+  readonly iconUrl?: string;
+}
+
 /** A pending tile has one destination, the attempt the person submitted. */
 export default function HomeInstallTile(props: {
   readonly activity: VerifiedInstallActivity;
+  readonly face?: InstallFace;
   readonly position: JSX.CSSProperties;
 }) {
+  const name = () => props.face?.label || props.activity.label;
   const stage = () => props.activity.stage;
   const needsReview = () => stage() === "review" || stage() === "failed";
   const shortStatus = () => {
@@ -48,13 +55,21 @@ export default function HomeInstallTile(props: {
   return (
     <li style={props.position} data-testid="home-install-activity" data-capsule-id={props.activity.capsuleId}>
       <a ref={link} onFocus={rememberFocus} class="av-tile av-install-tile" href={props.activity.href} data-installing-capsule={props.activity.capsuleId}
-        aria-label={props.activity.label + " · " + installActivityLabel(stage(), locale())}>
+        aria-label={name() + " · " + installActivityLabel(stage(), locale())}>
         <span class="av-tile-face">
-          <AppFace class="av-tile-icon av-tile-k-default" name={props.activity.label} monogramClass="av-tile-mono" />
+          <AppFace
+            name={name()}
+            iconUrl={props.face?.iconUrl}
+            class="av-tile-icon"
+            imageFrameClass="av-tile-icon-image"
+            imageClass="av-tile-image"
+            monogramFrameClass="av-tile-k-default"
+            monogramClass="av-tile-mono"
+          />
           <Show when={!needsReview()}><span class="av-install-indicator" aria-hidden="true" /></Show>
         </span>
         <span class="av-tile-label">
-          <span class="av-tile-name">{props.activity.label}</span>
+          <span class="av-tile-name">{name()}</span>
           <span class="av-tile-state" classList={{ "av-tile-state-warn": needsReview() }} role="status">
             {shortStatus()}
           </span>

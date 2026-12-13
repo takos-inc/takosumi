@@ -90,7 +90,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
   const browse = useTabBrowse(location.state);
   const initialQuery = homeFocus(location.state)?.query ??
     (browse?.returning && !location.search && !readHomeToast(location.state) ? browse.memory.homeQuery : undefined);
-  const { home, firstPage, cursor, pageCount, apps, names, query, setQuery, term, matches,
+  const { home, firstPage, cursor, pageCount, apps, names, installFace, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
     searching, searchComplete } = createHomeLibrary(initialQuery);
   if (browse) createEffect(() => { browse.memory.homeQuery = query(); });
@@ -206,8 +206,8 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
   });
   // Keep uncommitted attempts separate from installed apps. In particular,
   // they are neither launcher targets nor candidates for management actions.
-  const installations = createMemo<readonly VerifiedInstallActivity[]>((previous) => {
-    if (managing() || term()) return [];
+  const trackedInstalls = createMemo<readonly VerifiedInstallActivity[]>((previous) => {
+    if (managing()) return [];
     const rows = installActivity.activities().filter((item) => !item.capsuleId || !names().has(item.capsuleId));
     const update = inventoryUpdate();
     if (update && update !== settled()) {
@@ -227,8 +227,14 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     }
     return rows;
   }, []);
+  const installations = createMemo(() => {
+    const search = term();
+    const rows = trackedInstalls();
+    if (!search) return rows;
+    return rows.filter((item) => (installFace(item.capsuleId)?.label || item.label).toLowerCase().includes(search));
+  });
   const showSearch = createMemo((wasShown) => {
-    if (term()) return true;
+    if (term() || installations().length) return true;
     if (home.loading || home.error) return wasShown;
     return Boolean(firstPage() && (apps().length > 0 || cursor()));
   }, false);
@@ -248,10 +254,10 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
             </div>
           )}
         </Show>
-        <Show when={showSearch() || installations().length || (home.loading && !firstPage()) || home.error}>
+        <Show when={showSearch() || (home.loading && !firstPage()) || home.error}>
           <div class="av-section-head">
             <h1 id={titleId}>{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>
-            <Show when={showSearch() || installations().length}>
+            <Show when={showSearch()}>
               <div class="av-home-toolbar">
                 <Show when={apps().length > 0}>
                   <button
@@ -351,7 +357,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                   <Button variant="secondary" size="sm" type="button" onClick={() => void loadNext()}>{t("common.retry")}</Button>
                 </Toast>
               </Show>
-              <Show when={term() && !matches().length && searchComplete()}>
+              <Show when={term() && !matches().length && !installations().length && searchComplete()}>
                 <div class="av-search-empty-wrap">
                   <p class="av-search-empty" role="status">{t("apps.noMatches")}</p>
                   <Button variant="secondary" size="sm" type="button" onClick={clearSearch}>
@@ -360,7 +366,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                 </div>
               </Show>
               <HomeAppGrid
-                apps={matches()} installations={installations()} labelId={titleId}
+                apps={matches()} installations={installations()} installFace={installFace} labelId={titleId}
                 restoreId={restoreFocus()?.capsuleId}
                 onVisible={setVisible}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}

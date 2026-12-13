@@ -318,6 +318,109 @@ export function registerStoreReturnCases(mode: string): void {
       }
     });
 
+    test("Home keeps the authorized app name and icon before and after installation without enabling early launch", async ({ page }) => {
+      const start = Date.now();
+      await page.clock.install({ time: start - 60_000 });
+      await page.clock.pauseAt(start);
+      const id = "gip_000000000000000d";
+      const key = portableActivityKey();
+      await page.addInitScript(({ key, id }) => {
+        localStorage.setItem("tg_lang", "ja");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
+      }, { key, id });
+      const face = "https://icons.example.test/notes.svg";
+      const icons: string[] = [];
+      const writes: string[] = [];
+      let complete = false;
+      let reads = 0;
+      page.on("request", (request) => {
+        if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route("https://icons.example.test/**", async (route) => {
+        const request = route.request();
+        icons.push(request.url());
+        expect(request.headers().referer).toBeUndefined();
+        await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle fill="teal" cx="32" cy="32" r="32"/></svg>' });
+      });
+      await page.route("**/api/v1/apps**", (route) => {
+        reads++;
+        return route.fulfill({ json: { projection: "home", apps: [
+          { capsuleId: "cap_other", name: "Notes", role: "owner", state: "installing", applied: false,
+            displayName: { ja: "別のアプリ", en: "Different app" }, iconUrl: "https://icons.example.test/other.svg" },
+          { capsuleId: "cap_notes", name: "Notes", role: "owner", state: complete ? "installed" : "installing",
+            applied: complete, displayName: { ja: "朝のノート", en: "Morning notes" }, iconUrl: face,
+            screens: complete ? [] : [{ interfaceId: "pending", url: "https://unready.example.test/" }] },
+        ] } });
+      });
+      await page.route("**/api/v1/install-plans/*", (route) =>
+        route.fulfill({ json: installStatus(id, "Notes", complete ? "complete" : "preparing") }));
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const pending = page.getByTestId("home-install-activity");
+      await expect(pending).toHaveCount(1);
+      await expect(pending.getByRole("link")).toHaveAccessibleName("朝のノート · 準備中");
+      await expect(pending.getByRole("link")).toHaveAttribute("href", "/new?installPlan=" + id);
+      await expect(pending.locator("img")).toHaveAttribute("src", face);
+      await expect(pending.locator("img")).toHaveAttribute("referrerpolicy", "no-referrer");
+      await expect(pending.locator(".av-tile-icon-image")).toHaveCount(1);
+      const iconY = await pending.locator(".av-tile-face").evaluate((face) => face.getBoundingClientRect().top);
+      await expect(page.getByTestId("home-app")).toHaveCount(0);
+      expect(reads).toBe(1);
+      expect(await page.evaluate((key) => Object.keys(JSON.parse(localStorage.getItem(key)!)[0]).sort(), key))
+        .toEqual(["at", "attemptId"]);
+      complete = true;
+      await page.clock.fastForward(8_100);
+      await expect(pending).toHaveCount(0);
+      const installed = page.getByTestId("home-app");
+      await expect(installed).toHaveCount(1);
+      await expect(installed).toContainText("朝のノート");
+      await expect(installed.locator("img")).toHaveAttribute("src", face);
+      expect(await installed.locator(".av-tile-face").evaluate((face) => face.getBoundingClientRect().top)).toBeCloseTo(iconY, 0);
+      expect(reads).toBe(2);
+      expect(icons.length).toBeGreaterThan(0);
+      expect(new Set(icons)).toEqual(new Set([face]));
+      expect(writes).toEqual([]);
+    });
+
+    test("a first install stays searchable by its displayed name and never exposes other drafts", async ({ page }) => {
+      const id = "gip_000000000000000e";
+      await page.addInitScript(({ key, id }) => {
+        localStorage.setItem("tg_lang", "ja");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
+      }, { key: portableActivityKey(), id });
+      const queries: string[] = [];
+      await page.route("**/api/v1/apps**", (route) => {
+        const q = new URL(route.request().url()).searchParams.get("q");
+        queries.push(q ?? "");
+        const apps = [
+          { capsuleId: "cap_notes", role: "owner", applied: false, state: "installing",
+            name: "Notes", displayName: { ja: "朝のノート", en: "Morning Notes" } },
+          { capsuleId: "cap_silent", role: "owner", applied: false, state: "installing", name: "Unsubmitted" },
+        ];
+        return route.fulfill({ json: { projection: "home", ...(q ? { appliedQuery: q } : {}),
+          apps: q ? apps.filter((app) => app.name.toLowerCase().includes(q) || app.displayName?.ja.includes(q)) : apps } });
+      });
+      await page.route("**/api/v1/install-plans/*", (route) =>
+        route.fulfill({ json: installStatus(id, "Notes", "preparing") }));
+      await page.goto("/");
+      const pending = page.getByTestId("home-install-activity");
+      await expect(pending).toContainText("朝のノート");
+      const search = page.locator('input[name="homeSearch"]');
+      await expect(search).toBeVisible();
+      await search.fill("朝");
+      await expect.poll(() => queries).toContain("朝");
+      await expect(pending.getByRole("link")).toHaveAttribute("href", "/new?installPlan=" + id);
+      await expect(page.locator(".av-search-empty")).toHaveCount(0);
+      await search.fill("unsubmitted");
+      await expect(page.locator(".av-search-empty")).toBeVisible();
+      await expect(pending).toHaveCount(0);
+      await expect(page.getByTestId("home-app")).toHaveCount(0);
+      await search.press("Escape");
+      await expect(pending).toContainText("朝のノート");
+      await expect(search).toBeFocused();
+    });
+
     for (const scenario of ["focused", "desktop", "other-control", "scrolled"] as const) test(scenario === "focused" || scenario === "desktop"
       ? "a focused install transfers focus to its offscreen app after a large reorder on " + (scenario === "desktop" ? "desktop" : "mobile")
       : scenario === "other-control"

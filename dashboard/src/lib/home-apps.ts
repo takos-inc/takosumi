@@ -1,6 +1,6 @@
 import { batch, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js";
 import { sortHomeApps } from "./home-launcher.ts";
-import { getCapsuleApp, listHomeAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api.ts";
+import { getCapsuleApp, listHomeAppsPage, resetAppOwnershipCache, safeInstalledAppIcon, type AccessibleApp } from "./control-api.ts";
 import { currentWorkspaceId, selectAvailableWorkspaceId, setCurrentWorkspaceId } from "./workspace-state.ts";
 import { listWorkspacesCached } from "./workspace-list.ts";
 import { listCapsulesCached } from "./capsule-list.ts";
@@ -26,8 +26,12 @@ export interface HomeApp {
   readonly screensFailed?: boolean;
 }
 
-interface HomePage {
+interface HomeRows {
   readonly apps: readonly HomeApp[];
+  readonly pending?: ReadonlyMap<string, Pick<HomeApp, "displayName" | "iconUrl">>;
+}
+
+interface HomePage extends HomeRows {
   readonly nextCursor?: string;
   readonly projection?: "home";
   readonly surfacesFailed?: boolean;
@@ -64,17 +68,28 @@ function fromSummary(entry: AccessibleApp): HomeApp {
   };
 }
 
-function installedSummaries(entries: readonly AccessibleApp[]): readonly HomeApp[] {
-  // Older servers have no applied fact. Their "installing" rows are drafts;
-  // preserve recovery for ambiguous errors until upgraded summaries arrive.
-  return entries.filter((entry) => entry.applied ?? entry.state !== "installing").map(fromSummary);
+function homeRows(page: { readonly apps: readonly AccessibleApp[]; readonly projection?: "home" }): HomeRows {
+  const apps: HomeApp[] = [];
+  let pending: Map<string, Pick<HomeApp, "displayName" | "iconUrl">> | undefined;
+  for (const entry of page.apps) {
+    // Older servers have no applied fact. Their installing rows are drafts.
+    if (entry.applied ?? entry.state !== "installing") {
+      apps.push(fromSummary(entry));
+    } else if (page.projection === "home" && entry.applied === false && (entry.displayName || entry.iconUrl)) {
+      // A draft can decorate an independently verified receipt, never create
+      // a tile, supply a launch link or enter installed-app search and counts.
+      pending ??= new Map();
+      pending.set(entry.capsuleId, { displayName: entry.displayName, iconUrl: safeInstalledAppIcon(entry.iconUrl) });
+    }
+  }
+  return { apps, pending };
 }
 
 /** Only absence of the account collection route selects the old Workspace list. */
 async function loadHome(workspaceId: string, q: string, signal: AbortSignal): Promise<HomePage> {
   const first = await listHomeAppsPage(undefined, signal, q);
   const scope = { workspaceId, requestedQuery: q };
-  if (first) return { ...first, ...scope, apps: installedSummaries(first.apps) };
+  if (first) return { ...first, ...scope, ...homeRows(first) };
   const workspaces = await listWorkspacesCached();
   if (signal.aborted) throw new DOMException("Aborted", "AbortError");
   const id = selectAvailableWorkspaceId(workspaceId, workspaces);
@@ -135,7 +150,7 @@ async function readScreen(app: HomeApp, signal: AbortSignal): Promise<ScreenRead
 export function createHomeLibrary(initialQuery = "") {
   const SCREEN_READS_IN_FLIGHT = 4;
   const [extra, setExtra] = createSignal<{
-    readonly pages: readonly (readonly HomeApp[])[];
+    readonly pages: readonly HomeRows[];
     readonly nextCursor?: string;
   }>();
   const [query, setQueryValue] = createSignal(initialQuery);
@@ -229,14 +244,27 @@ export function createHomeLibrary(initialQuery = "") {
   const apps = createMemo(() => {
     const byId = new Map<string, HomeApp>();
     // Keep earlier pages in place when the server returns more apps.
-    for (const batch of [firstPage()?.apps ?? [], ...(extra()?.pages ?? [])]) {
-      for (const app of sortedPages()(batch)) {
+    for (const page of [firstPage(), ...(extra()?.pages ?? [])]) {
+      if (!page) continue;
+      for (const app of sortedPages()(page.apps)) {
         if (!byId.has(app.id)) byId.set(app.id, app);
       }
     }
     return [...byId.values()];
   });
   const names = createMemo(() => new Map(apps().map((app) => [app.id, homeAppName(app)])));
+  function installFace(id?: string) {
+    const first = firstPage();
+    // Follow the same workspace, search preview and error boundary as the
+    // displayed grid. Keep its artwork steady during a same-page refresh.
+    if (!id || first?.projection !== "home") return;
+    for (const page of [first, ...(extra()?.pages ?? [])]) {
+      const face = page.pending?.get(id);
+      if (!face) continue;
+      const name = face.displayName;
+      return { label: (typeof name === "string" ? name : name?.[locale()])?.trim(), iconUrl: face.iconUrl };
+    }
+  }
   const matches = createMemo(() => {
     const search = term();
     if (!search || firstPage()?.appliedQuery === search) return apps();
@@ -271,9 +299,9 @@ export function createHomeLibrary(initialQuery = "") {
         setMoreFailed(true);
         return false;
       }
-      const page = installedSummaries(data.apps);
+      const page = homeRows(data);
       seenCursors.add(next);
-      setSeekNextMatch(page.length === 0 && data.nextCursor !== undefined);
+      setSeekNextMatch(page.apps.length === 0 && data.nextCursor !== undefined);
       setExtra((previous) => ({ pages: [...(previous?.pages ?? []), page], nextCursor: data.nextCursor }));
       return true;
     }).catch(() => {
@@ -342,6 +370,6 @@ export function createHomeLibrary(initialQuery = "") {
     setRetryScreens((n) => n + 1);
   }
 
-  return { home, firstPage, cursor, pageCount, apps, names, query, setQuery, term, matches,
+  return { home, firstPage, cursor, pageCount, apps, names, installFace, query, setQuery, term, matches,
     searchComplete, searching, setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext };
 }

@@ -1,7 +1,7 @@
 import { type Accessor, createEffect, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show, untrack } from "solid-js";
 import type { HomeApp } from "../../lib/home-apps.ts";
 import type { VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
-import HomeInstallTile from "./HomeInstallTile.tsx";
+import HomeInstallTile, { type InstallFace } from "./HomeInstallTile.tsx";
 
 type Position = () => JSX.CSSProperties;
 
@@ -9,6 +9,7 @@ type Position = () => JSX.CSSProperties;
 export default function HomeAppGrid(props: {
   readonly apps: readonly HomeApp[];
   readonly installations: readonly VerifiedInstallActivity[];
+  readonly installFace: (capsuleId?: string) => InstallFace | undefined;
   readonly labelId: string;
   readonly restoreId?: string;
   readonly render: (app: Accessor<HomeApp>, position: Position) => JSX.Element;
@@ -104,7 +105,10 @@ export default function HomeAppGrid(props: {
   return <ul ref={grid} class="av-launcher av-home-grid" aria-labelledby={props.labelId}
     style={layout()} onFocusIn={focusChanged} onFocusOut={() => queueMicrotask(focusChanged)}>
     <For each={props.installations.map((item) => item.attemptId)}>
-      {(_, index) => <HomeInstallTile activity={props.installations[index()]!} position={position(index())} />}
+      {(_, index) => {
+        const activity = () => props.installations[index()]!;
+        return <HomeInstallTile activity={activity()} face={props.installFace(activity().capsuleId)} position={position(index())} />;
+      }}
     </For>
     {/* A search response replaces the preview objects. Keep the focused
         tile by ID, but read its current role, actions and launch targets. */}

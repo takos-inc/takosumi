@@ -97,6 +97,50 @@ test("Home uses the marked home projection and trusts only its applied-query mar
   });
 });
 
+test("only explicit, current Home drafts supply a face and never an app or a screen", async () => {
+  const reads: string[] = [];
+  let legacy = false;
+  const draft = {
+    ...app("draft"), applied: false, state: "installing", displayName: "Morning Notes",
+    iconUrl: "https://images.example.test/notes.png",
+    screens: [{ interfaceId: "not-ready", url: "https://unready.example.test" }],
+  };
+  stub((url) => {
+    reads.push(url.search);
+    const cursor = url.searchParams.get("cursor");
+    if (legacy) return Response.json({ apps: [draft] });
+    return Response.json(cursor
+      ? { projection: "home", apps: [draft] }
+      : { projection: "home", apps: [
+        { ...app("known"), applied: true },
+        { ...draft, capsuleId: "older", applied: undefined },
+        { ...draft, capsuleId: "legacy-icon", iconUrl: "http://images.example.test/notes.png" },
+      ], nextCursor: "two" });
+  });
+  await solid.createRoot(async (dispose: () => void) => {
+    const home = createHomeLibrary();
+    try {
+      await settle();
+      expect(home.installFace("known")).toBeUndefined();
+      expect(home.installFace("older")).toBeUndefined();
+      expect(home.installFace("legacy-icon")).toEqual({ label: "Morning Notes", iconUrl: undefined });
+      expect(home.installFace("draft")).toBeUndefined();
+      await home.loadNext();
+      expect(home.installFace("draft")).toEqual({ label: "Morning Notes", iconUrl: draft.iconUrl });
+      expect(home.apps().map((entry) => entry.id)).toEqual(["known"]);
+      expect(home.names().has("draft")).toBe(false);
+      expect(home.matches().map((entry) => entry.id)).toEqual(["known"]);
+      expect(reads).toHaveLength(2);
+      legacy = true;
+      await home.refresh();
+      expect(home.installFace("draft")).toBeUndefined();
+      expect(home.installFace("legacy-icon")).toBeUndefined();
+      expect(home.apps()).toEqual([]);
+      expect(reads).toHaveLength(3);
+    } finally { dispose(); }
+  });
+});
+
 test("Home does not downgrade an invalid or unavailable selector into the legacy Workspace list", async () => {
   for (const status of [400, 503]) {
     const calls: string[] = [];

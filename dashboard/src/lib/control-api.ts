@@ -1710,7 +1710,7 @@ const INSTALLED_APP_STATES = new Set([
   "uninstall_scheduled", "uninstalling", "uninstalled", "update_available",
 ]);
 
-function safeInstalledAppIcon(value: unknown): string | undefined {
+export function safeInstalledAppIcon(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   try {
     const url = new URL(value);
