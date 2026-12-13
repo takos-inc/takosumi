@@ -132,10 +132,9 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("tcs-badge");
     expect(storeBrowserSource).not.toContain("showKindFilters");
     expect(storeBrowserSource).not.toContain("localListings");
-    // Catalog cards show direct pill actions: calm neutral Install for
-    // uninstalled apps (including root-module listings), accent-tinted Open for
-    // installed apps (linking directly when launchable), and a quiet muted pill
-    // for in-development listings.
+    // Catalog cards show direct pill actions only when the current inventory
+    // confirms installation status; incomplete inventory keeps unknown cards
+    // on the detail route and preserves Open for confirmed matches.
     expect(storeBrowserSource).toContain('"tcs-btn tcs-primary tcs-install"');
     expect(storeBrowserSource).not.toContain('ja: "入手"');
     expect(storeBrowserSource).not.toContain('ja: "詳細を見る"');
@@ -148,7 +147,11 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('class="tcs-btn tcs-open-btn"');
     expect(storeBrowserSource).toContain("<div class=\"tcs-card-actions\">{installButton(listing)}</div>");
     expect(storeBrowserSource).toContain('data-testid="store-installed-unknown"');
-    expect(storeBrowserSource).toContain('props.installedAppsComplete === false');
+    expect(storeBrowserSource).toContain('props.installedAppsComplete !== true');
+    expect(storeBrowserSource).toContain('onRetryInstalledApps?.()');
+    expect(storeBrowserSource).toContain('when={Boolean(props.onRetryInstalledApps)}');
+    expect(storeBrowserSource).toContain('if (props.installedAppsLoading || props.installedAppsComplete !== true) return undefined;');
+    expect(storeBrowserSource).toContain('data-testid="store-installed-inventory-status"');
     expect(storeBrowserSource).toContain('data-testid="store-installed-loading"');
     expect(storeBrowserSource).toContain("when={props.installedAppsLoading}");
     expect(storeBrowserSource).toContain('aria-label={s("installAria", props.locale).replace');

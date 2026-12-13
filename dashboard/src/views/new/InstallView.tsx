@@ -58,6 +58,8 @@ import {
   useInstalledAppTargets,
   useInstallHistoryDraft,
 } from "./install-route.ts";
+import { InstallScreen } from "./install-screen.ts";
+import InstallProgressCard from "./InstallProgressCard.tsx";
 import "./install-view.css";
 
 const AppInstallPage = lazy(routeModule(() => import("./AppInstallPage.tsx"), ensurePageMessages));
@@ -82,7 +84,7 @@ export default function InstallView() {
 }
 
 /** The selected listing stays recognizable and Back works during the download. */
-function PendingStoreApp(props: { readonly listing: TcsListing }) {
+function PendingStoreApp(props: { readonly listing: TcsListing; readonly installing: boolean }) {
   const name = () => props.listing.name[locale()]?.trim() || props.listing.suggestedName || t("app.pageTitle");
   return (
     <div class="iv-page iv-configure-page" data-testid="pending-store-app">
@@ -90,7 +92,7 @@ function PendingStoreApp(props: { readonly listing: TcsListing }) {
         <ArrowLeft size={18} aria-hidden="true" />{t("installStore.back")}
       </a>
       <div class="iv-app-surface">
-        <div class="iv-app-identity">
+        <div class="iv-app-identity iv-app-head">
           <AppFace
             name={name()}
             iconUrl={props.listing.iconUrl}
@@ -99,9 +101,12 @@ function PendingStoreApp(props: { readonly listing: TcsListing }) {
           />
           <div class="iv-app-intro">
             <h1>{name()}</h1>
-            <span class="muted" role="status">{t("common.loading")}</span>
           </div>
         </div>
+        <InstallProgressCard
+          stage="preparing"
+          statusText={t(props.installing ? "installStore.progress.checkingApps" : "common.loading")}
+        />
       </div>
     </div>
   );
@@ -163,13 +168,15 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
             };
             pendingStoreInstalledProjection = undefined;
             pendingStoreDirectInstall = undefined;
+            const installing = selection.entryDirectInstall?.route === location.pathname + location.search;
+            if (installing || installAttemptId(location.search)) void InstallScreen.preload().catch(() => {});
             const detail = () =>
               <AppInstallPage principalId={props.principalId} accountId={props.accountId} selection={selection} installActivity={installActivity} />;
             const picked = selection.pickedListing;
             // Commit this history entry immediately. Keeping the Store in a
             // pending router transition would let a quick Back skip the list.
             return picked && location.pathname + location.search === `/new?${buildNewQuery(picked)}`
-              ? <Suspense fallback={<PendingStoreApp listing={picked} />}>{detail()}</Suspense>
+              ? <Suspense fallback={<PendingStoreApp listing={picked} installing={installing} />}>{detail()}</Suspense>
               : detail();
           }}
         </Show>
@@ -277,7 +284,9 @@ function StorePage(props: {
           installedApps={readyOrUndefined(installedApps)?.installedApps}
           installActivities={props.installActivity.activities()}
           installedAppsLoading={installedApps.loading}
+          installedAppsError={installedApps.error !== undefined}
           installedAppsComplete={installedApps.state === "ready" && installedApps()?.complete === true}
+          onRetryInstalledApps={() => void refreshInstalledApps()}
           openRoutes={openRoutes()}
           onConfigure={installFromStore}
           onSelectListing={choose}

@@ -63,6 +63,7 @@ import { listAuthorizedUiSurfaces } from "../../lib/ui-surface-interfaces.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { providerConnectionDisplayName } from "../../lib/provider-connections.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
+import { InstallScreen } from "./install-screen.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import {
@@ -92,7 +93,6 @@ import {
   useInstallHistoryDraft,
 } from "./install-route.ts";
 
-const InstallScreen = lazy(() => import("./InstallSheet.tsx").then((module) => ({ default: module.InstallScreen })));
 const AppPhoneSection = lazy(() => import("../app/AppPhoneSection.tsx"));
 
 function sourceHostLabel(url: string): string | undefined {
@@ -730,6 +730,11 @@ export default function AppInstallPage(props: {
   });
 
   const stage = () => attempt.view().stage;
+  // Preparing the form is independent of creating or reopening an attempt.
+  // A listing visit alone must never download it or start an installation.
+  createEffect(() => {
+    if (stage() === "starting" || verifyingInstalled()) void InstallScreen.preload().catch(() => {});
+  });
   // A Plan that failed after the sheet stays on the screen with the answers.
   const onScreen = () =>
     (INSTALL_SCREEN_STAGES.has(stage()) && stage() !== "starting") ||
@@ -739,7 +744,8 @@ export default function AppInstallPage(props: {
   // changed. Moving within the screen keeps focus where the person types.
   const place = () => (sourceMismatch() ? "source-mismatch" : completed() ? "complete" : onScreen() ? "screen" : stage());
   createEffect(on(place, (current, previous) => {
-    if (previous === undefined || current === previous) return;
+    // The sheet focuses its own heading once its delayed module has mounted.
+    if (previous === undefined || current === previous || current === "screen") return;
     queueMicrotask(() => {
       if (disposed) return;
       document.querySelector<HTMLElement>("main [data-stage-heading]")?.focus({ preventScroll: true });
@@ -756,6 +762,20 @@ export default function AppInstallPage(props: {
   const startingDirect = () =>
     stage() === "starting" ||
     (stage() === "candidate" && (directInstallPending() || verifyingInstalled()));
+
+  const preparing = () => (
+    <section class="iv-workbench iv-start-progress">
+      <InstallProgressCard
+        stage="preparing"
+        statusText={t(verifyingInstalled() || directInstallPending()
+          ? "installStore.progress.checkingApps"
+          : attemptId() && !attempt.isFreshSession() ? "installStore.checkingSavedApp" : "installStore.progress.preparingHuman")}
+        accepted={!!attempt.pendingBackgroundId() && !attempt.backgroundReadFailed()}
+        testId="install-starting-progress"
+        dataProgress="starting"
+      />
+    </section>
+  );
 
   const metaStripItems = createMemo(() => {
     const items: { readonly label: string; readonly value: string }[] = [];
@@ -857,16 +877,7 @@ export default function AppInstallPage(props: {
                 </section>
               )}
             </Match>
-            <Match when={startingDirect()}>
-              <section class="iv-workbench iv-start-progress">
-                <InstallProgressCard
-                  stage="preparing"
-                  statusText={t(verifyingInstalled() ? "installStore.progress.checkingApps" : "installStore.progress.preparingHuman")}
-                  testId="install-starting-progress"
-                  dataProgress="starting"
-                />
-              </section>
-            </Match>
+            <Match when={startingDirect()}>{preparing()}</Match>
             <Match when={stage() === "candidate"}>
               <section class="iv-workbench iv-start" data-testid="install-start">
                 <Show when={attempt.error()}>{(message) => <div class="iv-error" role="alert">{message()}</div>}</Show>
@@ -991,14 +1002,9 @@ export default function AppInstallPage(props: {
                 </form>
               </section>
             </Match>
-            <Match when={stage() === "loading"}>
-              <section class="iv-workbench iv-centered" role="status" aria-live="polite" data-testid="install-loading">
-                <Spinner size={24} decorative />
-                <h2 data-stage-heading tabindex="-1">{t("common.loading")}</h2>
-              </section>
-            </Match>
+            <Match when={stage() === "loading"}>{preparing()}</Match>
             <Match when={onScreen()}>
-              <Suspense fallback={<section class="iv-workbench iv-centered" role="status">{t("common.loading")}</section>}>
+              <Suspense fallback={preparing()}>
                 <InstallScreen
                   attempt={attempt}
                   workspaceId={plan()?.workspaceId || currentWorkspaceId() || undefined}

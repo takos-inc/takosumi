@@ -35,6 +35,57 @@ export function registerInstallReopenCases(
   test.describe("install review reopen summary", () => {
     test.skip(mode !== "portable", "deterministic install coordinator fixture; not production evidence");
 
+    test("a cold Install overlaps its settings download and keeps one progress line until it is ready", async ({ page }) => {
+      const f = await fixture(page);
+      const start = Promise.withResolvers<void>();
+      const sheet = Promise.withResolvers<void>();
+      const assets: string[] = [];
+      let writes = 0;
+      page.on("request", (request) => {
+        const file = new URL(request.url()).pathname;
+        if (file.startsWith("/assets/")) assets.push(file);
+      });
+      await page.route(/\/install-plans$/u, async (route) => {
+        if (route.request().method() === "POST") {
+          writes += 1;
+          await start.promise;
+        }
+        await route.fallback();
+      });
+      await page.route(/\/InstallSheet-[\w-]+\.js$/u, async (route) => {
+        await sheet.promise;
+        await route.fallback();
+      });
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const modules = () => assets.filter((file) => /\/(?:InstallSheet|ConnectionCreateForm|InstallExecution)-/u.test(file));
+      try {
+        await page.goto(sourceUrl);
+        const install = page.getByRole("button", { name: "Install", exact: true });
+        await expect(install).toBeEnabled();
+        expect(modules()).toEqual([]);
+        await install.click();
+        await expect.poll(() => writes).toBe(1);
+        const status = page.locator(".iv-workbench [role=status]");
+        await expect(status).toHaveText("Preparing this app…");
+        const top = await status.evaluate((node) => node.getBoundingClientRect().top);
+        await expect.poll(modules).toEqual([expect.stringMatching(/\/InstallSheet-/u)]);
+        start.resolve();
+        await expect(page).toHaveURL(/installPlan=gip_/u);
+        await expect(status).toHaveText("Preparing this app…");
+        expect(await status.evaluate((node) => node.getBoundingClientRect().top)).toBeCloseTo(top, 0);
+        await expect(page.getByRole("link", { name: "Go to Home" })).toHaveCount(0);
+      } finally {
+        start.resolve();
+        sheet.resolve();
+      }
+      await expect(page.getByLabel(/^API token/u)).toBeVisible();
+      await expect(page.locator("#iv-sheet-title")).toBeFocused();
+      expect(modules()).toHaveLength(1);
+      expect(writes).toBe(1);
+      expect(f.attempts.log.creates).toHaveLength(1);
+      expect(f.continued()).toBeUndefined();
+    });
+
     test("reopens the same review with committed provider and settings using GET only", async ({ page }) => {
       const f = await fixture(page);
       const errors: string[] = [];

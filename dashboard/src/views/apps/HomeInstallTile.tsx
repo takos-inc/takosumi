@@ -2,6 +2,7 @@ import { onCleanup, Show, type JSX } from "solid-js";
 import { installActivityLabel, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { locale } from "../../i18n/index.ts";
 import AppFace from "../../components/AppFace.tsx";
+import { listViewport, restoreListFocus } from "../../lib/list-return.ts";
 
 /** A pending tile has one destination, the attempt the person submitted. */
 export default function HomeInstallTile(props: {
@@ -19,22 +20,34 @@ export default function HomeInstallTile(props: {
     return locale() === "ja" ? "インストール中" : "Installing";
   };
   let link!: HTMLAnchorElement;
+  let focusPosition: { readonly x: number; readonly y: number; readonly visible: boolean } | undefined;
+  const rememberFocus = () => {
+    const viewport = listViewport(link);
+    const rect = link.getBoundingClientRect();
+    focusPosition = {
+      x: window.scrollX,
+      y: window.scrollY,
+      visible: rect.top >= viewport.top && rect.bottom <= viewport.bottom,
+    };
+  };
   onCleanup(() => {
-    if (document.activeElement !== link) return;
+    const focusedAt = focusPosition;
+    if (document.activeElement !== link || !focusedAt?.visible) return;
     const grid = link.closest("ul");
     const id = link.dataset.installingCapsule;
     if (!grid || !id) return;
     // Transfer focus only to this app in the same grid. Never take it
     // back from someone who has moved on to a different control.
     queueMicrotask(() => {
-      if (grid.isConnected && document.activeElement === document.body) {
-        grid.querySelector<HTMLElement>('[data-capsule-id="' + CSS.escape(id) + '"] .av-tile')?.focus({ preventScroll: true });
-      }
+      if (!grid.isConnected || document.activeElement !== document.body ||
+        window.scrollX !== focusedAt.x || window.scrollY !== focusedAt.y) return;
+      const tile = grid.querySelector<HTMLElement>('[data-capsule-id="' + CSS.escape(id) + '"] .av-tile');
+      if (tile) restoreListFocus(tile);
     });
   });
   return (
-    <li style={props.position} data-testid="home-install-activity">
-      <a ref={link} class="av-tile av-install-tile" href={props.activity.href} data-installing-capsule={props.activity.capsuleId}
+    <li style={props.position} data-testid="home-install-activity" data-capsule-id={props.activity.capsuleId}>
+      <a ref={link} onFocus={rememberFocus} class="av-tile av-install-tile" href={props.activity.href} data-installing-capsule={props.activity.capsuleId}
         aria-label={props.activity.label + " · " + installActivityLabel(stage(), locale())}>
         <span class="av-tile-face">
           <AppFace class="av-tile-icon av-tile-k-default" name={props.activity.label} monogramClass="av-tile-mono" />

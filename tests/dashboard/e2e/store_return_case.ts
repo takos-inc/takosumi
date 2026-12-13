@@ -318,6 +318,85 @@ export function registerStoreReturnCases(mode: string): void {
       }
     });
 
+    for (const scenario of ["focused", "desktop", "other-control", "scrolled"] as const) test(scenario === "focused" || scenario === "desktop"
+      ? "a focused install transfers focus to its offscreen app after a large reorder on " + (scenario === "desktop" ? "desktop" : "mobile")
+      : scenario === "other-control"
+        ? "a completed offscreen app does not take focus from the search field"
+        : "a completed offscreen app preserves the scroll position after the person scrolls",
+    async ({ page }) => {
+      const start = Date.now();
+      await page.clock.install({ time: start - 60_000 });
+      await page.clock.pauseAt(start);
+      const id = "gip_000000000000000b";
+      const appId = "cap_zzztarget";
+      await page.addInitScript(({ key, id }) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
+      }, { key: portableActivityKey(), id });
+      let complete = false;
+      let homeReads = 0;
+      const baseline = Array.from({ length: 32 }, (_, index) => ({
+        capsuleId: `cap_existing_${String(index).padStart(2, "0")}`,
+        name: `A Existing App ${String(index).padStart(2, "0")}`,
+        role: "owner", state: "installed", applied: true, screens: [],
+      }));
+      const reordered = [
+        ...Array.from({ length: 60 }, (_, index) => ({
+          capsuleId: `cap_app_${String(index).padStart(2, "0")}`,
+          name: `App ${String(index).padStart(2, "0")}`,
+          role: "owner", state: "installed", applied: true, screens: [],
+        })),
+        { capsuleId: appId, name: "ZzzTarget", role: "owner", state: "installed", applied: true, screens: [] },
+      ];
+      await page.route("**/api/v1/apps**", (route) => {
+        homeReads++;
+        return route.fulfill({ json: { projection: "home", apps: complete ? reordered : baseline } });
+      });
+      await page.route("**/api/v1/install-plans/*", (route) =>
+        route.fulfill({ json: installStatus(id, "ZzzTarget", complete ? "complete" : "installing") }));
+
+      await page.setViewportSize(scenario === "desktop" ? { width: 1280, height: 720 } : { width: 375, height: 812 });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const receipt = page.getByTestId("home-install-activity").getByRole("link");
+      await expect(receipt).toContainText("Installing");
+      await receipt.focus();
+      const search = page.locator('input[name="homeSearch"]');
+      if (scenario === "other-control") {
+        await search.focus();
+        await expect(search).toBeFocused();
+      } else if (scenario === "scrolled") {
+        await page.evaluate(() => window.scrollTo({ top: 160, behavior: "instant" }));
+        expect(await page.evaluate(() => window.scrollY)).toBe(160);
+      }
+      const scrollBeforeCompletion = await page.evaluate(() => window.scrollY);
+
+      complete = true;
+      await page.clock.fastForward(8_100);
+      const installedTile = page.locator(`[data-capsule-id="${appId}"] .av-tile`);
+      await expect(receipt).toHaveCount(0);
+      await expect.poll(() => homeReads).toBe(2);
+      if (scenario === "other-control") {
+        await expect(search).toBeFocused();
+        await expect(installedTile).toHaveCount(0);
+      } else if (scenario === "scrolled") {
+        expect(await page.evaluate(() => window.scrollY)).toBe(scrollBeforeCompletion);
+        await expect(installedTile).toHaveCount(0);
+      } else {
+        await expect(installedTile).toBeAttached();
+        await expect(installedTile).toBeFocused();
+        const withinFixedChrome = await installedTile.evaluate((tile) => {
+          const rect = tile.getBoundingClientRect();
+          const header = document.querySelector(".topbar")!.getBoundingClientRect().bottom;
+          const tabs = document.querySelector(".mobile-tabs")?.getBoundingClientRect();
+          return rect.top >= header && rect.bottom <= (tabs?.height ? tabs.top : innerHeight);
+        });
+        expect(withinFixedChrome).toBe(true);
+      }
+      expect(await page.getByTestId("home-app").count()).toBeLessThan(reordered.length);
+      expect(homeReads).toBe(2);
+    });
+
     for (const staggered of [false, true]) test(staggered
       ? "two completions recheck only an app missing from the in-flight inventory"
       : "two completions share one inventory refresh without dropping an icon",

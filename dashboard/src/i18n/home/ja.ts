@@ -39,6 +39,7 @@ export const jaHome = {
   "app.sharing.saved": "共有を更新しました。",
   "installStore.back": "ストアに戻る",
   "installStore.browseTitle": "アプリを探す",
+  "installStore.progress.checkingApps": "インストール状況を確認中…",
   "installStore.connectFirst": "接続を先に設定する",
   "installStore.continue": "続ける",
   "installStore.gitHint": "Git リポジトリから直接インストール",

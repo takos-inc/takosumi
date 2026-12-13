@@ -10,9 +10,11 @@ import {
   createSignal,
   createUniqueId,
   For,
+  Match,
   onCleanup,
   onMount,
   Show,
+  Switch,
   type Component,
 } from "solid-js";
 import {
@@ -114,7 +116,9 @@ const STR = {
   install: { ja: "インストール", en: "Install" },
   installAria: { ja: "インストール: {name}", en: "Install {name}" },
   detailsAction: { ja: "詳細を開く", en: "Open app details" },
+  checkingInventory: { ja: "インストール状況を確認中…", en: "Checking installed apps…" },
   installedUnknown: { ja: "インストール状況を確認できません", en: "Install status unavailable" },
+  installedIncomplete: { ja: "一部のアプリのインストール状況を確認できません", en: "Some install statuses are unavailable" },
   installedPartial: { ja: "確認できた範囲では{count}件インストール済み", en: "At least {count} installed" },
   installedUnknownHint: {
     ja: "既存アプリとの一致を確認できませんでした。続ける前にアプリ一覧を確認してください。",
@@ -245,7 +249,9 @@ export interface StoreBrowserProps {
   readonly installedApps?: readonly InstalledAppSummary[];
   readonly installActivities?: readonly VerifiedInstallActivity[];
   readonly installedAppsLoading?: boolean;
+  readonly installedAppsError?: boolean;
   readonly installedAppsComplete?: boolean;
+  readonly onRetryInstalledApps?: () => void;
   /** Authorized direct launch routes keyed by installed app capsuleId. */
   readonly openRoutes?: ReadonlyMap<string, OpenRoute>;
   /** Hosts with their own persistent detail view can skip this component's drawer. */
@@ -551,7 +557,55 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const installedLabel = (count: number) => count === 1
     ? s("installed", props.locale)
     : s("installedCount", props.locale).replace("{count}", String(count));
-
+  const installedPartialLabel = (count: number) =>
+    s("installedPartial", props.locale).replace("{count}", String(count));
+  // Ordinary background reads leave the list still. A failed check keeps
+  // its one recovery control through a retry, until the inventory is complete.
+  const showInventoryNotice = createMemo<boolean>((shown) => props.installedAppsLoading
+    ? shown : props.installedAppsComplete !== true, false);
+  const [slowInventory, setSlowInventory] = createSignal(false);
+  createEffect(() => {
+    setSlowInventory(false);
+    if (!props.installedAppsLoading || showInventoryNotice()) return;
+    const timer = window.setTimeout(() => setSlowInventory(true), 350);
+    onCleanup(() => window.clearTimeout(timer));
+  });
+  function inventoryNotice(element: HTMLElement) {
+    onCleanup(() => {
+      if (!element.contains(document.activeElement)) return;
+      const list = element.closest(".tcs-page-list");
+      const previousY = window.scrollY;
+      queueMicrotask(() => {
+        if (!list?.isConnected || document.activeElement !== document.body || previousY !== window.scrollY) return;
+        // The retry control is gone. Resume on a result, never the Install
+        // action or a text box that would reopen the phone keyboard.
+        list.querySelector<HTMLElement>(".tcs-card-open")?.focus({ preventScroll: true });
+      });
+    });
+  }
+  const retryInstalledApps = () => (
+    <Show when={Boolean(props.onRetryInstalledApps)}>
+      <button
+        type="button"
+        class="tcs-btn tcs-sm"
+        aria-disabled={props.installedAppsLoading || undefined}
+        onClick={() => {
+          if (!props.installedAppsLoading) props.onRetryInstalledApps?.();
+        }}
+      >
+        {s("retry", props.locale)}
+      </button>
+    </Show>
+  );
+  const unknownInstalledStatus = () => (
+    <div class="tcs-installed-choice" data-testid="store-installed-unknown">
+      <p class="tcs-installed-label" role={props.installedAppsError ? "alert" : "status"}>
+        {s("installedUnknown", props.locale)}
+      </p>
+      <p class="tcs-installed-hint">{s("installedUnknownHint", props.locale)}</p>
+      {retryInstalledApps()}
+    </div>
+  );
   const isInDevelopment = (listing: TcsListing): boolean =>
     listing.badges?.includes("in_development") === true;
 
@@ -580,9 +634,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         </a>
       );
     }
-    if (props.installedAppsLoading) {
-      return <span class="tcs-card-state" role="status">{s("checking", props.locale)}</span>;
-    }
     const matches = installedFor(listing);
     if (matches.length > 0) {
       const primary = matches.find((app) => props.openRoutes?.has(app.capsuleId)) ?? matches[0]!;
@@ -596,6 +647,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         </a>
       );
     }
+    if (props.installedAppsLoading || props.installedAppsComplete !== true) return undefined;
     return (
       <button
         type="button"
@@ -627,78 +679,71 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const installButtonWithoutActivity = (listing: TcsListing, prominent = false) => {
     const installed = () => installedFor(listing);
     const disabled = () => isInDevelopment(listing);
+    const verifiedComplete = () => props.installedAppsComplete === true &&
+      !props.installedAppsLoading && !props.installedAppsError;
     return (
-      <Show when={props.installedAppsLoading} fallback={
-      <Show when={!disabled()} fallback={
-        <span class="tcs-status-pill" data-testid="tcs-in-development">
-          {s("inDevelopment", props.locale)}
-        </span>
-      }>
-      <Show when={installed().length > 0} fallback={
-        <Show when={props.installedAppsComplete === false} fallback={
-        <button
-          type="button"
-          class={prominent ? "tcs-btn tcs-primary" : "tcs-btn tcs-install"}
-          aria-label={s("installAria", props.locale).replace(
-            "{name}",
-            pick(listing.name, props.locale),
-          )}
-          onClick={() => configureListing(listing)}
-        >
-          {s("install", props.locale)}
-        </button>
-        }>
-          <div class="tcs-installed-choice" data-testid="store-installed-unknown">
-            <span class="tcs-installed-label">{s("installedUnknown", props.locale)}</span>
-            <p class="tcs-installed-hint">{s("installedUnknownHint", props.locale)}</p>
-            <button
-              type="button"
-              class={prominent ? "tcs-btn tcs-primary" : "tcs-btn tcs-install"}
-              aria-label={s("installAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
-              onClick={() => configureListing(listing)}
-            >
-              {s("install", props.locale)}
-            </button>
+      <Switch fallback={unknownInstalledStatus()}>
+        <Match when={props.installedAppsLoading}>
+          <div class="tcs-installed-choice" data-testid="store-installed-loading" role="status">
+            <span class="tcs-installed-label">{s("loadingAnnounce", props.locale)}</span>
           </div>
-        </Show>
-      }>
-        <div class="tcs-installed-choice" data-testid="store-installed-choice">
-          <span class="tcs-installed-label">{props.installedAppsComplete === false
-            ? s("installedPartial", props.locale).replace("{count}", String(installed().length))
-            : installedLabel(installed().length)}</span>
-          <Show when={props.installedAppsComplete === false}>
-            <p class="tcs-installed-hint">{s("installedUnknownHint", props.locale)}</p>
-          </Show>
-          <For each={installed()}>{(app) => {
-            const label = () => pick(app.displayName ?? listing.name, props.locale);
-            return (
-              <>
-                <a class="tcs-btn tcs-primary" {...openAnchorFor(app)} aria-label={s("openAria", props.locale).replace("{name}", label())}>
-                  {s("open", props.locale)}<Show when={installed().length > 1}> · {label()}</Show>
-                </a>
-                <a class="tcs-btn tcs-quiet" href={appPageHref(app.capsuleId)} aria-label={s("manageAria", props.locale).replace("{name}", label())}>
-                  {s("manage", props.locale)}
-                </a>
-              </>
-            );
-          }}</For>
+        </Match>
+        <Match when={disabled()}>
+          <span class="tcs-status-pill" data-testid="tcs-in-development">
+            {s("inDevelopment", props.locale)}
+          </span>
+        </Match>
+        <Match when={installed().length > 0}>
+          <div class="tcs-installed-choice" data-testid="store-installed-choice">
+            <span class="tcs-installed-label">{verifiedComplete()
+              ? installedLabel(installed().length)
+              : installedPartialLabel(installed().length)}</span>
+            <Show when={!verifiedComplete()}>
+              <p class="tcs-installed-hint">{s("installedUnknownHint", props.locale)}</p>
+            </Show>
+            <For each={installed()}>{(app) => {
+              const label = () => pick(app.displayName ?? listing.name, props.locale);
+              return (
+                <>
+                  <a class="tcs-btn tcs-primary" {...openAnchorFor(app)} aria-label={s("openAria", props.locale).replace("{name}", label())}>
+                    {s("open", props.locale)}<Show when={installed().length > 1}> · {label()}</Show>
+                  </a>
+                  <a class="tcs-btn tcs-quiet" href={appPageHref(app.capsuleId)} aria-label={s("manageAria", props.locale).replace("{name}", label())}>
+                    {s("manage", props.locale)}
+                  </a>
+                </>
+              );
+            }}</For>
+            <Show when={verifiedComplete()}>
+              <button
+                type="button"
+                class="tcs-btn"
+                aria-label={`${s("installAnother", props.locale)}: ${pick(listing.name, props.locale)}`}
+                onClick={() => configureListing(listing)}
+              >
+                {s("installAnother", props.locale)}
+              </button>
+              <p class="tcs-installed-hint">{s("installAnotherHint", props.locale)}</p>
+            </Show>
+            <Show when={!verifiedComplete()}>
+              {retryInstalledApps()}
+            </Show>
+          </div>
+        </Match>
+        <Match when={verifiedComplete()}>
           <button
             type="button"
-            class="tcs-btn"
-            aria-label={`${s("installAnother", props.locale)}: ${pick(listing.name, props.locale)}`}
+            class={prominent ? "tcs-btn tcs-primary" : "tcs-btn tcs-install"}
+            aria-label={s("installAria", props.locale).replace(
+              "{name}",
+              pick(listing.name, props.locale),
+            )}
             onClick={() => configureListing(listing)}
           >
-            {s("installAnother", props.locale)}
+            {s("install", props.locale)}
           </button>
-          <p class="tcs-installed-hint">{s("installAnotherHint", props.locale)}</p>
-        </div>
-      </Show>
-      </Show>
-      }>
-        <div class="tcs-installed-choice" data-testid="store-installed-loading" role="status">
-          <span class="tcs-installed-label">{s("loadingAnnounce", props.locale)}</span>
-        </div>
-      </Show>
+        </Match>
+      </Switch>
     );
   };
 
@@ -903,6 +948,12 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         </Show>
       </div>
 
+      <Show when={props.onSelectListing !== undefined}>
+        <div class="tcs-inventory-progress" role="status" data-testid="store-inventory-check">
+          <Show when={slowInventory()}>{s("checkingInventory", props.locale)}</Show>
+        </div>
+      </Show>
+
       <Show when={activeStore()}>
         <div class="tcs-active-filters">
           <button
@@ -917,6 +968,16 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             <span class="tcs-active-chip-label">{s("storeFilter", props.locale)}: {activeStoreLabel()}</span>
             <X size={14} aria-hidden="true" />
           </button>
+        </div>
+      </Show>
+
+      <Show when={showInventoryNotice()}>
+        <div ref={inventoryNotice} class="tcs-partial tcs-inventory" data-testid="store-installed-inventory-status">
+          <span role={props.installedAppsError && !props.installedAppsLoading ? "alert" : "status"}>
+            {s(props.installedAppsLoading ? "checking" : props.installedAppsError
+              ? "installedUnknown" : "installedIncomplete", props.locale)}
+          </span>
+          {retryInstalledApps()}
         </div>
       </Show>
 

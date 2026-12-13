@@ -152,6 +152,7 @@
 .iv-progress { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2) var(--tg-s-3); padding: var(--tg-s-3) var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); background: var(--tg-bg-hi); font-weight: 600; }
 .iv-progress > span { min-width: 0; overflow-wrap: anywhere; }
 .iv-input-hint { color: var(--tg-fg-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.iv-preparing-actions .iv-input-hint { margin: 0 0 var(--tg-s-2); font-size: var(--tg-fs-sm); }
 .iv-progress .tg-btn { margin-left: auto; }
 .iv-sheet-block h4 { margin: 0; font-size: var(--tg-fs-base); }
 .iv-sheet > .iv-execution, .iv-plan-review { padding-top: var(--tg-s-4); border-top: 1px solid var(--tg-line); }

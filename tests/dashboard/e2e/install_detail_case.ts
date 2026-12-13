@@ -2051,6 +2051,60 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(configuration).toBeFocused();
       }
     });
+    test("the first tap from a focused setting submits once without moving Install under the pointer", async ({ page }) => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      const fixture = await detailFixture(page, base, false, false, "rated_zero", {
+        variables: [{ name: "domain", type: "string", required: true, sensitive: false, label: { en: "Domain" } }],
+        resources: [],
+        backgroundInstall: () => ({ stage: "preparing" }),
+      });
+      await page.goto(sourceUrl);
+      const sheet = await openInstallSheet(page);
+      const field = sheet.getByRole("textbox", { name: domainField });
+      await expect(field).toBeVisible();
+      const fieldTop = await documentPosition(field);
+      await field.fill("chosen.example.test");
+      const install = sheet.getByRole("button", { name: "Install", exact: true });
+      await expect(install).toBeEnabled();
+      await expect(field).toBeFocused();
+      expect(await documentPosition(field)).toEqual(fieldTop);
+      // Use the original physical point. Blurring or re-finding the button
+      // before pointerup can conceal a layout shift that loses the click.
+      const box = (await install.boundingBox())!;
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(page.getByTestId("background-install-progress")).toContainText("You can close this tab");
+      expect(fixture.attempts.log.answers).toEqual([expect.objectContaining({
+        installWhenReady: true, continue: true, variables: { domain: "chosen.example.test" },
+      })]);
+      expect(fixture.mutations.filter((entry) => entry.includes("/apply") || entry.includes("/approve"))).toEqual([]);
+    });
+
+    test("a first click on a setting without background install still reaches the cost review", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 680 });
+      await page.clock.install();
+      const f = await detailFixture(page, base, false, false, "estimated", {
+        variables: [{ name: "domain", type: "string", required: true, sensitive: false, label: { en: "Domain" } }],
+      });
+      await page.goto(sourceUrl);
+      const sheet = await openInstallSheet(page);
+      const field = sheet.getByRole("textbox", { name: domainField });
+      await field.fill("quoted.example.test");
+      const install = sheet.getByRole("button", { name: "Install", exact: true });
+      await expect(install).toBeEnabled();
+      await expect(field).toBeFocused();
+      // A preview after the debounce would not prove the click got through.
+      await install.evaluate((button) => button.addEventListener("click", () => {
+        document.body.dataset.installClicks = String(Number(document.body.dataset.installClicks ?? 0) + 1);
+      }));
+      const box = (await install.boundingBox())!;
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      expect(await page.locator("body").getAttribute("data-install-clicks")).toEqual("1");
+      await waitForPlan(page);
+      expect(f.continued()?.variables).toEqual({ domain: "quoted.example.test" });
+      expect(f.attempts.log.answers).toHaveLength(1);
+      expect(f.mutations.filter((entry) => entry.includes("/apply") || entry.includes("/approve"))).toEqual([]);
+    });
+
     test("background install waits for a deliberate tap, then survives zero open tabs without replay", async ({ page, context }) => {
       await page.setViewportSize({ width: 375, height: 812 });
       await page.clock.install();
@@ -3176,6 +3230,103 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations).not.toContain(applyMutation);
       await expectNothingStored(page, "renamed-app");
     });
+    test("Install takes the visible IME result when composition ends before blur without another input", async ({ page }) => {
+      const f = await detailFixture(page, base, false, false, "rated_zero", {
+        variables: [{ name: "domain", type: "string", required: true, sensitive: false, label: { en: "Domain" } }],
+        resources: [],
+        backgroundInstall: () => ({ stage: "preparing" }),
+      });
+      await page.goto(sourceUrl);
+      const sheet = await openInstallSheet(page);
+      const field = sheet.getByRole("textbox", { name: domainField });
+      await field.evaluate((node) => {
+        const input = node as HTMLInputElement;
+        input.focus();
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        input.value = "tentative.example.test";
+        input.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+        input.value = "確定.example.test";
+        input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: input.value }));
+      });
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue("確定.example.test");
+      expect(f.attempts.log.answers).toHaveLength(0);
+      await sheet.getByRole("button", { name: "Install", exact: true }).click();
+      await expect(page.getByTestId("background-install-progress")).toBeVisible();
+      expect(f.attempts.log.answers).toEqual([expect.objectContaining({
+        installWhenReady: true, variables: { domain: "確定.example.test" },
+      })]);
+    });
+
+    test("IME Enter and blur keep only the completed setting on its own install attempt", async ({ page }) => {
+      const intermediate = "unfinished.example.test";
+      const completed = "完成.example.test";
+      const otherSource = sourceUrl.replaceAll("cloudflare-service", "other-service");
+      const f = await detailFixture(page, base, false, false, "estimated", {
+        variables: [{ name: "domain", type: "string", required: true, sensitive: false, label: { en: "Domain" } }],
+      });
+      await page.clock.install();
+      await page.goto(sourceUrl);
+      const sheet = await openInstallSheet(page);
+      const field = sheet.getByRole("textbox", { name: domainField });
+      const enterWasPrevented = await field.evaluate((element, value) => {
+        const input = element as HTMLInputElement;
+        input.focus();
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        input.value = value;
+        input.dispatchEvent(new InputEvent("input", {
+          bubbles: true, inputType: "insertCompositionText", data: value, isComposing: true,
+        }));
+        const enter = new KeyboardEvent("keydown", {
+          key: "Enter", bubbles: true, cancelable: true, isComposing: true, keyCode: 229, which: 229,
+        });
+        input.dispatchEvent(enter);
+        input.blur();
+        return enter.defaultPrevented;
+      }, intermediate);
+      expect(enterWasPrevented).toBe(false);
+      await expect(sheet.getByRole("button", { name: "Install", exact: true })).toBeDisabled();
+      await page.clock.runFor(1_000);
+      expect(f.attempts.log.answers).toEqual([]);
+
+      await field.evaluate((element, value) => {
+        const input = element as HTMLInputElement;
+        input.value = value;
+        input.dispatchEvent(new InputEvent("input", {
+          bubbles: true, inputType: "insertCompositionText", data: value, isComposing: false,
+        }));
+        input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: value }));
+      }, completed);
+      await page.clock.runFor(1_000);
+      await expect.poll(() => f.attempts.log.answers.length).toBe(1);
+      expect(f.attempts.log.answers[0]).toMatchObject({ continue: true, variables: { domain: completed } });
+      expect(JSON.stringify(f.attempts.log.answers)).not.toContain(intermediate);
+      expect(f.mutations.some((mutation) => mutation.endsWith("/apply"))).toBe(false);
+
+      // A fresh source starts with its own draft. Leave a second composition
+      // before it ends and verify it cannot leak into the next install.
+      await page.goto(otherSource);
+      const other = await openInstallSheet(page);
+      const otherField = other.getByRole("textbox", { name: domainField });
+      await expect(otherField).toHaveValue("");
+      await otherField.evaluate((element) => {
+        const input = element as HTMLInputElement;
+        input.focus();
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        input.value = "pending-only.example.test";
+        input.dispatchEvent(new InputEvent("input", {
+          bubbles: true, inputType: "insertCompositionText", data: input.value, isComposing: true,
+        }));
+        input.blur();
+      });
+      const thirdSource = otherSource.replaceAll("other-service", "third-service");
+      await page.goto(thirdSource);
+      const third = await openInstallSheet(page);
+      await expect(third.getByRole("textbox", { name: domainField })).toHaveValue("");
+      expect(f.attempts.latest()?.source.url).toBe("https://github.com/example/third-service.git");
+      expect(f.attempts.log.answers).toHaveLength(1);
+    });
+
     test("Tab reaches a third configuration without submitting until Enter", async ({ page }) => {
       const takoform = "registry.opentofu.org/tako0614/takoform";
       const f = await detailFixture(page, base, false, false, "not_applicable", {

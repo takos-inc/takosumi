@@ -127,7 +127,6 @@ export const ja = {
   "installStore.progress.receiptPending": "受付後はタブを閉じても続きます。",
   "installStore.progress.installReviewed": "この内容でインストール",
   "installStore.progress.toHome": "ホームへ",
-  "installStore.progress.checkingApps": "インストール済みのアプリを確認しています…",
   "installStore.progress.preparingHuman": "アプリを準備しています…",
   "installStore.progress.installingHuman": "インストールしています…",
   "installStore.progress.finalizingHuman": "もうすぐ開けます…",

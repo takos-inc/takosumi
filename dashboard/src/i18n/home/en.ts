@@ -40,6 +40,7 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "app.sharing.saved": "Sharing updated.",
   "installStore.back": "Back to Store",
   "installStore.browseTitle": "Find apps",
+  "installStore.progress.checkingApps": "Checking installed apps…",
   "installStore.connectFirst": "Set up a connection first",
   "installStore.continue": "Continue",
   "installStore.gitHint": "Install directly from a Git repository",

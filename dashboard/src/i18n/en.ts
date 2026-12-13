@@ -117,7 +117,6 @@ export const en: Record<keyof typeof ja, string> = {
   "installStore.progress.receiptPending": "Wait for confirmation before closing this tab.",
   "installStore.progress.installReviewed": "Confirm and install",
   "installStore.progress.toHome": "Go to Home",
-  "installStore.progress.checkingApps": "Checking installed apps…",
   "installStore.progress.preparingHuman": "Preparing this app…",
   "installStore.progress.installingHuman": "Installing…",
   "installStore.progress.finalizingHuman": "Almost ready to open…",

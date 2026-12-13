@@ -191,6 +191,58 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(f.errors).toEqual([]);
     });
 
+    test("uncertain Store inventory blocks install until a retry completes", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      const f = await fixture(page, []);
+      let reads = 0;
+      await page.route(isInstalledProjection, (route) => {
+        const current = ++reads;
+        if (current === 1) return route.fulfill({ status: 503, json: { error: "inventory_unavailable" } });
+        return route.fulfill({ json: {
+          projection: INSTALLED_APP_PROJECTION,
+          installedApps: [],
+          complete: current >= 3,
+        } });
+      });
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      const unknown = page.getByTestId("store-installed-inventory-status");
+      const install = card.getByRole("button", { name: "インストール: 共有オフィス" });
+      await expect(unknown).toContainText("インストール状況を確認できません");
+      await expect(install).toHaveCount(0);
+      expect(reads).toBe(1);
+      await unknown.getByRole("button", { name: "再試行", exact: true }).click();
+      await expect.poll(() => reads).toBe(2);
+      await expect(unknown).toBeVisible();
+      await expect(install).toHaveCount(0);
+
+      const retry = unknown.getByRole("button", { name: "再試行", exact: true });
+      expect(await retry.evaluate((button) => {
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        return range.getClientRects().length === 1 && button.offsetHeight >= 44;
+      })).toBe(true);
+      await retry.press("Enter");
+      await expect.poll(() => reads).toBe(3);
+      await expect(install).toBeEnabled();
+      await expect(card.getByRole("button", { name: "共有オフィス", exact: true })).toBeFocused();
+      expect(f.mutations).toEqual([]);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("a confirmed matching app keeps Open while one list-level notice covers incomplete inventory", async ({ page }) => {
+      const f = await fixture(page, [app("cap_repository_office", "office-personal")], false);
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      await expect(card.getByRole("link", { name: "開く: 共有オフィス" })).toBeVisible();
+      const inventoryNotice = page.getByTestId("store-installed-inventory-status");
+      await expect(inventoryNotice).toContainText("一部のアプリのインストール状況を確認できません");
+      await expect(inventoryNotice.getByRole("button", { name: "再試行", exact: true })).toBeVisible();
+      await expect(card.getByRole("button", { name: "もう1つインストール: 共有オフィス" })).toHaveCount(0);
+      expect(f.mutations).toEqual([]);
+      expect(f.errors).toEqual([]);
+    });
+
     test("a partial recheck stops one-tap installation and Retry reveals the existing app", async ({ page }) => {
       const f = await fixture(page, [app("cap_repository_office", "office-personal")]);
       let reads = 0;
@@ -281,7 +333,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
         await card.getByRole("button", { name: "インストール: 共有オフィス" }).click();
         await expect.poll(() => reads).toBe(2);
         const pending = page.getByTestId("install-starting-progress");
-        await expect(pending).toContainText("インストール済みのアプリを確認しています…");
+        await expect(pending).toContainText("インストール状況を確認中…");
         await page.clock.fastForward(20_000);
         first.resolve();
         await expect.poll(() => reads).toBe(3);
@@ -365,6 +417,10 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       const chunkRequested = Promise.withResolvers<void>();
       const releaseChunk = Promise.withResolvers<void>();
       let chunkReads = 0;
+      let sheetReads = 0;
+      page.on("request", (request) => {
+        if (/\/assets\/InstallSheet-.*\.js$/u.test(request.url())) sheetReads++;
+      });
       await page.route("**/assets/AppInstallPage-*.js", async (route) => {
         chunkReads += 1;
         chunkRequested.resolve();
@@ -378,10 +434,16 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(chunkReads).toBe(0);
       expect(f.mutations).toEqual([]);
 
+      expect(sheetReads).toBe(0);
       await install.dblclick();
-      await chunkRequested.promise;
-      expect(f.mutations).toEqual([]);
-      releaseChunk.resolve();
+      try {
+        await chunkRequested.promise;
+        await expect(page.getByTestId("pending-store-app").getByRole("status")).toHaveText("インストール状況を確認中…");
+        await expect.poll(() => sheetReads).toBe(1);
+        expect(f.mutations).toEqual([]);
+      } finally {
+        releaseChunk.resolve();
+      }
 
       await expect.poll(() => f.mutations.filter((entry) => entry === "POST /api/v1/install-plans").length).toBe(1);
       await expect(page).toHaveURL((url) => url.searchParams.has("installPlan"));
@@ -978,6 +1040,9 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       });
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      await expect(page.getByTestId("store-inventory-check")).toHaveText("インストール状況を確認中…");
+      await expect(page.getByTestId("store-installed-inventory-status")).toHaveCount(0);
+      await expect(card.getByRole("button", { name: "インストール: 共有オフィス" })).toHaveCount(0);
       await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
       const install = page.getByRole("button", { name: "インストール", exact: true });
       await expect(install).toBeDisabled();
