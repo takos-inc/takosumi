@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, mapArray, on, onCleanup, Show, type Accessor, type JSX } from "solid-js";
 import { getCapsuleApp, safeInstalledAppIcon } from "../../lib/control-api.ts";
+import { useOpenActivity } from "../../lib/install-activity-link.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { installActivityLabel, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { locale } from "../../i18n/index.ts";
@@ -68,6 +69,7 @@ export default function HomeInstallTile(props: {
   readonly activity: HomeInstallation;
   readonly position: JSX.CSSProperties;
 }) {
+  const openActivity = useOpenActivity("home");
   const name = () => props.activity.label;
   const stage = () => props.activity.stage;
   const needsReview = () => stage() === "review" || stage() === "failed";
@@ -108,6 +110,11 @@ export default function HomeInstallTile(props: {
   return (
     <li style={props.position} data-testid="home-install-activity" data-capsule-id={props.activity.capsuleId}>
       <a ref={link} onFocus={rememberFocus} class="av-tile av-install-tile" href={props.activity.href} data-installing-capsule={props.activity.capsuleId}
+        onClick={(event) => {
+          if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          event.preventDefault();
+          openActivity(props.activity, name(), props.activity.iconUrl, event.currentTarget.getBoundingClientRect().top);
+        }}
         aria-label={name() + " · " + installActivityLabel(stage(), locale())}>
         <span class="av-tile-face">
           <AppFace

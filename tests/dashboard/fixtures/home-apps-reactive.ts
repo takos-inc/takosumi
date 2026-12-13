@@ -124,7 +124,8 @@ test("only explicit, current Home drafts supply a face and never an app or a scr
       expect(home.installFace("known")).toBeUndefined();
       expect(home.installFace("older")).toBeUndefined();
       expect(home.installFace("legacy-icon")).toEqual({ label: "Morning Notes", iconUrl: undefined });
-      expect(home.installFace("draft")).toBeUndefined();
+      expect(home.installFace("draft")).toEqual({ laterPage: true, mayRead: true });
+      expect(reads).toHaveLength(1);
       await home.loadNext();
       expect(home.installFace("draft")).toEqual({ label: "Morning Notes", iconUrl: draft.iconUrl });
       expect(home.apps().map((entry) => entry.id)).toEqual(["known"]);

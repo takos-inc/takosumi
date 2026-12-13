@@ -1,3 +1,5 @@
+import { useLocation } from "@solidjs/router";
+import { activityReturn } from "./install-attempt-url.ts";
 import { CheckCircle2 } from "lucide-solid";
 import { Show, type JSX } from "solid-js";
 import { t } from "../../i18n/index.ts";
@@ -20,6 +22,7 @@ export interface InstallProgressCardProps {
 
 /** The service reports phases, not a percentage or a remaining time. */
 export default function InstallProgressCard(props: InstallProgressCardProps) {
+  const location = useLocation();
   return (
     <section
       class="iv-progress-card"
@@ -42,7 +45,7 @@ export default function InstallProgressCard(props: InstallProgressCardProps) {
           </Show>
         </div>
       </div>
-      <Show when={props.accepted || props.dispatched}>
+      <Show when={(props.accepted || props.dispatched) && activityReturn(location) !== "/"}>
         <Button variant="secondary" href="/" size="lg">{t("installStore.progress.toHome")}</Button>
       </Show>
       <Show when={props.actions}>

@@ -38,7 +38,8 @@ import { createInstallActivityFeed, type VerifiedInstallActivity } from "../../l
 
 type MarkKind = "alert" | "info" | "warn" | "quiet";
 type HomeFocus = {
-  readonly capsuleId: string;
+  readonly capsuleId?: string;
+  readonly receiptHref?: string;
   readonly query: string;
   readonly top: number;
   readonly pages: number;
@@ -89,8 +90,14 @@ export default function AppListView() {
 function Inner(props: { readonly principalId: string; readonly accountId: string }) {
   const location = useLocation();
   const browse = useTabBrowse(location.state);
-  const initialQuery = homeFocus(location.state)?.query ??
-    (browse?.returning && !location.search && !readHomeToast(location.state) ? browse.memory.homeQuery : undefined);
+  const returned = browse?.homeReturn;
+  const entry = location.state;
+  const activityFocus: HomeFocus | undefined = returned?.homeTop === undefined ? undefined : {
+    capsuleId: returned.activity.capsuleId, receiptHref: returned.activity.href,
+    query: browse?.memory.homeQuery ?? "", top: returned.homeTop, pages: 1,
+  };
+  const initialQuery = activityFocus?.query ?? homeFocus(entry)?.query ??
+    (browse?.returning && !location.search && !readHomeToast(entry) ? browse.memory.homeQuery : undefined);
   const { home, firstPage, cursor, pageCount, apps, names, installFace, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
     searching, searchComplete } = createHomeLibrary(initialQuery);
@@ -148,28 +155,31 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     }
   });
   const [handledRestore, setHandledRestore] = createSignal<unknown>();
+  const restoreKey = () => activityFocus && location.state === entry ? activityFocus : location.state;
   const restoreFocus = createMemo(() => {
-    const state = location.state;
-    return !routing() && location.pathname === "/" && state !== handledRestore()
-      ? homeFocus(state)
-      : undefined;
+    const state = restoreKey();
+    if (routing() || location.pathname !== "/" || state === handledRestore()) return;
+    return state === activityFocus && returned?.isCurrent() ? activityFocus : homeFocus(state);
   });
   let library: HTMLDivElement | undefined;
   createEffect(() => {
     if (!restoreFocus()) return;
     // Explicit input takes priority even if the library is still loading.
-    const state = location.state;
+    const state = restoreKey();
     onCleanup(onListInteraction(() => setHandledRestore(state)));
   });
   createEffect(() => {
     const target = restoreFocus();
     if (!target || home.loading || loadingMore()) return;
-    const state = location.state;
+    const state = restoreKey();
     if (home.error || moreFailed() || query() !== target.query) {
       setHandledRestore(state);
       return;
     }
-    if (!matches().some((app) => app.id === target.capsuleId)) {
+    const receipt = target.receiptHref && installations().find((item) =>
+      item.href === target.receiptHref && (!target.capsuleId || item.capsuleId === target.capsuleId));
+    if (!receipt && !matches().some((app) => app.id === target.capsuleId)) {
+      if (target.receiptHref && installActivity.loading()) return;
       // Follow only the current response's cursors and at most as far as
       // we already browsed. Never use a prior session's tile as data.
       if (cursor() && pageCount() < target.pages) void loadNext();
@@ -178,9 +188,9 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     }
     // Wait for the router's main-area focus and measured grid positions.
     const frame = requestAnimationFrame(() => {
-      const tile = library?.querySelector<HTMLElement>(
-        `[data-capsule-id="${CSS.escape(target.capsuleId)}"] .av-tile`,
-      );
+      const tile = library?.querySelector<HTMLElement>(receipt
+        ? `a.av-install-tile[href="${CSS.escape(receipt.href)}"]`
+        : `[data-capsule-id="${CSS.escape(target.capsuleId!)}"] .av-tile`);
       const active = document.activeElement;
       if (tile && (active === document.body || active === library?.closest("main"))) {
         restoreListFocus(tile, target.top);

@@ -46,6 +46,14 @@ export function withoutInstallContext(search: string): string {
   return query ? `?${query}` : "";
 }
 
+/** Only a standalone receipt lacks a Store listing or Git entry to go back to. */
+export function activityReturn(location: { pathname: string; search: string; state: unknown }) {
+  if (location.pathname !== "/new" || !installAttemptId(location.search) ||
+      withInstallAttempt(location.search, undefined)) return;
+  const state = location.state as { activityOrigin?: unknown } | null;
+  return state?.activityOrigin === "store" ? "/new" : "/";
+}
+
 /** An old `/new?capsule=<id>` locator: that app's page owns it now. */
 export function legacyCapsuleLocator(search: string): string | undefined {
   const values = new URLSearchParams(search).getAll("capsule");

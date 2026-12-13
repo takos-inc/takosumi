@@ -39,6 +39,7 @@ import { GIT_INSTALL_ENTRY, hasInstallPrefillParams, isSafeHttpsGitUrl, parseIns
 import { installReturnPathFromPrefill, PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
 import { tcsListingIdentity, type TcsListing } from "../../lib/tcs-client.ts";
 import { appPageHref } from "../../lib/app-links.ts";
+import { useOpenActivity } from "../../lib/install-activity-link.ts";
 import { useTabBrowse } from "../../lib/tab-browse.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
@@ -201,6 +202,7 @@ function StorePage(props: {
   onMount(() => {
     clearLegacyStoreInstallReceipts();
   });
+  const openActivity = useOpenActivity("store");
   const [installedApps, { refetch: refreshInstalledApps }] = createResource(useInstalledAppsSource(props), (scope) => scope.read());
   createEffect(on(props.installActivity.inventoryChange, (change) => {
     if (!change) return;
@@ -289,6 +291,7 @@ function StorePage(props: {
           onRetryInstalledApps={() => void refreshInstalledApps()}
           openRoutes={openRoutes()}
           onConfigure={installFromStore}
+          onOpenActivity={openActivity}
           onSelectListing={choose}
           showSourceControls={true}
           showSortControl={true}

@@ -1,15 +1,32 @@
 import { createContext, createMemo, useContext } from "solid-js";
-import { useBeforeLeave } from "@solidjs/router";
+import { useBeforeLeave, type Location } from "@solidjs/router";
+import type { VerifiedInstallActivity } from "./install-activity-feed.ts";
 import type { StoreCatalogCache } from "../views/store/StoreBrowser.tsx";
 import { currentWorkspaceId } from "./workspace-state.ts";
 
+export interface ActivityVisit {
+  readonly key: string;
+  readonly homeTop?: number;
+  readonly activity: VerifiedInstallActivity;
+  readonly label: string;
+  readonly iconUrl?: string;
+  readonly isCurrent: () => boolean;
+}
+
+export function matchingActivityVisit(visit: ActivityVisit | undefined, from: Pick<Location, "pathname" | "search" | "state">) {
+  const state = from.state as { activityVisit?: unknown } | null;
+  if (visit && visit.key === state?.activityVisit &&
+    visit.activity.href === from.pathname + from.search && visit.isCurrent()) return visit;
+}
+
 interface BrowseState {
+  activity?: ActivityVisit;
   homeQuery?: string;
   catalogue?: StoreCatalogCache;
 }
 
-// Only navigation intent goes to history. Search terms and the public
-// catalogue live under the authenticated shell, never in a URL or storage.
+// Only navigation intent goes to history. Search terms, the public catalogue
+// and the last clicked activity live in the authenticated shell.
 export function browseTabState(href: string, from: { pathname: string; search: string }) {
   // Home reached from setup or progress must show the new app, even if an
   // earlier search would have hidden it.
@@ -25,12 +42,17 @@ export function createTabBrowse() {
     state: {},
   }));
   let traversal = false;
+  let homeReturn: ActivityVisit | undefined;
   useBeforeLeave(event => {
-    traversal = typeof event.to === "number" &&
-      !(event.from.pathname === "/new" && event.from.search);
+    // An existing receipt opened from a filtered list is a round trip.
+    // A newly submitted installation must still return to an unfiltered Home.
+    const visit = matchingActivityVisit(scope().state.activity, event.from);
+    homeReturn = visit?.homeTop !== undefined && (event.to === "/" || typeof event.to === "number") ? visit : undefined;
+    traversal = typeof event.to === "number" && (!(event.from.pathname === "/new" && event.from.search) || !!visit);
   });
   return (navigation: unknown) => ({
     memory: scope().state,
+    homeReturn: homeReturn === scope().state.activity && homeReturn?.isCurrent() ? homeReturn : undefined,
     returning: traversal || Boolean(navigation && typeof navigation === "object" &&
       "browseTab" in navigation && navigation.browseTab === true),
   });

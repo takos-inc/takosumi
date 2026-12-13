@@ -255,6 +255,7 @@ export interface StoreBrowserProps {
   /** Authorized direct launch routes keyed by installed app capsuleId. */
   readonly openRoutes?: ReadonlyMap<string, OpenRoute>;
   /** Hosts with their own persistent detail view can skip this component's drawer. */
+  readonly onOpenActivity?: (activity: VerifiedInstallActivity, name: string, iconUrl?: string) => void;
   readonly onSelectListing?: (listing: TcsListing) => void;
   readonly showSourceControls?: boolean;
   readonly showSortControl?: boolean;
@@ -496,21 +497,20 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     sendListingEvent(listing, "install_start");
     props.onConfigure(listing);
   };
-  const listingKey = (listing: AggregatedTcsListing) =>
+  const listingKey = (listing: TcsListing) =>
     JSON.stringify([listing.primaryServer, listing.id, tcsListingIdentity(listing.source)]);
   const listingButtons = new Map<string, HTMLButtonElement>();
+  const rememberListing = (listing: TcsListing) => {
+    if (!props.catalogCache) return;
+    const key = listingKey(listing);
+    props.catalogCache.browse = {
+      search: searchInput(), store: activeStore(), sort: sort(), focusListing: key,
+      focusTop: listingButtons.get(key)?.closest("[data-tcs-listing-id]")?.getBoundingClientRect().top,
+    };
+  };
   const selectListing = (listing: AggregatedTcsListing) => {
     if (props.onSelectListing) {
-      if (props.catalogCache) {
-        const button = listingButtons.get(listingKey(listing));
-        props.catalogCache.browse = {
-          search: searchInput(),
-          store: activeStore(),
-          sort: sort(),
-          focusListing: listingKey(listing),
-          focusTop: button?.closest("[data-tcs-listing-id]")?.getBoundingClientRect().top,
-        };
-      }
+      rememberListing(listing);
       props.onSelectListing(listing);
     } else {
       sendListingEvent(listing, "view");
@@ -614,6 +614,23 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     return route ? openRouteAnchor(route) : { href: appPageHref(app.capsuleId) };
   };
 
+  const activityLink = (listing: TcsListing, activity: VerifiedInstallActivity, prominent: boolean) => (
+    <a
+      class={prominent ? "tcs-btn tcs-primary tcs-install-activity" : "tcs-btn tcs-install tcs-install-activity"}
+      href={activity.href}
+      aria-label={`${installActivityLabel(activity.stage, props.locale)}: ${pick(listing.name, props.locale)}`}
+      onClick={(event) => {
+        if (!props.onOpenActivity || event.defaultPrevented || event.button !== 0 ||
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        rememberListing(listing);
+        props.onOpenActivity(activity, pick(listing.name, props.locale), listing.iconUrl);
+      }}
+    >
+      {installActivityLabel(activity.stage, props.locale)}
+    </a>
+  );
+
   const storeCardAction = (listing: AggregatedTcsListing) => {
     if (isInDevelopment(listing)) {
       return (
@@ -623,17 +640,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       );
     }
     const activity = activityFor(listing);
-    if (activity) {
-      return (
-        <a
-          class="tcs-btn tcs-primary tcs-install-activity"
-          href={activity.href}
-          aria-label={`${installActivityLabel(activity.stage, props.locale)}: ${pick(listing.name, props.locale)}`}
-        >
-          {installActivityLabel(activity.stage, props.locale)}
-        </a>
-      );
-    }
+    if (activity) return activityLink(listing, activity, true);
     const matches = installedFor(listing);
     if (matches.length > 0) {
       const primary = matches.find((app) => props.openRoutes?.has(app.capsuleId)) ?? matches[0]!;
@@ -662,17 +669,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   const installButton = (listing: TcsListing, prominent = false) => {
     const activity = activityFor(listing);
-    if (activity) {
-      return (
-        <a
-          class={prominent ? "tcs-btn tcs-primary tcs-install-activity" : "tcs-btn tcs-install tcs-install-activity"}
-          href={activity.href}
-          aria-label={`${installActivityLabel(activity.stage, props.locale)}: ${pick(listing.name, props.locale)}`}
-        >
-          {installActivityLabel(activity.stage, props.locale)}
-        </a>
-      );
-    }
+    if (activity) return activityLink(listing, activity, prominent);
     return installButtonWithoutActivity(listing, prominent);
   };
 

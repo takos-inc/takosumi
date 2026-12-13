@@ -15,7 +15,7 @@ import {
   Suspense,
   Switch,
 } from "solid-js";
-import { useLocation, useNavigate } from "@solidjs/router";
+import { A, useLocation, useNavigate } from "@solidjs/router";
 import {
   ArrowLeft,
   ArrowRight,
@@ -27,6 +27,7 @@ import {
 import { matchingInstalledApps, normalizeInstallConfigSourceUrl, type GitInstallPlan } from "takosumi-contract";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import AppFace from "../../components/AppFace.tsx";
+import { activityReturn } from "./install-attempt-url.ts";
 import { appMonogramTone } from "../../lib/app-face.ts";
 import {
   Button,
@@ -81,6 +82,8 @@ import { clearLegacyStoreInstallReceipts } from "./install-start-receipt.ts";
 import { useInstallAttempt, type InstallAttempt } from "./use-install-attempt.ts";
 import InstallProgressCard from "./InstallProgressCard.tsx";
 import {
+  activityPresentation,
+  useActivityVisit,
   copyGitDraft,
   installHistoryState,
   installPageIdentity,
@@ -487,10 +490,12 @@ export default function AppInstallPage(props: {
     void Promise.resolve(refetchConnections()).catch(() => undefined);
   };
 
+  const visit = useActivityVisit(location);
+  const presentation = createMemo(() => activityPresentation(visit(), attempt.response(), props.principalId));
   const title = () => {
     const selected = listed();
     const text = selected?.name?.[locale()]?.trim() || selected?.suggestedName;
-    return text || prefill()?.name || (gitUrl() ? capsuleNameFromUrl(gitUrl()) : "");
+    return text || presentation()?.label || prefill()?.name || (gitUrl() ? capsuleNameFromUrl(gitUrl()) : "");
   };
   const description = () => {
     const text = listed()?.description?.[locale()]?.trim();
@@ -805,15 +810,21 @@ export default function AppInstallPage(props: {
 
   return (
     <div class="iv-page iv-configure-page" data-install-state={stage()}>
-      <a class="iv-back-link" href={fromStore() ? "/new" : GIT_INSTALL_ENTRY} onClick={returnToGit}>
-        <ArrowLeft size={18} aria-hidden="true" />{t(fromStore() ? "installStore.back" : "installStore.backToGit")}
-      </a>
+      <Show when={activityReturn(location)} fallback={
+        <a class="iv-back-link" href={fromStore() ? "/new" : GIT_INSTALL_ENTRY} onClick={returnToGit}>
+          <ArrowLeft size={18} aria-hidden="true" />{t(fromStore() ? "installStore.back" : "installStore.backToGit")}
+        </a>
+      }>
+        {(href) => <A class="iv-back-link" href={href()} state={visit() ? { browseTab: true } : undefined}>
+          <ArrowLeft size={18} aria-hidden="true" />{t(href() === "/" ? "app.backHome" : "installStore.back")}
+        </A>}
+      </Show>
       <article class="iv-app-surface" aria-labelledby="iv-app-title">
         <header class="iv-app-detail iv-app-head" data-testid="install-app-header">
           <div class="iv-app-identity">
             <AppFace
               name={title()}
-              iconUrl={listed()?.iconUrl}
+              iconUrl={listed()?.iconUrl ?? presentation()?.iconUrl}
               class="iv-app-icon"
               monogramFrameClass={`iv-app-monogram iv-app-tone-${appMonogramTone(listed()?.category)}`}
             />

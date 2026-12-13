@@ -318,6 +318,140 @@ export function registerStoreReturnCases(mode: string): void {
       }
     });
 
+    for (const scenario of [
+      "Home", "Store", "early Home return", "browser Back", "completed app", "new focus", "other app",
+    ] as const) {
+      test("saved progress opened from " + scenario + " uses only its own presentation and return", async ({ page, baseURL }) => {
+        const id = "gip_00000000000000a1";
+        const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+        const iconUrl = "https://example.test/icons/morning-notes.svg";
+        const store = scenario === "Store";
+        const title = store ? "Needle alpha app 01" : "Morning Notes";
+        const query = store ? "Needle" : "morning";
+        const writes: string[] = [];
+        let planReads = 0;
+        let sawDetails = false;
+        let completed = false;
+        const release = Promise.withResolvers<void>();
+        const fixture = store ? await storeFixture(page, origin, (rows) => {
+          Object.assign(rows.alpha[0]!, { iconUrl });
+        }) : undefined;
+        page.on("request", (request) => {
+          if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.method());
+        });
+        await page.addInitScript(({ key, id, origin }) => {
+          localStorage.setItem("tg_lang", "en");
+          localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+          localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
+          localStorage.setItem("tcs.stores", JSON.stringify([origin + "/tcs-fixture/alpha"]));
+          const states: string[] = [];
+          Object.defineProperty(window, "__progressHistory", { value: states });
+          const remember = (state: unknown) => {
+            try { states.push(JSON.stringify(state ?? null) ?? "null"); }
+            catch { states.push("[unserializable]"); }
+          };
+          const push = history.pushState.bind(history);
+          history.pushState = ((state: unknown, title: string, url?: string | URL | null) => {
+            remember(state); push(state, title, url);
+          }) as History["pushState"];
+          const replace = history.replaceState.bind(history);
+          history.replaceState = ((state: unknown, title: string, url?: string | URL | null) => {
+            remember(state); replace(state, title, url);
+          }) as History["replaceState"];
+        }, { key: portableActivityKey(), id, origin });
+        await page.route(iconUrl, (route) => route.fulfill({
+          contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="teal"/></svg>',
+        }));
+        await page.route("**/api/v1/apps**", (route) => {
+          const url = new URL(route.request().url());
+          if (url.searchParams.get("projection") === "installed") {
+            return route.fulfill({ json: { projection: "installed", installedApps: [], complete: true } });
+          }
+          if (url.searchParams.get("projection") !== "home") return route.fallback();
+          return route.fulfill({ json: { projection: "home", appliedQuery: url.searchParams.get("q") ?? "",
+            apps: store ? [] : [{ capsuleId: "cap_notes", name: "Notes", role: "owner",
+              state: completed ? "installed" : "installing", applied: completed,
+              displayName: { en: title, ja: "朝のノート" }, iconUrl, screens: [] }],
+          } });
+        });
+        await page.route("**/api/v1/install-plans/*", async (route) => {
+          if (new URL(route.request().url()).pathname !== "/api/v1/install-plans/" + id) return route.fallback();
+          planReads++;
+          const details = new URL(route.request().url()).searchParams.get("summary") !== "0";
+          if (details) {
+            sawDetails = true;
+            if (scenario === "early Home return") await release.promise;
+          } else if (sawDetails && scenario === "new focus") {
+            await release.promise;
+          }
+          const data = installStatus(id, details && scenario === "other app" ? "Other" : "Notes",
+            completed ? "complete" : "preparing");
+          if (store) data.installPlan.source.url = "https://github.com/store-return-alpha/app-01.git";
+          return route.fulfill({ json: data });
+        });
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.goto(store ? "/new" : "/", { waitUntil: "domcontentloaded" });
+        await page.evaluate(() => { document.documentElement.dataset.sameDocument = "yes"; });
+        const search = store ? page.getByRole("searchbox", { name: "Search apps…" }) : page.locator('input[name="homeSearch"]');
+        await search.fill(query);
+        const receipt = page.locator('main a[href="/new?installPlan=' + id + '"]').first();
+        await expect(receipt).toBeVisible();
+        await expect(receipt).toHaveAccessibleName(store ? "Preparing: " + title : title + " · Preparing");
+        const before = planReads;
+        const catalogue = Array.from(fixture?.listReads ?? []);
+        try {
+          await receipt.click();
+          await expect(page).toHaveURL("/new?installPlan=" + id);
+          await expect.poll(() => planReads).toBeGreaterThan(before);
+          const main = page.locator("main");
+          await expect(main.getByRole("link", { name: "Back to Git" })).toHaveCount(0);
+          const back = main.locator(store ? 'a[href="/new"]' : 'a[href="/"]');
+          await expect(back).toHaveCount(1);
+          await expect(back).toHaveAccessibleName(store ? "Back to Store" : "Back to Home");
+          if (scenario === "early Home return") {
+            await expect.poll(() => sawDetails).toBe(true);
+            await expect(main.getByTestId("install-starting-progress")).toBeVisible();
+          } else {
+            await expect(main.getByTestId("background-install-progress")).toBeVisible();
+            await expect(main.locator("h1")).toHaveText(scenario === "other app" ? "Other" : title);
+            await expect(main.locator(".iv-app-icon img")).toHaveCount(scenario === "other app" ? 0 : 1);
+            if (scenario !== "other app") await expect(main.locator(".iv-app-icon img")).toHaveAttribute("src", iconUrl);
+            await expect(back).toHaveCount(1);
+          }
+          if (scenario !== "other app") {
+            completed = scenario === "completed app";
+            if (scenario === "browser Back") await page.goBack();
+            else await back.click();
+            await expect(page).toHaveURL(store ? "/new" : "/");
+            await expect(search).toHaveValue(query);
+            if (scenario === "new focus") {
+              await search.click();
+              release.resolve();
+            }
+            if (completed) {
+              await expect(receipt).toHaveCount(0);
+              await expect(page.getByTestId("home-app").locator(".av-tile")).toBeFocused();
+            } else if (scenario === "new focus") {
+              await expect(receipt).toBeVisible();
+              await expect(search).toBeFocused();
+            } else if (store) {
+              await expect(receipt).toBeVisible();
+              await expect(page.getByRole("button", { name: title, exact: true })).toBeFocused();
+              expect(Array.from(fixture!.listReads)).toEqual(catalogue);
+            } else {
+              await expect(receipt).toBeFocused();
+            }
+          }
+        } finally { release.resolve(); }
+        expect(await page.locator("html").getAttribute("data-same-document")).toBe("yes");
+        const recorded = await page.evaluate(() => JSON.stringify([
+          ...(window as Window & { __progressHistory: string[] }).__progressHistory, history.state,
+        ]));
+        for (const value of [title, query, iconUrl]) expect(recorded).not.toContain(value);
+        expect(writes).toEqual([]);
+      });
+    }
+
     test("Home keeps the authorized app name and icon before and after installation without enabling early launch", async ({ page }) => {
       const start = Date.now();
       await page.clock.install({ time: start - 60_000 });

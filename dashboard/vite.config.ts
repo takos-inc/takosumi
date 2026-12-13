@@ -139,7 +139,7 @@ export default defineConfig(({ isSsrBuild }) => ({
                 // Home and Store share these tiny navigation helpers. The
                 // authenticated status reader stays a separate lazy import.
                 name: "install-navigation",
-                test: /\/src\/lib\/(?:install-activity-(?:feed|key)|install-return-context|list-return)\.ts$/,
+                test: /\/src\/lib\/(?:install-activity-(?:feed|key|link)|install-return-context|list-return)\.ts$/,
               },
               {
                 // Store startup reads its directory, sources and client together.

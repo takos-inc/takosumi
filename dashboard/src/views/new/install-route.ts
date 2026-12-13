@@ -9,6 +9,8 @@ import {
   onMount,
 } from "solid-js";
 import { type Location, useLocation } from "@solidjs/router";
+import type { GitInstallPlanResponse } from "takosumi-contract";
+import { matchingActivityVisit, useTabBrowse, type ActivityVisit } from "../../lib/tab-browse.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { type AccessibleApp, listAccessibleApps, listHomeAppsPage, listInstalledApps } from "../../lib/control-api.ts";
 import { openableScreens } from "../../lib/app-page.ts";
@@ -184,6 +186,29 @@ export function useInstalledAppTargets(
     openRoutes: () => resolved().routes,
     appUrls: () => resolved().urls,
   };
+}
+
+/** Return navigation is available even while the attempt read is pending. */
+export function useActivityVisit(location: Location) {
+  const browse = useTabBrowse(location.state);
+  return () => matchingActivityVisit(browse?.memory.activity, location);
+}
+
+/** Presentation only, after the normal read has matched the exact attempt.
+ * Never reconstruct a Store selection, installation inputs or a launch URL. */
+export function activityPresentation(
+  visit: ActivityVisit | undefined,
+  response: GitInstallPlanResponse | undefined,
+  principalId: string,
+) {
+  if (!visit || !response || response.invalidated) return;
+  const plan = response.installPlan;
+  const row = visit.activity;
+  if (plan.mode !== "attempt" || plan.createdBy !== principalId || plan.workspaceId !== row.workspaceId ||
+    plan.id !== row.attemptId || plan.capsuleId !== row.capsuleId || plan.source.url !== row.source.url ||
+    plan.source.ref !== row.source.ref || plan.source.path !== row.source.path ||
+    (plan.installModulePath ?? plan.options.modulePath) !== row.modulePath) return;
+  return visit;
 }
 
 interface InstallHistoryState {

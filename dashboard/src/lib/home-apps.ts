@@ -26,9 +26,12 @@ export interface HomeApp {
   readonly screensFailed?: boolean;
 }
 
+// Null records a known legacy draft. An absent id alone may be on a later page.
+type PendingFace = Pick<HomeApp, "displayName" | "iconUrl"> | null;
+
 interface HomeRows {
   readonly apps: readonly HomeApp[];
-  readonly pending?: ReadonlyMap<string, Pick<HomeApp, "displayName" | "iconUrl">>;
+  readonly pending?: ReadonlyMap<string, PendingFace>;
 }
 
 interface HomePage extends HomeRows {
@@ -70,16 +73,18 @@ function fromSummary(entry: AccessibleApp): HomeApp {
 
 function homeRows(page: { readonly apps: readonly AccessibleApp[]; readonly projection?: "home" }): HomeRows {
   const apps: HomeApp[] = [];
-  let pending: Map<string, Pick<HomeApp, "displayName" | "iconUrl">> | undefined;
+  let pending: Map<string, PendingFace> | undefined;
   for (const entry of page.apps) {
     // Older servers have no applied fact. Their installing rows are drafts.
     if (entry.applied ?? entry.state !== "installing") {
       apps.push(fromSummary(entry));
-    } else if (page.projection === "home" && entry.applied === false) {
+    } else if (page.projection === "home") {
       // A draft can decorate an independently verified receipt, never create
       // a tile, supply a launch link or enter installed-app search and counts.
       pending ??= new Map();
-      pending.set(entry.capsuleId, { displayName: entry.displayName, iconUrl: safeInstalledAppIcon(entry.iconUrl) });
+      pending.set(entry.capsuleId, entry.applied === false
+        ? { displayName: entry.displayName, iconUrl: safeInstalledAppIcon(entry.iconUrl) }
+        : null);
     }
   }
   return { apps, pending };
@@ -257,9 +262,10 @@ export function createHomeLibrary(initialQuery = "") {
     const first = firstPage();
     // Follow the same workspace, search preview and error boundary as the
     // displayed grid. Keep its artwork steady during a same-page refresh.
-    if (!id || first?.projection !== "home") return;
+    if (!id || first?.projection !== "home" || names().has(id)) return;
     for (const page of [first, ...(extra()?.pages ?? [])]) {
       const face = page.pending?.get(id);
+      if (face === null) return;
       if (!face) continue;
       const name = face.displayName;
       return { label: (typeof name === "string" ? name : name?.[locale()])?.trim(), iconUrl: face.iconUrl };
