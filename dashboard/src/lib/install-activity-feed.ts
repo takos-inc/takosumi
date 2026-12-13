@@ -3,7 +3,7 @@ import { installConfigSourceCoordinateMatches, normalizeInstallConfigSourcePath 
 import type { InstallActivityOwner } from "./install-activity.ts";
 import { hasInstallActivity, INSTALL_ACTIVITY_PREFIX } from "./install-activity-key.ts";
 
-export type InstallActivityStage = "checking" | "preparing" | "review" | "installing" | "failed";
+export type InstallActivityStage = "checking" | "preparing" | "review" | "installing" | "refreshing" | "failed";
 export interface VerifiedInstallActivity {
   readonly attemptId: string;
   readonly capsuleId?: string;
@@ -56,7 +56,7 @@ export function createInstallActivityFeed(
   });
   return {
     activities: () => feed()?.activities() ?? [],
-    completedCapsuleIds: () => feed()?.completedCapsuleIds() ?? [],
+    inventoryChange: () => feed()?.inventoryChange(),
     loading: () => loading() || Boolean(feed()?.loading()),
   };
 }
@@ -76,6 +76,7 @@ export function installActivityLabel(stage: InstallActivityStage, locale: "ja" |
     preparing: { ja: "準備中", en: "Preparing" },
     review: { ja: "確認が必要です", en: "Confirmation needed" },
     installing: { ja: "インストール中", en: "Installing" },
+    refreshing: { ja: "一覧を更新中", en: "Refreshing" },
     failed: { ja: "状況を確認", en: "Check status" },
   } as const;
   return labels[stage][locale];

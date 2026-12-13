@@ -69,7 +69,10 @@ export default function HomeAppGrid(props: {
     const firstRow = Math.max(0, Math.floor(-top / pitch) - 2);
     const lastRow = Math.max(firstRow + 1, Math.ceil((innerHeight - top) / pitch) + 2);
     const start = Math.min(firstRow * columns, Math.max(0, Math.floor((count() - 1) / columns) * columns));
-    const end = Math.max(start, Math.min(count(), lastRow * columns));
+    // Cache viewport capacity, not the number of items already present.
+    // A new app can fill a spare cell before the next measurement, even
+    // when replacing a pending tile leaves the grid height unchanged.
+    const end = lastRow * columns;
     setViewport((old) => old.start === start && old.end === end && old.columns === columns
       ? old
       : { start, end, columns });

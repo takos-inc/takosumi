@@ -32,7 +32,7 @@ import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { syncLiveNeedsAttentionAppsCount } from "../../lib/notifications.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
-import { createInstallActivityFeed } from "../../lib/install-activity-feed.ts";
+import { createInstallActivityFeed, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 
 type MarkKind = "alert" | "info" | "warn" | "quiet";
 type HomeFocus = {
@@ -94,8 +94,13 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     accountId: props.accountId,
     workspaceId: currentWorkspaceId() || undefined,
   }), currentSessionCheck);
-  createEffect(on(installActivity.completedCapsuleIds, (ids) => {
-    if (ids.some((id) => !names().has(id))) void refresh();
+  // The new launcher entry comes from the authorized inventory, never from
+  // a local pointer. Until it arrives the existing link still opens status.
+  const inventoryUpdate = createMemo(on(installActivity.inventoryChange, (change) =>
+    change ? { ...change, before: firstPage() } : undefined
+  ));
+  createEffect(on(inventoryUpdate, (update) => {
+    if (update && (update.unresolved || update.capsuleIds.some((id) => !names().has(id)))) void refresh();
   }));
   const [searchParams, setSearchParams] = useSearchParams<{ manage?: string }>();
   const routing = useIsRouting();
@@ -170,11 +175,22 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
   });
   // Keep uncommitted attempts separate from installed apps. In particular,
   // they are neither launcher targets nor candidates for management actions.
-  const installations = createMemo(() => {
-    const pending = installActivity.activities();
-    if (!pending.length || managing() || term()) return [];
-    return pending.filter((item) => !item.capsuleId || !names().has(item.capsuleId));
-  });
+  const installations = createMemo<readonly VerifiedInstallActivity[]>((previous) => {
+    if (managing() || term()) return [];
+    const rows = installActivity.activities().filter((item) => !item.capsuleId || !names().has(item.capsuleId));
+    const update = inventoryUpdate();
+    if (update?.before && update.before === firstPage()) {
+      for (const [index, item] of previous.entries()) {
+        if (item.capsuleId && update.capsuleIds.includes(item.capsuleId) && !names().has(item.capsuleId) &&
+          !rows.some((row) => row.attemptId === item.attemptId)) {
+          // Keep the same slot until the server list can take over. Moving
+          // another focused link through the DOM would drop keyboard focus.
+          rows.splice(index, 0, { ...item, stage: "refreshing" });
+        }
+      }
+    }
+    return rows;
+  }, []);
   const showSearch = createMemo((wasShown) => {
     if (term()) return true;
     if (home.loading || home.error) return wasShown;
@@ -285,7 +301,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
           </Match>
           <Match when={firstPage()}>
             <Show when={apps().length > 0 || cursor() || term() || installations().length} fallback={
-              <Show when={installActivity.loading()} fallback={<AppStartPanel />}><HomeLauncherSkeleton /></Show>
+              <Show when={installActivity.loading() || home.loading} fallback={<AppStartPanel />}><HomeLauncherSkeleton /></Show>
             }>
               <Show when={firstPage()?.surfacesFailed || failedScreens()}>
                 <Toast tone="error">

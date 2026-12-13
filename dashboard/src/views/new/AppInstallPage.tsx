@@ -383,8 +383,8 @@ export default function AppInstallPage(props: {
       return scope.read();
     },
   );
-  createEffect(on(props.installActivity.completedCapsuleIds, (ids) => {
-    if (ids.length && !attemptId()) void refetchInstalledApps();
+  createEffect(on(props.installActivity.inventoryChange, (change) => {
+    if (change && !attemptId()) void refetchInstalledApps();
   }, { defer: true }));
   const existingApps = createMemo(() => matchingInstalledApps(
     !choosingStoreConfiguration() && !installedApps.loading && !installedApps.error ? installedApps()?.installedApps ?? [] : [],

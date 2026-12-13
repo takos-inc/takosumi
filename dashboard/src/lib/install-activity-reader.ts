@@ -1,4 +1,4 @@
-import { batch, createEffect, createSignal, onCleanup, type Accessor } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
 import type { InstallActivityStage, VerifiedInstallActivity } from "./install-activity-feed.ts";
 import { appOwnershipAvailable, ControlApiError, getCapsuleApp, getGitInstallPlan, getRunWithOptions } from "./control-api.ts";
 import { onSessionStateChange, type SessionState } from "../views/account/lib/session.ts";
@@ -41,222 +41,246 @@ export function followInstallActivity(
   sessionCheck: () => () => boolean,
   enabled: Accessor<boolean> = () => true,
 ) {
-  const [activities, setActivities] = createSignal<readonly VerifiedInstallActivity[]>([]);
-  const [completedCapsuleIds, setCompletedCapsuleIds] = createSignal<readonly string[]>([]);
+  const [activities, setActivities] = createSignal<readonly VerifiedInstallActivity[]>([], {
+    // Repeated reads must not replace a Store button while it has focus.
+    equals: (a, b) => a.length === b.length && a.every((item, index) => {
+      const next = b[index]!;
+      return item.attemptId === next.attemptId && item.capsuleId === next.capsuleId &&
+        item.label === next.label && item.stage === next.stage && item.modulePath === next.modulePath &&
+        item.source.url === next.source.url && item.source.path === next.source.path && item.source.ref === next.source.ref;
+    }),
+  });
   const [loading, setLoading] = createSignal(true);
-  const [revision, setRevision] = createSignal(0);
-  let generation = 0;
+  const [sessionRevision, setSessionRevision] = createSignal(0);
+  const [storageRevision, setStorageRevision] = createSignal(0);
   let liveSessionState: SessionState | undefined;
   const unsubscribeSession = onSessionStateChange((state) => {
     liveSessionState = state;
-    setRevision((value) => value + 1);
+    setSessionRevision((value) => value + 1);
   });
   onCleanup(unsubscribeSession);
 
+  // Only changes to the pointer list can reuse verified rows. A different
+  // session, workspace or owner always starts with an empty read model.
+  const tracking = createMemo(() => {
+    sessionRevision();
+    if (!enabled()) return;
+    const [inventoryChange, notifyInventory] = createSignal<{
+      readonly capsuleIds: readonly string[];
+      readonly unresolved?: boolean;
+    }>();
+    return {
+      scope: owner(), sessionIsCurrent: sessionCheck(), resolved: new Map<string, VerifiedInstallActivity>(),
+      inventoryChange, notifyInventory,
+    };
+  });
+
   createEffect(() => {
-    if (!enabled()) {
+    const active = tracking();
+    if (!active) {
       setActivities([]);
-      setCompletedCapsuleIds([]);
       setLoading(false);
       return;
     }
-    const scope = owner();
-    revision();
-    const token = ++generation;
+    const { scope, sessionIsCurrent, resolved } = active;
+    storageRevision();
     const controller = new AbortController();
-    const sessionIsCurrent = sessionCheck();
-    let polls = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let reading = false;
-    const resolved = new Map<string, VerifiedInstallActivity>();
     const done = new Set<string>();
     const records = readInstallActivityRecords(scope);
     const ids = records.map((record) => record.attemptId);
     const rememberedAt = new Map(records.map((record) => [record.attemptId, record.at]));
-    setActivities([]);
-    setCompletedCapsuleIds([]);
-    setLoading(ids.length > 0);
-    const current = () => token === generation && sessionIsCurrent() &&
+    for (const id of resolved.keys()) if (!rememberedAt.has(id)) resolved.delete(id);
+    const publish = () => setActivities(ids.flatMap((id) => resolved.get(id) ?? []));
+    publish();
+    const initial = new Set(ids);
+    setLoading(initial.size > 0);
+    const current = () => !controller.signal.aborted && sessionIsCurrent() &&
       (liveSessionState === undefined || liveSessionState.kind === "authenticated" &&
         liveSessionState.session.subject === scope.principalId &&
         (liveSessionState.session.primaryAccountId ?? liveSessionState.session.subject) === scope.accountId) &&
       owner().principalId === scope.principalId && owner().accountId === scope.accountId &&
       owner().workspaceId === scope.workspaceId;
 
-    const refresh = async () => {
+    const refresh = async (attemptId: string) => {
       let personalNamespace: boolean;
       try {
         personalNamespace = await appOwnershipAvailable(controller.signal);
       } catch {
-        if (current()) setLoading(false);
         return;
       }
       if (!current()) return;
       if (!personalNamespace && !scope.workspaceId) {
-        for (const id of ids) done.add(id);
-        setLoading(false);
+        done.add(attemptId);
+        resolved.delete(attemptId);
+        publish();
         return;
       }
-      const completed: string[] = [];
-      const remove = (attemptId: string) => {
+      const remove = () => {
         resolved.delete(attemptId);
         done.add(attemptId);
         forgetInstallActivity(scope, attemptId);
       };
-      await Promise.all(ids.map(async (attemptId) => {
-        if (done.has(attemptId)) return;
-        try {
-          const result = await getGitInstallPlan(attemptId, {
-            signal: controller.signal, isCurrent: current, omitReviewSummary: true,
-          });
-          if (!current()) return;
-          const plan = result.installPlan;
-          if (
-            plan.id !== attemptId || plan.mode !== "attempt" ||
-            plan.createdBy !== scope.principalId || (!personalNamespace && plan.workspaceId !== scope.workspaceId)
-          ) {
-            remove(attemptId);
-            return;
-          }
-          if (result.invalidated || plan.phase === "failed" || plan.phase === "discarded") {
-            remove(attemptId);
-            return;
-          }
-          // A read from Home can overtake the pending PATCH or a reviewed
-          // Apply. Do not freeze that older answer as the final decision.
-          const fresh = Date.now() - (rememberedAt.get(attemptId) ?? 0) < ACCEPTANCE_CHECK_MS;
-          const stage = result.backgroundInstall?.stage;
-          let verifiedStage: InstallActivityStage | undefined;
-          if (result.backgroundInstall) {
-            const action = result.userAction;
-            if (!plan.capsuleId || !plan.planRunId || plan.phase !== "reviewable" ||
-              action.kind !== "review_run" || action.capsuleId !== plan.capsuleId || action.planRunId !== plan.planRunId ||
-              ((stage === "complete" || stage === "installing") && !result.backgroundInstall.applyRunId) ||
-              ((stage === "preparing" || stage === "review") && result.backgroundInstall.applyRunId !== undefined)) {
-              remove(attemptId);
-              return;
-            }
-            if (stage === "complete") {
-              remove(attemptId);
-              completed.push(plan.capsuleId);
-              return;
-            }
-            if (stage === "preparing" || stage === "review" || stage === "installing" || stage === "failed") {
-              verifiedStage = stage;
-            } else {
-              remove(attemptId);
-              return;
-            }
-          } else if (!result.backgroundInstall && result.nextAction === "review_run" && plan.capsuleId) {
-            // Older servers omit backgroundInstall. A plan alone does not prove
-            // that a Run was accepted, so inspect only this exact Capsule.
-            if (plan.phase !== "reviewable" || !plan.planRunId || result.userAction.kind !== "review_run" ||
-              result.userAction.capsuleId !== plan.capsuleId || result.userAction.planRunId !== plan.planRunId) return;
-            const app = await getCapsuleApp(plan.capsuleId, {
-              workspaceId: plan.workspaceId, signal: controller.signal, isCurrent: current,
-            });
-            if (!current() || app.capsuleId !== plan.capsuleId || app.workspaceId !== plan.workspaceId) return;
-            if (app.applied && app.state === "installed") {
-              remove(attemptId);
-              completed.push(app.capsuleId);
-              return;
-            }
-            const latest = app.progress.run ?? app.latestRun;
-            if (latest?.id && latest.id !== plan.planRunId) {
-              const apply = await getRunWithOptions(latest.id, { signal: controller.signal, isCurrent: current });
-              if (!current() || apply.id !== latest.id || apply.capsuleId !== plan.capsuleId ||
-                apply.workspaceId !== plan.workspaceId || apply.type !== "apply" ||
-                apply.planRunId !== plan.planRunId) return;
-              if (app.state === "installing") verifiedStage = "installing";
-            }
-          } else if (plan.phase === "awaiting_input" &&
-            (result.userAction.kind === "choose_module" || result.userAction.kind === "provide_inputs")) {
-            verifiedStage = fresh ? "checking" : "review";
-          } else if (plan.phase === "creating_capsule" || plan.phase === "planning") {
-            verifiedStage = fresh ? "checking" : "failed";
-          }
-          if (!verifiedStage) {
-            if (result.nextAction === "none" || result.invalidated ||
-              Date.now() - (rememberedAt.get(attemptId) ?? 0) >= ACCEPTANCE_CHECK_MS) {
-              remove(attemptId);
-            }
-            return;
-          }
-          if ((verifiedStage === "review" && !fresh) || verifiedStage === "failed") done.add(attemptId);
-          resolved.set(attemptId, {
-            attemptId,
-            ...(plan.capsuleId ? { capsuleId: plan.capsuleId } : {}),
-            source: { url: plan.source.url, path: plan.source.path, ref: plan.source.ref },
-            ...(plan.installModulePath ?? plan.options.modulePath
-              ? { modulePath: plan.installModulePath ?? plan.options.modulePath }
-              : {}),
-            label: humanActivityLabel(plan.capsule.name, plan.source.url),
-            stage: verifiedStage,
-            href: `/new?installPlan=${encodeURIComponent(attemptId)}`,
-          });
-        } catch (failure) {
-          // A transient failure is not evidence that the attempt ended.
-          if (current() && failure instanceof ControlApiError &&
-            (failure.status === 403 || failure.status === 404 &&
-              Date.now() - (rememberedAt.get(attemptId) ?? 0) >= ACCEPTANCE_CHECK_MS)) {
-            remove(attemptId);
-          }
-        }
-      }));
-      if (!current()) return;
-      batch(() => {
-        setActivities(ids.flatMap((id) => resolved.get(id) ?? []));
-        if (completed.length) setCompletedCapsuleIds(completed);
-        setLoading(false);
-      });
-    };
-
-    // Never stack status reads. An idle page with no active jobs performs
-    // no polling. Long jobs back off, pause when hidden, and refresh on return.
-    const read = async () => {
-      if (reading || !current() || done.size === ids.length || document.hidden) return;
-      reading = true;
+      let completed: string | undefined;
       try {
-        await refresh();
-      } finally {
-        reading = false;
-        if (current() && !document.hidden && done.size < ids.length && polls < MAX_REFRESHES) {
-          const delay = Math.min(30_000, POLL_MS * (1 + Math.floor(polls / 4)));
-          timer = setTimeout(() => { polls++; void read(); }, delay);
+        const result = await getGitInstallPlan(attemptId, {
+          signal: controller.signal, isCurrent: current, omitReviewSummary: true,
+        });
+        if (!current()) return;
+        const plan = result.installPlan;
+        if (
+          plan.id !== attemptId || plan.mode !== "attempt" ||
+          plan.createdBy !== scope.principalId || (!personalNamespace && plan.workspaceId !== scope.workspaceId)
+        ) {
+          remove();
+          return;
         }
+        if (result.invalidated || plan.phase === "failed" || plan.phase === "discarded") {
+          remove();
+          return;
+        }
+        // A read from Home can overtake the pending PATCH or a reviewed
+        // Apply. Do not freeze that older answer as the final decision.
+        const fresh = Date.now() - (rememberedAt.get(attemptId) ?? 0) < ACCEPTANCE_CHECK_MS;
+        const stage = result.backgroundInstall?.stage;
+        let verifiedStage: InstallActivityStage | undefined;
+        if (result.backgroundInstall) {
+          const action = result.userAction;
+          if (!plan.capsuleId || !plan.planRunId || plan.phase !== "reviewable" ||
+            action.kind !== "review_run" || action.capsuleId !== plan.capsuleId || action.planRunId !== plan.planRunId ||
+            ((stage === "complete" || stage === "installing") && !result.backgroundInstall.applyRunId) ||
+            ((stage === "preparing" || stage === "review") && result.backgroundInstall.applyRunId !== undefined)) {
+            remove();
+            return;
+          }
+          if (stage === "complete") {
+            remove();
+            completed = plan.capsuleId;
+            return;
+          }
+          if (stage === "preparing" || stage === "review" || stage === "installing" || stage === "failed") {
+            verifiedStage = stage;
+          } else {
+            remove();
+            return;
+          }
+        } else if (!result.backgroundInstall && result.nextAction === "review_run" && plan.capsuleId) {
+          // Older servers omit backgroundInstall. A plan alone does not prove
+          // that a Run was accepted, so inspect only this exact Capsule.
+          if (plan.phase !== "reviewable" || !plan.planRunId || result.userAction.kind !== "review_run" ||
+            result.userAction.capsuleId !== plan.capsuleId || result.userAction.planRunId !== plan.planRunId) return;
+          const app = await getCapsuleApp(plan.capsuleId, {
+            workspaceId: plan.workspaceId, signal: controller.signal, isCurrent: current,
+          });
+          if (!current() || app.capsuleId !== plan.capsuleId || app.workspaceId !== plan.workspaceId) return;
+          if (app.applied && app.state === "installed") {
+            remove();
+            completed = app.capsuleId;
+            return;
+          }
+          const latest = app.progress.run ?? app.latestRun;
+          if (latest?.id && latest.id !== plan.planRunId) {
+            const apply = await getRunWithOptions(latest.id, { signal: controller.signal, isCurrent: current });
+            if (!current() || apply.id !== latest.id || apply.capsuleId !== plan.capsuleId ||
+              apply.workspaceId !== plan.workspaceId || apply.type !== "apply" ||
+              apply.planRunId !== plan.planRunId) return;
+            if (app.state === "installing") verifiedStage = "installing";
+          }
+        } else if (plan.phase === "awaiting_input" &&
+          (result.userAction.kind === "choose_module" || result.userAction.kind === "provide_inputs")) {
+          verifiedStage = fresh ? "checking" : "review";
+        } else if (plan.phase === "creating_capsule" || plan.phase === "planning") {
+          verifiedStage = fresh ? "checking" : "failed";
+        }
+        if (!verifiedStage) {
+          if (result.nextAction === "none" || result.invalidated ||
+            Date.now() - (rememberedAt.get(attemptId) ?? 0) >= ACCEPTANCE_CHECK_MS) {
+            remove();
+          }
+          return;
+        }
+        if ((verifiedStage === "review" && !fresh) || verifiedStage === "failed") done.add(attemptId);
+        resolved.set(attemptId, {
+          attemptId,
+          ...(plan.capsuleId ? { capsuleId: plan.capsuleId } : {}),
+          source: { url: plan.source.url, path: plan.source.path, ref: plan.source.ref },
+          ...(plan.installModulePath ?? plan.options.modulePath
+            ? { modulePath: plan.installModulePath ?? plan.options.modulePath }
+            : {}),
+          label: humanActivityLabel(plan.capsule.name, plan.source.url),
+          stage: verifiedStage,
+          href: `/new?installPlan=${encodeURIComponent(attemptId)}`,
+        });
+      } catch (failure) {
+        // A transient failure is not evidence that the attempt ended.
+        if (current() && failure instanceof ControlApiError &&
+          (failure.status === 403 || failure.status === 404 &&
+            Date.now() - (rememberedAt.get(attemptId) ?? 0) >= ACCEPTANCE_CHECK_MS)) {
+          remove();
+        }
+      } finally {
+        if (current()) batch(() => {
+          publish();
+          if (completed) active.notifyInventory({ capsuleIds: [completed] });
+        });
       }
     };
-    const resume = () => {
-      clearTimeout(timer);
-      if (document.hidden) return;
-      polls = 0;
-      void read();
-    };
+
+    // At most four separate clocks. A stalled request must not prevent a
+    // different install from updating, or start a second read of the same id.
+    const watchers = ids.map((id) => {
+      let polls = 0;
+      let reading = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const read = async () => {
+        if (reading || !current() || done.has(id) || document.hidden) return;
+        reading = true;
+        try {
+          await refresh(id);
+        } finally {
+          reading = false;
+          if (current()) {
+            if (initial.delete(id) && !initial.size) setLoading(false);
+            if (!document.hidden && !done.has(id) && polls < MAX_REFRESHES) {
+              const delay = Math.min(30_000, POLL_MS * (1 + Math.floor(polls / 4)));
+              timer = setTimeout(() => { polls++; void read(); }, delay);
+            }
+          }
+        }
+      };
+      const stop = () => clearTimeout(timer);
+      const resume = () => {
+        stop();
+        polls = 0;
+        void read();
+      };
+      return { resume, stop };
+    });
+    const resume = () => watchers.forEach((watcher) => watcher.resume());
     const unsubscribe = onInstallActivityChange(scope, () => {
       if (!current()) return;
-      // A second tab can finish the job and remove its pointer before this
-      // tab polls. Refresh inventory once for previously verified items.
+      // Another tab may finish even before our first GET returns. A removed
+      // pointer only requests an inventory read, never proves installation.
       const kept = new Set(readInstallActivityRecords(scope).map((record) => record.attemptId));
-      const removed = [...resolved.values()].flatMap((item) =>
-        !kept.has(item.attemptId) && item.capsuleId ? [item.capsuleId] : []
-      );
-      if (removed.length) setCompletedCapsuleIds(removed);
-      setRevision((value) => value + 1);
+      const removed = ids.filter((id) => !kept.has(id) && (!done.has(id) || resolved.has(id)));
+      if (removed.length) {
+        const capsuleIds = removed.flatMap((id) => resolved.get(id)?.capsuleId ?? []);
+        active.notifyInventory({ capsuleIds, unresolved: capsuleIds.length !== removed.length });
+      }
+      setStorageRevision((value) => value + 1);
     });
     if (ids.length > 0) {
       document.addEventListener("visibilitychange", resume);
       window.addEventListener("online", resume);
-      void read();
+      resume();
     }
     onCleanup(() => {
-      generation++;
       controller.abort();
-      clearTimeout(timer);
+      watchers.forEach((watcher) => watcher.stop());
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("online", resume);
       unsubscribe();
     });
   });
 
-  return { activities, completedCapsuleIds, loading };
+  return { activities, inventoryChange: () => tracking()?.inventoryChange(), loading };
 }

@@ -185,9 +185,12 @@ function StorePage(props: {
     clearLegacyStoreInstallReceipts();
   });
   const [installedApps, { refetch: refreshInstalledApps }] = createResource(useInstalledAppsSource(props), (scope) => scope.read());
-  createEffect(on(props.installActivity.completedCapsuleIds, (ids) => {
+  createEffect(on(props.installActivity.inventoryChange, (change) => {
+    if (!change) return;
     const visible = readyOrUndefined(installedApps)?.installedApps;
-    if (ids.some((id) => !visible?.some((app) => app.capsuleId === id))) void refreshInstalledApps();
+    if (change.unresolved || change.capsuleIds.some((id) => !visible?.some((app) => app.capsuleId === id))) {
+      void refreshInstalledApps();
+    }
   }, { defer: true }));
   const { openRoutes } = useInstalledAppTargets(
     () => readyOrUndefined(installedApps)?.installedApps,

@@ -1,4 +1,4 @@
-import { Show, type JSX } from "solid-js";
+import { onCleanup, Show, type JSX } from "solid-js";
 import { installActivityLabel, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { locale } from "../../i18n/index.ts";
 import AppFace from "../../components/AppFace.tsx";
@@ -12,14 +12,29 @@ export default function HomeInstallTile(props: {
   const needsReview = () => stage() === "review" || stage() === "failed";
   const shortStatus = () => {
     if (stage() === "checking") return locale() === "ja" ? "受付確認中" : "Checking";
+    if (stage() === "refreshing") return installActivityLabel("refreshing", locale());
     if (stage() === "preparing") return locale() === "ja" ? "準備中" : "Preparing";
     if (stage() === "review") return locale() === "ja" ? "確認が必要" : "Needs review";
     if (stage() === "failed") return locale() === "ja" ? "要確認" : "Check status";
     return locale() === "ja" ? "インストール中" : "Installing";
   };
+  let link!: HTMLAnchorElement;
+  onCleanup(() => {
+    if (document.activeElement !== link) return;
+    const grid = link.closest("ul");
+    const id = link.dataset.installingCapsule;
+    if (!grid || !id) return;
+    // Transfer focus only to this app in the same grid. Never take it
+    // back from someone who has moved on to a different control.
+    queueMicrotask(() => {
+      if (grid.isConnected && document.activeElement === document.body) {
+        grid.querySelector<HTMLElement>('[data-capsule-id="' + CSS.escape(id) + '"] .av-tile')?.focus({ preventScroll: true });
+      }
+    });
+  });
   return (
     <li style={props.position} data-testid="home-install-activity">
-      <a class="av-tile av-install-tile" href={props.activity.href}
+      <a ref={link} class="av-tile av-install-tile" href={props.activity.href} data-installing-capsule={props.activity.capsuleId}
         aria-label={props.activity.label + " · " + installActivityLabel(stage(), locale())}>
         <span class="av-tile-face">
           <AppFace class="av-tile-icon av-tile-k-default" name={props.activity.label} monogramClass="av-tile-mono" />
