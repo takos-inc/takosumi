@@ -72,7 +72,7 @@ async function detailFixture(
     ],
     ...attemptOptions,
   });
-  const planResources = [
+  const planResources = attemptOptions.resources?.length === 0 ? [] : [
     { address: "cloudflare_workers_script.app", type: "cloudflare_workers_script", actions: ["create"] },
     { address: "cloudflare_d1_database.data", type: "cloudflare_d1_database", actions: ["create"] },
   ];
@@ -82,7 +82,7 @@ async function detailFixture(
     baseStateGeneration: retryCount && capsuleStatus !== "pending" ? 1 : 0,
     sourceSnapshotId: "snap_inline", compatibilityReportId,
     status: retryCount && retryFailed ? "failed" : "succeeded",
-    summary: { add: 2, change: 0, destroy: 0 }, planResources, policyStatus: "pass",
+    summary: { add: planResources.length, change: 0, destroy: 0 }, planResources, policyStatus: "pass",
     createdBy: "portable-e2e", createdAt: retryCount ? new Date(Date.parse(now) + 120000 + retryCount * 1000).toISOString() : now,
   });
   const apply = () => ({ ...plan(), id: applyId, planRunId: planId, baseStateGeneration: undefined, type: "apply", status: applyStatus, errorCode: applyStatus === "failed" ? "runner_apply_failed" : undefined, createdAt: "2026-10-27T01:01:00.000Z" });
@@ -142,7 +142,7 @@ async function detailFixture(
     const result = { kind: "connection-oauth", error: !connected, connectionId: connection.id, connectionStatus: "verified" };
     return route.fulfill({ contentType: "text/html", body: `<h1>Connection callback</h1><script>new BroadcastChannel(${JSON.stringify("takosumi.oauth." + flow)}).postMessage(${JSON.stringify(result)})</script>` });
   });
-  await page.route("**/api/v1/**", async (route) => {
+  const handleDetailRequest = async (route: Route) => {
     const request = route.request(); const url = new URL(request.url()); const path = url.pathname;
     if (request.method() !== "GET") mutations.push(`${request.method()} ${path}`);
     const attempt = attempts.handle({
@@ -240,11 +240,16 @@ async function detailFixture(
       return route.fulfill({ json: { interfaces: ["active", "error", "disabled"].includes(capsuleStatus) ? [surface] : [] } });
     }
     return route.fallback();
-  });
+  };
+  await page.route("**/api/v1/**", handleDetailRequest);
   await page.context().route("https://apps.example.test/inline-app", (route) => route.fulfill({ contentType: "text/html", body: "<h1>Installed application</h1>" }));
   return {
     attempts,
     mutations,
+    async attach(other: Page) {
+      await base(other, provider);
+      await other.route("**/api/v1/**", handleDetailRequest);
+    },
     appView,
     capsule,
     authorize: () => { connected = true; },
@@ -2046,6 +2051,280 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(configuration).toBeFocused();
       }
     });
+    test("background install waits for a deliberate tap, then survives zero open tabs without replay", async ({ page, context }) => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.clock.install();
+      let ready = false;
+      const fixture = await detailFixture(page, base, false, false, "rated_zero", {
+        variables: [{ name: "domain", type: "string", required: true, sensitive: false, label: { en: "Domain" } }],
+        resources: [],
+        backgroundInstall: () => ready ? { stage: "complete", applyRunId: applyId } : { stage: "preparing" },
+      });
+      let release!: () => void;
+      const delayed = new Promise<void>((resolve) => { release = resolve; });
+      await page.route("**/api/v1/install-plans/*", async (route) => {
+        if (route.request().method() === "PATCH") await delayed;
+        await route.fallback();
+      });
+      await page.goto(sourceUrl);
+      const sheet = await openInstallSheet(page);
+      const field = sheet.getByRole("textbox", { name: domainField });
+      await field.fill("chosen.example.test");
+      await field.blur();
+      await page.clock.fastForward(1_500);
+      expect(fixture.attempts.log.answers).toHaveLength(0);
+      const install = sheet.getByRole("button", { name: "Install", exact: true });
+      await expect(install).toBeEnabled();
+      await install.click();
+      try {
+        await expect(sheet.getByTestId("install-progress")).toContainText("Submitting installation");
+        await expect(sheet.getByText(/You can close this tab/u)).toHaveCount(0);
+        await expect(install).toHaveCount(0);
+        await expect(sheet.locator("[aria-valuenow]")).toHaveCount(0);
+        await page.screenshot({ path: test.info().outputPath("install-sending-375.png") });
+      } finally {
+        release();
+      }
+      const receipt = page.getByTestId("background-install-progress");
+      await expect(receipt).toContainText("You can close this tab");
+      await expect(receipt.getByRole("link", { name: "Go to Home" })).toHaveAttribute("href", "/");
+      await expectNoHorizontalOverflow(page, "accepted install");
+      await page.screenshot({ path: test.info().outputPath("install-background-375.png") });
+      const mutations = [...fixture.mutations];
+      const saved = page.url();
+      expect(fixture.attempts.log.answers).toEqual([expect.objectContaining({
+        installWhenReady: true, continue: true, variables: { domain: "chosen.example.test" },
+      })]);
+      expect(mutations.filter((entry) => entry === attemptPost)).toHaveLength(1);
+      expect(mutations.filter((entry) => entry.includes("/apply") || entry.includes("/approve"))).toHaveLength(0);
+      const attemptId = new URL(saved).searchParams.get("installPlan")!;
+      const pointers = await page.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith("takosumi.installActivity.")));
+      expect(JSON.stringify(pointers)).toContain(attemptId);
+      expect(JSON.stringify(pointers)).not.toContain("chosen.example.test");
+      expect(JSON.stringify(pointers)).not.toContain("github.com");
+      await page.close();
+      expect(context.pages().length).toBe(0);
+      // Independent Run ownership is verified by the Core tests. Here only
+      // the remote fixture advances while there is no browser document.
+      fixture.finish();
+      ready = true;
+      const next = await context.newPage();
+      await fixture.attach(next);
+      await next.goto(saved);
+      const complete = next.getByTestId("install-complete");
+      await expect(complete.getByRole("link", { name: "Open", exact: true })).toHaveAttribute("href", "https://apps.example.test/inline-app");
+      await expect(next.getByTestId("app-phone")).toHaveCount(0);
+      expect(fixture.mutations).toEqual(mutations);
+      await next.close();
+    });
+
+    test("leaving during submission finds the accepted install on Home even when its response is lost", async ({ page }) => {
+      await page.setViewportSize({ width: 375, height: 812 });
+      const fixture = await detailFixture(page, base, false, false, "rated_zero", {
+        resources: [], backgroundInstall: () => ({ stage: "preparing" }),
+      });
+      const requestReceived = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<void>();
+      let sent = 0;
+      await page.route("**/api/v1/install-plans/*", async (route) => {
+        const request = route.request();
+        if (request.method() !== "PATCH") return route.fallback();
+        const result = fixture.attempts.handle({
+          method: "PATCH", path: new URL(request.url()).pathname, body: request.postDataJSON(),
+        });
+        if (result?.status !== 200) return route.fulfill({ status: 400 });
+        sent++;
+        requestReceived.resolve();
+        await reply.promise;
+        await route.abort("failed");
+      });
+      await page.goto(sourceUrl);
+      await page.getByRole("button", { name: "User menu" }).click();
+      await page.getByRole("button", { name: "日本語", exact: true }).click();
+      await page.getByRole("button", { name: "User menu", exact: true }).click();
+      await page.getByRole("button", { name: "インストール", exact: true }).click();
+      try {
+        const progress = page.getByTestId("install-progress");
+        await expect(progress).toContainText("送信中");
+        await requestReceived.promise;
+        await expect(progress).not.toContainText("離れても");
+        await page.screenshot({ path: test.info().outputPath("install-sending-ja-375.png") });
+        await progress.getByRole("link", { name: "ホームへ" }).click();
+        const tile = page.getByTestId("home-install-activity");
+        await expect(tile).toContainText("準備中");
+        await expect(tile).not.toContainText(/app-[a-f0-9]{8}-/u);
+        await expect(tile.locator(".av-tile-icon")).toHaveCount(1);
+        await expectNoHorizontalOverflow(page, "Home with a pending installation");
+        await page.screenshot({ path: test.info().outputPath("install-home-ja-375.png") });
+        await tile.getByRole("link").click();
+        await expect(page.getByTestId("background-install-progress")).toContainText("離れても");
+        await page.screenshot({ path: test.info().outputPath("install-accepted-ja-375.png") });
+      } finally {
+        reply.resolve();
+      }
+      // An unrelated link must neither adopt nor forget this request.
+      const attemptId = fixture.attempts.latest()!.id;
+      await page.goto(sourceUrl.replace("cloudflare-service.git", "other.git") + "&installPlan=" + attemptId);
+      await expect(page.getByTestId("install-source-mismatch")).toBeVisible();
+      // Following the original Git link is also a return, not a second install.
+      await page.goto(sourceUrl);
+      const sameApp = page.getByTestId("install-saved-activity");
+      await expect(sameApp.getByRole("link")).toBeVisible();
+      await expect(page.locator("#install-start-form")).toHaveCount(0);
+      await expect(sameApp.getByRole("link")).toHaveAttribute("href", sourceUrl + "&installPlan=" + attemptId);
+      await sameApp.getByRole("link").click();
+      await expect(page.getByTestId("background-install-progress")).toBeVisible();
+      expect(sent).toBe(1);
+      expect(fixture.attempts.log.answers).toHaveLength(1);
+      expect(fixture.mutations.filter((mutation) => mutation === attemptPost)).toHaveLength(1);
+      expect(fixture.mutations.some((mutation) => mutation.includes("/apply") || mutation.includes("/approve"))).toBe(false);
+    });
+
+    test("background install returns to the same authorized app through Home and rechecks by GET", async ({ page }) => {
+      let paid = false;
+      const fixture = await detailFixture(page, base, false, false, "estimated", {
+        backgroundInstall: () => ({ stage: paid ? "review" : "preparing" }),
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(sourceUrl);
+      await openInstallSheet(page);
+      await page.getByTestId("background-install-progress").getByRole("link").click();
+      await expect(page).toHaveURL((url) => url.pathname === "/");
+      const receipt = page.getByTestId("home-install-activity");
+      const id = fixture.attempts.latest()!.id;
+      await expect(receipt.getByRole("link")).toHaveAttribute("href", "/new?installPlan=" + id);
+      await expect(receipt).toContainText("cloudflare-service");
+      await expect(page.locator(".av-start")).toHaveCount(0);
+      await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+      expect((await receipt.getByRole("link").boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await page.screenshot({ path: test.info().outputPath("install-home-390.png") });
+      const acceptedWrites = [...fixture.mutations];
+      paid = true;
+      const costReply = Promise.withResolvers<void>();
+      await page.route("**/api/v1/runs/*/cost", async (route) => {
+        await costReply.promise;
+        await route.fallback();
+      });
+      await receipt.getByRole("link").click();
+      const review = planReview(page);
+      const confirm = review.getByRole("button", { name: "Confirm and install", exact: true });
+      try {
+        await expect(confirm).toBeDisabled();
+        await expect(review.getByTestId("install-provider-review")).toContainText("2");
+      } finally {
+        costReply.resolve();
+      }
+      await expect(review.getByTestId("install-plan-cost")).toContainText("$12.50");
+      await page.screenshot({ path: test.info().outputPath("install-review-390.png") });
+      await expect(page.getByTestId("background-install-progress")).toHaveCount(0);
+      expect(fixture.mutations).toEqual(acceptedWrites);
+      expect(acceptedWrites).not.toContain(applyMutation);
+      await confirm.click();
+      await expect(page.getByTestId("install-apply-progress")).toBeVisible();
+      expect(fixture.mutations.filter((entry) => entry === applyMutation)).toHaveLength(1);
+    });
+
+    test("Home follows one reviewed install when its status read overtakes the Apply response", async ({ page }) => {
+      await page.clock.install();
+      await page.setViewportSize({ width: 375, height: 812 });
+      let queued = false;
+      const fixture = await detailFixture(page, base, false, false, "estimated", {
+        backgroundInstall: () => queued ? { stage: "installing", applyRunId: applyId } : { stage: "review" },
+      });
+      const reply = Promise.withResolvers<void>();
+      let requests = 0;
+      let statusReads = 0;
+      page.on("request", (request) => {
+        if (request.method() === "GET" && request.url().includes("/install-plans/") &&
+          new URL(request.url()).searchParams.get("summary") === "0") statusReads++;
+      });
+      await page.route("**/api/v1/runs/*/apply", async (route) => {
+        requests++;
+        await reply.promise;
+        await route.fallback();
+      });
+      await page.goto(sourceUrl);
+      await openInstallSheet(page);
+      const review = planReview(page);
+      await expect(review.getByTestId("install-plan-cost")).toContainText("$12.50");
+      await page.getByRole("button", { name: "User menu", exact: true }).click();
+      await page.getByRole("button", { name: "日本語", exact: true }).click();
+      await page.getByRole("button", { name: "User menu", exact: true }).click();
+      const confirm = review.getByRole("button", { name: "この内容でインストール", exact: true });
+      await expect(confirm).toBeEnabled();
+      await page.screenshot({ path: test.info().outputPath("install-review-ja-375.png") });
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+      await confirm.click();
+      try {
+        const progress = page.getByTestId("install-apply-starting");
+        await expect(progress).toContainText("送信中");
+        await expect(progress).not.toContainText("この画面を離れても続きます");
+        await progress.getByRole("link", { name: "ホームへ" }).click();
+        const tile = page.getByTestId("home-install-activity");
+        await expect(tile).toBeVisible();
+        expect(requests).toBe(1);
+        expect(statusReads).toBe(1);
+        queued = true;
+        reply.resolve();
+        await expect.poll(() => fixture.mutations.filter((action) => action === applyMutation).length).toBe(1);
+        await page.clock.fastForward(8_100);
+        await expect(tile).toContainText("インストール中");
+        await expect(page.getByTestId("home-install-activity")).toHaveCount(1);
+        await page.screenshot({ path: test.info().outputPath("install-working-ja-375.png") });
+        // No open page is required for work, and a hidden one is not polled.
+        const reads = statusReads;
+        await page.evaluate(() => {
+          Object.defineProperty(document, "hidden", { configurable: true, value: true });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await page.clock.fastForward(60_000);
+        expect(statusReads).toBe(reads);
+        await page.evaluate(() => {
+          Reflect.deleteProperty(document, "hidden");
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await expect.poll(() => statusReads).toBe(reads + 1);
+        await tile.getByRole("link").click();
+        await expect(page.getByTestId("install-apply-progress")).toContainText("離れても続きます");
+        expect(fixture.mutations.filter((action) => action === applyMutation)).toHaveLength(1);
+        expect(requests).toBe(1);
+      } finally {
+        reply.resolve();
+      }
+    });
+
+    test("background install waits for a matching status and never resubmits on a failed read", async ({ page }) => {
+      let running = false;
+      const fixture = await detailFixture(page, base, false, false, "not_applicable", {
+        resources: [],
+        backgroundInstall: () => running ? { stage: "installing", applyRunId: applyId } : { stage: "preparing" },
+      });
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.goto(sourceUrl);
+      await openInstallSheet(page);
+      const progress = page.getByTestId("background-install-progress");
+      await expect(progress).toBeVisible();
+      await expect(progress.locator(".iv-progress-ring")).toHaveCSS("animation-name", "none");
+      await expectNoHorizontalOverflow(page, "background progress at 320px");
+      const writes = [...fixture.mutations];
+      let failedReads = 0;
+      await page.route("**/api/v1/install-plans/*", (route) => {
+        if (route.request().method() !== "GET" || running) return route.fallback();
+        failedReads++;
+        return route.fulfill({ status: 503, json: { error: "unavailable" } });
+      });
+      const readError = page.getByTestId("background-install-read-error");
+      await expect(readError).toBeVisible();
+      await expect(page.getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
+      expect(failedReads).toBe(1);
+      running = true;
+      await readError.getByRole("button").click();
+      await expect(page.getByTestId("install-apply-progress")).toBeVisible();
+      expect(fixture.mutations).toEqual(writes);
+      expect(writes).not.toContain(applyMutation);
+    });
+
     test("1-tap install auto-applies a free clean plan and completes on the same screen", async ({ page, context }) => {
       await page.clock.install();
       const f = await detailFixture(page, base);
@@ -2097,7 +2376,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(complete.getByRole("link", { name: "Manage app", exact: true })).toHaveAttribute("href", `/apps/${capId}`);
       // The same screen can go to a phone, outside the completion's live region.
       const phone = page.getByTestId("app-phone");
+      const phoneOptions = page.getByTestId("installed-phone-options").locator("summary");
+      await expect(phoneOptions).toBeVisible();
+      await expect(phone).toHaveCount(0);
+      expect(await page.evaluate(() => performance.getEntriesByType("resource").some((entry) =>
+        /\/AppPhoneSection-[^/]+\.js$/.test(entry.name)))).toBe(false);
+      await phoneOptions.click();
       await expect(phone.getByTestId("app-phone-url")).toHaveText("https://apps.example.test/inline-app");
+      await phoneOptions.click();
+      await expect(phone).toHaveCount(0);
       await expect(complete.getByTestId("app-phone")).toHaveCount(0);
       await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
       await captureInstallState(page, "app-installed");
@@ -2473,6 +2760,36 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       }
     });
 
+    test("a saved management-only install needs no repeated launch lookup or click", async ({ page }) => {
+      let ready = false;
+      const fixture = await detailFixture(page, base, false, false, "rated_zero", {
+        resources: [], backgroundInstall: () => ready ? { stage: "complete", applyRunId: applyId } : { stage: "preparing" },
+      });
+      await page.goto(sourceUrl);
+      await openInstallSheet(page);
+      await expect(page.getByTestId("background-install-progress")).toBeVisible();
+      const mutations = [...fixture.mutations];
+      fixture.finish();
+      ready = true;
+      let lookups = 0;
+      await page.route("**/api/v1/capsules/*/app", (route) => route.fulfill({
+        json: { app: { ...fixture.appView(), primaryAction: "view_resources", screens: [] } },
+      }));
+      await page.route("**/api/v1/ui-surfaces**", (route) => {
+        lookups++;
+        return route.fulfill({ json: { interfaces: [] } });
+      });
+      await page.reload();
+      const done = page.getByTestId("install-complete");
+      await expect(done.getByRole("link", { name: "Manage app", exact: true })).toHaveClass(/tg-btn-primary/u);
+      await expect(done.getByRole("status", { name: "Loading…" })).toHaveCount(0);
+      await expect(done.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
+      await expect(done.getByRole("heading", { name: "Installed!" })).toBeFocused();
+      await expect(done.getByRole("heading", { name: "Installed!" })).toHaveCSS("outline-style", "none");
+      expect(lookups).toBe(0);
+      expect(fixture.mutations).toEqual(mutations);
+    });
+
     test("a complete empty screen list leaves only app management after installation", async ({ page }) => {
       await page.clock.install();
       const fixture = await detailFixture(page, base);
@@ -2489,6 +2806,12 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       fixture.finish();
       for (let index = 0; index < 10; index += 1) {
         await (await screenRead).finished();
+        if (index === 0) {
+          const finished = page.getByTestId("install-complete");
+          await expect(finished.getByRole("link", { name: "Manage app", exact: true })).toHaveClass(/tg-btn-primary/u);
+          await expect(finished.getByRole("status", { name: "Loading…" })).toHaveCount(0);
+          await expect(finished.getByText(/Open the app, or manage it/u)).toHaveCount(0);
+        }
         if (index < 9) {
           screenRead = reply();
           await page.clock.runFor(3_100);

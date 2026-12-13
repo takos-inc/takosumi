@@ -1143,17 +1143,22 @@ describe("install attempt controller", () => {
     }
   });
 
-  test("a coordinator that keeps moving is followed at the shortest pause", async () => {
+  test("ready checkpoints advance immediately while a queued Source sync keeps its pause", async () => {
     const random = Math.random;
     Math.random = () => 1;
     try {
-      const phases = ["compiling_install", "analyzing_compatibility", "creating_capsule", "planning"] as const;
+      const phases = ["syncing_source", "syncing_source", "compiling_install", "analyzing_compatibility", "creating_capsule", "planning"] as const;
       let round = 0;
       reset({
         createGitInstallAttempt: async () => respond({ kind: "wait", phase: "syncing_source" }, 0),
         reconcileGitInstallPlan: async () => {
           round += 1;
           const phase = phases[round - 1];
+          if (phase === "syncing_source") {
+            const step = respond({ kind: "wait", phase }, round, phase);
+            return { ...step, installPlan: { ...step.installPlan, sourceId: "src_test",
+              ...(round === 2 ? { sourceSyncRunId: "ssr_test" } : {}) } };
+          }
           return phase
             ? respond({ kind: "wait", phase }, round, phase)
             : respond({ kind: "review_run", planRunId: "run_plan", capsuleId: "cap_office" }, round);
@@ -1162,7 +1167,8 @@ describe("install attempt controller", () => {
       const page = mount();
       await page.attempt.start(candidate, { fromStore: false });
       await until(() => page.attempt.view().stage === "review", "the review");
-      expect(page.pauses).toEqual([250, 250, 250, 250]);
+      expect(round).toBe(7);
+      expect(page.pauses).toEqual([250]);
       page.dispose();
     } finally {
       Math.random = random;

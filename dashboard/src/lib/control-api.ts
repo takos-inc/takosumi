@@ -1166,12 +1166,15 @@ export async function createGitInstallAttempt(
 export async function answerGitInstallAttempt(
   installPlanId: string,
   answer: PatchGitInstallPlanRequest,
-  options: Pick<RequestOpts, "signal" | "isCurrent"> = {},
+  options: Pick<RequestOpts, "signal" | "isCurrent" | "beforeDispatch"> = {},
 ): Promise<GitInstallPlanResponse> {
   return await submitBoundedControlWrite<GitInstallPlanResponse>(
     "Install answer",
     `${BASE}/install-plans/${encodeURIComponent(installPlanId)}`,
-    { ...options, method: "PATCH", body: answer },
+    {
+      ...options, method: "PATCH", body: answer,
+      ...(answer.continue && answer.installWhenReady ? { keepalive: true } : {}),
+    },
   );
 }
 
@@ -1236,9 +1239,14 @@ export async function reconcileGitInstallPlan(
 /** Read one acknowledged coordinator without advancing or claiming it. */
 export async function getGitInstallPlan(
   installPlanId: string,
-  options: Pick<RequestOpts, "signal" | "isCurrent"> & { readonly retryTransient?: boolean } = {},
+  options: Pick<RequestOpts, "signal" | "isCurrent"> & {
+    readonly retryTransient?: boolean;
+    /** Status-only callers do not need committed settings or connection labels. */
+    readonly omitReviewSummary?: boolean;
+  } = {},
 ): Promise<GitInstallPlanResponse> {
-  const path = `${BASE}/install-plans/${encodeURIComponent(installPlanId)}`;
+  const base = `${BASE}/install-plans/${encodeURIComponent(installPlanId)}`;
+  const path = options.omitReviewSummary ? base + "?summary=0" : base;
   return await withControlDeadline("Install attempt read", options, (scope) =>
     options.retryTransient
       ? retryTransientControlRead(scope, async () => {
@@ -2810,7 +2818,7 @@ function isAbortError(error: unknown): boolean {
  */
 export async function createApplyRun(
   plan: ApplyReviewRun,
-  input: Pick<RequestOpts, "isCurrent" | "beforeDispatch"> & {
+  input: Pick<RequestOpts, "isCurrent" | "beforeDispatch" | "keepalive"> & {
     readonly timeoutMs?: number;
   } = {},
 ): Promise<{ readonly run: Run }> {
@@ -2829,6 +2837,7 @@ export async function createApplyRun(
         method: "POST",
         signal: controller?.signal,
         isCurrent: input.isCurrent,
+        ...(input.keepalive && plan.type === "plan" ? { keepalive: true } : {}),
         beforeDispatch: () => {
           input.beforeDispatch?.();
           dispatched = true;

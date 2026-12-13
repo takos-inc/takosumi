@@ -13,8 +13,8 @@
  * - The next required input or progress until the Plan is ready, and
  *   「インストールをやめる」 until an Apply may have been sent.
  *
- * Nothing here asks for a "next" click: the attempt controller confirms a
- * complete sheet on its own and prepares the install again after a change.
+ * A fresh Install can continue with untouched defaults. When the person
+ * has supplied settings, the confirmation belongs to their Install action.
  */
 import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Suspense, Switch, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
@@ -71,13 +71,6 @@ type ReviewRun = Extract<GitInstallPlanUserAction, { kind: "review_run" }>;
 
 /** The working progress lines (a spinner and words). */
 type WorkingProgress = Exclude<InstallProgress, "paused" | "replanPaused" | "failed">;
-
-const PROGRESS_PERCENT: Readonly<Record<WorkingProgress, number>> = {
-  reading: 18,
-  analyzing: 28,
-  planning: 38,
-  replanning: 32,
-};
 
 /** The id that ties 「インストール」 to why it waits. */
 const APPLY_REASON_ID = "iv-apply-reason";
@@ -161,7 +154,7 @@ function isActivelyWorking(attempt: InstallAttempt): boolean {
 }
 
 /**
- * Calm 3-stage progress card while preparing, or a concise action bar when
+ * One status while preparing, or a concise action bar when
  * paused or failed. Suppressed while InstallExecution owns live progress.
  */
 function ProgressLine(props: { readonly attempt: InstallAttempt; readonly hidden?: boolean }) {
@@ -239,12 +232,13 @@ function ProgressLine(props: { readonly attempt: InstallAttempt; readonly hidden
           {(progress) => (
             <InstallProgressCard
               stage="preparing"
-              percent={PROGRESS_PERCENT[progress()]}
-              statusText={t("installStore.progress.preparingHuman")}
+              statusText={t(props.attempt.submittingInstall()
+                ? "installStore.progress.submitting" : "installStore.progress.preparingHuman")}
               id={APPLY_REASON_ID}
+              dispatched={props.attempt.installDispatched()}
               testId="install-progress"
               dataProgress={progress()}
-              actions={<StopButton attempt={props.attempt} />}
+              actions={props.attempt.submittingInstall() ? undefined : <StopButton attempt={props.attempt} />}
             />
           )}
         </Show>
@@ -326,6 +320,9 @@ function PlanPreview(props: { readonly attempt: InstallAttempt; readonly details
     <section class="iv-execution" data-testid="install-plan-preview" data-apply-block={block() ?? ""} aria-label={t("installStore.reviewTitle")}>
       <Show when={!isWorking()}>
         <div class="iv-preparing-actions">
+          <Show when={showSubmitInstall() && props.attempt.response()?.canInstallInBackground && view().readyToConfirm}>
+            <p class="iv-muted" id="iv-background-note">{t("installStore.progress.handoff")}</p>
+          </Show>
           <div class="iv-action-row">
             <Show when={showSubmitInstall()}>
               <Button
@@ -333,7 +330,8 @@ function PlanPreview(props: { readonly attempt: InstallAttempt; readonly details
                 variant="primary"
                 size="lg"
                 busy={props.attempt.confirming() || props.attempt.mutating() === "continue"}
-                aria-describedby={block() && !view().progress ? APPLY_REASON_ID : undefined}
+                aria-describedby={props.attempt.response()?.canInstallInBackground && view().readyToConfirm
+                  ? "iv-background-note" : block() && !view().progress ? APPLY_REASON_ID : undefined}
                 disabled={!view().readyToConfirm || props.attempt.mutating() !== undefined}
                 onClick={() => void props.attempt.submitInstall()}
               >
@@ -365,7 +363,7 @@ function PlanReview(props: {
   readonly detailsMount?: HTMLElement;
   readonly onApplyActive: (active: boolean) => void;
   readonly onProgressOwned: (owned: boolean) => void;
-  readonly onDone: (capsuleId: string) => void;
+  readonly onDone: (capsuleId: string, managementOnly?: boolean) => void;
 }) {
   const fresh = () => props.attempt.isFreshSession();
   // The coordinator owns the saved Plan ID. Capsule-wide latest work is not
@@ -399,7 +397,8 @@ function PlanReview(props: {
         return { app, verified: true, existing };
       }
       const latest = app.progress.run ?? app.latestRun;
-      const candidateId = latest?.id ?? app.progress.review?.runId;
+      const receiptId = props.attempt.response()?.backgroundInstall?.applyRunId;
+      const candidateId = receiptId ?? latest?.id ?? app.progress.review?.runId;
       if (!candidateId || candidateId === planRunId) return { app, verified: !app.progress.revisionPreparing };
       const candidate = await getRun(candidateId, { isCurrent: current });
       if (!current() || candidate.id !== candidateId || candidate.capsuleId !== capsuleId ||
@@ -428,7 +427,14 @@ function PlanReview(props: {
       if (value.initialRunId || value.existing) props.attempt.lockAnswers();
       releaseHold?.();
       releaseHold = undefined;
-      if (value.existing === "complete") props.onDone(props.action.capsuleId);
+      if (value.existing === "complete") {
+        const app = value.app;
+        // The authorized app read already resolved the correct destination.
+        // An incomplete or still materializing launcher must remain retryable.
+        const managementOnly = app.primaryAction === "view_resources" && app.screens.length === 0 &&
+          !app.incomplete?.includes("screens") && !app.incomplete?.includes("screen_problems");
+        props.onDone(props.action.capsuleId, managementOnly);
+      }
     }
   });
   const block = () => props.attempt.view().applyBlock;
@@ -455,7 +461,10 @@ function PlanReview(props: {
       showPolicyReasons
       statusMount={props.statusMount}
       detailsMount={props.detailsMount}
-      autoApplyArmed={props.attempt.autoApplyArmed()}
+      autoApplyArmed={!props.attempt.response()?.backgroundInstall && props.attempt.autoApplyArmed()}
+      onInstallDispatch={props.attempt.rememberSubmission}
+      backgroundReview={props.attempt.response()?.backgroundInstall?.stage === "review"}
+      backgroundApplyId={props.attempt.response()?.backgroundInstall?.applyRunId}
       onAutoApplyDisarm={props.attempt.disarmAutoApply}
       onInstallApplyActive={props.onApplyActive}
       onInstallProgressOwned={props.onProgressOwned}
@@ -487,7 +496,7 @@ function PlanReview(props: {
   );
   return (
     <section class="iv-plan-review" data-testid="install-review" data-apply-block={block() ?? ""}>
-      <Show when={!fresh()} fallback={executionElement()}>
+      <Show when={!fresh()} fallback={executionElement(props.attempt.response()?.backgroundInstall?.applyRunId)}>
         <Show when={entry.error}>
           {placeStatus(<div class="iv-error" role="alert" data-testid="install-review-read-error">
             <span>{friendlyError(entry.error, t).message}</span>
@@ -542,7 +551,7 @@ export function InstallScreen(props: {
   readonly fromStore: boolean;
   readonly storeModulePath?: string | undefined;
   readonly provenance?: JSX.Element;
-  readonly onDone: (capsuleId: string) => void;
+  readonly onDone: (capsuleId: string, managementOnly?: boolean) => void;
 }) {
   let disposed = false;
   onCleanup(() => { disposed = true; });
@@ -1055,9 +1064,9 @@ export function InstallScreen(props: {
     return view().stage === "choose_module" && action?.kind === "choose_module" ? action : undefined;
   };
   const workingNow = () =>
-    applyActive() || progressOwned() || isActivelyWorking(props.attempt);
+    !!props.attempt.pendingBackgroundId() || applyActive() || progressOwned() || isActivelyWorking(props.attempt);
   const prominentConnectionKeys = createMemo(() => {
-    if (applyActive() || progressOwned()) return [];
+    if (applyActive() || progressOwned() || props.attempt.pendingBackgroundId()) return [];
     const pinned = resolvedInPlace();
     if (workingNow() && pinned.size === 0) return [];
     return rowKeys().filter((key) => {
@@ -1179,19 +1188,37 @@ export function InstallScreen(props: {
         </Show>
       </div>
 
-      <Show when={reviewAction()} fallback={<PlanPreview attempt={props.attempt} detailsMount={detailsMount()} />}>
-        {(action) => (
-          <PlanReview
-            attempt={props.attempt}
-            action={action()}
-            fromStore={props.fromStore}
-            statusMount={statusMount()}
-            detailsMount={detailsMount()}
-            onApplyActive={setApplyActive}
-            onProgressOwned={setProgressOwned}
-            onDone={props.onDone}
+      <Show when={!props.attempt.pendingBackgroundId()} fallback={
+        <Show when={!props.attempt.backgroundReadFailed()} fallback={
+          <div class="iv-error" role="alert" data-testid="background-install-read-error">
+            <span>{t("installStore.progress.readFailed")}</span>
+            <Button variant="secondary" type="button" onClick={props.attempt.retryBackgroundRead}>
+              {t("common.retry")}
+            </Button>
+          </div>
+        }>
+          <InstallProgressCard
+            stage="preparing"
+            accepted
+            statusText={t("installStore.progress.preparingHuman")}
+            testId="background-install-progress"
           />
-        )}
+        </Show>
+      }>
+        <Show when={reviewAction()} fallback={<PlanPreview attempt={props.attempt} detailsMount={detailsMount()} />}>
+          {(action) => (
+            <PlanReview
+              attempt={props.attempt}
+              action={action()}
+              fromStore={props.fromStore}
+              statusMount={statusMount()}
+              detailsMount={detailsMount()}
+              onApplyActive={setApplyActive}
+              onProgressOwned={setProgressOwned}
+              onDone={props.onDone}
+            />
+          )}
+        </Show>
       </Show>
 
       <details

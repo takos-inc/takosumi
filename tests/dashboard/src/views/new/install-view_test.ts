@@ -92,7 +92,7 @@ describe("attempt-driven install page", () => {
     expect(view).not.toContain("sessionStorage");
   });
 
-  test("auto-apply is strictly in-memory click-armed and gated on safe free plans", () => {
+  test("browser auto-apply needs a fresh click and is disarmed by a server handoff", () => {
     for (const source of pageSources) {
       expect(source).not.toContain("createApplyRun");
       expect(source).not.toContain("approveRun");
@@ -129,7 +129,10 @@ describe("attempt-driven install page", () => {
     expect(progress).toContain('role="status"');
     expect(progress).toContain("t(APPLY_WAIT_TEXT[state.applyBlock])");
     expect(progress).toContain('id={APPLY_REASON_ID} data-testid="install-apply-reason"');
-    expect(preview).toContain("aria-describedby={block() && !view().progress ? APPLY_REASON_ID : undefined}");
+    expect(preview).toContain('id="iv-background-note"');
+    expect(preview).toContain("aria-describedby={props.attempt.response()?.canInstallInBackground && view().readyToConfirm");
+    expect(preview).toContain('? "iv-background-note" : block() && !view().progress ? APPLY_REASON_ID : undefined}');
+    expect(sheet).toContain("autoApplyArmed={!props.attempt.response()?.backgroundInstall && props.attempt.autoApplyArmed()}");
     expect(preview).not.toContain('data-testid="install-apply-reason"');
     expect(preview).toContain("props.attempt.submitInstall()");
     expect(preview).not.toContain(".confirm(");
@@ -199,7 +202,7 @@ describe("attempt-driven install page", () => {
     expect(view).toContain("href={appPageHref(done().capsuleId)}");
   });
 
-  test("only direct decisions: complete sheets confirm automatically and submitInstall confirms immediately", () => {
+  test("only an intentional Install can request server continuation, never a settled edit or resume", () => {
     // No separate review or module confirmation button remains.
     expect(sheet).not.toContain("installStore.reviewChanges");
     expect(sheet).not.toContain("installStore.moduleConfirm");
@@ -210,15 +213,19 @@ describe("attempt-driven install page", () => {
     expect(module).toContain("onClick={() => void choose(module.path)}");
     expect(module).not.toContain('type="radio"');
     expect(module.match(/props.attempt.chooseModule\(/gu)).toHaveLength(1);
-    // Confirmation runs automatically (0ms on untouched click-armed flow, settleMs after manual edits),
-    // from 「続ける」 on a paused install, or from explicit submitInstall().
-    expect(controller.match(/void confirm\(\)/gu)).toHaveLength(3);
+    // Resume and the legacy preview send an answer without permission to install.
+    expect(controller.match(/void confirm\(\)/gu)).toHaveLength(2);
+    expect(controller.match(/await confirm\(true\)/gu)).toHaveLength(1);
+    expect(controller).toContain("const handoff = explicitInstall && current.canInstallInBackground === true;");
     const auto = between(controller, "// A complete sheet is confirmed", "// Read once per exact live selection");
     expect(auto).toContain("if (!armed() ||");
     expect(auto).toContain("if (autoSentFor === key) return;");
-    expect(auto).toContain("const delay = autoApplyArmed() && !hasManualEdit ? 0 : settleMs;");
+    expect(auto).toContain("const direct = autoApplyArmed() && !hasManualEdit;");
+    expect(auto).toContain("if (current.canInstallInBackground && !direct) return;");
+    expect(auto).toContain("const delay = direct ? 0 : settleMs;");
+    expect(auto).toContain("void confirm(direct);");
     expect(between(controller, "const resume = () =>", "/** One PATCH")).toContain("void confirm()");
-    expect(between(controller, "const submitInstall = async (): Promise<void> =>", "const disarmAutoApply = () =>")).toContain("await confirm()");
+    expect(between(controller, "const submitInstall = async (): Promise<void> =>", "const disarmAutoApply = () =>")).toContain("await confirm(true)");
     expect(sheet.match(/\.confirm\(/gu)).toBeNull();
   });
 

@@ -51,6 +51,7 @@ import { matchingInstalledApps, type InstalledAppSummary } from "takosumi-contra
 import { appPageHref } from "../../lib/app-links.ts";
 import { tcsCategoryLabel } from "./store-labels.ts";
 import { rankStoreListings, selectAlgorithmicSpotlight } from "./store-ranking.ts";
+import { installActivityLabel, installActivityMatchesSource, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import "./StoreBrowser.css";
 
 const STR = {
@@ -241,6 +242,7 @@ export interface StoreBrowserProps {
   readonly locale: TcsLocale;
   readonly onConfigure: (listing: TcsListing) => void;
   readonly installedApps?: readonly InstalledAppSummary[];
+  readonly installActivities?: readonly VerifiedInstallActivity[];
   readonly installedAppsLoading?: boolean;
   readonly installedAppsComplete?: boolean;
   /** Authorized direct launch routes keyed by installed app capsuleId. */
@@ -542,6 +544,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     props.installedApps ?? [],
     { url: listing.source.url, path: listing.source.path ?? "." },
   );
+  const activityFor = (listing: TcsListing) => props.installActivities?.find((activity) =>
+    installActivityMatchesSource(activity, { url: listing.source.url, path: listing.source.path ?? "." })
+  );
   const installedLabel = (count: number) => count === 1
     ? s("installed", props.locale)
     : s("installedCount", props.locale).replace("{count}", String(count));
@@ -560,6 +565,18 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         <span class="tcs-status-pill tcs-card-dev" data-testid="tcs-in-development">
           {s("inDevelopment", props.locale)}
         </span>
+      );
+    }
+    const activity = activityFor(listing);
+    if (activity) {
+      return (
+        <a
+          class="tcs-btn tcs-primary tcs-install-activity"
+          href={activity.href}
+          aria-label={`${installActivityLabel(activity.stage, props.locale)}: ${pick(listing.name, props.locale)}`}
+        >
+          {installActivityLabel(activity.stage, props.locale)}
+        </a>
       );
     }
     if (props.installedAppsLoading) {
@@ -591,6 +608,22 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   };
 
   const installButton = (listing: TcsListing, prominent = false) => {
+    const activity = activityFor(listing);
+    if (activity) {
+      return (
+        <a
+          class={prominent ? "tcs-btn tcs-primary tcs-install-activity" : "tcs-btn tcs-install tcs-install-activity"}
+          href={activity.href}
+          aria-label={`${installActivityLabel(activity.stage, props.locale)}: ${pick(listing.name, props.locale)}`}
+        >
+          {installActivityLabel(activity.stage, props.locale)}
+        </a>
+      );
+    }
+    return installButtonWithoutActivity(listing, prominent);
+  };
+
+  const installButtonWithoutActivity = (listing: TcsListing, prominent = false) => {
     const installed = () => installedFor(listing);
     const disabled = () => isInDevelopment(listing);
     return (

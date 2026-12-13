@@ -733,6 +733,36 @@
   color: var(--tg-k-default-fg);
   box-shadow: var(--tg-tile-shadow);
 }
+.av-install-tile .av-tile-icon {
+  color: var(--tg-fg-muted);
+  box-shadow: none;
+}
+
+.av-install-indicator {
+  position: absolute;
+  inset-inline-end: -3px;
+  bottom: -3px;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--tg-line);
+  border-top-color: var(--tg-accent);
+  border-right-color: var(--tg-accent);
+  border-radius: 50%;
+  background: var(--tg-bg);
+  box-shadow: 0 0 0 2px var(--tg-bg);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .av-install-indicator {
+    animation: av-install-turn 1s linear infinite;
+  }
+}
+
+@keyframes av-install-turn {
+  to { transform: rotate(1turn); }
+}
+
 /* An app that cannot be opened yet keeps its tile, quieter; its tap opens the app page. */
 .av-tile-waiting .av-tile-icon {
   opacity: 0.5;

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
 
 const PAGE_SIZE = 24;
 const listPath = (server: "alpha" | "beta") => `/tcs-fixture/${server}/tcs/v2/listings`;
@@ -23,11 +24,15 @@ function listings(server: "alpha" | "beta", count: number) {
   });
 }
 
-async function storeFixture(page: Page, origin: string) {
+async function storeFixture(page: Page, origin: string, adjustRows?: (rows: {
+  alpha: ReturnType<typeof listings>;
+  beta: ReturnType<typeof listings>;
+}) => void) {
   const rows = {
     alpha: listings("alpha", PAGE_SIZE * 2),
     beta: listings("beta", PAGE_SIZE * 2),
   };
+  adjustRows?.(rows);
   const listReads = new Map<string, number>();
   let detailReads = 0;
   let betaHasMore = true;
@@ -134,6 +139,140 @@ export function registerStoreReturnCases(mode: string): void {
       await title.click();
       await expect(page.getByRole("heading", { name: "Needle alpha app 01", level: 1 })).toBeVisible();
       await expect.poll(fixture.detailReads).toBe(1);
+    });
+
+    test("only the exact remembered module is continued and completion returns to Open", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      // The number of automatic refreshes must not depend on host load.
+      const start = Date.now();
+      await page.clock.install({ time: start - 60_000 });
+      await page.clock.pauseAt(start);
+      const attemptId = "gip_0000000000000001";
+      const foreignId = "gip_0000000000000002";
+      const expiredId = "gip_0000000000000003";
+      const installUrl = "https://github.com/store-return-alpha/app-01.git";
+      const scopeDigest = createHash("sha256").update(JSON.stringify([
+        "sub_portable_e2e", "sub_portable_e2e", "ws_alpha",
+      ])).digest("hex");
+      const storedAttempts = [attemptId, foreignId, expiredId].map((id) => ({
+        attemptId: id,
+        at: start - 1_000,
+      }));
+      await page.addInitScript(({ store, receiptKey, attempts }) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(receiptKey, JSON.stringify(attempts));
+        localStorage.setItem("tcs.stores", JSON.stringify(store));
+      }, {
+        store: [`${origin}/tcs-fixture/alpha`, `${origin}/tcs-fixture/beta`],
+        receiptKey: `takosumi.installActivity.v1.${scopeDigest}`,
+        attempts: storedAttempts,
+      });
+      const fixture = await storeFixture(page, origin, (rows) => {
+        rows.alpha[0]!.source = { git: installUrl, path: "." };
+        rows.beta[0]!.source = { git: installUrl, path: "nested" };
+        rows.alpha[2]!.source = { git: "https://github.com/store-return-alpha/app-03.git", path: "." };
+      });
+      let completed = false;
+      const planReads = new Map<string, number>();
+      let installedReads = 0;
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.url());
+      });
+      await page.route("**/api/v1/apps**", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("projection") === "home") {
+          return route.fulfill({ json: { projection: "home", apps: [] } });
+        }
+        if (url.searchParams.get("projection") === "installed") {
+          installedReads++;
+          const installedApps = completed ? [{
+            capsuleId: "cap_store_return_01",
+            name: "Needle alpha app 01",
+            state: "installed",
+            installedFrom: { url: installUrl, path: "." },
+          }] : [];
+          return route.fulfill({ json: { projection: "installed", installedApps, complete: true } });
+        }
+        return route.fallback();
+      });
+      await page.route("**/api/v1/install-plans/*", async (route) => {
+        const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        if (id !== attemptId && id !== foreignId && id !== expiredId) return route.fallback();
+        planReads.set(id, (planReads.get(id) ?? 0) + 1);
+        if (id === expiredId) {
+          return route.fulfill({ json: {
+            installPlan: {
+              id, workspaceId: "ws_alpha", createdBy: "sub_portable_e2e", mode: "attempt", operation: "install",
+              requestDigest: "sha256:expired", source: { name: "app-04", url: "https://github.com/store-return-alpha/app-04.git", ref: "main", path: "." },
+              capsule: { name: "expired-app", environment: "production" }, options: {}, phase: "failed",
+              generation: 2, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+            },
+            nextAction: "none", userAction: { kind: "retry", code: "install_attempt_expired", restart: true },
+            invalidated: "install_attempt_expired",
+            links: { self: `/api/v1/install-plans/${id}` },
+          } });
+        }
+        if (id === foreignId) {
+          return route.fulfill({ json: {
+            installPlan: {
+              id, workspaceId: "ws_alpha", createdBy: "other_actor", mode: "attempt", operation: "install",
+              requestDigest: "sha256:foreign", source: { name: "foreign", url: "https://github.com/store-return-alpha/app-03.git", ref: "main", path: "." },
+              capsule: { name: "foreign-app", environment: "production" }, options: {}, phase: "planning",
+              capsuleId: "cap_foreign", planRunId: "run_foreign", generation: 1,
+              createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+            },
+            nextAction: "reconcile", userAction: { kind: "wait", phase: "planning" },
+            links: { self: `/api/v1/install-plans/${id}` },
+          } });
+        }
+        return route.fulfill({ json: {
+          installPlan: {
+            id, workspaceId: "ws_alpha", createdBy: "sub_portable_e2e", mode: "attempt", operation: "install",
+            requestDigest: "sha256:own", source: { name: "app-01", url: installUrl, ref: "main", path: "." },
+            capsule: { name: "Needle alpha app 01", environment: "production" }, options: { modulePath: "." },
+            phase: "reviewable", capsuleId: "cap_store_return_01", planRunId: "run_store_return_01", generation: 1,
+            createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+          },
+          backgroundInstall: {
+            stage: completed ? "complete" : "installing",
+            applyRunId: "run_store_apply_01",
+          },
+          nextAction: "review_run",
+          userAction: { kind: "review_run", capsuleId: "cap_store_return_01", planRunId: "run_store_return_01" },
+          links: { self: `/api/v1/install-plans/${id}` },
+        } });
+      });
+      await page.goto("/new", { waitUntil: "domcontentloaded" });
+      await expect(page.getByRole("button", { name: "Needle alpha app 01", exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Display options" }).click();
+      await page.locator('select[name="storeSource"]').selectOption(`${origin}/tcs-fixture/alpha`);
+      const firstCard = page.locator("[data-tcs-listing-id]").filter({ hasText: "Needle alpha app 01" }).first();
+      await expect(firstCard.getByRole("link", { name: /Installing: Needle alpha app 01/u })).toHaveAttribute("href", `/new?installPlan=${attemptId}`);
+      await page.locator('select[name="storeSource"]').selectOption(`${origin}/tcs-fixture/beta`);
+      const nestedCard = page.locator("[data-tcs-listing-id]").filter({ hasText: "Needle beta app 01" }).first();
+      await expect(nestedCard.getByRole("button", { name: "Install Needle beta app 01" })).toBeVisible();
+      await page.locator('select[name="storeSource"]').selectOption(`${origin}/tcs-fixture/alpha`);
+      const foreignCard = page.locator("[data-tcs-listing-id]").filter({ hasText: "Needle alpha app 03" }).first();
+      await expect(foreignCard.getByRole("button", { name: "Install Needle alpha app 03" })).toBeVisible();
+      const expiredCard = page.locator("[data-tcs-listing-id]").filter({ hasText: "Needle alpha app 04" }).first();
+      await expect(expiredCard.getByRole("button", { name: "Install Needle alpha app 04" })).toBeVisible();
+      expect(planReads.get(attemptId)).toBe(1);
+      expect(planReads.get(foreignId)).toBe(1);
+      expect(planReads.get(expiredId)).toBe(1);
+      expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "[]").map((entry: { attemptId: string }) => entry.attemptId), `takosumi.installActivity.v1.${scopeDigest}`))
+        .toEqual([attemptId]);
+      expect(writes).toEqual([]);
+
+      const readsBeforeCompletion = installedReads;
+      completed = true;
+      await page.clock.fastForward(8_100);
+      await expect.poll(() => planReads.get(attemptId)).toBe(2);
+      await expect.poll(() => installedReads, { timeout: 4_000 }).toBeGreaterThan(readsBeforeCompletion);
+      await expect(firstCard.getByRole("link", { name: "Open Needle alpha app 01" })).toBeVisible();
+      expect(writes).toEqual([]);
+      expect(fixture.listReads.get("alpha")).toBe(1);
     });
 
     test("back restores the filtered card and scroll without rereading the catalogue", async ({ page, baseURL }) => {

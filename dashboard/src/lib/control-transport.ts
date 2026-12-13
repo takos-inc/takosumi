@@ -15,6 +15,8 @@ export interface RequestOpts {
   readonly reuseRecentSharedAuthProbe?: boolean;
   readonly isCurrent?: () => boolean;
   readonly beforeDispatch?: () => void;
+  /** An already authorized install request may outlive its originating document. */
+  readonly keepalive?: true;
   readonly onResponseStatus?: (status: number) => void;
   readonly method?: string;
   readonly body?: unknown;
@@ -97,6 +99,10 @@ export function createControlTransport(resetAppOwnershipCache: () => void) {
       headers,
       body,
       credentials: "include",
+      // Keep larger settings on the ordinary transport. Requests using
+      // keepalive share a small in-flight body budget across the document.
+      ...(opts.keepalive && typeof body === "string" && new TextEncoder().encode(body).length <= 60 * 1024
+        ? { keepalive: true } : {}),
       redirect,
       signal: opts.signal,
       ...(reusedProbe ? { cache: "no-store" } : opts.cache ? { cache: opts.cache } : {}),

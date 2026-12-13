@@ -5,18 +5,20 @@
  * - `/new` lists the Store with Google Play-simple cards and 1-tap install.
  * - `/new?tcsBase&tcsListing…`, `/new?git=…` (and `/install`, `/store`, which
  *   forward here) show one app, not installed. Opening it creates nothing.
- * - Clicking 「インストール」 starts an install attempt with an in-memory-only
- *   auto-apply arm; its id joins the URL (`installPlan=gip_…`) so a reload
+ * - Clicking 「インストール」 starts one attempt. Only that explicit action
+ *   can request server continuation. Its id joins the URL (`installPlan=gip_…`) so a reload
  *   reopens the same attempt strictly read-only until the person acts again.
  * - Safe, free, zero-input installs complete in one tap and offer 「開く」
  *   plus the app's own management page.
  */
 import {
   createEffect,
+  createMemo,
   createResource,
   createSignal,
   lazy,
   Match,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -39,6 +41,7 @@ import { tcsListingIdentity, type TcsListing } from "../../lib/tcs-client.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
+import { createInstallActivityFeed } from "../../lib/install-activity-feed.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { installAttemptId, legacyCapsuleLocator, withoutInstallContext, hasGitInstallEntry } from "./install-attempt-url.ts";
 import { clearLegacyStoreInstallReceipts } from "./install-start-receipt.ts";
@@ -106,6 +109,16 @@ function PendingStoreApp(props: { readonly listing: TcsListing }) {
 function InstallRoute(props: { readonly principalId: string; readonly accountId: string }) {
   const location = useLocation();
   const catalogCache: StoreCatalogCache = {};
+  // Share status reads between the Store and candidate details. An exact
+  // attempt URL has its own read and must never start another attempt.
+  const showActivities = createMemo(() =>
+    !installAttemptId(location.search) && !legacyCapsuleLocator(location.search) &&
+    location.pathname + location.search !== GIT_INSTALL_ENTRY
+  );
+  const installActivity = createInstallActivityFeed(() => ({
+    principalId: props.principalId, accountId: props.accountId,
+    workspaceId: currentWorkspaceId() || undefined,
+  }), currentSessionCheck, showActivities);
   const namesApp = () =>
     Boolean(
       installAttemptId(location.search) ||
@@ -117,6 +130,7 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
     <Switch fallback={
       <StorePage
         catalogCache={catalogCache}
+        installActivity={installActivity}
         rejectedInstallLink={hasInstallPrefillParams(withoutInstallContext(location.search))}
         principalId={props.principalId}
         accountId={props.accountId}
@@ -140,7 +154,7 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
             pendingStoreInstalledProjection = undefined;
             pendingStoreDirectInstall = undefined;
             const detail = () =>
-              <AppInstallPage principalId={props.principalId} accountId={props.accountId} selection={selection} />;
+              <AppInstallPage principalId={props.principalId} accountId={props.accountId} selection={selection} installActivity={installActivity} />;
             const picked = selection.pickedListing;
             // Commit this history entry immediately. Keeping the Store in a
             // pending router transition would let a quick Back skip the list.
@@ -162,6 +176,7 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
 function StorePage(props: {
   readonly rejectedInstallLink: boolean;
   readonly catalogCache: StoreCatalogCache;
+  readonly installActivity: ReturnType<typeof createInstallActivityFeed>;
   readonly principalId: string;
   readonly accountId: string;
 }) {
@@ -169,7 +184,11 @@ function StorePage(props: {
   onMount(() => {
     clearLegacyStoreInstallReceipts();
   });
-  const [installedApps] = createResource(useInstalledAppsSource(props), (scope) => scope.read());
+  const [installedApps, { refetch: refreshInstalledApps }] = createResource(useInstalledAppsSource(props), (scope) => scope.read());
+  createEffect(on(props.installActivity.completedCapsuleIds, (ids) => {
+    const visible = readyOrUndefined(installedApps)?.installedApps;
+    if (ids.some((id) => !visible?.some((app) => app.capsuleId === id))) void refreshInstalledApps();
+  }, { defer: true }));
   const { openRoutes } = useInstalledAppTargets(
     () => readyOrUndefined(installedApps)?.installedApps,
     () => props.principalId,
@@ -243,6 +262,7 @@ function StorePage(props: {
           locale={locale()}
           catalogCache={props.catalogCache}
           installedApps={readyOrUndefined(installedApps)?.installedApps}
+          installActivities={props.installActivity.activities()}
           installedAppsLoading={installedApps.loading}
           installedAppsComplete={installedApps.state === "ready" && installedApps()?.complete === true}
           openRoutes={openRoutes()}

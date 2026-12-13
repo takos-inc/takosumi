@@ -131,6 +131,12 @@ export default defineConfig(({ isSsrBuild }) => ({
                 minShareCount: 3,
               },
               {
+                // Home and Store share these tiny navigation helpers. The
+                // authenticated status reader stays a separate lazy import.
+                name: "install-navigation",
+                test: /\/src\/lib\/(?:install-activity-(?:feed|key)|install-return-context|list-return)\.ts$/,
+              },
+              {
                 name: "shell-tools",
                 test: /\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog))\.tsx?$/,
               },

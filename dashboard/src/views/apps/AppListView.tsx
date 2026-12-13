@@ -5,6 +5,7 @@ import {
   createUniqueId,
   type JSX,
   Match,
+  on,
   onCleanup,
   Show,
   Switch,
@@ -31,6 +32,7 @@ import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { syncLiveNeedsAttentionAppsCount } from "../../lib/notifications.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
+import { createInstallActivityFeed } from "../../lib/install-activity-feed.ts";
 
 type MarkKind = "alert" | "info" | "warn" | "quiet";
 type HomeFocus = {
@@ -76,14 +78,25 @@ const STATE_MARK: Readonly<Partial<Record<AppState, { readonly label: MessageKey
 };
 
 export default function AppListView() {
-  return <Page title={t("apps.title")}>{() => <Inner />}</Page>;
+  return <Page title={t("apps.title")}>{(session) => <Inner
+    principalId={session().subject}
+    accountId={session().primaryAccountId ?? session().subject}
+  />}</Page>;
 }
 
-function Inner() {
+function Inner(props: { readonly principalId: string; readonly accountId: string }) {
   const location = useLocation();
   const { home, firstPage, cursor, pageCount, apps, names, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
     searching, searchComplete } = createHomeLibrary(homeFocus(location.state)?.query);
+  const installActivity = createInstallActivityFeed(() => ({
+    principalId: props.principalId,
+    accountId: props.accountId,
+    workspaceId: currentWorkspaceId() || undefined,
+  }), currentSessionCheck);
+  createEffect(on(installActivity.completedCapsuleIds, (ids) => {
+    if (ids.some((id) => !names().has(id))) void refresh();
+  }));
   const [searchParams, setSearchParams] = useSearchParams<{ manage?: string }>();
   const routing = useIsRouting();
   const [homeToast, setHomeToast] = createSignal<string | undefined>(readHomeToast(location.state));
@@ -155,6 +168,13 @@ function Inner() {
     const count = apps().filter((app) => app.state === "needs_attention").length;
     syncLiveNeedsAttentionAppsCount(count);
   });
+  // Keep uncommitted attempts separate from installed apps. In particular,
+  // they are neither launcher targets nor candidates for management actions.
+  const installations = createMemo(() => {
+    const pending = installActivity.activities();
+    if (!pending.length || managing() || term()) return [];
+    return pending.filter((item) => !item.capsuleId || !names().has(item.capsuleId));
+  });
   const showSearch = createMemo((wasShown) => {
     if (term()) return true;
     if (home.loading || home.error) return wasShown;
@@ -176,10 +196,10 @@ function Inner() {
             </div>
           )}
         </Show>
-        <Show when={showSearch() || (home.loading && !firstPage()) || home.error}>
+        <Show when={showSearch() || installations().length || (home.loading && !firstPage()) || home.error}>
           <div class="av-section-head">
             <h1 id={titleId}>{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>
-            <Show when={showSearch()}>
+            <Show when={showSearch() || installations().length}>
               <div class="av-home-toolbar">
                 <Show when={apps().length > 0}>
                   <button
@@ -264,7 +284,9 @@ function Inner() {
             </Toast>
           </Match>
           <Match when={firstPage()}>
-            <Show when={apps().length > 0 || cursor() || term()} fallback={<AppStartPanel />}>
+            <Show when={apps().length > 0 || cursor() || term() || installations().length} fallback={
+              <Show when={installActivity.loading()} fallback={<AppStartPanel />}><HomeLauncherSkeleton /></Show>
+            }>
               <Show when={firstPage()?.surfacesFailed || failedScreens()}>
                 <Toast tone="error">
                   {t("apps.listIncomplete")}
@@ -286,7 +308,7 @@ function Inner() {
                 </div>
               </Show>
               <HomeAppGrid
-                apps={matches()} labelId={titleId}
+                apps={matches()} installations={installations()} labelId={titleId}
                 restoreId={restoreFocus()?.capsuleId}
                 onVisible={setVisible}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}

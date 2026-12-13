@@ -1,11 +1,14 @@
 import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, onMount, untrack } from "solid-js";
 import type { HomeApp } from "../../lib/home-apps.ts";
+import type { VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
+import HomeInstallTile from "./HomeInstallTile.tsx";
 
 type Position = () => JSX.CSSProperties;
 
 /** Continuous rows with a bounded DOM. A focused tile stays mounted independently of the viewport. */
 export default function HomeAppGrid(props: {
   readonly apps: readonly HomeApp[];
+  readonly installations: readonly VerifiedInstallActivity[];
   readonly labelId: string;
   readonly restoreId?: string;
   readonly render: (app: HomeApp, position: Position) => JSX.Element;
@@ -15,8 +18,13 @@ export default function HomeAppGrid(props: {
   let grid!: HTMLUListElement;
   const [viewport, setViewport] = createSignal({ start: 0, end: 16, columns: 0 });
   const [focusedId, setFocusedId] = createSignal<string>();
-  const count = () => props.apps.length;
-  const visible = createMemo(() => props.apps.slice(viewport().start, viewport().end), [], {
+  // There are at most four active receipts. Keep those links mounted while
+  // virtualizing the installed apps and fetching screens for visible apps only.
+  const leading = () => props.installations.length;
+  const count = () => leading() + props.apps.length;
+  const visible = createMemo(() => props.apps.slice(
+    Math.max(0, viewport().start - leading()), Math.max(0, viewport().end - leading()),
+  ), [], {
     equals: (a, b) => a.length === b.length && a.every((app, i) => app === b[i]),
   });
   const positions = createMemo(() => new Map(props.apps.map((app, index) => [app.id, index])));
@@ -88,10 +96,13 @@ export default function HomeAppGrid(props: {
       cancelAnimationFrame(frame);
     });
   });
-  createEffect(() => { props.apps; schedule(); });
+  createEffect(() => { count(); schedule(); });
   createEffect(() => { const apps = visible(); untrack(() => props.onVisible(apps)); });
   return <ul ref={grid} class="av-launcher av-home-grid" aria-labelledby={props.labelId}
     style={layout()} onFocusIn={focusChanged} onFocusOut={() => queueMicrotask(focusChanged)}>
-    <For each={rendered()}>{(app) => props.render(app, () => position(positions().get(app.id) ?? 0))}</For>
+    <For each={props.installations.map((item) => item.attemptId)}>
+      {(_, index) => <HomeInstallTile activity={props.installations[index()]!} position={position(index())} />}
+    </For>
+    <For each={rendered()}>{(app) => props.render(app, () => position(leading() + (positions().get(app.id) ?? 0)))}</For>
   </ul>;
 }

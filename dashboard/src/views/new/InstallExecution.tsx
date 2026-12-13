@@ -176,6 +176,12 @@ interface Props {
   readonly onOpenHeldRemovalDetails?: () => void;
   /** An Apply was started (or may have been): what it applies can no longer change. */
   readonly onApplyStarted?: () => void;
+  /** Remember a read-only locator. It does not prove acceptance. */
+  readonly onInstallDispatch?: () => void;
+  /** Review reached after an explicit, server-owned handoff. */
+  readonly backgroundReview?: boolean;
+  /** Exact receipt linkage for the first accepted server-owned Apply. */
+  readonly backgroundApplyId?: string;
   /** Offers a fresh uninstall Plan with a different Provider Connection. */
   readonly uninstallConnectionRecovery?: (
     runId: string,
@@ -395,7 +401,10 @@ export default function InstallExecution(props: Props) {
     const scope = readScope();
     const frameAtStart = terminalFrame;
     const value = await getRun(id, { cache: "no-store", isCurrent: () => ownsRead(scope) });
-    if (value.id !== id || value.capsuleId !== props.capsuleId) throw new Error(t("installStore.recoveryUnverified"));
+    if (value.id !== id || value.capsuleId !== props.capsuleId ||
+      (props.backgroundApplyId === id && (value.type !== "apply" || value.planRunId !== props.planRunId))) {
+      throw new Error(t("installStore.recoveryUnverified"));
+    }
     if (ownsRead(scope)) {
       authorizedRunScope = scope;
       // An overlapping GET can still return the Plan's earlier approval state.
@@ -415,6 +424,7 @@ export default function InstallExecution(props: Props) {
   );
   const applyRequiresRecovery = () => runApplyRequiresRecovery(runLatest());
   const [applying, setApplying] = createSignal(false);
+  const [dispatched, setDispatched] = createSignal(false);
   const [stalePlanId, setStalePlanId] = createSignal<string>();
   const stalePlan = () => runId() === stalePlanId();
   const [refusedConnectionPlanId, setRefusedConnectionPlanId] = createSignal<string>();
@@ -755,6 +765,7 @@ export default function InstallExecution(props: Props) {
     if (attempt && !applying() && !checkingApply()) await recoverApply(attempt);
   };
   const install = async () => {
+    if (isInstall() && (planCost.loading || costIsBlocked())) return;
     if (props.blockedReason || stalePlan() || refusedConnectionPlan() || applying() || applyUnconfirmed() || !planReady() || (destructive() && !confirmed())) return;
     const plan = runLatest();
     if (!plan || plan.id !== runId() || plan.capsuleId !== props.capsuleId || !plan.workspaceId) return;
@@ -765,6 +776,13 @@ export default function InstallExecution(props: Props) {
       const envelope = await createApplyRun(plan, {
         timeoutMs: 30_000,
         isCurrent: () => ownsApply(attempt),
+        ...(isInstall() && props.onInstallDispatch && plan.type === "plan" ? {
+          keepalive: true as const,
+          beforeDispatch: () => {
+            props.onInstallDispatch?.();
+            setDispatched(true);
+          },
+        } : {}),
       });
       identifyApply(envelope.run.id, attempt);
     } catch (cause) {
@@ -801,7 +819,10 @@ export default function InstallExecution(props: Props) {
         }
       }
     } finally {
-      if (sameOwner(attempt)) setApplying(false);
+      if (sameOwner(attempt)) {
+        setApplying(false);
+        setDispatched(false);
+      }
     }
   };
 
@@ -819,7 +840,7 @@ export default function InstallExecution(props: Props) {
     executionEpoch += 1;
     recoveryController?.abort();
     approvalConfirmation?.abort();
-    setRecoverableApply(undefined); setCheckingApply(false); setApplying(false); setApproving(false);
+    setRecoverableApply(undefined); setCheckingApply(false); setApplying(false); setDispatched(false); setApproving(false);
     setRestarting(false);
     setConfirmed(false); setApplyUnconfirmed(false); setError(null); setRefusedConnectionPlanId(undefined);
     setStalePlanId(undefined);
@@ -1088,10 +1109,9 @@ export default function InstallExecution(props: Props) {
       <Show when={autoApplyingTransition()}>
         {placeStatus(
           <InstallProgressCard
-            stage={applying() ? "installing" : "preparing"}
-            percent={applying() ? 55 : 38}
-            statusText={t(applying() ? "installStore.progress.installingHuman" : "installStore.progress.preparingHuman")}
-            hint={applying() ? t("installStore.installAcceptedHint") : undefined}
+            stage="preparing"
+            statusText={t(applying() ? "installStore.progress.submitting" : "installStore.progress.preparingHuman")}
+            dispatched={dispatched()}
             testId="install-apply-starting"
           />,
         )}
@@ -1111,9 +1131,10 @@ export default function InstallExecution(props: Props) {
             }
           >
             <InstallProgressCard
-              stage="preparing"
-              percent={38}
-              statusText={t("installStore.progress.preparingHuman")}
+              stage={hasSeenApply() || props.initialRunId ? "installing" : "preparing"}
+              accepted={hasSeenApply() || !!props.initialRunId}
+              statusText={t(hasSeenApply() || props.initialRunId
+                ? "installStore.progress.installingHuman" : "installStore.progress.preparingHuman")}
               testId="install-plan-loading"
             />
           </Show>,
@@ -1192,9 +1213,8 @@ export default function InstallExecution(props: Props) {
                 >
                   <InstallProgressCard
                     stage="installing"
-                    percent={current().status === "succeeded" ? 88 : current().status === "queued" ? 55 : 72}
                     statusText={t(current().status === "succeeded" ? "installStore.progress.finalizingHuman" : "installStore.progress.installingHuman")}
-                    hint={t("installStore.installAcceptedHint")}
+                    accepted
                     testId="install-apply-progress"
                   />
                 </Show>,
@@ -1213,6 +1233,11 @@ export default function InstallExecution(props: Props) {
                 <Show when={props.reviewContext && isReviewRun(current().type) &&
                   (reviewedPlanRunId() || current().status === "waiting_approval")}>
                   {props.reviewContext?.(current())}
+                </Show>
+                <Show when={props.backgroundReview && isInstall() && planReady() && (summary()?.add ?? 0) > 0}>
+                  <p class="iv-muted" data-testid="install-provider-review">
+                    {t("installStore.progress.externalChanges", { count: String(summary()!.add) })}
+                  </p>
                 </Show>
                 <Show when={showInstallCostBlock()}>
                   <section classList={{ "iv-cost-fact": isInstall(), "iv-sheet-block": !isInstall() }} data-testid="install-plan-cost" aria-labelledby="iv-cost-title">
@@ -1283,7 +1308,8 @@ export default function InstallExecution(props: Props) {
                       variant="primary"
                       size="lg"
                       busy={applying()}
-                      disabled={applyUnconfirmed() || discarding() || (destructive() && !confirmed())}
+                      disabled={applyUnconfirmed() || discarding() || (destructive() && !confirmed()) ||
+                        (isInstall() && (planCost.loading || costIsBlocked()))}
                       // Held, not disabled, while the screen changed under it:
                       // still focusable so the reason is read out; the click
                       // does nothing (install() refuses).
@@ -1291,7 +1317,7 @@ export default function InstallExecution(props: Props) {
                       aria-describedby={props.blockedReason ? props.blockedReasonId ?? "iv-plan-outdated" : undefined}
                       onClick={() => void install()}
                     >
-                      {t(copy().allow)}
+                      {t(props.backgroundReview && isInstall() ? "installStore.progress.installReviewed" : copy().allow)}
                     </Button>
                     {discardButton()}
                     <Show when={(props.purpose ?? "install") !== "install"}>

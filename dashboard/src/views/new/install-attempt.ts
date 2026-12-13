@@ -9,10 +9,9 @@
  * cannot be pressed yet, and the requests the page may send.
  *
  * Invariants the page relies on:
- * - Opening a page sends nothing; the attempt starts only from Install.
- * - Applying is never a state of its own here: the review owns the one
- *   「許可してインストール」 click. A Plan is made on its own once nothing is
- *   missing; it creates nothing in the cloud.
+ * - Opening a page only reads. An Install click starts the attempt.
+ * - The service can continue an explicitly confirmed initial Plan. A
+ *   remaining decision belongs to the review of that exact Run.
  * - Inputs, setting values and secrets never enter the URL or browser storage.
  * - Setting values are sent only in the confirming answer (`continue`).
  */
@@ -975,6 +974,9 @@ export function deriveInstallView(
       if (view.missingInterfaces.length > 0 || (response?.userAction.kind === "provide_inputs" && !awaitingResubmission(response.userAction) && response.userAction.missing.includes("interfaces"))) return { ...view, applyBlock: "interfaces" };
       if (view.missingVariables.length > 0) return { ...view, applyBlock: "settings" };
       if (view.invalidVariables.length > 0 || view.nameProblem) return { ...view, applyBlock: "invalid" };
+      // A supported sheet needs a deliberate Install tap, not an automatic
+      // preview. Keep the usable primary action in place while editing.
+      if (response?.canInstallInBackground && !local.confirming) return view;
       // Complete: a reopened attempt waits for the person; otherwise the
       // Plan is being asked for.
       if (!local.armed && !local.confirming) return { ...view, applyBlock: "paused", progress: "paused" };

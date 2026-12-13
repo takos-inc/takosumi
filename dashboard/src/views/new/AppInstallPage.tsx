@@ -18,6 +18,7 @@ import {
 import { useLocation, useNavigate } from "@solidjs/router";
 import {
   ArrowLeft,
+  ArrowRight,
   Check,
   ChevronDown,
   Copy,
@@ -38,6 +39,9 @@ import { StoreGallery, StoreOfferDetails, StoreRating } from "../store/StoreList
 import { tcsCategoryLabel, tcsProviderLabel } from "../store/store-labels.ts";
 import { locale, setDocumentTitle, t } from "../../i18n/index.ts";
 import { listConnections } from "../../lib/control-api.ts";
+import {
+  type createInstallActivityFeed, installActivityLabel, installActivityMatchesSource,
+} from "../../lib/install-activity-feed.ts";
 import { openRouteAnchor } from "../../lib/app-launch-link.ts";
 import { capsuleNameFromUrl, GIT_INSTALL_ENTRY, parseInstallPrefill } from "../../lib/install-link.ts";
 import { installReturnPathFromPrefill, providerConnectionsHrefForInstallReturn } from "../../lib/install-return-context.ts";
@@ -161,6 +165,7 @@ interface InstallCompletionTarget {
 export default function AppInstallPage(props: {
   readonly principalId: string;
   readonly accountId: string;
+  readonly installActivity: ReturnType<typeof createInstallActivityFeed>;
   readonly selection: {
     readonly pickedListing?: TcsListing;
     readonly entryProjection?: StoreInstalledProjectionHandoff;
@@ -317,7 +322,7 @@ export default function AppInstallPage(props: {
   });
   createEffect(on(sourceMismatch, (mismatch) => {
     if (mismatch) {
-      attempt.finish();
+      attempt.leaveView();
       clearCompletion();
     }
   }));
@@ -351,6 +356,14 @@ export default function AppInstallPage(props: {
     navigate(`${location.pathname}?${params}`, { replace: true, scroll: false, state: installHistoryState(location) });
   };
   const candidateModulePath = () => choosingStoreConfiguration() ? undefined : defaultModulePath();
+  // Keep an already submitted job discoverable even from the app title or a
+  // pasted link. A different configuration or explicit version stays separate.
+  const submitted = createMemo(() => {
+    if (attemptId() || choosingStoreConfiguration() || !gitUrl()) return;
+    return props.installActivity.activities().find((item) => installActivityMatchesSource(item, {
+      url: gitUrl(), sourcePath: candidateSourcePath(), path: candidateModulePath(), ref: ref().trim(),
+    }));
+  });
   let reuseProjectionOnce = Boolean(transferredProjection);
   let needsFreshInstalledBeforeStart = false;
   const [verifyingInstalled, setVerifyingInstalled] = createSignal(false);
@@ -370,6 +383,9 @@ export default function AppInstallPage(props: {
       return scope.read();
     },
   );
+  createEffect(on(props.installActivity.completedCapsuleIds, (ids) => {
+    if (ids.length && !attemptId()) void refetchInstalledApps();
+  }, { defer: true }));
   const existingApps = createMemo(() => matchingInstalledApps(
     !choosingStoreConfiguration() && !installedApps.loading && !installedApps.error ? installedApps()?.installedApps ?? [] : [],
     {
@@ -546,6 +562,7 @@ export default function AppInstallPage(props: {
   // submit action that would just repeat the same incomplete recheck.
   const partialInventory = () => installedApps.state === "ready" && installedApps()?.complete === false;
   const canStartInstall = () => !sourceMismatch() && Boolean(gitUrl()) &&
+    !submitted() && !props.installActivity.loading() &&
     installedApps.state === "ready" && !(needsFreshInstalledBeforeStart && partialInventory()) &&
     !(store() !== undefined && listing.loading) &&
     !listingInDevelopment() &&
@@ -613,7 +630,7 @@ export default function AppInstallPage(props: {
       listingUnavailable() ||
       listingInDevelopment() ||
       sourceMismatch() ||
-      installedApps.error ||
+      installedApps.error || submitted() ||
       (installedApps.state === "ready" && (installedApps()?.complete === false || existingApps().length > 0))
     ) {
       skipFirstDirectInstallEvent = false;
@@ -662,7 +679,12 @@ export default function AppInstallPage(props: {
             setCompleted({ ...target, url, screen: "ready" });
             return;
           }
-          if (!incomplete) outcome = "empty";
+          if (!incomplete) {
+            // An empty authorized result is already enough to use management.
+            // Keep listening quietly for a late screen from this fresh Apply.
+            outcome = "empty";
+            if (index === 0) setCompleted({ ...target, screen: "empty" });
+          }
         } catch {
           if (!isReading()) return;
           // Retried within the bounded read; never shown as a launchable screen.
@@ -680,7 +702,7 @@ export default function AppInstallPage(props: {
   };
 
   /** Offer the authorized screen of the completed app and its management page. */
-  const finish = (capsuleId: string) => {
+  const finish = (capsuleId: string, managementOnly = false) => {
     const id = attemptId();
     const current = attempt.response();
     const done = completed();
@@ -690,7 +712,12 @@ export default function AppInstallPage(props: {
     const workspaceId = current.installPlan.workspaceId || undefined;
     clearCapsuleListCache(workspaceId);
     attempt.finish();
-    void readCompletionScreen({ attemptId: id, capsuleId, workspaceId }, SCREEN_READ_ATTEMPTS);
+    const target = { attemptId: id, capsuleId, workspaceId };
+    if (managementOnly && !handoff()) {
+      setCompleted({ ...target, screen: "empty" });
+      return;
+    }
+    void readCompletionScreen(target, SCREEN_READ_ATTEMPTS);
   };
 
   const reloadCompletionScreen = () => {
@@ -820,11 +847,20 @@ export default function AppInstallPage(props: {
                 </Button>
               </section>
             </Match>
+            <Match when={stage() === "candidate" && submitted()}>
+              {(activity) => (
+                <section class="iv-workbench iv-start" data-testid="install-saved-activity">
+                  <Button href={location.pathname + withInstallAttempt(location.search, activity().attemptId)}
+                    variant="secondary" size="lg" icon={<ArrowRight size={16} />}>
+                    {installActivityLabel(activity().stage, locale())}
+                  </Button>
+                </section>
+              )}
+            </Match>
             <Match when={startingDirect()}>
               <section class="iv-workbench iv-start-progress">
                 <InstallProgressCard
                   stage="preparing"
-                  percent={15}
                   statusText={t(verifyingInstalled() ? "installStore.progress.checkingApps" : "installStore.progress.preparingHuman")}
                   testId="install-starting-progress"
                   dataProgress="starting"
@@ -969,7 +1005,7 @@ export default function AppInstallPage(props: {
                   fromStore={fromStore()}
                   storeModulePath={(plan()?.source.path ?? candidateSourcePath()) === "." ? listed()?.source.path : undefined}
                   provenance={gitUrl() ? sourceProvenance() : undefined}
-                  onDone={(capsuleId) => void finish(capsuleId)}
+                  onDone={finish}
                 />
               </Suspense>
             </Match>
@@ -991,9 +1027,8 @@ export default function AppInstallPage(props: {
             <section class="iv-workbench iv-complete-section" data-testid="install-complete">
               <InstallProgressCard
                 stage="complete"
-                percent={100}
                 statusText={t("installStore.completeTitle")}
-                hint={done().screen === "empty"
+                hint={done().screen === "empty" || done().screen === "reading"
                   ? undefined
                   : done().screen === "unavailable"
                     ? t("app.incomplete.screens")
@@ -1040,7 +1075,7 @@ export default function AppInstallPage(props: {
                     </Show>
                     <Button
                       href={appPageHref(done().capsuleId)}
-                      variant={done().screen !== "reading" && !done().url ? "primary" : "ghost"}
+                      variant={done().url ? "ghost" : "primary"}
                     >
                       {t("installStore.manageApp")}
                     </Button>
@@ -1072,7 +1107,23 @@ export default function AppInstallPage(props: {
               </Show>
             </section>
             <Show when={!handoff() && done().url}>
-              {(url) => <Suspense><AppPhoneSection url={url()} appName={title()} /></Suspense>}
+              {(url) => {
+                const [showPhone, setShowPhone] = createSignal(false);
+                return (
+                  <details class="iv-app-about" data-testid="installed-phone-options"
+                    onToggle={(event) => setShowPhone(event.currentTarget.open)}>
+                    <summary>
+                      <span>{t("app.phone.title")}</span>
+                      <ChevronDown size={16} aria-hidden="true" />
+                    </summary>
+                    <Show when={showPhone()}>
+                      <Suspense fallback={<Spinner size={18} />}>
+                        <AppPhoneSection url={url()} appName={title()} />
+                      </Suspense>
+                    </Show>
+                  </details>
+                );
+              }}
             </Show>
           </>)}
         </Show>

@@ -239,104 +239,54 @@
   gap: var(--tg-s-3);
 }
 
-/* Calm 3-stage install progress card. */
+/* Keep the live status in the same action area as Install. */
 .iv-progress-card {
   display: grid;
   gap: var(--tg-s-4);
   min-width: 0;
-  padding: var(--tg-s-5);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-lg);
-  background: var(--tg-bg-elev);
-}
-.iv-progress-card-complete {
-  border-color: color-mix(in srgb, var(--tg-success) 35%, var(--tg-line));
-}
-.iv-progress-steps {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--tg-s-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.iv-progress-step {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-  min-width: 0;
-  font-size: var(--tg-fs-xs);
-  font-weight: 600;
-  color: var(--tg-fg-muted);
-}
-.iv-progress-step[data-step-state="active"] { color: var(--tg-fg); }
-.iv-progress-step[data-step-state="done"] { color: var(--tg-success-text); }
-.iv-progress-dot {
-  flex: none;
-  width: 1.5rem;
-  height: 1.5rem;
-  display: grid;
-  place-items: center;
-  border-radius: var(--tg-r-full);
-  border: 1px solid var(--tg-line-strong);
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-xs);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-.iv-progress-step[data-step-state="active"] .iv-progress-dot {
-  border-color: var(--tg-accent-emphasis);
-  background: var(--tg-accent-emphasis);
-  color: var(--tg-accent-fg);
-}
-.iv-progress-step[data-step-state="done"] .iv-progress-dot {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--tg-success) 16%, transparent);
-  color: var(--tg-success-text);
-}
-.iv-progress-step-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.iv-progress-track {
-  width: 100%;
-  height: 0.375rem;
-  overflow: hidden;
-  border-radius: var(--tg-r-full);
-  background: var(--tg-bg-subtle);
-}
-.iv-progress-fill {
-  height: 100%;
-  border-radius: var(--tg-r-full);
-  background: var(--tg-accent);
-  transition: width 320ms var(--tg-ease);
-}
-.iv-progress-fill-complete {
-  background: var(--tg-success);
-}
-@media (prefers-reduced-motion: reduce) {
-  .iv-progress-fill { transition: none; }
 }
 .iv-progress-body {
-  display: grid;
-  gap: var(--tg-s-1);
+  display: flex;
+  align-items: start;
+  gap: var(--tg-s-3);
   min-width: 0;
+  overflow-wrap: anywhere;
 }
+.iv-progress-body > div { min-width: 0; }
+.iv-progress-ring, .iv-progress-check {
+  width: 22px;
+  height: 22px;
+  margin-block-start: max(0px, calc(.7em - 11px));
+  flex: none;
+}
+.iv-progress-check { color: var(--tg-success-text); }
+.iv-progress-ring {
+  border: 2.5px solid color-mix(in srgb, var(--tg-accent) 22%, transparent);
+  border-top-color: var(--tg-accent);
+  border-right-color: var(--tg-accent);
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .iv-progress-ring { animation: iv-busy 1s linear infinite; }
+}
+@keyframes iv-busy { to { transform: rotate(1turn); } }
 .iv-progress-headline {
   margin: 0;
-  font-size: var(--tg-fs-lg);
-  font-weight: 650;
-  letter-spacing: -0.015em;
+  font-size: var(--tg-fs-base);
+  font-weight: 600;
+  line-height: 1.4;
   color: var(--tg-fg);
 }
+/* This announcement is focused programmatically, never a tab stop.
+   Keep the focus outline on every interactive element. */
+.iv-progress-headline[data-stage-heading][tabindex="-1"]:focus {
+  outline: none;
+}
 .iv-progress-hint {
-  margin: 0;
+  margin: var(--tg-s-1) 0 0;
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
-  line-height: 1.55;
+  line-height: 1.5;
 }
 .iv-progress-actions .iv-action-row {
   margin-top: 0;
@@ -612,7 +562,6 @@
 .iv-page :is(.iv-status, .iv-error, .iv-review-warning) > div { min-width: 0; }
 @media (max-width: 24rem) {
   .iv-configure-page { --iv-inset: var(--tg-s-3); }
-  .iv-progress-card { padding: var(--tg-s-4); }
 }
 
 /* Reserve room for the actual name when text grows relative to the screen. */
