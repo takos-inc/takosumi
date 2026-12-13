@@ -94,13 +94,39 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     accountId: props.accountId,
     workspaceId: currentWorkspaceId() || undefined,
   }), currentSessionCheck);
-  // The new launcher entry comes from the authorized inventory, never from
-  // a local pointer. Until it arrives the existing link still opens status.
-  const inventoryUpdate = createMemo(on(installActivity.inventoryChange, (change) =>
-    change ? { ...change, before: firstPage() } : undefined
-  ));
-  createEffect(on(inventoryUpdate, (update) => {
-    if (update && (update.unresolved || update.capsuleIds.some((id) => !names().has(id)))) void refresh();
+  // Several installs can finish while a single inventory read is pending.
+  // Share that read, keeping every affected id until the response arrives.
+  // A second notification may describe the first row returned, not the last.
+  const inventoryUpdate = installActivity.inventoryChange;
+  const [settled, setSettled] = createSignal<ReturnType<typeof inventoryUpdate>>();
+  const pending = new Set<string>();
+  let requested: ReturnType<typeof inventoryUpdate>;
+  let unresolved = false;
+  createEffect(on([inventoryUpdate, () => home.loading] as const, ([update, loading], previous) => {
+    if (!update) {
+      pending.clear();
+      requested = undefined;
+      unresolved = false;
+      setSettled(undefined);
+      return;
+    }
+    if (update === settled()) return;
+    if (update !== previous?.[0]) {
+      for (const id of update.capsuleIds) pending.add(id);
+      unresolved ||= !!update.unresolved;
+    }
+    if (loading) return;
+    const needsRead = unresolved || [...pending].some((id) => !names().has(id));
+    unresolved = false;
+    // One read per notification at most, even if an app is inaccessible
+    // or outside the current page. Never turn missing rows into a retry loop.
+    if (needsRead && requested !== update && !home.error) {
+      requested = update;
+      void refresh();
+    } else {
+      pending.clear();
+      setSettled(update);
+    }
   }));
   const [searchParams, setSearchParams] = useSearchParams<{ manage?: string }>();
   const routing = useIsRouting();
@@ -179,13 +205,18 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     if (managing() || term()) return [];
     const rows = installActivity.activities().filter((item) => !item.capsuleId || !names().has(item.capsuleId));
     const update = inventoryUpdate();
-    if (update?.before && update.before === firstPage()) {
-      for (const [index, item] of previous.entries()) {
-        if (item.capsuleId && update.capsuleIds.includes(item.capsuleId) && !names().has(item.capsuleId) &&
-          !rows.some((row) => row.attemptId === item.attemptId)) {
-          // Keep the same slot until the server list can take over. Moving
-          // another focused link through the DOM would drop keyboard focus.
-          rows.splice(index, 0, { ...item, stage: "refreshing" });
+    if (update && update !== settled()) {
+      // Keep the relative order of surviving links. Using an old absolute
+      // index after an earlier icon has moved to the launcher would move a
+      // focused neighbour through the DOM and drop keyboard focus.
+      let slot = 0;
+      for (const item of previous) {
+        const present = rows.findIndex((row) => row.attemptId === item.attemptId);
+        if (present >= 0) {
+          slot = present + 1;
+        } else if (item.capsuleId && !names().has(item.capsuleId) &&
+          (item.stage === "refreshing" || update.capsuleIds.includes(item.capsuleId))) {
+          rows.splice(slot++, 0, { ...item, stage: "refreshing" });
         }
       }
     }

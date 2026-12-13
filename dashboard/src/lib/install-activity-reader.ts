@@ -101,10 +101,13 @@ export function followInstallActivity(
       owner().principalId === scope.principalId && owner().accountId === scope.accountId &&
       owner().workspaceId === scope.workspaceId;
 
+    // Discover the account collection once for this session and selection.
+    // Refreshing Home after another install clears its list cache. That
+    // inventory read must not stall this attempt's own authorized status GET.
+    let personalNamespace: boolean | undefined;
     const refresh = async (attemptId: string) => {
-      let personalNamespace: boolean;
       try {
-        personalNamespace = await appOwnershipAvailable(controller.signal);
+        personalNamespace ??= await appOwnershipAvailable(controller.signal);
       } catch {
         return;
       }

@@ -296,6 +296,91 @@ export function registerStoreReturnCases(mode: string): void {
       }
     });
 
+    for (const staggered of [false, true]) test(staggered
+      ? "two completions recheck only an app missing from the in-flight inventory"
+      : "two completions share one inventory refresh without dropping an icon",
+    async ({ page }) => {
+      const start = Date.now();
+      await page.clock.install({ time: start - 60_000 });
+      await page.clock.pauseAt(start);
+      const ids = ["gip_0000000000000008", "gip_0000000000000009"];
+      const otherId = "gip_000000000000000a";
+      const startOther = Promise.withResolvers<void>();
+      await page.addInitScript(({ key, ids }) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify(ids.map((attemptId) => ({ attemptId, at: Date.now() - 1_000 }))));
+      }, { key: portableActivityKey(), ids: [...ids, otherId] });
+      let complete = false;
+      let inventories = 0;
+      const listingStarted = Promise.withResolvers<void>();
+      const first = Promise.withResolvers<void>();
+      const second = Promise.withResolvers<void>();
+      const names = ["Garden", "Notes"];
+      await page.route("**/api/v1/apps**", async (route) => {
+        const read = ++inventories;
+        if (read === 2) {
+          listingStarted.resolve();
+          await first.promise;
+        }
+        if (read === 3) await second.promise;
+        const count = read === 1 ? 0 : read === 2 && staggered ? 1 : 2;
+        return route.fulfill({ json: {
+          projection: "home",
+          apps: names.slice(0, count).map((name) => ({
+            capsuleId: "cap_" + name.toLowerCase(), name, role: "owner", state: "installed", applied: true, screens: [],
+          })),
+        } });
+      });
+      await page.route("**/api/v1/install-plans/*", async (route) => {
+        const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        if (id === otherId) {
+          await startOther.promise;
+          return route.fulfill({ json: installStatus(id, "Sketch", complete ? "installing" : "preparing") });
+        }
+        // Status responses can arrive in the opposite order to the list.
+        if (complete && staggered && id === ids[0]) await listingStarted.promise;
+        return route.fulfill({ json: installStatus(id, names[ids.indexOf(id)]!, complete ? "complete" : "installing") });
+      });
+      try {
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const statuses = page.getByTestId("home-install-activity");
+        await expect(statuses).toHaveCount(2);
+        // Offset the next status read so it lands during the inventory refresh.
+        await page.clock.fastForward(2_000);
+        startOther.resolve();
+        const sketch = statuses.getByRole("link", { name: /Sketch/ });
+        await expect(sketch).toContainText("Preparing");
+        const notes = statuses.getByRole("link", { name: /Notes/ });
+        await notes.focus();
+        complete = true;
+        await page.clock.fastForward(6_100);
+        await expect(statuses.getByText("Refreshing")).toHaveCount(2);
+        await expect(notes).toBeFocused();
+        await expect.poll(() => inventories).toBe(2);
+        await page.clock.fastForward(2_100);
+        await expect(sketch).toContainText("Installing");
+        first.resolve();
+        if (staggered) {
+          await expect.poll(() => inventories).toBe(3);
+          await expect(page.getByTestId("home-app")).toHaveCount(1);
+          await expect(notes).toBeFocused();
+          second.resolve();
+        }
+        await expect(page.getByTestId("home-app")).toHaveCount(2);
+        await expect(statuses).toHaveCount(1);
+        await expect(sketch).toBeVisible();
+        await expect(page.locator('[data-capsule-id="cap_notes"] .av-tile')).toBeFocused();
+        await page.clock.fastForward(60_000);
+        expect(inventories).toBe(staggered ? 3 : 2);
+      } finally {
+        listingStarted.resolve();
+        startOther.resolve();
+        first.resolve();
+        second.resolve();
+      }
+    });
+
     test("only the exact remembered module is continued and completion returns to Open", async ({ page, baseURL }) => {
       const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
       // The number of automatic refreshes must not depend on host load.
