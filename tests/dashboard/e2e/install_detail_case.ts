@@ -2030,7 +2030,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const review = await waitForPlan(page);
       await page.getByRole("button", { name: "User menu", exact: true }).click();
       await page.getByRole("button", { name: "日本語", exact: true }).click();
-      await page.getByRole("button", { name: "User menu", exact: true }).click();
+      const menuButton = page.getByRole("button", { name: "ユーザーメニュー", exact: true });
+      await expect(menuButton).toHaveAttribute("aria-expanded", "true");
+      await menuButton.click();
+      await expect(menuButton).toHaveAttribute("aria-expanded", "false");
       const install = review.getByRole("button", { name: "インストール", exact: true });
       await expect(install).toBeVisible();
       await expect(review.getByTestId("install-plan-cost")).toContainText("$12.50");
