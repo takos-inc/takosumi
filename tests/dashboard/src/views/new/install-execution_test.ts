@@ -389,6 +389,24 @@ test("install Run keeps a fallback read until a terminal state", () => {
 
 // --- safety review of PR #622 -------------------------------------------------
 
+test("a review refuses contradictory change totals and preserves verified no-op and replacement counts", async () => {
+  const { reviewNeedsConfirmation, reviewSummary } = await import(
+    resolve(root, "dashboard/src/views/new/InstallExecution.tsx")
+  );
+  const view = (actions: string[], add = 0, change = 0, destroy = 0) => ({
+    type: "plan" as const, summary: { add, change, destroy },
+    planResources: [{ address: "terraform_data.note", type: "terraform_data", actions }],
+  });
+  for (const mismatch of [view(["create"]), view(["update"]), view(["delete"]),
+    view(["create", "delete"], 1), view(["no-op"], 1)]) {
+    expect(reviewSummary(mismatch)).toBeUndefined();
+    expect(reviewNeedsConfirmation(mismatch, "install")).toBe(true);
+  }
+  expect(reviewSummary(view(["no-op"]))).toEqual({ add: 0, change: 0, destroy: 0 });
+  expect(reviewSummary(view(["create", "delete"], 1, 0, 1))).toEqual({ add: 1, change: 0, destroy: 1 });
+  expect(reviewNeedsConfirmation(view(["create"], 1), "install")).toBe(false);
+});
+
 test("a removal always needs the explicit confirmation, and zero deletions on it are unknown", async () => {
   const { reviewNeedsConfirmation, reviewSummary } = await import(
     resolve(root, "dashboard/src/views/new/InstallExecution.tsx")

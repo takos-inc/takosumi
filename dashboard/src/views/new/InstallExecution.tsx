@@ -335,14 +335,27 @@ export async function readInstallReadiness(
  * deletes by definition — so its counts are unknown rather than 0/0/0.
  */
 export function reviewSummary(
-  run: Pick<Run, "type" | "summary"> | undefined,
+  run: Pick<Run, "type" | "summary" | "planResources"> | undefined,
 ): Run["summary"] | undefined {
   const recorded = run?.summary;
   if (!recorded) return undefined;
-  // A partial summary is not a claim of zero deletes or zero charges.
+  // Treat missing or contradictory totals as unknown. Count a replacement
+  // as both a create and a delete, just like the Runner's Plan projection.
   if (run.type === "plan" && [recorded.add, recorded.change, recorded.destroy].some(
     (count) => typeof count !== "number" || !Number.isSafeInteger(count) || count < 0,
   )) return undefined;
+  if (run.type === "plan" && run.planResources !== undefined) {
+    if (!Array.isArray(run.planResources)) return undefined;
+    let add = 0, change = 0, destroy = 0;
+    for (const resource of run.planResources) {
+      const actions = resource?.actions;
+      if (!Array.isArray(actions) || !actions.length) return undefined;
+      if (actions.includes("create")) add++;
+      if (actions.includes("update")) change++;
+      if (actions.includes("delete")) destroy++;
+    }
+    if (add !== recorded.add || change !== recorded.change || destroy !== recorded.destroy) return undefined;
+  }
   if (run.type === "destroy_plan" && (recorded.destroy ?? 0) === 0) return undefined;
   return recorded;
 }
@@ -353,7 +366,7 @@ export function reviewSummary(
  * deletions, or a Plan the host marked as needing approval.
  */
 export function reviewNeedsConfirmation(
-  run: Pick<Run, "type" | "summary" | "requiresApproval"> | undefined,
+  run: Pick<Run, "type" | "summary" | "planResources" | "requiresApproval"> | undefined,
   purpose: ReviewPurpose | undefined,
 ): boolean {
   const counts = reviewSummary(run);
@@ -674,9 +687,9 @@ export default function InstallExecution(props: Props) {
   /** A removal Plan, or any review opened to uninstall. */
   const isRemoval = () =>
     runLatest()?.type === "destroy_plan" || props.purpose === "uninstall";
-  const summary = () => reviewSummary(runLatest());
+  const summary = createMemo(() => reviewSummary(runLatest()));
   // A removal always needs the explicit confirmation, whatever its counts say.
-  const destructive = () => reviewNeedsConfirmation(runLatest(), props.purpose);
+  const destructive = createMemo(() => reviewNeedsConfirmation(runLatest(), props.purpose));
   const hasReplace = () =>
     (runLatest()?.planResources ?? []).some((resource) =>
       resource.actions?.includes("replace") ||
