@@ -186,14 +186,20 @@ describe("attempt-driven install page", () => {
     expect(review).toContain("const fresh = () => props.attempt.isFreshSession();");
     expect(review).toContain("getCapsuleApp(capsuleId, { isCurrent: current })");
     expect(review).toContain("getRun(candidateId, { isCurrent: current })");
-    expect(review.indexOf("when={fresh() || !entry.loading}")).toBeLessThan(review.indexOf("<InstallExecution"));
+    expect(review).toContain("fresh() ? false as const");
+    expect(review).toContain("when={!entry.loading}");
+    expect(review).toContain("when={resolved()?.verified}");
     expect(review).toContain('app.applied && app.state === "installed" ? "complete" : "manage"');
-    expect(review).toContain('if (value.existing === "complete") props.onDone(props.action.capsuleId);');
+    const complete = between(review, 'if (value.existing === "complete") {', 'const block =');
+    expect(complete).toContain('app.primaryAction === "view_resources" && app.screens.length === 0');
+    expect(complete).toContain('!app.incomplete?.includes("screens")');
+    expect(complete).toContain("props.onDone(props.action.capsuleId, managementOnly);");
     expect(review).toContain("app.progress.run ?? app.latestRun");
     expect(review).toContain("showPolicyReasons");
     expect(review).not.toContain("getCapsuleApp(capsuleId).catch");
     expect(review).toContain('data-testid="install-review-read-error"');
-    expect(review.indexOf('<Show when={fresh() || !entry.error}>')).toBeLessThan(review.indexOf("<InstallExecution"));
+    const readSucceeded = between(review, '<Show when={!entry.error}>', '</section>');
+    expect(readSucceeded).toContain("executionElement(resolved()?.initialRunId)");
     expect(review).toContain("onClick={() => void refetch()}");
   });
 

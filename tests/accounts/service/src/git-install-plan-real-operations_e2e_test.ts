@@ -303,6 +303,7 @@ test.each([
         contentType: "application/vnd.opentofu.plan",
       },
       providerLockArtifact: null, requiredProviders: [], providerInstallation: [],
+      summary: { add: creates ? 1 : 0, change: 0, destroy: 0 },
       planResourceChanges: creates
         ? [{ type: "terraform_data", address: "terraform_data.app", actions: ["create"] }]
         : [],

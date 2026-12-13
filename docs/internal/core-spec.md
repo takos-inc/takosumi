@@ -138,7 +138,8 @@ and the current authority under the store's normal concurrency controls.
 A pending reservation excludes competing manual Apply requests.
 
 This requires an unblocked zero estimate, passed policy, no required approval
-and an explicit empty or entirely no-op change list without imports. The
+and three explicit zero counts for adds, changes and deletions. Every change
+entry must be a no-op without imports, or the change list must be empty. The
 digest-verified inputs must lack builds, lifecycle commands, runtime grants,
 private files, prior state, state adoption and Interface binding grants.
 Publishing the app's screen without bindings is allowed. Unproven eligibility

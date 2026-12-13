@@ -403,6 +403,8 @@ test("a removal always needs the explicit confirmation, and zero deletions on it
   // An ordinary clean Plan does not; unknown counts and deletions do.
   expect(reviewNeedsConfirmation({ type: "plan", summary: { add: 1, change: 0, destroy: 0 } }, "update")).toBe(false);
   expect(reviewNeedsConfirmation({ type: "plan" }, "update")).toBe(true);
+  expect(reviewNeedsConfirmation({ type: "plan", summary: { add: 0, change: 0 } }, "install")).toBe(true);
+  expect(reviewNeedsConfirmation({ type: "plan", summary: { add: 0, change: 0, destroy: -1 } }, "install")).toBe(true);
   expect(reviewNeedsConfirmation({ type: "plan", summary: { destroy: 1 } }, "apply")).toBe(true);
   expect(reviewNeedsConfirmation({ type: "plan", summary: { add: 1 }, requiresApproval: true }, "apply")).toBe(true);
 });

@@ -192,6 +192,7 @@ export const en: Record<keyof typeof ja, string> = {
   "installStore.deleteCount": "Delete",
   "installStore.approve": "Approve this change",
   "installStore.confirmTitle": "These changes need confirmation",
+  "installStore.confirmUnknown": "We couldn’t verify the number of changes. Check the details before continuing.",
   "installStore.confirmHint":
     "These changes include a deletion or another change that needs your confirmation.",
   "installStore.confirm": "I reviewed these changes",

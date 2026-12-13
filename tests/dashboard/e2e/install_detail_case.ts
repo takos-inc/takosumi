@@ -2224,6 +2224,27 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(fixture.mutations.filter((entry) => entry === applyMutation)).toHaveLength(1);
     });
 
+    test("an incomplete change summary explains the hold without claiming a deletion", async ({ page }) => {
+      const fixture = await detailFixture(page, base, false, false, "rated_zero", {
+        backgroundInstall: () => ({ stage: "review" }),
+      });
+      await page.route("**/api/v1/runs/" + planId, (route) => route.fulfill({
+        json: { run: {
+          id: planId, workspaceId: "ws_alpha", capsuleId: capId, type: "plan", status: "succeeded",
+          summary: { add: 0, change: 0 }, planResources: [], policyStatus: "pass",
+          createdBy: "sub_portable_e2e", createdAt: now,
+        } },
+      }));
+      await page.goto(sourceUrl);
+      await openInstallSheet(page);
+      const review = planReview(page);
+      await expect(review.getByText(/verify the number of changes/u)).toBeVisible();
+      await expect(review.getByRole("checkbox")).not.toBeChecked();
+      await expect(review.getByRole("button", { name: "Confirm and install" })).toBeDisabled();
+      await expect(review).not.toContainText("include a deletion");
+      expect(fixture.mutations).not.toContain(applyMutation);
+    });
+
     test("Home follows one reviewed install when its status read overtakes the Apply response", async ({ page }) => {
       await page.clock.install();
       await page.setViewportSize({ width: 375, height: 812 });

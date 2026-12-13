@@ -69,6 +69,7 @@ class InstallRunner implements OpenTofuRunner {
   planCalls = 0;
   applyCalls = 0;
   planResourceChanges: readonly PlanResourceChange[] | undefined = [];
+  summary: OpenTofuPlanResult["summary"] = { add: 0, change: 0, destroy: 0 };
   async plan(_job: OpenTofuPlanJob): Promise<OpenTofuPlanResult> {
     this.planCalls += 1;
     return {
@@ -78,6 +79,7 @@ class InstallRunner implements OpenTofuRunner {
       providerLockDigest: LOCK_DIGEST,
       requiredProviders: [FIXTURE_CLOUDFLARE_PROVIDER],
       providerInstallation: [FIXTURE_CLOUDFLARE_MIRROR_EVIDENCE],
+      ...(this.summary ? { summary: this.summary } : {}),
       ...(this.planResourceChanges !== undefined ? { planResourceChanges: this.planResourceChanges } : {}),
     };
   }
@@ -96,7 +98,8 @@ class InstallRunner implements OpenTofuRunner {
 }
 
 async function fixture(options: {
-  readonly changes?: readonly PlanResourceChange[];
+  readonly changes?: readonly PlanResourceChange[] | null;
+  readonly summary?: OpenTofuPlanResult["summary"] | null;
   readonly rating?: ShowbackRating;
   readonly showback?: boolean;
   readonly sourceBuild?: SourceBuildConfig;
@@ -135,7 +138,8 @@ async function fixture(options: {
     readCapsuleSourceFiles: () => Promise.resolve([{ path: "main.tf", text: `terraform { required_providers { cloudflare = { source = "cloudflare/cloudflare" } } }\noutput "launch_url" { value = "https://app.example.com" }` }]),
   });
   const runner = new InstallRunner();
-  runner.planResourceChanges = options.changes;
+  runner.planResourceChanges = options.changes === null ? undefined : options.changes ?? [];
+  if (options.summary !== undefined) runner.summary = options.summary ?? undefined;
   const controller = new OpenTofuController({
     store, appOwnership: ownership, vault: fakeProviderVault(), sourcesService, runner,
     artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(), now: () => Date.parse(TIME),
@@ -165,8 +169,11 @@ const guardedScenarios: ReadonlyArray<{
 }> = [
   { name: "positive rated price", options: { showback: true, rating: { ratingStatus: "rated", usdMicros: 1 } } },
   { name: "unrated price", options: { showback: true, rating: { ratingStatus: "unrated", usdMicros: 0 } } },
-  { name: "unknown change list", options: {} },
-  { name: "external resource creation", options: { changes: [{ address: "cloudflare_record.app", type: "cloudflare_record", actions: ["create"] }] } },
+  { name: "unknown change list", options: { changes: null } },
+  { name: "missing change totals", options: { summary: null } },
+  { name: "incomplete change totals", options: { summary: { add: 0, destroy: 0 } } },
+  { name: "contradictory change totals", options: { summary: { add: 1, change: 0, destroy: 0 } } },
+  { name: "external resource creation", options: { summary: { add: 1, change: 0, destroy: 0 }, changes: [{ address: "cloudflare_record.app", type: "cloudflare_record", actions: ["create"] }] } },
   { name: "source-build command", options: { sourceBuild: { commands: [{ argv: ["bun", "run", "build"] }], outputs: ["dist"] } } },
   { name: "post-apply lifecycle command", options: { lifecycleActions: [{
     apiVersion: "takosumi.dev/v1alpha1", kind: "command", id: "activate", phase: "post_apply",

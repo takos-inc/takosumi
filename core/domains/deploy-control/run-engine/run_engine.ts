@@ -13552,10 +13552,13 @@ function initialInstallBillingProvesZero(plan: PlanRun): boolean {
 }
 
 function initialInstallChangesAreKnownSafe(plan: PlanRun): boolean {
-  return Array.isArray(plan.planResourceChanges) &&
+  // The Run review treats missing totals as a decision. An empty detail
+  // list cannot override incomplete or contradictory aggregate evidence.
+  return plan.summary?.add === 0 && plan.summary.change === 0 && plan.summary.destroy === 0 &&
+    Array.isArray(plan.planResourceChanges) &&
     plan.planResourceChanges.every((change: PlanResourceChange) =>
-      change.importing !== true && change.actions.length > 0 &&
-      change.actions.every((action) => action === "no-op")
+      change?.importing !== true && Array.isArray(change?.actions) &&
+      change.actions.length === 1 && change.actions[0] === "no-op"
     );
 }
 

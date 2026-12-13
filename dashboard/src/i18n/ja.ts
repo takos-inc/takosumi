@@ -202,6 +202,7 @@ export const ja = {
   "installStore.deleteCount": "削除",
   "installStore.approve": "この変更を承認",
   "installStore.confirmTitle": "確認が必要な変更があります",
+  "installStore.confirmUnknown": "変更件数を取得できませんでした。詳細を確認してから続けてください。",
   "installStore.confirmHint":
     "削除または明示承認が必要な変更を含みます。内容を確認してください。",
   "installStore.confirm": "変更内容を確認しました",

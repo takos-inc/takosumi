@@ -339,6 +339,10 @@ export function reviewSummary(
 ): Run["summary"] | undefined {
   const recorded = run?.summary;
   if (!recorded) return undefined;
+  // A partial summary is not a claim of zero deletes or zero charges.
+  if (run.type === "plan" && [recorded.add, recorded.change, recorded.destroy].some(
+    (count) => typeof count !== "number" || !Number.isSafeInteger(count) || count < 0,
+  )) return undefined;
   if (run.type === "destroy_plan" && (recorded.destroy ?? 0) === 0) return undefined;
   return recorded;
 }
@@ -1288,7 +1292,8 @@ export default function InstallExecution(props: Props) {
                       <ShieldAlert size={20} aria-hidden="true" />
                       <div>
                         <strong>{t("installStore.confirmTitle")}</strong>
-                        <p>{t("installStore.confirmHint")}</p>
+                        <p>{t(isInstall() && !summary()
+                          ? "installStore.confirmUnknown" : "installStore.confirmHint")}</p>
                         <Checkbox
                           checked={confirmed()}
                           onChange={(event) => setConfirmed(event.currentTarget.checked)}
