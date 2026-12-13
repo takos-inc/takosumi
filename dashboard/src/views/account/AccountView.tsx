@@ -7,6 +7,7 @@ import Page from "./components/auth/Page.tsx";
 import type { SessionRecord } from "./lib/session.ts";
 import ProfileSection from "./sections/ProfileSection.tsx";
 import { type MessageKey, setDocumentTitle, t } from "../../i18n/index.ts";
+import { forgetAccountProfileReturn } from "./lib/profile-return-cache.ts";
 
 // Keep settings for keys, devices and billing out of a profile visit. The
 // shell's existing Suspense boundary keeps the previous view while navigating.
@@ -55,6 +56,7 @@ export default function AccountView() {
       : new URL(event.to, window.location.href).pathname;
     const to = sectionFromPath(destination);
     if (from && to && from !== to) focusHandoff = { from, to };
+    else if (from && !to) forgetAccountProfileReturn();
   });
 
   return (

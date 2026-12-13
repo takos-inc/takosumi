@@ -1,8 +1,14 @@
 /** Profile, browser preferences, and the current device's sign-out. */
-import { createResource, createSignal, For, lazy, Show, type JSX } from "solid-js";
+import { createMemo, createResource, createSignal, For, lazy, Show, type JSX } from "solid-js";
 import { A, useNavigate } from "@solidjs/router";
 import { ExternalLink } from "lucide-solid";
 import { readSharedAccountProfile, signOutSession, type SessionRecord } from "../lib/session.ts";
+import {
+  accountProfileReturnKey,
+  readAccountProfileReturn,
+  refreshAccountProfileReturn,
+  type AccountProfileReturnScope,
+} from "../lib/profile-return-cache.ts";
 import { intlLocale, locale, localeLoadState, setLocale, t } from "../../../i18n/index.ts";
 import type { MessageKey } from "../../../i18n/index.ts";
 import {
@@ -68,9 +74,27 @@ export default function ProfileSection(props: {
   const [handlerJustRegistered, setHandlerJustRegistered] = createSignal(false);
   const [contributions] = createResource(loadPlatformContributions);
   const sharedAccount = isKnownSharedAuthRoutePresent();
+  const profileScope = createMemo<AccountProfileReturnScope>(() => ({
+    subject: props.session.subject,
+    accountId: props.session.primaryAccountId ?? props.session.subject,
+    workspaceId: currentWorkspaceId() || undefined,
+  }));
+  const profileScopeKey = createMemo(() => accountProfileReturnKey(profileScope()));
+  const [returnedProfile, setReturnedProfile] = createSignal<{
+    readonly key: string;
+    readonly value: NonNullable<ReturnType<typeof readAccountProfileReturn>>;
+  }>();
   const [sharedProfile, { refetch: retryProfile }] = createResource(
-    () => sharedAccount && props.session.subject,
-    readSharedAccountProfile,
+    // Re-verifying the same identity can replace its session object. Keep
+    // the request keyed by the actual identity, not object reference.
+    () => sharedAccount ? profileScopeKey() : null,
+    async (key) => {
+      const scope = profileScope();
+      const previous = readAccountProfileReturn(scope);
+      setReturnedProfile(previous ? { key, value: previous } : undefined);
+      const value = await refreshAccountProfileReturn(scope, () => readSharedAccountProfile(scope.subject));
+      return { key, value };
+    },
   );
   const [accountQuota] = createResource(
     () => props.session.subject,
@@ -92,7 +116,14 @@ export default function ProfileSection(props: {
   };
   const quotaMaxDurationMinutes = () =>
     runQuotaMaxDurationMinutes(readyOrUndefined(accountQuota));
-  const profile = () => sharedAccount ? sharedProfile() : props.session;
+  const profile = () => {
+    if (!sharedAccount) return props.session;
+    const key = profileScopeKey();
+    const latest = readyOrUndefined(sharedProfile);
+    if (latest?.key === key) return latest.value;
+    const returned = returnedProfile();
+    return returned?.key === key ? returned.value : undefined;
+  };
   const accountPages = () =>
     platformContributionsForSlot(readyOrUndefined(contributions), "navigation.manage");
 
@@ -143,7 +174,7 @@ export default function ProfileSection(props: {
     <div class="acct-stack acct-profile">
       <section class="tg-settings-section" aria-label={t("account.profile.title")}>
         <Show
-          when={!sharedProfile.loading}
+          when={!sharedProfile.loading || profile() !== undefined}
           fallback={<p class="tg-settings-note acct-profile-pending" role="status">{t("common.loading")}</p>}
         >
           <Show when={profile()} fallback={

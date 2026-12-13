@@ -224,6 +224,84 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
       expect(reads).not.toContain("/api/v1/account/sign-in-methods");
     });
 
+    for (const visit of ["return", "expired", "refused"] as const) test({
+      return: "Account section return shows the same-session profile while its fresh read is pending",
+      expired: "Account return after the display window leaves prior profile details out",
+      refused: "Account return clears the transient profile when the fresh read is refused",
+    }[visit], async ({ page }) => {
+      const now = Date.parse("2026-12-13T00:00:00Z");
+      await page.clock.setFixedTime(now);
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const subject = "tsub_profile_return_fixture";
+      const sharedRead = { "x-takosumi-shared-auth-read": "1" };
+      const profilePath = "/api/v1/account/session/me?include=profile";
+      const releaseRefresh = Promise.withResolvers<void>();
+      let profileReads = 0;
+      await page.route("**/auth/oidc/session", route => route.fulfill({ json: { authenticated: true } }));
+      await page.route("**/api/v1/dashboard/bootstrap?**", route => route.fulfill({
+        headers: sharedRead, json: { session: { subject, primaryAccountId: "acct_profile_return" }, notifications: [] },
+      }));
+      await page.route(url => url.pathname === "/api/v1/account/tokens/scopes", route => route.fulfill({
+        json: { kind: "takosumi.account-pat-scope-catalog@v1", scopes: [] },
+      }));
+      await page.route(url => url.pathname === "/api/v1/account/tokens", route => route.fulfill({ json: { tokens: [] } }));
+      await page.route(url => url.pathname + url.search === profilePath, async route => {
+        profileReads++;
+        if (profileReads === 1) return route.fulfill({ json: {
+          subject, displayName: "Earlier name", email: "same-person@example.test",
+        } });
+        await releaseRefresh.promise;
+        if (visit === "refused") return route.fulfill({ status: 403, json: { error: "forbidden" } });
+        return route.fulfill({ json: {
+          subject, displayName: "Fresh name", email: "same-person@example.test",
+        } });
+      });
+
+      try {
+        await page.goto("/account", { waitUntil: "domcontentloaded" });
+        const identity = page.getByRole("region", { name: "Signed in as" });
+        const profile = identity.locator(".tg-settings-values");
+        await expect(profile).toContainText("Earlier name");
+        await page.getByRole("navigation", { name: "Account sections" })
+          .getByRole("link", { name: "CLI & API" }).click();
+        await expect(page).toHaveURL(/\/account\/cli$/u);
+        await expect(page.getByRole("heading", { name: "CLI & API" })).toBeVisible();
+        if (visit === "expired") await page.clock.setFixedTime(now + 31_000);
+        await page.locator(".tg-settings-back").click();
+        await expect(page).toHaveURL(/\/account$/u);
+        await expect.poll(() => profileReads).toBe(2);
+        if (visit === "expired") {
+          await expect(identity.locator(".acct-profile-pending")).toBeVisible();
+          await expect(profile).toHaveCount(0);
+        } else {
+          await expect(profile).toContainText("Earlier name");
+          await expect(identity.locator(".acct-profile-pending")).toHaveCount(0);
+        }
+        expect(profileReads).toBe(2);
+        if (visit === "return") {
+          await page.getByRole("navigation", { name: "Account sections" })
+            .getByRole("link", { name: "CLI & API" }).click();
+          await expect(page).toHaveURL(/\/account\/cli$/u);
+          await page.locator(".tg-settings-back").click();
+          await expect(page).toHaveURL(/\/account$/u);
+          await expect(profile).toContainText("Earlier name");
+          expect(profileReads).toBe(2);
+        }
+      } finally {
+        releaseRefresh.resolve();
+      }
+      const identity = page.getByRole("region", { name: "Signed in as" });
+      if (visit === "refused") {
+        await expect(identity.getByRole("alert")).toBeVisible();
+        await expect(identity.locator(".tg-settings-values")).toHaveCount(0);
+      } else {
+        await expect(identity.locator(".tg-settings-values")).toContainText("Fresh name");
+      }
+      expect(await page.evaluate(() => JSON.stringify([location.href, history.state, localStorage, sessionStorage])))
+        .not.toMatch(/Earlier name|Fresh name|same-person@example\.test/u);
+      expect(profileReads).toBe(2);
+    });
+
     test("profile failure retries only identity without interrupting account navigation", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const subject = "tsub_retry_fixture";
