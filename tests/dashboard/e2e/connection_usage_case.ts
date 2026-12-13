@@ -73,6 +73,82 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       expect(writes).toEqual([]);
     });
 
+    test("brief and background visits skip provider reads while an explicit open stays immediate", async ({ page }) => {
+      // Hold the app clock while a real viewport observer reports both rows.
+      // A direct open must not have to wait for the optional badge reads.
+      const start = Date.parse("2026-12-13T00:00:00Z");
+      await page.clock.install({ time: start });
+      await page.clock.pauseAt(start + 30_000);
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 375, height: 740 });
+      const connections = ["first", "second"].map((label) => ({
+        ...PORTABLE_PERSONAL_CONNECTIONS[0], id: "pc_dwell_" + label, displayName: label,
+      }));
+      const reads: string[] = [];
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: { connections } }));
+      await page.route(url => /^\/api\/v1\/connections\/pc_dwell_\w+\/usage$/u.test(url.pathname), route => {
+        reads.push(new URL(route.request().url()).pathname.split("/")[4]!);
+        return route.fulfill({ json: usageResponse(3) });
+      });
+      const visibility = (hidden: boolean) => page.evaluate(value => {
+        Object.defineProperty(document, "hidden", { configurable: true, value });
+        Object.defineProperty(document, "visibilityState", { configurable: true, value: value ? "hidden" : "visible" });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, hidden);
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const rows = page.locator(".conn-details");
+      await expect(rows).toHaveCount(2);
+      await expect(rows.last()).toBeInViewport();
+      await page.clock.runFor(80);
+      await visibility(true);
+      await page.clock.runFor(1_000);
+      expect(reads).toEqual([]);
+
+      await visibility(false);
+      await rows.first().locator("summary").click();
+      await expect(rows.first().getByTestId("connection-usage-summary")).toContainText("3 / 10 runs");
+      expect(reads).toEqual(["pc_dwell_first"]);
+      await rows.first().locator("summary").click();
+      await expect(rows.last()).toBeInViewport();
+      await page.clock.runFor(500);
+      await expect(rows.last().getByTestId("conn-usage-inline")).toHaveText("3 / 10 runs");
+      expect(reads).toEqual(["pc_dwell_first", "pc_dwell_second"]);
+    });
+
+    test("leaving the list before it settles cancels optional usage even during a slow navigation", async ({ page }) => {
+      const start = Date.parse("2026-12-13T00:00:00Z");
+      await page.clock.install({ time: start });
+      await page.clock.pauseAt(start + 30_000);
+      const pending = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const usage: string[] = [];
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: { connections: PORTABLE_PERSONAL_CONNECTIONS.slice(0, 1) } }));
+      await page.route(url => /^\/api\/v1\/connections\/[^/]+\/usage$/u.test(url.pathname), route => {
+        usage.push(new URL(route.request().url()).pathname);
+        return route.fulfill({ json: usageResponse(3) });
+      });
+      await page.route(/\/assets\/AccountView-[^/]+\.js$/u, async route => {
+        pending.resolve();
+        await release.promise;
+        await route.continue();
+      });
+      try {
+        await page.goto("/connections", { waitUntil: "domcontentloaded" });
+        await expect(page.locator(".conn-details")).toBeInViewport();
+        await page.locator('a[href="/account"]').filter({ visible: true }).last().click();
+        await pending.promise;
+        await page.clock.runFor(750);
+        expect(usage).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+      await expect(page.locator('select[name="language"]')).toBeVisible();
+      await page.clock.runFor(500);
+      expect(usage).toEqual([]);
+    });
+
     test("only nearby usage badges load eagerly and any row can be opened directly", async ({ page }) => {
       await page.setViewportSize({ width: 320, height: 640 });
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));

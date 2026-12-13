@@ -33,7 +33,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { A, useLocation } from "@solidjs/router";
+import { A, useIsRouting, useLocation } from "@solidjs/router";
 import { ArrowLeft, ChevronRight, Plug, Plus, RefreshCw, Search, X } from "lucide-solid";
 import type { CredentialRecipe } from "takosumi-contract";
 import { credentialRecipePresentationText } from "../../account/lib/api.ts";
@@ -109,6 +109,7 @@ const INSTALL_RETURN_STORAGE_KEY = "takosumi.dashboard.installReturn";
 const PERSONAL_CONNECTION_USAGE_SOURCE = "personal";
 const EXPIRING_SOON_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_AUTO_CONNECTION_USAGE_READS = 12;
+const AUTO_USAGE_SETTLE_MS = 180;
 const MIN_CONNECTIONS_FOR_SEARCH = 6;
 
 function expiringSoonDays(connection: ProviderConnection): number | undefined {
@@ -623,35 +624,69 @@ export default function ConnectionsTab(props: {
     return new Set(eligible.slice(0, MAX_AUTO_CONNECTION_USAGE_READS).map((row) => row.id));
   });
   const waiting = new Map<Element, string>();
-  const usageObserver = !props.embedded && typeof IntersectionObserver !== "undefined"
-    ? new IntersectionObserver((entries, observer) => {
-      if (disposed) return;
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        const id = waiting.get(entry.target);
-        if (!id) continue;
-        observer.unobserve(entry.target);
-        waiting.delete(entry.target);
+  const nearby = new Set<Element>();
+  const navigating = useIsRouting();
+  let usageTimer: ReturnType<typeof setTimeout> | undefined;
+  // Visiting another tab or scrolling through the list should not launch a
+  // burst of optional provider calls. Keep direct opens and retries immediate.
+  const scheduleUsage = () => {
+    clearTimeout(usageTimer);
+    if (!nearby.size || disposed || document.hidden || navigating()) return;
+    usageTimer = setTimeout(() => {
+      if (disposed || document.hidden || navigating() || !currentConnectionList()) return;
+      for (const element of nearby) {
+        const id = waiting.get(element);
+        usageObserver?.unobserve(element);
+        waiting.delete(element);
+        if (!id || !element.isConnected) continue;
         const row = connectionById().get(id);
         if (row && autoUsageIds().has(id)) refreshProviderUsageForConnection(row);
       }
+      nearby.clear();
+    }, AUTO_USAGE_SETTLE_MS);
+  };
+  const usageObserver = !props.embedded && typeof IntersectionObserver !== "undefined"
+    ? new IntersectionObserver((entries) => {
+      if (disposed) return;
+      for (const entry of entries) {
+        if (!waiting.has(entry.target)) continue;
+        if (entry.isIntersecting) nearby.add(entry.target);
+        else nearby.delete(entry.target);
+      }
+      scheduleUsage();
     }, { rootMargin: "80px 0px" })
     : undefined;
-  onCleanup(() => usageObserver?.disconnect());
+  if (!props.embedded && typeof document !== "undefined") {
+    createEffect(() => {
+      if (navigating()) clearTimeout(usageTimer);
+      else scheduleUsage();
+    });
+    document.addEventListener("visibilitychange", scheduleUsage);
+    onCleanup(() => {
+      clearTimeout(usageTimer);
+      usageObserver?.disconnect();
+      document.removeEventListener("visibilitychange", scheduleUsage);
+    });
+  }
   const watchUsage = (details: HTMLDetailsElement, id: string) => {
     if (props.embedded) return;
     createEffect(() => {
       const row = connectionById().get(id);
       if (!row || !autoUsageIds().has(id)) return;
-      if (!usageObserver || details.open) {
+      if (details.open) {
         refreshProviderUsageForConnection(row);
         return;
       }
       waiting.set(details, id);
-      usageObserver.observe(details);
+      if (usageObserver) usageObserver.observe(details);
+      else {
+        nearby.add(details);
+        scheduleUsage();
+      }
       onCleanup(() => {
-        usageObserver.unobserve(details);
+        usageObserver?.unobserve(details);
         waiting.delete(details);
+        nearby.delete(details);
       });
     });
   };
