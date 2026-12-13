@@ -416,6 +416,11 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                   </Button>
                 </div>
               </Show>
+              {/* Keep this live region above the grid. A hidden element after
+                  the last tile can anchor scrolling to the bottom on append. */}
+              <span class="sr-only" aria-live="polite" aria-atomic="true" role={openingName() ? "status" : undefined}>
+                <Show when={openingName()}>{(name) => t("apps.openingManagement", { name: name() })}</Show>
+              </span>
               <HomeAppGrid
                 apps={matches()} installations={installations()} labelId={titleId}
                 restoreId={restoreFocus()?.capsuleId}
@@ -425,9 +430,6 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                   app={{ ...app(), ...screens().get(app().id)?.detail }}
                   onNavigate={(event) => rememberHomeFocus(event, app().id)} />}
               />
-              <span class="sr-only" role="status">
-                <Show when={openingName()}>{(name) => t("apps.openingManagement", { name: name() })}</Show>
-              </span>
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
             </Show>
           </Match>
