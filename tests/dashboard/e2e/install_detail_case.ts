@@ -3772,7 +3772,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         });
         try {
           await page.goto(current, { waitUntil: "domcontentloaded" });
-          await expect(page.getByTestId("install-loading")).toBeVisible();
+          const status = page.getByTestId("install-starting-progress").getByRole("status");
+          await expect(status).toBeVisible();
+          await expect(status).toHaveText("Checking the saved app state");
+          await expect(page.getByTestId("install-start")).toHaveCount(0);
           await read.promise;
           if (destination !== "current attempt") {
             await page.evaluate((url) => {

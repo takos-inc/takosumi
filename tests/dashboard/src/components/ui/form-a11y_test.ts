@@ -93,7 +93,12 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(baseCss).toMatch(/\.skip-link\s*\{[^}]*color:\s*var\(--tg-accent-fg\);/u);
 
     // Enter/Escape that belongs to an IME conversion is left alone.
-    expect(installSheetSource.match(/event\.key === "Enter" && !isImeComposing\(event\)/gu)?.length).toBe(3);
+    // Settings, version, and app name share the same composition guard.
+    expect(installSheetSource).toMatch(/event\.key === "Enter" && !\(event\.currentTarget instanceof HTMLTextAreaElement\) &&\s*!composing && !isImeComposing\(event\)/u);
+    for (const handlers of ["events", "versionEvents", "nameEvents"]) {
+      expect(installSheetSource).toContain("const " + handlers + " = fieldEvents(");
+      expect(installSheetSource).toContain("{..." + handlers + "}");
+    }
     expect(installSheetSource).not.toMatch(/event\.key === "Enter"\)/u);
     expect(modalDialogSource).toContain("if (isImeComposing(event)) return;");
     expect(userMenuSource).toContain('e.key === "Escape" && !isImeComposing(e)');

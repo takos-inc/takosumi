@@ -175,7 +175,13 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     expect(storeBrowser).toContain('data-testid="tcs-in-development"');
     expect(storeBrowser).toContain('class="tcs-status-pill"');
     expect(storeBrowser).toContain("const disabled = () => isInDevelopment(listing);");
-    expect(storeBrowser).toContain("<Show when={!disabled()} fallback={");
+    // The development notice must win before either installed or new app
+    // actions. The mobile browser case also clicks through the real listing.
+    const actions = storeBrowser.slice(storeBrowser.indexOf("const installButtonWithoutActivity ="));
+    const development = actions.indexOf("<Match when={disabled()}>");
+    expect(development).toBeGreaterThanOrEqual(0);
+    expect(actions.indexOf("<Match when={installed().length > 0}>")).toBeGreaterThan(development);
+    expect(actions.indexOf("<Match when={verifiedComplete()}>")).toBeGreaterThan(development);
     expect(storeBrowser).toContain('s("openRepo", props.locale)');
     expect(storeBrowserCss).toContain(".tcs-status-pill");
     expect(installView).toContain("listingInDevelopment");
