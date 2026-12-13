@@ -75,7 +75,7 @@ function homeRows(page: { readonly apps: readonly AccessibleApp[]; readonly proj
     // Older servers have no applied fact. Their installing rows are drafts.
     if (entry.applied ?? entry.state !== "installing") {
       apps.push(fromSummary(entry));
-    } else if (page.projection === "home" && entry.applied === false && (entry.displayName || entry.iconUrl)) {
+    } else if (page.projection === "home" && entry.applied === false) {
       // A draft can decorate an independently verified receipt, never create
       // a tile, supply a launch link or enter installed-app search and counts.
       pending ??= new Map();
@@ -263,6 +263,11 @@ export function createHomeLibrary(initialQuery = "") {
       if (!face) continue;
       const name = face.displayName;
       return { label: (typeof name === "string" ? name : name?.[locale()])?.trim(), iconUrl: face.iconUrl };
+    }
+    // Never walk extra pages for a receipt. When the current inventory is
+    // incomplete, only the verified app itself can supply the missing face.
+    if ((extra() ? extra()?.nextCursor : first.nextCursor) && apps().length) {
+      return { laterPage: true as const, mayRead: !term() && !home.loading && !moreFailed() };
     }
   }
   const matches = createMemo(() => {

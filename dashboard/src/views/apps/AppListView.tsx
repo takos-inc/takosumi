@@ -13,6 +13,7 @@ import {
 import { useIsRouting, useLocation, useSearchParams } from "@solidjs/router";
 import { ExternalLink, Inbox, MoreVertical, Plus, Search, Settings2, Trash2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
+import { createInstallTiles } from "./HomeInstallTile.tsx";
 import HomeLauncherSkeleton from "./HomeLauncherSkeleton.tsx";
 import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
 import Page from "../account/components/auth/Page.tsx";
@@ -227,11 +228,10 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     }
     return rows;
   }, []);
+  const installTiles = createInstallTiles(trackedInstalls, installFace);
   const installations = createMemo(() => {
     const search = term();
-    const rows = trackedInstalls();
-    if (!search) return rows;
-    return rows.filter((item) => (installFace(item.capsuleId)?.label || item.label).toLowerCase().includes(search));
+    return search ? installTiles().filter((item) => item.label.toLowerCase().includes(search)) : installTiles();
   });
   const showSearch = createMemo((wasShown) => {
     if (term() || installations().length) return true;
@@ -366,7 +366,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                 </div>
               </Show>
               <HomeAppGrid
-                apps={matches()} installations={installations()} installFace={installFace} labelId={titleId}
+                apps={matches()} installations={installations()} labelId={titleId}
                 restoreId={restoreFocus()?.capsuleId}
                 onVisible={setVisible}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}

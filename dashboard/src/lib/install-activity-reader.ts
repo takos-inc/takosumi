@@ -45,7 +45,8 @@ export function followInstallActivity(
     // Repeated reads must not replace a Store button while it has focus.
     equals: (a, b) => a.length === b.length && a.every((item, index) => {
       const next = b[index]!;
-      return item.attemptId === next.attemptId && item.capsuleId === next.capsuleId &&
+      return item.attemptId === next.attemptId && item.workspaceId === next.workspaceId &&
+        item.capsuleId === next.capsuleId &&
         item.label === next.label && item.stage === next.stage && item.modulePath === next.modulePath &&
         item.source.url === next.source.url && item.source.path === next.source.path && item.source.ref === next.source.ref;
     }),
@@ -203,7 +204,7 @@ export function followInstallActivity(
         }
         if ((verifiedStage === "review" && !fresh) || verifiedStage === "failed") done.add(attemptId);
         resolved.set(attemptId, {
-          attemptId,
+          attemptId, workspaceId: plan.workspaceId,
           ...(plan.capsuleId ? { capsuleId: plan.capsuleId } : {}),
           source: { url: plan.source.url, path: plan.source.path, ref: plan.source.ref },
           ...(plan.installModulePath ?? plan.options.modulePath

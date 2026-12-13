@@ -6,6 +6,7 @@ import { hasInstallActivity, INSTALL_ACTIVITY_PREFIX } from "./install-activity-
 export type InstallActivityStage = "checking" | "preparing" | "review" | "installing" | "refreshing" | "failed";
 export interface VerifiedInstallActivity {
   readonly attemptId: string;
+  readonly workspaceId: string;
   readonly capsuleId?: string;
   readonly source: { readonly url: string; readonly path: string; readonly ref: string };
   readonly modulePath?: string;

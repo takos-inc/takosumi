@@ -382,6 +382,81 @@ export function registerStoreReturnCases(mode: string): void {
       expect(writes).toEqual([]);
     });
 
+    for (const sameWorkspace of [true, false]) test(sameWorkspace
+      ? "a receipt beyond the first Home page reads only its own appearance once"
+      : "a receipt rejects a later-page appearance from another workspace",
+    async ({ page }) => {
+      const start = Date.now();
+      await page.clock.install({ time: start - 60_000 });
+      await page.clock.pauseAt(start);
+      const id = "gip_000000000000000f";
+      await page.addInitScript(({ key, id }) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
+      }, { key: portableActivityKey(), id });
+      let reads = 0;
+      let polls = 0;
+      const details: string[] = [];
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.method());
+      });
+      const finding = Promise.withResolvers<void>();
+      await page.route("**/api/v1/apps**", async (route) => {
+        reads++;
+        if (new URL(route.request().url()).searchParams.get("q") === "morning") {
+          await finding.promise;
+          return route.fulfill({ json: { projection: "home", appliedQuery: "morning", apps: [{
+            capsuleId: "cap_notes", name: "Notes", role: "owner", state: "installing", applied: false,
+            displayName: { en: "Morning Notes", ja: "朝のノート" },
+          }] } });
+        }
+        return route.fulfill({ json: { projection: "home", nextCursor: "later", apps: Array.from({ length: 50 }, (_, i) => ({
+          capsuleId: "cap_" + i, name: "Example " + i, state: "installed", role: "owner", applied: true, screens: [],
+        })) } });
+      });
+      await page.route("**/api/v1/install-plans/*", (route) =>
+        route.fulfill({ json: installStatus(id, "Notes", ++polls === 1 ? "preparing" : "installing") }));
+      await page.route("**/api/v1/capsules/*/app", (route) => {
+        details.push(new URL(route.request().url()).pathname);
+        return route.fulfill({ json: { app: {
+          kind: "takosumi.capsule-app@v1", capsuleId: "cap_notes", viewerRole: "owner",
+          workspaceId: sameWorkspace ? "ws_alpha" : "ws_other", applied: false,
+          name: "Notes", displayName: { en: "Morning Notes", ja: "朝のノート" },
+          state: "installing", primaryAction: "none", problems: [], version: {}, progress: {}, uninstall: {},
+          screens: [{ interfaceId: "pending", url: "https://unready.example.test/" }],
+        } } });
+      });
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const receipt = page.getByTestId("home-install-activity").getByRole("link");
+      await expect(receipt).toBeVisible();
+      await expect.poll(() => details).toEqual(["/api/v1/capsules/cap_notes/app"]);
+      const name = sameWorkspace ? "Morning Notes" : "Notes";
+      await expect(receipt).toHaveAccessibleName(name + " · Preparing");
+      await page.clock.fastForward(8_100);
+      await expect(receipt).toHaveAccessibleName(name + " · Installing");
+      await expect(receipt).toHaveAttribute("href", "/new?installPlan=" + id);
+      expect(reads).toBe(1);
+      if (sameWorkspace) {
+        const search = page.locator('input[name="homeSearch"]');
+        try {
+          await search.fill("morning");
+          await page.clock.fastForward(300);
+          await expect.poll(() => reads).toBe(2);
+          await expect(receipt).toHaveAccessibleName("Morning Notes · Installing");
+        } finally { finding.resolve(); }
+        await expect(page.getByTestId("home-app")).toHaveCount(0);
+        await expect(receipt).toHaveAccessibleName("Morning Notes · Installing");
+        await search.press("Escape");
+        await expect(page.getByTestId("home-app").first()).toBeVisible();
+        await expect(receipt).toHaveAccessibleName("Morning Notes · Installing");
+      }
+      expect(details).toHaveLength(1);
+      expect(writes).toEqual([]);
+    });
+
     test("a first install stays searchable by its displayed name and never exposes other drafts", async ({ page }) => {
       const id = "gip_000000000000000e";
       await page.addInitScript(({ key, id }) => {

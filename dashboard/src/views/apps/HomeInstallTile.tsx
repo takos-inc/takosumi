@@ -1,21 +1,74 @@
-import { onCleanup, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createSignal, mapArray, on, onCleanup, Show, type Accessor, type JSX } from "solid-js";
+import { getCapsuleApp, safeInstalledAppIcon } from "../../lib/control-api.ts";
+import { currentSessionCheck } from "../account/lib/session.ts";
 import { installActivityLabel, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { locale } from "../../i18n/index.ts";
 import AppFace from "../../components/AppFace.tsx";
 import { listViewport, restoreListFocus } from "../../lib/list-return.ts";
 
-export interface InstallFace {
+interface InstallFace {
+  readonly laterPage?: boolean;
+  readonly mayRead?: boolean;
   readonly label?: string;
   readonly iconUrl?: string;
 }
 
+export type HomeInstallation = VerifiedInstallActivity & { readonly iconUrl?: string };
+
+/** Share one display value between search and the tile. Keep it only for
+ * the lifetime of the verified receipt, independent of the search filter. */
+export function createInstallTiles(
+  rows: Accessor<readonly VerifiedInstallActivity[]>,
+  faceFor: (capsuleId?: string) => InstallFace | undefined,
+): Accessor<readonly HomeInstallation[]> {
+  const tiles = mapArray(() => rows().map((item) => item.attemptId), (_, index) => {
+    const activity = () => rows()[index()]!;
+    const summary = createMemo(() => faceFor(activity()?.capsuleId));
+    const target = createMemo(() => {
+      const item = activity();
+      if (!item?.capsuleId || !item.workspaceId || item.stage === "refreshing" || item.stage === "checking") return;
+      return { capsuleId: item.capsuleId, workspaceId: item.workspaceId };
+    }, undefined, {
+      equals: (a, b) => a?.capsuleId === b?.capsuleId && a?.workspaceId === b?.workspaceId,
+    });
+    const [extra, setExtra] = createSignal<InstallFace>();
+    createEffect(on(target, (identity) => {
+      setExtra(undefined);
+      if (!identity) return;
+      // One read per receipt and target. A search changes the visible
+      // rows, but must not restart the request or retire an active receipt.
+      let request: AbortController | undefined;
+      onCleanup(() => request?.abort());
+      createEffect(() => {
+        if (request || !summary()?.mayRead) return;
+        const controller = new AbortController();
+        request = controller;
+        const sessionIsCurrent = currentSessionCheck();
+        const isCurrent = () => !controller.signal.aborted && sessionIsCurrent() && target() === identity;
+        void getCapsuleApp(identity.capsuleId, {
+          workspaceId: identity.workspaceId, signal: controller.signal, isCurrent,
+        }).then((app) => {
+          if (!isCurrent() || app.applied !== false || !app.viewerRole) return;
+          const name = app.displayName?.[locale()];
+          setExtra({ label: typeof name === "string" ? name.trim() : undefined, iconUrl: safeInstalledAppIcon(app.iconUrl) });
+        }).catch(() => { /* The verified receipt remains usable without the optional appearance. */ });
+      });
+    }));
+    return () => {
+      const item = activity();
+      const face = summary()?.laterPage ? extra() : summary();
+      return face ? { ...item, label: face.label || item.label, iconUrl: face.iconUrl } : item;
+    };
+  });
+  return createMemo(() => tiles().map((tile) => tile()));
+}
+
 /** A pending tile has one destination, the attempt the person submitted. */
 export default function HomeInstallTile(props: {
-  readonly activity: VerifiedInstallActivity;
-  readonly face?: InstallFace;
+  readonly activity: HomeInstallation;
   readonly position: JSX.CSSProperties;
 }) {
-  const name = () => props.face?.label || props.activity.label;
+  const name = () => props.activity.label;
   const stage = () => props.activity.stage;
   const needsReview = () => stage() === "review" || stage() === "failed";
   const shortStatus = () => {
@@ -59,7 +112,7 @@ export default function HomeInstallTile(props: {
         <span class="av-tile-face">
           <AppFace
             name={name()}
-            iconUrl={props.face?.iconUrl}
+            iconUrl={props.activity.iconUrl}
             class="av-tile-icon"
             imageFrameClass="av-tile-icon-image"
             imageClass="av-tile-image"
