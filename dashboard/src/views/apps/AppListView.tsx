@@ -433,6 +433,19 @@ function HomeAppTile(props: {
   let menuButton: HTMLButtonElement | undefined;
   let tileFace: HTMLSpanElement | undefined;
   let contextMenu: HTMLDivElement | undefined;
+  let manageAction: HTMLAnchorElement | undefined;
+  // A refresh can withdraw Open or Uninstall while the menu has focus.
+  // Restore the remaining action only when the menu itself is still open.
+  const optionalMenuAction = (item: HTMLAnchorElement) => {
+    onCleanup(() => {
+      if (item !== document.activeElement) return;
+      const menu = contextMenu;
+      queueMicrotask(() => {
+        if (menu?.isConnected && menu === contextMenu && document.activeElement === document.body)
+          manageAction?.focus({ preventScroll: true });
+      });
+    });
+  };
   let menuTrigger: "tile" | "button" = "tile";
   let longPressTimer: ReturnType<typeof setTimeout> | undefined;
   let pressOrigin: { readonly pointerId: number; readonly x: number; readonly y: number } | undefined;
@@ -694,6 +707,7 @@ function HomeAppTile(props: {
             <Show when={anchor()}>
               {(openAnchor) => (
                 <a
+                  ref={optionalMenuAction}
                   role="menuitem"
                   class="av-tile-context-action"
                   {...openAnchor()}
@@ -705,6 +719,7 @@ function HomeAppTile(props: {
               )}
             </Show>
             <a
+              ref={manageAction}
               role="menuitem"
               class="av-tile-context-action"
               href={pageHref()}
@@ -718,6 +733,7 @@ function HomeAppTile(props: {
             </a>
             <Show when={canUninstallFromMenu()}>
               <a
+                ref={optionalMenuAction}
                 role="menuitem"
                 class="av-tile-context-action av-tile-context-action-danger"
                 href={uninstallHref()}

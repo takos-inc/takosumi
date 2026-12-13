@@ -161,10 +161,12 @@ export function registerHomeSearchCases(mode: string): void {
       expect(writes).toEqual([]);
     });
 
-    for (const retained of [true, false]) test(retained
-      ? "a late Home search preserves the open menu and uses the refreshed app role"
-      : "a removed Home search result cannot leave an actionable menu behind",
-    async ({ page }) => {
+    for (const [description, update] of [
+      ["a late Home search preserves the open menu and uses the refreshed app role", "same"],
+      ["a removed Home action returns keyboard focus to the remaining menu", "remove-action"],
+      ["a removed Home search result cannot leave an actionable menu behind", "replace"],
+    ] as const) test(description, async ({ page }) => {
+      const retained = update !== "replace";
       const release = heldResponse();
       const pending = Promise.withResolvers<void>();
       const writes: string[] = [];
@@ -194,7 +196,12 @@ export function registerHomeSearchCases(mode: string): void {
         await tile.locator(".av-tile").focus();
         await page.keyboard.press("Shift+F10");
         await expect(settings).toBeFocused();
-        await expect(tile.getByRole("menuitem", { name: "Uninstall" })).toBeVisible();
+        const uninstall = tile.getByRole("menuitem", { name: "Uninstall" });
+        await expect(uninstall).toBeVisible();
+        if (update === "remove-action") {
+          await page.keyboard.press("End");
+          await expect(uninstall).toBeFocused();
+        }
       } finally {
         release.release();
       }
