@@ -140,7 +140,7 @@ async function fixture(options: {
   const runner = new InstallRunner();
   runner.planResourceChanges = options.changes === null ? undefined : options.changes ?? [];
   if (options.summary !== undefined) runner.summary = options.summary ?? undefined;
-  const controller = new OpenTofuController({
+  const createController = () => new OpenTofuController({
     store, appOwnership: ownership, vault: fakeProviderVault(), sourcesService, runner,
     artifactReferenceAllocator: new ObjectKeyArtifactReferenceAllocator(), now: () => Date.parse(TIME),
     newId, executionEvidenceAuthority: FIXTURE_EXECUTION_EVIDENCE_AUTHORITY,
@@ -153,13 +153,14 @@ async function fixture(options: {
       },
     } : {}),
   });
+  const controller = createController();
   const start = () => controller.createCapsulePlan(CAPSULE, {
     actor: OWNER, actorOwnershipEpoch: 3,
   }, {
     requireInitialState: true, sourceSnapshotId: "snap_install", planRunId: PLAN,
     initialInstall: { attemptId: ATTEMPT, ownerAccountId: OWNER, ownershipEpoch: 3, managementEpoch: 2 },
   });
-  return { store, ownership, controller, runner, start, close: async () => await pg?.close() };
+  return { store, ownership, controller, createController, runner, start, close: async () => await pg?.close() };
 }
 
 const guardedScenarios: ReadonlyArray<{
@@ -214,39 +215,39 @@ test("initial install backgrounds only an exact empty/no-op plan at rated zero",
 });
 
 for (const adapter of ["d1", "postgres"] as const) {
-test(`initial install rechecks owner epoch before using its reserved Apply (${adapter})`, async () => {
-  const { store, ownership, controller, runner, start, close } = await fixture({ changes: [] }, adapter);
-  const reached = Promise.withResolvers<string>();
-  const release = Promise.withResolvers<void>();
-  const transition = store.transitionRun.bind(store);
-  store.transitionRun = async (input) => {
-    const result = await transition(input);
-    if (result.won && input.kind === "plan" && input.run.id === PLAN && input.run.status === "succeeded") {
-      reached.resolve(input.run.id);
-      await release.promise;
+  test(`initial install rechecks owner epoch before using its reserved Apply (${adapter})`, async () => {
+    const { store, ownership, controller, runner, start, close } = await fixture({ changes: [] }, adapter);
+    const reached = Promise.withResolvers<string>();
+    const release = Promise.withResolvers<void>();
+    const transition = store.transitionRun.bind(store);
+    store.transitionRun = async (input) => {
+      const result = await transition(input);
+      if (result.won && input.kind === "plan" && input.run.id === PLAN && input.run.status === "succeeded") {
+        reached.resolve(input.run.id);
+        await release.promise;
+      }
+      return result;
+    };
+    let operation: Promise<unknown> | undefined;
+    try {
+      operation = start();
+      await reached.promise;
+      expect(await ownership.putOwnership({
+        capsuleId: CAPSULE, ownerAccountId: "user_new_owner", ownershipEpoch: 4,
+        managementState: "active", managementEpoch: 2, storageRoot: `apps/${CAPSULE}`,
+      }, 3)).toBe(true);
+      release.resolve();
+      await operation;
+      const saved = await store.getPlanRun(PLAN);
+      expect(saved?.appliedApplyRunId).toBeUndefined();
+      expect(saved?.pendingAutoApplyRunId).toBeUndefined();
+      expect(runner.applyCalls).toBe(0);
+    } finally {
+      release.resolve();
+      await operation?.catch(() => undefined);
+      await close();
     }
-    return result;
-  };
-  let operation: Promise<unknown> | undefined;
-  try {
-    operation = start();
-    await reached.promise;
-    expect(await ownership.putOwnership({
-      capsuleId: CAPSULE, ownerAccountId: "user_new_owner", ownershipEpoch: 4,
-      managementState: "active", managementEpoch: 2, storageRoot: `apps/${CAPSULE}`,
-    }, 3)).toBe(true);
-    release.resolve();
-    await operation;
-    const saved = await store.getPlanRun(PLAN);
-    expect(saved?.appliedApplyRunId).toBeUndefined();
-    expect(saved?.pendingAutoApplyRunId).toBeUndefined();
-    expect(runner.applyCalls).toBe(0);
-  } finally {
-    release.resolve();
-    await operation?.catch(() => undefined);
-    await close();
-  }
-});
+  });
 }
 
 for (const extra of ["sourceBuild", "lifecycleActions"] as const) {
@@ -293,14 +294,16 @@ for (const extra of ["sourceBuild", "lifecycleActions"] as const) {
 }
 
 for (const adapter of ["d1", "postgres"] as const) {
-  test(`initial install SQL admission rejects a competing manual Apply (${adapter})`, async () => {
-    const { store, controller, runner, start, close } = await fixture({ changes: [] }, adapter);
+  test(`initial install rejects a competing Apply and recovers one reservation across controllers (${adapter})`, async () => {
+    const { store, createController, runner, start, close } = await fixture({ changes: [] }, adapter);
     const reached = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const transition = store.transitionRun.bind(store);
+    let held = false;
     store.transitionRun = async (input) => {
       const result = await transition(input);
-      if (result.won && input.kind === "plan" && input.run.id === PLAN && input.run.status === "succeeded") {
+      if (!held && result.won && input.kind === "plan" && input.run.id === PLAN && input.run.status === "succeeded") {
+        held = true;
         reached.resolve();
         await release.promise;
       }
@@ -328,10 +331,20 @@ for (const adapter of ["d1", "postgres"] as const) {
         competing, authority!, capsuleApplyRunAdmissionFence(capsule!, plan!.capsuleExecutionAuthorityEpoch!),
       )).rejects.toBeInstanceOf(CapsuleApplyRunAdmissionConflictError);
       expect(runner.applyCalls).toBe(0);
-      release.resolve();
-      await operation;
+      // The transaction committed but its caller has not seen the reply.
+      // Another consumer must recover that exact reservation, even when
+      // the original consumer eventually resumes and delivery repeats.
+      const message = { action: "plan", workspaceId: "ws_install", runId: PLAN } as const;
+      await createController().dispatchQueuedRun(message);
       expect(runner.applyCalls).toBe(1);
       expect((await store.getPlanRun(PLAN))?.appliedApplyRunId).toBe(plan?.pendingAutoApplyRunId);
+      release.resolve();
+      await operation;
+      await createController().dispatchQueuedRun(message);
+      expect(runner.planCalls).toBe(1);
+      expect(runner.applyCalls).toBe(1);
+      expect((await store.getCapsule(CAPSULE))?.currentStateGeneration).toBe(1);
+      expect((await store.getPlanRun(PLAN))?.pendingAutoApplyRunId).toBeUndefined();
     } finally {
       release.resolve();
       await operation?.catch(() => undefined);
