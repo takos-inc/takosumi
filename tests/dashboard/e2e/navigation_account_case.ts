@@ -185,16 +185,21 @@ export function registerNavigationAccountCases(mode: string): void {
   test.describe("Navigation, connections and account", () => {
     test.skip(mode !== "portable", "controlled API fixture; not production evidence");
 
-    for (const [language, scenario] of [
+    for (const [language, scenario, account] of [
       ["ja", "shared"],
       ["en", "shared"],
+      ["ja", "shared", true],
+      ["en", "shared", true],
+      ["ja", "no access", true],
+      ["ja", "stock", true],
       ["ja", "stock"],
       ["ja", "no access"],
       ["ja", "unadvertised"],
       ["en", "retired view"],
       ["en", "signed out"],
     ] as const) {
-      test(`Account usage links only to advertised Hosted personal billing (${language}, ${scenario})`, async ({ page }) => {
+      test(`Account usage links only to advertised Hosted personal billing (${language}, ${scenario}${account ? ", Next" : ""})`, async ({ page }) => {
+        const advertisedPath = account ? "/api/v1/billing/account" : "/api/v1/billing";
         const fixture = await accountFixture(page);
         const holdWorkspaceRead = scenario === "retired view" || scenario === "signed out";
         await page.addInitScript(({ lang, hold }) => {
@@ -269,7 +274,7 @@ export function registerNavigationAccountCases(mode: string): void {
             kind: "takosumi.platform-extension-contributions@v1",
             contributions: [{
               id: "hosted-workspace-billing", slot: "workspace.billing",
-              href: scenario === "unadvertised" ? "/api/v1/billing/subscription" : "/api/v1/billing",
+              href: scenario === "unadvertised" ? "/api/v1/billing/subscription" : advertisedPath,
               presentation: "link", label: "使用量と課金", labels: { en: "Usage and billing", ja: "使用量と課金" },
               descriptions: { en: "Rates and invoices", ja: "料金明細を確認" },
             }],
@@ -284,12 +289,12 @@ export function registerNavigationAccountCases(mode: string): void {
         const label = language === "ja" ? "使用量と課金" : "Usage and billing";
         const link = page.getByRole("link", { name: label, exact: true });
         if (scenario === "shared") {
-          const href = `/api/v1/billing?workspaceId=ws_personal&lang=${language}`;
+          const href = `${advertisedPath}?workspaceId=ws_personal${account ? "" : `&lang=${language}`}`;
           await expect(link).toHaveAttribute("href", href);
           await expect(page.getByText(label, { exact: true })).toHaveCount(1);
           await expect(page.getByText(language === "ja" ? "料金明細を確認" : "Rates and invoices", { exact: true })).toBeVisible();
           expect(cursors).toEqual([null, "next_workspace_page"]);
-          await page.route("**/api/v1/billing?**", (route) => {
+          await page.route(`**${advertisedPath}?**`, (route) => {
             expect(route.request().method()).toBe("GET");
             return route.fulfill({
               contentType: "text/html",

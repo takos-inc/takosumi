@@ -51,6 +51,7 @@ import {
   platformContributionsForSlot,
   type PlatformContribution,
 } from "../../../lib/platform-contributions.ts";
+import { billingContributionHref, isHostedBillingLink } from "../../../lib/hosted-billing-link.ts";
 import { hasPlatformExtensionCapability } from "../../../lib/runtime-capabilities.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
 import { currentSessionCheck, readSession } from "../../account/lib/session.ts";
@@ -544,17 +545,14 @@ function platformContributionHref(
   workspaceId: string,
   embedded = false,
 ): string {
-  const query = new URLSearchParams({ workspaceId });
-  if (embedded) query.set("embed", "1");
-  if (!embedded && isHostedBillingLink(contribution) && isKnownSharedAuthRoutePresent()) {
-    query.set("lang", locale());
-  }
-  return `${contribution.href}?${query.toString()}`;
-}
-
-function isHostedBillingLink(contribution: PlatformContribution): boolean {
-  return contribution.id === "hosted-workspace-billing" &&
-    contribution.href === "/api/v1/billing" && contribution.presentation === "link";
+  return billingContributionHref(
+    contribution,
+    workspaceId,
+    embedded,
+    !embedded && isHostedBillingLink(contribution) && isKnownSharedAuthRoutePresent()
+      ? locale()
+      : undefined,
+  );
 }
 
 function isContributionResizeMessage(value: unknown): value is {

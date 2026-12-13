@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { billingContributionHref, isHostedBillingLink } from "../../../../../../dashboard/src/lib/hosted-billing-link.ts";
 import { en } from "../../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../../dashboard/src/i18n/ja.ts";
 
@@ -34,6 +35,39 @@ test("BillingTab is provider-neutral and keeps usage/showback visible", () => {
   expect(source).not.toContain("invoice");
   expect(source).not.toContain("hasCommercialBillingCapability");
   expect(source).toContain("props.workspaceId && current() && !commercialBillingEnabled()");
+  expect(source).toContain('<Show when={workspace()} keyed>');
+});
+
+test("Hosted Account links resolve both exact routes and only the legacy view receives lang", () => {
+  const legacy = {
+    id: "hosted-workspace-billing", slot: "workspace.billing",
+    href: "/api/v1/billing", presentation: "link", label: "使用量と課金",
+  } as const;
+  const account = { ...legacy, href: "/api/v1/billing/account" } as const;
+  expect(isHostedBillingLink(legacy)).toBe(true);
+  expect(isHostedBillingLink(account)).toBe(true);
+  for (const lang of ["ja", "en"]) {
+    expect(billingContributionHref(legacy, "ws:mine", false, lang))
+      .toBe(`/api/v1/billing?workspaceId=ws%3Amine&lang=${lang}`);
+    expect(billingContributionHref(account, "ws:mine", false, lang))
+      .toBe("/api/v1/billing/account?workspaceId=ws%3Amine");
+  }
+  for (const changed of [
+    { id: "another" }, { slot: "navigation" }, { presentation: "inline-frame" },
+    { href: "/api/v1/billing/account/" }, { href: "/api/v1/billing/account?workspaceId=other" },
+    { href: "/api/v1/billing/subscription" },
+  ] as const) expect(isHostedBillingLink({ ...account, ...changed })).toBe(false);
+});
+
+test("account Hosted billing fails closed without a canonical owned personal Workspace", () => {
+  expect(source).toContain(
+    'const hostedBillingEnabled = () => !props.workspaceId &&\n' +
+      '    isKnownSharedAuthRoutePresent() && billingContributions().some(isHostedBillingLink);',
+  );
+  expect(source).toContain("if (!session) return undefined;");
+  expect(source).toContain(
+    'workspace.type === "personal" && workspace.ownerUserId === session.subject && !workspace.archivedAt',
+  );
   expect(source).toContain('<Show when={workspace()} keyed>');
 });
 

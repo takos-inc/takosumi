@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { billingContributionHref } from "../../../dashboard/src/lib/hosted-billing-link.ts";
 import platformWorker, { type CloudflareWorkerEnv } from "../../../deploy/platform/worker.ts";
 import { handlePlatformBrowserBillingRequest } from "../../../deploy/platform/browser-billing.ts";
 import type { PlatformExtensionRoute } from "../../../deploy/platform/platform_extensions.ts";
@@ -1338,11 +1339,19 @@ test("Next checkout uses a dedicated opted-in Workspace route and the existing p
   const value = request(next + selected);
   expect((await fetch(value, f.env)).status).toBe(503);
   expect(f.seen.dashboard).toHaveLength(0);
+  const contribution = {
+    id: "hosted-workspace-billing", slot: "workspace.billing", href: next,
+    label: "使用量と課金", labels: { en: "Usage and billing", ja: "使用量と課金" }, presentation: "link",
+  } as const;
   f.env.TAKOSUMI_PLATFORM_EXTENSIONS = JSON.stringify([{
     ...f.route,
-    contributions: [{ id: "next-billing", slot: "workspace.billing", href: next, label: "Billing", presentation: "link" }],
+    contributions: [contribution],
   }]);
-  const get = await fetch(request(next + selected + "&orderId=order-1"), f.env);
+  const link = billingContributionHref(contribution, "ws_selected", false, "ja");
+  expect(link).toBe(next + selected);
+  expect((await fetch(request(link + "&lang=ja"), f.env)).status).toBe(400);
+  const get = await fetch(request(link), f.env);
+  expect((await fetch(request(link + "&orderId=order-1"), f.env)).status).toBe(200);
   expect(get.status).toBe(200);
   expect(f.seen.dashboard[0]!.session).toEqual({ authKind: "session", subject: "tsub_canonical" });
   expect(f.seen.dashboard[0]!.request.headers.get("cookie")).toBe(cookie);
@@ -1352,7 +1361,10 @@ test("Next checkout uses a dedicated opted-in Workspace route and the existing p
     }, body: new URLSearchParams(fields).toString() }), f.env);
   const quote = { maximumUsd: "10", paymentMethodId: "method-1", runtime: "1", key: "quote-next-0000001" };
   expect((await send("/quote", quote)).status).toBe(200);
-  expect(await f.seen.dashboard[1]!.request.text()).toBe(new URLSearchParams(quote).toString());
+  const quoted = f.seen.dashboard.filter(({ request }) =>
+    request.method === "POST" && new URL(request.url).pathname === next + "/quote");
+  expect(quoted).toHaveLength(1);
+  expect(await quoted[0]!.request.text()).toBe(new URLSearchParams(quote).toString());
   expect((await send("/quote", { ...quote, organization: "other" })).status).toBe(400);
   expect((await send("/approve", { order: "{}" }, "https://other.example")).status).toBe(403);
   expect((await send("/cancel", { service: "management", key: "cancel-next-0000001" })).status).toBe(200);
