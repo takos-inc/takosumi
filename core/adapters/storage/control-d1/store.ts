@@ -3482,7 +3482,9 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
         : undefined;
     const appGuard = run.capsuleId !== undefined
       ? d1AppApplyAdmissionGuardStmt(
-        this.#orm, run, appOwnershipPhysical, expectedCapsule?.requireReservedAutoApply,
+        this.#orm, run, appOwnershipPhysical,
+        expectedCapsule?.requireReservedAutoApply,
+        expectedCapsule?.requireReservedInitialInstall,
       )
       : undefined;
     const insert = this.#orm
@@ -13329,6 +13331,7 @@ function d1AppPlanAdmissionGuardStmt(
 function d1AppApplyAdmissionGuardStmt(
   orm: DrizzleD1Database<typeof schema>, run: ApplyRun, physical: boolean,
   requireReservedAutoApply?: true,
+  requireReservedInitialInstall?: true,
 ) {
   const capsule = schema.capsules;
   const plan = schema.runs;
@@ -13347,7 +13350,7 @@ function d1AppApplyAdmissionGuardStmt(
   ));
   const existing = orm.select({ one: sql`1` }).from(schema.runs)
     .where(eq(schema.runs.id, run.id));
-  const reserved = requireReservedAutoApply === true
+  const reservedAutoUpdate = requireReservedAutoApply === true
     ? orm.select({ one: sql`1` }).from(plan).where(and(
       eq(plan.id, run.planRunId),
       eq(plan.type, RUN_KIND_PLAN),
@@ -13362,9 +13365,43 @@ function d1AppApplyAdmissionGuardStmt(
       sql`json_type(${plan.runJson}, '$.appliedApplyRunId') IS NULL`,
     ))
     : undefined;
+  const reservedInitialInstall = requireReservedInitialInstall === true
+    ? orm.select({ one: sql`1` }).from(plan).where(and(
+      eq(plan.id, run.planRunId),
+      eq(plan.type, RUN_KIND_PLAN),
+      eq(plan.status, "succeeded"),
+      eq(plan.workspaceId, run.workspaceId),
+      eq(plan.capsuleId, run.capsuleId!),
+      sql`json_extract(${plan.runJson}, '$.operation') = 'create'`,
+      sql`json_extract(${plan.runJson}, '$.pendingAutoApplyRunId') = ${run.id}`,
+      sql`json_type(${plan.runJson}, '$.appliedApplyRunId') IS NULL`,
+      sql`json_extract(${plan.runJson}, '$.autoApplyRequested') IS NULL`,
+      sql`json_extract(${plan.runJson}, '$.initialInstall.attemptId') = 'gip_' || substr(${plan.runJson} ->> '$.id', 6)`,
+      sql`json_extract(${plan.runJson}, '$.capsuleId') = 'cap_' || substr(json_extract(${plan.runJson}, '$.initialInstall.attemptId'), 5)`,
+      sql`json_extract(${plan.runJson}, '$.initialInstall.ownerAccountId') = ${run.createdBy}`,
+      sql`json_extract(${plan.runJson}, '$.createdBy') = ${run.createdBy}`,
+      sql`json_extract(${plan.runJson}, '$.initialInstall.ownershipEpoch') = json_extract(${plan.runJson}, '$.ownershipEpoch')`,
+      sql`json_extract(${plan.runJson}, '$.initialInstall.managementEpoch') = json_extract(${plan.runJson}, '$.appManagementEpoch')`,
+      sql`json_type(${plan.runJson}, '$.capsuleCurrentStateVersionId') = 'null'`,
+      sql`json_extract(${plan.runJson}, '$.baseStateGeneration') = 0`,
+      sql`json_type(${plan.runJson}, '$.sourceSnapshotId') = 'text'`,
+    ))
+    : undefined;
+  const conflictingInitialInstallReservation = requireReservedInitialInstall === true
+    ? undefined
+    : orm.select({ one: sql`1` }).from(plan).where(and(
+      eq(plan.id, run.planRunId),
+      eq(plan.type, RUN_KIND_PLAN),
+      eq(plan.workspaceId, run.workspaceId),
+      eq(plan.capsuleId, run.capsuleId!),
+      sql`json_type(${plan.runJson}, '$.initialInstall') = 'object'`,
+      sql`json_type(${plan.runJson}, '$.pendingAutoApplyRunId') = 'text'`,
+    ));
+  const reserved = reservedAutoUpdate ?? reservedInitialInstall;
   return orm.insert(legacyCapsuleGuardTable).select(orm.select(d1InvalidCapsuleGuardRow(run.capsuleId!))
     .from(sql`(select 1) as app_apply_guard_source`)
-    .where(and(or(notExists(current), reserved && notExists(reserved)), notExists(existing))));
+    .where(and(or(notExists(current), reserved && notExists(reserved),
+      conflictingInitialInstallReservation && exists(conflictingInitialInstallReservation)), notExists(existing))));
 }
 
 function d1AppClaimAdmissionWhere(

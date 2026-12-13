@@ -17,11 +17,13 @@ import {
 import { WorkspacesService } from "../../../../core/domains/workspaces/mod.ts";
 import { stableJsonDigest } from "../../../../core/adapters/source/digest.ts";
 import { GIT_INSTALL_PLAN_RECONCILE_LEASE_MS, InMemoryGitInstallPlanStore } from "../../../../core/domains/install-plans/store.ts";
+import { deterministicInitialCapsuleId } from "../../../../core/domains/install-plans/source-reservation.ts";
 import type { CapsuleCompatibilityReport } from "../../../../contract/capsules.ts";
 import type {
   ProviderBindingSet,
   ProviderConnection,
 } from "../../../../contract/connections.ts";
+import type { ApplyRun } from "../../../../contract/internal-deploy-control-api.ts";
 import type { Run } from "../../../../contract/runs.ts";
 import type {
   RepositoryModuleRootProviderRequirement,
@@ -2162,6 +2164,76 @@ function attemptFixture(
     providerConnections: [providerConnection(CLOUDFLARE, "conn_cloudflare01")],
     ...options,
   });
+}
+
+function installBackgroundOwnerAuthority(
+  fixture: ReturnType<typeof installFixture>,
+  planId: string,
+): string {
+  const capsuleId = deterministicInitialCapsuleId(planId);
+  const ownership = {
+    capsuleId,
+    ownerAccountId: WORKSPACE.ownerUserId,
+    ownershipEpoch: 0,
+    managementState: "active" as const,
+    managementEpoch: 0,
+    storageRoot: `apps/${capsuleId}`,
+  };
+  Object.assign(fixture.operations, {
+    appOwnership: {
+      getOwnership: async (id: string) => id === capsuleId ? ownership : undefined,
+      readOwnershipFence: async (id: string) => ({
+        schemaAvailable: true,
+        ...(id === capsuleId ? { ownership } : {}),
+      }),
+      listMembers: async () => ({ ownerAccountId: WORKSPACE.ownerUserId, ownershipEpoch: 0, members: [] }),
+    },
+    appAccess: {
+      resolveAppAccess: async (accountId: string, id: string) =>
+        id === capsuleId && accountId === WORKSPACE.ownerUserId
+          ? { capsuleId, role: "owner" as const, ownerAccountId: WORKSPACE.ownerUserId, ownershipEpoch: 0 }
+          : undefined,
+      listAccessibleApps: async () => ({ apps: [] }),
+    },
+    listCapsuleRunsPage: async (id: string, query: { readonly planRunId?: string; readonly types?: readonly string[] }) => ({
+      runs: [...fixture.runs.values()].filter((run) =>
+        run.capsuleId === id &&
+        (query.types === undefined || query.types.includes(run.type)) &&
+        (query.planRunId === undefined || run.planRunId === query.planRunId)
+      ),
+    }),
+    getApplyRun: async (id: string) => {
+      const applyRun = fixture.applyRuns.get(id);
+      if (!applyRun) throw new OpenTofuControllerError("not_found", "missing apply receipt");
+      return { applyRun };
+    },
+  });
+  Object.assign(fixture.operations.capsules, {
+    getCapsuleExecutionAuthorityEpoch: async (id: string) => id === capsuleId ? 1 : 0,
+  });
+  return capsuleId;
+}
+
+function backgroundApplyReceipt(
+  input: {
+    readonly id: string;
+    readonly planRunId: string;
+    readonly capsuleId: string;
+    readonly status: Run["status"];
+  },
+): ApplyRun {
+  return {
+    ...input,
+    workspaceId: WORKSPACE.id,
+    operation: "create",
+    runnerProfileId: "opentofu-default",
+    expected: {} as ApplyRun["expected"],
+    stateBackend: {} as ApplyRun["stateBackend"],
+    stateLock: {} as ApplyRun["stateLock"],
+    auditEvents: [],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  } as ApplyRun;
 }
 
 async function startAttempt(
@@ -4388,6 +4460,299 @@ test("installing the same Git address creates a distinct Source per app", async 
   });
 });
 
+test("background Install requires a fresh owner session opt-in and keeps older answers review-only", async () => {
+  const fixture = attemptFixture();
+  const planId = await startAttempt(fixture);
+  const paused = await reconcileUntilIdle(fixture, planId);
+  expect(paused.installPlan).toMatchObject({ phase: "awaiting_input", awaitingInput: "inputs" });
+  installBackgroundOwnerAuthority(fixture, planId);
+
+  const staleOptIn = await fixture.request(
+    `/api/v1/install-plans/${planId}`,
+    "PATCH",
+    { expectedGeneration: paused.installPlan.generation, continue: true, installWhenReady: true, variables: { region: "eu" } },
+  );
+  expect(staleOptIn.status).toBe(403);
+  expect(fixture.counts.plan).toBe(0);
+
+  const revokedFixture = attemptFixture();
+  const revokedPlanId = await startAttempt(revokedFixture);
+  const revokedPaused = await reconcileUntilIdle(revokedFixture, revokedPlanId);
+  installBackgroundOwnerAuthority(revokedFixture, revokedPlanId);
+  let deniedReauthorizationChecks = 0;
+  const deniedSession = await revokedFixture.requestAsSession(
+    `/api/v1/install-plans/${revokedPlanId}`,
+    "PATCH",
+    {
+      expectedGeneration: revokedPaused.installPlan.generation,
+      providerBindings: [{ provider: CLOUDFLARE, moduleLocalName: "cloudflare", connectionId: "conn_cloudflare01" }],
+      continue: true,
+      installWhenReady: true,
+      variables: { region: "eu" },
+    },
+    WORKSPACE.ownerUserId,
+    async () => { deniedReauthorizationChecks += 1; return "denied"; },
+  );
+  expect(deniedSession.status).toBe(200);
+  expect((await deniedSession.json()).installPlan).toMatchObject({
+    phase: "failed",
+    diagnostic: { code: "install_authority_changed" },
+  });
+  expect(deniedReauthorizationChecks).toBeGreaterThan(0);
+  expect(revokedFixture.counts.plan).toBe(0);
+  expect(revokedFixture.applyCalls).toBe(0);
+
+  const oldInput = await fixture.requestAsSession(
+    `/api/v1/install-plans/${planId}`,
+    "PATCH",
+    {
+      expectedGeneration: paused.installPlan.generation,
+      providerBindings: [{ provider: CLOUDFLARE, moduleLocalName: "cloudflare", connectionId: "conn_cloudflare01" }],
+      continue: true,
+      variables: { region: "eu" },
+    },
+    WORKSPACE.ownerUserId,
+  );
+  expect(oldInput.status).toBe(200);
+  expect((await oldInput.json()).installPlan.phase).toBe("planning");
+  expect(fixture.counts.plan).toBe(0);
+
+  const read = await fixture.requestAsSession(`/api/v1/install-plans/${planId}`, "GET");
+  expect(read.status).toBe(200);
+  expect((await read.json()).canInstallInBackground).toBeUndefined();
+  expect(fixture.counts.plan).toBe(0);
+});
+
+test("a current owner click hands one exact initial Run to background Install and reads exact Apply progress", async () => {
+  const fixture = attemptFixture();
+  const planId = await startAttempt(fixture);
+  const paused = await reconcileUntilIdle(fixture, planId);
+  const capsuleId = installBackgroundOwnerAuthority(fixture, planId);
+  let reauthorizationChecks = 0;
+  const gate = async () => { reauthorizationChecks += 1; return "current" as const; };
+  const sessionRequest = (
+    method: string,
+    body?: unknown,
+    reauthorize = gate,
+  ) => fixture.requestAsSession(
+    `/api/v1/install-plans/${planId}`,
+    method,
+    body,
+    WORKSPACE.ownerUserId,
+    reauthorize,
+  );
+
+  const mutationsBeforeEligibilityRead = fixture.mutationCount();
+  const eligible = await sessionRequest("GET");
+  expect(eligible.status).toBe(200);
+  expect((await eligible.json()).canInstallInBackground).toBe(true);
+  expect(fixture.mutationCount()).toBe(mutationsBeforeEligibilityRead);
+
+  const body = {
+    expectedGeneration: paused.installPlan.generation,
+    providerBindings: [{ provider: CLOUDFLARE, moduleLocalName: "cloudflare", connectionId: "conn_cloudflare01" }],
+    continue: true,
+    installWhenReady: true,
+    variables: { region: "eu" },
+  };
+  const accepted = await sessionRequest("PATCH", body);
+  expect(accepted.status).toBe(200);
+  const acceptedPayload = await accepted.json();
+  expect(acceptedPayload.installPlan.phase).toBe("reviewable");
+  expect(acceptedPayload.backgroundInstall).toEqual({ stage: "preparing" });
+  expect(fixture.counts.plan).toBe(1);
+  const stored = await fixture.planStore.get(planId);
+  expect(stored).toBeDefined();
+  expect(stored?.options.providerBindings).toEqual(body.providerBindings);
+  expect(fixture.backgroundPlanOptions).toMatchObject({
+    sourceSnapshotId: stored?.sourceSnapshotId,
+    planRunId: acceptedPayload.installPlan.planRunId,
+    expectedWorkspaceManagementAuthority: stored?.workspaceManagementAuthority,
+    actor: WORKSPACE.ownerUserId,
+    actorOwnershipEpoch: 0,
+    requireInitialState: true,
+    expectedCapsulePlanAuthority: {
+      installConfigId: expect.any(String),
+      executionAuthorityEpoch: 1,
+      currentStateGeneration: 0,
+    },
+    initialInstall: {
+      attemptId: planId,
+      ownerAccountId: WORKSPACE.ownerUserId,
+      ownershipEpoch: 0,
+      managementEpoch: 0,
+    },
+  });
+  expect(fixture.approvalCalls).toBe(0);
+  expect(fixture.applyCalls).toBe(0);
+  expect(reauthorizationChecks).toBeGreaterThan(0);
+
+  const mainRunId = acceptedPayload.installPlan.planRunId as string;
+  const mutationsBeforePreparingRead = fixture.mutationCount();
+  const preparing = await sessionRequest("GET");
+  expect(preparing.status).toBe(200);
+  expect((await preparing.json()).backgroundInstall).toEqual({ stage: "preparing" });
+  expect(fixture.mutationCount()).toBe(mutationsBeforePreparingRead);
+  expect(fixture.counts.plan).toBe(1);
+
+  fixture.setRun({ ...fixture.runs.get(mainRunId)!, status: "waiting_approval", backgroundInstall: "settled" });
+  const review = await sessionRequest("GET");
+  expect((await review.json()).backgroundInstall).toEqual({ stage: "review" });
+
+  // A separate, explicit approval advances the original plan before Apply.
+  fixture.setRun({ ...fixture.runs.get(mainRunId)!, status: "succeeded" });
+  const applyRunId = "apply_background_first_001";
+  fixture.setRun({
+    id: applyRunId,
+    workspaceId: WORKSPACE.id,
+    capsuleId,
+    environment: "production",
+    type: "apply",
+    status: "queued",
+    planRunId: mainRunId,
+    createdBy: WORKSPACE.ownerUserId,
+    createdAt: new Date().toISOString(),
+  } as Run);
+  fixture.setApplyRun(backgroundApplyReceipt({
+    id: applyRunId,
+    planRunId: mainRunId,
+    capsuleId,
+    status: "queued",
+  }));
+  const queuedApply = await sessionRequest("GET");
+  expect((await queuedApply.json()).backgroundInstall).toEqual({ stage: "installing", applyRunId });
+  fixture.setRun({ ...fixture.runs.get(applyRunId)!, status: "running" });
+  fixture.setApplyRun({ ...fixture.applyRuns.get(applyRunId)!, status: "running" });
+  const runningApply = await sessionRequest("GET");
+  expect((await runningApply.json()).backgroundInstall).toEqual({ stage: "installing", applyRunId });
+
+  fixture.finishApply(capsuleId, applyRunId);
+  const complete = await sessionRequest("GET");
+  expect((await complete.json()).backgroundInstall).toEqual({ stage: "complete", applyRunId });
+  expect(fixture.counts.plan).toBe(1);
+  expect(fixture.approvalCalls).toBe(0);
+  expect(fixture.applyCalls).toBe(0);
+
+  const nextGenerationApplyId = "apply_background_next_001";
+  fixture.setRun({
+    id: nextGenerationApplyId,
+    workspaceId: WORKSPACE.id,
+    capsuleId,
+    environment: "production",
+    type: "apply",
+    status: "queued",
+    planRunId: "plan_next_generation_001",
+    createdBy: WORKSPACE.ownerUserId,
+    createdAt: new Date().toISOString(),
+  } as Run);
+  fixture.setApplyRun(backgroundApplyReceipt({
+    id: nextGenerationApplyId,
+    planRunId: "plan_next_generation_001",
+    capsuleId,
+    status: "queued",
+  }));
+  fixture.finishApply(capsuleId, nextGenerationApplyId);
+  const afterNextGeneration = await sessionRequest("GET");
+  expect((await afterNextGeneration.json()).backgroundInstall).toEqual({ stage: "complete", applyRunId });
+});
+
+test("background Install rejects duplicate PATCH and a foreign Apply receipt", async () => {
+  const fixture = attemptFixture();
+  const planId = await startAttempt(fixture);
+  const paused = await reconcileUntilIdle(fixture, planId);
+  const capsuleId = installBackgroundOwnerAuthority(fixture, planId);
+  const gate = async () => "current" as const;
+  const clickBody = {
+    expectedGeneration: paused.installPlan.generation,
+    continue: true,
+    installWhenReady: true,
+    variables: { region: "eu" },
+  };
+  const accepted = await fixture.requestAsSession(
+    `/api/v1/install-plans/${planId}`,
+    "PATCH",
+    clickBody,
+    WORKSPACE.ownerUserId,
+    gate,
+  );
+  expect(accepted.status).toBe(200);
+  const payload = await accepted.json();
+  expect(fixture.counts.plan).toBe(1);
+
+  const duplicate = await fixture.requestAsSession(
+    `/api/v1/install-plans/${planId}`,
+    "PATCH",
+    clickBody,
+    WORKSPACE.ownerUserId,
+    gate,
+  );
+  expect(duplicate.status).toBe(409);
+  expect(fixture.counts.plan).toBe(1);
+
+  const mainRunId = payload.installPlan.planRunId as string;
+  fixture.setRun({ ...fixture.runs.get(mainRunId)!, status: "succeeded", backgroundInstall: "settled" });
+  fixture.setRun({
+    id: "apply_foreign_0001",
+    workspaceId: WORKSPACE.id,
+    capsuleId,
+    environment: "production",
+    type: "apply",
+    status: "queued",
+    planRunId: "plan_unrelated_0001",
+    createdBy: WORKSPACE.ownerUserId,
+    createdAt: new Date().toISOString(),
+  } as Run);
+  Object.assign(fixture.operations, {
+    listCapsuleRunsPage: async () => ({
+      runs: [fixture.runs.get("apply_foreign_0001")!],
+    }),
+  });
+  const read = await fixture.requestAsSession(
+    `/api/v1/install-plans/${planId}`,
+    "GET",
+    undefined,
+    WORKSPACE.ownerUserId,
+    gate,
+  );
+  expect(read.status).toBe(500);
+  expect(fixture.counts.plan).toBe(1);
+  expect(fixture.applyCalls).toBe(0);
+
+  const exactApplyId = "apply_receipt_mismatch_001";
+  fixture.setRun({
+    id: exactApplyId,
+    workspaceId: WORKSPACE.id,
+    capsuleId,
+    environment: "production",
+    type: "apply",
+    status: "succeeded",
+    planRunId: mainRunId,
+    createdBy: WORKSPACE.ownerUserId,
+    createdAt: new Date().toISOString(),
+  } as Run);
+  const exactApplyReceipt = backgroundApplyReceipt({
+    id: exactApplyId,
+    planRunId: mainRunId,
+    capsuleId,
+    status: "succeeded",
+  });
+  fixture.setApplyRun(exactApplyReceipt);
+  fixture.finishApply(capsuleId, exactApplyId);
+  fixture.setApplyRun({ ...fixture.applyRuns.get(exactApplyId)!, planRunId: "plan_unrelated_0001" });
+  Object.assign(fixture.operations, {
+    listCapsuleRunsPage: async () => ({ runs: [fixture.runs.get(exactApplyId)!] }),
+  });
+  const mismatchedReceipt = await fixture.requestAsSession(
+    `/api/v1/install-plans/${planId}`,
+    "GET",
+    undefined,
+    WORKSPACE.ownerUserId,
+    gate,
+  );
+  expect(mismatchedReceipt.status).toBe(500);
+  expect(fixture.applyCalls).toBe(0);
+});
+
 test("reads never settle an expired or epoch-changed attempt; only the creator's write discards it", async () => {
   const fixture = attemptFixture();
   const planId = await startAttempt(fixture, attemptBody({ capsuleName: "example" }));
@@ -5174,6 +5539,18 @@ function installFixture(
   let interfaceLinkEnsureCalls = 0;
   let beforeInterfaceLinkWrite: (() => Promise<void>) | undefined;
   const runs = new Map<string, Run>();
+  const applyRuns = new Map<string, ApplyRun>();
+  const stateVersions = new Map<string, {
+    readonly id: string;
+    readonly workspaceId: string;
+    readonly capsuleId: string;
+    readonly environment: string;
+    readonly generation: number;
+    readonly stateRef: string;
+    readonly digest: string;
+    readonly createdByRunId: string;
+    readonly createdAt: string;
+  }>();
   const compatibilityReports = new Map<string, CapsuleCompatibilityReport>();
   const providerBindingSets = new Map<string, ProviderBindingSet>();
   const capsuleAuthorityEpochs = new Map<string, number>();
@@ -5195,6 +5572,7 @@ function installFixture(
   let installConfigMutationCount = 0;
   let approvalCalls = 0;
   let applyCalls = 0;
+  let backgroundPlanOptions: Record<string, unknown> | undefined;
   let retryablePlanErrorPending = options.retryablePlanErrorOnce === true;
   let preparationPausePending = options.pausePreparation === true;
   let raceAfterClaimBeforeSourceSyncPending =
@@ -5880,11 +6258,7 @@ function installFixture(
     },
     createCapsulePlan: async (
       capsuleId: string,
-      input: {
-        readonly sourceSnapshotId?: string;
-        readonly planRunId?: string;
-        readonly actor?: string;
-      },
+      input: NonNullable<Parameters<ControlPlaneOperations["createCapsulePlan"]>[1]>,
     ) => {
       if (retryablePlanErrorPending) {
         retryablePlanErrorPending = false;
@@ -5902,12 +6276,14 @@ function installFixture(
         environment: "production",
         type: "plan",
         status: options.planFailureCode === undefined ? "waiting_approval" : "failed",
+        ...(input.initialInstall ? { backgroundInstall: "pending" as const } : {}),
         ...(options.planFailureCode ? { errorCode: options.planFailureCode } : {}),
         sourceSnapshotId: input.sourceSnapshotId,
         createdBy: input.actor!,
         createdAt: new Date().toISOString(),
         finishedAt: new Date().toISOString(),
       };
+      if (input.initialInstall) backgroundPlanOptions = input as unknown as Record<string, unknown>;
       runs.set(run.id, run);
       lose("plan");
       return { planRun: run as never };
@@ -6030,6 +6406,9 @@ function installFixture(
     },
     get applyCalls() {
       return applyCalls;
+    },
+    get backgroundPlanOptions() {
+      return backgroundPlanOptions;
     },
     seedPreflight(input: {
       readonly variableDeclarations: NonNullable<
@@ -6185,6 +6564,52 @@ function installFixture(
       request(`/api/v1/install-plans/${planId}/reconcile`, "POST"),
     request,
     requestRaw,
+    requestAsSession,
+    runs,
+    applyRuns,
+    setRun(run: Run) { runs.set(run.id, run); },
+    setApplyRun(run: ApplyRun) { applyRuns.set(run.id, run); },
+    finishApply(capsuleId: string, applyRunId: string) {
+      const current = capsules.findIndex((candidate) => candidate.id === capsuleId);
+      if (current < 0) throw new Error("background install Capsule missing");
+      const generation = (capsules[current]!.currentStateGeneration ?? 0) + 1;
+      const stateVersionId = `sv_background_install_${generation}`;
+      capsules[current] = {
+        ...capsules[current]!,
+        currentStateGeneration: generation,
+        currentStateVersionId: stateVersionId,
+        status: "active",
+      };
+      const apply = runs.get(applyRunId);
+      if (!apply) throw new Error("background Apply missing");
+      runs.set(applyRunId, { ...apply, status: "succeeded" });
+      const applyReceipt = applyRuns.get(applyRunId);
+      if (!applyReceipt) throw new Error("background Apply receipt missing");
+      applyRuns.set(applyRunId, { ...applyReceipt, status: "succeeded", stateVersionId });
+      stateVersions.set(stateVersionId, {
+        id: stateVersionId,
+        workspaceId: WORKSPACE.id,
+        capsuleId,
+        environment: "production",
+        generation,
+        stateRef: `state/${capsuleId}/${generation}`,
+        digest: `sha256:${"a".repeat(64)}`,
+        createdByRunId: applyRunId,
+        createdAt: new Date().toISOString(),
+      });
+      Object.assign(operations, {
+        getApplyRun: async (id: string) => {
+          const receipt = applyRuns.get(id);
+          if (!receipt) throw new OpenTofuControllerError("not_found", "missing apply receipt");
+          return { applyRun: receipt };
+        },
+        getStateVersion: async (id: string) => {
+          const stateVersion = stateVersions.get(id);
+          if (!stateVersion) throw new OpenTofuControllerError("not_found", "missing state version");
+          return { stateVersion };
+        },
+      });
+    },
   };
 
   async function request(
@@ -6220,6 +6645,33 @@ function installFixture(
       operations,
       subject,
       ...(workspaceId === undefined ? {} : { workspaceId }),
+    });
+    if (!response) throw new Error("control route did not dispatch");
+    return response;
+  }
+
+  async function requestAsSession(
+    path: string,
+    method = "GET",
+    body?: unknown,
+    subject = WORKSPACE.ownerUserId,
+    reauthorizeBearer?: () => Promise<"current" | "denied" | "signed_out">,
+  ): Promise<Response> {
+    // Trusted composition seam: the test supplies already-authenticated
+    // session context, never an HTTP bearer or fabricated account credential.
+    const url = new URL(`https://app.example.test${path}`);
+    const response = await handleAuthenticatedControlRoute({
+      request: new Request(url, {
+        method,
+        headers: body === undefined ? {} : { "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+      url,
+      store: accountsStore,
+      operations,
+      subject,
+      credential: "session",
+      ...(reauthorizeBearer ? { reauthorizeBearer } : {}),
     });
     if (!response) throw new Error("control route did not dispatch");
     return response;

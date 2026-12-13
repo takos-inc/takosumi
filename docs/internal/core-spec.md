@@ -128,6 +128,23 @@ Store display names and Git repository labels are presentation only, and do not
 supply a technical name. An explicit technical name still uses the regular
 uniqueness check before creation.
 
+A first install can carry one private continuation from the creator's explicit
+browser confirmation. The coordinator rechecks the session and new app's owner
+before submitting the deterministic initial Plan. The Run service binds that
+attempt, Capsule, SourceSnapshot and generation zero to the owner and management
+epochs. It can reserve one Apply identity in the ordinary Plan transition.
+Re-delivery reuses that identity. Apply admission checks the same reservation
+and the current authority under the store's normal concurrency controls.
+A pending reservation excludes competing manual Apply requests.
+
+This requires an unblocked zero estimate, passed policy, no required approval
+and an explicit empty or entirely no-op change list without imports. The
+digest-verified inputs must lack builds, lifecycle commands, runtime grants,
+private files, prior state, state adoption and Interface binding grants.
+Publishing the app's screen without bindings is allowed. Unproven eligibility
+leaves the ordinary review path available. Updates, restore and destruction
+have their own controls and cannot inherit this one-install decision.
+
 New Git installs allocate a dedicated Source with a deterministic install-plan-derived id,
 an immutable `ownerCapsuleId`, and private `createdByInstallPlanId` provenance in existing JSON.
 Initial Capsule authority claims or verifies the Source in the same store commit; another

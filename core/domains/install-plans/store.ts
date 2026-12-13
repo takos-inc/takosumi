@@ -114,6 +114,8 @@ export interface StoredGitInstallPlan extends GitInstallPlan {
   readonly autoSelectedProviderBindings?: readonly GitInstallPlanProviderBindingRequest[];
   /** Implicit choices frozen at confirmation, including `later` with no provider. */
   readonly autoSelectedInterfaceKeys?: readonly string[];
+  /** The specific first Plan acknowledged the handoff. Never permission to create or apply a Run. */
+  readonly backgroundPlanAccepted?: true;
   /** Private attempt facts; projected only through `userAction`. */
   readonly attemptFacts?: GitInstallAttemptFacts;
   /** Private create-only configuration retained until atomic initial creation. */
@@ -892,6 +894,7 @@ export function publicGitInstallPlan(plan: StoredGitInstallPlan): GitInstallPlan
     sourceCreatedByAttempt: _sourceCreatedByAttempt,
     autoSelectedProviderBindings: _autoSelectedProviderBindings,
     autoSelectedInterfaceKeys,
+    backgroundPlanAccepted: _backgroundPlanAccepted,
     attemptFacts: _attemptFacts,
     ...publicPlan
   } = plan as StoredGitInstallPlan & { readonly sourceCreatedByAttempt?: boolean };

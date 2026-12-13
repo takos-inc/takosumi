@@ -11,6 +11,7 @@ import type {
 } from "../../../core/domains/capsules/mod.ts";
 import type {
   ApplyExpectedGuard,
+  InitialInstallContinuation,
   ApplyRunResponse,
   ConnectionOAuthStartResponse,
   ConnectionResponse,
@@ -745,6 +746,9 @@ export interface ControlPlaneOperations {
     options?: {
       readonly compatibilityReportId?: string;
       readonly requireInitialState?: true;
+      /** Validated only on an explicitly requested, owner-bound initial install. */
+      readonly initialInstall?: InitialInstallContinuation;
+      readonly actorOwnershipEpoch?: number;
       readonly runnerProfileId?: string;
       /** Server-only exact SourceSnapshot pin used by the install coordinator. */
       readonly sourceSnapshotId?: string;
@@ -816,6 +820,8 @@ export interface ControlPlaneOperations {
    * the reviewed plan fields the apply guard is built from.
    */
   getPlanRun(id: string): Promise<PlanRunResponse>;
+  /** Exact committed StateVersion of a first Apply, even after later updates. */
+  getApplyRun?(id: string): Promise<ApplyRunResponse>;
   /**
    * Applies a reviewed PlanRun (§31 GUI deploy). The controller revalidates
    * every apply precondition (plan succeeded / policy passed / immutable plan

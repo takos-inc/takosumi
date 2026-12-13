@@ -849,6 +849,8 @@ export interface CapsuleApplyRunAdmissionFence {
   readonly requireAutoUpdate?: true;
   /** New automatic admissions must still own the pending Plan reservation. */
   readonly requireReservedAutoApply?: true;
+  /** A confirmed first install must still own its pending Plan reservation. */
+  readonly requireReservedInitialInstall?: true;
   /** Exact live request authorizing a finalizer-created destroy Plan. */
   readonly uninstall?: {
     readonly id: string;
@@ -899,7 +901,11 @@ function isCapsuleApplyRunAdmissionFenceShape(
     (fence.currentStateGeneration as number) >= 0 &&
     (fence.requireAutoUpdate === undefined || fence.requireAutoUpdate === true) &&
     (fence.requireReservedAutoApply === undefined ||
-      (fence.requireReservedAutoApply === true && fence.requireAutoUpdate === true)) &&
+      (fence.requireReservedAutoApply === true && fence.requireAutoUpdate === true &&
+        fence.requireReservedInitialInstall === undefined)) &&
+    (fence.requireReservedInitialInstall === undefined ||
+      (fence.requireReservedInitialInstall === true && fence.requireAutoUpdate === undefined &&
+        fence.requireReservedAutoApply === undefined)) &&
     (uninstall === undefined ||
       (fence.status === "uninstalled" &&
         typeof uninstall === "object" && uninstall !== null &&
@@ -974,12 +980,43 @@ export function reservedAutoApplyMatches(
   plan: PlanRun | undefined,
   expected: CapsuleApplyRunAdmissionFence,
 ): boolean {
-  return expected.requireReservedAutoApply !== true || (
-    plan?.pendingAutoApplyRunId === run.id && plan.status === "succeeded" &&
-      plan.id === run.planRunId && plan.workspaceId === run.workspaceId &&
-      plan.capsuleId === run.capsuleId && plan.operation === run.operation &&
-      plan.appliedApplyRunId === undefined
-  );
+  if (expected.requireReservedAutoApply !== true &&
+    expected.requireReservedInitialInstall !== true) {
+    return !(plan?.initialInstall !== undefined &&
+      plan.pendingAutoApplyRunId !== undefined);
+  }
+  if (!plan || plan.pendingAutoApplyRunId !== run.id || plan.status !== "succeeded" ||
+    plan.id !== run.planRunId || plan.workspaceId !== run.workspaceId ||
+    plan.capsuleId !== run.capsuleId || plan.operation !== run.operation ||
+    plan.appliedApplyRunId !== undefined) return false;
+  if (expected.requireReservedAutoApply === true) {
+    return plan.operation === "update" && plan.autoApplyRequested === true;
+  }
+  const initial = plan.initialInstall;
+  return expected.requireReservedInitialInstall === true &&
+    plan.operation === "create" && initial !== undefined &&
+    initialInstallPlanIdentityMatches(plan) &&
+    run.createdBy === initial.ownerAccountId &&
+    plan.autoApplyRequested !== true && plan.createdBy === initial.ownerAccountId &&
+    plan.ownershipEpoch === initial.ownershipEpoch &&
+    plan.appManagementEpoch === initial.managementEpoch &&
+    plan.baseStateGeneration === 0 &&
+    plan.capsuleCurrentStateVersionId === null &&
+    plan.capsuleExecutionAuthorityEpoch !== undefined;
+}
+
+/** Structural check shared by initial-install preparation and its Apply reservation. */
+export function initialInstallPlanIdentityMatches(plan: PlanRun): boolean {
+  const initial = plan.initialInstall;
+  return initial !== undefined && typeof initial.attemptId === "string" &&
+    typeof initial.ownerAccountId === "string" &&
+    /^gip_[0-9a-f]{16}$/u.test(initial.attemptId) &&
+    plan.id === `plan_${initial.attemptId.slice(4)}` &&
+    plan.capsuleId === `cap_${initial.attemptId.slice(4)}` &&
+    initial.ownerAccountId.trim() !== "" &&
+    Number.isSafeInteger(initial.ownershipEpoch) && initial.ownershipEpoch >= 0 &&
+    Number.isSafeInteger(initial.managementEpoch) && initial.managementEpoch >= 0 &&
+    plan.sourceSnapshotId !== undefined && plan.sourceSnapshotId.trim() !== "";
 }
 
 /** Pure current-row matcher for the Capsule admission fence. */
@@ -1109,6 +1146,26 @@ export function assertPlanRunPreparation(input: PreparePlanRunInput): void {
   }
   if (input.inputs.planRunId !== input.run.id) {
     throw new TypeError("PlanRunInputs must reference the prepared PlanRun");
+  }
+  if (input.run.initialInstall !== undefined) {
+    const initial = input.run.initialInstall;
+    const authority = input.expectedWorkspaceManagementAuthority;
+    const capsuleFence = input.expectedCapsulePlanAuthority;
+    if (
+      !initialInstallPlanIdentityMatches(input.run) ||
+      input.run.autoApplyRequested === true || input.run.operation !== "create" ||
+      input.run.createdBy !== initial.ownerAccountId ||
+      input.run.ownershipEpoch !== initial.ownershipEpoch ||
+      input.run.appManagementEpoch !== initial.managementEpoch ||
+      input.run.capsuleCurrentStateVersionId !== null ||
+      input.run.baseStateGeneration !== 0 ||
+      !capsuleFence ||
+      input.run.capsuleExecutionAuthorityEpoch !== capsuleFence?.executionAuthorityEpoch ||
+      capsuleFence.currentStateGeneration !== 0 || capsuleFence.currentStateVersionId !== undefined ||
+      authority?.workspaceId !== input.run.workspaceId
+    ) {
+      throw new CapsulePlanCreationFenceConflictError(input.run.capsuleId ?? "unknown");
+    }
   }
   if (input.sourceSyncPlan) {
     const { snapshot, target } = input.sourceSyncPlan;
@@ -2629,17 +2686,23 @@ export function assertExactRunTransitionInput(input: TransitionRunInput): void {
   const expected = input.expectExactRun;
   if (expected === undefined) return;
   if (input.kind === "plan") {
+    const automaticUpdateContinuation = expected && typeof expected === "object" &&
+      isPlanRunRecord(expected) && expected.operation === "update" &&
+      expected.autoApplyRequested === true;
+    const initialInstallContinuation = expected && typeof expected === "object" &&
+      isPlanRunRecord(expected) && expected.operation === "create" &&
+      initialInstallPlanIdentityMatches(expected);
     if (!expected || typeof expected !== "object" ||
         !isPlanRunRecord(expected) || !isPlanRunRecord(input.run) ||
         expected.id !== input.id || expected.status !== "succeeded" ||
-        expected.operation !== "update" || expected.autoApplyRequested !== true ||
+        (!automaticUpdateContinuation && !initialInstallContinuation) ||
         typeof expected.pendingAutoApplyRunId !== "string" || !expected.pendingAutoApplyRunId ||
         input.expectFrom.length !== 1 || input.expectFrom[0] !== "succeeded" ||
         input.setLeaseToken !== undefined || input.clearLeaseToken === true ||
         input.expectLeaseToken !== undefined || input.heartbeatAt !== undefined ||
         input.clearHeartbeat === true || input.expectHeartbeatAt !== undefined ||
         input.expectStartedAt !== undefined) {
-      throw new TypeError("Exact Plan continuation settlement requires the succeeded pending Plan");
+      throw new TypeError("Exact Plan continuation settlement requires a succeeded reserved continuation");
     }
     if (stableStringify(withoutPendingAutoApply(publicStoredRun(expected))) !==
         stableStringify(publicStoredRun(input.run))) {

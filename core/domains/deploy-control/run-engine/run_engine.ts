@@ -22,6 +22,7 @@ import {
   type ProviderConfigurationsEnvelope,
 } from "takosumi-contract";
 import type {
+  InitialInstallContinuation,
   ApplyRun,
   ApplyExpectedGuard,
   ApplyRunResponse,
@@ -37,6 +38,7 @@ import type {
   OpenTofuModuleSource,
   OpenTofuPlanArtifact,
   PlanRun,
+  PlanResourceChange,
   PlanRunCapsuleContext,
   PlanRunResponse,
   PolicyConfig,
@@ -268,6 +270,7 @@ import {
   type PreparePlanRunInput,
   type PreparePlanRunResult,
   planRunExecutionInputsDigestMaterial,
+  initialInstallPlanIdentityMatches,
 } from "../store.ts";
 import {
   applyExpectedGuardFromPlanRun,
@@ -379,6 +382,7 @@ import {
 import { readFailedFirstApplyCleanupEvidence } from "./failed_first_apply_cleanup_evidence.ts";
 import {
   assertPlanHasNoRetiredDependencies,
+  initialInstallApplyInputsAreSideEffectFree,
   moduleDispatchFromInputs,
   requirePreparedPlanRunInputs,
   verifiedRollbackInstallConfig,
@@ -509,6 +513,8 @@ export interface ApplyRunInternalContext {
   readonly applyRunId?: string;
   /** Only automatic continuations require the app's current opt-in. */
   readonly requireAutoUpdate?: true;
+  /** Only a reserved, owner-bound initial-install continuation may use this. */
+  readonly requireInitialInstall?: true;
   /**
    * Private Workspace-management authority retained by an automatic
    * continuation's original Plan/Source callback. It is never a public
@@ -628,6 +634,8 @@ interface RunEnginePlanRunInternalContext {
    * is CLEAN (`succeeded`). See {@link PlanRun.autoApplyRequested}.
    */
   readonly autoApplyRequested?: true;
+  /** Owner-bound continuation permitted only for a confirmed first install. */
+  readonly initialInstall?: InitialInstallContinuation;
   readonly legacySourcelessDestroyRecovery?: true;
   readonly appliedDestroyProviderScope?: true;
   readonly destroyReceiptBindingProof?: DestroyReceiptBindingProof;
@@ -1816,6 +1824,8 @@ export interface CreateCapsulePlanInternal {
    * (`succeeded`). See {@link PlanRun.autoApplyRequested}.
    */
   readonly autoApplyRequested?: true;
+  /** Private continuation authorization for a confirmed first install. */
+  readonly initialInstall?: InitialInstallContinuation;
   /**
    * Marks the resulting plan as a §19 `drift_check` (Phase 8). Set only by
    * {@link RunEngine.createCapsuleDriftCheck}; threaded
@@ -3013,6 +3023,7 @@ export class RunEngine {
       ...(internal.autoApplyRequested
         ? { autoApplyRequested: true as const }
         : {}),
+      ...(internal.initialInstall ? { initialInstall: internal.initialInstall } : {}),
       ...(dispatchDiagnostics.length > 0
         ? { diagnostics: dispatchDiagnostics }
         : {}),
@@ -3480,11 +3491,32 @@ export class RunEngine {
     }
     // Refuse early (before any preparation) when a system flow's owner read
     // is already stale; #preparePlanRun checks again where it stamps the epoch.
+    const capturedOwnership = context.actorOwnershipEpoch !== undefined || internal.initialInstall
+      ? await this.#appOwnership?.getOwnership(capsuleId)
+      : undefined;
     if (context.actorOwnershipEpoch !== undefined) {
-      assertActorIsAppOwner(
-        context,
-        await this.#appOwnership?.getOwnership(capsuleId),
-      );
+      assertActorIsAppOwner(context, capturedOwnership);
+    }
+    if (internal.initialInstall) {
+      const initial = internal.initialInstall;
+      if (
+        destroy || !internal.requireInitialState ||
+        context.actor !== initial.ownerAccountId ||
+        context.actorOwnershipEpoch !== initial.ownershipEpoch ||
+        capturedOwnership?.ownerAccountId !== initial.ownerAccountId ||
+        capturedOwnership.managementState !== "active" ||
+        capturedOwnership.ownershipEpoch !== initial.ownershipEpoch ||
+        capturedOwnership.managementEpoch !== initial.managementEpoch ||
+        !internal.sourceSnapshotId ||
+        internal.planRunId !== `plan_${initial.attemptId.replace(/^gip_/u, "")}` ||
+        !/^gip_[0-9a-f]{16}$/u.test(initial.attemptId)
+      ) {
+        throw new OpenTofuControllerError(
+          "failed_precondition",
+          "Initial-install continuation authority is missing or stale.",
+          { reason: "initial_install_authority_changed" },
+        );
+      }
     }
     // Capture the Workspace fence before any InstallConfig/Source/compatibility
     // preparation. The same immutable authority is passed to the inner Plan
@@ -3604,6 +3636,17 @@ export class RunEngine {
       : capsule.currentStateVersionId
         ? "update"
         : "create";
+    if (internal.initialInstall && (
+      operation !== "create" || capsule.currentStateVersionId !== undefined ||
+      capsule.currentStateGeneration !== 0 || latestState !== undefined ||
+      baseStateGeneration !== 0
+    )) {
+      throw new OpenTofuControllerError(
+        "failed_precondition",
+        "Initial-install continuation requires an untouched generation-zero Capsule.",
+        { reason: "initial_install_state_changed" },
+      );
+    }
     const modulePath = rollbackPlan
       ? assertAppliedPlanSource({ operation: "rollback", capsule, source, snapshot, planRun: rollbackPlan })
       : destroy && appliedPlan ? appliedDestroyModulePath : installConfig.modulePath;
@@ -3728,6 +3771,7 @@ export class RunEngine {
         ...(internal.autoApplyRequested
           ? { autoApplyRequested: true as const }
           : {}),
+      ...(internal.initialInstall ? { initialInstall: internal.initialInstall } : {}),
       }, trackRecoverySave ? (id) => { reservedPlanRunId = id; } : undefined),
       trackRecoverySave ? () => reservedPlanRunId : undefined,
     );
@@ -4997,6 +5041,29 @@ export class RunEngine {
         `plan run ${planRun.id} has no immutable plan artifact`,
       );
     }
+    if (internal.requireInitialInstall && (
+      internal.requireAutoUpdate === true ||
+      !(await this.#isEligibleInitialInstallContinuation(planRun)) ||
+      internal.applyRunId === undefined ||
+      planRun.pendingAutoApplyRunId !== internal.applyRunId ||
+      context.actor !== planRun.initialInstall?.ownerAccountId
+    )) {
+      throw new OpenTofuControllerError(
+        "failed_precondition",
+        "Initial-install Apply requires its exact owner-bound clean-plan reservation.",
+        { reason: "initial_install_reservation_missing" },
+      );
+    }
+    if (planRun.initialInstall !== undefined &&
+        planRun.pendingAutoApplyRunId !== undefined &&
+        (internal.requireInitialInstall !== true ||
+          internal.applyRunId !== planRun.pendingAutoApplyRunId)) {
+      throw new OpenTofuControllerError(
+        "failed_precondition",
+        "Initial-install Apply is already reserved for background continuation.",
+        { reason: "initial_install_reservation_missing" },
+      );
+    }
     const exactApplyRunId = internal.applyRunId;
     if (exactApplyRunId !== undefined) {
       requireNonEmptyString(exactApplyRunId, "applyRunId");
@@ -5184,6 +5251,9 @@ export class RunEngine {
         ),
         ...(internal.requireAutoUpdate
           ? { requireAutoUpdate: true as const, requireReservedAutoApply: true as const }
+          : {}),
+        ...(internal.requireInitialInstall
+          ? { requireReservedInitialInstall: true as const }
           : {}),
       }
       : undefined;
@@ -6466,12 +6536,47 @@ export class RunEngine {
     return snapshot;
   }
 
+  /** Validate that the canonical Plan input sidecar contains no extra Apply-time values or authority. */
+  async #isEligibleInitialInstallContinuation(plan: PlanRun): Promise<boolean> {
+    if (!isEligibleInitialInstallPlan(plan)) return false;
+    try {
+      // The persisted, digest-verified preparation is the execution authority
+      // for Apply. No generic initial install may silently rerun extra source
+      // build or lifecycle commands after the user has left the setup flow.
+      const inputs = await requirePreparedPlanRunInputs(this.#store, plan);
+      return initialInstallApplyInputsAreSideEffectFree(inputs);
+    } catch {
+      // Missing, corrupt, unreadable, or otherwise unprovable preparation
+      // leaves this Plan available for manual review and cannot reserve/apply.
+      return false;
+    }
+  }
+
   /** Resume only the Apply identity reserved by the succeeded Plan's writer. */
   async #continuePendingAutoApply(plan: PlanRun): Promise<PlanRun> {
     if (!plan.pendingAutoApplyRunId) return plan;
     const current = await this.#requirePlanRun(plan.id);
     const applyRunId = current.pendingAutoApplyRunId;
-    if (!applyRunId || !isEligibleAutomaticPlan(current)) return current;
+    const autoUpdate = isEligibleAutomaticPlan(current);
+    const initialInstall = !autoUpdate && await this.#isEligibleInitialInstallContinuation(current);
+    if (!applyRunId) return current;
+    if (!autoUpdate && !initialInstall) {
+      if (current.initialInstall === undefined) return current;
+      const settled = withoutPendingAutoApply(current);
+      const result = await this.#store.transitionRun({
+        id: current.id,
+        kind: "plan",
+        expectFrom: ["succeeded"],
+        expectExactRun: current,
+        run: settled,
+      });
+      if (result.won) return await this.#requirePlanRun(current.id);
+      const latest = await this.#requirePlanRun(current.id);
+      if (latest.pendingAutoApplyRunId === applyRunId) {
+        throw new Error("Initial-install Apply review settlement conflicted with a Plan update");
+      }
+      return latest;
+    }
 
     let failure: OpenTofuControllerError | undefined;
     const alreadyApplied = current.appliedApplyRunId !== undefined;
@@ -6487,8 +6592,13 @@ export class RunEngine {
         if (authority === undefined) throw workspaceManagementAdmissionConflictError();
         await this.createApplyRun(
           { planRunId: current.id, expected: applyExpectedGuardFromPlanRun(current) },
-          { actor: current.createdBy },
-          { applyRunId, expectedWorkspaceManagementAuthority: authority, requireAutoUpdate: true },
+          { actor: initialInstall ? current.initialInstall!.ownerAccountId : current.createdBy },
+          {
+            applyRunId,
+            expectedWorkspaceManagementAuthority: authority,
+            ...(autoUpdate ? { requireAutoUpdate: true as const } : {}),
+            ...(initialInstall ? { requireInitialInstall: true as const } : {}),
+          },
         );
       } catch (error) {
         // A lost database or dispatch acknowledgment is indeterminate. Keep
@@ -6521,12 +6631,12 @@ export class RunEngine {
     }
 
     const targetId = observed.capsuleId ?? observed.id;
-    if ((!consumedByAnotherApply && !alreadyApplied && !failure) ||
-        observed.appliedApplyRunId === applyRunId) {
+    if (autoUpdate && ((!consumedByAnotherApply && !alreadyApplied && !failure) ||
+        observed.appliedApplyRunId === applyRunId)) {
       await this.#recordActivity({ workspaceId: observed.workspaceId,
         actorId: "system:auto-update", action: "capsule.auto_update_apply_started",
         targetType: "capsule", targetId, metadata: { planRunId: observed.id } });
-    } else if (failure && observed.appliedApplyRunId === undefined) {
+    } else if (autoUpdate && failure && observed.appliedApplyRunId === undefined) {
       const reason = isRecord(failure.details) ? failure.details.reason : undefined;
       // Only a confirmed opt-out makes a storage admission conflict an
       // expected stop. A manual Apply remains available for this Plan.
@@ -9128,7 +9238,10 @@ export class RunEngine {
       // plan was reviewed against onto the plan (capsule-context runs only),
       // so the apply mint can assert nothing was swapped between plan and apply.
       const verified = await this.#pinResolvedBindingsDigest(completed);
-      const updated = isEligibleAutomaticPlan(verified) && verified.appliedApplyRunId === undefined
+      const eligibleInitialInstall = verified.initialInstall !== undefined &&
+        await this.#isEligibleInitialInstallContinuation(verified);
+      const updated = (isEligibleAutomaticPlan(verified) ||
+        eligibleInitialInstall) && verified.appliedApplyRunId === undefined
         ? { ...verified, pendingAutoApplyRunId: this.#newId("apply") }
         : verified;
       // Terminal write of the running plan (succeeded / waiting_approval /
@@ -13420,6 +13533,45 @@ function isEligibleAutomaticPlan(plan: PlanRun): boolean {
   return plan.autoApplyRequested === true && plan.status === "succeeded" &&
     plan.policy.status === "passed" && plan.operation === "update" && plan.driftCheck !== true && plan.requiresApproval !== true &&
     Array.isArray(plan.planResourceChanges);
+}
+
+function initialInstallBillingProvesZero(plan: PlanRun): boolean {
+  for (let index = plan.auditEvents.length - 1; index >= 0; index -= 1) {
+    const event = plan.auditEvents[index];
+    if (event?.type !== "plan.policy_evaluated") continue;
+    const billing = event.data?.billing;
+    if (!isRecord(billing) || billing.blocked !== false) return false;
+    if (billing.mode === "disabled") {
+      return billing.estimatedUsdMicros === 0 &&
+        (billing.ratingStatus === undefined || billing.ratingStatus === "rated");
+    }
+    return billing.mode === "showback" && billing.ratingStatus === "rated" &&
+      billing.estimatedUsdMicros === 0;
+  }
+  return false;
+}
+
+function initialInstallChangesAreKnownSafe(plan: PlanRun): boolean {
+  return Array.isArray(plan.planResourceChanges) &&
+    plan.planResourceChanges.every((change: PlanResourceChange) =>
+      change.importing !== true && change.actions.length > 0 &&
+      change.actions.every((action) => action === "no-op")
+    );
+}
+
+function isEligibleInitialInstallPlan(plan: PlanRun): boolean {
+  return plan.initialInstall !== undefined &&
+    initialInstallPlanIdentityMatches(plan) &&
+    plan.autoApplyRequested !== true && plan.status === "succeeded" &&
+    plan.policy.status === "passed" && plan.operation === "create" &&
+    plan.requiresApproval !== true && plan.driftCheck !== true &&
+    plan.createdBy === plan.initialInstall.ownerAccountId &&
+    plan.ownershipEpoch === plan.initialInstall.ownershipEpoch &&
+    plan.appManagementEpoch === plan.initialInstall.managementEpoch &&
+    plan.capsuleCurrentStateVersionId === null &&
+    plan.baseStateGeneration === 0 &&
+    initialInstallChangesAreKnownSafe(plan) &&
+    initialInstallBillingProvesZero(plan);
 }
 
 async function assertApplyRunCreationAuthority(

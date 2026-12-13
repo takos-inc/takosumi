@@ -65,6 +65,7 @@ export function publicPlanRun(planRun: PlanRun): PublicPlanRun {
     rollbackInstallConfig: _rollbackInstallConfig,
     providerLockArtifact: _providerLockArtifact,
     pendingAutoApplyRunId: _pendingAutoApplyRunId,
+    initialInstall: _initialInstall,
     ...publicRecord
   } = planRun;
   return publicRecord;

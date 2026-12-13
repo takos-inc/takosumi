@@ -238,6 +238,15 @@ export function projectPlanRun(
     policyStatus: policyStatusFor(planRun.policy.status),
     ...(policyReasons ? { policyReasons } : {}),
     ...(planRun.origin ? { origin: planRun.origin } : {}),
+    ...(planRun.initialInstall
+      ? {
+          backgroundInstall:
+            planRun.status === "queued" || planRun.status === "running" ||
+              planRun.pendingAutoApplyRunId !== undefined
+              ? "pending" as const
+              : "settled" as const,
+        }
+      : {}),
     ...(planRun.requiresApproval === true || type === "destroy_plan"
       ? { requiresApproval: true }
       : {}),

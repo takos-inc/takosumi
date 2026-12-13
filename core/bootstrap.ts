@@ -171,6 +171,7 @@ import type { CompatibilityCheckManagementContext, EnsureOwnedSourceRequest } fr
 import type { ProviderBindings } from "takosumi-contract/connections";
 import type { CreateRestoreRequest } from "takosumi-contract/backups";
 import type {
+  InitialInstallContinuation,
   ApplyRunResponse,
   ProviderConnection,
   ConnectionOAuthStartResponse,
@@ -861,6 +862,8 @@ export interface TakosumiOperations {
     options?: {
       readonly compatibilityReportId?: string;
       readonly requireInitialState?: true;
+      /** Validated only on an explicitly requested, owner-bound initial install. */
+      readonly initialInstall?: InitialInstallContinuation;
       readonly runnerProfileId?: string;
       readonly sourceSnapshotId?: string;
       readonly planRunId?: string;
@@ -2070,6 +2073,7 @@ export async function createTakosumiService(
           : {},
         options?.compatibilityReportId ||
         options?.requireInitialState ||
+        options?.initialInstall ||
         options?.runnerProfileId ||
         options?.sourceSnapshotId ||
         options?.planRunId ||
@@ -2081,6 +2085,7 @@ export async function createTakosumiService(
                 ? { compatibilityReportId: options.compatibilityReportId }
                 : {}),
               ...(options?.requireInitialState ? { requireInitialState: true as const } : {}),
+              ...(options?.initialInstall ? { initialInstall: options.initialInstall } : {}),
               ...(options?.runnerProfileId
                 ? { runnerProfileId: options.runnerProfileId }
                 : {}),

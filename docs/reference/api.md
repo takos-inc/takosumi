@@ -948,8 +948,35 @@ acknowledgement exactly as for an attempt, and records `discarded`
 expire, and a drain settles only plans that were never claimed, so this
 `DELETE` is how a stopped plan stops blocking Workspace management.
 
+For a new app, a direct input sheet may include `canInstallInBackground: true`.
+Only the creator's current, unrestricted browser session can opt in. Include
+`installWhenReady: true` with the explicit `continue: true` confirmation and
+`expectedGeneration`. The request authorizes this initial Plan only. Omit the
+flag for a preview. A read, retry, saved link or edited field cannot opt in.
+Clients should treat the outcome of an interrupted request as unknown and
+read the same attempt before deciding what to do.
+
+When the Run service takes ownership, the direct response includes
+`backgroundInstall`. The coordinator's `reviewable` phase and `review_run`
+action point to the exact Plan. Use `backgroundInstall.stage` to display
+progress.
+
+| Stage | Next action |
+| --- | --- |
+| `preparing` | The Plan or its continuation is pending. The browser may close. |
+| `review` | Read the changes and costs. Use the normal Run controls to approve or apply where appropriate. |
+| `installing` | Follow `applyRunId`. Do not submit another Apply. |
+| `complete` | The original Apply and its committed StateVersion match. Read the app for authorized launch options. |
+| `failed` | Inspect this Plan or the identified Apply and offer recovery. |
+
+Only a verified, zero-cost initial Plan with no external resource changes,
+additional grants or commands and no required approval can continue unattended.
+Use `GET /api/v1/install-plans/{installPlanId}?summary=0` for status only.
+This skips settings and connection enrichment. No status read advances a Run.
+
 Once an attempt has created its Capsule and reached `planning` or `reviewable`,
-GET and the open-attempt list include `reviewSummary`. It reconstructs the
+GET and the open-attempt list normally include `reviewSummary`. Direct reads
+omit it while background preparation is pending or when `summary=0` is requested. It reconstructs the
 module path, app name, environment, committed Provider Binding connection IDs
 and display labels, Interface choices, and setting names and set markers from
 the stored InstallConfig and BindingSet. A setting `value` appears only for a
@@ -1176,9 +1203,9 @@ DB-owned InstallConfig, Capsule, and canonical Plan Run. Private variable values
 supplied at creation remain only in non-public coordinator state until the
 atomic initial-authority commit, are never projected, and are removed from the
 coordinator immediately after that commit. Credentials, tokens, and Output
-values are rejected. Reconciliation stops at a reviewable Plan Run;
-approval and apply remain exclusively on the Run API, with no install-plan apply
-route.
+values are rejected. Reconciliation ends at the canonical Plan Run. Approval
+and Apply belong to the Run service, including when it continues a confirmed
+initial install. There is no install-plan Apply route.
 
 `POST /api/v1/capsules/{capsuleId}/configuration-plans` accepts the closed
 body `{variablePatch:{set,remove},providerBindings,interfaceBlueprints,expected:{authorityGuard}}`.
