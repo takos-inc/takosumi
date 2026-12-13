@@ -1378,3 +1378,44 @@ test("Next checkout uses a dedicated opted-in Workspace route and the existing p
     expect((await send("/approve", { order: "{}" })).status).toBe(503);
   }
 });
+
+test("Next Account GET forwards only normalized browser language while POST and auth remain unchanged", async () => {
+  const f = fixture();
+  const next = "/api/v1/billing/account";
+  const contribution = {
+    id: "hosted-workspace-billing", slot: "workspace.billing", href: next,
+    label: "Usage and billing", presentation: "link",
+  } as const;
+  f.env.TAKOSUMI_PLATFORM_EXTENSIONS = JSON.stringify([{
+    ...f.route,
+    contributions: [contribution],
+  }]);
+
+  const cases = [
+    { suffix: "&orderId=order-7", headers: { "accept-language": "ja-JP,ja;q=0.9,en;q=0.7" }, forwarded: "ja" },
+    { suffix: "", headers: { "accept-language": "ja;q=0.2,en-US;q=0.8" }, forwarded: "en" },
+    { suffix: "", headers: { "accept-language": "fr-FR, de;q=0.9" }, forwarded: "en" },
+    { suffix: "", headers: {}, forwarded: null },
+  ] as const;
+  for (const [index, entry] of cases.entries()) {
+    const value = request(next + "?workspaceId=ws_selected" + entry.suffix, { headers: entry.headers });
+    expect((await fetch(value, f.env)).status).toBe(200);
+    const auth = f.seen.auth.at(-1)!;
+    const forwarded = f.seen.dashboard.at(-1)!.request;
+    expect(auth.url).toBe(value.url);
+    expect(auth.headers.has("accept-language")).toBe(false);
+    expect(forwarded.headers.get("accept-language")).toBe(entry.forwarded);
+    expect(forwarded.url).toBe(value.url);
+    expect(f.seen.dashboard[index]!.session).toEqual({ authKind: "session", subject: "tsub_canonical" });
+  }
+
+  const quote = { key: "quote-next-0000001", paymentMethodId: "method-1", maximumUsd: "10", runtime: "1" };
+  const post = request(next + "/quote?workspaceId=ws_selected", {
+    method: "POST",
+    headers: { origin, "content-type": "application/x-www-form-urlencoded", "accept-language": "ja-JP,ja;q=0.9" },
+    body: new URLSearchParams(quote).toString(),
+  });
+  expect((await fetch(post, f.env)).status).toBe(200);
+  expect(f.seen.auth.at(-1)!.headers.has("accept-language")).toBe(false);
+  expect(f.seen.dashboard.at(-1)!.request.headers.has("accept-language")).toBe(false);
+});

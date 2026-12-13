@@ -324,6 +324,7 @@ export async function handlePlatformBrowserBillingRequest(
   }
 
   const acceptLanguage = baseView ? language ?? headers.get("accept-language") : null;
+  const accountAcceptLanguage = account && method === "GET" ? headers.get("accept-language") : null;
   const recoveryWorkspace = baseView &&
     (method === "GET" ? !query.has("format") : contentType === "application/x-www-form-urlencoded") &&
     acceptsHtml &&
@@ -356,7 +357,11 @@ export async function handlePlatformBrowserBillingRequest(
     dashboardUrl.search = url.search.slice(1).split("&")
       .filter((field) => !new URLSearchParams(field).has("lang")).join("&");
   }
-  if (acceptLanguage !== null) privateHeaders.set("accept-language", acceptLanguage);
+  if (accountAcceptLanguage !== null) {
+    privateHeaders.set("accept-language", billingLanguageFromHeader(accountAcceptLanguage));
+  } else if (acceptLanguage !== null) {
+    privateHeaders.set("accept-language", acceptLanguage);
+  }
   const dispatchUnavailable = () => recoveryWorkspace === undefined
     ? response(503, "billing_unavailable")
     : viewNavigationRecovery(recoveryWorkspace, billingLanguageFromHeader(acceptLanguage), 503);
