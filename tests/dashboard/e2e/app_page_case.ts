@@ -6258,6 +6258,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
     });
 
     test("Home keeps app icons, searches without app detail reads and manages from the app overview", async ({ page, baseURL }) => {
+      // Pin only Date, leaving real input, debounce and animation timers running.
+      // The first clear must fall inside the browse cache even on a busy host.
+      const firstRead = Date.now();
+      await page.clock.setFixedTime(firstRead);
       await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
       const errors = pageErrors(page);
       const reads: string[] = [];
@@ -6323,11 +6327,23 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await search.fill("見つからない名前");
       await expect(tiles).toHaveCount(0);
       await expect(page.getByRole("status")).toContainText("該当するアプリがありません");
+      await page.clock.setFixedTime(firstRead + 9_999);
       await page.getByRole("button", { name: "検索をクリア" }).click();
       await expect(search).toBeFocused();
       await expect(tiles).toHaveCount(2);
-      // Clearing search restores the cached browse page without an extra read.
-      expect(appSearches).toEqual(["", "repository", "hanako", "見つからない名前"]);
+      const fresh = ["", "repository", "hanako", "見つからない名前"];
+      expect(appSearches).toEqual(fresh);
+
+      // Once the original ten-second window expires, clearing must recheck
+      // the collection exactly once. Typed searches do not extend its life.
+      await search.fill("repository");
+      await expect.poll(() => appSearches).toEqual([...fresh, "repository"]);
+      await expect(tiles).toHaveCount(1);
+      await page.clock.setFixedTime(firstRead + 10_001);
+      await page.getByRole("button", { name: "検索をクリア" }).click();
+      await expect.poll(() => appSearches).toEqual([...fresh, "repository", ""]);
+      await expect(search).toBeFocused();
+      await expect(tiles).toHaveCount(2);
       expect(reads.filter((request) => /\/capsules\/[^/]+\/app$/u.test(new URL(request).pathname))).toEqual([]);
       await search.blur();
       for (const width of [320, 375, 390, 414, 768, 1440]) {
