@@ -850,7 +850,7 @@ export default function AppInstallPage(props: {
 
   // A source on its own fits beneath the name. Avoid a full-width strip
   // for a single host, especially when its label arrives after the form.
-  const hostOnly = () => isListingCandidate() && !publisher() &&
+  const hostOnly = () => !publisher() &&
     !(fromStore() && listed()?.category?.trim()) ? sourceHostLabel(gitUrl()) : undefined;
   const metaStripItems = createMemo(() => {
     const items: { readonly label: string; readonly value: string }[] = [];
