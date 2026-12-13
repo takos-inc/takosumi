@@ -111,6 +111,7 @@ import {
 } from "../../lib/uninstall-review-hold.ts";
 import { capsuleDisplayName } from "../../lib/capsules-ui.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
+import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import {
   APP_HISTORY_RUN_TYPES,
   appPrimaryActionLabel,
@@ -830,16 +831,27 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     const stillAuthorized = () => first.ownerIsCurrent() && first.epoch === historyReadEpoch() && historyOwner() === owner;
     if (older && restored !== first.page) setOlderRuns({ ...older, ownerIsCurrent: stillAuthorized });
     // Wait for the authorized rows to render, then restore the row relative
-    // to the viewport even if new events were added above it.
+    // to the viewport even if new events were added above it. Clamp its saved
+    // position to the space between fixed bars after rotation or height change.
     cancelAnimationFrame(historyFocusFrame);
+    let interacted = false;
+    const stopOnInteraction = onListInteraction(() => {
+      interacted = true;
+      stopOnInteraction();
+      cancelAnimationFrame(historyFocusFrame);
+    });
     historyFocusFrame = requestAnimationFrame(() => {
-      if (!ownsPage() || !stillAuthorized() || activeSection() !== "history" || historyReturnKey(location.state) !== key) return;
+      stopOnInteraction();
+      if (
+        interacted || !ownsPage() || !stillAuthorized() || activeSection() !== "history" ||
+        historyReturnKey(location.state) !== key
+      ) return;
       const links = document.querySelectorAll<HTMLAnchorElement>("#history [data-app-history-run]");
       const link = [...links].find((candidate) => candidate.dataset.appHistoryRun === saved.runId);
       if (!link) return;
-      link.focus({ preventScroll: true });
-      window.scrollBy({ top: link.getBoundingClientRect().top - saved.viewTop, behavior: "instant" });
+      restoreListFocus(link, saved.viewTop);
     });
+    onCleanup(() => stopOnInteraction());
   });
   createEffect(on(historyFirstValue, () => {
     // A superseded page must not keep the new cursor busy.

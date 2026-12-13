@@ -631,7 +631,13 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(writes).toEqual([`POST ${rollbackPath}`]);
     });
 
-    for (const via of ["Run link", "browser Back", "browser Back after a refusal", "browser Back after the first page changes"] as const) {
+    for (const via of [
+      "Run link",
+      "browser Back",
+      "browser Back after a refusal",
+      "browser Back after the first page changes",
+      "browser Back after viewport height shrink",
+    ] as const) {
       test(`app Run history returns from ${via} with only the authorized rows`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         await page.setViewportSize({ width: 390, height: 844 });
@@ -644,6 +650,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const writes: string[] = [];
         const denied = via === "browser Back after a refusal";
         const changed = via === "browser Back after the first page changes";
+        const squeezed = via === "browser Back after viewport height shrink";
         const holdVersionNames = via === "Run link";
         const newRun = lifecycleRun("run_history_new", "apply", "succeeded", "2026-11-24T00:00:00Z");
         let refuseFirst = false;
@@ -686,6 +693,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await expect(backLink).toBeVisible();
         refuseFirst = denied;
         returning = true;
+        if (squeezed) await page.setViewportSize({ width: 390, height: 320 });
         if (via === "Run link") await backLink.click();
         else await page.goBack();
         await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#history$`, "u"));
@@ -700,6 +708,17 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await expect(rows).toHaveCount(recent.length);
           await expect(section.locator(`a[href="/runs/${newRun.id}?from=app-history"]`)).toBeVisible();
           await expect(oldLink).toHaveCount(0);
+        } else if (squeezed) {
+          await expect(rows).toHaveCount(recent.length + 1);
+          await expect(oldLink).toBeFocused();
+          const withinFixedChrome = await oldLink.evaluate((link) => {
+            const rect = link.getBoundingClientRect();
+            const headerBottom = document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0;
+            const mobileTabsTop = document.querySelector(".mobile-tabs")?.getBoundingClientRect().top ??
+              innerHeight;
+            return rect.top >= headerBottom && rect.bottom <= mobileTabsTop;
+          });
+          expect(withinFixedChrome).toBe(true);
         } else {
           await expect(rows).toHaveCount(recent.length + 1);
           await expect(oldLink).toBeFocused();
