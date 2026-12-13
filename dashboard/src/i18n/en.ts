@@ -110,7 +110,7 @@ export const en: Record<keyof typeof ja, string> = {
   "installStore.resourceDetails": "Resource details",
   "installStore.sheetTitle": "Install options",
   "installStore.basicsTitle": "Version and configuration",
-  "installStore.progress.handoff": "Installation pauses if a decision is needed.",
+  "installStore.progress.handoff": "We’ll pause if a change needs your approval.",
   "installStore.progress.externalChanges": "This creates {count} resources. Your provider may charge for them.",
   "installStore.progress.readFailed": "Couldn’t check the installation. Try checking again.",
   "installStore.progress.submitting": "Submitting installation…",
