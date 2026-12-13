@@ -45,7 +45,7 @@ import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { createInstallActivityFeed } from "../../lib/install-activity-feed.ts";
 import { routeModule } from "../../lib/route-module.ts";
-import { installAttemptId, legacyCapsuleLocator, withoutInstallContext, hasGitInstallEntry } from "./install-attempt-url.ts";
+import { activityReturn, installAttemptId, legacyCapsuleLocator, withoutInstallContext, hasGitInstallEntry } from "./install-attempt-url.ts";
 import { clearLegacyStoreInstallReceipts } from "./install-start-receipt.ts";
 import {
   gitDraftOrigin,
@@ -60,7 +60,7 @@ import {
   useInstallHistoryDraft,
 } from "./install-route.ts";
 import { InstallScreen } from "./install-screen.ts";
-import InstallProgressCard from "./InstallProgressCard.tsx";
+import InstallProgressCard, { HomeLinkInInstallHeader } from "./InstallProgressCard.tsx";
 import "./install-view.css";
 
 const AppInstallPage = lazy(routeModule(() => import("./AppInstallPage.tsx"), ensurePageMessages));
@@ -171,8 +171,11 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
             pendingStoreDirectInstall = undefined;
             const installing = selection.entryDirectInstall?.route === location.pathname + location.search;
             if (installing || installAttemptId(location.search)) void InstallScreen.preload().catch(() => {});
-            const detail = () =>
-              <AppInstallPage principalId={props.principalId} accountId={props.accountId} selection={selection} installActivity={installActivity} />;
+            const detail = () => (
+              <HomeLinkInInstallHeader.Provider value={() => activityReturn(location) === "/"}>
+                <AppInstallPage principalId={props.principalId} accountId={props.accountId} selection={selection} installActivity={installActivity} />
+              </HomeLinkInInstallHeader.Provider>
+            );
             const picked = selection.pickedListing;
             // Commit this history entry immediately. Keeping the Store in a
             // pending router transition would let a quick Back skip the list.

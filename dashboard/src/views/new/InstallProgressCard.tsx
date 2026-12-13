@@ -1,9 +1,11 @@
-import { useLocation } from "@solidjs/router";
-import { activityReturn } from "./install-attempt-url.ts";
 import { CheckCircle2 } from "lucide-solid";
-import { Show, type JSX } from "solid-js";
+import { createContext, Show, useContext, type JSX } from "solid-js";
 import { t } from "../../i18n/index.ts";
 import { Button } from "../../components/ui/index.ts";
+
+/** The route can already provide a Home link above the progress card.
+ * Keep the reusable card independent of browser navigation. */
+export const HomeLinkInInstallHeader = createContext<() => boolean>();
 
 export type InstallProgressStage = "preparing" | "installing" | "complete";
 
@@ -22,7 +24,7 @@ export interface InstallProgressCardProps {
 
 /** The service reports phases, not a percentage or a remaining time. */
 export default function InstallProgressCard(props: InstallProgressCardProps) {
-  const location = useLocation();
+  const hasHomeLink = useContext(HomeLinkInInstallHeader);
   return (
     <section
       class="iv-progress-card"
@@ -45,7 +47,7 @@ export default function InstallProgressCard(props: InstallProgressCardProps) {
           </Show>
         </div>
       </div>
-      <Show when={(props.accepted || props.dispatched) && activityReturn(location) !== "/"}>
+      <Show when={(props.accepted || props.dispatched) && !hasHomeLink?.()}>
         <Button variant="secondary" href="/" size="lg">{t("installStore.progress.toHome")}</Button>
       </Show>
       <Show when={props.actions}>

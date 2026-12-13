@@ -252,7 +252,12 @@ describe("StoreBrowser install UI", () => {
     // Browser cases exercise the actual relative position and reflow. This
     // host contract keeps the selection scoped to the route's catalogue.
     expect(storeBrowserSource).toContain("readonly focusTop?: number;");
-    expect(storeBrowserSource).toContain("focusListing: listingKey(listing)");
+    // Both detail and progress links must retain the same listing and its position.
+    expect(storeBrowserSource).toMatch(
+      /const (\w+) = listingKey\(listing\);\s*props\.catalogCache\.browse = \{[^}]*focusListing: \1,[^}]*focusTop: listingButtons\.get\(\1\)/u,
+    );
+    expect(storeBrowserSource).toMatch(/rememberListing\(listing\);\s*props\.onSelectListing\(/u);
+    expect(storeBrowserSource).toMatch(/rememberListing\(listing\);\s*props\.onOpenActivity\(/u);
     expect(storeBrowserSource).toContain("restoreListFocus(button, browse.focusTop, card ?? button)");
     expect(storeBrowserSource).toContain("restoreListFocus(searchEl)");
     expect(storeBrowserSource).toContain("onListInteraction(finishReturn)");
