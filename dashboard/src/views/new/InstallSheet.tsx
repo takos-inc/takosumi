@@ -245,13 +245,17 @@ function connectionOrLink(block?: ApplyBlock) {
 }
 
 function InputHint(props: { readonly attempt: InstallAttempt }) {
+  const needsAccount = () => {
+    const state = props.attempt.view();
+    return state.applyBlock === "connections" && state.missingConnections[0]?.candidates.length === 0;
+  };
   const inputHint = () => {
     const state = props.attempt.view();
     // While an older coordinator waits for its auto-preview debounce,
     // keep the status row in place as the input loses focus.
     if (state.applyBlock === "checking" && state.readyToConfirm) return t("installStore.applyWait.checking");
     if (!state.applyBlock || state.progress) return;
-    if (state.applyBlock === "connections" && state.missingConnections[0]?.candidates.length === 0) {
+    if (needsAccount()) {
       return t("installStore.applyWait.addConnection");
     }
     return t(APPLY_WAIT_TEXT[state.applyBlock]);
@@ -259,7 +263,12 @@ function InputHint(props: { readonly attempt: InstallAttempt }) {
   return (
     <Show when={inputHint()}>
       {(hint) => (
-        <div class="iv-input-hint" role="status" data-testid="install-input-needed">
+        <div
+          class="iv-input-hint"
+          classList={{ "iv-single-connect-hint": needsAccount() && props.attempt.view().missingConnections.length === 1 }}
+          role="status"
+          data-testid="install-input-needed"
+        >
           <span id={APPLY_REASON_ID} data-testid="install-apply-reason">{hint()}</span>
         </div>
       )}

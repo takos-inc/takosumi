@@ -1783,7 +1783,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations.some((m) => /\/(apply|approve)$/u.test(m))).toBe(false);
       expect(errors).toEqual([]);
     });
-    for (const [width, height, scale] of [[320, 640, 200], [740, 360, 150], [640, 320, 100]] as const) {
+    for (const [width, height, scale] of [
+      [320, 640, 200], [320, 568, 200], [568, 320, 200], [740, 360, 150], [640, 320, 100],
+    ] as const) {
       test(`install keeps its next action visible at ${width}×${height} and ${scale}% text`, async ({ page }) => {
         const f = await detailFixture(page, base, true);
         await page.setViewportSize({ width, height });
@@ -1805,6 +1807,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
             rect.bottom <= document.querySelector(".mobile-tabs")!.getBoundingClientRect().top;
         })).toBe(true);
         await expect(header).toBeInViewport();
+        const back = page.getByRole("link", { name: "Back to Git", exact: true });
+        await expect(back).toHaveAttribute("href", "/new?entry=git");
+        expect(await back.evaluate((link) => {
+          const box = link.getBoundingClientRect();
+          const arrow = link.querySelector("svg")!.getBoundingClientRect();
+          return box.width >= 44 && box.height >= 44 &&
+            arrow.left >= box.left && arrow.right <= box.right &&
+            link.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        })).toBe(true);
         await install.click();
         const connect = connectionRows(page).getByRole("button", { name: "Connect", exact: true });
         await expect(connect).toBeVisible();
@@ -1813,6 +1824,8 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           return rect.top >= document.querySelector(".topbar")!.getBoundingClientRect().bottom &&
             rect.bottom <= document.querySelector(".mobile-tabs")!.getBoundingClientRect().top;
         })).toBe(true);
+        await expect(planPreview(page).getByRole("button", { name: "Install", exact: true }))
+          .toHaveAccessibleDescription("Connect a cloud account.");
         await connect.click();
         await expect(page.getByTestId("install-configuration").locator(".wc-form").first()).toBeVisible();
         await expectNoHorizontalOverflow(page, `connection form at ${scale}% text`);
