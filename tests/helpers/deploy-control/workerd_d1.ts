@@ -7,18 +7,35 @@ import type {
 
 // Keep every D1 operation inside workerd. Miniflare's getD1Database() uses a
 // synchronous message-port bridge that failed its response-id assertion in CI.
-export const workerdD1Module = (path: string) => ({
+export const workerdD1Module = (
+  path: string,
+  bindings: readonly string[] = ["CONTROL"],
+) => ({
   type: "ESModule" as const,
   path,
   contents: `
+    function selectDatabase(command, env) {
+      switch (command.binding) {
+        ${bindings.map((binding) => {
+        if (!/^[A-Z][A-Z0-9_]*$/.test(binding)) {
+          throw new TypeError(`Invalid D1 fixture binding name: ${binding}`);
+        }
+        const name = JSON.stringify(binding);
+        return `case ${name}: return env.${binding};`;
+      }).join("\n")}
+        default: return null;
+      }
+    }
     export default {
       async fetch(request, env) {
         const command = await request.json();
-        const statement = ({ sql, values }) => env.CONTROL.prepare(sql).bind(...values);
+        const database = selectDatabase(command, env);
+        if (!database) return Response.json({ error: "Unknown D1 fixture binding" }, { status: 400 });
+        const statement = ({ sql, values }) => database.prepare(sql).bind(...values);
         try {
           let result;
           if (command.kind === "batch") {
-            result = await env.CONTROL.batch(command.statements.map(statement));
+            result = await database.batch(command.statements.map(statement));
           } else {
             const prepared = statement(command);
             result = command.kind === "raw"
@@ -64,11 +81,14 @@ function transportValue(value: unknown): unknown {
   return value;
 }
 
-export function workerdD1Database(runtime: Miniflare): D1Database {
+export function workerdD1Database(
+  runtime: Miniflare,
+  binding = "CONTROL",
+): D1Database {
   async function send<T>(command: object): Promise<T> {
     const response = await runtime.dispatchFetch("http://d1.test/", {
       method: "POST",
-      body: JSON.stringify(command),
+      body: JSON.stringify({ ...command, binding }),
       headers: { "content-type": "application/json" },
     });
     const payload = await response.json() as { result?: T; error?: string };

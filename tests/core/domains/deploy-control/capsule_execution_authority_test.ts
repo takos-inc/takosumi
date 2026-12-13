@@ -69,6 +69,7 @@ const BATCH_CAPSULE_PRE_PROVIDER_FAILURE =
 const BATCH_CAPSULE_NOT_DISPATCHED = "capsule_authority_batch_not_dispatched";
 const BATCH_CAPSULE_PRE_DESTROY_RAN = "capsule_authority_batch_pre_destroy_ran";
 const clients: PGliteSqlClient[] = [];
+let capsuleAuthorityWorkerdRuntime: Miniflare | undefined;
 
 interface RecordedQuery {
   readonly sql: string;
@@ -162,12 +163,55 @@ async function createNativeGitGenerationBaseline(): Promise<string> {
 }
 
 let nativeGitGenerationBaseline: Promise<string> | undefined;
-afterAll(() =>
-  nativeGitGenerationBaseline?.then(
-    (directory) => rm(directory, { recursive: true, force: true }),
-    () => undefined,
-  )
-);
+afterAll(async () => {
+  try {
+    await capsuleAuthorityWorkerdRuntime?.dispose();
+  } finally {
+    capsuleAuthorityWorkerdRuntime = undefined;
+    await nativeGitGenerationBaseline?.then(
+      (directory) => rm(directory, { recursive: true, force: true }),
+      () => undefined,
+    );
+  }
+});
+
+const capsuleAuthorityDatabases = {
+  ISOLATION_ONE: "capsule-isolation-one-workerd",
+  ISOLATION_TWO: "capsule-isolation-two-workerd",
+  RUNTIME_SAFETY: "capsule-runtime-safety-workerd",
+  WORKSPACE_WRITES: "capsule-workspace-writes-workerd",
+  CONNECTION_REGISTRATION: "capsule-connection-registration-workerd",
+  CONNECTION_REVOKE: "capsule-connection-revoke-workerd",
+  CONNECTION_ACTOR: "capsule-connection-actor-workerd",
+  CONNECTION_TEST: "capsule-connection-test-workerd",
+  RUN_MANAGEMENT: "capsule-run-management-workerd",
+  RUNTIME_SECRET_RETIREMENT: "capsule-runtime-secret-retirement-workerd",
+  TERMINAL_APPLY_FINALIZERS: "capsule-terminal-apply-finalizers-workerd",
+  AUTHORITY_BATCH: "capsule-authority-batch-workerd",
+  SOURCE_MANAGEMENT: "capsule-source-management-workerd",
+  COMPATIBILITY_SETTLEMENT: "capsule-compatibility-settlement-workerd",
+  FREEZE_PLAN: "capsule-freeze-plan-workerd",
+  GIT_INTERFACE_MANAGEMENT: "capsule-git-interface-management-workerd",
+} as const;
+
+// Reuse only the worker process. Every case targets a separate native database.
+// Persistence/restart cases continue to own independent workerd processes.
+function capsuleAuthorityRuntime(): Miniflare {
+  capsuleAuthorityWorkerdRuntime ??= new Miniflare({
+    compatibilityDate: "2026-07-17",
+    modules: [workerdD1Module(
+      "capsule-authority-shared-workerd.mjs",
+      Object.keys(capsuleAuthorityDatabases),
+    )],
+    d1Databases: capsuleAuthorityDatabases,
+  });
+  return capsuleAuthorityWorkerdRuntime;
+}
+
+function capsuleAuthorityDatabase(binding: keyof typeof capsuleAuthorityDatabases) {
+  const runtime = capsuleAuthorityRuntime();
+  return workerdD1Database(runtime, binding);
+}
 
 async function openNativeGitGenerationDatabase() {
   const baseline = await (nativeGitGenerationBaseline ??= createNativeGitGenerationBaseline());
@@ -503,14 +547,44 @@ async function expectInitiallyDestroyedDefault(
 }
 
 describe("Capsule execution authority", () => {
-  test("workerd D1 runtime-safety read excludes only the queued Destroy", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("runtime-safety-read.mjs")],
-      d1Databases: { CONTROL: "runtime-safety-read" },
-    });
+  test("shared workerd fixture isolates scenario D1 bindings and rejects unknown bindings", async () => {
+    const first = capsuleAuthorityDatabase("ISOLATION_ONE");
+    const second = capsuleAuthorityDatabase("ISOLATION_TWO");
+    const runtime = capsuleAuthorityRuntime();
     try {
-      const database = workerdD1Database(runtime);
+      await first.prepare("CREATE TABLE fixture_isolation_probe (id TEXT PRIMARY KEY)").run();
+      await first.prepare("INSERT INTO fixture_isolation_probe (id) VALUES (?)")
+        .bind("first-only")
+        .run();
+      expect(await first.prepare("SELECT id FROM fixture_isolation_probe WHERE id = ?")
+        .bind("first-only")
+        .first()).toEqual({ id: "first-only" });
+      expect(await second.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+      ).bind("fixture_isolation_probe").first()).toBeNull();
+
+      const unknownBinding = await runtime.dispatchFetch("http://d1.test/", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          binding: "UNKNOWN_FIXTURE_BINDING",
+          kind: "first",
+          sql: "SELECT 1",
+          values: [],
+        }),
+      });
+      expect(unknownBinding.status).toBe(400);
+      await expect(unknownBinding.json()).resolves.toEqual({
+        error: "Unknown D1 fixture binding",
+      });
+    } finally {
+      await first.prepare("DROP TABLE IF EXISTS fixture_isolation_probe").run();
+    }
+  }, 30_000);
+
+  test("workerd D1 runtime-safety read excludes only the queued Destroy", async () => {
+    const database = capsuleAuthorityDatabase("RUNTIME_SAFETY");
+    {
       const store = new CloudflareD1OpenTofuControlStore(database);
       await store.putCapsule(capsule());
       const prior: ApplyRun = {
@@ -540,8 +614,6 @@ describe("Capsule execution authority", () => {
       })).toEqual({
         phase: "unknown", runId: prior.id, runType: "apply",
       });
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
@@ -626,13 +698,8 @@ describe("Capsule execution authority", () => {
   });
 
   test("Workspace metadata and member guards execute on isolated workerd D1", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("workspace-writes.mjs")],
-      d1Databases: { CONTROL: "workspace-writes" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
+    const database = capsuleAuthorityDatabase("WORKSPACE_WRITES");
+    {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const service = new WorkspacesService({ store });
       const workspace = await service.createWorkspace({
@@ -674,19 +741,12 @@ describe("Capsule execution authority", () => {
         expectedWorkspaceManagementAuthority: authority,
       })).rejects.toBeInstanceOf(WorkspaceManagementAdmissionConflictError);
       expect(await new CloudflareD1OpenTofuControlStore(database).getWorkspace(workspace.id)).toEqual(changed);
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
   test("Connection registration rolls back a failed blob insert on isolated workerd D1", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("connection-registration.mjs")],
-      d1Databases: { CONTROL: "connection-registration" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
+    const database = capsuleAuthorityDatabase("CONNECTION_REGISTRATION");
+    {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const service = new WorkspacesService({ store });
       const workspace = await service.createWorkspace({ handle: "connection-registration",
@@ -728,19 +788,12 @@ describe("Capsule execution authority", () => {
       const fresh = await vault.register(registration, undefined, null);
       expect(await new CloudflareD1OpenTofuControlStore(database).getConnection(fresh.id)).toEqual({ ...fresh, ownerAccountId: workspace.ownerUserId });
       expect(await store.getSecretBlob(fresh.id)).toBeDefined();
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
   test("Connection revocation rolls back a failed second delete on isolated workerd D1", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("connection-revoke.mjs")],
-      d1Databases: { CONTROL: "connection-revoke" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
+    const database = capsuleAuthorityDatabase("CONNECTION_REVOKE");
+    {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const service = new WorkspacesService({ store });
       const workspace = await service.createWorkspace({ handle: "connection-revoke", displayName: "Revoke",
@@ -772,19 +825,12 @@ describe("Capsule execution authority", () => {
       expect(await reopened.getConnection(connection.id)).toBeUndefined();
       expect(await reopened.getSecretBlob(connection.id)).toBeUndefined();
       expect(await vault.revoke(connection.id, undefined, null)).toBe(false);
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
   test("Connection actor revocation fences final writes on isolated workerd D1", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("connection-actor.mjs")],
-      d1Databases: { CONTROL: "connection-actor" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
+    const database = capsuleAuthorityDatabase("CONNECTION_ACTOR");
+    {
       let beforeBatch: (() => Promise<void>) | undefined;
       const store = new CloudflareD1OpenTofuControlStore({
         prepare: (query) => database.prepare(query),
@@ -830,19 +876,12 @@ describe("Capsule execution authority", () => {
         expect(await reopened.getWorkspaceManagement(workspace.id)).toEqual(authority);
         expect(await reopened.getWorkspaceMember(workspace.id, "admin")).toMatchObject({ status: "suspended" });
       }
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
   test("Connection test results fence in-batch races on isolated workerd D1", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("connection-test.mjs")],
-      d1Databases: { CONTROL: "connection-test" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
+    const database = capsuleAuthorityDatabase("CONNECTION_TEST");
+    {
       let beforeBatch: (() => Promise<void>) | undefined;
       const interleaved: D1Database = {
         prepare: (query) => database.prepare(query),
@@ -904,19 +943,12 @@ describe("Capsule execution authority", () => {
           mutation === "rotate" ? { ...blob, ciphertext: "cm90YXRlZA==" } : blob,
         );
       }
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
   test("Run claims, approvals and continuation markers require their original epoch in the final workerd D1 update", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("run-management.mjs")],
-      d1Databases: { CONTROL: "run-management" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
+    const database = capsuleAuthorityDatabase("RUN_MANAGEMENT");
+    {
       let beforeClaim: (() => Promise<void>) | undefined;
       const store = new CloudflareD1OpenTofuControlStore({
         prepare(query) {
@@ -1081,19 +1113,12 @@ describe("Capsule execution authority", () => {
       const reopened = new CloudflareD1OpenTofuControlStore(database);
       expect(await reopened.getCapsule(stale.id)).toEqual(stale);
       expect(await reopened.getWorkspaceManagement(workspaceId)).toEqual({ ...original, managementEpoch: 3 });
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
   test("runtime-secret retirement ordered markers on isolated workerd D1", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("runtime-secret-retirement-workerd.mjs")],
-      d1Databases: { CONTROL: "runtime-secret-retirement-workerd" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
+    const database = capsuleAuthorityDatabase("RUNTIME_SECRET_RETIREMENT");
+    {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const run: ApplyRun = {
         ...terminatingRun("failed"),
@@ -1189,19 +1214,12 @@ describe("Capsule execution authority", () => {
           attemptedAt: 400,
         }),
       ).toBe(false);
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
   test("terminal Apply finalizers preserve ordered billing and retirement markers on isolated workerd D1", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("terminal-apply-finalizers-workerd.mjs")],
-      d1Databases: { CONTROL: "terminal-apply-finalizers-workerd" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
+    const database = capsuleAuthorityDatabase("TERMINAL_APPLY_FINALIZERS");
+    {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const r0: ApplyRun = {
         ...terminatingRun("failed"),
@@ -1338,34 +1356,18 @@ describe("Capsule execution authority", () => {
         "billing.capture.completed",
         "runtime_secret.retirement.completed",
       ]);
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
   test("ordered authority batches execute on an isolated workerd D1", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("capsule-execution-authority-workerd.mjs")],
-      d1Databases: { CONTROL: "capsule-execution-authority-workerd" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
-      const store = new CloudflareD1OpenTofuControlStore(database);
-      await expectBatchAuthorityParity(store);
-    } finally {
-      await runtime.dispose();
-    }
+    const database = capsuleAuthorityDatabase("AUTHORITY_BATCH");
+    const store = new CloudflareD1OpenTofuControlStore(database);
+    await expectBatchAuthorityParity(store);
   }, 30_000);
 
   test("Source management fences execute on isolated workerd D1 without blocking the current lease", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("source-management-workerd.mjs")],
-      d1Databases: { CONTROL: "source-management-workerd" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
+    const database = capsuleAuthorityDatabase("SOURCE_MANAGEMENT");
+    {
       const store = new CloudflareD1OpenTofuControlStore(database);
       await store.putWorkspace({
         id: WORKSPACE_ID,
@@ -1537,19 +1539,12 @@ describe("Capsule execution authority", () => {
         id: fresh.id, kind: "source_sync", expectFrom: ["queued"],
         run: { ...fresh, status: "running" }, setLeaseToken: "fresh-lease",
       })).toEqual({ won: true, run: { ...fresh, status: "running" } });
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
   test("Compatibility settlement rolls back the report when its terminal Run update fails on isolated workerd D1", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("compatibility-settlement-workerd.mjs")],
-      d1Databases: { CONTROL: "compatibility-settlement-workerd" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
+    const database = capsuleAuthorityDatabase("COMPATIBILITY_SETTLEMENT");
+    {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const workspaceId = "compatibility-settlement-workerd";
       await store.putWorkspace({
@@ -1650,19 +1645,12 @@ describe("Capsule execution authority", () => {
         run: terminal,
         report,
       });
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
   test("workerd D1 freeze validates Plan environment projection and approval settlement", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("workspace-freeze-plan-workerd.mjs")],
-      d1Databases: { CONTROL: "workspace-freeze-plan-workerd" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
+    const database = capsuleAuthorityDatabase("FREEZE_PLAN");
+    {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const workspace = (id: string) => ({
         id, handle: id, displayName: "Freeze Plan", type: "personal" as const,
@@ -2007,8 +1995,6 @@ describe("Capsule execution authority", () => {
         inputs: { planRunId: stale.id, variables: {} },
         expectedWorkspaceManagementAuthority: authority,
       })).rejects.toBeInstanceOf(WorkspaceManagementAdmissionConflictError);
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
@@ -2147,13 +2133,8 @@ describe("Capsule execution authority", () => {
   }
 
   test("Git, InstallConfig and Interface admission share the Workspace fence on isolated workerd D1", async () => {
-    const runtime = new Miniflare({
-      compatibilityDate: "2026-07-17",
-      modules: [workerdD1Module("git-interface-management-workerd.mjs")],
-      d1Databases: { CONTROL: "git-interface-management-workerd" },
-    });
-    try {
-      const database = workerdD1Database(runtime);
+    const database = capsuleAuthorityDatabase("GIT_INTERFACE_MANAGEMENT");
+    {
       const management = new CloudflareD1OpenTofuControlStore(database);
       await management.putWorkspace({
         id: WORKSPACE_ID,
@@ -2375,8 +2356,6 @@ describe("Capsule execution authority", () => {
         plan: { ...claim.claim.plan, phase: "compiling_install", sourceId: "source-committed" },
       })).status).toBe("completed");
       expect(await interfaces.interfaces.compareAndSet(observed, guard)).toBe(true);
-    } finally {
-      await runtime.dispose();
     }
   }, 30_000);
 
