@@ -71,7 +71,9 @@ export default function AppShell(props: Props) {
       ([key, routing]) => {
         if (routing || key === lastSettledPage) return;
         lastSettledPage = key;
-        mainRef?.focus();
+        // The router already positions the new page. Focusing a tall main
+        // can otherwise scroll its heading behind the sticky header.
+        mainRef?.focus({ preventScroll: true });
       },
       { defer: true },
     ),

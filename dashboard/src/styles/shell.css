@@ -108,6 +108,12 @@
   margin: var(--tg-s-3) 0;
   color: var(--tg-fg-subtle);
 }
+/* Keep the offline action visible between the two fixed bars in landscape. */
+@media (max-height: 420px) {
+  .route-offline .tg-empty { padding: 0; gap: var(--tg-s-2); }
+  .route-offline .tg-empty-icon { display: none; }
+  .route-offline .tg-empty-action { margin-top: 0; }
+}
 @media (prefers-reduced-motion: reduce) {
   .route-progress.active::before {
     animation: none;

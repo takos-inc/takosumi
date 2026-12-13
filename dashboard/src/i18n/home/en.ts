@@ -156,7 +156,8 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "errorBoundary.routeBody":
     "An unexpected error stopped this page. The rest of the dashboard still works; try again or reload the page.",
   "errorBoundary.routeOffline": "You’re offline. Try again when you’re connected.",
-  "errorBoundary.routeReconnected": "You’re back online. You can open this page now.",
+  "errorBoundary.offlineTitle": "You’re offline",
+  "errorBoundary.routeReconnected": "You’re online",
   "errorBoundary.routeInterrupted": "Loading was interrupted. Reload to open this page.",
   "errorBoundary.tryAgain": "Try again",
 

@@ -2910,6 +2910,52 @@ test.describe("Takosumi dashboard browser surface", () => {
     });
   }
 
+  test("offline recovery stays above the navigation bar and returns focus to the destination in landscape", async ({ page }) => {
+    test.skip(mode !== "portable", "uses the local phone layout");
+    await page.setViewportSize({ width: 640, height: 320 });
+    await page.addInitScript(() => {
+      localStorage.setItem("tg_lang", "ja");
+      document.addEventListener("DOMContentLoaded", () => document.documentElement.style.fontSize = "200%");
+    });
+    await gotoDashboardDocument(page, "/");
+    await expect(page.getByTestId("home-app").first()).toBeVisible();
+    const retry = page.getByRole("button", { name: "もう一度表示", exact: true });
+    const position = () => retry.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      const header = document.querySelector(".topbar")!.getBoundingClientRect();
+      const tabs = document.querySelector(".mobile-tabs")!.getBoundingClientRect();
+      return {
+        visible: rect.height >= 44 && rect.top >= header.bottom && rect.bottom <= tabs.top &&
+          button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
+        top: rect.top,
+      };
+    });
+    await setRecoveryNetwork(page, true);
+    let offlineTop: number;
+    try {
+      await page.locator('.mobile-tabs a[href="/account"]').click();
+      await expect(page.getByRole("heading", { name: "オフラインです" })).toBeVisible();
+      await expect(retry).toBeDisabled();
+      const offline = await position();
+      expect(offline.visible).toBe(true);
+      offlineTop = offline.top;
+    } finally {
+      await setRecoveryNetwork(page, false);
+    }
+    await expect(page.getByRole("heading", { name: "オンラインです" })).toBeVisible();
+    await expect(retry).toBeEnabled();
+    const online = await position();
+    expect(online.visible).toBe(true);
+    expect(Math.abs(online.top - offlineTop)).toBeLessThan(1);
+    await retry.click();
+    // The pending shell may briefly have the destination's title too.
+    await expect(page.locator('select[name="language"]')).toBeVisible();
+    const heading = page.getByRole("heading", { name: "アカウント", exact: true });
+    await expect(heading).toBeVisible();
+    await expect(page.getByRole("main")).toBeFocused();
+    expect(await heading.evaluate(title => title.getBoundingClientRect().top >=
+      document.querySelector(".topbar")!.getBoundingClientRect().bottom)).toBe(true);
+  });
 
   test("an unvisited offline screen can be retried in place without requesting broken assets", async ({ page, context }) => {
     test.skip(mode !== "portable", "offline navigation uses the local fixture");

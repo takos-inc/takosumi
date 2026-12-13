@@ -354,6 +354,10 @@ export function registerHomeSearchCases(mode: string): void {
         await tabs.locator('a[href="/account"]').tap();
         const identity = page.locator(".tg-settings-values .tg-settings-row").first();
         await expect(identity).toBeVisible();
+        const title = page.getByRole("heading", { level: 1, name: "Account", exact: true });
+        await expect(title).toBeVisible();
+        expect(await title.evaluate(heading => heading.getBoundingClientRect().top >=
+          document.querySelector(".topbar")!.getBoundingClientRect().bottom)).toBe(true);
         expect(await identity.evaluate(row => row.querySelector("dt")!.getBoundingClientRect().bottom <=
           row.querySelector("dd")!.getBoundingClientRect().top)).toBe(true);
         const lastLink = page.locator(".app-shell-footer a").last();

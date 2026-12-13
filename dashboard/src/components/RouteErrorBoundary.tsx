@@ -17,7 +17,7 @@ import {
   onCleanup,
 } from "solid-js";
 import { useLocation } from "@solidjs/router";
-import { AlertCircle } from "lucide-solid";
+import { AlertCircle, Wifi, WifiOff } from "lucide-solid";
 import { Button, EmptyState } from "./ui/index.ts";
 import { cancelDashboardRecovery, checkingDashboardAsset, reloadDashboard, reloadForStaleAsset } from "../lib/chunk-reload.ts";
 import { failedRouteModule } from "../lib/route-module.ts";
@@ -50,19 +50,33 @@ function RouteErrorFallback(props: {
     ),
   );
   return (
-    <div role="alert">
+    <div role="alert" classList={{ "route-offline": unrequested }}>
       <EmptyState
         headingLevel={1}
-        icon={<AlertCircle size={28} />}
-        title={t("errorBoundary.routeTitle")}
-        message={t(offline() ? "errorBoundary.routeOffline"
-          : unrequested ? "errorBoundary.routeReconnected"
-          : interrupted ? "errorBoundary.routeInterrupted"
-          : "errorBoundary.routeBody")}
+        icon={unrequested
+          ? offline() ? <WifiOff size={28} /> : <Wifi size={28} />
+          : <AlertCircle size={28} />}
+        title={unrequested
+          ? t(offline() ? "errorBoundary.offlineTitle" : "errorBoundary.routeReconnected")
+          : t("errorBoundary.routeTitle")}
+        message={unrequested ? undefined : t(offline() ? "errorBoundary.routeOffline"
+          : interrupted ? "errorBoundary.routeInterrupted" : "errorBoundary.routeBody")}
         action={
           <>
             {!interrupted && (
-              <Button type="button" variant="primary" disabled={unrequested && offline()} onClick={() => props.reset()}>
+              <Button
+                type="button"
+                variant="primary"
+                disabled={unrequested && offline()}
+                onClick={(event) => {
+                  const main = event.currentTarget.closest("main");
+                  props.reset();
+                  if (unrequested) {
+                    main?.focus({ preventScroll: true });
+                    window.scrollTo(0, 0);
+                  }
+                }}
+              >
                 {t("errorBoundary.tryAgain")}
               </Button>
             )}
