@@ -29,8 +29,9 @@ function RouteErrorFallback(props: {
   readonly reset: () => void;
 }): JSX.Element {
   const location = useLocation();
-  // A route chunk that 404s after a deploy lands here, not on the window
-  // listeners — reload once onto the new build instead of showing the card.
+  // Failed lazy imports reach this boundary before the window listeners.
+  // A recovered asset may reopen the route once. Otherwise keep Reload
+  // available for a genuinely retired build without discarding the shell.
   const unrequested = props.error instanceof OfflineRouteError;
   const interrupted = Boolean(failedRouteModule(props.error));
   const offline = createOfflineState();

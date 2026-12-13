@@ -1,5 +1,6 @@
 import {
   createMemo,
+  createSelector,
   createEffect,
   createSignal,
   createUniqueId,
@@ -10,7 +11,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { useIsRouting, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
+import { useBeforeLeave, useIsRouting, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import { ExternalLink, Inbox, MoreVertical, Plus, Search, Settings2, Trash2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
 import { createInstallTiles } from "./HomeInstallTile.tsx";
@@ -23,7 +24,7 @@ import { resolveAppIcon } from "../../lib/app-face.ts";
 import { type AppState } from "../../lib/app-page.ts";
 import { homeAppOpens, homeAppWaiting } from "../../lib/home-launcher.ts";
 import { type MessageKey, t } from "../../i18n/index.ts";
-import { Button, Input, Toast } from "../../components/ui/index.ts";
+import { Button, Input, Spinner, Toast } from "../../components/ui/index.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
@@ -153,6 +154,36 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
   }));
   const [searchParams, setSearchParams] = useSearchParams<{ manage?: string }>();
   const routing = useIsRouting();
+  // During a slow in-app transition the launcher stays interactive. Mark
+  // only the selected tile, never a hover, a new tab or an external app.
+  const [opening, setOpening] = createSignal<string>();
+  const openingTile = createSelector(opening);
+  const openingName = () => {
+    const id = opening();
+    return id && names().get(id);
+  };
+  let feedback: ReturnType<typeof setTimeout> | undefined;
+  let requestedApp: string | undefined;
+  const clearOpening = () => {
+    clearTimeout(feedback);
+    requestedApp = undefined;
+    setOpening(undefined);
+  };
+  useBeforeLeave(event => {
+    const target = matchingHomeApp(browse?.memory.homeApp, event.options?.state);
+    if (!target || typeof event.to !== "string" || event.to.split(/[?#]/u, 1)[0] !== appPageHref(target.capsuleId)) {
+      clearOpening();
+      return;
+    }
+    if (requestedApp === target.capsuleId && routing()) return;
+    clearOpening();
+    requestedApp = target.capsuleId;
+    feedback = setTimeout(() => {
+      if (!event.defaultPrevented && routing() && target.isCurrent()) setOpening(target.capsuleId);
+    }, 180);
+  });
+  createEffect(on(routing, active => { if (!active) clearOpening(); }, { defer: true }));
+  onCleanup(clearOpening);
   const [homeToast, setHomeToast] = createSignal<string | undefined>(readHomeToast(location.state));
   createEffect(() => {
     const incoming = readHomeToast(location.state);
@@ -390,10 +421,13 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                 restoreId={restoreFocus()?.capsuleId}
                 onVisible={setVisible}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
-                render={(app, position) => <HomeAppTile managing={managing} position={position} name={names().get(app().id) ?? app().name}
+                render={(app, position) => <HomeAppTile managing={managing} opening={openingTile(app().id)} position={position} name={names().get(app().id) ?? app().name}
                   app={{ ...app(), ...screens().get(app().id)?.detail }}
                   onNavigate={(event) => rememberHomeFocus(event, app().id)} />}
               />
+              <span class="sr-only" role="status">
+                <Show when={openingName()}>{(name) => t("apps.openingManagement", { name: name() })}</Show>
+              </span>
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
             </Show>
           </Match>
@@ -419,6 +453,7 @@ function HomeAppTile(props: {
   readonly name: string;
   readonly app: HomeApp;
   readonly managing: () => boolean;
+  readonly opening: boolean;
   readonly position: () => JSX.CSSProperties;
   readonly onNavigate: (event: MouseEvent) => void;
 }) {
@@ -608,6 +643,7 @@ function HomeAppTile(props: {
           rel={manageMode() ? undefined : anchor()?.rel}
           data-open-route={manageMode() ? undefined : route()?.kind}
           aria-label={manageMode() ? t("apps.manageAria", { name: name() }) : route() ? openRouteAria(route()!, name()) : name()}
+          aria-busy={props.opening ? "true" : undefined}
           aria-describedby={describedBy()}
           aria-haspopup={manageMode() ? undefined : "menu"}
           aria-controls={contextMenuOpen() && !manageMode() ? contextMenuId : undefined}
@@ -662,9 +698,11 @@ function HomeAppTile(props: {
               iconUrl={props.app.iconUrl ?? icon().imageSrc}
               emoji={icon().emoji}
             />
-            <Show when={manageMode()}>
+            <Show when={manageMode() || props.opening}>
               <span class="av-tile-manage-badge" aria-hidden="true">
-                <Settings2 size={12} />
+                <Show when={props.opening} fallback={<Settings2 size={12} />}>
+                  <Spinner decorative size={14} />
+                </Show>
               </span>
             </Show>
           </span>

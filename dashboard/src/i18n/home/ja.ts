@@ -160,7 +160,7 @@ export const jaHome = {
   "errorBoundary.routeOffline": "オフラインです。接続が戻ったら、もう一度表示してください。",
   "errorBoundary.offlineTitle": "オフラインです",
   "errorBoundary.routeReconnected": "オンラインです",
-  "errorBoundary.routeInterrupted": "画面の読み込みが中断されました。再読み込みして開き直してください。",
+  "errorBoundary.routeInterrupted": "ほかの画面はそのまま使えます。少し待ってから再読み込みしてください。",
   "errorBoundary.tryAgain": "もう一度表示",
 
   // --- status labels ----------------------------------------------------
@@ -227,6 +227,7 @@ export const jaHome = {
   "apps.doneManaging": "完了",
   "apps.manage": "管理",
   "apps.manageAria": "{name} を管理",
+  "apps.openingManagement": "{name} の管理画面を開いています",
   "apps.menuAria": "{name} のメニュー",
   "apps.menuManage": "管理・設定",
   "apps.menuUninstall": "アンインストール",

@@ -36,10 +36,14 @@ function requestReload(error: unknown, automatic: boolean): boolean {
   setActiveCheck(check);
   // WebKit can retain a failed module preload across a document reload.
   // Revalidate only that static asset. Neither import nor run the response.
-  void refreshModule(moduleUrl, check.controller).finally(() => {
+  void refreshModule(moduleUrl, check.controller).then((recovered) => {
     if (activeCheck() !== check) return;
     setActiveCheck(undefined);
-    if (window.location.href === page && window.navigator.onLine !== false) reloadNow(automatic);
+    // A failed recheck must not throw away a working shell or consume the
+    // one automatic reload. An explicit Reload remains available.
+    if ((recovered || !automatic) && window.location.href === page && window.navigator.onLine !== false) {
+      reloadNow(automatic);
+    }
   });
   return true;
 }
@@ -59,15 +63,21 @@ function reloadNow(automatic: boolean): boolean {
   return true;
 }
 
-async function refreshModule(url: string, controller: AbortController) {
+async function refreshModule(url: string, controller: AbortController): Promise<boolean> {
   const timer = window.setTimeout(() => controller.abort(), 2_000);
   try {
     const response = await fetch(url, {
-      cache: "reload", mode: "same-origin", redirect: "error", signal: controller.signal,
+      cache: "reload", mode: "same-origin", redirect: "error", referrerPolicy: "no-referrer", signal: controller.signal,
     });
-    if (response.ok) await response.arrayBuffer();
+    // During a rollout even a fresh HTML entry may still point at a
+    // missing chunk. A 200 HTML fallback is not a recovered script either.
+    const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (response.status !== 200 || !type || !/^(?:text|application)\/(?:javascript|ecmascript)$/u.test(type)) {
+      return false;
+    }
+    return (await response.arrayBuffer()).byteLength > 0 && !controller.signal.aborted;
   } catch {
-    // The new deployment may have retired this asset. Refresh the HTML anyway.
+    return false;
   } finally {
     window.clearTimeout(timer);
   }

@@ -159,7 +159,7 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "errorBoundary.routeOffline": "You’re offline. Try again when you’re connected.",
   "errorBoundary.offlineTitle": "You’re offline",
   "errorBoundary.routeReconnected": "You’re online",
-  "errorBoundary.routeInterrupted": "Loading was interrupted. Reload to open this page.",
+  "errorBoundary.routeInterrupted": "You can still use the menu. Wait a moment and reload this page.",
   "errorBoundary.tryAgain": "Try again",
 
   // --- status labels ----------------------------------------------------
@@ -226,6 +226,7 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "apps.doneManaging": "Done",
   "apps.manage": "Manage",
   "apps.manageAria": "Manage {name}",
+  "apps.openingManagement": "Opening settings for {name}…",
   "apps.menuAria": "Menu for {name}",
   "apps.menuManage": "Manage & settings",
   "apps.menuUninstall": "Uninstall",

@@ -2816,11 +2816,10 @@ test.describe("Takosumi dashboard browser surface", () => {
       return route.abort();
     });
 
-    // A stale chunk reloads once onto the new build; when the chunk is still
-    // missing after that, the page-level card appears instead of a blank app.
+    // A network failure is rechecked without leaving the current document.
+    // The menu still works even if the recheck also fails.
     await gotoDashboardDocument(page, "/account");
-    // The first fallback can render while location.reload() is still pending.
-    // Observe the second chunk request before checking the final error card.
+    // Observe the asset recheck before checking the final error card.
     await expect.poll(() => blockedChunkRequests).toBeGreaterThanOrEqual(2);
     await expect(
       page.getByRole("heading", {
@@ -2842,6 +2841,53 @@ test.describe("Takosumi dashboard browser surface", () => {
     ).toBeVisible();
     await assertNoPageErrors(errors);
   });
+
+  for (const failure of ["missing", "unavailable", "html"] as const) {
+    test(`an unrecovered screen keeps the current document and menu: ${failure}`, async ({ page }) => {
+      test.skip(mode !== "portable", "isolated dashboard build transition");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await gotoDashboardDocument(page, "/");
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      const shell = await page.locator("main").elementHandle();
+      const documents: string[] = [];
+      const writes: string[] = [];
+      const checks: string[] = [];
+      const scripts: string[] = [];
+      let ready = false;
+      page.on("request", request => {
+        if (request.isNavigationRequest()) documents.push(routePath(request.url()));
+        else if (new URL(request.url()).pathname === "/") checks.push(request.resourceType());
+        if (request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route("**/assets/AccountView-*.js", route => {
+        scripts.push(route.request().resourceType());
+        if (ready) return route.continue();
+        if (failure === "html" && route.request().resourceType() === "fetch") {
+          return route.fulfill({ status: 200, contentType: "text/html", body: "<h1>unavailable</h1>" });
+        }
+        return route.fulfill({ status: failure === "unavailable" ? 503 : 404, body: "" });
+      });
+      await page.locator('a[href="/account"]').first().evaluate((a: HTMLAnchorElement) => a.click());
+      await expect.poll(() => scripts.length).toBeGreaterThanOrEqual(2);
+      const reload = page.getByRole("alert").getByRole("button", { name: "Reload", exact: true });
+      await expect(reload).toBeEnabled();
+      await expect(homeLink(page)).toBeVisible();
+      // Wait for any mistaken automatic navigation to commit, even if a
+      // second copy of the same error screen would look identical.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      expect(scripts).toEqual(["script", "fetch"]);
+      expect(documents).toEqual([]);
+      expect(checks).toEqual([]);
+      expect(await shell!.evaluate(node => node.isConnected)).toBe(true);
+      expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
+      ready = true;
+      await reload.click();
+      await expect(page.getByRole("heading", { name: "Account", exact: true })).toBeVisible();
+      await expect(page).toHaveURL(/\/account$/u);
+      expect(documents).toEqual(["/account"]);
+      expect(writes).toEqual([]);
+    });
+  }
 
   for (const leave of [false, true]) {
     test(`an interrupted screen download ${leave ? "cannot reload after leaving" : "reopens the requested destination once"}`, async ({ page }) => {

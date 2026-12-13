@@ -46,9 +46,13 @@ export function registerHomeSearchCases(mode: string): void {
         await tile.hover();
         await expect.poll(() => codePending).toBe(true);
         expect(reads).toEqual([]);
+        await expect(tile).not.toHaveAttribute("aria-busy", "true");
         await tile.click();
         await expect.poll(() => [...reads].sort()).toEqual([path, path + "/app"]);
         await expect(home).toBeVisible();
+        await expect(tile).toHaveAttribute("aria-busy", "true");
+        await expect(tile.locator(".tg-spinner")).toBeVisible();
+        await expect(home.getByRole("status").filter({ hasText: "Portable Office" })).toHaveCount(1);
         await expect(page.getByTestId("app-management")).toHaveCount(0);
       } finally {
         view.release();

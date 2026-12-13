@@ -675,6 +675,14 @@
   color: var(--tg-fg);
   box-shadow: var(--tg-shadow-sm);
 }
+/* The delayed indicator occupies the existing badge, without moving the
+   icon or shrinking its hit area. It replaces the shell's generic line. */
+.av-tile[aria-busy="true"] .av-tile-manage-badge {
+  border-color: var(--tg-fg);
+  background: var(--tg-fg);
+}
+.av-tile[aria-busy="true"] .tg-spinner { color: var(--tg-bg); }
+.route-progress.active:has(+ .app-shell-content .av-tile[aria-busy="true"]) { display: none; }
 /* App icon face: a crisp rounded square with tactile hairline + specular top edge. */
 .av-tile-face,
 .av-tile-skel {
