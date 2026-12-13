@@ -26,9 +26,11 @@ export default function ConnectionsView() {
                   type="button"
                   icon={<Plus size={16} />}
                   data-add-connection
+                  aria-label={t("conn.add.open")}
+                  title={t("conn.add.open")}
                   onClick={() => setCreateFormOpen(true)}
                 >
-                  {t("conn.add.open")}
+                  <span class="conn-add-label">{t("conn.add.open")}</span>
                 </Button>
               </Show>
             }

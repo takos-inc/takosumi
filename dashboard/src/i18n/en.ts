@@ -904,6 +904,10 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.apps.loading": "Checking…",
   "conn.apps.none": "No app uses it yet",
   "conn.apps.unknown": "Couldn't check which apps use it",
+  "conn.search.placeholder": "Search",
+  "conn.search.label": "Search connections",
+  "conn.search.clear": "Clear search",
+  "conn.search.none": "No connections match that search.",
   "conn.oauth.accountSettingsHint":
     "Optional. Fill it in to limit the connection to one account.",
   "conn.add.displayNameHint": "Helps tell connections to the same cloud apart.",

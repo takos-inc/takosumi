@@ -34,7 +34,7 @@ import {
   Switch,
 } from "solid-js";
 import { A, useLocation } from "@solidjs/router";
-import { ArrowLeft, ChevronRight, Plug, Plus, RefreshCw } from "lucide-solid";
+import { ArrowLeft, ChevronRight, Plug, Plus, RefreshCw, Search, X } from "lucide-solid";
 import type { CredentialRecipe } from "takosumi-contract";
 import { credentialRecipePresentationText } from "../../account/lib/api.ts";
 import { ActionError, createAction } from "../../account/lib/action.tsx";
@@ -75,6 +75,7 @@ import { providerConnectionDisplayName } from "../../../lib/provider-connections
 import {
   type ConnectionAppRef,
   type ConnectionUsage,
+  type ConnectionUsageReadOptions,
   loadConnectionUsage,
 } from "../../../lib/connection-usage.ts";
 import { formatDate, formatDateTime, locale, t } from "../../../i18n/index.ts";
@@ -100,6 +101,7 @@ import { appPageHref, uninstallReturnHref } from "../../../lib/app-links.ts";
 import { isUninstallReplacementReady } from "../../../lib/capsule-uninstall.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
+import { isImeComposing } from "../../../lib/ime.ts";
 
 const ConnectionCreateForm = lazy(routeModule(() => import("../connections/ConnectionCreateForm.tsx")));
 
@@ -107,6 +109,7 @@ const INSTALL_RETURN_STORAGE_KEY = "takosumi.dashboard.installReturn";
 const PERSONAL_CONNECTION_USAGE_SOURCE = "personal";
 const EXPIRING_SOON_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_AUTO_CONNECTION_USAGE_READS = 12;
+const MIN_CONNECTIONS_FOR_SEARCH = 6;
 
 function expiringSoonDays(connection: ProviderConnection): number | undefined {
   if (connection.status !== "verified" || !connection.expiresAt) return undefined;
@@ -125,6 +128,15 @@ interface ConnectionListSnapshot {
   readonly scope: ConnectionListScope;
   readonly sessionIsCurrent: () => boolean;
   readonly connections: readonly ProviderConnection[];
+}
+
+interface PriorityReturnApp {
+  readonly app: ConnectionAppRef;
+  readonly connectionId: string;
+  readonly workspaceId?: string;
+  readonly connectionRevision: string;
+  readonly listSnapshot: ConnectionListSnapshot;
+  readonly sessionIsCurrent: () => boolean;
 }
 
 function providerConnectionLabels(
@@ -180,6 +192,10 @@ export default function ConnectionsTab(props: {
   const connectionListWorkspaceId = () => workspaceId() || currentWorkspaceId() || undefined;
   const connectionListScope = createMemo((): ConnectionListScope => ({ workspaceId: connectionListWorkspaceId() }));
   const listReturn = props.embedded ? undefined : readConnectionListReturn(location.state, connectionListWorkspaceId());
+  const [connectionSearch, setConnectionSearch] = createSignal(listReturn?.search ?? "");
+  const [connectionSearchWasShown, setConnectionSearchWasShown] = createSignal(Boolean(listReturn?.search));
+  let connectionSearchInput!: HTMLInputElement;
+  let connectionSearchComposing = false;
   const requests = new AbortController();
   let disposed = false;
   onCleanup(() => {
@@ -215,6 +231,7 @@ export default function ConnectionsTab(props: {
     readonly error?: unknown;
   }
   const [usageSnapshot, setUsageSnapshot] = createSignal<UsageSnapshot>();
+  const [priorityReturnApp, setPriorityReturnApp] = createSignal<PriorityReturnApp>();
   let usageRequest: { readonly scope: string; readonly promise: Promise<void> } | undefined;
   const currentUsageSnapshot = () => {
     const snapshot = usageSnapshot();
@@ -222,10 +239,32 @@ export default function ConnectionsTab(props: {
   };
   const usageLoading = () => currentUsageSnapshot()?.loading ?? false;
   const currentUsage = () => currentUsageSnapshot()?.result;
-  const loadUsage = (fresh = false): Promise<void> => {
+  const loadUsage = (
+    fresh = false,
+    priority?: NonNullable<ConnectionUsageReadOptions["priority"]>,
+  ): Promise<void> => {
     const scope = usageScope();
     if (!scope) return Promise.resolve();
-    if (usageRequest?.scope === scope) return usageRequest.promise;
+    let restoreSummary: HTMLElement | undefined;
+    if (fresh) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active.closest(".conn-apps")) {
+        restoreSummary = active.closest("details")?.querySelector("summary") ?? undefined;
+      }
+      setPriorityReturnApp(undefined);
+    }
+    const restoreRowSummaryFocus = () => {
+      if (!restoreSummary) return;
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body && restoreSummary?.isConnected) {
+          restoreSummary.focus({ preventScroll: true });
+        }
+      });
+    };
+    if (usageRequest?.scope === scope) {
+      restoreRowSummaryFocus();
+      return usageRequest.promise;
+    }
     const current = currentUsageSnapshot();
     if (!fresh && current?.result) return Promise.resolve();
     const sessionIsCurrent = currentSessionCheck();
@@ -237,6 +276,7 @@ export default function ConnectionsTab(props: {
     const promise = loadConnectionUsage(workspace, undefined, {
       signal: requests.signal,
       isCurrent,
+      ...(priority ? { priority } : {}),
     }).then((result) => {
       if (isCurrent()) setUsageSnapshot({ scope, sessionIsCurrent: isCurrent, loading: false, result });
     }).catch((error: unknown) => {
@@ -245,6 +285,7 @@ export default function ConnectionsTab(props: {
       if (usageRequest?.promise === promise) usageRequest = undefined;
     });
     usageRequest = { scope, promise };
+    restoreRowSummaryFocus();
     return promise;
   };
   /** Apps using the connection; `undefined` while unknown. */
@@ -315,6 +356,8 @@ export default function ConnectionsTab(props: {
     const latest = providerConnections.latest;
     if (latest?.scope === connectionListScope() && latest.sessionIsCurrent()) return latest;
   };
+  const providerUsageRevision = (connection: ProviderConnection) =>
+    JSON.stringify([connectionListWorkspaceId(), connection.updatedAt, connection.status]);
   const rememberConnectionAppNavigation = (event: MouseEvent, connectionId: string, capsuleId: string) => {
     if (props.embedded || !currentConnectionList() || event.defaultPrevented ||
       event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -325,6 +368,7 @@ export default function ConnectionsTab(props: {
       workspaceId: connectionListWorkspaceId(), connectionId, capsuleId,
       rowTop: summary.getBoundingClientRect().top,
       linkTop: link.getBoundingClientRect().top,
+      search: connectionSearch(),
     }, currentSessionCheck());
     window.history.replaceState({ ...window.history.state, [CONNECTION_LIST_RETURN_STATE_KEY]: key }, "");
   };
@@ -335,8 +379,18 @@ export default function ConnectionsTab(props: {
   if (listReturn) {
     let cancelled = false;
     let frame = 0;
-    const stop = onListInteraction(() => { cancelled = true; });
-    onCleanup(() => { cancelled = true; stop(); cancelAnimationFrame(frame); });
+    let usageDone = false;
+    let focusPending = false;
+    let focusedApp = false;
+    const stop = onListInteraction(() => {
+      cancelled = true;
+    });
+    onCleanup(() => {
+      cancelled = true;
+      stop();
+      cancelAnimationFrame(frame);
+      setPriorityReturnApp(undefined);
+    });
     let attempted = false;
     createEffect(() => {
       const snapshot = currentConnectionList();
@@ -350,28 +404,119 @@ export default function ConnectionsTab(props: {
         );
         const summary = row?.querySelector("summary");
         if (!row || !summary || !valid()) { stop(); return; }
+        const focusReturnedApp = (capsuleId: string) => {
+          if (!valid() || focusedApp || focusPending) return;
+          focusPending = true;
+          frame = requestAnimationFrame(() => {
+            focusPending = false;
+            if (!valid() || !row.open || document.activeElement !== summary) {
+              if (usageDone) stop();
+              return;
+            }
+            const appLink = [...row.querySelectorAll<HTMLAnchorElement>("[data-connection-app-capsule]")]
+              .find(link => link.dataset.connectionAppCapsule === capsuleId);
+            if (!appLink) {
+              if (usageDone) stop();
+              return;
+            }
+            focusedApp = true;
+            restoreListFocus(appLink, listReturn.linkTop);
+            if (usageDone) stop();
+          });
+        };
+        const alignFocusedReturnedApp = () => {
+          if (!valid()) { stop(); return; }
+          // A newly discovered app can move the same link in the sorted list.
+          // User input cancels this callback; body focus here means only that DOM move.
+          frame = requestAnimationFrame(() => {
+            if (!valid() || !row.open) { stop(); return; }
+            const appLink = [...row.querySelectorAll<HTMLAnchorElement>("[data-connection-app-capsule]")]
+              .find(link => link.dataset.connectionAppCapsule === listReturn.capsuleId);
+            const active = document.activeElement;
+            if (appLink && (active === appLink || active === document.body ||
+              active === document.documentElement || active === summary)) {
+              restoreListFocus(appLink, listReturn.linkTop);
+            }
+            stop();
+          });
+        };
         openingReturn = row;
         row.open = true;
         restoreListFocus(summary, listReturn.rowTop);
-        void loadUsage().then(() => {
-          if (!valid()) { stop(); return; }
-          frame = requestAnimationFrame(() => {
+        const connection = snapshot.connections.find((item) => item.id === listReturn.connectionId);
+        if (!connection) { stop(); return; }
+        void loadUsage(false, {
+          capsuleId: listReturn.capsuleId,
+          connectionId: listReturn.connectionId,
+          onVerified: (app) => {
+            if (!valid()) return;
+            const currentConnection = snapshot.connections.find((item) => item.id === listReturn.connectionId);
+            if (!currentConnection) return;
+            setPriorityReturnApp({
+              app,
+              connectionId: listReturn.connectionId,
+              workspaceId: listReturn.workspaceId,
+              connectionRevision: providerUsageRevision(currentConnection),
+              listSnapshot: snapshot,
+              sessionIsCurrent: listReturn.sessionIsCurrent,
+            });
+            focusReturnedApp(app.capsuleId);
+          },
+        }).then(() => {
+          usageDone = true;
+          if (!valid()) {
             stop();
-            if (!valid() || !row.open || document.activeElement !== summary) return;
-            const app = [...row.querySelectorAll<HTMLAnchorElement>("[data-connection-app-capsule]")]
-              .find(link => link.dataset.connectionAppCapsule === listReturn.capsuleId);
-            if (app) restoreListFocus(app, listReturn.linkTop);
-          });
+            return;
+          }
+          if (focusedApp) alignFocusedReturnedApp();
+          else focusReturnedApp(listReturn.capsuleId);
         });
       });
     });
   }
   const providerConnectionRows = () => currentConnectionList()?.connections ?? [];
   const hasProviderConnections = () => providerConnectionRows().length > 0;
+  const normalizeConnectionSearch = (value: string) => value.normalize("NFKC").toLocaleLowerCase(locale());
+  const searchTerm = () => normalizeConnectionSearch(connectionSearch().trim());
+  const visibleConnectionRows = () => {
+    const query = searchTerm();
+    const rows = providerConnectionRows();
+    if (!query) return rows;
+    return rows.filter((connection) => {
+      const labels = providerLabels(connection);
+      return [providerConnectionDisplayName(connection), labels.provider, labels.method,
+        providerConnectionStatusLabel(connection.status)]
+        .filter((label): label is string => Boolean(label))
+        .some((label) => normalizeConnectionSearch(label).includes(query));
+    });
+  };
+  // Keep the focused clear/Escape target mounted if a refreshed list shrinks.
+  createEffect(() => {
+    if (!props.embedded && providerConnectionRows().length >= MIN_CONNECTIONS_FOR_SEARCH) {
+      setConnectionSearchWasShown(true);
+    }
+  });
+  const showConnectionSearch = () => !props.embedded &&
+    (connectionSearchWasShown() || providerConnectionRows().length >= MIN_CONNECTIONS_FOR_SEARCH || Boolean(connectionSearch().trim()));
+  const clearConnectionSearch = () => {
+    setConnectionSearchWasShown(true);
+    setConnectionSearch("");
+    requestAnimationFrame(() => connectionSearchInput?.focus({ preventScroll: true }));
+  };
   createEffect(() => {
     props.onHasConnectionsChange?.(hasProviderConnections());
   });
   const canCloseForm = () => !props.embedded || hasProviderConnections();
+  const priorityReturnAppFor = (connectionId: string) => {
+    const target = priorityReturnApp();
+    if (!target || target.connectionId !== connectionId || !target.sessionIsCurrent() ||
+      target.workspaceId !== connectionListWorkspaceId()) return;
+    const snapshot = currentConnectionList();
+    if (snapshot !== target.listSnapshot) return;
+    const connection = snapshot.connections.find((item) => item.id === connectionId);
+    if (!connection || providerUsageRevision(connection) !== target.connectionRevision) return;
+    return target.app;
+  };
 
   // Provider-reported live usage/headroom keyed by connection id (non-embedded only).
   const [providerUsageById, setProviderUsageById] = createSignal<
@@ -387,8 +532,6 @@ export default function ConnectionsTab(props: {
   >({});
   const fetchedUsageRevision = new Map<string, string>();
   const providerUsageRequestById = new Map<string, symbol>();
-  const providerUsageRevision = (connection: ProviderConnection) =>
-    JSON.stringify([connectionListWorkspaceId(), connection.updatedAt, connection.status]);
   const providerUsageReadState = (connection: ProviderConnection) => {
     const state = providerUsageReadStateById()[connection.id];
     const revision = providerUsageRevision(connection);
@@ -1012,8 +1155,53 @@ export default function ConnectionsTab(props: {
       <div class="conn-apps">
         <span class="conn-apps-label">{t("conn.apps.label")}</span>
         <Switch>
+          <Match when={priorityReturnAppFor(connection.id)}>
+            {(app) => {
+              const completeApps = () => appsUsing(connection.id);
+              const displayApps = () => {
+                const complete = completeApps();
+                if (!complete) return [app()];
+                return complete.map((item) => item.capsuleId === app().capsuleId ? app() : item);
+              };
+              return (
+                <>
+                  <ul class="conn-apps-list">
+                    <For each={displayApps()}>
+                      {(item) => (
+                        <li>
+                          <A
+                            href={appPageHref(item.capsuleId)}
+                            data-connection-app-capsule={item.capsuleId}
+                            onClick={(event) => rememberConnectionAppNavigation(event, connection.id, item.capsuleId)}
+                          >
+                            {item.name}
+                          </A>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                  <Show when={usageLoading()}>
+                    <span class="muted" role="status">{t("conn.apps.loading")}</span>
+                  </Show>
+                  <Show when={!usageLoading() && !completeApps()}>
+                    <span class="muted">{t("conn.apps.unknown")}</span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      type="button"
+                      icon={<RefreshCw size={14} />}
+                      busy={usageLoading()}
+                      onClick={() => void loadUsage(true)}
+                    >
+                      {t("common.retry")}
+                    </Button>
+                  </Show>
+                </>
+              );
+            }}
+          </Match>
           <Match when={usageLoading()}>
-            <span class="muted">{t("conn.apps.loading")}</span>
+            <span class="muted" role="status">{t("conn.apps.loading")}</span>
           </Match>
           <Match when={appsUsing(connection.id)}>
             {(apps) => (
@@ -1060,7 +1248,7 @@ export default function ConnectionsTab(props: {
   const connectionById = createMemo(() =>
     new Map(providerConnectionRows().map((connection) => [connection.id, connection])),
   );
-  const connectionIds = () => providerConnectionRows().map((connection) => connection.id);
+  const connectionIds = () => visibleConnectionRows().map((connection) => connection.id);
   // A test refreshes the data. Key the rows by ID so it doesn't collapse an
   // open disclosure or replace its controls with new DOM elements.
   const providerConnectionList = () => (
@@ -1396,6 +1584,48 @@ export default function ConnectionsTab(props: {
           </Button>
         </div>
       </Show>
+      <Show when={showConnectionSearch()}>
+        <div class="conn-search" role="search" aria-label={t("conn.search.label")}>
+          <Search size={17} aria-hidden="true" />
+          <input
+            ref={connectionSearchInput}
+            name="connectionSearch"
+            type="search"
+            maxLength={160}
+            aria-label={t("conn.search.label")}
+            placeholder={t("conn.search.placeholder")}
+            value={connectionSearch()}
+            onFocus={() => setConnectionSearchWasShown(true)}
+            onCompositionStart={() => { connectionSearchComposing = true; }}
+            onCompositionEnd={(event) => {
+              connectionSearchComposing = false;
+              setConnectionSearch(event.currentTarget.value);
+            }}
+            onInput={(event) => {
+              if (!connectionSearchComposing && !event.isComposing) {
+                setConnectionSearch(event.currentTarget.value);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !connectionSearchComposing &&
+                !isImeComposing(event) && connectionSearch()) {
+                event.preventDefault();
+                event.stopPropagation();
+                clearConnectionSearch();
+              }
+            }}
+          />
+          <Show when={connectionSearch()}>
+            <button
+              type="button"
+              aria-label={t("conn.search.clear")}
+              onClick={clearConnectionSearch}
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
+          </Show>
+        </div>
+      </Show>
       <Show when={formRequested()}>
         <DeferredSettings open={createFormOpen()} onClose={canCloseForm() ? closeCreateForm : undefined}>
           <ConnectionCreateForm
@@ -1421,7 +1651,11 @@ export default function ConnectionsTab(props: {
         </Show>
       </Show>
       <Show when={hasProviderConnections()}>
-        {providerConnectionList()}
+        <Show when={visibleConnectionRows().length > 0} fallback={
+          <p class="conn-search-empty" role="status">{t("conn.search.none")}</p>
+        }>
+          {providerConnectionList()}
+        </Show>
       </Show>
       <Show
         when={

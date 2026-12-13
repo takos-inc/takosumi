@@ -104,6 +104,77 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       expect(new Set(reads).size).toBe(reads.length);
     });
 
+    test("small connection lists do not add a search control", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const connections = Array.from({ length: 5 }, (_, index) => ({
+        ...PORTABLE_PERSONAL_CONNECTIONS[0],
+        id: `pc_few_${index}`,
+        displayName: `Account ${index + 1}`,
+      }));
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: { connections } }));
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      await expect(page.locator(".conn-details")).toHaveCount(5);
+      await expect(page.getByRole("searchbox", { name: "Search connections" })).toHaveCount(0);
+    });
+
+    test("keeps an engaged search visible and focused when a refreshed list drops below its threshold", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      let connections = Array.from({ length: 6 }, (_, index) => ({
+        ...PORTABLE_PERSONAL_CONNECTIONS[0],
+        id: `pc_shrink_${index}`,
+        displayName: `Account ${index + 1}`,
+      }));
+      let listReads = 0;
+      const writes: string[] = [];
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") {
+          writes.push(`${request.method()} ${url.pathname}`);
+        }
+      });
+      await page.route(url => url.pathname === "/api/v1/connections", route => {
+        listReads++;
+        return route.fulfill({ json: { connections } });
+      });
+      await page.route(url => /^\/api\/v1\/connections\/pc_shrink_\d+\/usage$/u.test(url.pathname), route =>
+        route.fulfill({ json: usageResponse(3) }));
+      await page.route(url => url.pathname === "/api/v1/connections/pc_shrink_5/test", route => {
+        expect(route.request().method()).toBe("POST");
+        connections = connections.slice(0, 5);
+        return route.fulfill({ json: { status: "verified" } });
+      });
+
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const search = page.getByRole("searchbox", { name: "Search connections" });
+      const rows = page.locator(".conn-details");
+      await expect(rows).toHaveCount(6);
+      await expect(search).toBeVisible();
+      await search.fill("Account 6");
+      await expect(rows).toHaveCount(1);
+      await rows.locator("summary").click();
+      // This explicit read-only test triggers the list's existing refresh;
+      // model another row becoming invisible in that updated snapshot.
+      await rows.getByRole("button", { name: "Test connection", exact: true }).click();
+      await expect.poll(() => listReads).toBe(2);
+      await expect(rows).toHaveCount(0);
+      await expect(page.locator(".conn-search-empty")).toBeVisible();
+
+      await search.press("Escape");
+      await expect(rows).toHaveCount(5);
+      await expect(search).toBeVisible();
+      await expect(search).toBeFocused();
+
+      await search.fill("Account 5");
+      await expect(rows).toHaveCount(1);
+      await page.locator(".conn-search").getByRole("button", { name: "Clear search", exact: true }).click();
+      await expect(rows).toHaveCount(5);
+      await expect(search).toBeVisible();
+      await expect(search).toBeFocused();
+      expect(listReads).toBe(2);
+      expect(writes).toEqual(["POST /api/v1/connections/pc_shrink_5/test"]);
+    });
+
     test("a failed usage read retries once in place and keeps focus while pending", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       let usageReads = 0;
@@ -236,10 +307,13 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       }
     });
 
-    for (const moveOn of [false, true]) test(moveOn
-      ? "a late connection app link never takes focus from a new selection"
-      : "returning from an app restores its expanded connection and list position",
-    async ({ page }) => {
+    for (const visit of ["long", "filtered", "moved"] as const) test({
+      long: "returning from an app restores its expanded connection and list position",
+      filtered: "a filtered connection restores its link at the nearest reachable scroll position",
+      moved: "a late connection app link never takes focus from a new selection",
+    }[visit], async ({ page }) => {
+      const moveOn = visit === "moved";
+      const filtered = visit === "filtered";
       await page.setViewportSize({ width: 360, height: 640 });
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const connections = Array.from({ length: 20 }, (_, index) => ({
@@ -250,28 +324,64 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       const selected = connections[19]!;
       let returning = false;
       const releaseBindings = Promise.withResolvers<void>();
+      const targetBindingStarted = Promise.withResolvers<void>();
+      const releaseTargetBinding = Promise.withResolvers<void>();
+      const otherBindingsStarted = Promise.withResolvers<void>();
       const usageReads: string[] = [];
+      let connectionListReads = 0;
+      let selectedUsageReads = 0;
+      let targetReturnBindingReads = 0;
+      let otherReturnBindingReads = 0;
+      const returnOwnerApps = [
+        ...Array.from({ length: 19 }, (_, index) => ({
+          capsuleId: `cap_return_extra_${index}`,
+          name: `Other app ${index + 1}`,
+          role: "owner",
+          ownerDisplayName: "Portable E2E",
+          state: "installed",
+          primaryAction: "open",
+        })),
+        { ...PORTABLE_APPS[0]!, role: "owner" },
+      ];
+      const initialOwnerApps = [returnOwnerApps[0]!, returnOwnerApps.at(-1)!];
       await page.route(url => /^\/api\/v1\/connections\/pc_return_\d+\/usage$/u.test(url.pathname), route => {
+        if (new URL(route.request().url()).pathname.endsWith(`/${selected.id}/usage`)) selectedUsageReads++;
         if (returning) usageReads.push(new URL(route.request().url()).pathname.split("/")[4]!);
         return route.fulfill({ json: usageResponse(3) });
       });
-      await page.route(url => url.pathname === "/api/v1/connections", route =>
-        route.fulfill({ json: { connections } }));
+      await page.route(url => url.pathname === "/api/v1/connections", route => {
+        connectionListReads++;
+        return route.fulfill({ json: { connections } });
+      });
       await page.route(
         url => url.pathname === "/api/v1/apps",
-        route => route.fulfill({ json: { apps: PORTABLE_APPS.map((app) => ({ ...app, role: "owner" })) } }),
+        route => route.fulfill({ json: { apps: returning
+          ? returnOwnerApps
+          : initialOwnerApps } }),
       );
       await page.route(
-        url => /^\/api\/v1\/capsules\/cap_(?:repository_office|beta_office)\/provider-bindings$/u.test(url.pathname),
+        url => /^\/api\/v1\/capsules\/cap_(?:repository_office|beta_office|return_extra_\d+)\/provider-bindings$/u.test(url.pathname),
         async route => {
-          if (returning) await releaseBindings.promise;
           const capsuleId = new URL(route.request().url()).pathname.split("/")[4]!;
+          if (returning && capsuleId === "cap_repository_office") {
+            targetReturnBindingReads++;
+            targetBindingStarted.resolve();
+            await releaseTargetBinding.promise;
+          }
+          if (returning && capsuleId.startsWith("cap_return_extra_")) {
+            otherReturnBindingReads++;
+            otherBindingsStarted.resolve();
+            await releaseBindings.promise;
+          }
           return route.fulfill({ json: { providerBindingSet: {
             id: `pbs_${capsuleId}`,
             workspaceId: capsuleId === "cap_beta_office" ? "ws_beta" : "ws_alpha",
             capsuleId,
             environment: "production",
-            bindings: [{
+            bindings: capsuleId === "cap_return_extra_0" ? [{
+              provider: "registry.opentofu.org/cloudflare/cloudflare",
+              connectionId: selected.id,
+            }] : capsuleId.startsWith("cap_return_extra_") ? [] : [{
               provider: "registry.opentofu.org/cloudflare/cloudflare",
               connectionId: selected.id,
             }],
@@ -282,10 +392,40 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       );
 
       await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const search = page.getByRole("searchbox", { name: "Search connections" });
+      const rows = page.locator(".conn-details");
+      if (filtered) {
+        await expect(rows).toHaveCount(20);
+        await expect(search).toBeVisible();
+        expect(connectionListReads).toBe(1);
+        await search.fill("missing account");
+        await expect(rows).toHaveCount(0);
+        await expect(page.locator(".conn-search-empty")).toContainText("No connections match that search.");
+        await search.evaluate(input => input.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Escape", isComposing: true, keyCode: 229, bubbles: true,
+        })));
+        await expect(search).toHaveValue("missing account");
+        await expect(rows).toHaveCount(0);
+        await search.press("Escape");
+        await expect(rows).toHaveCount(20);
+        await expect(search).toBeFocused();
+        await search.fill("cloudflare");
+        await expect(rows).toHaveCount(20);
+        await search.fill("account 20");
+        await expect(rows).toHaveCount(1);
+        await expect(rows.first()).toContainText("Account 20");
+        expect(connectionListReads).toBe(1);
+        expect(selectedUsageReads).toBe(0);
+        await page.locator(".conn-search").getByRole("button", { name: "Clear search", exact: true }).click();
+        await expect(rows).toHaveCount(20);
+        await expect(search).toBeFocused();
+        await search.fill("Account 20");
+        await expect(rows).toHaveCount(1);
+      }
       const row = page.locator(".conn-details").filter({ hasText: selected.displayName });
       await expect(row).toBeVisible();
       expect(await page.evaluate(() => history.state?.takosumiConnectionListReturn)).toBeUndefined();
-      await page.locator(".conn-details").nth(16).locator("summary").click();
+      if (moveOn) await page.locator(".conn-details").nth(16).locator("summary").click();
       await row.scrollIntoViewIfNeeded();
       await row.locator("summary").click();
       const appLink = row.getByRole("link", { name: "Repository Office", exact: true });
@@ -298,12 +438,21 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       await appLink.click();
       await expect(page).toHaveURL(/\/apps\/cap_repository_office$/u);
       await expect(page.getByTestId("app-page")).toBeVisible();
+      if (!moveOn) {
+        expect(JSON.stringify(await page.evaluate(() => history.state))).not.toContain("Account 20");
+      }
 
       returning = true;
       const returned = page.locator(".conn-details").filter({ hasText: selected.displayName });
+      const restoredLink = returned.getByRole("link", { name: "Repository Office", exact: true });
+      let earlyLinkHandle: Awaited<ReturnType<typeof restoredLink.elementHandle>> | null = null;
       try {
         await page.goBack();
         await expect(page).toHaveURL(/\/connections$/u);
+        if (filtered) {
+          await expect(search).toHaveValue("Account 20");
+          await expect(rows).toHaveCount(1);
+        }
         await expect(returned).toHaveAttribute("open", "");
         await expect(returned.locator("summary")).toBeFocused();
         await expect(returned.locator("summary")).toBeInViewport();
@@ -315,25 +464,181 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
           const remaining = document.documentElement.scrollHeight - innerHeight - scrollY;
           return Math.abs(top - Math.max(saved, top - remaining));
         }, position.row)).toBeLessThanOrEqual(2);
-        if (moveOn) await page.keyboard.press("Shift+Tab");
+        if (!moveOn) {
+          await targetBindingStarted.promise;
+          await expect(returned.locator("summary")).toBeFocused();
+          releaseTargetBinding.resolve();
+          await otherBindingsStarted.promise;
+          await expect(restoredLink).toBeVisible();
+          await expect(restoredLink).toBeFocused();
+          earlyLinkHandle = await restoredLink.elementHandle();
+          expect(targetReturnBindingReads).toBe(1);
+          expect(otherReturnBindingReads).toBeGreaterThan(0);
+        }
+        if (moveOn) {
+          await targetBindingStarted.promise;
+          await page.keyboard.press("Shift+Tab");
+          releaseTargetBinding.resolve();
+        }
       } finally {
+        releaseTargetBinding.resolve();
         releaseBindings.resolve();
       }
-      const restoredLink = returned.getByRole("link", { name: "Repository Office", exact: true });
       await expect(restoredLink).toBeVisible();
+      if (!moveOn) {
+        await expect(returned.getByRole("link", { name: "Other app 1", exact: true })).toBeVisible();
+        await expect(restoredLink).toBeFocused();
+        expect(targetReturnBindingReads).toBe(1);
+        expect(await earlyLinkHandle?.evaluate((node) => node.isConnected)).toBe(true);
+      }
       if (moveOn) {
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         await expect(page.locator(".conn-details").nth(18).locator("summary")).toBeFocused();
       } else {
         await expect(restoredLink).toBeFocused();
-        await expect.poll(() => restoredLink.evaluate((node, saved) =>
-          Math.abs(node.getBoundingClientRect().top - saved), position.link)).toBeLessThanOrEqual(2);
+        await expect(restoredLink).toBeInViewport({ ratio: 1 });
+        if (filtered) {
+          // A single match can now fit without a scrollbar. Returning does
+          // not trigger another live usage read, so there may be less content
+          // above the link than before. Check both physical scroll limits.
+          await expect.poll(() => restoredLink.evaluate((node, saved) => {
+            const top = node.getBoundingClientRect().top;
+            const max = top + scrollY;
+            const min = max - Math.max(0, document.documentElement.scrollHeight - innerHeight);
+            return Math.abs(top - Math.max(min, Math.min(max, saved)));
+          }, position.link)).toBeLessThanOrEqual(2);
+        } else {
+          await expect.poll(() => restoredLink.evaluate((node, saved) =>
+            Math.abs(node.getBoundingClientRect().top - saved), position.link)).toBeLessThanOrEqual(2);
+        }
       }
       expect(usageReads).not.toContain("pc_return_16");
       expect(usageReads).not.toContain(selected.id);
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(returned).toBeVisible();
       await expect(page.locator(".conn-details[open]")).toHaveCount(0);
+    });
+
+    test("a partial priority return retries fresh and then shows the complete app list", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const selected = {
+        ...PORTABLE_PERSONAL_CONNECTIONS[0],
+        id: "pc_priority_retry",
+        displayName: "Priority account",
+      };
+      let returning = false;
+      let returnUsageReads = 0;
+      let targetBindingReads = 0;
+      let listReads = 0;
+      const writes: string[] = [];
+      const releaseFirstFanout = Promise.withResolvers<void>();
+      const firstOtherRead = Promise.withResolvers<void>();
+      const retryStarted = Promise.withResolvers<void>();
+      const releaseRetry = Promise.withResolvers<void>();
+      const returnOwnerApps = [
+        ...Array.from({ length: 19 }, (_, index) => ({
+          capsuleId: `cap_retry_extra_${index}`,
+          name: `Other app ${index + 1}`,
+          role: "owner",
+          ownerDisplayName: "Portable E2E",
+          state: "installed",
+          primaryAction: "open",
+        })),
+        { ...PORTABLE_APPS[0]!, role: "owner" },
+      ];
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") {
+          writes.push(`${request.method()} ${url.pathname}`);
+        }
+      });
+      await page.route(url => url.pathname === "/api/v1/connections", route => {
+        listReads++;
+        return route.fulfill({ json: { connections: [selected] } });
+      });
+      await page.route(url => url.pathname === `/api/v1/connections/${selected.id}/usage`, route =>
+        route.fulfill({ json: usageResponse(3) }));
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        if (returning) returnUsageReads++;
+        return route.fulfill({ json: { apps: returning
+          ? returnOwnerApps
+          : [{ ...PORTABLE_APPS[0]!, role: "owner" }] } });
+      });
+      await page.route(
+        url => /^\/api\/v1\/capsules\/cap_(?:repository_office|retry_extra_\d+)\/provider-bindings$/u.test(url.pathname),
+        async route => {
+          const capsuleId = new URL(route.request().url()).pathname.split("/")[4]!;
+          const target = capsuleId === "cap_repository_office";
+          if (returning && target) targetBindingReads++;
+          if (returning && returnUsageReads === 1 && !target) {
+            firstOtherRead.resolve();
+            await releaseFirstFanout.promise;
+          }
+          if (returning && returnUsageReads >= 2) {
+            retryStarted.resolve();
+            await releaseRetry.promise;
+          }
+          if (returning && returnUsageReads === 1 && capsuleId === "cap_retry_extra_0") {
+            return route.fulfill({ status: 503, json: { error: "fixture_unavailable" } });
+          }
+          const connectionIds = target || returnUsageReads >= 2 && capsuleId === "cap_retry_extra_0"
+            ? [selected.id]
+            : [];
+          return route.fulfill({ json: { providerBindingSet: {
+            id: `pbs_${capsuleId}`,
+            workspaceId: "ws_alpha",
+            capsuleId,
+            environment: "production",
+            bindings: connectionIds.map((connectionId) => ({
+              provider: "registry.opentofu.org/cloudflare/cloudflare",
+              connectionId,
+            })),
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          } } });
+        },
+      );
+
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const row = page.locator(".conn-details").filter({ hasText: selected.displayName });
+      await expect(row).toBeVisible();
+      await row.locator("summary").click();
+      const originalAppLink = row.getByRole("link", { name: "Repository Office", exact: true });
+      await expect(originalAppLink).toBeVisible();
+      await originalAppLink.click();
+      await expect(page).toHaveURL(/\/apps\/cap_repository_office$/u);
+      returning = true;
+
+      const returned = page.locator(".conn-details").filter({ hasText: selected.displayName });
+      try {
+        await page.goBack();
+        await expect(page).toHaveURL(/\/connections$/u);
+        await expect(returned).toHaveAttribute("open", "");
+        const restoredAppLink = returned.getByRole("link", { name: "Repository Office", exact: true });
+        await firstOtherRead.promise;
+        await expect(restoredAppLink).toBeVisible();
+        await expect(restoredAppLink).toBeFocused();
+        expect(targetBindingReads).toBe(1);
+
+        releaseFirstFanout.resolve();
+        await expect(returned.locator(".conn-apps").getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+        await expect(restoredAppLink).toBeFocused();
+        await expect(returned.getByRole("link", { name: "Other app 1", exact: true })).toHaveCount(0);
+        await returned.locator(".conn-apps").getByRole("button", { name: "Retry", exact: true }).click();
+        await retryStarted.promise;
+        await expect(restoredAppLink).toHaveCount(0);
+        await expect(returned.locator(".conn-apps [role='status']")).toContainText("Checking");
+        releaseRetry.resolve();
+        await expect(returned.getByRole("link", { name: "Repository Office", exact: true })).toBeVisible();
+        await expect(returned.getByRole("link", { name: "Other app 1", exact: true })).toBeVisible();
+        expect(returnUsageReads).toBe(2);
+        expect(targetBindingReads).toBe(2);
+        expect(listReads).toBe(2);
+        expect(writes).toEqual([]);
+      } finally {
+        releaseFirstFanout.resolve();
+        releaseRetry.resolve();
+      }
     });
   });
 }

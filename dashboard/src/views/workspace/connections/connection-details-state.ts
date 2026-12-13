@@ -10,6 +10,7 @@ interface ConnectionListReturn {
   readonly capsuleId: string;
   readonly rowTop: number;
   readonly linkTop: number;
+  readonly search?: string;
 }
 
 const entries = new Map<string, ConnectionListReturn & {
@@ -17,8 +18,8 @@ const entries = new Map<string, ConnectionListReturn & {
   readonly expiresAt: number;
 }>();
 
-/** Only the link the person actually followed is restored. Never re-open
- * unrelated connections or retain form inputs or provider responses. */
+/** Only the link and local search the person actually followed are restored.
+ * Never re-open unrelated connections or retain credentials/provider responses. */
 export function rememberConnectionListReturn(
   input: ConnectionListReturn,
   sessionIsCurrent: () => boolean,
