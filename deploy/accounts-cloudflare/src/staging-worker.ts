@@ -45,6 +45,11 @@ function issuerPath(path: string): boolean {
     path === "/api/v1/account" || path.startsWith("/api/v1/account/");
 }
 
+function stagingPasskeyConfigurationPresent(env: AuthEnv): boolean {
+  return [env.TAKOSUMI_ACCOUNTS_PASSKEY_RP_ID, env.TAKOSUMI_ACCOUNTS_PASSKEY_RP_NAME, env.TAKOSUMI_ACCOUNTS_PASSKEY_ORIGIN]
+    .every((value) => typeof value === "string" && value.trim().length > 0);
+}
+
 export function createAuthStagingWorker(dependencies: {
   readonly accounts?: AccountsWorker;
   readonly verifySchema?: (env: AuthEnv) => Promise<void>;
@@ -194,10 +199,10 @@ export function createAuthStagingWorker(dependencies: {
         } catch {
           response = Response.json({ error: "auth_staging_unavailable" }, { status: 503 });
         }
-      } else if (url.pathname === "/account" && parsePasswordAuthMode(env.TAKOSUMI_ACCOUNTS_PASSWORD_AUTH) !== "disabled") {
+      } else if (url.pathname === "/account" && (parsePasswordAuthMode(env.TAKOSUMI_ACCOUNTS_PASSWORD_AUTH) !== "disabled" || stagingPasskeyConfigurationPresent(env))) {
         try {
           await schemaForRequest(env, request);
-          response = await handleStagingSignInMethods(request, (accountRequest) => accounts.fetch(accountRequest, env, context));
+          response = await handleStagingSignInMethods(request, (accountRequest) => accounts.fetch(accountRequest, env, context), stagingPasskeyConfigurationPresent(env));
         } catch {
           response = Response.json({ error: "auth_staging_unavailable" }, { status: 503 });
         }

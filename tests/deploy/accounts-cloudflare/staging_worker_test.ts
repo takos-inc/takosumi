@@ -102,6 +102,73 @@ test("the issuer account screen is opt-in and reads eligibility with the browser
   expect(requests[0]?.headers.get("cookie")).toBe("__Host-takosumi_session=sess_fixture");
 });
 
+test("passkey-only issuer account enrollment stays on the authenticated staging owner page", async () => {
+  const requests: Request[] = [];
+  const worker = createAuthStagingWorker({
+    verifySchema: async () => {},
+    accounts: {
+      async fetch(input) {
+        requests.push(input);
+        const path = new URL(input.url).pathname;
+        if (path === "/api/v1/account/sign-in-methods") return Response.json({ error: "not_found" }, { status: 404 });
+        if (path === "/api/v1/auth/providers") return Response.json({ providers: [{ id: "passkey", label: "Passkey", protocol: "webauthn", enabled: true }] });
+        if (path === "/api/v1/account/session/me") return Response.json(input.headers.get("cookie") ? { subject: "subject:issuer-owner" } : { session: null });
+        return Response.json({ error: "not_found" }, { status: 404 });
+      },
+    },
+  });
+  const passkeyEnv = { ...env,
+    TAKOSUMI_ACCOUNTS_PASSKEY_RP_ID: "auth-staging.takos.jp",
+    TAKOSUMI_ACCOUNTS_PASSKEY_RP_NAME: "Takosumi Staging",
+    TAKOSUMI_ACCOUNTS_PASSKEY_ORIGIN: AUTH_STAGING_ISSUER,
+  };
+  const anonymous = await worker.fetch(request("/account"), passkeyEnv);
+  expect(anonymous.status).toBe(303);
+  expect(anonymous.headers.get("location")).toBe("/sign-in?return=%2Faccount");
+  expect(requests).toHaveLength(0);
+
+  const cookie = "__Host-takosumi_session=sess_fixture";
+  const page = await worker.fetch(new Request(request("/account"), { headers: { cookie } }), passkeyEnv);
+  expect(page.status).toBe(200);
+  expect(page.headers.get("cache-control")).toBe("no-store");
+  expect(page.headers.get("content-security-policy")).toContain("connect-src 'self'");
+  expect(page.headers.get("content-security-policy")).toContain("form-action 'none'");
+  const html = await page.text();
+  const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/u)?.[1];
+  expect(script).toBeTruthy();
+  expect(() => new Function(script!)).not.toThrow();
+  expect(html).toContain('id="passkey-enroll" type="button" data-account-subject="subject:issuer-owner" hidden');
+  expect(html).toContain("#passkey-enroll[hidden]{display:none}");
+  expect(html).toContain("const pageSubject = enroll.dataset.accountSubject");
+  expect(html).toContain("optionSubject !== capturedSubject");
+  expect(html).toContain('navigator.credentials.create({ publicKey:');
+  expect(html).toContain("crypto.subtle.importKey(\"spki\"");
+  expect(html).toContain("crypto.subtle.exportKey(\"jwk\", imported)");
+  expect(html).toContain('fetch("/api/v1/auth/passkeys/register/options"');
+  expect(html).toContain('fetch("/api/v1/auth/passkeys/register/complete"');
+  expect(html).toContain("status.textContent = passkeyCopy.saved;");
+  expect(html).toContain("enroll.hidden = true;");
+  expect(html).not.toContain("/account?saved=passkey");
+  expect(html).toContain("Passkey added to this account.");
+  expect(html).not.toContain("sess_fixture");
+  expect(html).not.toContain("privateKey");
+  expect(requests.map((input) => new URL(input.url).pathname)).toEqual([
+    "/api/v1/account/sign-in-methods", "/api/v1/auth/providers", "/api/v1/account/session/me",
+  ]);
+  expect(requests[0]?.headers.get("cookie")).toBe(cookie);
+  expect(requests[1]?.headers.get("cookie")).toBeNull();
+  expect(requests[2]?.headers.get("cookie")).toBe(cookie);
+
+  expect((await worker.fetch(request("/account?return=%2F%2Fevil.example"), passkeyEnv)).status).toBe(400);
+  expect((await worker.fetch(request("/account?saved=other"), passkeyEnv)).status).toBe(400);
+  expect((await worker.fetch(request("/account?saved=passkey"), passkeyEnv)).status).toBe(400);
+  expect((await worker.fetch(request("/account"), { ...env, TAKOSUMI_ACCOUNTS_PASSKEY_RP_ID: "attacker.test" })).status).toBe(503);
+
+  const signIn = await worker.fetch(request("/sign-in?return=%2Faccount"), passkeyEnv);
+  expect(signIn.status).toBe(200);
+  expect(await signIn.text()).toContain('data-return-path="/account"');
+});
+
 test("stage context confirmation is schema-gated and requires its issuer browser cookies", async () => {
   const path = "/identity-merges/imrg_11111111-1111-4111-8111-111111111111/contexts";
   let schemaCalls = 0;
