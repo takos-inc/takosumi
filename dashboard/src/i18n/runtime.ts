@@ -83,15 +83,27 @@ export function intlLocale(): string {
   return INTL_LOCALE[locale()];
 }
 
+// One synchronous render of a history or activity list can format the
+// same two shapes hundreds of times. Share the formatters, never any row
+// data. Drop them after the batch so a later render sees a new system zone.
+let dateFormats: { language: string; date?: Intl.DateTimeFormat; timestamp?: Intl.DateTimeFormat } | undefined;
+
+function dateFormat(kind: "date" | "timestamp"): Intl.DateTimeFormat {
+  const language = intlLocale();
+  if (!dateFormats) queueMicrotask(() => { dateFormats = undefined; });
+  if (dateFormats?.language !== language) dateFormats = { language };
+  return dateFormats[kind] ??= new Intl.DateTimeFormat(language, {
+    dateStyle: "medium",
+    ...(kind === "timestamp" ? { timeStyle: "short" } : {}),
+  });
+}
+
 /** Absolute date+time for the active locale; falls back to the raw value. */
 export function formatDateTime(iso: string | undefined): string {
   if (!iso) return "-";
   const time = Date.parse(iso);
   if (Number.isNaN(time)) return iso;
-  return new Intl.DateTimeFormat(INTL_LOCALE[locale()], {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(time);
+  return dateFormat("timestamp").format(time);
 }
 
 /**
@@ -110,9 +122,7 @@ export function formatEpochDateTime(ms: number | undefined): string {
 export function formatDate(iso: string): string {
   const time = Date.parse(iso);
   if (Number.isNaN(time)) return iso;
-  return new Intl.DateTimeFormat(INTL_LOCALE[locale()], {
-    dateStyle: "medium",
-  }).format(time);
+  return dateFormat("date").format(time);
 }
 
 /** Relative time ("たった今" / "5m ago"), date once it is over a week old. */
