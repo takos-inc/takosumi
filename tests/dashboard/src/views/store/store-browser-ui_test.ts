@@ -175,6 +175,15 @@ describe("StoreBrowser install UI", () => {
     expect(storeHostSource).toContain('data-testid="install-app-meta-strip"');
   });
 
+  test("the listing has an explicit detail cue while Install/Open stays separate", () => {
+    expect(storeBrowserSource).toContain('detailsAction: { ja: "詳細を開く", en: "Open app details" }');
+    expect(storeBrowserSource).toContain('aria-description={s("detailsAction", props.locale)}');
+    expect(storeBrowserSource).toContain('<ChevronRight class="tcs-card-detail-cue" size={16} aria-hidden="true" />');
+    expect(storeBrowserSource).toContain('<div class="tcs-card-actions" data-action-label={s("install", props.locale)}>');
+    expect(storeBrowserCss).toContain(".tcs-card-detail-cue");
+    expect(storeBrowserCss).toContain(".tcs-page-list .tcs-card-open");
+  });
+
   test("keeps flat hairline Store cards calm on desktop and mobile without horizontal overflow", () => {
     expect(storeBrowserCss).toContain(".tcs-card-top");
     expect(storeBrowserCss).toContain(

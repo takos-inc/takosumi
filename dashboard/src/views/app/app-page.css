@@ -173,6 +173,17 @@
 }
 .ap-overview-back:hover { color: var(--tg-fg); background: var(--tg-bg-subtle); }
 .ap-overview-back:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+/* Keep a solid band behind Back so a scrolling row never shows through. */
+.ap-section-back {
+  position: sticky;
+  inset-block-start: calc(var(--tg-topbar-h) + 1px);
+  z-index: var(--tg-z-nav);
+  background: var(--tg-bg);
+  border-block-end: 1px solid var(--tg-line);
+}
+.ap-page:has(.ap-section-back) :is(.ap-section, .ap-review, :focus-visible) {
+  scroll-margin-block-start: calc(var(--tg-topbar-h) + 56px);
+}
 
 /* The selected pane stays flat; individual notices keep their meaning. */
 .ap-page .ap-section.tg-card { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
@@ -242,8 +253,21 @@
 
 /* History. */
 .ap-history { display: grid; margin: 0; padding: 0; list-style: none; }
-.ap-history-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2) var(--tg-s-3); padding: var(--tg-s-3) 0; border-bottom: 1px solid var(--tg-line); min-width: 0; }
+.ap-history-row { min-width: 0; border-bottom: 1px solid var(--tg-line); }
 .ap-history-row:last-child { border-bottom: 0; }
+.ap-history-event {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2) var(--tg-s-3);
+  padding: var(--tg-s-3) 0;
+  color: var(--tg-fg);
+  text-decoration: none;
+  border-radius: var(--tg-r-sm);
+}
+.ap-history-event:hover { color: var(--tg-fg); background: var(--tg-bg-subtle); }
+.ap-history-event:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+.ap-history-time { font-variant-numeric: tabular-nums; }
 .ap-history-link {
   display: inline-flex;
   align-items: center;
@@ -255,7 +279,6 @@
   font-size: var(--tg-fs-sm);
   white-space: nowrap;
 }
-.ap-history-link:hover { background: var(--tg-bg-subtle); }
 .ap-history-reasons { margin-top: var(--tg-s-1); }
 
 /* Uninstall impact & seamless 2-step flow. */

@@ -101,6 +101,8 @@ export interface ConnectionCreateFormProps {
    * them.
    */
   readonly open?: boolean;
+  /** Focus a form first mounted after the visitor chose Add. */
+  readonly focusOnMount?: boolean;
   readonly settingsAppearance?: boolean;
   /** A connection was saved; the form inputs are already cleared. */
   readonly onCreated: (connection: ProviderConnection) => void | Promise<void>;
@@ -341,12 +343,16 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   >(undefined);
   const [manualCredentials, setManualCredentials] = createSignal(false);
   let formContainerRef: HTMLDivElement | undefined;
-  let wasOpen = props.open !== false;
+  let wasOpen = !props.focusOnMount && props.open !== false;
   createEffect(() => {
     const isOpen = props.open !== false;
     if (isOpen && !wasOpen) {
+      if (credentialRecipes.loading) return;
       requestAnimationFrame(() => {
-        if (disposed || !formContainerRef) return;
+        if (disposed || props.open === false || !formContainerRef?.isConnected) return;
+        // Do not reclaim focus if the visitor moved on while the form loaded.
+        if (props.focusOnMount && document.activeElement !== document.body &&
+          document.activeElement?.id !== "main") return;
         if (formContainerRef.contains(document.activeElement)) return;
         formContainerRef.querySelector<HTMLElement>("#connection-provider, #connection-display-name, input, select")?.focus();
       });

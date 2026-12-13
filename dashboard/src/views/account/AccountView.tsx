@@ -1,6 +1,4 @@
 /** Account settings and their direct links. */
-import "../../styles/wave-b.css";
-import "../../styles/wave-c.css";
 import "../../styles/account-views.css";
 import { createEffect, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
 import { A, Navigate, useBeforeLeave, useIsRouting, useParams } from "@solidjs/router";

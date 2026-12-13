@@ -149,6 +149,8 @@ export function registerStoreReturnCases(mode: string): void {
       await page.goto("/new");
       const title = page.getByRole("button", { name: "Needle alpha app 01", exact: true });
       await expect(title).toBeVisible();
+      await expect(title).toHaveAttribute("aria-description", "Open app details");
+      await expect(title.locator(".tcs-card-detail-cue")).toBeVisible();
       await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
       const card = page.locator(".tcs-card").filter({ has: title });
       const action = card.locator(".tcs-card-actions .tcs-btn");
@@ -162,6 +164,26 @@ export function registerStoreReturnCases(mode: string): void {
       await title.click();
       await expect(page.getByRole("heading", { name: "Needle alpha app 01", level: 1 })).toBeVisible();
       await expect.poll(fixture.detailReads).toBe(1);
+      // Actual hit testing matters: the title button covers the description
+      // and icon with its pseudo-element, leaving the Install action separate.
+      const tapCard = async (selector: string) => {
+        const point = await card.locator(selector).evaluate(node => {
+          node.scrollIntoView({ block: "center" });
+          const box = node.getBoundingClientRect();
+          return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        });
+        await page.mouse.click(point.x, point.y);
+      };
+      await page.getByRole("link", { name: "Back to Store" }).click();
+      await expect(title).toBeFocused();
+      await tapCard(".tcs-card-desc");
+      await expect(page.getByRole("heading", { name: "Needle alpha app 01", level: 1 })).toBeVisible();
+      await expect.poll(fixture.detailReads).toBe(2);
+      await page.getByRole("link", { name: "Back to Store" }).click();
+      await expect(title).toBeFocused();
+      await tapCard(".tcs-app-icon");
+      await expect(page.getByRole("heading", { name: "Needle alpha app 01", level: 1 })).toBeVisible();
+      await expect.poll(fixture.detailReads).toBe(3);
     });
 
     for (const pending of [false, true]) test(pending

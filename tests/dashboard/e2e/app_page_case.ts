@@ -688,7 +688,18 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await expect(rows).toHaveCount(recent.length + 1);
         await oldLink.scrollIntoViewIfNeeded();
         const oldPosition = await oldLink.evaluate((link) => link.getBoundingClientRect().top);
-        await oldLink.click();
+        if (via === "Run link") {
+          const links = section.locator("[data-app-history-run]");
+          const first = links.first();
+          // These operations share one relative day and differ by just one second.
+          await expect(first.locator(".ap-history-time")).toContainText(/\d{1,2}:\d{2}:\d{2}/u);
+          expect(await first.locator(".ap-history-time").innerText())
+            .not.toBe(await links.nth(1).locator(".ap-history-time").innerText());
+          // Clicking the event itself (not the small detail label) opens the Run.
+          await oldLink.locator("strong").click();
+        } else {
+          await oldLink.click();
+        }
         const backLink = page.getByRole("link", { name: "Back to app history", exact: true });
         await expect(backLink).toBeVisible();
         refuseFirst = denied;
@@ -713,7 +724,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await expect(oldLink).toBeFocused();
           const withinFixedChrome = await oldLink.evaluate((link) => {
             const rect = link.getBoundingClientRect();
-            const headerBottom = document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0;
+            const headerBottom = document.querySelector("[data-list-toolbar]")!.getBoundingClientRect().bottom;
             const mobileTabsTop = document.querySelector(".mobile-tabs")?.getBoundingClientRect().top ??
               innerHeight;
             return rect.top >= headerBottom && rect.bottom <= mobileTabsTop;
@@ -732,6 +743,18 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             }] } });
             await expect(oldLink.locator("xpath=..")).toHaveAttribute("data-history-kind", "install");
             await expect(oldLink).toBeFocused();
+          }
+          if (via === "Run link") {
+            await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
+            const backToOverview = page.getByTestId("app-section-back");
+            await expect(backToOverview).toBeVisible();
+            const available = await backToOverview.evaluate((link) => {
+              const rect = link.getBoundingClientRect();
+              const headerBottom = document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0;
+              const mobileTabsTop = document.querySelector(".mobile-tabs")?.getBoundingClientRect().top ?? innerHeight;
+              return rect.top >= headerBottom && rect.bottom <= mobileTabsTop;
+            });
+            expect(available).toBe(true);
           }
         }
         expect(cursors).toEqual([null, "older-cursor-1", null, ...(denied ? [null] : [])]);

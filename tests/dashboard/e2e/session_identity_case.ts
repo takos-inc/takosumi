@@ -224,6 +224,52 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
       expect(reads).not.toContain("/api/v1/account/sign-in-methods");
     });
 
+    test("profile failure retries only identity without interrupting account navigation", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const subject = "tsub_retry_fixture";
+      const sharedRead = { "x-takosumi-shared-auth-read": "1" };
+      const writes: string[] = [];
+      let profiles = 0;
+      let bootstraps = 0;
+      page.on("request", request => {
+        if (request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route("**/auth/oidc/session", route => route.fulfill({ json: { authenticated: true } }));
+      await page.route("**/api/v1/dashboard/bootstrap?**", route => {
+        bootstraps++;
+        return route.fulfill({ headers: sharedRead, json: { session: { subject }, notifications: [] } });
+      });
+      const pending = Promise.withResolvers<void>();
+      await page.route(url => url.pathname + url.search === "/api/v1/account/session/me?include=profile", async route => {
+        if (++profiles === 1) return route.fulfill({ status: 503, json: { error: "unavailable" } });
+        await pending.promise;
+        return route.fulfill({ json: { subject, displayName: "Recovered name" } });
+      });
+      await page.goto("/account", { waitUntil: "domcontentloaded" });
+      const identity = page.getByRole("region", { name: "Signed in as" });
+      const navigation = page.getByRole("navigation", { name: "Account sections" });
+      try {
+        await expect(identity.getByRole("alert")).toHaveText("Couldn’t load your profile.");
+        await expect(identity).not.toContainText("Not set");
+        await expect(navigation.getByRole("link")).toHaveCount(3);
+        await page.getByRole("combobox", { name: "Appearance" }).selectOption("light");
+        await identity.getByRole("button", { name: "Retry" }).click();
+        await expect(identity.getByRole("status")).toHaveText("Loading…");
+        await expect(identity.getByRole("button")).toHaveCount(0);
+        await expect(navigation).toBeVisible();
+        await expect(identity).not.toContainText("Not set");
+      } finally {
+        pending.resolve();
+      }
+      await expect(identity).toContainText("Recovered name");
+      await expect(identity.getByText("Not set", { exact: true })).toHaveCount(1);
+      await expect(identity.getByRole("alert")).toHaveCount(0);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+      expect(bootstraps).toBe(1);
+      expect(profiles).toBe(2);
+      expect(writes).toEqual([]);
+    });
+
     for (const [description, nextSubject, nextAccount, nextDisplayName, preservePage] of [
       ["preserves its own page", "a", "account-a", "Renamed person a", true],
       ["replaces the previous person's page identity", "b", "account-b", "Person b", false],

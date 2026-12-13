@@ -1181,6 +1181,7 @@ export const en: Record<keyof typeof ja, string> = {
   "account.profile.displayName": "Name",
   "account.profile.email": "Email",
   "account.profile.notSet": "Not set",
+  "account.profile.loadFailed": "Couldn’t load your profile.",
   "account.profile.provider": "Signed in with",
   "account.profile.nameHint": "Your name is visible to shared app members; your email is visible to app owners.",
   // --- account.passkey ------------------------------------------------------------

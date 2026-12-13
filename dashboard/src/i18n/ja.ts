@@ -1177,6 +1177,7 @@ export const ja = {
   "account.profile.displayName": "名前",
   "account.profile.email": "メール",
   "account.profile.notSet": "未設定",
+  "account.profile.loadFailed": "プロフィールを読み込めませんでした。",
   "account.profile.provider": "サインイン方法",
   "account.profile.nameHint": "名前は共有アプリのメンバーに、メールはアプリの所有者に表示されます。",
   // --- account.passkey ------------------------------------------------------------

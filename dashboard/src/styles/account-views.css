@@ -443,6 +443,16 @@
   color: var(--tg-fg);
   font-size: var(--tg-fs-base);
 }
+/* Reserve the two identity rows so navigation stays under the pointer. */
+.acct-profile-pending,
+.acct-profile-retry {
+  min-height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+}
 .acct-account .tg-settings-values > .tg-settings-row {
   display: grid;
   grid-template-columns: minmax(5rem, 24%) minmax(0, 1fr);
@@ -450,7 +460,7 @@
   padding-block: var(--tg-s-1);
   border: 0;
 }
-@container dashboard-shell (width < 18rem) {
+@container dashboard-shell (width < 20rem) {
   .acct-account .tg-settings-values > .tg-settings-row {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
@@ -466,9 +476,26 @@
   font-size: var(--tg-fs-base);
   text-align: start;
 }
-.acct-account .acct-profile > nav,
 .acct-account .acct-list {
   border-block: 1px solid var(--tg-line);
+}
+/* Personal destinations follow the same row pattern as app management. */
+.acct-account .acct-profile > nav {
+  background: var(--tg-bg-elev);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+}
+.acct-account .acct-profile > nav > a {
+  padding-inline: var(--tg-s-4);
+  min-height: 3.25rem;
+}
+.acct-account .acct-profile > nav > :first-child {
+  border-start-start-radius: inherit;
+  border-start-end-radius: inherit;
+}
+.acct-account .acct-profile > nav > :last-child {
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
 }
 .acct-account .tg-settings-link {
   min-height: 48px;

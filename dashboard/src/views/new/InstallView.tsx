@@ -39,6 +39,7 @@ import { GIT_INSTALL_ENTRY, hasInstallPrefillParams, isSafeHttpsGitUrl, parseIns
 import { installReturnPathFromPrefill, PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
 import { tcsListingIdentity, type TcsListing } from "../../lib/tcs-client.ts";
 import { appPageHref } from "../../lib/app-links.ts";
+import { useTabBrowse } from "../../lib/tab-browse.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { createInstallActivityFeed } from "../../lib/install-activity-feed.ts";
@@ -108,7 +109,16 @@ function PendingStoreApp(props: { readonly listing: TcsListing }) {
 
 function InstallRoute(props: { readonly principalId: string; readonly accountId: string }) {
   const location = useLocation();
-  const catalogCache: StoreCatalogCache = {};
+  const browse = useTabBrowse(location.state);
+  // Reuse only public results and filters between tabs. Focus belongs to
+  // one detail round trip. Installed status and direct Install are separate.
+  const previous = browse?.returning && !location.search ? browse.memory.catalogue : undefined;
+  const filters = previous?.browse;
+  const catalogCache: StoreCatalogCache = {
+    entry: previous?.entry,
+    browse: filters && { search: filters.search, store: filters.store, sort: filters.sort },
+  };
+  if (browse) browse.memory.catalogue = catalogCache;
   // Share status reads between the Store and candidate details. An exact
   // attempt URL has its own read and must never start another attempt.
   const showActivities = createMemo(() =>

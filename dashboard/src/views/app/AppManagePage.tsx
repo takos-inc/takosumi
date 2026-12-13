@@ -2618,15 +2618,17 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                   </A>
                 }
               >
-                <a
-                  class="ap-overview-back"
-                  data-testid="app-section-back"
-                  href={appPaneHref()}
-                  onClick={backToOverview}
-                >
-                  <ChevronLeft size={19} aria-hidden="true" />
-                  {t("app.backToOverview")}
-                </a>
+                <div class="ap-section-back" data-list-toolbar>
+                  <a
+                    class="ap-overview-back"
+                    data-testid="app-section-back"
+                    href={appPaneHref()}
+                    onClick={backToOverview}
+                  >
+                    <ChevronLeft size={19} aria-hidden="true" />
+                    {t("app.backToOverview")}
+                  </a>
+                </div>
               </Show>
               <Show when={context.error || appView.error}>
                 <Toast tone="error">{t("app.refreshFailed")}</Toast>

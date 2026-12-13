@@ -21,6 +21,7 @@ const linked = read("views/app/AppLinkedSection.tsx");
 const created = read("views/app/AppCreatedSection.tsx");
 const history = read("views/app/AppHistorySection.tsx");
 const ui = read("views/app/app-ui.tsx");
+const appPageStyles = read("views/app/app-page.css");
 const uninstallFlow = read("views/app/AppUninstallFlow.tsx");
 const route = read("views/app/AppPage.tsx");
 const execution = read("views/new/InstallExecution.tsx");
@@ -68,6 +69,12 @@ describe("installed app page", () => {
     expect(linked).toContain('id="links"');
     expect(created).toContain('id="created"');
     expect(history).toContain('id="history"');
+  });
+
+  test("a long app pane keeps its return link available below the sticky header", () => {
+    expect(page).toContain('class="ap-section-back" data-list-toolbar');
+    expect(appPageStyles).toMatch(/\.ap-section-back\s*\{[^}]*position:\s*sticky;[^}]*inset-block-start:\s*calc\(var\(--tg-topbar-h\)/u);
+    expect(appPageStyles).toMatch(/\.ap-section-back\s*\{[^}]*background:\s*var\(--tg-bg\)/u);
   });
 
   test("version maintenance uses concise native disclosures and keeps change review in place", () => {
@@ -328,10 +335,13 @@ describe("installed app page", () => {
     expect(allAppSources).not.toContain("createCapsuleBackup");
   });
 
-  test("dates read relatively with the exact time on hover", () => {
+  test("history shows the clock next to the relative date and links the entire event", () => {
     expect(ui).toContain("title={formatDateTime(props.iso)}");
     expect(ui).toContain("relativeTime(props.iso)");
     expect(history).toContain("<RelativeTime iso={event.at} />");
+    expect(history).toContain("clock().format(timestamp)");
+    expect(history).toContain('aria-describedby={dateId}');
+    expect(history).toContain('class="ap-history-event"');
     expect(history).toContain("href={`/runs/${encodeURIComponent(event.runId)}?from=app-history`}");
   });
 

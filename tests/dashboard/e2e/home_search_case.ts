@@ -88,6 +88,79 @@ export function registerHomeSearchCases(mode: string): void {
       expect(writes).toEqual([]);
     });
 
+    test("switching primary tabs preserves both searches without reloading the Store catalogue", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL!).origin;
+      const store = origin + "/tab-store";
+      const writes: string[] = [];
+      let catalogueReads = 0;
+      await page.addInitScript(base => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("tcs.stores", JSON.stringify([base]));
+      }, store);
+      await page.setViewportSize({ width: 375, height: 740 });
+      page.on("request", request => {
+        if (request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route(store + "/**", route => {
+        catalogueReads++;
+        return route.fulfill({ json: { items: [{
+          id: "test/calendar",
+          source: { git: "https://github.com/example/calendar.git", path: "." },
+          name: { en: "Calendar", ja: "カレンダー" },
+          description: { en: "Schedule meetings", ja: "予定" },
+          suggestedName: "Calendar",
+          createdAt: "2026-12-01T00:00:00Z",
+          updatedAt: "2026-12-01T00:00:00Z",
+        }] } });
+      });
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route => {
+        const q = new URL(route.request().url()).searchParams.get("q");
+        return route.fulfill({ json: {
+          projection: "home", apps: [app("office", "Paper notebook")], ...(q ? { appliedQuery: q } : {}),
+        } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const home = page.locator('input[name="homeSearch"]');
+      const search = page.locator('input[name="storeSearch"]');
+      const tabs = page.locator(".mobile-tabs");
+      await home.fill("Paper");
+      await tabs.getByRole("link", { name: "Store" }).click();
+      await expect(page.locator(".tcs-card-open")).toHaveText("Calendar");
+      await search.fill("meeting");
+      await tabs.getByRole("link", { name: "Account" }).click();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Account");
+      await tabs.getByRole("link", { name: "Home" }).click();
+      await expect(home).toHaveValue("Paper");
+      await expect(page.getByTestId("home-app")).toContainText("Paper notebook");
+      await tabs.getByRole("link", { name: "Store" }).click();
+      await expect(search).toHaveValue("meeting");
+      await expect(page.locator(".tcs-card-open")).toHaveText("Calendar");
+      expect(catalogueReads).toBe(1);
+      expect(await page.evaluate(() => JSON.stringify([
+        location.href, history.state, sessionStorage, localStorage,
+      ]))).not.toMatch(/Paper|meeting/u);
+      await page.goBack();
+      await expect(home).toHaveValue("Paper");
+      await page.goForward();
+      await expect(search).toHaveValue("meeting");
+      expect(catalogueReads).toBe(1);
+      // An explicit return from setup is a fresh Home visit, so an old
+      // search cannot conceal a newly installing app.
+      await page.locator(".iv-git-link").click();
+      await expect(page).toHaveURL(/\/new\?entry=git$/u);
+      await tabs.getByRole("link", { name: "Home" }).click();
+      await expect(home).toHaveValue("");
+      await tabs.getByRole("link", { name: "Store" }).click();
+      await expect(search).toHaveValue("meeting");
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(search).toHaveValue("");
+      await expect(page.locator(".tcs-card-open")).toHaveText("Calendar");
+      expect(catalogueReads).toBe(2);
+      await tabs.getByRole("link", { name: "Home" }).click();
+      await expect(home).toHaveValue("");
+      expect(writes).toEqual([]);
+    });
+
     test("a stalled home app list offers Retry and then loads with reads only", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.clock.install();

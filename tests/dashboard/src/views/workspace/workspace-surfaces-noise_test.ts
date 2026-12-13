@@ -71,10 +71,10 @@ describe("workspace and account surfaces", () => {
   });
 
   test("connection creation opens on an explicit action", () => {
-    expect(connectionsTabSource).toContain(
-      "const shouldShowCreateForm = () => createFormOpen();",
-    );
-    expect(connectionsTabSource).toContain("open={shouldShowCreateForm()}");
+    expect(connectionsTabSource).toContain("started => started || createFormOpen()");
+    expect(connectionsTabSource).toContain("<Show when={formRequested()}>");
+    expect(connectionsTabSource).toContain("open={createFormOpen()}");
+    expect(connectionsTabSource).not.toContain("credentialRecipes.latest");
     expect(connectionsTabSource).toContain(
       "!props.embedded || hasProviderConnections()",
     );

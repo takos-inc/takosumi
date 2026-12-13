@@ -126,6 +126,11 @@ export default defineConfig(({ isSsrBuild }) => ({
                 includeDependenciesRecursively: true,
               },
               {
+                // The shell and lists always use these tiny shared icons.
+                name: "navigation-icons",
+                test: /\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users)\.jsx?$/,
+              },
+              {
                 name: "controls",
                 test: /\/(?:node_modules\/lucide-solid\/|src\/components\/ui\/)/,
                 minShareCount: 3,
@@ -137,8 +142,17 @@ export default defineConfig(({ isSsrBuild }) => ({
                 test: /\/src\/lib\/(?:install-activity-(?:feed|key)|install-return-context|list-return)\.ts$/,
               },
               {
+                // Store startup reads its directory, sources and client together.
+                name: "store-catalogue",
+                test: /\/src\/lib\/tcs-(?:aggregate|client|servers|listing-source)\.ts$/,
+              },
+              {
+                name: "app-identity",
+                test: /\/src\/(?:components\/AppFace\.tsx|lib\/(?:app-face|capsules-ui)\.ts)$/,
+              },
+              {
                 name: "shell-tools",
-                test: /\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog))\.tsx?$/,
+                test: /\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog|tab-browse|ime|account-api-error|resource-read|provider-labels))\.tsx?$/,
               },
             ],
           },

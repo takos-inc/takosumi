@@ -39,7 +39,7 @@ import {
   getTcsServers,
   removeTcsServer,
 } from "../../lib/tcs-servers.ts";
-import { Search, SlidersHorizontal, X } from "lucide-solid";
+import { ChevronRight, Search, SlidersHorizontal, X } from "lucide-solid";
 import { openModalDialog } from "../../lib/modal-dialog.ts";
 import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import { isImeComposing } from "../../lib/ime.ts";
@@ -113,6 +113,7 @@ const STR = {
   noStoreCta: { ja: "取得元を設定", en: "Configure a source" },
   install: { ja: "インストール", en: "Install" },
   installAria: { ja: "インストール: {name}", en: "Install {name}" },
+  detailsAction: { ja: "詳細を開く", en: "Open app details" },
   installedUnknown: { ja: "インストール状況を確認できません", en: "Install status unavailable" },
   installedPartial: { ja: "確認できた範囲では{count}件インストール済み", en: "At least {count} installed" },
   installedUnknownHint: {
@@ -792,10 +793,12 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       <button
         type="button"
         class="tcs-card-open"
+        aria-description={s("detailsAction", props.locale)}
         ref={(button) => listingButtons.set(listingKey(listing), button)}
         onClick={() => selectListing(listing)}
       >
-        {pick(listing.name, props.locale)}
+        <span class="tcs-card-open-name">{pick(listing.name, props.locale)}</span>
+        <ChevronRight class="tcs-card-detail-cue" size={16} aria-hidden="true" />
       </button>
     );
     return level === 3
@@ -882,6 +885,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             ref={optionsTriggerEl}
             type="button"
             class="tcs-btn tcs-display-options"
+            aria-label={s(activeStore() ? "filteredOptions" : "displayOptions", props.locale)}
             aria-expanded={optionsOpen()}
             aria-controls={displayOptionsId}
             onClick={() => setOptionsOpen((open) => !open)}
@@ -894,7 +898,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             }}
           >
             <SlidersHorizontal size={16} aria-hidden="true" />
-            {s(activeStore() ? "filteredOptions" : "displayOptions", props.locale)}
+            <span>{s(activeStore() ? "filteredOptions" : "displayOptions", props.locale)}</span>
           </button>
         </Show>
       </div>

@@ -1,5 +1,6 @@
 import { createEffect, type JSX, on, Show, Suspense } from "solid-js";
 import { A, useIsRouting, useLocation } from "@solidjs/router";
+import { createTabBrowse, TabBrowseContext } from "../../../../lib/tab-browse.ts";
 import TopBar from "./TopBar.tsx";
 import MobileTabs from "./MobileTabs.tsx";
 import { ConfirmDialogRenderer } from "../../../../components/ConfirmDialogRenderer.tsx";
@@ -37,6 +38,7 @@ const loadingPageTitles = new Map<string, MessageKey>([
  */
 export default function AppShell(props: Props) {
   const location = useLocation();
+  const browse = createTabBrowse();
   const loadingPageTitle = () =>
     location.pathname + location.search === GIT_INSTALL_ENTRY
       ? "installStore.fromGit"
@@ -130,7 +132,9 @@ export default function AppShell(props: Props) {
                 </div>
               }
             >
-              {props.children}
+              <TabBrowseContext.Provider value={browse}>
+                {props.children}
+              </TabBrowseContext.Provider>
             </Suspense>
           </RouteErrorBoundary>
         </main>

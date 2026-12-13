@@ -28,6 +28,7 @@ import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
 import { PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
 import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
+import { useTabBrowse } from "../../lib/tab-browse.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { syncLiveNeedsAttentionAppsCount } from "../../lib/notifications.ts";
@@ -86,9 +87,13 @@ export default function AppListView() {
 
 function Inner(props: { readonly principalId: string; readonly accountId: string }) {
   const location = useLocation();
+  const browse = useTabBrowse(location.state);
+  const initialQuery = homeFocus(location.state)?.query ??
+    (browse?.returning && !location.search && !readHomeToast(location.state) ? browse.memory.homeQuery : undefined);
   const { home, firstPage, cursor, pageCount, apps, names, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
-    searching, searchComplete } = createHomeLibrary(homeFocus(location.state)?.query);
+    searching, searchComplete } = createHomeLibrary(initialQuery);
+  if (browse) createEffect(() => { browse.memory.homeQuery = query(); });
   const installActivity = createInstallActivityFeed(() => ({
     principalId: props.principalId,
     accountId: props.accountId,

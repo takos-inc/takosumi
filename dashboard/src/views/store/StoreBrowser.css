@@ -402,6 +402,14 @@
   cursor: pointer;
   min-width: 0;
 }
+.tcs-card-open-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tcs-card-detail-cue {
+  flex: none;
+  color: var(--c-muted);
+}
 .tcs-card-desc {
   margin: 0;
   max-width: 64ch;
@@ -904,6 +912,9 @@
 }
 
 .tcs-page-list .tcs-card-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-1, 4px);
   width: auto;
   max-width: 100%;
 }
@@ -921,6 +932,7 @@
 .tcs-page-list .tcs-card-desc {
   font-size: 0.82rem;
   line-height: 1.45;
+  text-wrap: pretty;
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
@@ -977,10 +989,6 @@
     height: 48px;
     border-radius: 12px;
   }
-  .tcs-page-list .tcs-card-desc {
-    -webkit-line-clamp: 1;
-    line-clamp: 1;
-  }
   .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     width: auto;
@@ -1008,6 +1016,17 @@
   }
 }
 
+/* Keep narrow search and filter targets on one row, including English
+   and large text. The active source is named by the chip underneath. */
+@container dashboard-shell (width < 21rem) {
+  .tcs-page-list .tcs-controls .tcs-display-options {
+    min-width: 44px;
+    padding-inline: 0;
+    justify-content: center;
+  }
+  .tcs-page-list .tcs-display-options span { display: none; }
+  .tcs-page-list .tcs-search { min-width: min(60%, 10rem); }
+}
 @media (max-width: 359px) {
   .tcs-page-list .tcs-card {
     padding: 11px 12px;

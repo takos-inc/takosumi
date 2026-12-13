@@ -26,6 +26,7 @@ import {
   createMemo,
   createResource,
   createSignal,
+  lazy,
   onCleanup,
   For,
   Match,
@@ -84,13 +85,23 @@ import {
   Skeleton,
   Toast,
 } from "../../../components/ui/index.ts";
-import ConnectionCreateForm from "../connections/ConnectionCreateForm.tsx";
+import DeferredSettings from "../../../components/DeferredSettings.tsx";
+import { readyOrUndefined } from "../../../lib/resource-read.ts";
+import { routeModule } from "../../../lib/route-module.ts";
 import ConnectionUsageBlock, {
   connectionUsageInlineSummary,
 } from "../connections/ConnectionUsageBlock.tsx";
+import {
+  CONNECTION_LIST_RETURN_STATE_KEY,
+  readConnectionListReturn,
+  rememberConnectionListReturn,
+} from "../connections/connection-details-state.ts";
 import { appPageHref, uninstallReturnHref } from "../../../lib/app-links.ts";
 import { isUninstallReplacementReady } from "../../../lib/capsule-uninstall.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
+import { onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
+
+const ConnectionCreateForm = lazy(routeModule(() => import("../connections/ConnectionCreateForm.tsx")));
 
 const INSTALL_RETURN_STORAGE_KEY = "takosumi.dashboard.installReturn";
 const PERSONAL_CONNECTION_USAGE_SOURCE = "personal";
@@ -164,9 +175,11 @@ export default function ConnectionsTab(props: {
   readonly hideInlineAddButton?: boolean;
 }) {
   const { confirm } = useConfirmDialog();
+  const location = useLocation();
   const workspaceId = () => props.workspaceId;
   const connectionListWorkspaceId = () => workspaceId() || currentWorkspaceId() || undefined;
   const connectionListScope = createMemo((): ConnectionListScope => ({ workspaceId: connectionListWorkspaceId() }));
+  const listReturn = props.embedded ? undefined : readConnectionListReturn(location.state, connectionListWorkspaceId());
   const requests = new AbortController();
   let disposed = false;
   onCleanup(() => {
@@ -246,8 +259,9 @@ export default function ConnectionsTab(props: {
     const apps = known.appsByConnection.get(connectionId) ?? [];
     return apps;
   };
-  const installedCredentialRecipes = () =>
-    credentialRecipes.error ? [] : (credentialRecipes.latest?.recipes ?? []);
+  // The saved list has its own status and display names. The optional
+  // catalogue only enriches labels and authorizes matching reconnect actions.
+  const installedCredentialRecipes = () => readyOrUndefined(credentialRecipes)?.recipes ?? [];
   const providerLabels = (connection: ProviderConnection) =>
     providerConnectionLabels(connection, installedCredentialRecipes(), locale());
   const providerLabel = (connection: ProviderConnection) =>
@@ -265,7 +279,6 @@ export default function ConnectionsTab(props: {
     createSignal(false);
   const [reverifiedUninstallConnectionIds, setReverifiedUninstallConnectionIds] =
     createSignal<ReadonlySet<string>>(new Set());
-  const location = useLocation();
   const currentUninstallReturn = () => props.embedded ? undefined : uninstallReturnHref(location.search);
   const uninstallReturn = currentUninstallReturn();
   const inUninstallReturnContext = () => uninstallReturn !== undefined &&
@@ -283,15 +296,10 @@ export default function ConnectionsTab(props: {
     props.onCreateFormOpenChange?.(open);
   };
   let settingsList!: HTMLDivElement;
-  const openCreateForm = () => {
-    setCreateFormOpen(true);
-    requestAnimationFrame(() => {
-      const field = settingsList.querySelector<HTMLElement>(
-        "#connection-provider, #connection-display-name",
-      );
-      field?.focus();
-    });
-  };
+  const openCreateForm = () => setCreateFormOpen(true);
+  // Mount once on demand; closing the form must keep its draft and any
+  // pending authorization alive until the person leaves the page.
+  const formRequested = createMemo<boolean>(started => started || createFormOpen(), false);
   const closeCreateForm = () => {
     setCreateFormOpen(false);
     requestAnimationFrame(() => {
@@ -307,12 +315,63 @@ export default function ConnectionsTab(props: {
     const latest = providerConnections.latest;
     if (latest?.scope === connectionListScope() && latest.sessionIsCurrent()) return latest;
   };
+  const rememberConnectionAppNavigation = (event: MouseEvent, connectionId: string, capsuleId: string) => {
+    if (props.embedded || !currentConnectionList() || event.defaultPrevented ||
+      event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.currentTarget as HTMLAnchorElement;
+    const summary = link.closest("details")?.querySelector("summary");
+    if (!summary) return;
+    const key = rememberConnectionListReturn({
+      workspaceId: connectionListWorkspaceId(), connectionId, capsuleId,
+      rowTop: summary.getBoundingClientRect().top,
+      linkTop: link.getBoundingClientRect().top,
+    }, currentSessionCheck());
+    window.history.replaceState({ ...window.history.state, [CONNECTION_LIST_RETURN_STATE_KEY]: key }, "");
+  };
+
+  // Recover the row as soon as the list arrives. Only the exact app link
+  // waits for the new bindings read. User interaction always wins.
+  let openingReturn: HTMLDetailsElement | undefined;
+  if (listReturn) {
+    let cancelled = false;
+    let frame = 0;
+    const stop = onListInteraction(() => { cancelled = true; });
+    onCleanup(() => { cancelled = true; stop(); cancelAnimationFrame(frame); });
+    let attempted = false;
+    createEffect(() => {
+      const snapshot = currentConnectionList();
+      if (!snapshot || attempted) return;
+      attempted = true;
+      const valid = () => !cancelled && listReturn.sessionIsCurrent() &&
+        listReturn.workspaceId === connectionListWorkspaceId() && currentConnectionList() === snapshot;
+      frame = requestAnimationFrame(() => {
+        const row = [...settingsList.querySelectorAll<HTMLDetailsElement>(".conn-details")].find(
+          node => node.dataset.connectionRow === listReturn.connectionId,
+        );
+        const summary = row?.querySelector("summary");
+        if (!row || !summary || !valid()) { stop(); return; }
+        openingReturn = row;
+        row.open = true;
+        restoreListFocus(summary, listReturn.rowTop);
+        void loadUsage().then(() => {
+          if (!valid()) { stop(); return; }
+          frame = requestAnimationFrame(() => {
+            stop();
+            if (!valid() || !row.open || document.activeElement !== summary) return;
+            const app = [...row.querySelectorAll<HTMLAnchorElement>("[data-connection-app-capsule]")]
+              .find(link => link.dataset.connectionAppCapsule === listReturn.capsuleId);
+            if (app) restoreListFocus(app, listReturn.linkTop);
+          });
+        });
+      });
+    });
+  }
   const providerConnectionRows = () => currentConnectionList()?.connections ?? [];
   const hasProviderConnections = () => providerConnectionRows().length > 0;
   createEffect(() => {
     props.onHasConnectionsChange?.(hasProviderConnections());
   });
-  const shouldShowCreateForm = () => createFormOpen();
+  const canCloseForm = () => !props.embedded || hasProviderConnections();
 
   // Provider-reported live usage/headroom keyed by connection id (non-embedded only).
   const [providerUsageById, setProviderUsageById] = createSignal<
@@ -739,7 +798,7 @@ export default function ConnectionsTab(props: {
     connection: ProviderConnection,
   ): ConnectionOAuthSetup | undefined => {
     if (connection.scope === "operator" || connection.status === "revoked") return undefined;
-    const helpers = credentialRecipes.error ? [] : (credentialRecipes.latest?.oauthHelpers ?? []);
+    const helpers = readyOrUndefined(credentialRecipes)?.oauthHelpers ?? [];
     const recipe = connection.credentialRecipe;
     if (!recipe) return undefined;
     return helpers.find(
@@ -751,7 +810,7 @@ export default function ConnectionsTab(props: {
 
   const directLoginReconnectConfig = (connection: ProviderConnection) => {
     if (connection.scope === "operator" || connection.status === "revoked") return undefined;
-    const catalog = credentialRecipes.error ? undefined : credentialRecipes.latest?.takoformV1DirectLogin;
+    const catalog = readyOrUndefined(credentialRecipes)?.takoformV1DirectLogin;
     const recipe = connection.credentialRecipe;
     if (!catalog?.enabled || !recipe || recipe.id !== catalog.recipeId || recipe.authMode !== "direct_login") {
       return undefined;
@@ -966,7 +1025,11 @@ export default function ConnectionsTab(props: {
                   <For each={apps()}>
                     {(app) => (
                       <li>
-                        <A href={appPageHref(app.capsuleId)}>
+                        <A
+                          href={appPageHref(app.capsuleId)}
+                          data-connection-app-capsule={app.capsuleId}
+                          onClick={(event) => rememberConnectionAppNavigation(event, connection.id, app.capsuleId)}
+                        >
                           {app.name}
                         </A>
                       </li>
@@ -1018,7 +1081,10 @@ export default function ConnectionsTab(props: {
               };
               return (
                 <li class="tg-settings-list-item">
-                  <details class="conn-details" ref={(node) => watchUsage(node, id)} onToggle={(event) => {
+                  <details class="conn-details" data-connection-row={id} ref={(node) => watchUsage(node, id)} onToggle={(event) => {
+                    // A restore is not a fresh request for provider usage.
+                    // Leave badge prefetch to the visible-row observer.
+                    if (event.currentTarget === openingReturn) { openingReturn = undefined; return; }
                     if (event.currentTarget.open && !props.embedded) void loadUsage();
                     if (event.currentTarget.open && !props.embedded) refreshProviderUsageForConnection(connection());
                   }}>
@@ -1330,21 +1396,21 @@ export default function ConnectionsTab(props: {
           </Button>
         </div>
       </Show>
-      {/* ----- register form ----- */}
-      <ConnectionCreateForm
-        open={shouldShowCreateForm()}
-        settingsAppearance={!props.embedded}
-        workspaceId={workspaceId()}
-        setupCatalog={credentialRecipes}
-        initialProviderSource={props.initialProviderSource}
-        onCreated={afterConnectionCreated}
-        verifyConnection={verifyCreatedConnection}
-        onCancel={
-          !props.embedded || hasProviderConnections()
-            ? closeCreateForm
-            : undefined
-        }
-      />
+      <Show when={formRequested()}>
+        <DeferredSettings open={createFormOpen()} onClose={canCloseForm() ? closeCreateForm : undefined}>
+          <ConnectionCreateForm
+            open={createFormOpen()}
+            focusOnMount={!initialCreateOpen}
+            settingsAppearance={!props.embedded}
+            workspaceId={workspaceId()}
+            setupCatalog={credentialRecipes}
+            initialProviderSource={props.initialProviderSource}
+            onCreated={afterConnectionCreated}
+            verifyConnection={verifyCreatedConnection}
+            onCancel={canCloseForm() ? closeCreateForm : undefined}
+          />
+        </DeferredSettings>
+      </Show>
 
       <Show when={removalScope()?.()}>
         <ActionError error={remove.error} />

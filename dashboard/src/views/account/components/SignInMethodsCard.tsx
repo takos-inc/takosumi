@@ -81,7 +81,13 @@ export default function SignInMethodsCard(props: {
     }
   }
 
-  return <Show when={methods.loading || methods.error || data() || passkeyAvailable.loading || passkeyAvailable.error || available() === true}>
+  // A disabled provider with no saved identity has no setting to show.
+  // Keep existing credentials, recovery guidance and read failures visible.
+  const passwordInfo = () => {
+    const method = data();
+    return method?.passwordEnabled || method?.username || method?.hasPassword ? method : undefined;
+  };
+  return <Show when={methods.loading || methods.error || passwordInfo() || passkeyAvailable.loading || passkeyAvailable.error || available() === true}>
     <section class="tg-settings-section" aria-labelledby="account-sign-in-methods-heading">
       <h2 id="account-sign-in-methods-heading" class="tg-settings-heading">{t("password.methods.title")}</h2>
       <p class="tg-settings-note">{t("password.methods.body")}</p>
@@ -91,7 +97,7 @@ export default function SignInMethodsCard(props: {
           <Button type="button" onClick={() => void refetch()}>{t("common.retry")}</Button>
         </Show>
         <Show when={methods.loading && !data()}><p role="status">{t("common.loading")}</p></Show>
-        <Show when={data()}>
+        <Show when={passwordInfo()}>
           {(method) => <>
             <Show when={method().username}>
               {(username) => <KVList items={[{ label: t("password.username"), value: username() }]} />}

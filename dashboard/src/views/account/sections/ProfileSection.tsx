@@ -1,9 +1,8 @@
 /** Profile, browser preferences, and the current device's sign-out. */
-import { createResource, createSignal, For, Show, Suspense, type JSX } from "solid-js";
+import { createResource, createSignal, For, lazy, Show, type JSX } from "solid-js";
 import { A, useNavigate } from "@solidjs/router";
 import { ExternalLink } from "lucide-solid";
 import { readSharedAccountProfile, signOutSession, type SessionRecord } from "../lib/session.ts";
-import SignInMethodsCard from "../components/SignInMethodsCard.tsx";
 import { intlLocale, locale, localeLoadState, setLocale, t } from "../../../i18n/index.ts";
 import type { MessageKey } from "../../../i18n/index.ts";
 import {
@@ -26,11 +25,17 @@ import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { listPersonalUsagePage } from "../../../lib/control-api.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
+import DeferredSettings from "../../../components/DeferredSettings.tsx";
+import { routeModule } from "../../../lib/route-module.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
 import {
   runQuotaDisplayRows,
   runQuotaMaxDurationMinutes,
 } from "../lib/run-quota.ts";
+
+// A shared issuer owns sign-in settings. Keep local password and passkey
+// controls out of the shared account page and off unrelated subroutes.
+const SignInMethodsCard = lazy(routeModule(() => import("../components/SignInMethodsCard.tsx")));
 
 const THEME_LABEL_KEY: Record<ThemePreference, MessageKey> = {
   system: "theme.system",
@@ -63,7 +68,7 @@ export default function ProfileSection(props: {
   const [handlerJustRegistered, setHandlerJustRegistered] = createSignal(false);
   const [contributions] = createResource(loadPlatformContributions);
   const sharedAccount = isKnownSharedAuthRoutePresent();
-  const [sharedProfile] = createResource(
+  const [sharedProfile, { refetch: retryProfile }] = createResource(
     () => sharedAccount && props.session.subject,
     readSharedAccountProfile,
   );
@@ -137,22 +142,33 @@ export default function ProfileSection(props: {
   return (
     <div class="acct-stack acct-profile">
       <section class="tg-settings-section" aria-label={t("account.profile.title")}>
-        <Suspense fallback={<p class="tg-settings-note" role="status">{t("common.loading")}</p>}>
-          <dl class="tg-settings-group tg-settings-values">
-            <For each={identityRows()}>
-              {(item) => (
-                <div class="tg-settings-row">
-                  <dt class="tg-settings-label">{item.label}</dt>
-                  <dd class="tg-settings-value">{item.value}</dd>
-                </div>
-              )}
-            </For>
-          </dl>
-        </Suspense>
+        <Show
+          when={!sharedProfile.loading}
+          fallback={<p class="tg-settings-note acct-profile-pending" role="status">{t("common.loading")}</p>}
+        >
+          <Show when={profile()} fallback={
+            <div class="acct-profile-retry">
+              <p class="tg-settings-note" role="alert">{t("account.profile.loadFailed")}</p>
+              <Button type="button" variant="secondary" size="sm" onClick={() => void retryProfile()}>
+                {t("common.retry")}
+              </Button>
+            </div>
+          }>
+            <dl class="tg-settings-group tg-settings-values">
+              <For each={identityRows()}>
+                {(item) => (
+                  <div class="tg-settings-row">
+                    <dt class="tg-settings-label">{item.label}</dt>
+                    <dd class="tg-settings-value">{item.value}</dd>
+                  </div>
+                )}
+              </For>
+            </dl>
+          </Show>
+        </Show>
         <p class="tg-settings-note">{t("account.profile.nameHint")}</p>
       </section>
 
-      <SignInMethodsCard session={props.session} issuerOwned={!sharedAccount} />
       {props.children}
 
       <Show
@@ -240,6 +256,12 @@ export default function ProfileSection(props: {
           </label>
         </div>
       </section>
+
+      <Show when={!sharedAccount}>
+        <DeferredSettings open>
+          <SignInMethodsCard session={props.session} issuerOwned={!sharedAccount} />
+        </DeferredSettings>
+      </Show>
 
       <section class="tg-settings-section" aria-label={t("account.installTarget.title")}>
         <div class="tg-settings-group">

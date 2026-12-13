@@ -5,12 +5,12 @@
  * page ("Show more"). Each event opens the run detail page for the deep dive
  * (failure reason, logs); a policy event names its reasons in place.
  */
-import { For, type JSX, Show } from "solid-js";
+import { createMemo, createUniqueId, For, type JSX, Show } from "solid-js";
 import { ChevronRight } from "lucide-solid";
 import { Badge, Button, Skeleton } from "../../components/ui/index.ts";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
 import type { AppHistoryEvent, AppHistoryKind } from "../../lib/app-page.ts";
-import { type MessageKey, t } from "../../i18n/index.ts";
+import { intlLocale, type MessageKey, t } from "../../i18n/index.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
 
 const KIND_LABEL: Readonly<Record<AppHistoryKind, MessageKey>> = {
@@ -50,6 +50,9 @@ export default function AppHistorySection(props: {
   readonly onMore: () => void;
   readonly onOpenRun: (runId: string, event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
 }): JSX.Element {
+  // Several operations often share a relative date, even the same minute.
+  // Use one formatter per list; touch users shouldn't have to hover for a time.
+  const clock = createMemo(() => new Intl.DateTimeFormat(intlLocale(), { timeStyle: "medium" }));
   return (
     <AppSection id="history" title={t("app.history.title")} testId="app-history">
       <Show when={!props.loading} fallback={<Skeleton variant="row" count={3} />}>
@@ -72,48 +75,58 @@ export default function AppHistorySection(props: {
           >
             <ol class="ap-history" data-testid="app-history-list">
               <For each={props.events}>
-                {(event) => (
-                  <li class="ap-history-row" data-history-kind={event.kind}>
-                    <div class="ap-list-main">
-                      <strong>
-                        {t(KIND_LABEL[event.kind])}
-                        <Show when={event.version}>
-                          {(version) => (
-                            <>
-                              {" "}
-                              <code>{version()}</code>
-                            </>
-                          )}
+                {(event) => {
+                  const dateId = createUniqueId();
+                  const timestamp = Date.parse(event.at);
+                  return (
+                    <li class="ap-history-row" data-history-kind={event.kind}>
+                      <a
+                        class="ap-history-event"
+                        href={`/runs/${encodeURIComponent(event.runId)}?from=app-history`}
+                        data-app-history-run={event.runId}
+                        onClick={(click) => props.onOpenRun(event.runId, click)}
+                        aria-describedby={dateId}
+                        aria-label={t("app.history.detailsAria", { event: t(KIND_LABEL[event.kind]) })}
+                      >
+                        <div class="ap-list-main">
+                          <strong>
+                            {t(KIND_LABEL[event.kind])}
+                            <Show when={event.version}>
+                              {(version) => (
+                                <>
+                                  {" "}
+                                  <code>{version()}</code>
+                                </>
+                              )}
+                            </Show>
+                          </strong>
+                          <span id={dateId} class="ap-muted ap-history-time">
+                            <RelativeTime iso={event.at} />
+                            <Show when={Number.isFinite(timestamp)}>
+                              {" · "}{clock().format(timestamp)}
+                            </Show>
+                          </span>
+                          <Show when={event.policyReasons}>
+                            {(reasons) => <PolicyReasonList reasons={reasons()} title={false} class="ap-history-reasons" />}
+                          </Show>
+                        </div>
+                        <Show when={failed(event.kind)}>
+                          <Badge tone="danger">{t("app.history.failedBadge")}</Badge>
                         </Show>
-                      </strong>
-                      <span class="ap-muted">
-                        <RelativeTime iso={event.at} />
-                      </span>
-                      <Show when={event.policyReasons}>
-                        {(reasons) => <PolicyReasonList reasons={reasons()} title={false} class="ap-history-reasons" />}
-                      </Show>
-                    </div>
-                    <Show when={failed(event.kind)}>
-                      <Badge tone="danger">{t("app.history.failedBadge")}</Badge>
-                    </Show>
-                    <Show when={event.kind === "applying"}>
-                      <Badge tone="info">{t("app.history.runningBadge")}</Badge>
-                    </Show>
-                    <Show when={event.kind === "approval_waiting"}>
-                      <Badge tone="warn">{t("app.history.waitingBadge")}</Badge>
-                    </Show>
-                    <a
-                      class="ap-history-link"
-                      href={`/runs/${encodeURIComponent(event.runId)}?from=app-history`}
-                      data-app-history-run={event.runId}
-                      onClick={(click) => props.onOpenRun(event.runId, click)}
-                      aria-label={t("app.history.detailsAria", { event: t(KIND_LABEL[event.kind]) })}
-                    >
-                      {t("app.history.details")}
-                      <ChevronRight size={14} aria-hidden="true" />
-                    </a>
-                  </li>
-                )}
+                        <Show when={event.kind === "applying"}>
+                          <Badge tone="info">{t("app.history.runningBadge")}</Badge>
+                        </Show>
+                        <Show when={event.kind === "approval_waiting"}>
+                          <Badge tone="warn">{t("app.history.waitingBadge")}</Badge>
+                        </Show>
+                        <span class="ap-history-link" aria-hidden="true">
+                          {t("app.history.details")}
+                          <ChevronRight size={14} aria-hidden="true" />
+                        </span>
+                      </a>
+                    </li>
+                  );
+                }}
               </For>
             </ol>
           </Show>
