@@ -390,6 +390,41 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(f.errors).toEqual([]);
     });
 
+    test("Back restores the Store after an offline Install click without rearming it", async ({ page, context }) => {
+      const f = await fixture(page, []);
+      await page.route("https://store.example.test/tcs/v2/listings/" + listing.id,
+        (route) => route.fulfill({ json: listing }));
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      const install = card.getByRole("button", { name: "インストール: 共有オフィス", exact: true });
+      await expect(install).toBeVisible();
+      const root = await page.locator("main").elementHandle();
+      const scripts: string[] = [];
+      page.on("request", (request) => {
+        if (/\/assets\/AppInstallPage-.*\.js$/u.test(request.url())) scripts.push(request.url());
+      });
+      await context.setOffline(true);
+      try {
+        await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+        await install.click();
+        await expect(page.getByRole("alert")).toContainText("オフライン");
+        await expect(page).toHaveURL(/\/new\?.*tcsListing=/u);
+        expect(scripts).toEqual([]);
+        expect(f.mutations).toEqual([]);
+      } finally {
+        await context.setOffline(false);
+      }
+
+      await page.goBack();
+      await expect(page).toHaveURL(/\/new$/u);
+      await expect(install).toBeVisible();
+      await expect(page.getByRole("alert")).toHaveCount(0);
+      await page.goForward();
+      await expect(page.getByTestId("install-start").getByRole("button", { name: "インストール", exact: true })).toBeEnabled();
+      expect(await root!.evaluate(node => node.isConnected)).toBe(true);
+      expect(f.mutations).toEqual([]);
+    });
+
     test("leaving before the delayed app page loads consumes the Store Install click", async ({ page }) => {
       const f = await fixture(page, []);
       await page.route(`https://store.example.test/tcs/v2/listings/${listing.id}`,

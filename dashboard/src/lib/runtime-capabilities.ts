@@ -1,4 +1,10 @@
 import { createSignal } from "solid-js";
+import {
+  DISCOVERY_OPTIONS,
+  DISCOVERY_TIMEOUT_MS,
+  PUBLIC_DISCOVERY_PATH,
+  takeDiscoveryHint,
+} from "./public-discovery.ts";
 import { normalizePublicStoreEndpoint } from "takosumi-contract";
 import type {
   TakosumiOperatorLegalInfo,
@@ -53,14 +59,10 @@ export async function loadTakosumiRuntimeCapabilities(
   fetchImpl: typeof fetch,
   origin: string,
 ): Promise<TakosumiProductCapabilities> {
-  const signal = AbortSignal.timeout(10_000);
-  const wellKnownUrl = new URL("/.well-known/takosumi", origin);
-  wellKnownUrl.searchParams.set("include", "capabilities");
-  const wellKnownResponse = await fetchImpl(wellKnownUrl, {
-    headers: { accept: "application/json" },
-    credentials: "same-origin",
-    signal,
-  });
+  const early = takeDiscoveryHint(fetchImpl, origin);
+  const signal = early?.signal ?? AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
+  const wellKnownUrl = new URL(PUBLIC_DISCOVERY_PATH, origin);
+  const wellKnownResponse = await (early?.response ?? fetchImpl(wellKnownUrl, { ...DISCOVERY_OPTIONS, signal }));
   if (!wellKnownResponse.ok) {
     throw new Error(`Takosumi discovery failed (${wellKnownResponse.status})`);
   }

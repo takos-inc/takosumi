@@ -42,11 +42,7 @@ installStaleAssetReload();
 // Home and Store browsing share a small entry dictionary. Other routes
 // load their copy alongside their code, before rendering the destination.
 function page<T extends Component>(load: () => Promise<{ default: T }>) {
-  const loadPage = routeModule(load);
-  return lazy(async () => {
-    const [module] = await Promise.all([loadPage(), ensurePageMessages()]);
-    return module;
-  });
+  return lazy(routeModule(load, ensurePageMessages));
 }
 
 // --- auth (public) ----------------------------------------------------------

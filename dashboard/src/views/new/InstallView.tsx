@@ -56,11 +56,7 @@ import {
 } from "./install-route.ts";
 import "./install-view.css";
 
-const loadInstallPage = routeModule(() => import("./AppInstallPage.tsx"));
-const AppInstallPage = lazy(async () => {
-  const [page] = await Promise.all([loadInstallPage(), ensurePageMessages()]);
-  return page;
-});
+const AppInstallPage = lazy(routeModule(() => import("./AppInstallPage.tsx"), ensurePageMessages));
 
 /** The most recent selection lets its page render while the detail is read. */
 let pickedListing: TcsListing | undefined;

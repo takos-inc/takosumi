@@ -1,6 +1,8 @@
 import { createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { render } from "solid-js/web";
 import { t } from "../i18n/index.ts";
+import { reloadDashboard } from "../lib/chunk-reload.ts";
+import { createOfflineState } from "../lib/offline.ts";
 
 const SLOW_START_MS = 10_000;
 let firstScreenDeadline: number | undefined;
@@ -27,15 +29,8 @@ export function StartupStatus(props: { children: JSX.Element }) {
 }
 
 function RecoveryAction(props: { failed?: boolean }) {
-  const [offline, setOffline] = createSignal(navigator.onLine === false);
+  const offline = createOfflineState();
   const [reloading, setReloading] = createSignal(false);
-  const update = () => setOffline(navigator.onLine === false);
-  window.addEventListener("offline", update);
-  window.addEventListener("online", update);
-  onCleanup(() => {
-    window.removeEventListener("offline", update);
-    window.removeEventListener("online", update);
-  });
   return (
     <>
       <p role="status">{t(offline() ? "common.startupOffline" : props.failed ? "common.startupRetry" : "common.startupSlow")}</p>
@@ -46,7 +41,7 @@ function RecoveryAction(props: { failed?: boolean }) {
         onClick={() => {
           if (navigator.onLine === false || reloading()) return;
           setReloading(true);
-          window.location.reload();
+          reloadDashboard();
         }}
       >
         {t("errorBoundary.reload")}

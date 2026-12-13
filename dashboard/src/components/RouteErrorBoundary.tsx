@@ -14,11 +14,14 @@ import {
   ErrorBoundary as SolidErrorBoundary,
   type JSX,
   on,
+  onCleanup,
 } from "solid-js";
 import { useLocation } from "@solidjs/router";
 import { AlertCircle } from "lucide-solid";
 import { Button, EmptyState } from "./ui/index.ts";
-import { reloadForStaleAsset } from "../lib/chunk-reload.ts";
+import { cancelDashboardRecovery, checkingDashboardAsset, reloadDashboard, reloadForStaleAsset } from "../lib/chunk-reload.ts";
+import { failedRouteModule } from "../lib/route-module.ts";
+import { createOfflineState, OfflineRouteError } from "../lib/offline.ts";
 import { t } from "../i18n/index.ts";
 
 function RouteErrorFallback(props: {
@@ -28,7 +31,16 @@ function RouteErrorFallback(props: {
   const location = useLocation();
   // A route chunk that 404s after a deploy lands here, not on the window
   // listeners — reload once onto the new build instead of showing the card.
-  reloadForStaleAsset(props.error);
+  const unrequested = props.error instanceof OfflineRouteError;
+  const interrupted = Boolean(failedRouteModule(props.error));
+  const offline = createOfflineState();
+  if (interrupted) onCleanup(() => cancelDashboardRecovery(props.error));
+  // Commit the destination URL first. Reloading during render can reopen
+  // the previous screen, or cancel the navigation the user just requested.
+  if (!unrequested && !offline()) {
+    const frame = requestAnimationFrame(() => reloadForStaleAsset(props.error));
+    onCleanup(() => cancelAnimationFrame(frame));
+  }
   // Leaving the broken page must not strand the user on its error card.
   createEffect(
     on(
@@ -43,23 +55,28 @@ function RouteErrorFallback(props: {
         headingLevel={1}
         icon={<AlertCircle size={28} />}
         title={t("errorBoundary.routeTitle")}
-        message={t("errorBoundary.routeBody")}
+        message={t(offline() ? "errorBoundary.routeOffline"
+          : unrequested ? "errorBoundary.routeReconnected"
+          : interrupted ? "errorBoundary.routeInterrupted"
+          : "errorBoundary.routeBody")}
         action={
           <>
-            <Button
-              type="button"
-              variant="primary"
-              onClick={() => props.reset()}
-            >
-              {t("errorBoundary.tryAgain")}
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => window.location.reload()}
-            >
-              {t("errorBoundary.reload")}
-            </Button>
+            {!interrupted && (
+              <Button type="button" variant="primary" disabled={unrequested && offline()} onClick={() => props.reset()}>
+                {t("errorBoundary.tryAgain")}
+              </Button>
+            )}
+            {!unrequested && (
+              <Button
+                type="button"
+                variant={interrupted ? "primary" : "secondary"}
+                busy={checkingDashboardAsset(props.error)}
+                disabled={offline()}
+                onClick={() => reloadDashboard(props.error)}
+              >
+                {t("errorBoundary.reload")}
+              </Button>
+            )}
           </>
         }
       />
@@ -74,7 +91,7 @@ export default function RouteErrorBoundary(props: {
     <SolidErrorBoundary
       fallback={(error, reset) => {
         // Diagnostics only; the visible copy stays generic.
-        console.error("[dashboard] Page render error", error);
+        if (!(error instanceof OfflineRouteError)) console.error("[dashboard] Page render error", error);
         return <RouteErrorFallback error={error} reset={reset} />;
       }}
     >

@@ -1,10 +1,23 @@
+import { OfflineRouteError } from "./offline.ts";
+
+// Keep recovery tied to the failed import and a link Vite actually inserted.
+// Never turn a module error message into a request target.
+const failedModuleUrls = new WeakMap<Error, string>();
+
+export function failedRouteModule(error: unknown): string | undefined {
+  return error instanceof Error ? failedModuleUrls.get(error) : undefined;
+}
+
 // Vite inserts a route's styles synchronously and waits for all of them
 // before importing its JS. It remembers those URLs even when the request
 // failed. Keep failures with the lazy route so that a later visit cannot
 // skip a missing stylesheet and render the page without it.
-export function routeModule<T>(load: () => Promise<T>): () => Promise<T> {
+export function routeModule<T>(load: () => Promise<T>, prepare?: () => Promise<void>): () => Promise<T> {
   let missing: HTMLLinkElement[] = [];
   let failure: Error;
+  // A speculative load can fail before the component mounts. A later import
+  // may reuse the browser's rejection without inserting another link.
+  let failedModule: string | undefined;
 
   async function restore() {
     if (navigator.onLine === false) throw failure;
@@ -14,27 +27,37 @@ export function routeModule<T>(load: () => Promise<T>): () => Promise<T> {
     return load();
   }
 
-  return async () => {
+  async function loadWithStyles() {
     if (typeof document === "undefined") return load();
     if (missing.length) return restore();
 
     const head = document.head;
     const before = head.lastElementChild;
     const result = load();
-    if (head.lastElementChild === before) return result;
+    if (head.lastElementChild === before && !failedModule) return result;
 
-    // A failed link may still expose a CSSStyleSheet. Observe actual errors
-    // on this import's links, before Vite settles its preload promise.
+    // Observe the links created by this import before Vite settles its preload.
     const failed: HTMLLinkElement[] = [];
     const listeners = new AbortController();
     for (let node = before ? before.nextElementSibling : head.firstElementChild; node; node = node.nextElementSibling) {
-      if (!(node instanceof HTMLLinkElement) || !isRouteStyle(node)) continue;
+      if (!(node instanceof HTMLLinkElement)) continue;
+      if (node.rel === "modulepreload" && node.href.startsWith(location.origin + "/assets/")) {
+        const url = new URL(node.href);
+        if (!url.search && !url.hash && /^\/assets\/[\w.-]+-[\w-]{8}\.js$/u.test(url.pathname)) {
+          node.addEventListener("error", () => { failedModule ??= url.href; },
+            { capture: true, once: true, signal: listeners.signal });
+        }
+      }
+      if (!isRouteStyle(node)) continue;
       const link = node;
       link.addEventListener("error", () => failed.push(link), { capture: true, once: true, signal: listeners.signal });
     }
     try {
-      return await result;
+      const module = await result;
+      failedModule = undefined;
+      return module;
     } catch (error) {
+      if (failedModule && error instanceof Error) failedModuleUrls.set(error, failedModule);
       // Only retry a CSS preload, never a module evaluation or a data read.
       // Error text identifies the failure but is never used as a URL.
       if (!(error instanceof Error) || !failed.some(link =>
@@ -47,6 +70,17 @@ export function routeModule<T>(load: () => Promise<T>): () => Promise<T> {
     } finally {
       listeners.abort();
     }
+  }
+
+  return () => {
+    // Solid's lazy component reuses a successful import. On a first visit,
+    // don't poison the browser's module cache with an offline import of
+    // either the screen or its dictionary. The shell can retry both in place.
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return Promise.reject(new OfflineRouteError());
+    }
+    const view = loadWithStyles();
+    return prepare ? Promise.all([view, prepare()]).then(([module]) => module) : view;
   };
 }
 

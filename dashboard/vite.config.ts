@@ -1,12 +1,13 @@
 import { defineConfig, type Plugin } from "vite";
 import solid from "vite-plugin-solid";
 import { resolve } from "node:path";
+import { DISCOVERY_OPTIONS, DISCOVERY_TIMEOUT_MS, PUBLIC_DISCOVERY_PATH } from "./src/lib/public-discovery.ts";
 import { SHELL_ENTRY_PATH } from "./src/lib/shell-entry.ts";
 
-// Fetch only the session module's static dependencies while the SPA entry
-// downloads. The small external script works under a self-only script policy.
-// It issues no API requests and never evaluates the hinted modules.
-function sessionCodePreload(): Plugin {
+// The optional script starts the public discovery read and hints at session
+// code on signed-in routes. It never evaluates the session code or requests
+// account data. The app can start independently if the script is unavailable.
+function startupHints(): Plugin {
   let script: string | undefined;
   return {
     name: "dashboard-session-preload",
@@ -32,7 +33,16 @@ function sessionCodePreload(): Plugin {
       collect(entry.fileName);
       const hints = collect(session.fileName);
       if (!hints.length) return;
-      const source = `if (${SHELL_ENTRY_PATH}.test(location.pathname)) {
+      const source = `const hint = document.head.querySelector("script[data-takosumi-discovery]");
+if (hint) {
+  const signal = AbortSignal.timeout(${DISCOVERY_TIMEOUT_MS});
+  const response = fetch(new URL(${JSON.stringify(PUBLIC_DISCOVERY_PATH)}, location.origin), {
+    ...${JSON.stringify(DISCOVERY_OPTIONS)}, signal
+  });
+  hint.takosumiDiscovery = { signal, response };
+  response.catch(() => {});
+}
+if (${SHELL_ENTRY_PATH}.test(location.pathname)) {
   for (const src of ${JSON.stringify(hints)}) {
     const link = document.createElement("link");
     link.rel = "modulepreload";
@@ -46,7 +56,11 @@ function sessionCodePreload(): Plugin {
     },
     transformIndexHtml() {
       if (!script) return;
-      return [{ tag: "script", attrs: { async: true, src: `/${script}` }, injectTo: "head" }];
+      return [{
+        tag: "script",
+        attrs: { type: "module", async: true, "data-takosumi-discovery": true, src: `/${script}` },
+        injectTo: "head",
+      }];
     },
   };
 }
@@ -57,7 +71,7 @@ function sessionCodePreload(): Plugin {
 // only governs the standalone `bun run build` / `bun run dev` that ships the
 // dashboard inside the Takosumi platform worker (deploy/platform/).
 export default defineConfig(({ isSsrBuild }) => ({
-  plugins: [solid(), !isSsrBuild && sessionCodePreload()],
+  plugins: [solid(), !isSsrBuild && startupHints()],
   root: resolve(__dirname),
   resolve: {
     alias: [

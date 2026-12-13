@@ -156,6 +156,9 @@ export const jaHome = {
     "この画面を表示できませんでした",
   "errorBoundary.routeBody":
     "予期しないエラーが起きました。ほかの画面は引き続き使えます。もう一度試すか、ページを再読み込みしてください。",
+  "errorBoundary.routeOffline": "オフラインです。接続が戻ったら、もう一度表示してください。",
+  "errorBoundary.routeReconnected": "接続が戻りました。この画面を開けます。",
+  "errorBoundary.routeInterrupted": "画面の読み込みが中断されました。再読み込みして開き直してください。",
   "errorBoundary.tryAgain": "もう一度表示",
 
   // --- status labels ----------------------------------------------------

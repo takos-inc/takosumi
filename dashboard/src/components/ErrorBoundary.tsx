@@ -12,7 +12,7 @@
  * animates.
  */
 import { ErrorBoundary as SolidErrorBoundary, type JSX } from "solid-js";
-import { reloadForStaleAsset } from "../lib/chunk-reload.ts";
+import { reloadDashboard, reloadForStaleAsset } from "../lib/chunk-reload.ts";
 import { t } from "../i18n/index.ts";
 
 export default function ErrorBoundary(props: {
@@ -34,9 +34,7 @@ export default function ErrorBoundary(props: {
               <button
                 type="button"
                 class="tg-btn tg-btn-primary"
-                onClick={() => {
-                  if (typeof location !== "undefined") location.reload();
-                }}
+                onClick={() => reloadDashboard(err)}
               >
                 {t("errorBoundary.reload")}
               </button>
