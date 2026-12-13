@@ -76,6 +76,7 @@ import { clearLegacyStoreInstallReceipts } from "./install-start-receipt.ts";
 import { useInstallAttempt, type InstallAttempt } from "./use-install-attempt.ts";
 import InstallProgressCard from "./InstallProgressCard.tsx";
 import {
+  copyGitDraft,
   installHistoryState,
   installPageIdentity,
   storeBase,
@@ -300,6 +301,14 @@ export default function AppInstallPage(props: {
   const listingReadFailed = () => Boolean(store() && (listing.error || resolvedListing()?.detailReadFailed));
   const listingUnavailable = () => store() && listing.state === "ready" && listing.latest === null;
   const selectedGitUrl = () => fromStore() ? listed()?.source.url ?? storeGit() : storeGit();
+  const returnToGit = (event: MouseEvent) => {
+    if (fromStore() || event.defaultPrevented || event.button !== 0 || event.ctrlKey ||
+      event.metaKey || event.altKey || event.shiftKey) return;
+    const state = copyGitDraft(location, props, selectedGitUrl());
+    if (!state) return;
+    event.preventDefault();
+    navigate(GIT_INSTALL_ENTRY, { state });
+  };
   const sourceMismatch = createMemo(() => {
     const selected = selectedGitUrl();
     const current = plan();
@@ -749,7 +758,7 @@ export default function AppInstallPage(props: {
 
   return (
     <div class="iv-page iv-configure-page" data-install-state={stage()}>
-      <a class="iv-back-link" href={fromStore() ? "/new" : GIT_INSTALL_ENTRY}>
+      <a class="iv-back-link" href={fromStore() ? "/new" : GIT_INSTALL_ENTRY} onClick={returnToGit}>
         <ArrowLeft size={18} aria-hidden="true" />{t(fromStore() ? "installStore.back" : "installStore.backToGit")}
       </a>
       <article class="iv-app-surface" aria-labelledby="iv-app-title">

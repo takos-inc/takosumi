@@ -188,6 +188,7 @@ export function useInstalledAppTargets(
 
 interface InstallHistoryState {
   readonly takosumiInstallDraft?: string;
+  readonly takosumiGitOrigin?: string;
 }
 
 const INSTALL_HISTORY_DRAFT_LIMIT = 24;
@@ -210,6 +211,37 @@ function browserOwnsInstallHistoryEntry(location: Location): boolean {
 
 export function installHistoryState(location: Location): unknown {
   return browserOwnsInstallHistoryEntry(location) ? window.history.state : location.state;
+}
+
+function saveInstallDraft(id: string, scope: string, value: string) {
+  installHistoryDrafts.delete(id);
+  if (installHistoryDrafts.size === INSTALL_HISTORY_DRAFT_LIMIT) {
+    const oldest = installHistoryDrafts.keys().next().value;
+    if (oldest) installHistoryDrafts.delete(oldest);
+  }
+  installHistoryDrafts.set(id, { scope, value, sessionIsCurrent: currentSessionCheck() });
+}
+
+type GitDraftOwner = { readonly principalId: string; readonly accountId: string };
+
+export function gitDraftScope(owner: GitDraftOwner): string {
+  return JSON.stringify(["git", owner.principalId, owner.accountId, currentWorkspaceId()]);
+}
+
+/** Keep the original input distinct from the detail page's editable version. */
+export function gitDraftOrigin(location: Location): InstallHistoryState | undefined {
+  const id = (installHistoryState(location) as InstallHistoryState | null)?.takosumiInstallDraft;
+  return id && installHistoryDrafts.has(id) ? { takosumiGitOrigin: id } : undefined;
+}
+
+export function copyGitDraft(location: Location, owner: GitDraftOwner, git: string | undefined): InstallHistoryState | undefined {
+  const origin = (installHistoryState(location) as InstallHistoryState | null)?.takosumiGitOrigin;
+  const draft = origin ? installHistoryDrafts.get(origin) : undefined;
+  if (!git || !draft || draft.value !== git || draft.scope !== gitDraftScope(owner) || !draft.sessionIsCurrent()) return;
+  // Editing this new entry must not change the original one on browser Back.
+  const id = randomUuid();
+  saveInstallDraft(id, draft.scope, draft.value);
+  return { takosumiInstallDraft: id };
 }
 
 /** Keep values in this document's memory. History only carries the entry's opaque id. */
@@ -251,12 +283,7 @@ export function useInstallHistoryDraft(scope: () => string | undefined, fallback
     } catch {
       return;
     }
-    installHistoryDrafts.delete(id);
-    if (installHistoryDrafts.size === INSTALL_HISTORY_DRAFT_LIMIT) {
-      const oldest = installHistoryDrafts.keys().next().value;
-      if (oldest) installHistoryDrafts.delete(oldest);
-    }
-    installHistoryDrafts.set(id, { scope: owner, value: retainedValue(next), sessionIsCurrent: currentSessionCheck() });
+    saveInstallDraft(id, owner, retainedValue(next));
   };
   return [value, edit] as const;
 }

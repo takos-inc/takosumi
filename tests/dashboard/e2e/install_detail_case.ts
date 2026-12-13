@@ -452,6 +452,77 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(fixture.mutations).toEqual([]);
     });
 
+    test("Back to Git restores only the submitted URL and keeps both history entries independent", async ({ page }) => {
+      const fixture = await detailFixture(page, base);
+      const git = "https://github.com/example/cloudflare-service.git";
+      const other = "https://github.com/example/another-service.git";
+      const input = page.getByRole("textbox", { name: "Git URL", exact: true });
+      const back = page.getByRole("link", { name: "Back to Git", exact: true });
+      await page.goto("/new?entry=git");
+      await input.fill(git);
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+      await expect(back).toHaveAttribute("href", "/new?entry=git");
+      await expandDetails(page, "install-source-fields");
+      const ref = page.locator("#install-source-ref");
+      await ref.fill("v1.2.3");
+      await back.click();
+      await expect(page).toHaveURL(/\/new\?entry=git$/u);
+      await expect(input).toHaveValue(git);
+      await expectNothingStored(page, git, "v1.2.3");
+      expect(JSON.stringify(await page.evaluate(() => history.state))).not.toContain(git);
+      await input.fill(other);
+      await page.goBack();
+      await expect(back).toBeVisible();
+      await expandDetails(page, "install-source-fields");
+      await expect(ref).toHaveValue("v1.2.3");
+      await page.goBack();
+      await expect(input).toHaveValue(git);
+      await page.goForward();
+      await expect(back).toBeVisible();
+      await page.goForward();
+      await expect(input).toHaveValue(other);
+
+      // A direct link never submitted a draft in this document.
+      await page.goto(sourceUrl);
+      await back.click();
+      await expect(input).toHaveValue("");
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("Back to Git ignores an edited origin and a different Workspace", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha"));
+      const fixture = await detailFixture(page, base);
+      await page.route("**/api/v1/apps**", (route) =>
+        route.fulfill({ status: 404, json: { error: { code: "route_not_found" } } }));
+      const git = "https://github.com/example/cloudflare-service.git";
+      const input = page.getByRole("textbox", { name: "Git URL", exact: true });
+      const back = page.getByRole("link", { name: "Back to Git", exact: true });
+      const submit = async () => {
+        await input.fill(git);
+        await page.getByRole("button", { name: "Continue", exact: true }).click();
+        await expect(back).toBeVisible();
+      };
+
+      await page.goto("/new?entry=git");
+      await submit();
+      await page.goBack();
+      await expect(input).toHaveValue(git);
+      await input.fill("https://github.com/example/another-service.git");
+      await page.goForward();
+      await back.click();
+      await expect(input).toHaveValue("");
+
+      await submit();
+      const workspace = page.locator(".topbar select.workspace-switcher");
+      await expect(workspace).toHaveValue("ws_alpha");
+      await workspace.selectOption("ws_beta");
+      await expect(workspace).toHaveValue("ws_beta");
+      await back.click();
+      await expect(input).toHaveValue("");
+      await expectNothingStored(page, git);
+      expect(fixture.mutations).toEqual([]);
+    });
+
     test("a stalled Git connection read can be retried before choosing a private repository connection", async ({ page }) => {
       await page.clock.install();
       const f = await detailFixture(page, base);

@@ -43,6 +43,8 @@ import { routeModule } from "../../lib/route-module.ts";
 import { installAttemptId, legacyCapsuleLocator, withoutInstallContext, hasGitInstallEntry } from "./install-attempt-url.ts";
 import { clearLegacyStoreInstallReceipts } from "./install-start-receipt.ts";
 import {
+  gitDraftOrigin,
+  gitDraftScope,
   installPageIdentity,
   storeBase,
   storeHandoff,
@@ -261,8 +263,9 @@ function StorePage(props: {
 // Direct Git URL install entry.
 function GitInstallPage(props: { readonly principalId: string; readonly accountId: string }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [gitUrl, setGitUrl] = useInstallHistoryDraft(
-    () => JSON.stringify(["git", props.principalId, props.accountId, currentWorkspaceId()]),
+    () => gitDraftScope(props),
     () => "",
     (value) => isSafeHttpsGitUrl(value) ? value.trim() : "",
   );
@@ -283,7 +286,7 @@ function GitInstallPage(props: { readonly principalId: string; readonly accountI
           setInvalid(true);
           return;
         }
-        navigate(path);
+        navigate(path, { state: gitDraftOrigin(location) });
       }}>
         <FormField label={t("installStore.sourceUrl")} error={invalid() ? t("installStore.invalidSource") : undefined}>
           <Input

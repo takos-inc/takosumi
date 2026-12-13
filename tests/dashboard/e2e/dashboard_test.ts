@@ -2274,8 +2274,10 @@ test.describe("Takosumi dashboard browser surface", () => {
     await page.getByRole("button", { name: "Continue" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toContainText("direct-service");
     await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
-    await expect(page.getByRole("link", { name: "Install from Git", exact: true }))
-      .toHaveAttribute("href", "/new?entry=git");
+    const back = page.getByRole("link", { name: "Back to Git", exact: true });
+    await expect(back).toHaveAttribute("href", "/new?entry=git");
+    await back.click();
+    await expect(page.getByRole("textbox", { name: /Git URL/u })).toHaveValue("https://github.com/example/direct-service.git");
     expect(mutations).toEqual([]);
   });
 
@@ -2306,7 +2308,7 @@ test.describe("Takosumi dashboard browser surface", () => {
       if (url.pathname.endsWith("/reviews")) return route.fulfill({ json: { items: [] } });
       const listing = { ...item, createdAt: "2026-12-01T00:00:00Z", suggestedName: "shared-repo" };
       if (url.pathname === "/tcs/v2/listings") return route.fulfill({ json: { items: [listing] } });
-      detailRequests.push(url.pathname);
+      detailRequests.push(url.origin + url.pathname);
       if (url.pathname !== `/tcs/v2/listings/${item.id}`) return route.fulfill({ status: 404 });
       return route.fulfill({ json: listing });
     });
@@ -2321,7 +2323,9 @@ test.describe("Takosumi dashboard browser surface", () => {
     expect(detail.get("tcsBase")).toBe(second);
     expect(detail.get("tcsListing")).toBe("second/repo");
     expect(detail.get("path")).toBe("deploy/second");
-    expect(detailRequests).toEqual(["/tcs/v2/listings/second/repo"]);
+    await expect.poll(() => detailRequests).toEqual([second + "/tcs/v2/listings/second/repo"]);
+    await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+    expect(detailRequests).toHaveLength(1);
     expect(controlWrites).toEqual([]);
   });
 
