@@ -76,10 +76,34 @@ async function storeFixture(page: Page, origin: string) {
   return {
     listReads,
     detailReads: () => detailReads,
+    unpublishLast() {
+      rows.alpha.pop();
+    },
     removeAlpha() {
       betaHasMore = false;
     },
   };
+}
+
+async function openSecondPage(page: Page, origin: string) {
+  const fixture = await storeFixture(page, origin);
+  await page.addInitScript((store) => {
+    localStorage.setItem("tg_lang", "en");
+    localStorage.setItem("tcs.stores", JSON.stringify([store]));
+  }, origin + "/tcs-fixture/alpha");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const start = Date.now();
+  await page.clock.setFixedTime(start);
+  await page.goto("/new", { waitUntil: "domcontentloaded" });
+  const search = page.getByRole("searchbox", { name: "Search apps…" });
+  await search.fill("Needle");
+  const more = page.getByRole("button", { name: "Load more" });
+  await more.click();
+  const target = page.getByRole("button", { name: "Needle alpha app 48", exact: true });
+  await target.click();
+  await expect.poll(fixture.detailReads).toBe(1);
+  await page.clock.setFixedTime(start + 70_000);
+  return { fixture, start, search, more, target };
 }
 
 export function registerStoreReturnCases(mode: string): void {
@@ -189,6 +213,71 @@ export function registerStoreReturnCases(mode: string): void {
       expect(rotated.top).toBeGreaterThanOrEqual(rotated.header);
       expect(rotated.bottom).toBeLessThanOrEqual(rotated.tabs);
       expect(fixture.detailReads()).toBe(3);
+    });
+
+    test("an expired catalogue restores the second page with fresh listings only", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      const { fixture, start, search, target } = await openSecondPage(page, origin);
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect(target).toBeFocused();
+      await expect(target).toBeInViewport();
+      await expect(search).toHaveValue("Needle");
+      expect(fixture.listReads.get("alpha")).toBe(4);
+
+      await target.click();
+      await expect.poll(fixture.detailReads).toBe(2);
+      fixture.unpublishLast();
+      await page.clock.setFixedTime(start + 140_000);
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect(search).toBeFocused();
+      await expect(target).toHaveCount(0);
+      await expect(page.locator("[data-tcs-listing-id]")).toHaveCount(2 * PAGE_SIZE - 1);
+      expect(fixture.listReads.get("alpha")).toBe(6);
+    });
+
+    test("a failed second page keeps the fresh first page and its manual continuation", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      const { fixture, search, more, target } = await openSecondPage(page, origin);
+      const second = (url: URL) => url.pathname === listPath("alpha") && url.searchParams.has("cursor");
+      let failed = 0;
+      await page.route(second, (route) => {
+        failed++;
+        return route.fulfill({ status: 503, json: { error: "fixture_maintenance" } });
+      }, { times: 1 });
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect(search).toBeFocused();
+      expect(failed).toBe(1);
+      await expect(page.locator("[data-tcs-listing-id]")).toHaveCount(PAGE_SIZE);
+      await more.click();
+      await expect(target).toBeVisible();
+      expect(fixture.listReads.get("alpha")).toBe(4);
+    });
+
+    test("new input wins over a late second page on Back", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      const { search, more, target } = await openSecondPage(page, origin);
+      const requested = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      await page.route(url => url.pathname === listPath("alpha") && url.searchParams.has("cursor"), async (route) => {
+        requested.resolve();
+        await release.promise;
+        await route.fallback();
+      }, { times: 1 });
+      try {
+        await page.goBack({ waitUntil: "domcontentloaded" });
+        await requested.promise;
+        await search.click();
+        await search.fill("alpha app 01");
+        release.resolve();
+        await expect(more).toBeEnabled();
+        await expect(search).toBeFocused();
+        await expect(search).toHaveValue("alpha app 01");
+        await search.fill("Needle");
+        await expect(target).toHaveCount(0);
+        await expect(page.locator("[data-tcs-listing-id]")).toHaveCount(PAGE_SIZE);
+      } finally {
+        release.resolve();
+      }
     });
 
     test("a removed listing returns focus to the visible search field", async ({ page, baseURL }) => {

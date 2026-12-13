@@ -19,6 +19,7 @@ import {
   filterTcsItems,
   initTcsState,
   loadMoreTcs,
+  PAGE_TIMEOUT_MS,
   sortTcsItems,
   tcsListingForStore,
   type AggregatedTcsListing,
@@ -202,6 +203,10 @@ interface StoreShelf {
   readonly items: readonly AggregatedTcsListing[];
 }
 
+// Back can follow fresh cursors to a result the user already paged to, but
+// must never walk an unbounded catalogue or trust a stale listing.
+const MAX_RETURN_PAGES = 3;
+
 const EMPTY: TcsAggregateState = {
   servers: [],
   sort: "recommended",
@@ -220,6 +225,7 @@ export interface StoreCatalogCache {
     readonly key: string;
     readonly expiresAt: number;
     readonly state: TcsAggregateState;
+    readonly pages?: number;
   };
   /** Kept only by the host route while a listing page replaces this browser. */
   browse?: {
@@ -281,6 +287,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   });
 
   let reqToken = 0;
+  let loadedPages = 0;
   const returnTarget = props.catalogCache?.browse?.focusListing;
   let stopListening: (() => void) | undefined;
   function finishReturn() {
@@ -299,17 +306,35 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const remember = (state: TcsAggregateState) => {
     if (props.catalogCache) {
       props.catalogCache.entry = state.status.every((server) => server.ok)
-        ? { key: cacheKey(state), expiresAt: Date.now() + 60_000, state }
+        ? { key: cacheKey(state), expiresAt: Date.now() + 60_000, state, pages: loadedPages }
         : undefined;
     }
   };
 
-  async function loadPage(base: TcsAggregateState) {
+  async function loadPage(base: TcsAggregateState, returnPages = 1) {
     const token = ++reqToken;
-    const next = await loadMoreTcs(base, undefined, (partial) => {
+    const deadline = performance.now() + PAGE_TIMEOUT_MS;
+    let next = await loadMoreTcs(base, undefined, (partial) => {
       if (token === reqToken) setAgg(partial);
     });
     if (token !== reqToken) return;
+    loadedPages++;
+    // Share the first page's deadline. Keep the last successful page and its
+    // cursor if an extra read fails, or the user starts browsing again.
+    while (returnTarget && loadedPages < returnPages && !next.done &&
+      props.catalogCache?.browse?.focusListing === returnTarget &&
+      next.status.every((server) => server.ok)) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      setAgg({ ...next, loading: true });
+      if (displayed().some((listing) => listingKey(listing) === returnTarget)) break;
+      const more = await loadMoreTcs(next, remaining);
+      if (token !== reqToken) return;
+      if (props.catalogCache?.browse?.focusListing !== returnTarget ||
+        !more.status.every((server) => server.ok)) break;
+      loadedPages++;
+      next = more;
+    }
     setAgg(next);
     remember(next);
   }
@@ -320,14 +345,17 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       sort: sort(),
       locale: props.locale,
     });
-    const cached = props.catalogCache?.entry;
-    if (reuse && cached && cached.expiresAt > Date.now() && cached.key === cacheKey(base)) {
+    const cached = reuse ? props.catalogCache?.entry : undefined;
+    const sameCatalog = cached?.key === cacheKey(base);
+    if (sameCatalog && cached.expiresAt > Date.now()) {
+      loadedPages = cached.pages ?? 1;
       setAgg(cached.state);
       return;
     }
+    loadedPages = 0;
     if (props.catalogCache) props.catalogCache.entry = undefined;
     setAgg({ ...base, loading: true });
-    await loadPage(base);
+    await loadPage(base, sameCatalog ? Math.min(cached.pages ?? 1, MAX_RETURN_PAGES) : 1);
   }
 
   onMount(() => {
@@ -482,8 +510,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   };
   createEffect(() => {
     if (!returnTarget || props.catalogCache?.browse?.focusListing !== returnTarget || !catalogStarted()) return;
-    // Wait for every source in this page to settle. After a cache miss the
-    // result may now be on a different page; don't auto-load the whole Store.
+    // Wait for fresh pages to settle before choosing the card or search field.
     if (agg().loading) return;
     const frame = requestAnimationFrame(() => {
       const browse = props.catalogCache?.browse;

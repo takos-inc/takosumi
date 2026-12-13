@@ -234,7 +234,7 @@ interface PageResult {
   readonly error?: string;
 }
 
-const PAGE_TIMEOUT_MS = 8_000;
+export const PAGE_TIMEOUT_MS = 8_000;
 const EARLY_CATALOG_WINDOW_MS = 10_000;
 let earlyCatalog: {
   readonly base: string;
