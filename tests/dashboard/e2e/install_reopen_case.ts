@@ -91,6 +91,13 @@ export function registerInstallReopenCases(
         ],
       } });
       const beforeReloadMutations = [...f.mutations];
+      const inventoryReads: string[] = [];
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "installed") {
+          inventoryReads.push(url.pathname);
+        }
+      });
       const screenshots = await capture(page, "task0118-review-before-reopen");
       await page.reload();
       await expect(page).toHaveURL(initialUrl);
@@ -111,6 +118,9 @@ export function registerInstallReopenCases(
       expect(afterReload).not.toContain(publicSetting);
       await Promise.all(responseReads);
       expect(responseBodies.join("\n")).not.toContain(secret);
+      // The saved attempt owns the review. It must not enumerate unrelated
+      // apps in the background to decide whether to offer another install.
+      expect(inventoryReads).toEqual([]);
       expect(f.mutations).toEqual(beforeReloadMutations);
       expect(f.mutations.some((entry) => entry.includes("/apply") || entry.includes("/plan"))).toBe(false);
       const reopenedScreenshots = await capture(page, "task0118-review-after-reopen");

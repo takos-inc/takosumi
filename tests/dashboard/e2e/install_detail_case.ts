@@ -1622,7 +1622,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(installSheet(page)).toHaveCount(0);
       const sheet = await openInstallSheet(page);
       await expect(sheet).toHaveAttribute("data-install-state", "connections");
-      await expect(page.getByTestId("install-apply-reason")).toHaveText("Choose a connection to check it");
+      await expect(page.getByTestId("install-apply-reason")).toHaveText("Connect your cloud account to continue.");
       await expect(planPreview(page).getByRole("button", { name: "Install", exact: true })).toBeDisabled();
       await expect(page.getByRole("dialog")).toHaveCount(0);
       expect(f.continued()).toBeUndefined();
@@ -1631,6 +1631,13 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(sheet.getByRole("textbox", { name: domainField })).toHaveValue("default.example.com");
       await sheet.getByRole("textbox", { name: domainField }).fill("chosen.example.com");
       expect(f.continued()).toBeUndefined();
+      // Editing an optional field cannot make a missing account go away.
+      await expect(sheet).toHaveAttribute("data-install-state", "connections");
+      const nextStep = sheet.getByTestId("install-apply-reason");
+      await expect(nextStep).toHaveCount(1);
+      await expect(nextStep).toHaveText("Connect your cloud account to continue.");
+      await expect(planPreview(page).getByRole("button", { name: "Install", exact: true }))
+        .toHaveAccessibleDescription("Connect your cloud account to continue.");
 
       const row = connectionRows(page);
       await expect(row).toHaveCount(1);
@@ -1760,6 +1767,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(choice).toHaveValue("");
       await expect(choice.locator("option")).toContainText(["Cloudflare account A", "Cloudflare account B"]);
       await expect(sheet).toHaveAttribute("data-install-state", "connections");
+      await expect(sheet.getByTestId("install-apply-reason")).toHaveText("Choose a connection to continue.");
       await choice.selectOption("pc_account_b");
       await expect(row).toHaveAttribute("data-connection-state", "connected");
       await expect(row).toContainText("✓ Connected");

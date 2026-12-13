@@ -10,7 +10,7 @@ import {
 } from "solid-js";
 import { type Location, useLocation } from "@solidjs/router";
 import { currentSessionCheck } from "../account/lib/session.ts";
-import { type AccessibleApp, listAccessibleApps, listHomeAppsPage, type listInstalledApps } from "../../lib/control-api.ts";
+import { type AccessibleApp, listAccessibleApps, listHomeAppsPage, listInstalledApps } from "../../lib/control-api.ts";
 import { openableScreens } from "../../lib/app-page.ts";
 import type { OpenRoute } from "../../lib/open-routing.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
@@ -42,6 +42,41 @@ export function storeHandoff(search: string): { readonly base: string; readonly 
   const listingId = listings[0]?.trim();
   if (!base || !listingId || !/^[A-Za-z0-9_.:@/-]{1,256}$/u.test(listingId)) return undefined;
   return { base, listingId };
+}
+
+/** The catalogue and the new-install screen each own their inventory read.
+ * Retire the old request on route or account changes, including on Retry. */
+export function useInstalledAppsSource(
+  owner: { readonly principalId: string; readonly accountId: string },
+  enabled: () => boolean = () => true,
+) {
+  return createMemo(() => {
+    if (!enabled()) return false;
+    const workspaceId = currentWorkspaceId() || undefined;
+    let current: AbortController | undefined;
+    let disposed = false;
+    onCleanup(() => {
+      disposed = true;
+      current?.abort();
+    });
+    return {
+      principalId: owner.principalId,
+      accountId: owner.accountId,
+      workspaceId,
+      read: () => {
+        // Solid refetches the same source on Retry. Retire the transport too,
+        // so even a late authentication error cannot affect the new read.
+        current?.abort();
+        const request = new AbortController();
+        current = request;
+        const sessionIsCurrent = currentSessionCheck();
+        return listInstalledApps(workspaceId, {
+          signal: request.signal,
+          isCurrent: () => !disposed && request === current && sessionIsCurrent(),
+        });
+      },
+    };
+  });
 }
 
 export interface StoreInstalledProjectionHandoff extends StoreDirectInstallHandoff {

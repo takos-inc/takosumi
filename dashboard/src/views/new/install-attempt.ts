@@ -953,7 +953,9 @@ export function deriveInstallView(
     return { ...view, applyBlock: "replanning", progress: "replanning" };
   }
   if (failedWithAnswers) return { ...view, applyBlock: "failed", progress: "failed" };
-  if (local.editing && (view.stage === "review" || view.stage === "provide_inputs")) {
+  // A draft does not remove an unmet requirement. Only promise to check it
+  // after editing when the user has actually supplied everything.
+  if (local.editing && (view.stage === "review" || (view.stage === "provide_inputs" && view.readyToConfirm))) {
     return { ...view, applyBlock: "editing" };
   }
   const phase = response?.installPlan.phase;

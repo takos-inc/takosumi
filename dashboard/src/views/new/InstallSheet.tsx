@@ -166,9 +166,15 @@ function isActivelyWorking(attempt: InstallAttempt): boolean {
  */
 function ProgressLine(props: { readonly attempt: InstallAttempt; readonly hidden?: boolean }) {
   const view = () => props.attempt.view();
-  const needsInput = () => !props.hidden && !view().progress &&
-    (view().stage === "choose_module" ||
-      (view().stage === "provide_inputs" && !view().readyToConfirm));
+  const inputHint = () => {
+    const state = view();
+    if (props.hidden || state.progress || !state.applyBlock ||
+      (state.stage !== "choose_module" && state.stage !== "provide_inputs")) return;
+    if (state.applyBlock === "connections" && state.missingConnections[0]?.candidates.length === 0) {
+      return t("installStore.applyWait.addConnection");
+    }
+    return t(APPLY_WAIT_TEXT[state.applyBlock]);
+  };
   const stoppedText = (kind: InstallProgress) => {
     const error = props.attempt.error();
     if (error) return error;
@@ -189,11 +195,12 @@ function ProgressLine(props: { readonly attempt: InstallAttempt; readonly hidden
     !working(kind) || isActivelyWorking(props.attempt);
   return (
     <>
-    <Show when={needsInput()}>
-      <div class="iv-progress iv-progress-needed" role="status" aria-live="polite" data-testid="install-input-needed">
-        <strong>{t("installStore.actionRequired")}</strong>
-        <span>{t("installStore.actionRequiredHint")}</span>
-      </div>
+    <Show when={inputHint()}>
+      {(hint) => (
+        <div class="iv-input-hint" role="status" data-testid="install-input-needed">
+          <span id={APPLY_REASON_ID} data-testid="install-apply-reason">{hint()}</span>
+        </div>
+      )}
     </Show>
     <Show when={!props.hidden && view().progress && showProgressCard(view().progress!) ? view().progress : undefined}>
       {(kind) => (
@@ -319,13 +326,6 @@ function PlanPreview(props: { readonly attempt: InstallAttempt; readonly details
     <section class="iv-execution" data-testid="install-plan-preview" data-apply-block={block() ?? ""} aria-label={t("installStore.reviewTitle")}>
       <Show when={!isWorking()}>
         <div class="iv-preparing-actions">
-          <Show when={!view().progress ? block() : undefined}>
-            {(reason) => (
-              <p class="iv-apply-reason" role="status" id={APPLY_REASON_ID} data-testid="install-apply-reason">
-                {t(APPLY_WAIT_TEXT[reason()])}
-              </p>
-            )}
-          </Show>
           <div class="iv-action-row">
             <Show when={showSubmitInstall()}>
               <Button
@@ -333,6 +333,7 @@ function PlanPreview(props: { readonly attempt: InstallAttempt; readonly details
                 variant="primary"
                 size="lg"
                 busy={props.attempt.confirming() || props.attempt.mutating() === "continue"}
+                aria-describedby={block() && !view().progress ? APPLY_REASON_ID : undefined}
                 disabled={!view().readyToConfirm || props.attempt.mutating() !== undefined}
                 onClick={() => void props.attempt.submitInstall()}
               >
@@ -667,7 +668,6 @@ export function InstallScreen(props: {
   const rows = () => props.attempt.connectionRows();
   const rowKeys = createMemo(() => rows().map(connectionKey), [], { equals: sameKeys });
   const requirementFor = (key: string) => rows().find((requirement) => connectionKey(requirement) === key);
-  const missingRows = () => rows().filter((requirement) => !selectedCandidate(requirement)).length;
   const interfaces = () => props.attempt.interfaceRows();
   const interfaceKeys = createMemo(() => interfaces().map((requirement) => requirement.requirementKey), [], { equals: sameKeys });
   const interfaceFor = (key: string) => interfaces().find((requirement) => requirement.requirementKey === key);
@@ -797,7 +797,7 @@ export function InstallScreen(props: {
           <div class="iv-action-row">
             <Button
               type="button"
-              variant="secondary"
+              variant={!open() && !requirement().candidates.length ? "primary" : "secondary"}
               size="sm"
               icon={open() ? <X size={16} /> : <PlugZap size={16} />}
               aria-expanded={open()}
@@ -1119,9 +1119,6 @@ export function InstallScreen(props: {
         <Show when={showPrimaryConnections()}>
           <section class="iv-settings iv-connections" data-testid="install-connections" aria-labelledby="iv-connections-title">
             <h3 id="iv-connections-title">{t("installStore.cloudConnection")}</h3>
-            <Show when={missingRows() > 0}>
-              <p class="iv-muted">{t("installStore.providerHint")}</p>
-            </Show>
             <For each={prominentConnectionKeys()}>
               {(key) => (
                 <Show when={requirementFor(key)}>

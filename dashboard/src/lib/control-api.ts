@@ -1734,11 +1734,20 @@ function isStoreInstalledApp(app: unknown): app is StoreInstalledApp {
     (source.matchable === undefined || source.matchable === false);
 }
 
-/** Reads value-free installed app identities for matching Store listings. */
-export async function listInstalledApps(workspaceId?: string): Promise<{
+interface InstalledAppsResult {
   readonly installedApps: readonly StoreInstalledApp[];
   readonly complete: boolean;
-}> {
+}
+
+/** Bound the whole inventory check, including cursors and older servers' detail reads. */
+export function listInstalledApps(
+  workspaceId?: string,
+  options: Pick<ControlReadScope, "signal" | "isCurrent"> = {},
+): Promise<InstalledAppsResult> {
+  return withControlDeadline("Installed apps read", options, (scope) => readInstalledApps(workspaceId, scope));
+}
+
+async function readInstalledApps(workspaceId: string | undefined, scope: ControlReadScope): Promise<InstalledAppsResult> {
   const installedApps: StoreInstalledApp[] = [];
   const seenIds = new Set<string>();
   const seenCursors = new Set<string>();
@@ -1747,13 +1756,12 @@ export async function listInstalledApps(workspaceId?: string): Promise<{
   for (let page = 0; page < INSTALLED_APP_LIST_LIMIT / INSTALLED_APP_PAGE_LIMIT; page++) {
     const path = `${BASE}/apps${query({ projection: INSTALLED_APP_PROJECTION, limit: INSTALLED_APP_PAGE_LIMIT, cursor })}`;
     try {
-      const body = await withControlDeadline("Installed apps read", {}, (scope) =>
-        controlFetch<unknown>(path, { ...scope, cache: "no-store", reuseRecentSharedAuthProbe: true }),
-      );
+      const body = await controlFetch<unknown>(path, { ...scope, cache: "no-store", reuseRecentSharedAuthProbe: true });
+      throwIfReadRetired(scope);
       if (page === 0 && isKnownSharedAuthRouteAbsent() && isRecord(body) &&
         body.projection === undefined && Array.isArray(body.apps)) {
         // Older stock OSS understands /apps but ignores the projection.
-        return listLegacyInstalledApps(workspaceId, body);
+        return listLegacyInstalledApps(workspaceId, scope, body);
       }
       if (!isRecord(body) || body.projection !== INSTALLED_APP_PROJECTION ||
         typeof body.complete !== "boolean" || !Array.isArray(body.installedApps) ||
@@ -1774,8 +1782,9 @@ export async function listInstalledApps(workspaceId?: string): Promise<{
       if (cursor === undefined) return { installedApps, complete };
       seenCursors.add(cursor);
     } catch (error) {
+      throwIfReadRetired(scope);
       if (page === 0 && isKnownSharedAuthRouteAbsent() &&
-        isMissingControlRoute(normalizeAppsRouteError(path, error))) return listLegacyInstalledApps(workspaceId);
+        isMissingControlRoute(normalizeAppsRouteError(path, error))) return listLegacyInstalledApps(workspaceId, scope);
       if (installedApps.length === 0 ||
         (error instanceof ControlApiError && (error.status === 401 || error.status === 403))) throw error;
       return { installedApps, complete: false };
@@ -1784,10 +1793,11 @@ export async function listInstalledApps(workspaceId?: string): Promise<{
   return { installedApps, complete: false };
 }
 
-async function listLegacyInstalledApps(workspaceId?: string, firstPage?: Record<string, unknown>): Promise<{
-  readonly installedApps: readonly StoreInstalledApp[];
-  readonly complete: boolean;
-}> {
+async function listLegacyInstalledApps(
+  workspaceId: string | undefined,
+  scope: ControlReadScope,
+  firstPage?: Record<string, unknown>,
+): Promise<InstalledAppsResult> {
   // The account-owned app list is the same authority used by listAccessibleApps,
   // but this discovery read has a strict ceiling so a long account cannot make
   // Store load an unbounded number of detail/config requests.
@@ -1803,13 +1813,18 @@ async function listLegacyInstalledApps(workspaceId?: string, firstPage?: Record<
     try {
       body = cursor === undefined && firstPage
         ? firstPage
-        : await readCachedAppsPage(cache, `${BASE}/apps${cursor ? query({ cursor }) : ""}`);
+        : await withAppReadSignal(
+          readCachedAppsPage(cache, `${BASE}/apps${cursor ? query({ cursor }) : ""}`),
+          scope.signal,
+        );
+      throwIfReadRetired(scope);
     } catch (error) {
+      throwIfReadRetired(scope);
       if (isMissingControlRoute(error) && cursor === undefined) {
-        const legacyId = await legacyWorkspaceFor404(workspaceId);
+        const legacyId = await legacyWorkspaceFor404(workspaceId, scope);
         if (!legacyId) return { installedApps: [], complete: false };
         const legacy = await controlFetch<ListInstalledAppsResponse>(
-          `${BASE}/workspaces/${encodeURIComponent(legacyId)}/installed-apps`,
+          `${BASE}/workspaces/${encodeURIComponent(legacyId)}/installed-apps`, scope,
         );
         if (!Array.isArray(legacy.installedApps) || typeof legacy.complete !== "boolean") {
           throw new ControlApiError(502, "invalid_installed_apps_response", "Installed apps returned an invalid response.");
@@ -1878,12 +1893,12 @@ async function listLegacyInstalledApps(workspaceId?: string, firstPage?: Record<
   const readOne = async (index: number) => {
     const app = apps[index]!;
     try {
-      const capsule = await getCapsule(app.capsuleId);
+      const capsule = await getCapsule(app.capsuleId, scope);
       if (capsule.id !== app.capsuleId || capsule.status === "destroyed") {
         complete = false;
         return;
       }
-      const config = await getInstallConfig(capsule.installConfigId);
+      const config = await getInstallConfig(capsule.installConfigId, scope);
       if (!isRecord(config) || config.id !== capsule.installConfigId ||
         (capsule.workspaceId && config.workspaceId && config.workspaceId !== capsule.workspaceId)) {
         complete = false;
@@ -1891,7 +1906,7 @@ async function listLegacyInstalledApps(workspaceId?: string, firstPage?: Record<
       }
       const selector = config.sourceSelector;
       const needsSource = !selector?.url || !selector.path;
-      const source = needsSource && capsule.sourceId ? await getSource(capsule.sourceId) : undefined;
+      const source = needsSource && capsule.sourceId ? await getSource(capsule.sourceId, scope) : undefined;
       if (needsSource && !source ||
         (source && capsule.workspaceId && source.workspaceId !== capsule.workspaceId)) {
         complete = false;
@@ -1925,12 +1940,16 @@ async function listLegacyInstalledApps(workspaceId?: string, firstPage?: Record<
         },
       };
     } catch (error) {
+      throwIfReadRetired(scope);
       if (error instanceof ControlApiError && error.status === 401) throw error;
       complete = false;
     }
   };
   const workers = Array.from({ length: Math.min(INSTALLED_APP_READ_CONCURRENCY, apps.length) }, async () => {
-    while (next < apps.length) await readOne(next++);
+    while (next < apps.length) {
+      throwIfReadRetired(scope);
+      await readOne(next++);
+    }
   });
   await Promise.all(workers);
   return { installedApps: rows.filter((row): row is StoreInstalledApp => row !== undefined), complete };
@@ -2252,7 +2271,7 @@ export async function listSources(
 
 export async function getSource(
   sourceId: string,
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  options: Pick<RequestOpts, "isCurrent" | "signal"> = {},
 ): Promise<Source> {
   const body = await controlFetch<unknown>(
     `${BASE}/sources/${encodeURIComponent(sourceId)}`,

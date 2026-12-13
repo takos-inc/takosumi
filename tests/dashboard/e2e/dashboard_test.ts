@@ -1284,7 +1284,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     await expect(page.getByRole("dialog")).toHaveCount(0);
     // Two candidates: the row asks for a choice and the Plan waits for it.
     await expect(sheet).toHaveAttribute("data-install-state", "connections");
-    await expect(page.getByTestId("install-apply-reason")).toHaveText("Choose a connection to check it");
+    await expect(page.getByTestId("install-apply-reason")).toHaveText("Choose a connection to continue.");
     await sheet.getByRole("combobox", { name: "Host / account" }).selectOption("pc_takosumi_cloud");
     await expect(installConnectionRows(page)).toHaveAttribute("data-connection-state", "connected");
     await expect(sheet.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();

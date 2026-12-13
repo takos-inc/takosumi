@@ -153,7 +153,8 @@ describe("i18n dictionaries", () => {
     expect(en["installStore.completeTitle"]).toBe("Installed!");
     expect(Object.hasOwn(ja, "installStore.reviewChanges")).toBe(false);
     expect(Object.hasOwn(en, "installStore.reviewChanges")).toBe(false);
-    expect(ja["installStore.applyWait.connections"]).toBe("接続を選ぶと確認できます");
+    expect(ja["installStore.applyWait.connections"]).toBe("使う接続先を選んでください。");
+    expect(ja["installStore.applyWait.addConnection"]).toBe("続けるにはクラウドに接続してください。");
     expect(ja["installStore.applyWait.settings"]).toBe("必須の設定を入力してください");
     expect(ja["installStore.applyWait.checking"]).toBe("確認しています…");
     expect(ja["installStore.progress.preparingHuman"]).toBe("アプリを準備しています…");

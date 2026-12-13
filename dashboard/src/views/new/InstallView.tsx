@@ -33,7 +33,6 @@ import { Button, FormField, Input } from "../../components/ui/index.ts";
 import { StoreBrowser, type StoreCatalogCache } from "../store/StoreBrowser.tsx";
 import { buildNewQuery } from "../store/store-link.ts";
 import { ensurePageMessages, locale, setDocumentTitle, t } from "../../i18n/index.ts";
-import { listInstalledApps } from "../../lib/control-api.ts";
 import { GIT_INSTALL_ENTRY, hasInstallPrefillParams, isSafeHttpsGitUrl, parseInstallPrefill } from "../../lib/install-link.ts";
 import { installReturnPathFromPrefill, PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
 import { tcsListingIdentity, type TcsListing } from "../../lib/tcs-client.ts";
@@ -49,6 +48,7 @@ import {
   storeHandoff,
   type StoreDirectInstallHandoff,
   type StoreInstalledProjectionHandoff,
+  useInstalledAppsSource,
   useInstalledAppTargets,
   useInstallHistoryDraft,
 } from "./install-route.ts";
@@ -171,14 +171,7 @@ function StorePage(props: {
   onMount(() => {
     clearLegacyStoreInstallReceipts();
   });
-  const [installedApps] = createResource(
-    () => ({
-      principalId: props.principalId,
-      accountId: props.accountId,
-      workspaceId: currentWorkspaceId() || undefined,
-    }),
-    ({ workspaceId }) => listInstalledApps(workspaceId),
-  );
+  const [installedApps] = createResource(useInstalledAppsSource(props), (scope) => scope.read());
   const { openRoutes } = useInstalledAppTargets(
     () => readyOrUndefined(installedApps)?.installedApps,
     () => props.principalId,

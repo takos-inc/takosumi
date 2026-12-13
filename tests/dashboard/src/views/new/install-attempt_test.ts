@@ -635,6 +635,18 @@ describe("what holds 「許可してインストール」 after a change", () =>
     expect(deriveInstallView(respond({ kind: "wait", phase: "syncing_source" }, { phase: "syncing_source" }), { driving: true, editing: true }).applyBlock).toBe("reading");
   });
 
+  test("typing does not obscure the remaining setup step", () => {
+    const local = { armed: true, editing: true };
+    const missingConnection = respond(inputs({ connections: [requirement()] }));
+    expect(deriveInstallView(missingConnection, local)).toMatchObject({ readyToConfirm: false, applyBlock: "connections" });
+    const missingLink = respond(inputs({ missing: ["interfaces"] }));
+    expect(deriveInstallView(missingLink, local)).toMatchObject({ readyToConfirm: false, applyBlock: "interfaces" });
+    const missingSetting = respond(inputs({ variables: [{ name: "region", required: true, type: "string", sensitive: false }] }));
+    expect(deriveInstallView(missingSetting, local)).toMatchObject({ readyToConfirm: false, applyBlock: "settings" });
+    expect(deriveInstallView(missingSetting, { ...local, drafts: { region: { value: "east", touched: true } } }))
+      .toMatchObject({ readyToConfirm: true, applyBlock: "editing" });
+  });
+
   test("an out-of-date Plan is held: by an invalid name, by typing, or until preparing again is continued", () => {
     expect(deriveInstallView(review, { outdated: true, nameInvalid: true })).toMatchObject({ applyBlock: "invalid" });
     expect(deriveInstallView(review, { outdated: true, nameInvalid: true }).progress).toBeUndefined();

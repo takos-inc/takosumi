@@ -37,7 +37,7 @@ import {
 import { StoreGallery, StoreOfferDetails, StoreRating } from "../store/StoreListingDetails.tsx";
 import { tcsCategoryLabel, tcsProviderLabel } from "../store/store-labels.ts";
 import { locale, setDocumentTitle, t } from "../../i18n/index.ts";
-import { listConnections, listInstalledApps } from "../../lib/control-api.ts";
+import { listConnections } from "../../lib/control-api.ts";
 import { openRouteAnchor } from "../../lib/app-launch-link.ts";
 import { capsuleNameFromUrl, GIT_INSTALL_ENTRY, parseInstallPrefill } from "../../lib/install-link.ts";
 import { installReturnPathFromPrefill, providerConnectionsHrefForInstallReturn } from "../../lib/install-return-context.ts";
@@ -82,6 +82,7 @@ import {
   storeHandoff,
   type StoreDirectInstallHandoff,
   type StoreInstalledProjectionHandoff,
+  useInstalledAppsSource,
   useInstalledAppTargets,
   useInstallHistoryDraft,
 } from "./install-route.ts";
@@ -344,8 +345,10 @@ export default function AppInstallPage(props: {
   let reuseProjectionOnce = Boolean(transferredProjection);
   let needsFreshInstalledBeforeStart = false;
   const [verifyingInstalled, setVerifyingInstalled] = createSignal(false);
+  // A saved attempt is already bound to its app. Only a new candidate needs
+  // a duplicate-install check, including after the user cancels an attempt.
   const [installedApps, { refetch: refetchInstalledApps }] = createResource(
-    () => ({ workspaceId: currentWorkspaceId() || undefined }),
+    useInstalledAppsSource(props, () => !attemptId()),
     (scope) => {
       if (reuseProjectionOnce && transferredProjection?.sessionIsCurrent() &&
         scope.workspaceId === transferredProjection.workspaceId) {
@@ -355,7 +358,7 @@ export default function AppInstallPage(props: {
       }
       reuseProjectionOnce = false;
       if (scope.workspaceId !== transferredProjection?.workspaceId) needsFreshInstalledBeforeStart = false;
-      return listInstalledApps(scope.workspaceId);
+      return scope.read();
     },
   );
   const existingApps = createMemo(() => matchingInstalledApps(
@@ -813,7 +816,7 @@ export default function AppInstallPage(props: {
                 <InstallProgressCard
                   stage="preparing"
                   percent={15}
-                  statusText={t("installStore.progress.preparingHuman")}
+                  statusText={t(verifyingInstalled() ? "installStore.progress.checkingApps" : "installStore.progress.preparingHuman")}
                   testId="install-starting-progress"
                   dataProgress="starting"
                 />

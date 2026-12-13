@@ -223,6 +223,84 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(f.errors).toEqual([]);
     });
 
+    test("leaving the Store recheck retires the request without creating an install", async ({ page }) => {
+      const f = await fixture(page, []);
+      const release = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<void>();
+      const cancelled: string[] = [];
+      let reads = 0;
+      page.on("requestfailed", request => {
+        if (isInstalledProjection(new URL(request.url()))) cancelled.push(request.failure()?.errorText ?? "");
+      });
+      await page.route(isInstalledProjection, async route => {
+        if (++reads === 2) {
+          held.resolve();
+          await release.promise;
+        }
+        await route.fallback();
+      });
+      try {
+        await page.goto("/new");
+        const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+        const install = card.getByRole("button", { name: "インストール: 共有オフィス" });
+        await install.click();
+        await held.promise;
+        await expect(page.getByTestId("install-starting-progress")).toBeVisible();
+        await page.goBack({ waitUntil: "domcontentloaded" });
+        await expect(install).toBeEnabled();
+        await expect.poll(() => cancelled).toEqual([expect.stringMatching(/ERR_ABORTED/u)]);
+        release.resolve();
+        await expect(page).toHaveURL(/\/new$/u);
+        expect(reads).toBe(3);
+        expect(f.mutations).toEqual([]);
+        expect(f.errors).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+    });
+
+    test("the Store recheck shares one deadline across pages and cannot start late", async ({ page }) => {
+      const f = await fixture(page, [app("cap_repository_office", "office-personal")]);
+      const first = Promise.withResolvers<void>();
+      const late = Promise.withResolvers<void>();
+      let reads = 0;
+      await page.route(isInstalledProjection, async route => {
+        const read = ++reads;
+        if (read > 3) return route.fallback();
+        if (read === 2) await first.promise;
+        if (read === 3) await late.promise;
+        return route.fulfill({ json: {
+          projection: INSTALLED_APP_PROJECTION, installedApps: [], complete: true,
+          ...(read === 2 ? { nextCursor: "next" } : {}),
+        } });
+      });
+      await page.clock.install();
+      try {
+        await page.goto("/new");
+        const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+        await card.getByRole("button", { name: "インストール: 共有オフィス" }).click();
+        await expect.poll(() => reads).toBe(2);
+        const pending = page.getByTestId("install-starting-progress");
+        await expect(pending).toContainText("インストール済みのアプリを確認しています…");
+        await page.clock.fastForward(20_000);
+        first.resolve();
+        await expect.poll(() => reads).toBe(3);
+        await page.clock.fastForward(10_100);
+        const start = page.getByTestId("install-start");
+        await expect(start.getByRole("alert")).toHaveText("インストール済みのアプリを確認できませんでした。");
+        await expect(start.locator('button[type="submit"]')).toBeDisabled();
+        late.resolve();
+        await start.getByRole("button", { name: "再試行", exact: true }).click();
+        await expect(page.getByTestId("install-existing-apps")).toBeVisible();
+        expect(reads).toBe(4);
+        expect(f.mutations).toEqual([]);
+        expect(f.errors).toEqual([]);
+      } finally {
+        first.resolve();
+        late.resolve();
+      }
+    });
+
     test("Store shares Home screens, crosses an empty page and stops at the installed app", async ({ page }) => {
       const id = "cap_repository_office";
       const f = await fixture(page, [app(id, "office-personal")]);

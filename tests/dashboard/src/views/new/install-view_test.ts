@@ -125,8 +125,12 @@ describe("attempt-driven install page", () => {
     // Before the Plan, the next required input is announced; when paused at
     // provide_inputs a clear Install button lets the user submit immediately.
     const preview = between(sheet, "function PlanPreview(", "function PlanReview(");
-    expect(preview).toContain('role="status"');
-    expect(preview).toContain("t(APPLY_WAIT_TEXT[reason()])");
+    const progress = between(sheet, "function ProgressLine(", "function PlanPreview(");
+    expect(progress).toContain('role="status"');
+    expect(progress).toContain("t(APPLY_WAIT_TEXT[state.applyBlock])");
+    expect(progress).toContain('id={APPLY_REASON_ID} data-testid="install-apply-reason"');
+    expect(preview).toContain("aria-describedby={block() && !view().progress ? APPLY_REASON_ID : undefined}");
+    expect(preview).not.toContain('data-testid="install-apply-reason"');
     expect(preview).toContain("props.attempt.submitInstall()");
     expect(preview).not.toContain(".confirm(");
   });
