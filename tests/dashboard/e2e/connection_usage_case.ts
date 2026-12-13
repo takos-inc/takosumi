@@ -23,6 +23,37 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
   test.describe("Connection provider usage recovery", () => {
     test.skip(mode !== "portable", "uses the read-only portable API fixture");
 
+    test("only nearby usage badges load eagerly and any row can be opened directly", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const connections = Array.from({ length: 20 }, (_, i) => ({
+        ...PORTABLE_PERSONAL_CONNECTIONS[0], id: "pc_scroll_" + i, displayName: "Account " + (i + 1),
+      }));
+      const reads: string[] = [];
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: { connections } }));
+      await page.route(url => /^\/api\/v1\/connections\/pc_scroll_\d+\/usage$/u.test(url.pathname), route => {
+        reads.push(new URL(route.request().url()).pathname.split("/")[4]!);
+        return route.fulfill({ json: usageResponse(3) });
+      });
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const rows = page.locator(".conn-details");
+      await expect(rows).toHaveCount(20);
+      await expect(rows.first().getByTestId("conn-usage-inline")).toHaveText("3 / 10 runs");
+      await expect(rows.nth(11)).not.toBeInViewport();
+      expect(reads).not.toContain("pc_scroll_11");
+      await rows.nth(11).scrollIntoViewIfNeeded();
+      await expect(rows.nth(11).getByTestId("conn-usage-inline")).toHaveText("3 / 10 runs");
+      await rows.last().scrollIntoViewIfNeeded();
+      await rows.last().locator("summary").click();
+      await expect(rows.last().getByTestId("connection-usage-summary")).toContainText("3 / 10 runs");
+      await rows.first().scrollIntoViewIfNeeded();
+      await expect(rows.first()).toBeInViewport();
+      expect(reads).toContain("pc_scroll_19");
+      expect(reads).not.toContain("pc_scroll_18");
+      expect(new Set(reads).size).toBe(reads.length);
+    });
+
     test("a failed usage read retries once in place and keeps focus while pending", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       let usageReads = 0;

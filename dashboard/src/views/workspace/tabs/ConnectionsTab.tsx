@@ -409,13 +409,50 @@ export default function ConnectionsTab(props: {
         return next;
       });
     }
+  });
+
+  // A usage read can involve a live provider call. Only prefetch the badges
+  // that are on screen or about to enter it. Opening any row still reads now.
+  const autoUsageIds = createMemo(() => {
+    const rows = providerConnectionRows();
     const eligible = rows.filter(
       (row) => row.scope !== "operator" && row.status === "verified",
     );
-    for (const row of eligible.slice(0, MAX_AUTO_CONNECTION_USAGE_READS)) {
-      refreshProviderUsageForConnection(row);
-    }
+    return new Set(eligible.slice(0, MAX_AUTO_CONNECTION_USAGE_READS).map((row) => row.id));
   });
+  const waiting = new Map<Element, string>();
+  const usageObserver = !props.embedded && typeof IntersectionObserver !== "undefined"
+    ? new IntersectionObserver((entries, observer) => {
+      if (disposed) return;
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const id = waiting.get(entry.target);
+        if (!id) continue;
+        observer.unobserve(entry.target);
+        waiting.delete(entry.target);
+        const row = connectionById().get(id);
+        if (row && autoUsageIds().has(id)) refreshProviderUsageForConnection(row);
+      }
+    }, { rootMargin: "80px 0px" })
+    : undefined;
+  onCleanup(() => usageObserver?.disconnect());
+  const watchUsage = (details: HTMLDetailsElement, id: string) => {
+    if (props.embedded) return;
+    createEffect(() => {
+      const row = connectionById().get(id);
+      if (!row || !autoUsageIds().has(id)) return;
+      if (!usageObserver || details.open) {
+        refreshProviderUsageForConnection(row);
+        return;
+      }
+      waiting.set(details, id);
+      usageObserver.observe(details);
+      onCleanup(() => {
+        usageObserver.unobserve(details);
+        waiting.delete(details);
+      });
+    });
+  };
 
   const refreshConnections = async (isCurrent?: () => boolean) => {
     await refetchProviderConnections(isCurrent);
@@ -981,7 +1018,7 @@ export default function ConnectionsTab(props: {
               };
               return (
                 <li class="tg-settings-list-item">
-                  <details class="conn-details" onToggle={(event) => {
+                  <details class="conn-details" ref={(node) => watchUsage(node, id)} onToggle={(event) => {
                     if (event.currentTarget.open && !props.embedded) void loadUsage();
                     if (event.currentTarget.open && !props.embedded) refreshProviderUsageForConnection(connection());
                   }}>
