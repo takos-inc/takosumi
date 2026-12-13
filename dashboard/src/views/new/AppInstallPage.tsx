@@ -15,7 +15,7 @@ import {
   Suspense,
   Switch,
 } from "solid-js";
-import { A, useLocation, useNavigate } from "@solidjs/router";
+import { A, useBeforeLeave, useLocation, useNavigate } from "@solidjs/router";
 import {
   ArrowLeft,
   ArrowRight,
@@ -65,6 +65,7 @@ import { appPageHref } from "../../lib/app-links.ts";
 import { providerConnectionDisplayName } from "../../lib/provider-connections.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { InstallScreen } from "./install-screen.ts";
+import { useTabBrowse } from "../../lib/tab-browse.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import {
@@ -79,6 +80,7 @@ import {
   hasGitInstallEntry,
 } from "./install-attempt.ts";
 import { clearLegacyStoreInstallReceipts } from "./install-start-receipt.ts";
+import { holdInstallInputs, rememberInstallInputs, returnedInstallInputs } from "./install-input-return.ts";
 import { useInstallAttempt, type InstallAttempt } from "./use-install-attempt.ts";
 import InstallProgressCard from "./InstallProgressCard.tsx";
 import {
@@ -277,7 +279,14 @@ export default function AppInstallPage(props: {
     return path ? (appendAppHandoff(path, handoff()) ?? path).replace(/^\/new/u, "") : "";
   };
 
+  const browse = useTabBrowse(location.state);
+  // Consume the last form on arrival, even if its fresh GET is later refused.
+  const takeInputs = browse?.memory.takeInstallInputs;
+  if (browse) delete browse.memory.takeInstallInputs;
+  if (!browse?.historyStep || !attemptId()) takeInputs?.();
+  onCleanup(() => { takeInputs?.(); });
   const attempt = useInstallAttempt({
+    restoreInputs: (fresh) => returnedInstallInputs(takeInputs?.(), props, fresh),
     principalId: props.principalId,
     accountId: props.accountId,
     attemptId,
@@ -287,12 +296,27 @@ export default function AppInstallPage(props: {
     onLeft: (plan) => navigate(`${location.pathname}${leaveSearch(plan)}`, { replace: true, state: installHistoryState(location) }),
     fromStore,
   });
+  const sameSession = currentSessionCheck();
+  useBeforeLeave((event) => {
+    if (!browse || event.defaultPrevented) return;
+    browse.memory.takeInstallInputs?.();
+    delete browse.memory.takeInstallInputs;
+    const current = attempt.response();
+    if (!current || current.installPlan.id !== installAttemptId(event.from.search) ||
+      attempt.locked() || attempt.mutating() || attempt.confirming() || attempt.driving() ||
+      attempt.error() || attempt.nameDraft() !== undefined || attempt.versionDraft() !== undefined ||
+      attempt.outdated() || sourceMismatch()) return;
+    const saved = rememberInstallInputs(props, current, attempt.drafts(), sameSession);
+    if (saved) browse.memory.takeInstallInputs = holdInstallInputs(saved);
+  });
   const plan = () => attempt.response()?.installPlan;
   // `.latest` throws once a read failed; the listing is optional presentation.
   const resolvedListing = () => {
     const source = store();
     if (!source || listing.error) return undefined;
-    const fetched = listing.latest;
+    // Let the person go back or edit the version while an optional Store
+    // detail read is slow. A saved attempt still checks its source first.
+    const fetched = attemptId() ? listing.latest : readyOrUndefined(listing);
     if (fetched === null) return null;
     const item = fetched?.listing;
     return item?.id === source.listingId && item.primaryServer === source.base &&
@@ -333,7 +357,7 @@ export default function AppInstallPage(props: {
   const candidateSourcePath = () => prefill()?.sourcePath ?? ".";
   const defaultModulePath = () => prefill()?.path ||
     (!gitInstallEntry() && candidateSourcePath() === "." ? listed()?.source.path : undefined);
-  const [ref, setRef] = useInstallHistoryDraft(() => {
+  const [savedRef, saveRef] = useInstallHistoryDraft(() => {
     const url = selectedGitUrl();
     if (!url) return;
     return JSON.stringify([
@@ -342,6 +366,32 @@ export default function AppInstallPage(props: {
       normalizeInstallConfigSourceUrl(url), candidateSourcePath(), defaultModulePath(),
     ]);
   }, () => prefill()?.ref ?? "");
+  // A listing-only link has no repository/module to key history by yet.
+  // Keep typing on this one visit through a slow read or Retry. Bind it to
+  // history only once this listing has an actual source.
+  const [pendingRef, setPendingRef] = createSignal<{ workspace: string; value: string }>();
+  const ref = () => {
+    const pending = pendingRef();
+    return pending && pending.workspace === currentWorkspaceId() && sameSession() ? pending.value : savedRef();
+  };
+  const setRef = (value: string) => {
+    if (fromStore() && !listed() && !prefill()?.path && !listingUnavailable()) {
+      setPendingRef({ workspace: currentWorkspaceId(), value });
+    } else {
+      setPendingRef(undefined);
+      saveRef(value);
+    }
+  };
+  createEffect(() => {
+    const pending = pendingRef();
+    if (!pending) return;
+    if (pending.workspace !== currentWorkspaceId() || !sameSession() || listingUnavailable() || attemptId()) {
+      setPendingRef(undefined);
+    } else if (listed()) {
+      saveRef(pending.value);
+      setPendingRef(undefined);
+    }
+  });
   // An explicit choice requests the same pinned source without a module hint.
   // The normal coordinator then selects a sole root or asks about scanned roots.
   const choosingStoreConfiguration = () => {
@@ -361,8 +411,9 @@ export default function AppInstallPage(props: {
   const candidateModulePath = () => choosingStoreConfiguration() ? undefined : defaultModulePath();
   // Keep an already submitted job discoverable even from the app title or a
   // pasted link. A different configuration or explicit version stays separate.
+  const waitingForModule = () => fromStore() && listing.loading && !listed() && !prefill()?.path;
   const submitted = createMemo(() => {
-    if (attemptId() || choosingStoreConfiguration() || !gitUrl()) return;
+    if (attemptId() || waitingForModule() || choosingStoreConfiguration() || !gitUrl()) return;
     return props.installActivity.activities().find((item) => installActivityMatchesSource(item, {
       url: gitUrl(), sourcePath: candidateSourcePath(), path: candidateModulePath(), ref: ref().trim(),
     }));
@@ -390,7 +441,7 @@ export default function AppInstallPage(props: {
     if (change && !attemptId()) void refetchInstalledApps();
   }, { defer: true }));
   const existingApps = createMemo(() => matchingInstalledApps(
-    !choosingStoreConfiguration() && !installedApps.loading && !installedApps.error ? installedApps()?.installedApps ?? [] : [],
+    !waitingForModule() && !choosingStoreConfiguration() && !installedApps.loading && !installedApps.error ? installedApps()?.installedApps ?? [] : [],
     {
       url: gitUrl(),
       path: [candidateSourcePath(), candidateModulePath()]
@@ -497,6 +548,8 @@ export default function AppInstallPage(props: {
     const text = selected?.name?.[locale()]?.trim() || selected?.suggestedName;
     return text || presentation()?.label || prefill()?.name || (gitUrl() ? capsuleNameFromUrl(gitUrl()) : "");
   };
+  const displayTitle = () => title() || (fromStore() && !attemptId() && !listingUnavailable()
+    ? splitTcsListingId(store()?.listingId ?? "")?.slug : undefined) || t("app.pageTitle");
   const description = () => {
     const text = listed()?.description?.[locale()]?.trim();
     return text && text !== title() ? text : undefined;
@@ -757,6 +810,19 @@ export default function AppInstallPage(props: {
     });
   }, { defer: true }));
 
+  // Late Store content can otherwise push the active field underneath
+  // the mobile tab bar. Never move focus or scroll a different control.
+  createEffect(on([() => listing.state, () => installedApps.state], () => {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLInputElement) || active.id !== "install-source-ref") return;
+    const frame = requestAnimationFrame(() => {
+      if (active.isConnected && active === document.activeElement && !document.hidden) {
+        active.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+      }
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
+  }, { defer: true }));
+
   const versionSummary = () =>
     ref() === "HEAD" && fromStore()
       ? t("installStore.developmentPreview")
@@ -782,6 +848,10 @@ export default function AppInstallPage(props: {
     </section>
   );
 
+  // A source on its own fits beneath the name. Avoid a full-width strip
+  // for a single host, especially when its label arrives after the form.
+  const hostOnly = () => isListingCandidate() && !publisher() &&
+    !(fromStore() && listed()?.category?.trim()) ? sourceHostLabel(gitUrl()) : undefined;
   const metaStripItems = createMemo(() => {
     const items: { readonly label: string; readonly value: string }[] = [];
     const category = fromStore() ? listed()?.category?.trim() : undefined;
@@ -799,7 +869,7 @@ export default function AppInstallPage(props: {
       });
     }
     const host = sourceHostLabel(gitUrl());
-    if (host) {
+    if (host && !hostOnly()) {
       items.push({
         label: t("installStore.metaSource"),
         value: host,
@@ -823,13 +893,16 @@ export default function AppInstallPage(props: {
         <header class="iv-app-detail iv-app-head" data-testid="install-app-header">
           <div class="iv-app-identity">
             <AppFace
-              name={title()}
+              name={displayTitle()}
               iconUrl={listed()?.iconUrl ?? presentation()?.iconUrl}
               class="iv-app-icon"
               monogramFrameClass={`iv-app-monogram iv-app-tone-${appMonogramTone(listed()?.category)}`}
             />
             <div class="iv-app-intro">
-              <h1 id="iv-app-title">{title() || t("app.pageTitle")}</h1>
+              <h1 id="iv-app-title">{displayTitle()}</h1>
+              <Show when={hostOnly()}>{(host) =>
+                <span class="iv-app-source">{t("installStore.metaSource")} <bdi>{host()}</bdi></span>
+              }</Show>
               <Show when={publisher() || (fromStore() && listed()?.rating && listed()!.rating!.count > 0)}>
                 <div class="iv-app-meta">
                   <Show when={publisher()}>{(name) => <span class="iv-app-publisher">{name()}</span>}</Show>
@@ -860,8 +933,8 @@ export default function AppInstallPage(props: {
           <div class="iv-error" role="alert">{t("installStore.listingUnavailable")}</div>
         </Show>
         <Show when={isListingCandidate() && listingReadFailed()}>
-          <div class="iv-action-row">
-            <p class="iv-error" role="alert">{t("installStore.listingReadFailed")}</p>
+          <div class="iv-detail-retry">
+            <p role="alert">{t("installStore.listingReadFailed")}</p>
             <Button type="button" variant="secondary" busy={listing.loading} onClick={() => void refetchListing()}>
               {t("installStore.retryListing")}
             </Button>
@@ -889,6 +962,9 @@ export default function AppInstallPage(props: {
               )}
             </Match>
             <Match when={startingDirect()}>{preparing()}</Match>
+            <Match when={isListingCandidate() && !gitUrl() && (listingReadFailed() || listingUnavailable())}>
+              {null}
+            </Match>
             <Match when={stage() === "candidate"}>
               <section class="iv-workbench iv-start" data-testid="install-start">
                 <Show when={attempt.error()}>{(message) => <div class="iv-error" role="alert">{message()}</div>}</Show>
@@ -909,7 +985,7 @@ export default function AppInstallPage(props: {
                             type="submit"
                             variant="primary"
                             size="lg"
-                            busy={attempt.mutating() === "start"}
+                            busy={attempt.mutating() === "start" || listing.loading}
                             disabled={!canStartInstall() || verifyingInstalled()}
                           >
                             {partialInventory() && !needsFreshInstalledBeforeStart
@@ -1180,17 +1256,11 @@ export default function AppInstallPage(props: {
               <ChevronDown size={16} aria-hidden="true" />
             </summary>
             <div class="iv-choice-content">
-              <Show when={gitUrl()}>
-                <div class="iv-details-provenance">
-                  <p class="iv-details-label">{t("installStore.provenance")}</p>
-                  {sourceProvenance()}
-                </div>
-              </Show>
               <Show when={fromStore()}>
-                <div class="iv-action-row" role="group" aria-label={t("installStore.versionLabel")}>
-                  <Button type="button" size="sm" variant={ref().trim() ? "ghost" : "secondary"} aria-pressed={!ref().trim()}
+                <div class="iv-version-modes" role="group" aria-label={t("installStore.versionLabel")}>
+                  <Button type="button" size="sm" variant="ghost" aria-pressed={!ref().trim()}
                     onClick={() => setRef("")}>{t("installStore.latest")}</Button>
-                  <Button type="button" size="sm" variant={ref() === "HEAD" ? "secondary" : "ghost"} aria-pressed={ref() === "HEAD"}
+                  <Button type="button" size="sm" variant="ghost" aria-pressed={ref() === "HEAD"}
                     onClick={() => setRef("HEAD")}>{t("installStore.developmentPreview")}</Button>
                 </div>
               </Show>
@@ -1226,6 +1296,12 @@ export default function AppInstallPage(props: {
                     <option value="choose" selected={choosingStoreConfiguration()}>{t("installStore.configurationChooseFromSource")}</option>
                   </Select>
                 </FormField>
+              </Show>
+              <Show when={gitUrl()}>
+                <div class="iv-details-provenance">
+                  <p class="iv-details-label">{t("installStore.provenance")}</p>
+                  {sourceProvenance()}
+                </div>
               </Show>
               <Show when={connectionOwner()}>
                 <details

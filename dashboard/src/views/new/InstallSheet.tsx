@@ -914,7 +914,7 @@ export function InstallScreen(props: {
   // The last input can arrive after blur on phones with a converting
   // keyboard. Never submit an intermediate value, even via the Install button.
   const [activeComposition, setActiveComposition] = createSignal<HTMLElement>();
-  function fieldEvents(type: (value: string) => void, commit: () => void) {
+  function fieldEvents(type: (value: string, composing?: boolean) => void, commit: () => void) {
     type TextInput = { readonly currentTarget: HTMLInputElement | HTMLTextAreaElement };
     let composing: HTMLElement | undefined;
     let left = false;
@@ -924,7 +924,7 @@ export function InstallScreen(props: {
     };
     onCleanup(end);
     return {
-      onInput: (event: TextInput) => type(event.currentTarget.value),
+      onInput: (event: TextInput) => type(event.currentTarget.value, !!composing),
       onCompositionStart(event: TextInput) {
         left = false;
         composing = event.currentTarget;
@@ -974,7 +974,7 @@ export function InstallScreen(props: {
     };
     // A choice counts at once; typed text counts when its field is left.
     const choose = (value: string) => attempt().setDraft(variable().name, value);
-    const type = (value: string) => attempt().setDraft(variable().name, value, { typing: true });
+    const type = (value: string, composing?: boolean) => attempt().setDraft(variable().name, value, { typing: true, composing });
     const events = fieldEvents(type, () => attempt().commitDraft(variable().name));
     return (
       <FormField

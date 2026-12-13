@@ -5,6 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { locale, setLocale, t } from "../../../../../dashboard/src/i18n/index.ts";
+import { rememberInstallInputs, returnedInstallInputs } from "../../../../../dashboard/src/views/new/install-input-return.ts";
 import { runFailureHint } from "../../../../../dashboard/src/lib/run-errors.ts";
 import type {
   GitInstallPlan,
@@ -271,6 +272,52 @@ describe("the sheet", () => {
     expect(view.nameProblem).toBeUndefined();
     // An empty resubmission list still means nothing else may change.
     expect(sheetVariables(inputs({ variables: action.variables, resubmitVariables: [] }))).toEqual([]);
+  });
+});
+
+describe("returning to an unfinished install form", () => {
+  const owner = { principalId: "sub_me", accountId: "account" };
+  const at = Date.parse("2026-10-28T00:00:00.000Z");
+  const pending = {
+    awaitingInput: "inputs" as const, expiresAt: new Date(at + 3_600_000).toISOString(),
+    installModulePath: ".", sourceSnapshotId: "snap_a",
+  };
+  const text = { name: "greeting", type: "string", userEditable: true, required: true, sensitive: false } as const;
+  const sheet = inputs({ variables: [text] });
+  const draft = { value: "Welcome", touched: true };
+  const fresh = respond(sheet, pending);
+
+  test("keeps only touched non-secret scalars explicitly owned by the user", () => {
+    const fields = [text, { ...text, name: "secret", sensitive: true }, { ...text, name: "managed", userEditable: false },
+      { ...text, name: "legacy", userEditable: undefined }, { ...text, name: "object", type: "json" as const },
+      { ...text, name: "unknown", type: "unknown" as const }, { ...text, name: "url", publicEndpoint: {
+        serviceNameSource: "capsule_name" as const, serviceNameVariable: "app",
+      } }, { ...text, name: "suggestion", derivedDefault: "capsule_name" as const }];
+    const response = respond(inputs({ variables: fields }), pending);
+    const drafts = Object.fromEntries(fields.map(field => [field.name, field === text ? draft : { ...draft, value: "omit-me" }]));
+    const saved = rememberInstallInputs(owner, response, drafts, () => true, at);
+    expect(saved?.drafts).toEqual({ greeting: draft });
+    expect(JSON.stringify(saved)).not.toContain("omit-me");
+    expect(rememberInstallInputs(owner, fresh, { greeting: { ...draft, touched: false } }, () => true, at)).toBeUndefined();
+  });
+
+  test("a new user, Workspace, revision, generation or schema never inherits a pending answer", () => {
+    let live = true;
+    const saved = rememberInstallInputs(owner, fresh, { greeting: draft }, () => live, at);
+    const restore = (value = fresh, who = owner, time = at + 1) => returnedInstallInputs(saved, who, value, time);
+    expect(restore()).toEqual({ greeting: draft });
+    for (const delta of [
+      { workspaceId: "ws_beta" }, { createdBy: "other" }, { id: "other" }, { generation: 4 },
+      { sourceSnapshotId: "snap_b" }, { requestDigest: "changed" }, { installModulePath: "deploy" },
+      { planRunId: "plan_done" }, { capsuleId: "cap_a" }, { expiresAt: new Date(at).toISOString() },
+    ]) expect(restore(respond(sheet, { ...pending, ...delta }))).toBeUndefined();
+    expect(restore(respond(inputs({ variables: [{ ...text, sensitive: true }] }), pending))).toBeUndefined();
+    expect(restore(respond(inputs({ variables: [text], resubmitVariables: ["greeting"] }), pending))).toBeUndefined();
+    expect(restore(respond(sheet, pending, "workspace_management_changed"))).toBeUndefined();
+    expect(restore(fresh, { ...owner, accountId: "other" })).toBeUndefined();
+    expect(restore(fresh, owner, at + 10 * 60_000)).toBeUndefined();
+    live = false;
+    expect(restore()).toBeUndefined();
   });
 });
 

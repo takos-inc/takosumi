@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
-import type { Capsule } from "takosumi-contract";
+import type { Capsule, GitInstallPlanResponse } from "takosumi-contract";
 import { canonicalProviderSource } from "../../../contract/provider-env-rules.ts";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../providers/credential-recipes.generated.ts";
 import {
@@ -526,6 +526,55 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(input).toHaveValue("");
       await expectNothingStored(page, git);
       expect(fixture.mutations).toEqual([]);
+    });
+
+    test("Back restores only public typing after the same input sheet is verified again", async ({ page }) => {
+      const variables = ["welcome", "access_code", "region"].map((name) => ({
+        name, required: true, type: "string" as const, sensitive: name === "access_code", userEditable: true,
+      }));
+      const f = await detailFixture(page, base, false, false, "estimated", { variables });
+      const plans = "/api/v1/install-plans";
+      expect(f.attempts.handle({
+        method: "POST", path: plans, idempotencyKey: "input-return",
+        body: { mode: "attempt", source: { url: new URLSearchParams(sourceUrl.split("?")[1]).get("git"), ref: sourceCommit } },
+      })?.status).toBe(201);
+      const attempt = f.attempts.latest()!;
+      const path = `${plans}/${attempt.id}`;
+      for (let i = 0; i < 2; ++i) {
+        expect(f.attempts.handle({ method: "POST", path: `${path}/reconcile` })?.status).toBe(200);
+      }
+      const expiresAt = new Date(Date.now() + 60_000).toISOString();
+      let reads = 0;
+      await page.route(`**${path}`, async route => {
+        if (route.request().method() !== "GET") return route.fallback();
+        const current = f.attempts.handle({ method: "GET", path })!.json as GitInstallPlanResponse;
+        reads += 1;
+        return route.fulfill({ json: {
+          ...current, installPlan: { ...current.installPlan, expiresAt, installModulePath: ".",
+            sourceSnapshotId: reads > 2 ? "snap_next" : "snap_first" },
+        } });
+      });
+      const href = `${sourceUrl}&installPlan=${attempt.id}`;
+      await page.goto(href);
+      const welcome = page.locator('[data-variable-name="welcome"]');
+      const secret = page.locator('[data-variable-name="access_code"]');
+      await welcome.fill("Friday book club");
+      await secret.fill("fictional-entry");
+      const backToInput = async () => {
+        await page.getByRole("link", { name: "Back to Git", exact: true }).click();
+        await expect(page).toHaveURL(/\/new\?entry=git$/u);
+        await page.goBack();
+        await expect(welcome).toBeVisible();
+      };
+      await backToInput();
+      await expect(welcome).toHaveValue("Friday book club");
+      await expect(secret).toHaveValue("");
+      const browserData = await page.evaluate(() => JSON.stringify([location.href, history.state, localStorage, sessionStorage]));
+      expect(browserData).not.toMatch(/Friday book club|fictional-entry/u);
+      await backToInput();
+      await expect(welcome).toHaveValue("");
+      expect(reads).toBe(3);
+      expect(f.mutations).toEqual([]);
     });
 
     test("a stalled Git connection read can be retried before choosing a private repository connection", async ({ page }) => {
@@ -1406,6 +1455,50 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.attempts.latest()?.options.modulePath).toBe(alternateModule);
       expect(f.attempts.log.creates).toHaveLength(1);
       expect(f.mutations.some((mutation) => mutation.endsWith("/apply"))).toBe(false);
+    });
+
+    test("a slow Store-only link keeps the chosen version through a failed detail read and Retry", async ({ page }) => {
+      const f = await detailFixture(page, base);
+      const store = "https://store.example.test";
+      const id = "example/weekend";
+      const detail = `${store}/tcs/v2/listings/${id}`;
+      const release = Promise.withResolvers<void>();
+      let reads = 0;
+      await page.route(`${detail}/reviews**`, route => route.fulfill({ json: { items: [] } }));
+      await page.route(detail, async route => {
+        if (++reads === 1) {
+          await release.promise;
+          return route.fulfill({ status: 503 });
+        }
+        return route.fulfill({ json: {
+          id, source: { git: "https://github.com/example/weekend.git", path: "deploy/site" },
+          name: { en: "Weekend" }, createdAt: now, updatedAt: now,
+        } });
+      });
+      await page.setViewportSize({ width: 375, height: 640 });
+      await page.goto(`/new?${new URLSearchParams({ tcsBase: store, tcsListing: id })}`, { waitUntil: "domcontentloaded" });
+      const ref = page.locator("#install-source-ref");
+      const install = page.getByRole("button", { name: "Install", exact: true });
+      try {
+        await expect(page.getByTestId("install-source-fields")).toBeVisible({ timeout: 4_000 });
+        await expandDetails(page, "install-source-fields");
+        await ref.fill("v1.2.3");
+        await expect(install).toBeDisabled();
+        await ref.press("Enter");
+        expect(f.mutations).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+      const retry = page.getByRole("button", { name: "Retry Store details" });
+      await expect(retry).toBeVisible();
+      await expect(ref).toHaveValue("v1.2.3");
+      await ref.fill("v1.2.4");
+      await retry.click();
+      await expect(install).toBeEnabled();
+      await expect(ref).toHaveValue("v1.2.4");
+      await expect(page.getByTestId("install-provenance")).toContainText("deploy/site");
+      expect(reads).toBe(2);
+      expect(f.mutations).toEqual([]);
     });
 
     test("retrying Store details preserves the requested configuration and source", async ({ page }) => {

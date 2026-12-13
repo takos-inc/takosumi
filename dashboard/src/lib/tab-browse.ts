@@ -2,6 +2,7 @@ import { createContext, createMemo, useContext } from "solid-js";
 import { useBeforeLeave, type Location } from "@solidjs/router";
 import type { VerifiedInstallActivity } from "./install-activity-feed.ts";
 import type { StoreCatalogCache } from "../views/store/StoreBrowser.tsx";
+import type { InstallInputReturn } from "../views/new/install-input-return.ts";
 import { currentWorkspaceId } from "./workspace-state.ts";
 
 export interface ActivityVisit {
@@ -38,6 +39,7 @@ export function matchingHomeApp(visit: HomeAppVisit | undefined, state: unknown,
 
 interface BrowseState {
   homeApp?: HomeAppVisit;
+  takeInstallInputs?: () => InstallInputReturn | undefined;
   activity?: ActivityVisit;
   homeQuery?: string;
   catalogue?: StoreCatalogCache;
@@ -59,6 +61,7 @@ export function createTabBrowse() {
     workspaceId: currentWorkspaceId(),
     state: {},
   }));
+  let historyStep = false;
   let traversal = false;
   let homeReturn: ActivityVisit | undefined;
   useBeforeLeave(event => {
@@ -66,10 +69,12 @@ export function createTabBrowse() {
     // A newly submitted installation must still return to an unfiltered Home.
     const visit = matchingActivityVisit(scope().state.activity, event.from);
     homeReturn = visit?.homeTop !== undefined && (event.to === "/" || typeof event.to === "number") ? visit : undefined;
-    traversal = typeof event.to === "number" && (!(event.from.pathname === "/new" && event.from.search) || !!visit);
+    historyStep = typeof event.to === "number";
+    traversal = historyStep && (!(event.from.pathname === "/new" && event.from.search) || !!visit);
   });
   return (navigation: unknown) => ({
     memory: scope().state,
+    historyStep,
     homeReturn: homeReturn === scope().state.activity && homeReturn?.isCurrent() ? homeReturn : undefined,
     returning: traversal || Boolean(navigation && typeof navigation === "object" &&
       "browseTab" in navigation && navigation.browseTab === true),

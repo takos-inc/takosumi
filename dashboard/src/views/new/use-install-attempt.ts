@@ -12,9 +12,9 @@
  * the browser only observes it. A change needing a decision stays in review.
  * A server without handoff support keeps the in-page Plan and Apply flow.
  *
- * Setting values live in this controller's memory and leave it only inside
- * a confirming answer; they are forgotten when the install is stopped,
- * finished or the page goes away.
+ * Setting values are sent only inside a confirming answer. The authenticated
+ * tab may restore explicitly editable, non-sensitive draft text on Back.
+ * Secrets, connection suggestions and click authorization never travel with it.
  */
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import type {
@@ -331,6 +331,8 @@ export function installErrorMessage(cause: unknown): string {
 export interface InstallAttemptOptions {
   readonly principalId: string;
   readonly accountId: string;
+  /** A fresh GET may restore typing, never a confirmation or a click. */
+  readonly restoreInputs?: (fresh: GitInstallPlanResponse) => VariableDrafts | undefined;
   /** The attempt the URL names, if any. */
   readonly attemptId: () => string | undefined;
   /** Put a new attempt's id into the URL. */
@@ -889,7 +891,12 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
         .then(([next, personal]) => {
           if (!isCurrent()) return;
           legacyWorkspaceContext = personal ? undefined : workspaceId || undefined;
-          if (!accept(next, expected)) setLoadFailed(true);
+          if (!accept(next, expected)) {
+            setLoadFailed(true);
+            return;
+          }
+          const restored = options.restoreInputs?.(next);
+          if (restored) setDrafts(restored);
         })
         .catch(() => {
           if (isCurrent()) setLoadFailed(true);
@@ -1470,10 +1477,14 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * choice counts at once; typed text counts when its field is left
    * (`commitDraft`), so no Plan is made from half-typed values.
    */
-  const setDraft = (name: string, value: string, draftOptions: { readonly typing?: boolean; readonly connectionSetting?: ConnectionSettingOrigin } = {}) => {
+  const setDraft = (name: string, value: string, draftOptions: { readonly typing?: boolean; readonly composing?: boolean; readonly connectionSetting?: ConnectionSettingOrigin } = {}) => {
     if (locked()) return;
-    setDrafts((current) => ({ ...current, [name]: { value, touched: true,
-      ...(draftOptions.connectionSetting ? { connectionSetting: draftOptions.connectionSetting } : {}) } }));
+    // The input owns an IME's temporary text. Only compositionend can
+    // replace the previous setting, including for a Back/Forward return.
+    if (!draftOptions.composing) {
+      setDrafts((current) => ({ ...current, [name]: { value, touched: true,
+        ...(draftOptions.connectionSetting ? { connectionSetting: draftOptions.connectionSetting } : {}) } }));
+    }
     if (draftOptions.typing) {
       setSettingsEditing((current) => new Set(current).add(name));
       return;
