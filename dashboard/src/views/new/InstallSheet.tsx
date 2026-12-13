@@ -1118,7 +1118,10 @@ export function InstallScreen(props: {
         <Show when={moduleAction()}>{(action) => <ModuleChoice attempt={props.attempt} action={action()} />}</Show>
         <Show when={showPrimaryConnections()}>
           <section class="iv-settings iv-connections" data-testid="install-connections" aria-labelledby="iv-connections-title">
-            <h3 id="iv-connections-title">{t("installStore.cloudConnection")}</h3>
+            <h3
+              id="iv-connections-title"
+              classList={{ "iv-visually-hidden": view().applyBlock === "connections" && prominentConnectionKeys().length === 1 }}
+            >{t("installStore.cloudConnection")}</h3>
             <For each={prominentConnectionKeys()}>
               {(key) => (
                 <Show when={requirementFor(key)}>

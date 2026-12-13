@@ -750,7 +750,7 @@ export default function AppInstallPage(props: {
   return (
     <div class="iv-page iv-configure-page" data-install-state={stage()}>
       <a class="iv-back-link" href={fromStore() ? "/new" : GIT_INSTALL_ENTRY}>
-        <ArrowLeft size={18} aria-hidden="true" />{t(fromStore() ? "installStore.back" : "installStore.fromGit")}
+        <ArrowLeft size={18} aria-hidden="true" />{t(fromStore() ? "installStore.back" : "installStore.backToGit")}
       </a>
       <article class="iv-app-surface" aria-labelledby="iv-app-title">
         <header class="iv-app-detail iv-app-head" data-testid="install-app-header">

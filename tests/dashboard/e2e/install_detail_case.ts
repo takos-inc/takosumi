@@ -1582,7 +1582,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
       // A Git link has no publisher description: avoid the generic install boilerplate.
       await expect(page.locator('[data-testid="install-app-header"] > div > p:not(.iv-provenance)')).toHaveCount(0);
-      await expect(page.getByRole("link", { name: "Install from Git", exact: true }))
+      await expect(page.getByRole("link", { name: "Back to Git", exact: true }))
         .toHaveAttribute("href", "/new?entry=git");
       await expect(page.getByTestId("install-start")).not.toContainText("Nothing is created in your cloud yet");
       await sourceDetails.click();
@@ -1614,6 +1614,40 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations.some((m) => /\/(apply|approve)$/u.test(m))).toBe(false);
       expect(errors).toEqual([]);
     });
+    test("a narrow install with large text keeps the app name and the next action in view", async ({ page }) => {
+      const f = await detailFixture(page, base, true);
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.goto(sourceUrl);
+      const title = page.getByRole("heading", { level: 1, name: "cloudflare-service", exact: true });
+      await expect(title).toBeVisible();
+      await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      const header = page.getByTestId("install-app-header");
+      expect(await title.evaluate((node) => {
+        const line = parseFloat(getComputedStyle(node).lineHeight);
+        return node.getBoundingClientRect().height / line;
+      })).toBeLessThan(2.1);
+      const install = page.getByRole("button", { name: "Install", exact: true });
+      expect(await install.evaluate((button) => {
+        const rect = button.getBoundingClientRect();
+        const app = button.closest("article")!.getBoundingClientRect();
+        return rect.left >= app.left && rect.right <= app.right;
+      })).toBe(true);
+      await expect(header).toBeInViewport();
+      await install.click();
+      const connect = connectionRows(page).getByRole("button", { name: "Connect", exact: true });
+      await expect(connect).toBeVisible();
+      expect(await connect.evaluate((button) => {
+        const rect = button.getBoundingClientRect();
+        return rect.top >= document.querySelector(".topbar")!.getBoundingClientRect().bottom &&
+          rect.bottom <= document.querySelector(".mobile-tabs")!.getBoundingClientRect().top;
+      })).toBe(true);
+      await connect.click();
+      await expect(page.getByTestId("install-configuration").locator(".wc-form").first()).toBeVisible();
+      await expectNoHorizontalOverflow(page, "connection form at 200% text");
+      expect(f.continued()).toBeUndefined();
+      expect(f.mutations.some((m) => m.endsWith("/apply"))).toBe(false);
+    });
+
     test("connects a missing provider inline, keeps settings, and submits the verified binding", async ({ page }) => {
       const f = await detailFixture(page, base, true);
       await page.setViewportSize({ width: 390, height: 844 });
@@ -1622,7 +1656,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(installSheet(page)).toHaveCount(0);
       const sheet = await openInstallSheet(page);
       await expect(sheet).toHaveAttribute("data-install-state", "connections");
-      await expect(page.getByTestId("install-apply-reason")).toHaveText("Connect your cloud account to continue.");
+      await expect(page.getByTestId("install-apply-reason")).toHaveText("Connect a cloud account.");
       await expect(planPreview(page).getByRole("button", { name: "Install", exact: true })).toBeDisabled();
       await expect(page.getByRole("dialog")).toHaveCount(0);
       expect(f.continued()).toBeUndefined();
@@ -1635,9 +1669,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(sheet).toHaveAttribute("data-install-state", "connections");
       const nextStep = sheet.getByTestId("install-apply-reason");
       await expect(nextStep).toHaveCount(1);
-      await expect(nextStep).toHaveText("Connect your cloud account to continue.");
+      await expect(nextStep).toHaveText("Connect a cloud account.");
       await expect(planPreview(page).getByRole("button", { name: "Install", exact: true }))
-        .toHaveAccessibleDescription("Connect your cloud account to continue.");
+        .toHaveAccessibleDescription("Connect a cloud account.");
 
       const row = connectionRows(page);
       await expect(row).toHaveCount(1);
