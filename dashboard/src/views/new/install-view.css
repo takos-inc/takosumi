@@ -624,3 +624,20 @@
   .iv-app-intro h1 { font-size: 1.125rem; line-height: 1.2; }
   .iv-app-head + .iv-start { padding-inline-start: 0; }
 }
+
+/* Leave room for the current action between the fixed bars in landscape. */
+@media (min-width: 40rem) and (max-height: 27rem) {
+  .app-shell-content:has(.iv-configure-page) { padding-block-start: var(--tg-s-2); }
+  .iv-app-head + .iv-start { margin-top: 0; }
+  .iv-configure-page .iv-back-link { min-height: 44px; margin-bottom: 4px; }
+  .iv-app-surface { --iv-icon-size: 48px; }
+  .iv-app-head { margin-bottom: var(--tg-s-2); }
+  .iv-app-icon { font-size: 18px; border-radius: 12px; }
+  .iv-app-intro h1 { font-size: 1.25rem; }
+  .iv-connection-row:has(> .iv-connection-head + .iv-action-row) {
+    padding-top: 0;
+    grid-template-columns: minmax(0, 1fr) fit-content(48%);
+    align-items: center;
+  }
+  .iv-connection-row > .iv-action-row ~ * { grid-column: 1 / -1; }
+}

@@ -1614,39 +1614,43 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations.some((m) => /\/(apply|approve)$/u.test(m))).toBe(false);
       expect(errors).toEqual([]);
     });
-    test("a narrow install with large text keeps the app name and the next action in view", async ({ page }) => {
-      const f = await detailFixture(page, base, true);
-      await page.setViewportSize({ width: 320, height: 640 });
-      await page.goto(sourceUrl);
-      const title = page.getByRole("heading", { level: 1, name: "cloudflare-service", exact: true });
-      await expect(title).toBeVisible();
-      await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
-      const header = page.getByTestId("install-app-header");
-      expect(await title.evaluate((node) => {
-        const line = parseFloat(getComputedStyle(node).lineHeight);
-        return node.getBoundingClientRect().height / line;
-      })).toBeLessThan(2.1);
-      const install = page.getByRole("button", { name: "Install", exact: true });
-      expect(await install.evaluate((button) => {
-        const rect = button.getBoundingClientRect();
-        const app = button.closest("article")!.getBoundingClientRect();
-        return rect.left >= app.left && rect.right <= app.right;
-      })).toBe(true);
-      await expect(header).toBeInViewport();
-      await install.click();
-      const connect = connectionRows(page).getByRole("button", { name: "Connect", exact: true });
-      await expect(connect).toBeVisible();
-      expect(await connect.evaluate((button) => {
-        const rect = button.getBoundingClientRect();
-        return rect.top >= document.querySelector(".topbar")!.getBoundingClientRect().bottom &&
-          rect.bottom <= document.querySelector(".mobile-tabs")!.getBoundingClientRect().top;
-      })).toBe(true);
-      await connect.click();
-      await expect(page.getByTestId("install-configuration").locator(".wc-form").first()).toBeVisible();
-      await expectNoHorizontalOverflow(page, "connection form at 200% text");
-      expect(f.continued()).toBeUndefined();
-      expect(f.mutations.some((m) => m.endsWith("/apply"))).toBe(false);
-    });
+    for (const [width, height, scale] of [[320, 640, 200], [740, 360, 150], [640, 320, 100]] as const) {
+      test(`install keeps its next action visible at ${width}×${height} and ${scale}% text`, async ({ page }) => {
+        const f = await detailFixture(page, base, true);
+        await page.setViewportSize({ width, height });
+        await page.goto(sourceUrl);
+        const title = page.getByRole("heading", { level: 1, name: "cloudflare-service", exact: true });
+        await expect(title).toBeVisible();
+        await page.evaluate((size) => { document.documentElement.style.fontSize = size + "%"; }, scale);
+        const header = page.getByTestId("install-app-header");
+        expect(await title.evaluate((node) => {
+          const line = parseFloat(getComputedStyle(node).lineHeight);
+          return node.getBoundingClientRect().height / line;
+        })).toBeLessThan(2.1);
+        const install = page.getByRole("button", { name: "Install", exact: true });
+        expect(await install.evaluate((button) => {
+          const rect = button.getBoundingClientRect();
+          const app = button.closest("article")!.getBoundingClientRect();
+          return rect.left >= app.left && rect.right <= app.right &&
+            rect.top >= document.querySelector(".topbar")!.getBoundingClientRect().bottom &&
+            rect.bottom <= document.querySelector(".mobile-tabs")!.getBoundingClientRect().top;
+        })).toBe(true);
+        await expect(header).toBeInViewport();
+        await install.click();
+        const connect = connectionRows(page).getByRole("button", { name: "Connect", exact: true });
+        await expect(connect).toBeVisible();
+        expect(await connect.evaluate((button) => {
+          const rect = button.getBoundingClientRect();
+          return rect.top >= document.querySelector(".topbar")!.getBoundingClientRect().bottom &&
+            rect.bottom <= document.querySelector(".mobile-tabs")!.getBoundingClientRect().top;
+        })).toBe(true);
+        await connect.click();
+        await expect(page.getByTestId("install-configuration").locator(".wc-form").first()).toBeVisible();
+        await expectNoHorizontalOverflow(page, `connection form at ${scale}% text`);
+        expect(f.continued()).toBeUndefined();
+        expect(f.mutations.some((m) => m.endsWith("/apply"))).toBe(false);
+      });
+    }
 
     test("connects a missing provider inline, keeps settings, and submits the verified binding", async ({ page }) => {
       const f = await detailFixture(page, base, true);
