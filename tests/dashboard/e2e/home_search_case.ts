@@ -161,6 +161,57 @@ export function registerHomeSearchCases(mode: string): void {
       expect(writes).toEqual([]);
     });
 
+    for (const retained of [true, false]) test(retained
+      ? "a late Home search preserves the open menu and uses the refreshed app role"
+      : "a removed Home search result cannot leave an actionable menu behind",
+    async ({ page }) => {
+      const release = heldResponse();
+      const pending = Promise.withResolvers<void>();
+      const writes: string[] = [];
+      const id = "cap_repository_office";
+      page.on("request", request => {
+        if (request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", async route => {
+        const q = new URL(route.request().url()).searchParams.get("q");
+        if (!q) return route.fulfill({ json: { projection: "home", apps: [app(id, "Office")] } });
+        pending.resolve();
+        await release.ready;
+        return route.fulfill({ json: {
+          projection: "home", appliedQuery: q,
+          apps: retained
+            ? [{ ...app(id, "Office refreshed"), role: "member" }]
+            : [app("cap_beta_office", "Different Office")],
+        } });
+      });
+      const home = await openHome(page);
+      await page.setViewportSize({ width: 375, height: 740 });
+      const tile = home.locator('[data-capsule-id="cap_repository_office"]');
+      const settings = tile.getByRole("menuitem", { name: "Manage & settings" });
+      try {
+        await home.getByRole("searchbox").fill("Office");
+        await pending.promise;
+        await tile.locator(".av-tile").focus();
+        await page.keyboard.press("Shift+F10");
+        await expect(settings).toBeFocused();
+        await expect(tile.getByRole("menuitem", { name: "Uninstall" })).toBeVisible();
+      } finally {
+        release.release();
+      }
+      if (retained) {
+        await expect(tile).toContainText("Office refreshed");
+        await expect(settings).toBeFocused();
+        await expect(tile.getByRole("menuitem", { name: "Uninstall" })).toHaveCount(0);
+        await page.keyboard.press("Enter");
+        await expect(page).toHaveURL(url => url.pathname === "/apps/" + id && !url.hash && !url.search);
+      } else {
+        await expect(home.getByTestId("home-app")).toContainText("Different Office");
+        await expect(tile).toHaveCount(0);
+        await expect(home.getByRole("menu")).toHaveCount(0);
+      }
+      expect(writes).toEqual([]);
+    });
+
     test("a stalled home app list offers Retry and then loads with reads only", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.clock.install();

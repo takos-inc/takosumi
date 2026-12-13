@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, type JSX, onCleanup, onMount, untrack } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, For, type JSX, onCleanup, onMount, Show, untrack } from "solid-js";
 import type { HomeApp } from "../../lib/home-apps.ts";
 import type { VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import HomeInstallTile from "./HomeInstallTile.tsx";
@@ -11,7 +11,7 @@ export default function HomeAppGrid(props: {
   readonly installations: readonly VerifiedInstallActivity[];
   readonly labelId: string;
   readonly restoreId?: string;
-  readonly render: (app: HomeApp, position: Position) => JSX.Element;
+  readonly render: (app: Accessor<HomeApp>, position: Position) => JSX.Element;
   readonly onVisible: (apps: readonly HomeApp[]) => void;
   readonly onNearEnd: () => void;
 }) {
@@ -106,6 +106,14 @@ export default function HomeAppGrid(props: {
     <For each={props.installations.map((item) => item.attemptId)}>
       {(_, index) => <HomeInstallTile activity={props.installations[index()]!} position={position(index())} />}
     </For>
-    <For each={rendered()}>{(app) => props.render(app, () => position(leading() + (positions().get(app.id) ?? 0)))}</For>
+    {/* A search response replaces the preview objects. Keep the focused
+        tile by ID, but read its current role, actions and launch targets. */}
+    <For each={rendered().map(app => app.id)}>
+      {(id) => (
+        <Show when={props.apps[positions().get(id) ?? -1]}>
+          {(app) => props.render(app, () => position(leading() + (positions().get(id) ?? 0)))}
+        </Show>
+      )}
+    </For>
   </ul>;
 }

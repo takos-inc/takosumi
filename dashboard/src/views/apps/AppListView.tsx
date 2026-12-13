@@ -364,9 +364,9 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                 restoreId={restoreFocus()?.capsuleId}
                 onVisible={setVisible}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
-                render={(app, position) => <HomeAppTile managing={managing} position={position} name={names().get(app.id) ?? app.name}
-                  app={{ ...app, ...screens().get(app.id)?.detail }}
-                  onNavigate={(event) => rememberHomeFocus(event, { capsuleId: app.id, query: query(), pages: pageCount() })} />}
+                render={(app, position) => <HomeAppTile managing={managing} position={position} name={names().get(app().id) ?? app().name}
+                  app={{ ...app(), ...screens().get(app().id)?.detail }}
+                  onNavigate={(event) => rememberHomeFocus(event, { capsuleId: app().id, query: query(), pages: pageCount() })} />}
               />
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
             </Show>
