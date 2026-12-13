@@ -31,7 +31,7 @@ describe("i18n dictionaries", () => {
     // not just direct calls to t(). Nested app details load their own copy.
     const src = resolve(here, "../../../../dashboard/src");
     const entrySources = [
-      "index.tsx", "views/apps/*.tsx", "views/new/InstallView.tsx",
+      "index.tsx", "views/apps/*.tsx", "views/new/InstallView.tsx", "views/app/AppLaunch.tsx", "views/app/AppPage.tsx",
       "views/account/components/{shell,auth}/*.{ts,tsx}",
       "components/{RouteErrorBoundary,ConfirmDialogRenderer,ErrorBoundary,RuntimeDiscovery,StartupStatus}.tsx",
       "lib/{app-launch-link,home-apps,error-copy}.ts",

@@ -1,16 +1,18 @@
 /* @refresh reload */
 import { type Component, lazy, onMount, untrack } from "solid-js";
-import { render } from "solid-js/web";
+import { Dynamic, render } from "solid-js/web";
 import {
   Navigate,
   Route,
   Router,
   type RouteSectionProps,
+  type RoutePreloadFuncArgs,
   useLocation,
   useParams,
 } from "@solidjs/router";
 import { routeModule } from "./lib/route-module.ts";
-import { SHELL_ENTRY_PATH } from "./lib/shell-entry.ts";
+import { isAppLaunchEntry, SHELL_ENTRY_PATH } from "./lib/shell-entry.ts";
+import { AppManagePage } from "./views/app/lazy-management.ts";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
 import { initializeTakosumiRuntimeCapabilities } from "./lib/runtime-capabilities.ts";
 import { ensurePageMessages, initializeI18n } from "./i18n/index.ts";
@@ -63,7 +65,8 @@ const ShellLayout = lazy(
   routeModule(() => import("./views/account/components/shell/ShellLayout.tsx")),
 );
 const AppListView = lazy(routeModule(() => import("./views/apps/AppListView.tsx")));
-const AppPage = page(() => import("./views/app/AppPage.tsx"));
+const AppManagement = lazy(routeModule(() => import("./views/app/AppPage.tsx")));
+const AppShortcut = lazy(routeModule(() => import("./views/app/AppLaunch.tsx")));
 const InstallView = lazy(routeModule(() => import("./views/new/InstallView.tsx")));
 const RunView = page(() => import("./views/runs/RunView.tsx"));
 const RunGroupView = page(() => import("./views/runs/RunGroupView.tsx"));
@@ -72,6 +75,23 @@ const NotificationsView = page(
 );
 const ConnectionsView = page(() => import("./views/workspace/ConnectionsView.tsx"));
 const AccountView = page(() => import("./views/account/AccountView.tsx"));
+
+// A shortcut only needs the verified launch target. Keep management code,
+// styles and the full dictionary out of its startup and intent preloads.
+function appScreen(location: Pick<Location, "pathname" | "search">) {
+  return isAppLaunchEntry(location) ? AppShortcut : AppManagement;
+}
+function preloadAppPage({ location, intent }: RoutePreloadFuncArgs) {
+  const screen = appScreen(location);
+  void screen.preload().catch(() => {});
+  // On a cold start reserve the network for the session and small entry.
+  // In-app intent can already warm the entry and the full view at once.
+  if (screen === AppManagement && intent !== "initial") void AppManagePage.preload().catch(() => {});
+}
+function AppPage() {
+  const location = useLocation();
+  return <Dynamic component={appScreen(location)} />;
+}
 
 // --- redirects ---------------------------------------------------------------
 
@@ -216,7 +236,7 @@ function App() {
         <Route path="/account" component={AccountView} />
         <Route path="/account/billing" component={() => <RedirectWithQuery to="/account/usage" />} />
         <Route path="/account/:section" component={AccountView} />
-        <Route path="/apps/:id" component={AppPage} />
+        <Route path="/apps/:id" component={AppPage} preload={preloadAppPage} />
         <Route path="/runs/:id" component={RunView} />
         {/* Notifications link grouped updates here. */}
         <Route path="/run-groups/:id" component={RunGroupView} />
@@ -366,7 +386,7 @@ if (signedInEntry) {
     connections: ConnectionsView,
     notifications: NotificationsView,
     account: AccountView,
-    apps: AppPage,
+    apps: appScreen(window.location),
     runs: RunView,
     "run-groups": RunGroupView,
   };
@@ -375,7 +395,12 @@ if (signedInEntry) {
   // imports fill the browser's queue. Never wait for its response. A slow
   // discovery must not block screen downloads once the shell code is ready.
   void Promise.race([sessionStarted, shellReady]).then(() => {
-    if (window.location.pathname === entryPath) void entryScreen[section]?.preload().catch(() => {});
+    if (window.location.pathname !== entryPath) return;
+    const screen = entryScreen[section];
+    void screen?.preload().catch(() => {});
+    // Start just the dictionary alongside a management entry. Downloading
+    // every pane dependency here can queue the very access reads it needs.
+    if (screen === AppManagement && !isAppLaunchEntry(window.location)) void ensurePageMessages().catch(() => {});
   });
 }
 

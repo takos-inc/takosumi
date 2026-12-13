@@ -21,6 +21,121 @@ export function registerHomeSearchCases(mode: string): void {
   test.describe("Home server search", () => {
     test.skip(mode !== "portable", "synthetic account fixtures; no live account reads");
 
+    test("app reads overlap management download only after opening the app", async ({ page }) => {
+      const id = "cap_repository_office";
+      const path = "/api/v1/capsules/" + id;
+      const reads: string[] = [];
+      const writes: string[] = [];
+      const view = heldResponse();
+      let codePending = false;
+      await page.route(url => /^\/assets\/AppManagePage-[\w-]+\.js$/u.test(url.pathname), async route => {
+        codePending = true;
+        await view.ready;
+        await route.continue();
+      });
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route =>
+        route.fulfill({ json: { projection: "home", apps: [app(id, "Portable Office")] } }));
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname === path || pathname === path + "/app") reads.push(pathname);
+        if (request.method() !== "GET" && pathname.startsWith("/api/")) writes.push(request.method());
+      });
+      try {
+        const home = await openHome(page);
+        const tile = home.locator(".av-tile").first();
+        await tile.hover();
+        await expect.poll(() => codePending).toBe(true);
+        expect(reads).toEqual([]);
+        await tile.click();
+        await expect.poll(() => [...reads].sort()).toEqual([path, path + "/app"]);
+        await expect(home).toBeVisible();
+        await expect(page.getByTestId("app-management")).toHaveCount(0);
+      } finally {
+        view.release();
+      }
+      await expect(page.getByTestId("app-management")).toBeVisible();
+      expect([...reads].sort()).toEqual([path, path + "/app"]);
+      expect(writes).toEqual([]);
+    });
+
+    test("a removed app still takes the Home link back to the same search", async ({ page }) => {
+      const id = "cap_repository_office";
+      let removed = false;
+      const writes: string[] = [];
+      page.on("request", request => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route => {
+        const q = new URL(route.request().url()).searchParams.get("q");
+        return route.fulfill({ json: {
+          projection: "home", apps: removed ? [] : [app(id, "Paper Office")], ...(q ? { appliedQuery: q } : {}),
+        } });
+      });
+      await page.route(url => url.pathname === "/api/v1/capsules/" + id, route => {
+        removed = true;
+        return route.fulfill({ status: 404, json: { error: "not_found" } });
+      });
+      const home = await openHome(page);
+      const search = home.getByRole("searchbox");
+      const applied = page.waitForResponse(r => new URL(r.url()).searchParams.get("q") === "paper");
+      await search.fill("Paper");
+      await applied;
+      await home.locator(".av-tile").click();
+      await expect(page.getByRole("heading", { name: "App not found" })).toBeVisible();
+      await page.getByRole("link", { name: "Back to Home", exact: true }).click();
+      await expect(search).toHaveValue("Paper");
+      await expect(home.getByTestId("home-app")).toHaveCount(0);
+      await expect(home.locator(".av-search-empty")).toBeVisible();
+      expect(writes).toEqual([]);
+    });
+
+    test("a direct app section overlaps its code with access checks and shows one loading indicator", async ({ page }) => {
+      const gate = heldResponse();
+      const contextPath = "/api/v1/capsules/cap_repository_office";
+      const writes: string[] = [];
+      const sections: string[] = [];
+      const historyReads: string[] = [];
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() !== "GET" && path.startsWith("/api/")) writes.push(request.method());
+        if (path === contextPath + "/runs") historyReads.push(path);
+        if (/^\/assets\/App\w+Section-[\w-]+\.js$/u.test(path)) sections.push(path.split("-")[0]!);
+      });
+      let contextPending = false;
+      await page.route(url => url.pathname === contextPath, async route => {
+        contextPending = true;
+        await gate.ready;
+        await route.fulfill({ status: 403, json: { error: "forbidden" } });
+      });
+      const projection = page.waitForResponse(response =>
+        new URL(response.url()).pathname === contextPath + "/app" && response.ok());
+      try {
+        await page.goto("/apps/cap_repository_office#history", { waitUntil: "domcontentloaded" });
+        await projection;
+        await expect.poll(() => contextPending).toBe(true);
+        await expect.poll(() => sections).toEqual(["/assets/AppHistorySection"]);
+        const spinner = page.getByRole("main").locator(".tg-spinner");
+        await expect(spinner.locator("svg")).toBeVisible();
+        await expect(spinner).toHaveCSS("border-top-width", "0px");
+        if (await page.evaluate(() => innerWidth >= 641 && !matchMedia("(pointer: coarse)").matches &&
+          CSS.supports("scrollbar-gutter", "stable"))) {
+          await expect(page.locator("html")).toHaveCSS("scrollbar-gutter", "stable");
+        }
+        await expect(page.getByTestId("app-management")).toHaveCount(0);
+        await expect(page.getByTestId("app-history")).toHaveCount(0);
+        expect(historyReads).toEqual([]);
+      } finally {
+        gate.release();
+      }
+      const back = page.getByTestId("app-home-back");
+      await expect(back).toBeVisible();
+      await expect(page.getByTestId("app-page")).toHaveCount(0);
+      await back.click();
+      await expect(page.getByTestId("home-apps")).toBeVisible();
+      expect(historyReads).toEqual([]);
+      expect(writes).toEqual([]);
+    });
+
     test("returning from the Store keeps it visible until the Home app list arrives", async ({ page }) => {
       const initialTime = Date.parse("2026-12-09T00:00:00Z");
       await page.clock.setFixedTime(initialTime);
@@ -429,6 +544,57 @@ export function registerHomeSearchCases(mode: string): void {
 
     test.describe("phone launcher", () => {
       test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+      test("the app Home link returns to the selected search result without moving the icons", async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+        const id = "cap_repository_office";
+        const writes: string[] = [];
+        const documents: string[] = [];
+        page.on("request", request => {
+          if (request.isNavigationRequest()) documents.push(new URL(request.url()).pathname);
+          if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+        });
+        await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", route => {
+          const q = new URL(route.request().url()).searchParams.get("q");
+          return route.fulfill({ json: {
+            projection: "home", apps: [app(id, "Bluefin Office"), ...(!q ? [app("example", "Weather")] : [])],
+            ...(q ? { appliedQuery: q } : {}),
+          } });
+        });
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const search = page.locator('input[name="homeSearch"]');
+        await search.fill("Bluefin");
+        await expect(page.getByTestId("home-app")).toHaveCount(1);
+        const tile = page.locator('[data-capsule-id="cap_repository_office"] .av-tile');
+        const face = tile.locator(".av-tile-face");
+        const toggle = page.getByTestId("home-manage-toggle");
+        for (const width of [320, 375]) {
+          await page.setViewportSize({ width, height: 812 });
+          await expect(face).toBeVisible();
+          const geometry = await face.boundingBox();
+          expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollbarGutter)).not.toBe("stable");
+          await toggle.tap();
+          await expect(tile.locator(".av-tile-manage-badge")).toBeVisible();
+          expect(await face.boundingBox()).toEqual(geometry);
+          if (width === 320) {
+            await toggle.tap();
+            await expect(toggle).toHaveAttribute("aria-pressed", "false");
+          }
+        }
+        await tile.tap();
+        await page.locator('[data-app-section-link="settings"]').tap();
+        await page.getByTestId("app-section-back").tap();
+        await page.getByTestId("app-home-back").tap();
+        await expect(search).toHaveValue("Bluefin");
+        await expect(toggle).toHaveAttribute("aria-pressed", "false");
+        await expect(tile).toBeFocused();
+        await expect(tile).toBeInViewport({ ratio: 1 });
+        await expect(page.getByTestId("home-app")).toHaveCount(1);
+        expect(await page.evaluate(() => JSON.stringify([location.href, history.state, sessionStorage, localStorage])))
+          .not.toContain("Bluefin");
+        expect(documents).toEqual(["/"]);
+        expect(writes).toEqual([]);
+      });
 
       test("large text keeps the launcher, app management and account navigation usable", async ({ page }) => {
         await page.setViewportSize({ width: 320, height: 640 });

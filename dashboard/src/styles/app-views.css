@@ -660,11 +660,7 @@
     opacity: 0;
   }
 }
-/* Manage mode visual affordance on tiles: clear card border + settings icon badge. */
-[data-home-mode="manage"] .av-tile {
-  border: 1px dashed color-mix(in srgb, var(--tg-accent) 45%, var(--tg-line));
-  background: color-mix(in srgb, var(--tg-accent) 4%, var(--tg-bg-elev));
-}
+/* Keep the icon and label fixed when switching modes. */
 .av-tile-manage-badge {
   position: absolute;
   top: -4px;

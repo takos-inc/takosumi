@@ -51,6 +51,15 @@ export function appPageHref(capsuleId: string, section?: AppPageSection): string
   return section ? `${path}#${APP_PAGE_SECTIONS[section]}` : path;
 }
 
+/** The router folds the static segment and accepts a single trailing slash.
+ * The installed app identifier itself always matches byte for byte. */
+export function matchesAppPagePath(pathname: string, capsuleId: string): boolean {
+  const expected = appPageHref(capsuleId);
+  const prefix = "/apps".length;
+  const current = pathname.slice(0, prefix).toLowerCase() + pathname.slice(prefix);
+  return current === expected || current === expected + "/";
+}
+
 /**
  * The install page of one unfinished install attempt. It shows that attempt
  * as it stands (reading, the sheet, the review) and continues from there.

@@ -191,8 +191,12 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const app = appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, { screens: [screen] });
       const mutations: string[] = [];
       const reads: string[] = [];
+      const management: string[] = [];
+      const languages = new Set<string>();
       page.on("request", (request) => {
         const url = new URL(request.url());
+        if (/^\/assets\/App(?:Manage)?Page-[\w-]+\.(?:js|css)$/u.test(url.pathname)) management.push(url.pathname);
+        if (/^\/assets\/(?:ja|en)-[\w-]+\.js$/u.test(url.pathname)) languages.add(url.pathname);
         if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") mutations.push(`${request.method()} ${url.pathname}`);
         if (url.pathname === `/api/v1/capsules/${CAPSULE_ID}` || url.pathname === `/api/v1/capsules/${CAPSULE_ID}/app`) reads.push(url.pathname);
       });
@@ -207,7 +211,42 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(launchReads).toEqual([
         { path: `/api/v1/capsules/${CAPSULE_ID}/app`, cache: "no-store" },
       ]);
+      expect(management).toEqual([]);
+      expect(languages.size).toBe(1);
       expect(mutations).toEqual([]);
+    });
+
+    test("duplicate launch parameters cannot enter management or choose a different screen", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const reads: string[] = [];
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith("/api/v1/capsules/")) reads.push(pathname);
+      });
+      await page.goto("/apps/cap_repository_office?launch=if_repository_home&launch=if_other");
+      await expect(page.getByTestId("app-launch-unavailable")).toContainText("このアプリ");
+      await expect(page.getByTestId("app-management")).toHaveCount(0);
+      expect(reads).toEqual([]);
+      // Home may independently resolve missing screen data from a legacy list.
+      await page.getByRole("link", { name: "ホームへ", exact: true }).click();
+      await expect(page.getByTestId("home-apps")).toBeVisible();
+      expect(reads.every(path => path.endsWith("/app"))).toBe(true);
+    });
+
+    test("a shortcut uses the same app path spelling accepted by management", async ({ page }) => {
+      const target = "https://apps.example.test/shortcut";
+      const path = "/api/v1/capsules/cap_repository_office/app";
+      const reads: string[] = [];
+      await page.route(url => url.pathname === path, route => {
+        reads.push(route.request().method());
+        return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+          screens: [{ interfaceId: "if_repository_home", name: "Home", url: target }],
+        }) } });
+      });
+      await page.route(target, route => route.fulfill({ status: 200, body: "exact shortcut" }));
+      await page.goto("/Apps/cap_repository_office/?launch=if_repository_home");
+      await expect(page).toHaveURL(target);
+      expect(reads).toEqual(["GET"]);
     });
 
     test("a refused launch stays in-page with retry and Home actions", async ({ page }) => {
@@ -270,6 +309,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         new URL(response.url()).pathname === `/api/v1/capsules/${CAPSULE_ID}/app`);
       gate.resolve();
       await appResponse;
+      await expect(page.getByTestId("app-launch-unavailable")).toBeVisible();
+      await expect(page.getByRole("link", { name: "Back to Home", exact: true })).toBeVisible();
       await expect(page).toHaveURL(`/apps/${CAPSULE_ID}?launch=if_other`);
       expect(page.url()).not.toBe(target);
     });
@@ -2624,7 +2665,118 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await openAppPane(page, "settings");
       const region = settings.getByRole("textbox", { name: /^Region/u });
       await expect(region).toHaveValue("server-latest");
-      await region.fill("edited");
+      const mutationsBeforeComposition = [...seenMutations];
+      const beginComposition = (intermediate: string) => region.evaluate((element, value) => {
+        const input = element as HTMLInputElement;
+        input.focus();
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        input.value = value;
+        input.dispatchEvent(new InputEvent("input", {
+          bubbles: true, inputType: "insertCompositionText", data: value, isComposing: true,
+        }));
+        const enter = new KeyboardEvent("keydown", {
+          key: "Enter", bubbles: true, cancelable: true, isComposing: true, keyCode: 229, which: 229,
+        });
+        input.dispatchEvent(enter);
+        // Synthetic keydowns do not run browser default actions; model the
+        // implicit form submit that an uncancelled Enter would trigger.
+        if (!enter.defaultPrevented) input.form?.requestSubmit();
+        return enter.defaultPrevented;
+      }, intermediate);
+      const finishComposition = (value: string, duplicateInput: boolean) => region.evaluate((element, result) => {
+        const input = element as HTMLInputElement;
+        input.value = result.value;
+        input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: result.value }));
+        if (result.duplicateInput) {
+          input.dispatchEvent(new InputEvent("input", {
+            bubbles: true, inputType: "insertText", data: result.value, isComposing: false,
+          }));
+        }
+      }, { value, duplicateInput });
+
+      // Cancelling an unchanged composition leaves a clean stored value clean,
+      // even when the browser sends a duplicate input after compositionend.
+      expect(await beginComposition("cancelled-candidate")).toBe(true);
+      await expect(region).toHaveValue("cancelled-candidate");
+      await expect(reviewSettings).toHaveCount(0);
+      await region.evaluate((element) => (element as HTMLInputElement).form?.requestSubmit());
+      await finishComposition("server-latest", true);
+      await expect(region).toHaveValue("server-latest");
+      await expect(reviewSettings).toHaveCount(0);
+      expect(configurationPlanBodies).toEqual([]);
+      expect(seenMutations).toEqual(mutationsBeforeComposition);
+
+      // Leaving a pane discards only the unfinished composition. Returning
+      // restores the stored value and a later ordinary edit can still be reviewed.
+      expect(await beginComposition("leave-candidate")).toBe(true);
+      await expect(region).toHaveValue("leave-candidate");
+      await expect(reviewSettings).toHaveCount(0);
+      await showAppOverview(page);
+      await openAppPane(page, "connections");
+      await showAppOverview(page);
+      await openAppPane(page, "settings");
+      await expect(region).toHaveValue("server-latest");
+      await expect(reviewSettings).toHaveCount(0);
+      await region.fill("leave-check");
+      await expect(reviewSettings).toBeEnabled();
+      await settings.getByRole("button", { name: "Reset Region", exact: true }).click();
+      await settings.getByRole("button", { name: "Undo reset of Region", exact: true }).click();
+      await expect(region).toHaveValue("server-latest");
+      await expect(reviewSettings).toHaveCount(0);
+      expect(configurationPlanBodies).toEqual([]);
+      expect(seenMutations).toEqual(mutationsBeforeComposition);
+
+      // The same cancelled edit does not undo a pending reset.
+      await settings.getByRole("button", { name: "Reset Region", exact: true }).click();
+      await expect(region).toHaveValue("");
+      const undoRegionReset = settings.getByRole("button", { name: "Undo reset of Region", exact: true });
+      await expect(undoRegionReset).toBeVisible();
+      expect(await beginComposition("reset-candidate")).toBe(true);
+      await expect(reviewSettings).toBeDisabled();
+      await region.evaluate((element) => (element as HTMLInputElement).form?.requestSubmit());
+      await finishComposition("", false);
+      await expect(region).toHaveValue("");
+      await expect(undoRegionReset).toBeVisible();
+      await expect(reviewSettings).toBeEnabled();
+      expect(configurationPlanBodies).toEqual([]);
+      expect(seenMutations).toEqual(mutationsBeforeComposition);
+      await undoRegionReset.click();
+      await expect(region).toHaveValue("server-latest");
+      await expect(reviewSettings).toHaveCount(0);
+
+      // A changed composition is retained even when the final input event is
+      // omitted; the duplicate final input is a no-op.
+      expect(await beginComposition("ed-intermediate")).toBe(true);
+      await expect(region).toHaveValue("ed-intermediate");
+      await expect(reviewSettings).toHaveCount(0);
+      await region.evaluate((element) => (element as HTMLInputElement).form?.requestSubmit());
+      expect(configurationPlanBodies).toEqual([]);
+      expect(seenMutations).toEqual(mutationsBeforeComposition);
+      await finishComposition("edited", true);
+      const safariImeEnter = await region.evaluate((element) => {
+        const input = element as HTMLInputElement;
+        const safariEnter = new KeyboardEvent("keydown", {
+          key: "Enter", bubbles: true, cancelable: true, isComposing: false, keyCode: 229, which: 229,
+        });
+        input.dispatchEvent(safariEnter);
+        if (!safariEnter.defaultPrevented) input.form?.requestSubmit();
+        return safariEnter.defaultPrevented;
+      });
+      await expect(region).toBeFocused();
+      await expect(region).toHaveValue("edited");
+      await expect(reviewSettings).toBeEnabled();
+      expect(safariImeEnter).toBe(true);
+      expect(configurationPlanBodies).toEqual([]);
+      expect(seenMutations).toEqual(mutationsBeforeComposition);
+
+      // Cancelling another composition keeps an already dirty draft dirty.
+      expect(await beginComposition("edited-candidate")).toBe(true);
+      await expect(reviewSettings).toBeDisabled();
+      await finishComposition("edited", false);
+      await expect(region).toHaveValue("edited");
+      await expect(reviewSettings).toBeEnabled();
+      expect(configurationPlanBodies).toEqual([]);
+      expect(seenMutations).toEqual(mutationsBeforeComposition);
 
       // Same-app pane navigation, including browser history, keeps the draft.
       await showAppOverview(page);

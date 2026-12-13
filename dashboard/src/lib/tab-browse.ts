@@ -19,7 +19,25 @@ export function matchingActivityVisit(visit: ActivityVisit | undefined, from: Pi
     visit.activity.href === from.pathname + from.search && visit.isCurrent()) return visit;
 }
 
+export const HOME_RETURN_FOCUS = "takosumiHomeReturnFocus";
+
+export interface HomeAppVisit {
+  readonly key: string;
+  readonly capsuleId: string;
+  readonly query: string;
+  readonly top: number;
+  readonly pages: number;
+  readonly isCurrent: () => boolean;
+}
+
+export function matchingHomeApp(visit: HomeAppVisit | undefined, state: unknown, capsuleId?: string) {
+  if (!visit || !state || typeof state !== "object" || !(HOME_RETURN_FOCUS in state)) return;
+  if (state[HOME_RETURN_FOCUS] === visit.key && (capsuleId === undefined || capsuleId === visit.capsuleId) &&
+    visit.isCurrent()) return visit;
+}
+
 interface BrowseState {
+  homeApp?: HomeAppVisit;
   activity?: ActivityVisit;
   homeQuery?: string;
   catalogue?: StoreCatalogCache;

@@ -54,7 +54,7 @@ export default function AppHistorySection(props: {
   // Use one formatter per list; touch users shouldn't have to hover for a time.
   const clock = createMemo(() => new Intl.DateTimeFormat(intlLocale(), { timeStyle: "medium" }));
   return (
-    <AppSection id="history" title={t("app.history.title")} testId="app-history">
+    <AppSection id="history" title={t("app.history.title")} testId="app-history" busy={props.loading}>
       <Show when={!props.loading} fallback={<Skeleton variant="row" count={3} />}>
         <Show when={props.failed || props.refreshFailed}>
           <div class="ap-row-actions">

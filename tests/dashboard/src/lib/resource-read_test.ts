@@ -88,6 +88,8 @@ describe("page errors stay inside the page", () => {
       ["views/runs/RunView.tsx", "run"],
       ["views/runs/RunView.tsx", "capsule"],
       ["views/new/InstallExecution.tsx", "run"],
+      ["views/app/app-management-reads.ts", "context"],
+      ["views/app/app-management-reads.ts", "appView"],
       ["views/app/AppManagePage.tsx", "context"],
       ["views/app/AppManagePage.tsx", "appView"],
     ];

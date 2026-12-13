@@ -67,6 +67,115 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       expect(writes).toEqual([]);
     });
 
+    for (const outcome of ["success", "refused", "interrupted"] as const) test(
+      `app history restores a Run beyond 100 older rows with ${outcome} continuation`,
+      async ({ page }) => {
+        await page.addInitScript(() => {
+          localStorage.setItem("tg_lang", "en");
+          localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        });
+        await page.setViewportSize({ width: 390, height: 844 });
+        const capsuleId = "cap_repository_office";
+        const capsulePath = `/api/v1/capsules/${capsuleId}`;
+        const historyPath = `${capsulePath}/runs`;
+        const targetId = "run_history_overflow_target";
+        const createdAt = (offset: number) => new Date(Date.UTC(2026, 10, 30, 0, 0, -offset)).toISOString();
+        const run = (id: string, at: string) => ({
+          id, workspaceId: "ws_alpha", capsuleId, type: "apply", status: "succeeded",
+          createdBy: "portable-e2e", createdAt: at,
+        });
+        const recent = Array.from({ length: 20 }, (_, index) =>
+          run(`run_history_overflow_recent_${index}`, createdAt(index)));
+        const olderPages = Array.from({ length: 6 }, (_, pageIndex) => Array.from({ length: 20 }, (_, rowIndex) =>
+          run(pageIndex === 5 && rowIndex === 0 ? targetId : `run_history_overflow_${pageIndex}_${rowIndex}`,
+            createdAt(30 + pageIndex * 20 + rowIndex))));
+        const target = olderPages[5]![0]!;
+        const cursors: (string | null)[] = [];
+        const writes: string[] = [];
+        let firstPages = 0;
+        const replayStarted = Promise.withResolvers<void>();
+        const releaseReplay = Promise.withResolvers<void>();
+        page.on("request", (request) => {
+          if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/v1/")) {
+            writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+          }
+        });
+        await page.route("**/api/v1/**", async (route) => {
+          const request = route.request();
+          const url = new URL(request.url());
+          const path = url.pathname;
+          if (path === `${capsulePath}/state-versions`) return route.fulfill({ json: { stateVersions: [] } });
+          if (path === historyPath) {
+            const cursor = url.searchParams.get("cursor");
+            cursors.push(cursor);
+            if (cursor === null) {
+              firstPages++;
+              return route.fulfill({ json: { runs: recent, nextCursor: "history-cursor-1" } });
+            }
+            const pageIndex = Number(cursor.replace("history-cursor-", "")) - 1;
+            if (pageIndex === 5 && firstPages > 1 && outcome === "refused") {
+              return route.fulfill({ status: 403, json: { error: "forbidden" } });
+            }
+            if (pageIndex === 5 && firstPages > 1 && outcome === "interrupted") {
+              replayStarted.resolve();
+              await releaseReplay.promise;
+            }
+            return route.fulfill({ json: {
+              runs: olderPages[pageIndex] ?? [],
+              ...(pageIndex + 1 < olderPages.length ? { nextCursor: `history-cursor-${pageIndex + 2}` } : {}),
+            } }).catch(() => {});
+          }
+          if (path === `/api/v1/runs/${targetId}`) return route.fulfill({ json: { run: target } });
+          if (path === `/api/v1/runs/${targetId}/logs`) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+          if (path === `/api/v1/runs/${targetId}/cost`) return route.fulfill({ json: { cost: {
+            runId: targetId, billingMode: "disabled", ratingStatus: "not_applicable", estimatedUsdMicros: 0,
+            blocked: false, reasons: [],
+          } } });
+          if (path === `/api/v1/runs/${targetId}/stream`) return route.fulfill({ contentType: "text/event-stream", body: "" });
+          return route.fallback();
+        });
+
+        await page.goto(`/apps/${capsuleId}#history`, { waitUntil: "domcontentloaded" });
+        const section = page.getByTestId("app-history");
+        const rows = section.getByTestId("app-history-list").getByRole("listitem");
+        await expect(rows).toHaveCount(20);
+        for (let pageIndex = 0; pageIndex < olderPages.length; pageIndex += 1) {
+          await section.getByRole("button", { name: "Show more", exact: true }).click();
+          await expect(rows).toHaveCount(20 * (pageIndex + 2));
+        }
+        const targetLink = section.locator(`a[href="/runs/${targetId}?from=app-history"]`);
+        await targetLink.scrollIntoViewIfNeeded();
+        const targetTop = await targetLink.evaluate((link) => link.getBoundingClientRect().top);
+        await targetLink.locator("strong").click();
+        await expect(page).toHaveURL(new RegExp(`/runs/${targetId}\\?from=app-history$`, "u"));
+        const backToHistory = page.getByRole("link", { name: "Back to app history", exact: true });
+        await expect(backToHistory).toBeVisible();
+        await backToHistory.click();
+        await expect(page).toHaveURL(new RegExp(`/apps/${capsuleId}#history$`, "u"));
+
+        if (outcome === "success") {
+          await expect(targetLink).toBeFocused();
+          await expect(rows).toHaveCount(140);
+          await expect.poll(() => targetLink.evaluate((link, before) =>
+            Math.abs(link.getBoundingClientRect().top - before), targetTop)).toBeLessThanOrEqual(2);
+          expect(cursors).toEqual([
+            null, "history-cursor-1", "history-cursor-2", "history-cursor-3", "history-cursor-4", "history-cursor-5",
+            "history-cursor-6", null, "history-cursor-6",
+          ]);
+        } else if (outcome === "refused") {
+          await expect(section.getByRole("alert")).toHaveText("Couldn't load the history.");
+          await expect(rows).toHaveCount(0);
+        } else {
+          await replayStarted.promise;
+          await page.getByTestId("app-section-back").click();
+          await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
+          releaseReplay.resolve();
+          await expect(page.getByTestId("app-history")).toBeHidden();
+        }
+        expect(writes).toEqual([]);
+      },
+    );
+
     test("group member wording and exact return survive navigation, then a denied refresh retires the group", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const groupId = "rg_member_return_fixture";

@@ -24,8 +24,9 @@ const ui = read("views/app/app-ui.tsx");
 const appPageStyles = read("views/app/app-page.css");
 const uninstallFlow = read("views/app/AppUninstallFlow.tsx");
 const route = read("views/app/AppPage.tsx");
+const reads = read("views/app/app-management-reads.ts");
 const execution = read("views/new/InstallExecution.tsx");
-const allAppSources = [page, attention, version, settings, linked, created, history, ui, route].join("\n");
+const allAppSources = [page, attention, version, settings, linked, created, history, ui, route, reads].join("\n");
 
 describe("installed app page", () => {
   test("the canonical route renders the one app page", () => {
@@ -117,9 +118,9 @@ describe("installed app page", () => {
   });
 
   test("state, problems, screens and history come from the server's per-app reads", () => {
-    expect(page).toContain("getCapsuleApp(id, options)");
-    expect(page).toContain("const options = readOptions(id, refetching)");
-    expect(page).toContain("(options.isCurrent?.() ?? true)");
+    expect(reads).toContain("getCapsuleApp(id, options)");
+    expect(reads).toContain("const options = readOptions(id, refetching)");
+    expect(reads).toContain("(options.isCurrent?.() ?? true)");
     expect(page).toMatch(/listCapsuleRuns\(id, \{\s+limit: APP_HISTORY_PAGE_SIZE, types: APP_HISTORY_RUN_TYPES,/u);
     expect(page).toContain("data-app-state={view().state}");
     expect(page).toContain("t(appStateSentence(view()))");
@@ -140,7 +141,7 @@ describe("installed app page", () => {
 
   test("history pages through the app's own Runs with Show more", () => {
     expect(page).toContain("const historyCursor = () =>");
-    expect(page).toContain("cursor,\n        types: APP_HISTORY_RUN_TYPES,");
+    expect(page).toMatch(/cursor,\s+types: APP_HISTORY_RUN_TYPES,/u);
     expect(page).toContain("hasMore={historyCursor() !== undefined}");
     expect(history).toContain('t("app.history.more")');
     expect(history).toContain("<PolicyReasonList reasons={reasons()} title={false}");

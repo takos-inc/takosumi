@@ -10,7 +10,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { useIsRouting, useLocation, useSearchParams } from "@solidjs/router";
+import { useIsRouting, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import { ExternalLink, Inbox, MoreVertical, Plus, Search, Settings2, Trash2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
 import { createInstallTiles } from "./HomeInstallTile.tsx";
@@ -29,7 +29,8 @@ import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
 import { PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
 import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
-import { useTabBrowse } from "../../lib/tab-browse.ts";
+import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
+import { randomUuid } from "../../lib/random-uuid.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { syncLiveNeedsAttentionAppsCount } from "../../lib/notifications.ts";
@@ -44,32 +45,12 @@ type HomeFocus = {
   readonly top: number;
   readonly pages: number;
 };
-const HOME_RETURN_FOCUS = "takosumiHomeReturnFocus";
 const HOME_TOAST_KEY = "takosumiHomeToast";
-let homeNavigation = 0;
-let savedHomeFocus: (HomeFocus & { key: number; isCurrent: () => boolean }) | undefined;
 
 function readHomeToast(state: unknown): string | undefined {
   if (!state || typeof state !== "object" || !(HOME_TOAST_KEY in state)) return;
   const value = (state as Record<string, unknown>)[HOME_TOAST_KEY];
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
-}
-
-function homeFocus(state: unknown): HomeFocus | undefined {
-  if (!state || typeof state !== "object" || !(HOME_RETURN_FOCUS in state)) return;
-  const saved = savedHomeFocus;
-  return saved && state[HOME_RETURN_FOCUS] === saved.key && saved.isCurrent() ? saved : undefined;
-}
-
-function rememberHomeFocus(event: MouseEvent, focus: Omit<HomeFocus, "top">) {
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const key = ++homeNavigation;
-  const sameSession = currentSessionCheck();
-  const workspaceId = currentWorkspaceId();
-  const tile = (event.currentTarget as HTMLElement).closest("[data-capsule-id]")?.querySelector(".av-tile");
-  const top = tile?.getBoundingClientRect().top ?? 0;
-  savedHomeFocus = { ...focus, top, key, isCurrent: () => sameSession() && workspaceId === currentWorkspaceId() };
-  window.history.replaceState({ ...window.history.state, [HOME_RETURN_FOCUS]: key }, "");
 }
 
 const STATE_MARK: Readonly<Partial<Record<AppState, { readonly label: MessageKey; readonly kind: MarkKind }>>> = {
@@ -90,6 +71,35 @@ export default function AppListView() {
 function Inner(props: { readonly principalId: string; readonly accountId: string }) {
   const location = useLocation();
   const browse = useTabBrowse(location.state);
+  const navigate = useNavigate();
+  const homeFocus = (state: unknown): HomeFocus | undefined => matchingHomeApp(browse?.memory.homeApp, state);
+  // Browser Back revisits the original Home entry. The app's Home link
+  // restores the same selection in launch mode, even after opening a section.
+  // History carries only an opaque key, never the search term or app data.
+  function rememberHomeFocus(event: MouseEvent, capsuleId: string) {
+    if (!browse || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+      event.shiftKey || event.altKey) return;
+    const link = event.currentTarget;
+    if (!(link instanceof HTMLAnchorElement) || link.target || link.origin !== window.location.origin ||
+      link.pathname !== appPageHref(capsuleId)) return;
+    const sameSession = currentSessionCheck();
+    const workspaceId = currentWorkspaceId();
+    const tile = link.closest("[data-capsule-id]")?.querySelector(".av-tile");
+    const key = randomUuid();
+    const state = { [HOME_RETURN_FOCUS]: key };
+    try {
+      window.history.replaceState({ ...window.history.state, ...state }, "");
+    } catch {
+      // Keep the original anchor usable if the browser declines this entry.
+      return;
+    }
+    browse.memory.homeApp = {
+      capsuleId, query: query(), pages: pageCount(), top: tile?.getBoundingClientRect().top ?? 0, key,
+      isCurrent: () => sameSession() && workspaceId === currentWorkspaceId(),
+    };
+    event.preventDefault();
+    navigate(link.pathname + link.search + link.hash, { state });
+  }
   const returned = browse?.homeReturn;
   const entry = location.state;
   const activityFocus: HomeFocus | undefined = returned?.homeTop === undefined ? undefined : {
@@ -382,7 +392,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
                 render={(app, position) => <HomeAppTile managing={managing} position={position} name={names().get(app().id) ?? app().name}
                   app={{ ...app(), ...screens().get(app().id)?.detail }}
-                  onNavigate={(event) => rememberHomeFocus(event, { capsuleId: app().id, query: query(), pages: pageCount() })} />}
+                  onNavigate={(event) => rememberHomeFocus(event, app().id)} />}
               />
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
             </Show>

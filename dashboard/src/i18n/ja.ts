@@ -326,7 +326,6 @@ export const ja = {
   "app.refreshFailed":
     "最新の状態を取得できませんでした。表示は最後に取得した内容です。",
   "app.notFoundMessage": "アンインストールされたか、リンクが違う可能性があります。",
-  "app.backHome": "ホームへ",
   "app.installedNotice": "インストールしました。ここから開いたり、更新・設定の変更・アンインストールができます。",
   "app.backToOverview": "概要に戻る",
   "app.manage.connections": "クラウド接続",
@@ -346,7 +345,6 @@ export const ja = {
   "app.state.sentence.uninstalling": "アンインストールを予約しています。",
   "app.state.sentence.uninstalled": "アンインストール済みです。",
   "app.state.sentence.stopped": "停止しています。",
-  "app.launch.unavailable": "このアプリまたは画面を利用できません。再試行するか、ホームへ戻ってください。",
   "app.homeShortcut.add": "端末のホーム画面に追加",
   "app.homeShortcut.addFor": "{name} を端末のホーム画面に追加",
   "app.phone.title": "スマホで使う",

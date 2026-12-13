@@ -8,6 +8,7 @@ import {
   type LauncherDictionary,
   type MessageKey,
 } from "./runtime.ts";
+import { APP_ENTRY_PATH } from "../lib/shell-entry.ts";
 
 export type { Locale, MessageKey };
 export { locale };
@@ -48,10 +49,10 @@ function loadDictionary(next: Locale): Promise<Dictionary> {
   return request;
 }
 
-// Home and Store browsing need only shared copy. A named app, account
-// screen or other deep link can start downloading the full locale at once.
+// App entry can mount its access checks with shell copy. Only the
+// management view awaits the full dictionary, in parallel with those reads.
 const launcherEntry = typeof window !== "undefined" && (window.location.pathname === "/" ||
-  (window.location.pathname === "/new" && !window.location.search));
+  (window.location.pathname === "/new" && !window.location.search) || APP_ENTRY_PATH.test(window.location.pathname));
 let fullMessagesApplied = false;
 // A slow former language must not hold up a route once the chosen language
 // is ready. Resolve this once, when the first full dictionary is installed.

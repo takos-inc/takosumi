@@ -25,6 +25,7 @@ import {
 } from "solid-js";
 import { useBeforeLeave } from "@solidjs/router";
 import { currentSessionCheck } from "../account/lib/session.ts";
+import { isImeComposing } from "../../lib/ime.ts";
 import { PlugZap } from "lucide-solid";
 import {
   installExperienceArtifact,
@@ -212,6 +213,8 @@ export default function AppSettingsSection(props: {
   const [rows, setRows] = createSignal<ProviderBinding[]>([]);
   const [bindingsDirty, setBindingsDirty] = createSignal(false);
   const [variableRows, setVariableRows] = createSignal<ConfigVariableRow[]>([]);
+  const [composingVariables, setComposingVariables] = createSignal<ReadonlySet<string>>(new Set());
+  const cancelAllVariableCompositions = () => setComposingVariables(new Set<string>());
   const [draftBase, setDraftBase] = createSignal<{
     readonly read: SettingsRead;
     readonly seed: number;
@@ -263,6 +266,7 @@ export default function AppSettingsSection(props: {
   });
   const loadDraft = (read: SettingsRead, seed: number) => {
     setVariableRows([...configRowsFromInstallConfig(read.config, locale())]);
+    cancelAllVariableCompositions();
     setRows([...(read.bindings ?? [])]);
     setBindingsDirty(false);
     setConnecting(undefined);
@@ -290,7 +294,11 @@ export default function AppSettingsSection(props: {
   const readPending = () =>
     props.installConfigLoading || props.authorityLoading || props.bindingsLoading;
   useBeforeLeave((event) => {
-    if (disposed || event.defaultPrevented || !dirty()) return;
+    if (disposed || event.defaultPrevented) return;
+    // Composition text is transient. Drop it before either allowing an
+    // in-app pane change or prompting about an independently dirty draft.
+    if (composingVariables().size > 0) cancelAllVariableCompositions();
+    if (!dirty()) return;
     // Solid supplies a delta for browser Back/Forward. At that point the
     // browser URL is the destination, while event.from is the old route.
     try {
@@ -325,12 +333,34 @@ export default function AppSettingsSection(props: {
 
   // User edits (and only user edits) mark a row dirty, so an untouched row is
   // never written over the module's own default. Editing cancels a reset.
-  const editVariable = (id: string, patch: Partial<ConfigVariableRow>) =>
+  const editVariable = (id: string, patch: Pick<ConfigVariableRow, "value">) =>
     setVariableRows((prev) =>
-      prev.map((row) =>
-        row.id === id ? { ...row, ...patch, dirty: true, resetToDefault: false } : row,
-      ),
+      prev.map((row) => row.id !== id || row.value === patch.value
+        ? row
+        : { ...row, ...patch, dirty: true, resetToDefault: false }),
     );
+  // Keep intermediate IME input in the control, not the reviewed draft.
+  // The final input event may be absent, duplicated or arrive after leaving.
+  const editor: VariableEditor = {
+    composing: (id) => composingVariables().has(id),
+    start: (id) => setComposingVariables((current) => new Set(current).add(id)),
+    cancel: (id) => {
+      if (!composingVariables().has(id)) return;
+      setComposingVariables((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+    },
+    finish: (id, value) => {
+      if (!composingVariables().has(id)) return;
+      editVariable(id, { value });
+      editor.cancel(id);
+    },
+    change: (id, value) => {
+      if (!composingVariables().has(id)) editVariable(id, { value });
+    },
+  };
   // Declared values reset to their default (undoable until reviewed); values
   // the app no longer declares are removed.
   const resetVariable = (id: string) =>
@@ -409,6 +439,7 @@ export default function AppSettingsSection(props: {
   };
 
   const submit = () => {
+    if (composingVariables().size > 0) return;
     setFormError(undefined);
     const read = currentRead();
     if (!read?.bindings || conflicts() || props.accessKnown === false || props.reviewBusy || !dirty()) return;
@@ -476,6 +507,10 @@ export default function AppSettingsSection(props: {
     <>
       <form
         class="ap-settings-form"
+        onKeyDown={(event) => {
+          // Enter confirms a Japanese conversion before it submits this form.
+          if (event.key === "Enter" && isImeComposing(event)) event.preventDefault();
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           submit();
@@ -491,15 +526,15 @@ export default function AppSettingsSection(props: {
               when={declaredRows().length + optionalRows().length + otherRows().length > 0}
               fallback={<p class="ap-muted">{t("app.settings.noValues")}</p>}
             >
-              <VariableRows rows={declaredRows()} onChange={editVariable} onReset={resetVariable} />
+              <VariableRows rows={declaredRows()} editor={editor} onReset={resetVariable} />
               <Show when={optionalRows().length > 0}>
                 <h3>{t("app.settings.optionalTitle")}</h3>
-                <VariableRows rows={optionalRows()} onChange={editVariable} onReset={resetVariable} />
+                <VariableRows rows={optionalRows()} editor={editor} onReset={resetVariable} />
               </Show>
               <Show when={otherRows().length > 0}>
                 <h3>{t("app.settings.otherTitle")}</h3>
                 <p class="ap-muted">{t("app.settings.otherHint")}</p>
-                <VariableRows rows={otherRows()} onChange={editVariable} onReset={resetVariable} />
+                <VariableRows rows={otherRows()} editor={editor} onReset={resetVariable} />
               </Show>
             </Show>
           </Show>
@@ -658,7 +693,7 @@ export default function AppSettingsSection(props: {
               variant="primary"
               type="submit"
               busy={props.starting}
-              disabled={props.reviewBusy}
+              disabled={props.reviewBusy || composingVariables().size > 0}
             >
               {t("app.settings.review")}
             </Button>
@@ -692,13 +727,20 @@ function configControlId(row: ConfigVariableRow): string {
   return `app-config-${row.id.replace(/[^a-z0-9_-]+/giu, "-")}`;
 }
 
+interface VariableEditor {
+  composing(id: string): boolean;
+  start(id: string): void;
+  cancel(id: string): void;
+  finish(id: string, value: string): void;
+  change(id: string, value: string): void;
+}
+
 function VariableRows(props: {
   readonly rows: readonly ConfigVariableRow[];
-  readonly onChange: (id: string, patch: Partial<ConfigVariableRow>) => void;
   readonly onReset: (id: string) => void;
+  readonly editor: VariableEditor;
 }) {
-  // <Index>: onChange replaces the edited row object per keystroke, so a
-  // reference-keyed <For> would recreate the focused input on every character.
+  // Keep the focused input mounted when editing replaces a row object.
   return (
     <div class="ap-variables">
       <Index each={props.rows}>
@@ -710,7 +752,7 @@ function VariableRows(props: {
               required={row().required}
               as={row().type === "boolean" ? "group" : "label"}
             >
-              <ConfigVariableInput row={row()} onChange={props.onChange} />
+              <ConfigVariableInput row={row()} editor={props.editor} />
             </FormField>
             <Button
               variant="ghost"
@@ -738,11 +780,20 @@ function VariableRows(props: {
   );
 }
 
-function ConfigVariableInput(props: {
-  readonly row: ConfigVariableRow;
-  readonly onChange: (id: string, patch: Partial<ConfigVariableRow>) => void;
-}) {
-  const setValue = (value: string) => props.onChange(props.row.id, { value });
+function ConfigVariableInput(props: { readonly row: ConfigVariableRow; readonly editor: VariableEditor }) {
+  let inputElement: HTMLInputElement | HTMLTextAreaElement | undefined;
+  createEffect(on(() => props.row.id, (key) => {
+    onCleanup(() => props.editor.cancel(key));
+  }));
+  createEffect(() => {
+    const value = props.row.value;
+    if (!props.editor.composing(props.row.id) && inputElement && inputElement.value !== value) {
+      inputElement.value = value;
+    }
+  });
+  const setValue = (value: string) => props.editor.change(props.row.id, value);
+  const compositionStart = () => props.editor.start(props.row.id);
+  const compositionEnd = (value: string) => props.editor.finish(props.row.id, value);
   const id = () => configControlId(props.row);
   const name = () => `configValue:${props.row.name || props.row.id}`;
   return (
@@ -758,12 +809,15 @@ function ConfigVariableInput(props: {
       </Match>
       <Match when={props.row.type === "json"}>
         <Textarea
+          ref={(element) => { inputElement = element; }}
           id={id()}
           name={name()}
           rows={4}
           value={props.row.value}
           placeholder={props.row.placeholder}
           onInput={(event) => setValue(event.currentTarget.value)}
+          onCompositionStart={compositionStart}
+          onCompositionEnd={(event) => compositionEnd(event.currentTarget.value)}
         />
       </Match>
       <Match when={props.row.type === "number"}>
@@ -779,12 +833,15 @@ function ConfigVariableInput(props: {
       </Match>
       <Match when={props.row.type === "string"}>
         <Input
+          ref={(element) => { inputElement = element; }}
           id={id()}
           name={name()}
           type={props.row.secret ? "password" : "text"}
           value={props.row.value}
           placeholder={props.row.placeholder}
           onInput={(event) => setValue(event.currentTarget.value)}
+          onCompositionStart={compositionStart}
+          onCompositionEnd={(event) => compositionEnd(event.currentTarget.value)}
         />
       </Match>
     </Switch>

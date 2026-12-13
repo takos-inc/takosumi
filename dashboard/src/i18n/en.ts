@@ -315,7 +315,6 @@ export const en: Record<keyof typeof ja, string> = {
   "app.refreshFailed":
     "Couldn't fetch the latest state. Showing the last loaded version.",
   "app.notFoundMessage": "It may have been uninstalled, or the link may be wrong.",
-  "app.backHome": "Back to Home",
   "app.installedNotice": "Installed. From here you can open it, update it, change its settings, or uninstall it.",
   "app.backToOverview": "Back to overview",
   "app.manage.connections": "Cloud connections",
@@ -335,7 +334,6 @@ export const en: Record<keyof typeof ja, string> = {
   "app.state.sentence.uninstalling": "Uninstall is scheduled.",
   "app.state.sentence.uninstalled": "Uninstalled.",
   "app.state.sentence.stopped": "Stopped.",
-  "app.launch.unavailable": "This app or screen is unavailable. You can retry or return home.",
   "app.homeShortcut.add": "Add to device home screen",
   "app.homeShortcut.addFor": "Add {name} to device home screen",
   "app.phone.title": "Use on your phone",

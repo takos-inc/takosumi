@@ -29,6 +29,7 @@ import {
   stateVersionLabels,
   versionLabel,
 } from "../../../../../dashboard/src/lib/app-page.ts";
+import { appendAppHistory, historyReturnOlder } from "../../../../../dashboard/src/views/app/app-history-return.ts";
 import { planResourceName } from "../../../../../dashboard/src/lib/run-plan-resources.ts";
 import type {
   Capsule,
@@ -318,6 +319,29 @@ describe("what the page does with the server's view", () => {
     expect(openableScreens([{ ...screen, icon: { kind: "glyph", glyph: "📚" } }]))
       .toEqual([{ url: screen.url, interfaceId: screen.interfaceId, icon: "📚" }]);
     expect(openableScreens([{ ...screen, url: "javascript:alert(1)", icon: { kind: "glyph", glyph: "📚" } }])).toEqual([]);
+  });
+
+  test("history returns retain only complete pages and never resume past the last cursor", () => {
+    const r = (id: string) => run({ id, type: "apply", status: "succeeded", createdAt: "2026-10-01T00:00:00.000Z" });
+    const page = (index: number) => Array.from({ length: 20 }, (_, i) => r("run_" + (index * 20 + i)));
+    const first = { runs: page(0), nextCursor: "c1" };
+    const start = appendAppHistory(undefined, "c1", { runs: page(1), nextCursor: "c2" });
+    const terminal = appendAppHistory(start, "c2", { runs: page(2) });
+    expect(terminal.retained.runs).toHaveLength(40);
+    expect(terminal.retained.nextCursor).toBeUndefined();
+    expect(terminal.nextCursor).toBeUndefined();
+    let current = start;
+    for (let i = 2; i <= 15; i++) {
+      current = appendAppHistory(current, "c" + i, { runs: page(i), nextCursor: "c" + (i + 1) });
+    }
+    expect(current.runs).toHaveLength(300);
+    expect(current.retained.runs).toHaveLength(100);
+    expect(current.retained.nextCursor).toBe("c6");
+    expect(current.overflowPages).toBe(8);
+    const entry = { appId: "cap_app", owner: "owner", runId: "run_150", viewTop: 0, first, older: current.retained };
+    expect(historyReturnOlder(first, entry)?.nextCursor).toBe("c6");
+    expect(historyReturnOlder({ runs: page(16), nextCursor: "c1" }, entry)).toBeUndefined();
+    expect(appendAppHistory(current, "changed", { runs: page(0) }).retained.runs).toEqual(first.runs);
   });
 
   test("a refreshed first history page keeps the older pages it still reaches", () => {

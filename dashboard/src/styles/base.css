@@ -17,6 +17,11 @@ body {
   margin: 0;
   overflow-x: clip;
 }
+/* On desktop, a document scrollbar must not shift the header and content
+   sideways. Keep the full width available on phones and touch screens. */
+@media (min-width: 641px) and (not (pointer: coarse)) {
+  html { scrollbar-gutter: stable; }
+}
 /* Route changes and Back restore a precise position. A global scroll
    animation can finish after the destination has returned focus. */
 body {

@@ -54,6 +54,11 @@
   outline: none;
   border-radius: 0;
 }
+/* The router moves focus for announcements. These static headings are
+   not controls. Keep keyboard rings on links, buttons and form fields. */
+@media (forced-colors: none) {
+  .app-shell-content :is(h1, h2)[tabindex="-1"]:not([role]):focus-visible { outline: none; }
+}
 /* Route-transition feedback. A slow lazy-route load (notably the heavy /new
    screen) keeps the previous page on screen while the URL + header title already
    change. Keep the previous screen readable while the progress bar runs. */
@@ -904,7 +909,7 @@
   place-items: center;
   background: var(--tg-canvas);
 }
-.tg-spinner {
+.auth-loading > .tg-spinner {
   width: 30px;
   height: 30px;
   border-radius: var(--tg-r-full);
@@ -912,14 +917,9 @@
   border-top-color: var(--tg-accent);
   animation: tg-spin 0.8s linear infinite;
 }
-@keyframes tg-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .tg-spinner {
-    animation-duration: 1.6s;
+  .auth-loading > .tg-spinner {
+    animation: none;
   }
 }
 .sign-in-panel {
@@ -1121,8 +1121,12 @@
 }
 /* During a direct visit, the footer would appear in the first viewport
    and jump below the fold as the requested screen replaces its placeholder.
-   Reserve its space and keep a focused link reachable during transitions. */
-.app-shell-content:has([data-route-pending], [data-app-initial-load]) + .app-shell-footer:not(:focus-within) {
+   The first history rows also replace a short placeholder. Keep a focused
+   footer link reachable throughout, including during a delayed response. */
+.app-shell-content:has(
+  [data-route-pending], [data-app-initial-load], [data-app-loading="history"]:not([hidden]),
+  #history[aria-busy="true"]:not([hidden])
+) + .app-shell-footer:not(:focus-within) {
   visibility: hidden;
 }
 .app-shell-footer-links {

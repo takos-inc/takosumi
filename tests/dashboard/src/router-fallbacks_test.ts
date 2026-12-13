@@ -105,7 +105,7 @@ describe("dashboard router fallbacks (FATAL FIX 3)", () => {
     );
     // An app's page (canonical `/apps/:id`) and the details opened from its
     // history stay routable.
-    expect(source).toContain('<Route path="/apps/:id" component={AppPage} />');
+    expect(source).toContain('<Route path="/apps/:id" component={AppPage} preload={preloadAppPage} />');
     expect(source).toContain('<Route path="/runs/:id" component={RunView} />');
     expect(source).toContain(
       '<Route path="/run-groups/:id" component={RunGroupView} />',

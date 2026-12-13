@@ -66,6 +66,7 @@ export function AppSection(props: {
   readonly actions?: JSX.Element;
   readonly children: JSX.Element;
   readonly testId?: string;
+  readonly busy?: boolean;
   /** An extra class for a section that is also shown outside the app page. */
   readonly class?: string;
 }): JSX.Element {
@@ -74,6 +75,7 @@ export function AppSection(props: {
     <section
       id={props.id}
       hidden={isSectionVisible ? !isSectionVisible(props.id) : undefined}
+      aria-busy={props.busy || undefined}
       class={props.class ? `tg-card ap-section ${props.class}` : "tg-card ap-section"}
       aria-labelledby={`${props.id}-title`}
       data-testid={props.testId}
