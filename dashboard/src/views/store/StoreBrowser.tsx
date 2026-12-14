@@ -54,6 +54,7 @@ import { appPageHref } from "../../lib/app-links.ts";
 import { tcsCategoryLabel } from "./store-labels.ts";
 import { rankStoreListings, selectAlgorithmicSpotlight } from "./store-ranking.ts";
 import { installActivityLabel, installActivityMatchesSource, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
+import { randomUuid } from "../../lib/random-uuid.ts";
 import "./StoreBrowser.css";
 
 const STR = {
@@ -229,6 +230,8 @@ const EMPTY: TcsAggregateState = {
 
 /** Optional in-memory public catalogue snapshot owned by a host route. */
 export interface StoreCatalogCache {
+  /** Opaque identity for the Store browser history entry that owns this cache. */
+  historyEntryKey?: string;
   entry?: {
     readonly key: string;
     readonly expiresAt: number;
@@ -243,6 +246,21 @@ export interface StoreCatalogCache {
     readonly focusListing?: string;
     readonly focusTop?: number;
   };
+}
+
+// Tie a return to its exact history entry, never to a URL that could also
+// be opened directly. Filters, listing identity and scroll stay in memory.
+function markStoreEntry(cache: StoreCatalogCache) {
+  cache.historyEntryKey = undefined;
+  try {
+    const previous: unknown = window.history.state;
+    if (previous != null && (typeof previous !== "object" || Array.isArray(previous))) return;
+    const key = randomUuid();
+    window.history.replaceState({ ...previous, takosumiStoreEntry: key }, "");
+    cache.historyEntryKey = key;
+  } catch {
+    // Optional navigation memory must never block a link.
+  }
 }
 
 export interface StoreBrowserProps {
@@ -505,11 +523,17 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const listingButtons = new Map<string, HTMLButtonElement>();
   const rememberListing = (listing: TcsListing) => {
     if (!props.catalogCache) return;
+    markStoreEntry(props.catalogCache);
     const key = listingKey(listing);
     props.catalogCache.browse = {
       search: searchInput(), store: activeStore(), sort: sort(), focusListing: key,
       focusTop: listingButtons.get(key)?.closest("[data-tcs-listing-id]")?.getBoundingClientRect().top,
     };
+  };
+  const rememberListingForNavigation = (event: MouseEvent, listing: TcsListing) => {
+    if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey ||
+      event.metaKey || event.shiftKey) return;
+    rememberListing(listing);
   };
   const selectListing = (listing: AggregatedTcsListing) => {
     if (props.onSelectListing) {
@@ -670,6 +694,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           class="tcs-btn tcs-open-btn"
           {...(target ?? { href: appPageHref(app.capsuleId) })}
           aria-label={s(target ? "openAria" : "manageAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
+          onClick={(event) => {
+            if (!target) rememberListingForNavigation(event, listing);
+          }}
         >
           {s(target ? "open" : "manage", props.locale)}
         </a>

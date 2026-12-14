@@ -113,14 +113,23 @@ function PendingStoreApp(props: { readonly listing: TcsListing; readonly install
   );
 }
 
+function storeEntryKey(state: unknown) {
+  return state && typeof state === "object" && "takosumiStoreEntry" in state &&
+    typeof state.takosumiStoreEntry === "string" ? state.takosumiStoreEntry : undefined;
+}
+
 function InstallRoute(props: { readonly principalId: string; readonly accountId: string }) {
   const location = useLocation();
   const browse = useTabBrowse(location.state);
-  // Reuse only public results and filters between tabs. Focus belongs to
-  // one detail round trip. Installed status and direct Install are separate.
-  const previous = browse?.returning && !location.search ? browse.memory.catalogue : undefined;
+  // Keep the same public listing through Store → details → app → Back.
+  // A fresh tab selection can borrow filters but never another entry's focus.
+  const prior = browse?.memory.catalogue;
+  const key = storeEntryKey(location.state);
+  const returning = browse?.historyStep && key && key === prior?.historyEntryKey;
+  const tabVisit = !browse?.historyStep || (!key && !prior?.historyEntryKey);
+  const previous = browse?.returning && tabVisit && !location.search ? prior : undefined;
   const filters = previous?.browse;
-  const catalogCache: StoreCatalogCache = {
+  const catalogCache: StoreCatalogCache = returning && prior ? prior : {
     entry: previous?.entry,
     browse: filters && { search: filters.search, store: filters.store, sort: filters.sort },
   };
@@ -201,6 +210,15 @@ function StorePage(props: {
   readonly principalId: string;
   readonly accountId: string;
 }) {
+  const location = useLocation();
+  // Changing search parameters can keep InstallRoute mounted across
+  // distinct history entries. Discard an unrelated selection in that case.
+  if (useTabBrowse(location.state)?.historyStep &&
+    storeEntryKey(location.state) !== props.catalogCache.historyEntryKey) {
+    props.catalogCache.browse = undefined;
+    props.catalogCache.entry = undefined;
+    props.catalogCache.historyEntryKey = undefined;
+  }
   const navigate = useNavigate();
   onMount(() => {
     clearLegacyStoreInstallReceipts();
@@ -262,7 +280,9 @@ function StorePage(props: {
       }
       : undefined;
     pickedListing = listing;
-    navigate(target);
+    const key = !directInstall && props.catalogCache.historyEntryKey;
+    if (key) navigate(target, { state: { takosumiStoreEntry: key } });
+    else navigate(target);
   };
   // Selecting a listing card opens its read-only detail page.
   const choose = (listing: TcsListing) => openStoreListing(listing, false);

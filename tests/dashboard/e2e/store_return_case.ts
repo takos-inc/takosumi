@@ -1007,6 +1007,146 @@ export function registerStoreReturnCases(mode: string): void {
       expect(fixture.detailReads()).toBe(3);
     });
 
+    test("management round trips restore Store search, card focus, and loaded pages only on Back", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      const directUrl = "https://github.com/store-return-alpha/app-40.git";
+      const chooseUrl = "https://github.com/store-return-alpha/app-48.git";
+      const fixture = await storeFixture(page, origin, (rows) => {
+        rows.alpha[39]!.source = { git: directUrl, path: "." };
+        rows.alpha[47]!.source = { git: chooseUrl, path: "." };
+      });
+      await page.addInitScript((store) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
+      }, `${origin}/tcs-fixture/alpha`);
+      const installedApps = [
+        { capsuleId: "cap_store_return_direct", name: "Needle alpha app 40", state: "installed", installedFrom: { url: directUrl, path: "." } },
+        { capsuleId: "cap_store_return_team", name: "team-instance", state: "installed", installedFrom: { url: chooseUrl, path: "." } },
+        { capsuleId: "cap_store_return_personal", name: "personal-instance", state: "installed", installedFrom: { url: chooseUrl, path: "." } },
+      ];
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route("**/api/v1/apps**", (route) => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("projection") === "installed") {
+          return route.fulfill({ json: { projection: "installed", installedApps, complete: true } });
+        }
+        if (url.searchParams.get("projection") === "home") {
+          return route.fulfill({ json: {
+            projection: "home",
+            apps: installedApps.map((app) => ({
+              capsuleId: app.capsuleId, name: app.name, role: "owner", state: app.state, screens: [],
+            })),
+          } });
+        }
+        return route.fallback();
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto("/new", { waitUntil: "domcontentloaded" });
+      const search = page.getByRole("searchbox", { name: "Search apps…" });
+      await search.fill("Needle");
+      await page.getByRole("button", { name: "Load more" }).click();
+      const direct = page.getByRole("button", { name: "Needle alpha app 40", exact: true });
+      await expect(direct).toBeVisible();
+      await direct.scrollIntoViewIfNeeded();
+      const directCard = page.locator('[data-tcs-listing-id="fixture/app-40"]');
+      await directCard.getByRole("link", { name: "Manage Needle alpha app 40" }).click();
+      await expect(page).toHaveURL(/\/apps\/cap_store_return_direct$/u);
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect(search).toHaveValue("Needle");
+      await expect(direct).toBeFocused();
+      await expect(direct).toBeInViewport();
+
+      const choose = page.getByRole("button", { name: "Needle alpha app 48", exact: true });
+      await choose.scrollIntoViewIfNeeded();
+      const chooseCard = page.locator('[data-tcs-listing-id="fixture/app-48"]');
+      await chooseCard.getByRole("button", { name: "Choose Needle alpha app 48" }).click();
+      await expect(page).toHaveURL(/\/new\?/u);
+      await expect(page.getByRole("heading", { name: "Needle alpha app 48", exact: true })).toBeVisible();
+      const manage = page.locator('a[href="/apps/cap_store_return_personal"]');
+      await expect(manage).toBeVisible();
+      await manage.click();
+      await expect(page).toHaveURL(/\/apps\/cap_store_return_personal$/u);
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect(page.getByRole("heading", { name: "Needle alpha app 48", exact: true })).toBeVisible();
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect(page).toHaveURL(/\/new$/u);
+      await expect(search).toHaveValue("Needle");
+      await expect(choose).toBeFocused();
+      await expect(choose).toBeInViewport();
+      const cardBounds = await choose.evaluate((node) => {
+        const card = node.closest<HTMLElement>("[data-tcs-listing-id]")!.getBoundingClientRect();
+        return {
+          top: card.top,
+          bottom: card.bottom,
+          header: document.querySelector(".topbar")!.getBoundingClientRect().bottom,
+          tabs: document.querySelector(".mobile-tabs")!.getBoundingClientRect().top,
+        };
+      });
+      expect(cardBounds.top).toBeGreaterThanOrEqual(cardBounds.header);
+      expect(cardBounds.bottom).toBeLessThanOrEqual(cardBounds.tabs);
+      expect(Object.fromEntries(fixture.listReads)).toEqual({ alpha: 2 });
+      expect(writes).toEqual([]);
+      const stored = await page.evaluate(() => ({
+        history: JSON.stringify(history.state),
+        local: JSON.stringify(Object.fromEntries(Array.from({ length: localStorage.length }, (_, i) => {
+          const key = localStorage.key(i)!;
+          return [key, localStorage.getItem(key)];
+        }))),
+      }));
+      expect(stored.history).not.toContain("Needle");
+      expect(stored.history).not.toContain("fixture/app-48");
+      expect(stored.local).not.toContain("Needle");
+      expect(stored.local).not.toContain("fixture/app-48");
+    });
+
+    test("a different Store history entry cannot inherit the previous listing focus", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      const fixture = await storeFixture(page, origin);
+      await page.addInitScript((store) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
+      }, `${origin}/tcs-fixture/alpha`);
+      await page.route("**/api/v1/apps**", (route) => {
+        const url = new URL(route.request().url());
+        return route.fulfill({ json: url.searchParams.get("projection") === "installed"
+          ? { projection: "installed", installedApps: [], complete: true }
+          : { projection: "home", apps: [] } });
+      });
+      await page.goto("/new", { waitUntil: "domcontentloaded" });
+      const search = page.getByRole("searchbox", { name: "Search apps…" });
+      await search.fill("Needle");
+      await page.getByRole("button", { name: "Load more" }).click();
+      const original = page.getByRole("button", { name: "Needle alpha app 48", exact: true });
+      await original.click();
+      await expect(page.getByRole("heading", { name: "Needle alpha app 48", exact: true })).toBeVisible();
+      const originalKey = await page.evaluate(() => (history.state as Record<string, unknown>).takosumiStoreEntry);
+      expect(originalKey).toEqual(expect.any(String));
+      await page.getByRole("link", { name: "Back to Store" }).click();
+      await expect(page).toHaveURL(/\/new$/u);
+      await search.fill("Needle alpha app 01");
+      const next = page.getByRole("button", { name: "Needle alpha app 01", exact: true });
+      await next.click();
+      await expect(page.getByRole("heading", { name: "Needle alpha app 01", exact: true })).toBeVisible();
+      const newHistoryKey = await page.evaluate(() => (history.state as Record<string, unknown>).takosumiStoreEntry);
+      expect(newHistoryKey).toEqual(expect.any(String));
+      expect(newHistoryKey).not.toBe(originalKey);
+
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect(search).toHaveValue("Needle alpha app 01");
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect(page.getByRole("heading", { name: "Needle alpha app 48", exact: true })).toBeVisible();
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await expect(page).toHaveURL(/\/new$/u);
+      await expect(search).not.toHaveValue("Needle alpha app 01");
+      const historyState = await page.evaluate(() => JSON.stringify(history.state));
+      expect(historyState).not.toContain("Needle");
+      expect(historyState).not.toContain("fixture/app-48");
+      expect(fixture.listReads.get("alpha")).toBeGreaterThan(0);
+    });
+
     test("an expired catalogue restores the second page with fresh listings only", async ({ page, baseURL }) => {
       const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
       const { fixture, start, search, target } = await openSecondPage(page, origin);
