@@ -941,6 +941,7 @@ export const ja = {
   "conn.usage.noUnit": "単位の記載なし",
   "conn.usage.periodEnd": "期限: {end}",
   "conn.usage.manage": "接続先で管理",
+  "conn.usage.loading": "利用状況を取得中…",
   "conn.usage.retry": "利用状況を再取得",
   "conn.usage.noValues": "この接続先から利用量の数値は届いていません。",
   "conn.usage.asOf": "{time} 時点",

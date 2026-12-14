@@ -285,13 +285,13 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         await expect(connection).toBeVisible();
         await expect.poll(() => usageReads).toBe(1);
         await connection.locator("summary").click();
-        const usageReadState = connection.locator(".conn-detail-body > .conn-apps[aria-busy]");
+        const usageReadState = connection.locator(".conn-detail-body > .conn-usage-state[aria-busy]");
         await expect(usageReadState.getByText("Usage unavailable", { exact: true })).toBeVisible();
 
         const retry = usageReadState.getByRole("button", { name: "Retry usage", exact: true });
         await retry.click();
         await retryStarted.promise;
-        await expect(usageReadState.getByRole("status")).toHaveText("Loading…");
+        await expect(usageReadState.getByRole("status")).toHaveText("Loading usage…");
         await expect(retry).toHaveAttribute("aria-disabled", "true");
         await expect(retry).toBeFocused();
 
@@ -608,6 +608,8 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       let listReads = 0;
       const writes: string[] = [];
       const releaseFirstFanout = Promise.withResolvers<void>();
+      const releaseBalance = Promise.withResolvers<void>();
+      let returnedBalanceReads = 0;
       const firstOtherRead = Promise.withResolvers<void>();
       const retryStarted = Promise.withResolvers<void>();
       const releaseRetry = Promise.withResolvers<void>();
@@ -632,8 +634,13 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         listReads++;
         return route.fulfill({ json: { connections: [selected] } });
       });
-      await page.route(url => url.pathname === `/api/v1/connections/${selected.id}/usage`, route =>
-        route.fulfill({ json: usageResponse(3) }));
+      await page.route(url => url.pathname === `/api/v1/connections/${selected.id}/usage`, async route => {
+        if (returning) {
+          returnedBalanceReads++;
+          await releaseBalance.promise;
+        }
+        return route.fulfill({ json: usageResponse(3) });
+      });
       await page.route(url => url.pathname === "/api/v1/apps", route => {
         if (returning) returnUsageReads++;
         return route.fulfill({ json: { apps: returning
@@ -703,16 +710,29 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
         await returned.locator(".conn-apps").getByRole("button", { name: "Retry", exact: true }).click();
         await retryStarted.promise;
         await expect(restoredAppLink).toHaveCount(0);
-        await expect(returned.locator(".conn-apps [role='status']")).toContainText("Checking");
+        // The usage read is still in flight. Retrying the app list must not
+        // conflate the two messages or repeat a provider read.
+        const appCheck = returned.locator(".conn-apps").getByRole("status");
+        await expect(appCheck).toHaveText("Checking…");
+        await expect(appCheck).toHaveAccessibleName("Used by");
+        const balance = returned.locator(".conn-usage-state").getByRole("status");
+        await expect(balance).toHaveText("Loading usage…");
         releaseRetry.resolve();
         await expect(returned.getByRole("link", { name: "Repository Office", exact: true })).toBeVisible();
         await expect(returned.getByRole("link", { name: "Other app 1", exact: true })).toBeVisible();
+        await expect(appCheck).toHaveCount(0);
+        await expect(balance).toBeVisible();
+        releaseBalance.resolve();
+        await expect(returned.getByTestId("connection-usage-summary")).toContainText("3 / 10 runs");
+        await expect(balance).toHaveCount(0);
+        expect(returnedBalanceReads).toBe(1);
         expect(returnUsageReads).toBe(2);
         expect(targetBindingReads).toBe(2);
         expect(listReads).toBe(2);
         expect(writes).toEqual([]);
       } finally {
         releaseFirstFanout.resolve();
+        releaseBalance.resolve();
         releaseRetry.resolve();
       }
     });

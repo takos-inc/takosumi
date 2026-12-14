@@ -785,6 +785,7 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.conn-usage-state,
 .conn-apps {
   display: flex;
   align-items: center;

@@ -1166,7 +1166,7 @@ export default function ConnectionsTab(props: {
                     </For>
                   </ul>
                   <Show when={usageLoading()}>
-                    <span class="muted" role="status">{t("conn.apps.loading")}</span>
+                    <span class="muted" role="status" aria-label={t("conn.apps.label")}>{t("conn.apps.loading")}</span>
                   </Show>
                   <Show when={!usageLoading() && !completeApps()}>
                     <span class="muted">{t("conn.apps.unknown")}</span>
@@ -1186,7 +1186,7 @@ export default function ConnectionsTab(props: {
             }}
           </Match>
           <Match when={usageLoading()}>
-            <span class="muted" role="status">{t("conn.apps.loading")}</span>
+            <span class="muted" role="status" aria-label={t("conn.apps.label")}>{t("conn.apps.loading")}</span>
           </Match>
           <Match when={appsUsing(connection.id)}>
             {(apps) => (
@@ -1297,11 +1297,11 @@ export default function ConnectionsTab(props: {
                       <Show when={providerUsageReadState(connection())}>
                         {(readState) => (
                           <div
-                            class="conn-apps"
+                            class="conn-usage-state"
                             aria-busy={readState().status === "loading"}
                           >
                             <Show when={readState().status === "loading"}>
-                              <span class="muted" role="status">{t("common.loading")}</span>
+                              <span class="muted" role="status">{t("conn.usage.loading")}</span>
                             </Show>
                             <Show when={readState().status === "error"}>
                               <span class="muted" role="alert">{t("conn.usage.unavailable")}</span>

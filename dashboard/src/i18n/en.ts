@@ -934,6 +934,7 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.usage.noUnit": "Unit not specified",
   "conn.usage.periodEnd": "Until {end}",
   "conn.usage.manage": "Manage on provider",
+  "conn.usage.loading": "Loading usage…",
   "conn.usage.retry": "Retry usage",
   "conn.usage.noValues": "This connection hasn’t reported any usage figures.",
   "conn.usage.asOf": "As of {time}",

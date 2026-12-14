@@ -256,7 +256,9 @@ describe("接続 shows which apps use each connection", () => {
       source.indexOf('<div class="conn-detail-body">'),
       source.indexOf('<Show when={connection().scope === "operator"', source.indexOf('<div class="conn-detail-body">')),
     );
-    expect(detailBody.match(/t\("common.loading"\)/gu)).toHaveLength(1);
+    expect(detailBody).toContain('class="conn-usage-state"');
+    expect(detailBody.match(/t\("conn\.usage\.loading"\)/gu)).toHaveLength(1);
+    expect(detailBody).not.toContain('t("common.loading")');
     expect(detailBody).toContain('{t("conn.usage.retry")}');
   });
 
