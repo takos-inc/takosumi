@@ -497,8 +497,6 @@
   color: var(--tg-fg);
   font-size: var(--tg-fs-base);
 }
-/* Reserve the two identity rows so navigation stays under the pointer. */
-.acct-profile-pending,
 .acct-profile-retry {
   min-height: 72px;
   display: flex;
@@ -507,7 +505,19 @@
   flex-wrap: wrap;
   gap: var(--tg-s-2);
 }
-.acct-account .tg-settings-values > .tg-settings-row {
+/* Use the actual grid, label lengths and text scale before the identity
+   resolves. No guessed name, email or "not set" value is exposed. */
+.acct-profile-pending .tg-settings-value::before {
+  content: "";
+  display: block;
+  width: min(65%, 10rem);
+  height: 1lh;
+  background: linear-gradient(var(--tg-line), var(--tg-line)) left center / 100% 0.6em no-repeat;
+}
+.acct-profile-pending .tg-settings-row:first-child .tg-settings-value::before {
+  width: min(40%, 6rem);
+}
+.acct-account .acct-identity > .tg-settings-row {
   display: grid;
   grid-template-columns: minmax(5rem, 24%) minmax(0, 1fr);
   min-height: 36px;
@@ -515,17 +525,27 @@
   border: 0;
 }
 @container dashboard-shell (width < 20rem) {
-  .acct-account .tg-settings-values > .tg-settings-row {
+  .acct-account .acct-preferences label {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--tg-s-1);
+  }
+  .acct-account .acct-preferences .tg-settings-select.tg-select { width: 100%; max-width: 100%; }
+  .acct-account .acct-identity > .tg-settings-row {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
     padding-block: var(--tg-s-2);
   }
 }
-.acct-account .tg-settings-values .tg-settings-label {
+@container dashboard-shell (width < 10.5rem) {
+  /* A typical email address wraps at this width. */
+  .acct-identity .tg-settings-row:nth-child(2) .tg-settings-value { min-height: 2lh; }
+}
+.acct-account .acct-identity .tg-settings-label {
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
 }
-.acct-account .tg-settings-values .tg-settings-value {
+.acct-account .acct-identity .tg-settings-value {
   color: var(--tg-fg);
   font-size: var(--tg-fs-base);
   text-align: start;
@@ -604,30 +624,64 @@
   align-items: center;
   gap: var(--tg-s-2);
 }
-.acct-quota-compact {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--tg-s-2) var(--tg-s-4);
-  font-size: var(--tg-fs-sm);
-  font-variant-numeric: tabular-nums;
+.acct-account .acct-quota-compact {
+  min-height: 64px;
+  padding-inline: 0;
+  border-top: 1px solid var(--tg-line);
 }
 .acct-quota-compact-metrics {
   display: flex;
   flex-wrap: wrap;
   gap: var(--tg-s-1) var(--tg-s-4);
   color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
+/* A provider's usage detail links back to its connection list. */
 .acct-quota-compact-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   color: var(--tg-accent-text);
   font-weight: 600;
   text-decoration: none;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .acct-quota-compact-link:hover {
   text-decoration: underline;
 }
+/* Quota is a label/value pair even on a phone. Allow either number or
+   label to take the next line instead of shrinking enlarged text. */
+.acct-usage-quota .acct-row {
+  flex-flow: row wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  min-height: 44px;
+  padding-block: var(--tg-s-2);
+  gap: var(--tg-s-1) var(--tg-s-3);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.acct-usage-history .acct-row {
+  flex-flow: row wrap;
+  align-items: baseline;
+  row-gap: var(--tg-s-1);
+  overflow-wrap: anywhere;
+}
+.acct-usage-history .acct-row-main { flex: 1 1 11rem; }
+.acct-usage-history .acct-row-amount { max-width: 100%; }
+#cloud-usage { scroll-margin-block-start: calc(var(--tg-topbar-h) + 12px); }
+.acct-usage-heading { min-height: 44px; }
+.acct-usage-jump {
+  gap: var(--tg-s-1);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  font-size: var(--tg-fs-sm);
+}
+.acct-usage-jump svg { flex: none; }
 .acct-sign-in-methods .password-form .tg-btn {
   justify-self: start;
 }

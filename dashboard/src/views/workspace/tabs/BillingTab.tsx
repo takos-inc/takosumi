@@ -22,7 +22,9 @@ import {
   Switch,
 } from "solid-js";
 import { A } from "@solidjs/router";
-import { ExternalLink } from "lucide-solid";
+import { ArrowDown, ExternalLink } from "lucide-solid";
+import { readyOrUndefined } from "../../../lib/resource-read.ts";
+import { createVisibleUsageObserver } from "../connections/visible-usage.ts";
 import {
   formatBillingNumber,
   formatUsdMicros,
@@ -30,6 +32,7 @@ import {
 } from "../../../lib/billing-format.ts";
 import {
   ControlApiError,
+  ControlReadTransportError,
   getConnectionUsage,
   getWorkspaceBilling,
   listProviderConnections,
@@ -94,16 +97,18 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
   const [usageLoaded, setUsageLoaded] = createSignal(false);
   const [usageError, setUsageError] = createSignal<string | undefined>();
   const [usageUnsupported, setUsageUnsupported] = createSignal(false);
-  const [providerUsageEntries, setProviderUsageEntries] = createSignal<
-    readonly { readonly connection: ProviderConnection; readonly usage: ConnectionUsageSummary }[]
-  >([]);
-  const [providerUsageLoaded, setProviderUsageLoaded] = createSignal(false);
+  const [moreFailed, setMoreFailed] = createSignal(false);
+  const [historySettled, setHistorySettled] = createSignal(false);
+  const [providerRows, setProviderRows] = createSignal<readonly ProviderConnection[]>([]);
   const [hasOwnedConnections, setHasOwnedConnections] = createSignal(false);
+  const showClouds = () => historySettled() && hasOwnedConnections();
+  const observeUsage = createVisibleUsageObserver();
+  let cloudHeading: HTMLHeadingElement | undefined;
 
   const current = createMemo(() => (billing.error ? undefined : billing()));
   const mode = createMemo(() => current()?.settings.mode ?? "disabled");
   const billingContributions = createMemo(() =>
-    platformContributionsForSlot(contributions(), "workspace.billing"),
+    platformContributionsForSlot(readyOrUndefined(contributions), "workspace.billing"),
   );
   /** Billing is readable by the workspace's owners and admins only. */
   const forbidden = () =>
@@ -162,19 +167,26 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
     },
   );
 
+  const sessionIsCurrent = currentSessionCheck();
+  const workspaceId = props.workspaceId;
+  const isCurrent = () => !workspaceReadOwner.signal.aborted && sessionIsCurrent() && props.workspaceId === workspaceId;
+
   const loadUsage = async (append: boolean) => {
-    if (usageLoading()) return;
+    if (usageLoading() || !isCurrent()) return;
     setUsageLoading(true);
     setUsageError(undefined);
     setUsageUnsupported(false);
     try {
       const options = {
+        signal: workspaceReadOwner.signal,
         limit: USAGE_PAGE_SIZE,
         ...(append && usageCursor() ? { cursor: usageCursor() } : {}),
       };
       const page = props.workspaceId
         ? await listWorkspaceUsagePage(props.workspaceId, options)
         : await listPersonalUsagePage(undefined, options);
+      if (!isCurrent()) return;
+      setMoreFailed(false);
       setUsageRows((rows) =>
         append ? [...rows, ...page.usageEvents] : page.usageEvents,
       );
@@ -184,57 +196,97 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
       }
       setUsageLoaded(true);
     } catch (error) {
+      if (!isCurrent()) return;
+      // A temporary failure on page N need not discard pages 1..N-1.
+      // A refused read still takes the normal failure path.
+      if (append && (error instanceof ControlReadTransportError || (error instanceof ControlApiError &&
+        (error.status === 408 || error.status === 429 || error.status >= 500)))) {
+        setMoreFailed(true);
+        return;
+      }
+      setMoreFailed(false);
+      setUsageRows([]);
+      setUsageCursor(undefined);
+      setRunQuota(undefined);
       if (error instanceof ControlApiError && error.status === 404) setUsageUnsupported(true);
       else setUsageError(friendlyError(error, t).message);
     } finally {
-      setUsageLoading(false);
+      if (isCurrent()) {
+        setUsageLoading(false);
+        setHistorySettled(true);
+      }
     }
   };
-  const loadProviderUsage = async () => {
-    const signal = workspaceReadOwner.signal;
-    const sameSession = currentSessionCheck();
-    const isCurrent = () => !signal.aborted && sameSession();
+  const loadProviderRows = async () => {
     try {
-      const connections = await listProviderConnections(props.workspaceId, {
-        signal,
+      const connections = await listProviderConnections(workspaceId, {
+        signal: workspaceReadOwner.signal,
         isCurrent,
       });
       if (!isCurrent()) return;
-      const owned = connections.filter(
-        (connection) => connection.scope !== "operator" && connection.status === "verified",
-      );
+      const owned = connections.filter(row => row.scope !== "operator" && row.status === "verified");
+      setProviderRows(owned.slice(0, 12));
       setHasOwnedConnections(owned.length > 0);
-      const entries = await Promise.all(
-        owned.slice(0, 12).map(async (connection) => {
-          try {
-            const usage = await getConnectionUsage(connection.id, {
-              signal,
-              isCurrent,
-            });
-            return { connection, usage };
-          } catch {
-            return undefined;
-          }
-        }),
-      );
-      if (!isCurrent()) return;
-      setProviderUsageEntries(
-        entries.filter(
-          (
-            entry,
-          ): entry is { readonly connection: ProviderConnection; readonly usage: ConnectionUsageSummary } =>
-            entry !== undefined && entry.usage.status === "available",
-        ),
-      );
     } catch {
-      // Optional provider usage lookup must never fail the billing screen.
-    } finally {
-      if (isCurrent()) setProviderUsageLoaded(true);
+      // Optional connection discovery cannot block the person's history.
     }
   };
-  // This section exists to show use, so it reads it on open.
+
+  function CloudUsageRow(row: { readonly connection: ProviderConnection }) {
+    const [usage, setUsage] = createSignal<ConnectionUsageSummary>();
+    const [reading, setReading] = createSignal(false);
+    let name: HTMLElement | undefined;
+    let removed = false;
+    onCleanup(() => { removed = true; });
+
+    const read = async (retry?: HTMLButtonElement) => {
+      if (removed || reading() || !isCurrent()) return;
+      setReading(true);
+      let result: ConnectionUsageSummary;
+      try {
+        result = await getConnectionUsage(row.connection.id, { signal: workspaceReadOwner.signal, isCurrent });
+      } catch {
+        result = { status: "unavailable" };
+      }
+      if (removed || !isCurrent()) return;
+      const restore = retry && document.activeElement === retry;
+      if (result.status === "unsupported") {
+        if (restore) cloudHeading?.focus({ preventScroll: true });
+        setProviderRows(rows => rows.filter(item => item !== row.connection));
+        return;
+      }
+      if (restore && result.status === "available") name?.focus({ preventScroll: true });
+      setUsage(result);
+      setReading(false);
+    };
+    return (
+      <li
+        class="acct-row tg-card"
+        aria-busy={reading()}
+        ref={element => observeUsage(element, () => void read())}
+      >
+        <div class="acct-row-main">
+          <div class="acct-row-title">
+            <strong ref={name} tabindex="-1">
+              {providerConnectionDisplayName(row.connection) || readableProviderSourceLabel(row.connection.providerSource)}
+            </strong>
+          </div>
+          <Show when={usage()} fallback={<span class="muted">{t("common.loading")}</span>}>
+            {(summary) => <ConnectionUsageBlock usage={summary()} />}
+          </Show>
+          <Show when={usage()?.status === "unavailable"}>
+            <Button type="button" variant="secondary" size="sm" aria-disabled={reading()}
+              onClick={event => void read(event.currentTarget)}>
+              {reading() ? t("common.loading") : t("conn.usage.retry")}
+            </Button>
+          </Show>
+        </div>
+      </li>
+    );
+  }
+  // Start the history now. Optional live summaries can follow independently.
   onMount(() => void loadUsage(false));
-  onMount(() => void loadProviderUsage());
+  onMount(() => void loadProviderRows());
 
   const amount = (event: UsageEvent) =>
     event.ratingStatus === "rated"
@@ -262,7 +314,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
             </Button>
           </Toast>
         </Match>
-        <Match when={props.workspaceId && current() && !commercialBillingEnabled()}>
+        <Match when={!contributions.loading && props.workspaceId && current() && !commercialBillingEnabled()}>
           <Card>
             <CardHeader title={t("billing.title")} />
             <CardSection>
@@ -285,7 +337,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
           const accountHostedLink = () => !props.workspaceId && isHostedBillingLink(contribution);
           const workspace = () => accountHostedLink()
             ? hostedBillingEnabled() && !hostedBillingWorkspace.loading && hostedBillingWorkspace()
-            : !billingWorkspace.error && billingWorkspace();
+            : readyOrUndefined(billingWorkspace);
           return (
             <Show when={workspace()} keyed>
               {(workspaceId) => (
@@ -343,10 +395,10 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
           runQuotaMaxDurationMinutes(runQuota()) !== undefined
         }
       >
-        <Card data-testid="run-quota-summary">
+        <Card class="acct-usage-quota">
           <CardHeader title={t("billing.quota.title")} />
           <CardSection>
-            <ul class="acct-list">
+            <ul class="acct-list" data-testid="run-quota-summary">
               <For each={runQuotaDisplayRows(runQuota())}>
                 {(row) => (
                   <li class="acct-row" data-quota-metric={row.key}>
@@ -377,47 +429,20 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
         </Card>
       </Show>
 
-      <Show when={providerUsageLoaded() && (providerUsageEntries().length > 0 || hasOwnedConnections())}>
-        <section
-          class="acct-list-section"
-          aria-label={t("billing.providerUsage.title")}
-          data-testid="provider-usage-section"
-        >
-          <div class="tg-settings-section-head">
-            <h2 class="acct-list-title">{t("billing.providerUsage.title")}</h2>
-            <A class="acct-quota-compact-link" href="/connections">
-              {t("billing.providerUsage.openConnections")}
-            </A>
-          </div>
-          <p class="muted">{t("billing.providerUsage.subtitle")}</p>
-          <Show
-            when={providerUsageEntries().length > 0}
-            fallback={<p class="muted">{t("billing.providerUsage.empty")}</p>}
-          >
-            <ul class="acct-list">
-              <For each={providerUsageEntries()}>
-                {(entry) => (
-                  <li class="acct-row tg-card">
-                    <div class="acct-row-main">
-                      <div class="acct-row-title">
-                        <strong>
-                          {providerConnectionDisplayName(entry.connection) ||
-                            readableProviderSourceLabel(entry.connection.providerSource)}
-                        </strong>
-                      </div>
-                      <ConnectionUsageBlock usage={entry.usage} />
-                    </div>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </Show>
-        </section>
-      </Show>
-
       <Show when={(!props.workspaceId || !forbidden()) && !usageUnsupported()}>
-        <section class="acct-list-section" aria-label={t("billing.usage.title")}>
-          <h2 class="acct-list-title">{t("billing.usage.title")}</h2>
+        <section class="acct-list-section acct-usage-history" aria-label={t("billing.usage.title")}>
+          <div class="tg-settings-section-head acct-usage-heading">
+            <h2 class="acct-list-title">{t("billing.usage.title")}</h2>
+            <Show when={showClouds() && usageRows().length > 3}>
+              <button type="button" class="acct-quota-compact-link acct-usage-jump" aria-controls="cloud-usage"
+                onClick={() => {
+                  cloudHeading?.focus({ preventScroll: true });
+                  cloudHeading?.scrollIntoView({ block: "start", behavior: "instant" });
+                }}>
+                {t("billing.providerUsage.title")} <ArrowDown size={16} aria-hidden="true" />
+              </button>
+            </Show>
+          </div>
           <p class="muted">{t("billing.usage.subtitle")}</p>
           <Switch>
             <Match when={usageError()}>
@@ -472,16 +497,37 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
                 </For>
               </ul>
               <Show when={usageCursor()}>
+                <Show when={moreFailed()}>
+                  <p class="muted" role="alert">{t("common.fetchFailedGeneric")}</p>
+                </Show>
                 <Button
                   variant="secondary"
                   busy={usageLoading()}
                   onClick={() => void loadUsage(true)}
                 >
-                  {t("billing.usage.more")}
+                  {moreFailed() ? t("common.retry") : t("billing.usage.more")}
                 </Button>
               </Show>
             </Match>
           </Switch>
+        </section>
+      </Show>
+      <Show when={showClouds()}>
+        <section class="acct-list-section" aria-labelledby="cloud-usage" data-testid="provider-usage-section">
+          <div class="tg-settings-section-head">
+            <h2 id="cloud-usage" ref={cloudHeading} tabindex="-1" class="acct-list-title">
+              {t("billing.providerUsage.title")}
+            </h2>
+            <A class="acct-quota-compact-link" href="/connections">
+              {t("billing.providerUsage.openConnections")}
+            </A>
+          </div>
+          <p class="muted">{t("billing.providerUsage.subtitle")}</p>
+          <Show when={providerRows().length > 0} fallback={<p class="muted">{t("billing.providerUsage.empty")}</p>}>
+            <ul class="acct-list">
+              <For each={providerRows()}>{connection => <CloudUsageRow connection={connection} />}</For>
+            </ul>
+          </Show>
         </section>
       </Show>
     </div>

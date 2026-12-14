@@ -178,6 +178,116 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
       });
     }
 
+    for (const [width, height, scale] of [[375, 776, 100], [320, 640, 200]] as const) {
+      test("late Account details keep language and billing targets in place at " + width + "px", async ({ page }) => {
+        const identity = Promise.withResolvers<void>();
+        const usage = Promise.withResolvers<void>();
+        const owner = "tsub_profile_layout";
+        const headers = { "x-takosumi-shared-auth-read": "1" };
+        const writes: string[] = [];
+        let quotaReads = 0;
+        await page.setViewportSize({ width, height });
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        page.on("request", request => {
+          if (request.method() !== "GET") writes.push(new URL(request.url()).pathname);
+        });
+        await page.route("**/auth/oidc/session", route => route.fulfill({ json: { authenticated: true } }));
+        await page.route("**/api/v1/dashboard/bootstrap?**", route => route.fulfill({
+          headers, json: { session: { subject: owner }, notifications: [] },
+        }));
+        await page.route("**/api/v1/account/session/me?include=profile", async route => {
+          await identity.promise;
+          return route.fulfill({ headers, json: { subject: owner, displayName: "Guest", email: "hana@example.test" } });
+        });
+        await page.route(url => url.pathname === "/api/v1/usage", async route => {
+          quotaReads++;
+          await usage.promise;
+          return route.fulfill({ headers, json: {
+            usageEvents: [],
+            runQuota: {
+              active: 0, usedToday: 3, maxPerDay: 12, usedMonth: 14,
+              resources: { capsules: 3, maxCapsules: 5, connections: 2, sources: 1 },
+            },
+          } });
+        });
+        try {
+          await page.goto("/account", { waitUntil: "domcontentloaded" });
+          const language = page.getByRole("combobox", { name: "Language", exact: true });
+          const billing = page.locator('[data-account-section="usage"]');
+          const quota = page.getByTestId("account-run-quota-summary");
+          await expect(page.locator(".acct-profile-pending")).toBeVisible();
+          await expect(language).toBeVisible();
+          await page.evaluate(size => { document.documentElement.style.fontSize = size + "%"; }, scale);
+          const initial = await billing.evaluate(el => el.getBoundingClientRect().top + window.scrollY);
+          identity.resolve();
+          await expect(page.locator(".tg-settings-values")).toContainText("hana@example.test");
+          const loaded = await billing.evaluate(el => el.getBoundingClientRect().top + window.scrollY);
+          expect(Math.abs(loaded - initial)).toBeLessThan(1);
+          await language.focus();
+          const point = await language.evaluate(el => {
+            el.scrollIntoView({ block: "center", behavior: "instant" });
+            const rect = el.getBoundingClientRect();
+            return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+          });
+          await expect.poll(() => quotaReads).toBe(1);
+          await expect(quota).toHaveCount(0);
+          usage.resolve();
+          await expect(quota.locator('[data-quota-metric="today"]')).toContainText("3 / 12");
+          await expect(quota.locator('[data-quota-metric="apps"]')).toContainText("3 / 5");
+          await expect(language).toBeFocused();
+          expect(await language.evaluate((el, spot) => {
+            const rect = el.getBoundingClientRect();
+            return Math.abs(rect.y + rect.height / 2 - spot.y) < 1 &&
+              el.contains(document.elementFromPoint(spot.x, spot.y));
+          }, point)).toBe(true);
+          const summary = quota.getByRole("link", { name: "Run quota usage", exact: true });
+          await expect(summary).toHaveAttribute("href", "/account/usage");
+          expect(await summary.evaluate(el => {
+            const rect = el.getBoundingClientRect();
+            return rect.height >= 44 && rect.left >= 0 && rect.right <= window.innerWidth &&
+              el.scrollWidth <= el.clientWidth + 1;
+          })).toBe(true);
+          expect(quotaReads).toBe(1);
+          expect(writes).toEqual([]);
+        } finally {
+          identity.resolve();
+          usage.resolve();
+        }
+      });
+    }
+
+    test("a short Account visit reads the profile without also requesting quota and operator pages", async ({ page }) => {
+      const start = Date.parse("2026-12-13T00:00:00Z");
+      await page.clock.install({ time: start });
+      await page.clock.pauseAt(start + 30_000);
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const reads: string[] = [];
+      const headers = { "x-takosumi-shared-auth-read": "1" };
+      const subject = "tsub_short_account_visit";
+      await page.route("**/auth/oidc/session", route => route.fulfill({ json: { authenticated: true } }));
+      await page.route("**/api/v1/dashboard/bootstrap?**", route => route.fulfill({
+        headers, json: { session: { subject }, notifications: [] },
+      }));
+      await page.route("**/api/v1/account/session/me?include=profile", route => route.fulfill({
+        headers, json: { subject, displayName: "Guest" },
+      }));
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname === "/api/v1/usage" || pathname === "/__takosumi/platform/contributions") reads.push(pathname);
+      });
+      await page.goto("/account", { waitUntil: "domcontentloaded" });
+      await expect(page.locator(".tg-settings-values")).toContainText("Guest");
+      await page.clock.runFor(80);
+      await page.locator('[data-account-section="cli"]').click();
+      await expect(page.getByRole("heading", { name: "CLI & API", exact: true })).toBeVisible();
+      await page.clock.runFor(500);
+      expect(reads).toEqual([]);
+      await page.locator(".tg-settings-back").click();
+      await expect(page.getByRole("combobox", { name: "Language", exact: true })).toBeVisible();
+      await page.clock.runFor(500);
+      await expect.poll(() => [...reads].sort()).toEqual(["/__takosumi/platform/contributions", "/api/v1/usage"]);
+    });
+
     test("shows the verified shared profile only when personal Account settings are opened", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const reads: string[] = [];

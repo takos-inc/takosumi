@@ -1032,6 +1032,130 @@ export function registerNavigationAccountCases(mode: string): void {
       expect(fixture.mutations).toEqual([]);
     });
 
+    test("usage history stays readable while optional account and cloud reads settle", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 375, height: 776 });
+      const fixture = await accountFixture(page);
+      const catalog = Promise.withResolvers<void>();
+      const late = Promise.withResolvers<void>();
+      const retry = Promise.withResolvers<void>();
+      const providerReads: string[] = [];
+      const history = Array.from({ length: 25 }, (_, index) => ({
+        ...portableUsageResponse().usageEvents[0], id: "usage_" + index,
+      }));
+      const personal = Array.from({ length: 16 }, (_, index) => ({
+        ...DIRECT, id: "pc_billing_" + index, displayName: "Studio " + (index + 1),
+        scope: "personal", ownerAccountId: "sub_portable_e2e",
+      }));
+      await page.route("**/__takosumi/platform/contributions", async route => {
+        await catalog.promise;
+        return route.fulfill({ json: { kind: "takosumi.platform-extension-contributions@v1", contributions: [] } });
+      });
+      await page.route(url => url.pathname === "/api/v1/usage", route => route.fulfill({ json: {
+        usageEvents: history,
+        runQuota: { usedToday: 3, maxPerDay: 12, usedMonth: 14, active: 0 },
+      } }));
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: {
+          connections: [OPERATOR, { ...personal[0], status: "revoked", id: "no_usage" }, ...personal],
+        } }));
+      await page.route(url => /^\/api\/v1\/connections\/[^/]+\/usage$/u.test(url.pathname), async route => {
+        const id = new URL(route.request().url()).pathname.split("/")[4]!;
+        providerReads.push(id);
+        if (id === "pc_billing_0") await late.promise;
+        if (id === "pc_billing_1") {
+          if (providerReads.filter(value => value === id).length === 1) {
+            return route.fulfill({ status: 503, json: { error: "fixture_unavailable" } });
+          }
+          await retry.promise;
+        }
+        const usage = id === "pc_billing_3" ? { status: "unsupported" } : {
+          status: "available", quotas: [{ key: "requests", label: "Requests", used: 3, limit: 10, unit: "runs" }],
+        };
+        return route.fulfill({ json: { usage } });
+      });
+      try {
+        await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+        const events = page.locator(".acct-row-amount");
+        await expect(events).toHaveCount(25);
+        const y = () => events.first().evaluate(el => el.getBoundingClientRect().top + window.scrollY);
+        const initial = await y();
+        const quota = page.getByTestId("run-quota-summary");
+        await expect(quota).toContainText("3 / 12");
+        catalog.resolve();
+        const clouds = page.getByTestId("provider-usage-section");
+        await expect(clouds).not.toBeInViewport();
+        const jump = page.getByRole("button", { name: "Connected cloud usage" });
+        await expect(jump).toBeVisible();
+        expect(providerReads).toEqual([]);
+        await jump.click();
+        await expect(clouds.getByRole("heading")).toBeFocused();
+        const row = (i: number) => clouds.getByRole("listitem").filter({
+          has: page.getByText("Studio " + i, { exact: true }),
+        });
+        await expect(row(3)).toContainText("3 / 10");
+        await expect(row(1)).not.toContainText("3 / 10");
+        expect(providerReads).not.toContain("pc_billing_11");
+        const again = row(2).getByRole("button", { name: "Retry usage" });
+        await again.click();
+        await expect.poll(() => providerReads.filter(id => id === "pc_billing_1").length).toBe(2);
+        await expect(row(2).getByRole("button")).toHaveAttribute("aria-disabled", "true");
+        await row(2).getByRole("button").evaluate((el: HTMLButtonElement) => el.click());
+        retry.resolve();
+        await expect(row(2)).toContainText("3 / 10");
+        await expect(row(2).getByText("Studio 2", { exact: true })).toBeFocused();
+        late.resolve();
+        await expect(row(1)).toContainText("3 / 10");
+        await expect(row(4)).toHaveCount(0);
+        await expect(events).toHaveCount(25);
+        expect(Math.abs(await y() - initial)).toBeLessThan(1);
+        await row(12).scrollIntoViewIfNeeded();
+        await expect(row(12)).toContainText("3 / 10");
+        await expect(row(13)).toHaveCount(0);
+        expect(providerReads.every(id => personal.slice(0, 12).some(connection => connection.id === id))).toBe(true);
+        expect(providerReads.filter(id => id === "pc_billing_1")).toHaveLength(2);
+        expect(new Set(providerReads).size).toBe(providerReads.length - 1);
+        expect(fixture.mutations).toEqual([]);
+      } finally {
+        catalog.resolve();
+        late.resolve();
+        retry.resolve();
+      }
+    });
+
+    for (const status of [503, 403] as const) {
+      test("paging usage distinguishes an interrupted page from refusal " + status, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const fixture = await accountFixture(page);
+        const cursors: (string | null)[] = [];
+        await page.route(url => url.pathname === "/api/v1/connections", route =>
+          route.fulfill({ json: { connections: [] } }));
+        await page.route(url => url.pathname === "/api/v1/usage", route => {
+          const cursor = new URL(route.request().url()).searchParams.get("cursor");
+          cursors.push(cursor);
+          if (!cursor) return route.fulfill({ json: { ...portableUsageResponse(), nextCursor: "page-two" } });
+          if (cursors.length === 2) return route.fulfill({ status, json: { error: "fixture_response" } });
+          return route.fulfill({ json: { usageEvents: [{ ...portableUsageResponse().usageEvents[0], id: "last" }] } });
+        });
+        await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+        const history = page.locator(".acct-usage-history");
+        const events = history.locator(".acct-row-amount");
+        await expect(events).toHaveCount(2);
+        await history.getByRole("button", { name: "Load more" }).click();
+        const again = history.getByRole("button", { name: "Retry", exact: true });
+        await expect(again).toBeVisible();
+        await expect(events).toHaveCount(status === 503 ? 2 : 0);
+        expect(cursors).toEqual([null, "page-two"]);
+        if (status === 503) {
+          await again.click();
+          await expect(events).toHaveCount(3);
+          await expect(again).toHaveCount(0);
+          expect(cursors).toEqual([null, "page-two", "page-two"]);
+        }
+        expect(fixture.mutations).toEqual([]);
+      });
+    }
+
     test("アカウント has only personal profile, usage, CLI and notification device sections", async ({ page }) => {
       const errors = collectPageErrors(page);
       await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
