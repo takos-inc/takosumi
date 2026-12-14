@@ -1,6 +1,8 @@
 import { acceptIsolatedIdentityContexts, isolatedContextReconciler } from "../fixtures/identity-context-fixture.ts";
 import { readIdentityMergeContextEvidence } from "../../../../accounts/service/src/identity-context.ts";
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
+import { join } from "node:path";
+import { closedD1Template, rethrowAfterCleanup, withD1Cleanup } from "../../../helpers/closed_d1_template.ts";
 import { PGlite } from "@electric-sql/pglite";
 import {
   InMemoryAccountsStore,
@@ -65,20 +67,20 @@ CREATE TABLE accounts_v1.oauth_access_tokens(token_hash text PRIMARY KEY,client_
 CREATE TABLE accounts_v1.oauth_refresh_tokens(LIKE accounts_v1.oauth_access_tokens INCLUDING ALL);
 CREATE TABLE accounts_v1.protected_references(id text PRIMARY KEY,subject text REFERENCES accounts_v1.accounts(subject),workspace_id text,org_id text,micro_usd bigint);`;
 
-async function fixture(kind: "memory" | "d1" | "postgres" | "native-d1") {
-  let store: AccountsStore;
-  let d1: SqliteFakeD1 | undefined;
-  let pg: PGlite | undefined;
-  let native: import("miniflare").Miniflare | undefined;
-  if (kind === "memory") store = new InMemoryAccountsStore();
-  else if (kind === "native-d1") {
-    const { Miniflare } = await import("miniflare");
-    native = new Miniflare({
-      modules: true,
-      script: "export default {fetch(){return new Response('test');}}",
-      compatibilityDate: "2026-07-01",
-      d1Databases: { ACCOUNTS: "merge-critical-native" },
-    });
+async function nativeMergeRuntime(directory: string) {
+  const { Miniflare } = await import("miniflare");
+  return new Miniflare({
+    d1Persist: join(directory, "d1"),
+    modules: true,
+    script: "export default {fetch(){return new Response('test');}}",
+    compatibilityDate: "2026-07-01",
+    d1Databases: { ACCOUNTS: "merge-critical-native" },
+  });
+}
+
+const mergeSchema = closedD1Template("accounts-merge", async (directory) => {
+  const native = await nativeMergeRuntime(directory);
+  await withD1Cleanup(async () => {
     const db = await native.getD1Database("ACCOUNTS");
     const catalog = await loadD1AccountsMigrationCatalog();
     for (const migration of catalog.migrations)
@@ -87,79 +89,95 @@ async function fixture(kind: "memory" | "d1" | "postgres" | "native-d1") {
         migration,
         100 + migration.version,
       );
-    store = new D1AccountsStore(db as unknown as D1Database, {
-      schemaMode: "predeployed",
-    });
-  } else if (kind === "d1") {
-    d1 = new SqliteFakeD1();
-    store = new D1AccountsStore(d1 as unknown as D1Database);
-  } else {
-    pg = new PGlite();
-    await pg.exec(baselineSql);
-    await pg.exec(
-      await Bun.file(
-        new URL(
-          "../../../../accounts/service/migrations/045_hosted_canonical_identity.sql",
-          import.meta.url,
-        ),
-      ).text(),
-    );
-    store = new PostgresAccountsStore({
-      queryObject: async <T>(sql: string, args: readonly unknown[] = []) => ({
-        rows: (await pg!.query(sql, [...args])).rows as T[],
-      }),
-    });
+  }, () => native.dispose());
+});
+afterAll(() => mergeSchema.close());
+
+async function fixture(kind: "memory" | "d1" | "postgres" | "native-d1") {
+  let store: AccountsStore;
+  let d1: SqliteFakeD1 | undefined;
+  let pg: PGlite | undefined;
+  let native: import("miniflare").Miniflare | undefined;
+  let release: (() => Promise<void>) | undefined;
+  async function close() {
+    if (pg) await pg.close();
+    if (release) await withD1Cleanup(async () => { await native?.dispose(); }, release);
   }
-  for (const subject of [accountA, accountB])
-    await store.saveAccount({
-      subject,
-      email: address,
-      emailVerified: true,
-      termsVersion: "protected-terms",
-      termsAcceptedAt: 1,
-      termsAcceptedSource: "original",
-      createdAt: 1,
-      updatedAt: 1,
-    });
-  for (const [subject, providerId] of [
-    [accountA, "google"],
-    [accountB, "github"],
-  ] as const) {
-    const binding = {
-      subject,
-      providerId,
-      upstreamIssuer: `https://${providerId}.example.test`,
-      upstreamSubject: subject,
-      createdAt: 1,
-      updatedAt: 1,
-    };
-    await store.linkUpstreamIdentity(binding);
-    await store.saveAccountEmailProof!({
-      ...binding,
-      address,
-      normalizedAddress: address,
-      verification: "provider",
-      authoritative: true,
-      observedAt: 990_000,
-      validUntil: 1_290_000,
-    });
+  try {
+    if (kind === "memory") store = new InMemoryAccountsStore();
+    else if (kind === "native-d1") {
+      const copy = await mergeSchema.open();
+      release = copy.close;
+      native = await nativeMergeRuntime(copy.directory);
+      const db = await native.getD1Database("ACCOUNTS");
+      store = new D1AccountsStore(db as unknown as D1Database, {
+        schemaMode: "predeployed",
+      });
+    } else if (kind === "d1") {
+      d1 = new SqliteFakeD1();
+      store = new D1AccountsStore(d1 as unknown as D1Database);
+    } else {
+      pg = new PGlite();
+      await pg.exec(baselineSql);
+      await pg.exec(
+        await Bun.file(
+          new URL(
+            "../../../../accounts/service/migrations/045_hosted_canonical_identity.sql",
+            import.meta.url,
+          ),
+        ).text(),
+      );
+      store = new PostgresAccountsStore({
+        queryObject: async <T>(sql: string, args: readonly unknown[] = []) => ({
+          rows: (await pg!.query(sql, [...args])).rows as T[],
+        }),
+      });
+    }
+    for (const subject of [accountA, accountB])
+      await store.saveAccount({
+        subject,
+        email: address,
+        emailVerified: true,
+        termsVersion: "protected-terms",
+        termsAcceptedAt: 1,
+        termsAcceptedSource: "original",
+        createdAt: 1,
+        updatedAt: 1,
+      });
+    for (const [subject, providerId] of [
+      [accountA, "google"],
+      [accountB, "github"],
+    ] as const) {
+      const binding = {
+        subject,
+        providerId,
+        upstreamIssuer: `https://${providerId}.example.test`,
+        upstreamSubject: subject,
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      await store.linkUpstreamIdentity(binding);
+      await store.saveAccountEmailProof!({
+        ...binding,
+        address,
+        normalizedAddress: address,
+        verification: "provider",
+        authoritative: true,
+        observedAt: 990_000,
+        validUntil: 1_290_000,
+      });
+    }
+    await store.saveAccountSession(sessionA);
+    await store.saveAccountSession(sessionB);
+    if (pg)
+      await pg.query(
+        "INSERT INTO accounts_v1.protected_references VALUES('resource_B',$1,'workspace_B','org_B',123456)",
+        [accountB],
+      );
+    return { store, d1, pg, close };
+  } catch (error) {
+    return rethrowAfterCleanup(error, close);
   }
-  await store.saveAccountSession(sessionA);
-  await store.saveAccountSession(sessionB);
-  if (pg)
-    await pg.query(
-      "INSERT INTO accounts_v1.protected_references VALUES('resource_B',$1,'workspace_B','org_B',123456)",
-      [accountB],
-    );
-  return {
-    store,
-    d1,
-    pg,
-    close: async () => {
-      if (pg) await pg.close();
-      if (native) await native.dispose();
-    },
-  };
 }
 function ack(op: IdentityMergeOperation): IdentityMergeAcknowledgements {
   return {

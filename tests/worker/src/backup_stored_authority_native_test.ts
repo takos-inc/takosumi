@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
+import { closedD1Template, rethrowAfterCleanup, withD1Cleanup } from "../../helpers/closed_d1_template.ts";
 import { join, resolve } from "node:path";
 import { CloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } from "../../../worker/src/d1_opentofu_store.ts";
 import type { D1Database } from "../../../worker/src/bindings.ts";
@@ -161,46 +161,35 @@ function backupRuntime(script: string, directory: string, failConfirm = false): 
   });
 }
 
-async function buildFixtureBaseline() {
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-backup-baseline-"));
-  try {
-    const entry = join(directory, "entry.ts");
-    await writeFile(entry, NATIVE);
-    const built = await Bun.build({ entrypoints: [entry], write: false, target: "browser", format: "esm", external: ["cloudflare:workers"] });
-    if (!built.success) throw new Error(built.logs.map(log => log.message).join("\n"));
-    const script = await built.outputs[0]!.text();
-    const runtime = backupRuntime(script, directory);
-    try {
-      const db = await runtime.getD1Database("DB");
-      const binding = db as unknown as D1Database;
-      await ensureD1OpenTofuLedgerSchema(binding);
-      const maintenance = await acquireControlD1MaintenanceFence(binding, {
-        sourceCommit: "a".repeat(40), manifestDigest: "sha256:" + "b".repeat(64), environment: "backup-native-test", databaseRole: "in_place", releasePolicy: "in_place",
-      }, "2026-10-14T00:00:00.000Z");
-      await releaseControlD1MaintenanceFence(binding, maintenance, "2026-10-14T00:01:00.000Z");
-      await db.prepare("create table fixture_usage(object_ref text primary key,owner text,snapshot text,request text)").run();
-    } finally {
-      await runtime.dispose();
-    }
-    return { directory, script };
-  } catch (error) {
-    await rm(directory, { recursive: true, force: true });
-    throw error;
-  }
-}
-
-let baseline: ReturnType<typeof buildFixtureBaseline> | undefined;
-afterAll(() => baseline?.then(seed => rm(seed.directory, { recursive: true, force: true }), () => undefined));
+const baseline = closedD1Template("backup-authority", async (directory) => {
+  const entry = join(directory, "entry.ts");
+  await writeFile(entry, NATIVE);
+  const built = await Bun.build({ entrypoints: [entry], write: false, target: "browser", format: "esm", external: ["cloudflare:workers"] });
+  if (!built.success) throw new Error(built.logs.map(log => log.message).join("\n"));
+  const script = await built.outputs[0]!.text();
+  const runtime = backupRuntime(script, directory);
+  await withD1Cleanup(async () => {
+    const db = await runtime.getD1Database("DB");
+    const binding = db as unknown as D1Database;
+    await ensureD1OpenTofuLedgerSchema(binding);
+    const maintenance = await acquireControlD1MaintenanceFence(binding, {
+      sourceCommit: "a".repeat(40), manifestDigest: "sha256:" + "b".repeat(64), environment: "backup-native-test", databaseRole: "in_place", releasePolicy: "in_place",
+    }, "2026-10-14T00:00:00.000Z");
+    await releaseControlD1MaintenanceFence(binding, maintenance, "2026-10-14T00:01:00.000Z");
+    await db.prepare("create table fixture_usage(object_ref text primary key,owner text,snapshot text,request text)").run();
+  }, () => runtime.dispose());
+  return script;
+});
+afterAll(() => baseline.close());
 
 async function fixture(options: { readonly failConfirm?: boolean; readonly capsule?: boolean } = {}) {
-  const seed = await (baseline ??= buildFixtureBaseline());
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-backup-authority-"));
+  const seed = await baseline.open();
   let runtime: Miniflare | undefined;
+  async function close() {
+    await withD1Cleanup(async () => { await runtime?.dispose(); }, seed.close);
+  }
   try {
-    // Copy only the closed, empty D1 baseline. Each fixture gets a fresh runtime,
-    // its own writable database and an empty R2 bucket.
-    await cp(join(seed.directory, "d1"), join(directory, "d1"), { recursive: true });
-    const worker = runtime = backupRuntime(seed.script, directory, options.failConfirm);
+    const worker = runtime = backupRuntime(seed.value, seed.directory, options.failConfirm);
     const db = await worker.getD1Database("DB");
     const store = new CloudflareD1OpenTofuControlStore(db as unknown as D1Database, { schemaMode: "predeployed" });
     if (options.capsule) {
@@ -214,8 +203,8 @@ async function fixture(options: { readonly failConfirm?: boolean; readonly capsu
       const response = await worker.dispatchFetch("http://fixture.test", { method: "POST", body: JSON.stringify(input) });
       return { status: response.status, body: await response.json() as T };
     };
-    return { db, store, runtime: worker, call, async close() { await worker.dispose(); await rm(directory, { recursive: true, force: true }); } };
-  } catch (error) { await runtime?.dispose(); await rm(directory, { recursive: true, force: true }); throw error; }
+    return { db, store, runtime: worker, call, close };
+  } catch (error) { return rethrowAfterCleanup(error, close); }
 }
 
 test("genuine native Core Backup admission writes all four artifacts and settles during accepted drain", async () => {
