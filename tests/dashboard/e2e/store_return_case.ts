@@ -10,6 +10,16 @@ function portableActivityKey() {
   ])).digest("hex");
 }
 
+// Count full responses for the active attempt before advancing the virtual
+// clock. Entering the route handler alone can leave the previous GET in flight.
+function completedPlanReads(page: Page, id: string) {
+  let finished = 0;
+  page.on("requestfinished", request => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/install-plans/" + id) finished++;
+  });
+  return () => finished;
+}
+
 function installStatus(id: string, name: string, stage: "preparing" | "installing" | "complete") {
   const capsuleId = "cap_" + name.toLowerCase();
   const planRunId = "plan_" + name.toLowerCase();
@@ -814,6 +824,7 @@ export function registerStoreReturnCases(mode: string): void {
       await page.clock.install({ time: start - 60_000 });
       await page.clock.pauseAt(start);
       const id = "gip_0000000000000010";
+      const finished = completedPlanReads(page, id);
       await page.addInitScript(({ key, id }) => {
         localStorage.setItem("tg_lang", "en");
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
@@ -840,12 +851,14 @@ export function registerStoreReturnCases(mode: string): void {
       await page.goto("/", { waitUntil: "domcontentloaded" });
       const receipt = page.getByTestId("home-install-activity");
       await expect(receipt).toContainText("Preparing");
-      await expect.poll(() => planReads).toBe(1);
+      await expect.poll(finished).toBe(1);
+      expect(planReads).toBe(1);
       for (let expected = 2; expected <= 31; expected++) {
         // Leave enough simulated time for each bounded-backoff interval, then
         // let the request settle before advancing the next interval.
-        await page.clock.runFor(31_000);
-        await expect.poll(() => planReads).toBe(expected);
+        await page.clock.fastForward(31_000);
+        await expect.poll(finished).toBe(expected);
+        expect(planReads).toBe(expected);
       }
       await expect(receipt).toContainText("Preparing");
       expect(homeReads).toBe(1);
@@ -855,9 +868,11 @@ export function registerStoreReturnCases(mode: string): void {
       await page.clock.runFor(59_000);
       expect(planReads).toBe(31);
       await page.clock.runFor(2_000);
-      await expect.poll(() => planReads).toBe(32);
+      await expect.poll(finished).toBe(32);
+      expect(planReads).toBe(32);
       await page.evaluate(() => window.dispatchEvent(new Event("online")));
-      await expect.poll(() => planReads).toBe(33);
+      await expect.poll(finished).toBe(33);
+      expect(planReads).toBe(33);
       await page.clock.runFor(59_000);
       expect(planReads).toBe(33);
       // A storage notification rebuilds the readers. The current attempt
@@ -882,6 +897,7 @@ export function registerStoreReturnCases(mode: string): void {
       await page.clock.install({ time: start - 60_000 });
       await page.clock.pauseAt(start);
       const id = "gip_0000000000000011";
+      const finished = completedPlanReads(page, id);
       await page.addInitScript(({ key, id }) => {
         localStorage.setItem("tg_lang", "en");
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
@@ -901,10 +917,12 @@ export function registerStoreReturnCases(mode: string): void {
       });
 
       await page.goto("/", { waitUntil: "domcontentloaded" });
-      await expect.poll(() => planReads).toBe(1);
+      await expect.poll(finished).toBe(1);
+      expect(planReads).toBe(1);
       for (let expected = 2; expected <= 31; expected++) {
-        await page.clock.runFor(31_000);
-        await expect.poll(() => planReads).toBe(expected);
+        await page.clock.fastForward(31_000);
+        await expect.poll(finished).toBe(expected);
+        expect(planReads).toBe(expected);
       }
       await page.evaluate(() => window.dispatchEvent(new Event("online")));
       await page.clock.runFor(61_000);
