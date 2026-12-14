@@ -651,37 +651,6 @@
 .acct-quota-compact-link:hover {
   text-decoration: underline;
 }
-/* Quota is a label/value pair even on a phone. Allow either number or
-   label to take the next line instead of shrinking enlarged text. */
-.acct-usage-quota .acct-row {
-  flex-flow: row wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  min-height: 44px;
-  padding-block: var(--tg-s-2);
-  gap: var(--tg-s-1) var(--tg-s-3);
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-.acct-usage-history .acct-row {
-  flex-flow: row wrap;
-  align-items: baseline;
-  row-gap: var(--tg-s-1);
-  overflow-wrap: anywhere;
-}
-.acct-usage-history .acct-row-main { flex: 1 1 11rem; }
-.acct-usage-history .acct-row-amount { max-width: 100%; }
-#cloud-usage { scroll-margin-block-start: calc(var(--tg-topbar-h) + 12px); }
-.acct-usage-heading { min-height: 44px; }
-.acct-usage-jump {
-  gap: var(--tg-s-1);
-  background: none;
-  border: 0;
-  padding: 0;
-  cursor: pointer;
-  font-size: var(--tg-fs-sm);
-}
-.acct-usage-jump svg { flex: none; }
 .acct-sign-in-methods .password-form .tg-btn {
   justify-self: start;
 }

@@ -136,9 +136,10 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     const billingTab = readDashboard("views/workspace/tabs/BillingTab.tsx");
     const quotaHelper = readDashboard("views/account/lib/run-quota.ts");
     expect(billingTab).toContain('data-testid="run-quota-summary"');
-    expect(billingTab).toContain("runQuotaDisplayRows(runQuota()).length > 0");
+    expect(billingTab).toContain('runQuotaDisplayRows(runQuota(), "usage")');
+    expect(billingTab).toContain("quotaRows().length > 0 || durationLabel()");
     expect(billingTab).toContain("runQuota");
-    expect(billingTab).toContain("billing.quota.title");
+    expect(billingTab).toContain("billing.quota.runLimits");
     expect(quotaHelper).toContain("billing.quota.today");
     expect(quotaHelper).toContain("billing.quota.month");
     expect(quotaHelper).toContain("billing.quota.active");

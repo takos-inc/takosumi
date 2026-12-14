@@ -36,7 +36,7 @@ import { routeModule } from "../../../lib/route-module.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
 import {
   runQuotaDisplayRows,
-  runQuotaMaxDurationMinutes,
+  runQuotaDurationLabel,
 } from "../lib/run-quota.ts";
 
 // A shared issuer owns sign-in settings. Keep local password and passkey
@@ -137,8 +137,8 @@ export default function ProfileSection(props: {
     const preferred = rows.filter((row) => row.key === "today" || row.key === "apps");
     return preferred.length > 0 ? preferred : rows.slice(0, 2);
   };
-  const quotaMaxDurationMinutes = () =>
-    runQuotaMaxDurationMinutes(readyOrUndefined(accountQuota));
+  const quotaDurationLabel = () =>
+    runQuotaDurationLabel(readyOrUndefined(accountQuota));
   const profile = () => {
     if (!sharedAccount) return props.session;
     const key = profileScopeKey();
@@ -373,7 +373,7 @@ export default function ProfileSection(props: {
       </Show>
 
       <Show
-        when={quotaRows().length > 0 || quotaMaxDurationMinutes() !== undefined}
+        when={quotaRows().length > 0 || quotaDurationLabel() !== undefined}
       >
         <section
           class="tg-settings-section"
@@ -397,10 +397,10 @@ export default function ProfileSection(props: {
                     </span>
                   )}
                 </For>
-                <Show when={compactQuotaRows().length === 0 && quotaMaxDurationMinutes()}>
-                  {(minutes) => (
+                <Show when={compactQuotaRows().length === 0 && quotaDurationLabel()}>
+                  {(duration) => (
                     <span data-quota-metric="maxDuration">
-                      {t("billing.quota.maxDuration")}: {t("billing.quota.durationMinutes", { minutes: minutes() })}
+                      {t("billing.quota.maxDuration")}: {duration()}
                     </span>
                   )}
                 </Show>

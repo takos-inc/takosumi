@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { UsageEvent } from "../../../../../../dashboard/src/lib/control-api.ts";
+import { setLocale, locale } from "../../../../../../dashboard/src/i18n/index.ts";
+import { runQuotaDurationLabel } from "../../../../../../dashboard/src/views/account/lib/run-quota.ts";
+import { groupLoadedUsage, quotaBalance, usageEstimate } from "../../../../../../dashboard/src/views/workspace/tabs/usage-summary.ts";
 import { en } from "../../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../../dashboard/src/i18n/ja.ts";
 
@@ -48,15 +52,15 @@ test("BillingTab shows usage directly, as cards, with paging", () => {
   expect(source).toContain("usageCursor");
   expect(source).toContain("loadUsage(true)");
   // Usage rows name the app, falling back for removed apps.
-  expect(source).toContain("createServiceNames(() => props.workspaceId)");
+  expect(source).toContain("createServiceNames(() => props.workspaceId, locale)");
   expect(source).toContain('t("billing.usage.removedApp")');
 });
 
 test("BillingTab distinguishes unpriced usage from a rated zero with calm copy", () => {
   expect(source).toContain('event.ratingStatus === "rated"');
   expect(source).toContain('t("billing.usage.amountUnknown")');
-  expect(ja["billing.usage.amountUnknown"]).toBe("対象外");
-  expect(en["billing.usage.amountUnknown"]).toBe("Not billed");
+  expect(ja["billing.usage.amountUnknown"]).toBe("未計算");
+  expect(en["billing.usage.amountUnknown"]).toBe("Not priced");
 });
 
 test("BillingTab surfaces provider-neutral connected cloud usage alongside Takosumi run quota", () => {
@@ -82,4 +86,61 @@ test("billing copy is plain: no showback, recording mode or provider-neutral jar
   }
   // Members and viewers learn who can see charges instead of an error.
   expect(source).toContain('t("billing.ownersOnly")');
+});
+
+test("quota bars show headroom for the server's rolling windows and never a negative allowance", () => {
+  expect(quotaBalance(3, 12)).toEqual({ remaining: 9, usedPercent: 25 });
+  expect(quotaBalance(0, 5)).toEqual({ remaining: 5, usedPercent: 0 });
+  expect(quotaBalance(10, 10)).toEqual({ remaining: 0, usedPercent: 100 });
+  expect(quotaBalance(15, 10)).toEqual({ remaining: 0, usedPercent: 100 });
+  for (const input of [-1, 1.2, NaN, Infinity]) {
+    expect(quotaBalance(2, input)).toBeUndefined();
+    expect(quotaBalance(input, 5)).toBeUndefined();
+  }
+  expect(quotaBalance(0, 0)).toBeUndefined();
+});
+
+test("the per-run cap keeps seconds for non-minute limits", () => {
+  const label = (maxDurationMs: number) => runQuotaDurationLabel({ usedToday: 1, usedMonth: 2, active: 0, maxDurationMs });
+  const initial = locale();
+  try {
+    setLocale("ja");
+    expect(label(28_500)).toBe("28.5 秒");
+    expect(label(90_000)).toBe("1 分 30 秒");
+    expect(label(60_000)).toBe("1 分");
+    expect(label(0)).toBeUndefined();
+    expect(label(NaN)).toBeUndefined();
+    setLocale("en");
+    expect(label(1_250)).toBe("1.25 sec");
+    expect(label(75_000)).toBe("1 min 15 sec");
+  } finally {
+    setLocale(initial);
+  }
+});
+
+test("application groups keep events, separate units and never turn quantities into prices", () => {
+  const event = (id: string, capsuleId: string | undefined, kind: string, quantity: number): UsageEvent => ({
+    id, workspaceId: "workspace", capsuleId, kind, quantity, ratingStatus: "unrated", usdMicros: 0,
+    source: "fixture", idempotencyKey: id, createdAt: "2026-12-10T00:00:00Z",
+  });
+  const first = event("a", "one", "runner_minute", 0.5);
+  const second = event("b", "one", "operation", 0);
+  const other = event("c", "two", "operation", 42);
+  const unlabeled = event("d", undefined, "storage", 124);
+  const extra = event("e", "one", "runner_minute", 2);
+  const custom = event("f", "one", "custom-unit", 1_000);
+  const rows = [first, second, other, unlabeled, extra, custom];
+  const groups = groupLoadedUsage(rows);
+  expect([...groups.keys()]).toEqual(["one", "two", ""]);
+  expect(groups.get("one")).toEqual({ events: [first, second, extra, custom], minutes: 2.5, operations: 0 });
+  expect(groups.get("two")).toEqual({ events: [other], operations: 42 });
+  expect(groups.get("")).toEqual({ events: [unlabeled] });
+  expect(groupLoadedUsage([]).size).toBe(0);
+  expect(usageEstimate(rows)).toBeUndefined();
+  const zero = { ...first, ratingStatus: "rated" as const };
+  expect(usageEstimate([zero, other])).toEqual({ micros: 0, priced: 1 });
+  expect(usageEstimate([first, { ...zero, usdMicros: 12_000 }, { ...zero, id: "g", usdMicros: 1 }]))
+    .toEqual({ micros: 12_001, priced: 2 });
+  expect(usageEstimate([{ ...zero, usdMicros: -1 }])).toBeUndefined();
+  expect(usageEstimate([{ ...zero, usdMicros: Number.MAX_SAFE_INTEGER }, { ...zero, usdMicros: 1 }])).toBeUndefined();
 });

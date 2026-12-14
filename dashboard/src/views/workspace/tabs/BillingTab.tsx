@@ -10,10 +10,13 @@
  * billing records.
  */
 import "../../../styles/wave-b.css";
+import "./account-usage.css";
+import { groupLoadedUsage, quotaBalance, usageEstimate } from "./usage-summary.ts";
 import {
   createMemo,
   createResource,
   createSignal,
+  createUniqueId,
   For,
   Match,
   onCleanup,
@@ -22,8 +25,9 @@ import {
   Switch,
 } from "solid-js";
 import { A } from "@solidjs/router";
-import { ArrowDown, ExternalLink } from "lucide-solid";
+import { ArrowDown, ChevronDown, ExternalLink } from "lucide-solid";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
+import { listViewport } from "../../../lib/list-return.ts";
 import { createVisibleUsageObserver } from "../connections/visible-usage.ts";
 import {
   formatBillingNumber,
@@ -73,7 +77,8 @@ import CommercialBillingPanel from "../../../components/billing/CommercialBillin
 import RelativeTime from "../../account/components/RelativeTime.tsx";
 import {
   runQuotaDisplayRows,
-  runQuotaMaxDurationMinutes,
+  runQuotaDurationLabel,
+  type RunQuotaDisplayRow,
 } from "../../account/lib/run-quota.ts";
 
 /** What Takosumi did with legacy workspace usage, by billing mode. */
@@ -89,7 +94,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
     (workspaceId) => workspaceId ? getWorkspaceBilling(workspaceId) : undefined,
   );
   const [contributions] = createResource(loadPlatformContributions);
-  const appNames = createServiceNames(() => props.workspaceId);
+  const appNames = createServiceNames(() => props.workspaceId, locale);
   const [usageRows, setUsageRows] = createSignal<readonly UsageEvent[]>([]);
   const [usageCursor, setUsageCursor] = createSignal<string | undefined>();
   const [runQuota, setRunQuota] = createSignal<RunQuotaUsageSummary | undefined>();
@@ -293,6 +298,122 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
       ? formatUsdMicros(usageUsdMicros(event))
       : t("billing.usage.amountUnknown");
 
+  const quotaRows = createMemo(() => runQuotaDisplayRows(runQuota(), "usage"));
+  const isWindow = (row: RunQuotaDisplayRow) => row.key === "today" || row.key === "month";
+  const windows = createMemo(() => quotaRows().filter(isWindow));
+  const capacities = createMemo(() => quotaRows().filter(row => !isWindow(row)));
+  const ratio = (row: RunQuotaDisplayRow) => t(row.ratioKey, {
+    used: formatBillingNumber(row.used),
+    limit: formatBillingNumber(row.limit),
+  });
+  const durationLabel = () => runQuotaDurationLabel(runQuota());
+  const [byApp, setByApp] = createSignal(false);
+  const [explainLimits, setExplainLimits] = createSignal(false);
+  const limitNote = createUniqueId();
+  const hasPrice = createMemo(() => usageRows().some(event => event.ratingStatus === "rated"));
+  const hasUnpriced = createMemo(() => usageRows().some(event => event.ratingStatus !== "rated"));
+  const appLabel = (id: string | undefined) => id
+    ? appNames().get(id) ?? t("billing.usage.removedApp")
+    : t("billing.usage.noApp");
+  const countLabel = (count: number) => count === 1
+    ? t("billing.usage.recordOne")
+    : t("billing.usage.records", { count: formatBillingNumber(count) });
+
+  function Events(list: { readonly rows: readonly UsageEvent[]; readonly insideApp?: boolean }) {
+    return (
+      <ul class="usage-events">
+        <For each={list.rows}>{(event) => (
+          <li class="usage-event">
+            <div class="usage-event-summary">
+              <strong>{list.insideApp ? usageKindLabel(event.kind) : appLabel(event.capsuleId)}</strong>
+              <div class="usage-event-meta">
+                <Show when={!list.insideApp}><span>{usageKindLabel(event.kind)}</span></Show>
+                <RelativeTime iso={event.createdAt} />
+              </div>
+            </div>
+            <div class="acct-row-amount">
+              <strong>{usageQuantity(event)}</strong>
+              <Show when={hasPrice()}>
+                <span>
+                  <Show when={event.ratingStatus === "rated"}>{t("billing.usage.estimate")} </Show>
+                  <span>{amount(event)}</span>
+                </span>
+              </Show>
+            </div>
+          </li>
+        )}</For>
+      </ul>
+    );
+  }
+
+  function UsageByApp() {
+    const groups = createMemo(() => groupLoadedUsage(usageRows()));
+    return (
+      <ul class="usage-by-app">
+        <For each={[...groups().keys()]}>{(key) => {
+          const group = () => groups().get(key)!;
+          const estimate = createMemo(() => usageEstimate(group().events));
+          const [open, setOpen] = createSignal(false);
+          const detailsId = createUniqueId();
+          const toggle = (button: HTMLButtonElement) => {
+            setOpen(value => !value);
+            if (!open()) return;
+            // Keep the first record visible above the phone tabs. Never move
+            // the list again when names, pages or optional cloud data arrive.
+            queueMicrotask(() => {
+              if (!button.isConnected || !open()) return;
+              const first = button.nextElementSibling?.querySelector(".usage-event");
+              if (!first) return;
+              const viewport = listViewport(button);
+              const distance = Math.min(
+                first.getBoundingClientRect().bottom - viewport.bottom + 8,
+                button.getBoundingClientRect().top - viewport.top - 8,
+              );
+              if (distance > 0) window.scrollBy({ top: distance, behavior: "instant" });
+            });
+          };
+          return (
+            <li>
+              <button
+                type="button"
+                class="usage-app"
+                aria-expanded={open()}
+                aria-controls={detailsId}
+                onClick={event => toggle(event.currentTarget)}
+              >
+                <span class="usage-app-label">
+                  <strong>{appLabel(key)}</strong>
+                  <span>{countLabel(group().events.length)}</span>
+                  <Show when={estimate()}>{(value) => (
+                    <span class="usage-estimate">
+                      {t("billing.usage.estimate")} {formatUsdMicros(value().micros)}
+                      <Show when={value().priced < group().events.length}>
+                        {" "}{t("billing.usage.pricedOnly", { records: countLabel(value().priced) })}
+                      </Show>
+                    </span>
+                  )}</Show>
+                </span>
+                <span class="usage-app-totals">
+                  <Show when={group().minutes !== undefined}>
+                    <span>{t("billing.usage.totalMinutes", { quantity: formatBillingNumber(group().minutes!) })}</span>
+                  </Show>
+                  <Show when={group().operations !== undefined}>
+                    <span>{group().operations === 1 ? t("billing.usage.oneOperation") :
+                      t("billing.usage.totalOperations", { quantity: formatBillingNumber(group().operations!) })}</span>
+                  </Show>
+                </span>
+                <ChevronDown size={18} aria-hidden="true" />
+              </button>
+              <div id={detailsId} hidden={!open()}>
+                <Show when={open()}><Events rows={group().events} insideApp /></Show>
+              </div>
+            </li>
+          );
+        }}</For>
+      </ul>
+    );
+  }
+
   return (
     <div class="acct-stack">
       <Switch>
@@ -362,7 +483,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
                     />
                   </Match>
                   <Match when>
-                    <Card>
+                    <Card class={accountHostedLink() ? "usage-billing-link" : undefined}>
                       <Show when={!accountHostedLink()}>
                         <CardHeader title={label()} subtitle={description()} />
                       </Show>
@@ -389,61 +510,84 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
         }}
       </For>
 
-      <Show
-        when={
-          runQuotaDisplayRows(runQuota()).length > 0 ||
-          runQuotaMaxDurationMinutes(runQuota()) !== undefined
-        }
-      >
-        <Card class="acct-usage-quota">
-          <CardHeader title={t("billing.quota.title")} />
-          <CardSection>
-            <ul class="acct-list" data-testid="run-quota-summary">
-              <For each={runQuotaDisplayRows(runQuota())}>
-                {(row) => (
-                  <li class="acct-row" data-quota-metric={row.key}>
-                    <span>{t(row.labelKey)}</span>
-                    <strong>
-                      {t(row.ratioKey, {
-                        used: row.used,
-                        limit: row.limit,
-                      })}
-                    </strong>
-                  </li>
-                )}
-              </For>
-              <Show when={runQuotaMaxDurationMinutes(runQuota())}>
-                {(minutes) => (
-                  <li class="acct-row" data-quota-metric="maxDuration">
-                    <span>{t("billing.quota.maxDuration")}</span>
-                    <strong>
-                      {t("billing.quota.durationMinutes", {
-                        minutes: minutes(),
-                      })}
-                    </strong>
-                  </li>
-                )}
-              </Show>
-            </ul>
-          </CardSection>
-        </Card>
+      <Show when={quotaRows().length > 0 || durationLabel()}>
+        <section class="usage-limits" data-testid="run-quota-summary" aria-labelledby="usage-limits-title">
+          <div class="usage-limit-header">
+            <h2 class="acct-list-title" id="usage-limits-title">
+              {t(windows().length ? "billing.quota.runLimits" : "billing.quota.limits")}
+            </h2>
+            <Show when={windows().length}>
+              <button type="button" class="usage-explain" aria-expanded={explainLimits()} aria-controls={limitNote}
+                onClick={() => setExplainLimits(value => !value)}>
+                {t("billing.quota.how")} <ChevronDown size={15} aria-hidden="true" />
+              </button>
+            </Show>
+          </div>
+          <p class="usage-note" id={limitNote} hidden={!explainLimits() || !windows().length}>
+            {t("billing.quota.explanation")}
+          </p>
+          <Show when={windows().length}>
+            <div class="usage-windows">
+              <For each={windows()}>{(row) => {
+                const balance = quotaBalance(row.used, row.limit);
+                return (
+                  <div class="usage-window" data-quota-metric={row.key}>
+                    <span class="usage-period">{t(row.labelKey)}</span>
+                    <Show when={balance}>
+                      {(value) => (
+                        <>
+                          <strong class="usage-remaining" classList={{ "usage-full": value().remaining === 0 }}>
+                            {t("billing.quota.remainingRuns", { count: formatBillingNumber(value().remaining) })}
+                          </strong>
+                          <span class="usage-track" aria-hidden="true">
+                            <span style={{ width: value().usedPercent + "%" }} />
+                          </span>
+                        </>
+                      )}
+                    </Show>
+                    <span class="usage-ratio">{t("billing.quota.used", { ratio: ratio(row) })}</span>
+                  </div>
+                );
+              }}</For>
+            </div>
+          </Show>
+          <Show when={capacities().length}>
+            <dl class="usage-capacities">
+              <For each={capacities()}>{(row) => (
+                <div data-quota-metric={row.key}>
+                  <dt>{t(row.labelKey)}</dt>
+                  <dd>{ratio(row)}</dd>
+                </div>
+              )}</For>
+            </dl>
+          </Show>
+          <Show when={durationLabel()}>{(duration) => (
+            <div class="usage-duration" data-quota-metric="maxDuration">
+              <span>{t("billing.quota.maxDuration")}</span>
+              <strong>{duration()}</strong>
+            </div>
+          )}</Show>
+        </section>
       </Show>
 
+      <Show when={!props.workspaceId && usageUnsupported()}>
+        <p class="usage-note" role="status">{t("billing.usage.unsupported")}</p>
+      </Show>
       <Show when={(!props.workspaceId || !forbidden()) && !usageUnsupported()}>
         <section class="acct-list-section acct-usage-history" aria-label={t("billing.usage.title")}>
           <div class="tg-settings-section-head acct-usage-heading">
             <h2 class="acct-list-title">{t("billing.usage.title")}</h2>
             <Show when={showClouds() && usageRows().length > 3}>
               <button type="button" class="acct-quota-compact-link acct-usage-jump" aria-controls="cloud-usage"
+                aria-label={t("billing.providerUsage.title")}
                 onClick={() => {
                   cloudHeading?.focus({ preventScroll: true });
                   cloudHeading?.scrollIntoView({ block: "start", behavior: "instant" });
                 }}>
-                {t("billing.providerUsage.title")} <ArrowDown size={16} aria-hidden="true" />
+                {t("billing.usage.jump")} <ArrowDown size={16} aria-hidden="true" />
               </button>
             </Show>
           </div>
-          <p class="muted">{t("billing.usage.subtitle")}</p>
           <Switch>
             <Match when={usageError()}>
               {(message) => (
@@ -468,34 +612,26 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
               <p class="muted">{t("billing.usage.empty")}</p>
             </Match>
             <Match when>
-              <ul class="acct-list">
-                <For each={usageRows()}>
-                  {(event) => (
-                    <li class="acct-row tg-card">
-                      <div class="acct-row-main">
-                        <div class="acct-row-title">
-                          <strong>{usageKindLabel(event.kind)}</strong>
-                          <Show when={event.capsuleId}>
-                            {(capsuleId) => (
-                              <span class="muted">
-                                {appNames().get(capsuleId()) ??
-                                  t("billing.usage.removedApp")}
-                              </span>
-                            )}
-                          </Show>
-                        </div>
-                        <div class="acct-row-meta">
-                          <RelativeTime iso={event.createdAt} />
-                          <span>
-                            {usageQuantity(event)}
-                          </span>
-                        </div>
-                      </div>
-                      <div class="acct-row-amount">{amount(event)}</div>
-                    </li>
-                  )}
-                </For>
-              </ul>
+              <div class="usage-view" role="group" aria-label={t("billing.usage.display")}>
+                <button type="button" aria-pressed={!byApp()} onClick={() => setByApp(false)}>
+                  {t("billing.usage.chronological")}
+                </button>
+                <button type="button" aria-pressed={byApp()} onClick={() => setByApp(true)}>
+                  {t("billing.usage.byApp")}
+                </button>
+              </div>
+              <Show when={!hasPrice()}>
+                <p class="usage-note">{t("billing.usage.nonePriced")}</p>
+              </Show>
+              <Show when={byApp()} fallback={<Events rows={usageRows()} />}>
+                <p class="usage-note">
+                  {t("billing.usage.subtitle", { records: countLabel(usageRows().length) })}
+                </p>
+                <UsageByApp />
+              </Show>
+              <Show when={hasPrice() && hasUnpriced()}>
+                <p class="usage-note">{t("billing.usage.pricingHint")}</p>
+              </Show>
               <Show when={usageCursor()}>
                 <Show when={moreFailed()}>
                   <p class="muted" role="alert">{t("common.fetchFailedGeneric")}</p>

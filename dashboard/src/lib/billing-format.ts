@@ -1,21 +1,29 @@
 import { locale } from "../i18n/index.ts";
 import type { ConnectionUsageBudget, UsageEvent } from "./control-api.ts";
 
+// A page may contain dozens of quantities and amounts. There are only
+// three formats per supported language, so reuse them as the list grows.
+const numberFormats = new Map<string, Intl.NumberFormat>();
+function numberFormat(kind: "quantity" | "usd" | "usdMicros") {
+  const lang = locale();
+  const key = lang + "/" + kind;
+  let format = numberFormats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(lang === "ja" ? "ja-JP" : "en-US", kind === "quantity"
+      ? { maximumFractionDigits: 3 }
+      : { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: kind === "usd" ? 2 : 6 });
+    numberFormats.set(key, format);
+  }
+  return format;
+}
+
 export function formatBillingNumber(value: number): string {
-  if (!Number.isFinite(value)) return "-";
-  return new Intl.NumberFormat(locale() === "ja" ? "ja-JP" : "en-US", {
-    maximumFractionDigits: 3,
-  }).format(value);
+  return Number.isFinite(value) ? numberFormat("quantity").format(value) : "-";
 }
 
 export function formatUsdMicros(value: number): string {
   if (!Number.isFinite(value)) return "-";
-  return new Intl.NumberFormat(locale() === "ja" ? "ja-JP" : "en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: value % 10_000 === 0 ? 2 : 6,
-  }).format(value / 1_000_000);
+  return numberFormat(value % 10_000 === 0 ? "usd" : "usdMicros").format(value / 1_000_000);
 }
 
 /**

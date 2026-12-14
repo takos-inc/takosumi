@@ -12,21 +12,24 @@ import { readyOrUndefined } from "./resource-read.ts";
 
 export function createServiceNames(
   workspaceId: () => string | null | undefined,
+  displayLocale?: () => "ja" | "en",
 ): Accessor<ReadonlyMap<string, string>> {
   const [services] = createResource(
     () => ({ workspaceId: workspaceId() || undefined }),
     async (key) => {
       const apps = await listAccessibleApps();
-      if (apps !== undefined) return apps.map((app) => ({ id: app.capsuleId, name: app.name }));
+      if (apps !== undefined) return apps.map((app) => ({ id: app.capsuleId, name: app.name, displayName: app.displayName }));
       return key.workspaceId ? await listCapsulesCached(key.workspaceId, { includeDestroyed: true }) : [];
     },
   );
-  return createMemo(
-    () =>
-      new Map(
-        (readyOrUndefined(services) ?? []).map(
-          (service) => [service.id, service.name] as const,
-        ),
-      ),
-  );
+  return createMemo(() => {
+    const lang = displayLocale?.();
+    const names = new Map<string, string>();
+    for (const service of readyOrUndefined(services) ?? []) {
+      const display = lang && "displayName" in service ? service.displayName : undefined;
+      const label = typeof display === "string" ? display : lang ? display?.[lang] : undefined;
+      names.set(service.id, label?.trim() || service.name);
+    }
+    return names;
+  });
 }

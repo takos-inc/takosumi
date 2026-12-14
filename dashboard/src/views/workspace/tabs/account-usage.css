@@ -1,0 +1,268 @@
+/* Account usage stays with the billing route; none of these styles are
+   needed on a Home, Store or profile visit. */
+.tg-card.usage-billing-link {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--tg-s-1) var(--tg-s-3);
+  padding: 0;
+  margin-block: -8px;
+  border: none;
+  background: none;
+  box-shadow: none;
+}
+.usage-billing-link .tg-card-subtitle {
+  margin: 0;
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
+  overflow-wrap: anywhere;
+}
+.usage-billing-link a.tg-btn {
+  min-height: 44px;
+  padding-inline: 0;
+  border: 0;
+  background: none;
+  color: var(--tg-accent-text);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.usage-billing-link a.tg-btn:hover { text-decoration: underline; }
+.usage-limits {
+  container-type: inline-size;
+  padding: var(--tg-s-4);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  background: var(--tg-bg-elev);
+  overflow-wrap: anywhere;
+}
+.usage-limits,
+.usage-events,
+.usage-by-app {
+  font-variant-numeric: tabular-nums;
+}
+.usage-limit-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--tg-s-1) var(--tg-s-3);
+}
+.usage-explain {
+  display: inline-flex;
+  align-items: center;
+  justify-content: end;
+  gap: var(--tg-s-1);
+  min-height: 44px;
+  margin-block: -8px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--tg-fg-muted);
+  font: inherit;
+  font-size: var(--tg-fs-sm);
+  cursor: pointer;
+}
+.usage-limit-header + .usage-note:not([hidden]) {
+  margin-top: var(--tg-s-3);
+}
+.usage-windows,
+.usage-capacities {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.25rem), 1fr));
+  gap: var(--tg-s-4);
+  margin: var(--tg-s-3) 0 0;
+}
+.usage-window {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.usage-period,
+.usage-ratio,
+.usage-capacities dt,
+.usage-event-meta,
+.usage-app-label > span,
+.usage-event .acct-row-amount > span,
+.usage-duration > span,
+.usage-note {
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  line-height: 1.45;
+}
+.usage-remaining {
+  font-size: clamp(1.25rem, 1.075rem + 1.3vw, 1.65rem);
+  line-height: 1.4;
+  margin-top: 2px;
+  letter-spacing: -0.02em;
+}
+.usage-track {
+  display: block;
+  margin: 9px 0 7px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--tg-bg-hi);
+  overflow: hidden;
+}
+.usage-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--tg-info);
+}
+.usage-full + .usage-track > span { background: var(--tg-warn); }
+.usage-capacities {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 4.7rem), 1fr));
+  gap: var(--tg-s-3);
+}
+.usage-capacities:has(> :nth-child(4)) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.usage-windows + .usage-capacities {
+  border-top: 1px solid var(--tg-line);
+  padding-top: var(--tg-s-3);
+  margin-top: var(--tg-s-4);
+}
+.usage-capacities dd {
+  margin: 2px 0 0;
+  font-weight: 620;
+}
+.usage-duration {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--tg-s-1) var(--tg-s-3);
+  flex-wrap: wrap;
+  margin-top: var(--tg-s-3);
+  font-size: var(--tg-fs-sm);
+}
+.usage-view {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: stretch;
+  padding: 3px;
+  gap: 3px;
+  background: var(--tg-bg-hi);
+  border-radius: var(--tg-r-md);
+}
+.usage-view button,
+.usage-app {
+  appearance: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  border: 0;
+  min-height: 44px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.usage-view button {
+  border-radius: calc(var(--tg-r-md) - 2px);
+  font-size: var(--tg-fs-sm);
+  font-weight: 600;
+  color: var(--tg-fg-muted);
+}
+.usage-view button[aria-pressed="true"] {
+  color: var(--tg-fg);
+  background: var(--tg-bg-elev);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 9%);
+}
+.usage-explain:focus-visible,
+.usage-view button:focus-visible,
+.usage-app:focus-visible {
+  outline: 2px solid var(--tg-fg);
+  outline-offset: 1px;
+}
+.usage-note { margin: 0; }
+.usage-events,
+.usage-by-app {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.usage-event + .usage-event,
+.usage-by-app > li + li {
+  border-top: 1px solid var(--tg-line);
+}
+.usage-event,
+.usage-app {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  text-align: start;
+  flex-wrap: wrap;
+  padding: var(--tg-s-3) 0;
+  gap: var(--tg-s-1) var(--tg-s-3);
+  overflow-wrap: anywhere;
+}
+.usage-event-summary,
+.usage-app-label {
+  flex: 1 1 9em;
+  min-width: 0;
+}
+.usage-event-summary strong,
+.usage-app-label strong {
+  font-weight: 620;
+}
+.usage-app-totals,
+.usage-app-label,
+.usage-event-summary,
+.usage-event .acct-row-amount {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.usage-app-totals,
+.usage-event .acct-row-amount {
+  align-items: flex-end;
+  max-width: 100%;
+  margin-inline-start: auto;
+  font-weight: 500;
+  text-align: end;
+}
+.usage-event .acct-row-amount > strong { font-weight: 620; }
+.usage-event-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--tg-s-3);
+}
+.usage-by-app .usage-events { margin-inline-start: var(--tg-s-3); }
+.usage-by-app .usage-event {
+  font-size: var(--tg-fs-sm);
+  border-top: 1px solid var(--tg-line);
+}
+.usage-app svg { color: var(--tg-fg-muted); flex: none; }
+.usage-explain[aria-expanded="true"] svg,
+.usage-app[aria-expanded="true"] svg { transform: rotate(180deg); }
+.acct-usage-history .acct-usage-jump { min-height: 44px; }
+.usage-app-totals { font-size: var(--tg-fs-sm); }
+@container (min-width: 18.5em) {
+  .usage-capacities:lang(ja):has(> :nth-child(4)) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--tg-s-2);
+  }
+}
+@container (min-width: 28em) {
+  .usage-capacities:has(> :nth-child(4)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (min-width: 40rem) {
+  .usage-limits { padding: var(--tg-s-5) var(--tg-s-6); }
+  .usage-windows { gap: var(--tg-s-8); }
+}
+@media (forced-colors: active) {
+  .usage-track { outline: 1px solid CanvasText; }
+  .usage-track > span { background: CanvasText; forced-color-adjust: none; }
+  .usage-view [aria-pressed="true"] { outline: 2px solid Highlight; }
+}
+
+#cloud-usage { scroll-margin-block-start: calc(var(--tg-topbar-h) + 12px); }
+.acct-usage-heading { min-height: 44px; }
+.acct-usage-jump {
+  gap: var(--tg-s-1);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  font-size: var(--tg-fs-sm);
+}
+.acct-usage-jump svg { flex: none; }

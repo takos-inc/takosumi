@@ -1032,6 +1032,84 @@ export function registerNavigationAccountCases(mode: string): void {
       expect(fixture.mutations).toEqual([]);
     });
 
+    test("usage shows remaining runs and groups only loaded records without a new request", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 375, height: 776 });
+      const fixture = await accountFixture(page);
+      const cursors: (string | null)[] = [];
+      const [minutes, action] = portableUsageResponse().usageEvents;
+      const second = "cap_other_fixture";
+      await page.route(url => url.pathname === "/api/v1/apps", (route) => route.fulfill({ json: {
+        apps: [
+          { capsuleId: minutes!.capsuleId, role: "owner", name: "internal-one", displayName: { ja: "朝のノート", en: "Notes" }, state: "installed" },
+          { capsuleId: second, role: "owner", name: "internal-two", displayName: { ja: "会議メモ", en: "Meetings" }, state: "installed" },
+        ],
+      } }));
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        const cursor = new URL(route.request().url()).searchParams.get("cursor");
+        cursors.push(cursor);
+        return route.fulfill({ json: cursor ? {
+          usageEvents: [{ ...minutes, id: "more", quantity: 2 }],
+        } : {
+          runQuota: { usedToday: 3, maxPerDay: 12, usedMonth: 21, maxPerMonth: 20, active: 0, maxDurationMs: 90_000 },
+          usageEvents: [minutes, action, { ...minutes, id: "free", capsuleId: second, usdMicros: 0 }],
+          nextCursor: "more",
+        } });
+      });
+      await page.goto("/account/usage");
+      const summary = page.getByTestId("run-quota-summary");
+      await expect(summary.locator('[data-quota-metric="today"]')).toContainText("残り 9 回");
+      await expect(summary.locator('[data-quota-metric="month"]')).toContainText("残り 0 回");
+      await expect(summary.locator('[data-quota-metric="maxDuration"]')).toContainText("1 分 30 秒");
+      const help = summary.getByRole("button", { name: "数え方" });
+      await help.press("Enter");
+      await expect(help).toHaveAttribute("aria-expanded", "true");
+      await expect(summary.getByText(/集計期間/)).toBeVisible();
+      await help.press("Space");
+      await expect(help).toHaveAttribute("aria-expanded", "false");
+      const history = page.getByRole("region", { name: "利用履歴" });
+      await expect(history.locator(".acct-row-amount")).toHaveCount(3);
+      await expect(history.getByText("未計算", { exact: true })).toHaveCount(1);
+      await expect(history.getByText("$0.00", { exact: true })).toHaveCount(1);
+      await expect(history.getByText("朝のノート", { exact: true })).toHaveCount(2);
+      await expect(history).not.toContainText("internal-one");
+      await history.getByRole("button", { name: "アプリ別" }).click();
+      await expect(history).toContainText("読み込んだ3件");
+      const group = history.getByRole("button", { name: /朝のノート/ });
+      await expect(group).toContainText("実行 3分");
+      await expect(group).toContainText("概算 $0.012");
+      await expect(group).toContainText("（1件分）");
+      await expect(group).toContainText("操作 1回");
+      await group.press("Enter");
+      await expect(group).toHaveAttribute("aria-expanded", "true");
+      await expect(history.locator(".acct-row-amount")).toHaveCount(2);
+      expect(cursors).toEqual([null]);
+      await history.getByRole("button", { name: "さらに読み込む" }).click();
+      await expect(history).toContainText("読み込んだ4件");
+      await expect(group).toContainText("実行 5分");
+      await expect(group).toHaveAttribute("aria-expanded", "true");
+      await expect(history.locator(".acct-row-amount")).toHaveCount(3);
+      await history.getByRole("button", { name: "時系列" }).click();
+      await expect(history.locator(".acct-row-amount")).toHaveCount(4);
+      expect(cursors).toEqual([null, "more"]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("unpriced usage is explained once, without inventing an allowance or a charge", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const fixture = await accountFixture(page);
+      await page.route(url => url.pathname === "/api/v1/usage", route => route.fulfill({ json: {
+        usageEvents: [1, 2].map(id => ({ ...portableUsageResponse().usageEvents[1], id: "unpriced-" + id })),
+      } }));
+      await page.goto("/account/usage");
+      const history = page.locator(".acct-usage-history");
+      await expect(history.locator(".acct-row-amount")).toHaveCount(2);
+      await expect(history.getByText("None of the records shown have been priced.")).toHaveCount(1);
+      await expect(history).not.toContainText("$0.00");
+      await expect(page.getByTestId("run-quota-summary")).toHaveCount(0);
+      expect(fixture.mutations).toEqual([]);
+    });
+
     test("usage history stays readable while optional account and cloud reads settle", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.setViewportSize({ width: 375, height: 776 });
@@ -1196,10 +1274,10 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(usageLink).toBeFocused();
       await page.goForward();
       await expect(usageHeading).toBeFocused();
-      await expect(page.getByRole("heading", { name: "利用量", level: 2 })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "利用履歴", level: 2 })).toBeVisible();
       await expect(page.getByText("3 分", { exact: true })).toBeVisible();
       await expect(page.getByText("1 回", { exact: true })).toBeVisible();
-      await expect(page.locator(".acct-row-amount").filter({ hasText: "対象外" })).toHaveCount(1);
+      await expect(page.locator(".acct-row-amount").filter({ hasText: "未計算" })).toHaveCount(1);
       expect(fixture.reads.some((path) => path === "/api/v1/usage" || path.startsWith("/api/v1/usage?"))).toBe(true);
       expect(fixture.reads.some((path) => path.startsWith("/api/v1/workspaces/"))).toBe(false);
       await shots(page, "account-usage");
