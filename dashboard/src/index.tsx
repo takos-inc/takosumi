@@ -74,7 +74,13 @@ const NotificationsView = page(
   () => import("./views/notifications/NotificationsView.tsx"),
 );
 const ConnectionsView = page(() => import("./views/workspace/ConnectionsView.tsx"));
-const AccountView = page(() => import("./views/account/AccountView.tsx"));
+const AccountView = page(async () => {
+  const account = await import("./views/account/AccountView.tsx");
+  if (window.location.pathname === entryPath && document.visibilityState === "visible") {
+    account.preloadAccountSection(entryPath);
+  }
+  return account;
+});
 
 // A shortcut only needs the verified launch target. Keep management code,
 // styles and the full dictionary out of its startup and intent preloads.

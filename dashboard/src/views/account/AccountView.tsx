@@ -3,6 +3,7 @@ import "../../styles/account-views.css";
 import { createEffect, createSignal, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
 import { A, Navigate, useBeforeLeave, useIsRouting, useParams } from "@solidjs/router";
 import { ArrowLeft, Bell, ChevronRight, KeyRound, Receipt } from "lucide-solid";
+import { routeModule } from "../../lib/route-module.ts";
 import Page from "./components/auth/Page.tsx";
 import type { SessionRecord } from "./lib/session.ts";
 import ProfileSection from "./sections/ProfileSection.tsx";
@@ -13,7 +14,7 @@ import { forgetAccountProfileReturn } from "./lib/profile-return-cache.ts";
 // shell's existing Suspense boundary keeps the previous view while navigating.
 const TakosumiApiKeysCard = lazy(() => import("./components/TakosumiApiKeysCard.tsx"));
 const NotificationDevicesCard = lazy(() => import("./components/NotificationDevicesCard.tsx"));
-const BillingTab = lazy(() => import("../workspace/tabs/BillingTab.tsx"));
+const BillingTab = lazy(routeModule(() => import("../workspace/tabs/BillingTab.tsx")));
 
 export type AccountSection = "me" | "usage" | "cli" | "devices";
 
@@ -38,6 +39,12 @@ function sectionFromParam(raw: string | undefined): AccountSection | undefined {
 function sectionFromPath(pathname: string): AccountSection | undefined {
   const path = pathname.replace(/\/+$/u, "");
   return ACCOUNT_SECTIONS.find((item) => item.href === path)?.id;
+}
+
+// Fetch only the requested usage code while the session is being verified.
+// The account guard still owns mounting the section and starting its reads.
+export function preloadAccountSection(pathname: string): void {
+  if (sectionFromPath(pathname) === "usage") void BillingTab.preload().catch(() => {});
 }
 
 // /account and /account/:section are separate route registrations; navigating

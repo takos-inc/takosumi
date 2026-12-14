@@ -976,8 +976,10 @@ export function registerNavigationAccountCases(mode: string): void {
     test("Account preference selects reflect saved settings on a fresh visit", async ({ page }) => {
       const fixture = await accountFixture(page);
       const localeAssets: string[] = [];
+      const usageAssets: string[] = [];
       page.on("request", (request) => {
         const asset = new URL(request.url()).pathname.split("/").at(-1);
+        if (asset && /^BillingTab-[^/]+\.(js|css)$/u.test(asset)) usageAssets.push(asset);
         if (asset && /^(?:ja|en)-[^/]+\.js$/u.test(asset)) localeAssets.push(asset);
       });
       await page.addInitScript(() => {
@@ -994,6 +996,7 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(appearance).toHaveValue("light");
       await expect.poll(() => localeAssets.some((asset) => asset.startsWith("en-"))).toBe(true);
       expect(localeAssets.some((asset) => asset.startsWith("ja-"))).toBe(false);
+      expect(usageAssets).toEqual([]);
 
       let failedLocaleRequests = 0;
       const japaneseAsset = /\/assets\/ja-[^/]+\.js$/u;
@@ -1045,6 +1048,41 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(documentRoot).toHaveAttribute("lang", "ja");
       await expect(documentRoot).toHaveAttribute("data-theme", "dark");
       expect(fixture.mutations).toEqual([]);
+    });
+
+    test("a direct usage visit fetches its code during session verification and keeps personal reads behind it", async ({ page }) => {
+      const errors = collectPageErrors(page);
+      const fixture = await accountFixture(page);
+      const release = Promise.withResolvers<void>();
+      const reads: string[] = [];
+      const downloads: string[] = [];
+      let sessions = 0;
+      await page.route(url => url.pathname === "/api/v1/dashboard/bootstrap", async route => {
+        sessions++;
+        await release.promise;
+        await route.continue();
+      });
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (/^\/assets\/BillingTab-[^/]+\.js$/u.test(path)) downloads.push(path);
+        if (/^\/api\/v1\/(?:usage|connections|workspaces|apps)(?:\/|$)/u.test(path) ||
+          path === "/__takosumi/platform/contributions") reads.push(path);
+      });
+
+      try {
+        await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+        await expect.poll(() => [sessions, downloads.length]).toEqual([1, 1]);
+        await expect(page.locator(".acct-usage-history")).toHaveCount(0);
+        expect(reads).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+      await expect(page.locator(".usage-event").first()).toBeVisible();
+      expect(sessions).toBe(1);
+      expect(downloads).toHaveLength(1);
+      expect(reads.filter(path => path === "/api/v1/usage")).toHaveLength(1);
+      expect(fixture.mutations).toEqual([]);
+      expect(errors).toEqual([]);
     });
 
     test("usage shows remaining runs and groups only loaded records without a new request", async ({ page }) => {
