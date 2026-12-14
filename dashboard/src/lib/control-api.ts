@@ -325,6 +325,8 @@ export interface UsageEvent {
 }
 
 export interface RunQuotaUsageSummary {
+  /** Rounded personal estimate. Only the server can decide run admission. */
+  readonly rollingSlotEstimateAt?: string;
   readonly active: number;
   readonly maxConcurrent?: number;
   readonly usedToday: number;

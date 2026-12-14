@@ -79,6 +79,48 @@ export function runQuotaDisplayRows(
   return rows;
 }
 
+/** The server supplies each rolling window. Never infer a quota from a page
+ * of history, since events and quota-counted runs are different things. */
+export function quotaBalance(used: number, limit: number) {
+  if (!Number.isSafeInteger(used) || used < 0 || !Number.isSafeInteger(limit) || limit <= 0) {
+    return undefined;
+  }
+  return {
+    remaining: Math.max(0, limit - used),
+    usedPercent: Math.min(1, used / limit) * 100,
+  };
+}
+
+/** A normal run counts against every configured time window. Concurrency
+ * is separate. A missing or invalid balance must not look like headroom. */
+export function remainingRuns(windows: readonly { readonly balance: ReturnType<typeof quotaBalance> }[]) {
+  let remaining: number | undefined;
+  for (const { balance } of windows) {
+    if (!balance) return undefined;
+    remaining = Math.min(remaining ?? balance.remaining, balance.remaining);
+  }
+  return remaining;
+}
+
+/** Keep the compact link to two metrics and lead with the period that
+ * actually limits the next run. Prefer a full concurrency row to app counts. */
+export function compactRunQuotaDisplayRows(rows: readonly RunQuotaDisplayRow[]): readonly RunQuotaDisplayRow[] {
+  let period: RunQuotaDisplayRow | undefined;
+  let least = Infinity;
+  for (const row of rows) {
+    if (row.key !== "today" && row.key !== "month") continue;
+    const balance = quotaBalance(row.used, row.limit);
+    if (balance && balance.remaining < least) {
+      period = row;
+      least = balance.remaining;
+    }
+  }
+  const busy = rows.find(row => row.key === "active" && quotaBalance(row.used, row.limit)?.remaining === 0);
+  const apps = rows.find(row => row.key === "apps");
+  const priority = [period, busy, apps].filter(row => row !== undefined);
+  return (priority.length ? priority : rows).slice(0, 2);
+}
+
 /** Whole minutes in the per-run limit. Smaller units are preserved by the label. */
 export function runQuotaMaxDurationMinutes(
   quota: RunQuotaUsageSummary | undefined,

@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { en } from "../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../dashboard/src/i18n/ja.ts";
-import { runQuotaDisplayRows } from "../../../../../dashboard/src/views/account/lib/run-quota.ts";
+import { compactRunQuotaDisplayRows, runQuotaDisplayRows } from "../../../../../dashboard/src/views/account/lib/run-quota.ts";
 
 const read = (relativePath: string) =>
   readFileSync(
@@ -126,6 +126,39 @@ describe("AccountView", () => {
     }
     expect(ja["billing.quota.ratioRuns"]).toContain("回");
     expect(ja["billing.quota.ratioItems"]).toContain("件");
+  });
+
+  test("compact Account quota favors the tighter period and a full active-run limit", () => {
+    const rows = runQuotaDisplayRows({
+      active: 0,
+      usedToday: 3,
+      maxPerDay: 12,
+      usedMonth: 139,
+      maxPerMonth: 140,
+      resources: { capsules: 3, maxCapsules: 5 },
+    });
+    expect(compactRunQuotaDisplayRows(rows).map((row) => row.key)).toEqual(["month", "apps"]);
+
+    const blockedRows = runQuotaDisplayRows({
+      active: 2,
+      maxConcurrent: 2,
+      usedToday: 3,
+      maxPerDay: 12,
+      usedMonth: 140,
+      maxPerMonth: 140,
+      resources: { capsules: 3, maxCapsules: 5 },
+    });
+    expect(compactRunQuotaDisplayRows(blockedRows).map((row) => row.key)).toEqual(["month", "active"]);
+    expect(compactRunQuotaDisplayRows(blockedRows)).toHaveLength(2);
+
+    const legacyRows = runQuotaDisplayRows({
+      active: 0,
+      usedToday: 3,
+      maxPerDay: 12,
+      usedMonth: 14,
+      resources: { capsules: 3, maxCapsules: 5 },
+    });
+    expect(compactRunQuotaDisplayRows(legacyRows).map((row) => row.key)).toEqual(["today", "apps"]);
   });
 
   test("SignInMethodsCard collapses the password form behind a toggle and skips username when already set", () => {

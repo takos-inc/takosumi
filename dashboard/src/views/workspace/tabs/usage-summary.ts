@@ -1,26 +1,11 @@
 import type { UsageEvent } from "../../../lib/control-api.ts";
 
-/** The server supplies each rolling window. Never infer a quota from a page
- * of history, since events and quota-counted runs are different things. */
-export function quotaBalance(used: number, limit: number) {
-  if (!Number.isSafeInteger(used) || used < 0 || !Number.isSafeInteger(limit) || limit <= 0) {
-    return undefined;
-  }
-  return {
-    remaining: Math.max(0, limit - used),
-    usedPercent: Math.min(1, used / limit) * 100,
-  };
-}
-
-/** A normal run counts against every configured time window. Concurrency
- * is separate. A missing or invalid balance must not look like headroom. */
-export function remainingRuns(windows: readonly { readonly balance: ReturnType<typeof quotaBalance> }[]) {
-  let remaining: number | undefined;
-  for (const { balance } of windows) {
-    if (!balance) return undefined;
-    remaining = Math.min(remaining ?? balance.remaining, balance.remaining);
-  }
-  return remaining;
+/** A time is a server estimate for the full rolling window, never a local
+ * calculation from the history. Do not display malformed or partial values. */
+export function rollingSlotTime(value: unknown): number | undefined {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\.000Z$/u.test(value)) return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === value ? ms : undefined;
 }
 
 export interface AppUsageGroup {

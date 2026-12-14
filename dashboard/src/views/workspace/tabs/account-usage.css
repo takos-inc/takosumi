@@ -136,7 +136,6 @@
 }
 .usage-track.usage-full > span { background: var(--tg-warn); }
 .usage-breakdown { font-size: var(--tg-fs-sm); font-weight: 600; }
-.usage-limits .usage-limit-notice { color: var(--tg-fg); }
 .usage-name-pending {
   display: inline-block;
   width: min(6em, 100%);
@@ -151,6 +150,38 @@
   flex-wrap: wrap;
   gap: 0 var(--tg-s-2);
 }
+.usage-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2);
+  margin-top: var(--tg-s-3);
+}
+.usage-limit-notice {
+  flex: 1 1 11rem;
+  display: grid;
+  min-width: 0;
+  gap: var(--tg-s-1);
+}
+.usage-limit-notice .usage-note { color: var(--tg-fg); text-wrap: balance; }
+.usage-slot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--tg-s-2);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+}
+.usage-slot time { color: var(--tg-fg); font-weight: 600; }
+.usage-check .tg-btn {
+  min-height: 44px;
+  max-width: 100%;
+  min-width: min(100%, 6.4em);
+  padding: var(--tg-s-2);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-shadow: none;
+}
+.usage-check .tg-btn[aria-busy="true"] { cursor: wait; }
 .usage-name-retry .acct-quota-compact-link {
   min-height: 44px;
   padding: 0;
@@ -233,6 +264,7 @@
   background: var(--tg-bg-elev);
   box-shadow: 0 1px 3px rgb(0 0 0 / 9%);
 }
+.usage-limits:focus-visible,
 .usage-explain:focus-visible,
 .usage-event:focus-visible,
 .usage-end:focus-visible,

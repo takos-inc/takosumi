@@ -11,7 +11,7 @@
  */
 import "../../../styles/wave-b.css";
 import "./account-usage.css";
-import { groupLoadedUsage, quotaBalance, remainingRuns, usageEstimate } from "./usage-summary.ts";
+import { groupLoadedUsage, rollingSlotTime, usageEstimate } from "./usage-summary.ts";
 import {
   createMemo,
   createResource,
@@ -77,6 +77,8 @@ import { friendlyError } from "../../../lib/error-copy.ts";
 import CommercialBillingPanel from "../../../components/billing/CommercialBillingPanel.tsx";
 import RelativeTime from "../../account/components/RelativeTime.tsx";
 import {
+  quotaBalance,
+  remainingRuns,
   runQuotaDisplayRows,
   runQuotaDurationLabel,
   type RunQuotaDisplayRow,
@@ -96,6 +98,36 @@ function temporaryReadFailure(error: unknown) {
       error.status === 408 || error.status === 429 || error.status >= 500));
 }
 
+// The clock can retire a hint, but it cannot grant a run or trigger an API
+// request. A thirty-day window can outlast a single browser timeout.
+function SlotEstimate(props: { readonly at: number }) {
+  const [elapsed, setElapsed] = createSignal(props.at <= Date.now());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const check = () => {
+    clearTimeout(timer);
+    const left = props.at - Date.now();
+    setElapsed(left <= 0);
+    if (left > 0) timer = setTimeout(check, Math.min(left, 2_147_483_647));
+  };
+  onMount(() => {
+    check();
+    document.addEventListener("visibilitychange", check);
+    onCleanup(() => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+    });
+  });
+  const iso = new Date(props.at).toISOString();
+  return (
+    <span class="usage-slot" role="status">
+      <Show when={!elapsed()} fallback={t("billing.quota.checkNow")}>
+        {t("billing.quota.estimatedSlot")}{" "}
+        <time datetime={iso}>{formatDateTime(iso)}</time>
+      </Show>
+    </span>
+  );
+}
+
 export default function BillingTab(props: { readonly workspaceId?: string; readonly actionTarget?: HTMLElement }) {
   const [billing, { refetch }] = createResource(
     () => props.workspaceId ?? null,
@@ -106,7 +138,10 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   const [usageRows, setUsageRows] = createSignal<readonly UsageEvent[]>([]);
   const [usageCursor, setUsageCursor] = createSignal<string | undefined>();
   const [runQuota, setRunQuota] = createSignal<RunQuotaUsageSummary | undefined>();
-  const [usageLoading, setUsageLoading] = createSignal(false);
+  type UsageRead = "history" | "more" | "quota";
+  const [usageRead, setUsageRead] = createSignal<UsageRead>();
+  const usageLoading = () => usageRead() !== undefined;
+  const [quotaFailed, setQuotaFailed] = createSignal(false);
   const [usageLoaded, setUsageLoaded] = createSignal(false);
   const [usageError, setUsageError] = createSignal<string | undefined>();
   const [usageUnsupported, setUsageUnsupported] = createSignal(false);
@@ -187,28 +222,35 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   const workspaceId = props.workspaceId;
   const isCurrent = () => !workspaceReadOwner.signal.aborted && sessionIsCurrent() && props.workspaceId === workspaceId;
 
+  const temporaryDetailFailure = (error: unknown) => temporaryReadFailure(error) || error instanceof TypeError ||
+    (error instanceof SharedAuthSessionPreflightError && error.status === 503);
   const nameScope = {
     isCurrent,
     signal: workspaceReadOwner.signal,
-    temporary: (error: unknown) => temporaryReadFailure(error) || error instanceof TypeError ||
-      (error instanceof SharedAuthSessionPreflightError && error.status === 503),
+    temporary: temporaryDetailFailure,
   };
 
-  const loadUsage = async (append: boolean) => {
+  const loadUsage = async (read: UsageRead) => {
     if (usageLoading() || !isCurrent()) return;
-    setUsageLoading(true);
+    const append = read === "more";
+    setUsageRead(read);
+    setQuotaFailed(false);
     setUsageError(undefined);
     setUsageUnsupported(false);
     try {
       const options = {
         signal: workspaceReadOwner.signal,
-        limit: USAGE_PAGE_SIZE,
+        limit: read === "quota" ? 1 : USAGE_PAGE_SIZE,
         ...(append && usageCursor() ? { cursor: usageCursor() } : {}),
       };
       const page = props.workspaceId
         ? await listWorkspaceUsagePage(props.workspaceId, options)
         : await listPersonalUsagePage(undefined, options);
       if (!isCurrent()) return;
+      if (read === "quota") {
+        setRunQuota(page.runQuota);
+        return;
+      }
       setMoreFailed(false);
       // Names can arrive independently. Only look up apps present in the
       // authorized history, without holding up amounts or the quota readout.
@@ -224,6 +266,10 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       setUsageLoaded(true);
     } catch (error) {
       if (!isCurrent()) return;
+      if (read === "quota" && temporaryDetailFailure(error)) {
+        setQuotaFailed(true);
+        return;
+      }
       // A temporary failure on page N need not discard pages 1..N-1.
       // A refused read still takes the normal failure path.
       if (append && temporaryReadFailure(error)) {
@@ -239,11 +285,33 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       else setUsageError(friendlyError(error, t).message);
     } finally {
       if (isCurrent()) {
-        setUsageLoading(false);
+        setUsageRead(undefined);
         setHistorySettled(true);
       }
     }
   };
+
+  // Refresh just the count the user asked about. A successful read must
+  // not collapse an open app, reset a history cursor or replace its rows.
+  async function refreshQuota(button: HTMLButtonElement) {
+    if (workspaceId || usageLoading() || !isCurrent()) return;
+    const section = button.closest<HTMLElement>(".usage-limits");
+    let restore = document.activeElement === button;
+    const stop = onListInteraction(event => {
+      // Pressing the same busy button again does not move the user away.
+      if (event.target === button && (event.type === "pointerdown" ||
+        (event instanceof KeyboardEvent && (event.key === "Enter" || event.key === " ")))) return;
+      restore = false;
+    });
+    try {
+      await loadUsage("quota");
+    } finally {
+      stop();
+    }
+    if (!restore || !isCurrent() || document.hidden || button.isConnected || document.activeElement !== document.body) return;
+    const target = section?.isConnected ? section : document.querySelector<HTMLElement>(".acct-account h1");
+    if (target) restoreListFocus(target);
+  }
 
   async function retryNames(button: HTMLButtonElement) {
     if (!isCurrent() || !appNames.retryable() || appNames.loading()) return;
@@ -272,7 +340,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
     let interrupted = false;
     const stop = onListInteraction(() => { interrupted = true; });
     try {
-      await loadUsage(true);
+      await loadUsage("more");
     } finally {
       stop();
     }
@@ -398,7 +466,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
     );
   }
   // Start the history now. Optional live summaries can follow independently.
-  onMount(() => void loadUsage(false));
+  onMount(() => void loadUsage("history"));
   onMount(() => void loadProviderRows());
 
   const amount = (event: UsageEvent) =>
@@ -415,6 +483,8 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   const atCapacity = () => capacities().some(row =>
     row.key === "active" && row.limit > 0 && row.used >= row.limit);
   const exhausted = createMemo(() => windows().filter(row => row.balance?.remaining === 0));
+  const slotTime = () => !props.workspaceId && !atCapacity() && remaining() === 0 &&
+    exhausted().every(row => row.used === row.limit) ? rollingSlotTime(runQuota()?.rollingSlotEstimateAt) : undefined;
   const capacities = createMemo(() => quotaRows().filter(row => !isWindow(row)));
   const ratio = (row: RunQuotaDisplayRow) => t(row.ratioKey, {
     used: formatBillingNumber(row.used),
@@ -669,14 +739,14 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       </For>
 
       <Show when={quotaRows().length > 0 || durationLabel()}>
-        <section class="usage-limits" data-testid="run-quota-summary" aria-labelledby="usage-limits-title">
+        <section class="usage-limits" data-testid="run-quota-summary" tabindex="-1" aria-labelledby="usage-limits-title">
           <div class="usage-limit-header">
             <div class="usage-headroom">
               <h2 class="acct-list-title" id="usage-limits-title">
                 {t(windows().length ? "billing.quota.runLimits" : "billing.quota.limits")}
               </h2>
               <Show when={remaining() !== undefined}>
-                <strong class="usage-remaining">{t("billing.quota.remainingRuns", {
+                <strong class="usage-remaining" aria-live="polite" aria-atomic="true">{t("billing.quota.remainingRuns", {
                   count: formatBillingNumber(remaining()!),
                 })}</strong>
               </Show>
@@ -688,13 +758,31 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
               </button>
             </Show>
           </div>
-          <Show when={exhausted().length > 0}>
-            <p class="usage-note usage-limit-notice">
-              <Show when={exhausted().length === 1}>
-                {t("billing.quota.exhausted", { period: t(exhausted()[0]!.labelKey) })}{" "}
+          <Show when={exhausted().length > 0 || atCapacity()}>
+            <div class="usage-check">
+              <div class="usage-limit-notice">
+                <Show when={exhausted().length === 1}>
+                  <p class="usage-note">{t("billing.quota.exhausted", { period: t(exhausted()[0]!.labelKey) })}</p>
+                </Show>
+                <Show when={exhausted().length > 0 && windows().length > 1 && !slotTime()}>
+                  <p class="usage-note">{t("billing.quota.bothWindows")}</p>
+                </Show>
+                <Show when={atCapacity()}>
+                  <p class="usage-note">{t("billing.quota.atCapacity")}</p>
+                </Show>
+                <Show when={slotTime()} keyed>{at => <SlotEstimate at={at} />}</Show>
+              </div>
+              <Show when={!props.workspaceId}>
+                <button type="button" class="tg-btn tg-btn-secondary"
+                  aria-busy={usageRead() === "quota"} aria-disabled={usageLoading()}
+                  onClick={event => void refreshQuota(event.currentTarget)}>
+                  {t(usageRead() === "quota" ? "billing.quota.checking" : "billing.quota.refresh")}
+                </button>
               </Show>
-              <Show when={windows().length > 1}>{t("billing.quota.bothWindows")}</Show>
-            </p>
+            </div>
+            <Show when={quotaFailed()}>
+              <p role="alert" class="usage-note">{t("billing.quota.refreshFailed")}</p>
+            </Show>
           </Show>
           <p class="usage-note" id={limitNote} hidden={!explainLimits()}>
             <Show when={windows().length > 1 && remaining() !== undefined}>
@@ -721,9 +809,6 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                 </div>
               )}</For>
             </div>
-          </Show>
-          <Show when={atCapacity()}>
-            <p class="usage-note usage-limit-notice">{t("billing.quota.atCapacity")}</p>
           </Show>
           <Show when={capacities().length}>
             <dl class="usage-capacities">
@@ -772,7 +857,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                     size="sm"
                     type="button"
                     busy={usageLoading()}
-                    onClick={() => void loadUsage(false)}
+                    onClick={() => void loadUsage("history")}
                   >
                     {t("common.retry")}
                   </Button>
@@ -838,10 +923,10 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                   type="button"
                   class="tg-btn tg-btn-secondary"
                   aria-disabled={usageLoading()}
-                  aria-busy={usageLoading()}
+                  aria-busy={usageRead() === "more"}
                   onClick={event => void loadMore(event.currentTarget, event.detail === 0)}
                 >
-                  {usageLoading() ? t("common.loading") : moreFailed() ? t("common.retry") : t("billing.usage.more")}
+                  {usageRead() === "more" ? t("common.loading") : moreFailed() ? t("common.retry") : t("billing.usage.more")}
                 </button>
               </Show>
               <Show when={reachedEnd()}>

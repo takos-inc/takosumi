@@ -1085,6 +1085,110 @@ export function registerNavigationAccountCases(mode: string): void {
       expect(errors).toEqual([]);
     });
 
+    test("personal usage checks a full run window without losing open history or paging", async ({ page }) => {
+      const start = Date.parse("2026-12-14T08:58:30.000Z");
+      await page.clock.install({ time: start });
+      await page.clock.pauseAt(start + 30_000);
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 375, height: 812 });
+      const fixture = await accountFixture(page);
+      const [first] = portableUsageResponse().usageEvents;
+      const release = Promise.withResolvers<void>();
+      const reads: string[] = [];
+      const refreshed = Promise.withResolvers<void>();
+      const estimate = "2026-12-14T09:00:00.000Z";
+      const full = { usedToday: 3, maxPerDay: 12, usedMonth: 20, maxPerMonth: 20, active: 0, rollingSlotEstimateAt: estimate };
+      await page.route(url => url.pathname === "/api/v1/usage", async route => {
+        const params = new URL(route.request().url()).searchParams;
+        reads.push(params.get("cursor") ?? params.get("limit") ?? "none");
+        if (params.get("limit") === "1") {
+          if (reads.length === 2) {
+            await release.promise;
+            return route.fulfill({ status: 503, json: { error: "unavailable" } });
+          }
+          await refreshed.promise;
+          return route.fulfill({ json: {
+            usageEvents: [{ ...first, quantity: 99999 }], runQuota: { ...full, usedMonth: 19 },
+          } });
+        }
+        if (params.has("cursor")) return route.fulfill({ json: { usageEvents: [{ ...first, id: "second" }] } });
+        return route.fulfill({ json: { usageEvents: [first], runQuota: full, nextCursor: "page-two" } });
+      });
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const limits = page.getByTestId("run-quota-summary");
+      const time = limits.locator("time");
+      const action = limits.getByRole("button", { name: "残りを確認" });
+      await expect(time).toHaveAttribute("datetime", estimate);
+      await expect(time).toHaveText(await page.evaluate(iso => new Intl.DateTimeFormat("ja-JP", {
+        dateStyle: "medium", timeStyle: "short",
+      }).format(Date.parse(iso)), estimate));
+      await page.getByRole("button", { name: "アプリ別" }).click();
+      const group = page.locator(".usage-app").first();
+      await group.click();
+      await expect(group).toHaveAttribute("aria-expanded", "true");
+      await page.clock.fastForward(61_000);
+      await expect(time).toHaveCount(0);
+      await expect(limits).toContainText("目安の時刻を過ぎました");
+      expect(reads).toEqual(["25"]);
+      try {
+        await action.press("Enter");
+        const busy = limits.locator('[aria-busy="true"]');
+        await expect(busy).toBeFocused();
+        await busy.press("Enter");
+        await expect.poll(() => reads).toEqual(["25", "1"]);
+      } finally {
+        release.resolve();
+      }
+      await expect(limits.getByRole("alert")).toContainText("前回の値");
+      await expect(group).toHaveAttribute("aria-expanded", "true");
+      try {
+        await action.press("Enter");
+        const busy = limits.locator('[aria-busy="true"]');
+        await expect(busy).toBeFocused();
+        await busy.press("Enter");
+        await expect.poll(() => reads).toEqual(["25", "1", "1"]);
+      } finally {
+        refreshed.resolve();
+      }
+      await expect(limits).toContainText("残り 1 回");
+      await expect(limits).toBeFocused();
+      await expect(action).toHaveCount(0);
+      await expect(group).toHaveAttribute("aria-expanded", "true");
+      await expect(page.locator(".usage-event")).toHaveCount(1);
+      await expect(page.locator(".usage-event")).not.toContainText("99,999");
+      await page.getByRole("button", { name: "さらに読み込む" }).click();
+      await expect(page.locator(".usage-event")).toHaveCount(2);
+      expect(reads).toEqual(["25", "1", "1", "page-two"]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("a denied quota check clears personal history and never estimates an over-limit window", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const fixture = await accountFixture(page);
+      let reads = 0;
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        if (++reads > 1) return route.fulfill({ status: 403, json: { error: "permission_denied" } });
+        return route.fulfill({ json: {
+          ...portableUsageResponse(),
+          runQuota: {
+            active: 0, usedToday: 13, maxPerDay: 12, usedMonth: 15,
+            rollingSlotEstimateAt: "2027-01-01T00:00:00.000Z",
+          },
+        } });
+      });
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const limits = page.getByTestId("run-quota-summary");
+      await expect(limits).toBeVisible();
+      await expect(limits.locator("time")).toHaveCount(0);
+      await expect(page.locator(".usage-event").first()).toBeVisible();
+      await limits.getByRole("button", { name: "Check remaining runs" }).click();
+      await expect(limits).toHaveCount(0);
+      await expect(page.locator(".usage-event")).toHaveCount(0);
+      await expect(page.locator(".acct-usage-history").getByRole("button", { name: "Retry" })).toBeVisible();
+      expect(reads).toBe(2);
+      expect(fixture.mutations).toEqual([]);
+    });
+
     test("usage shows remaining runs and groups only loaded records without a new request", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
       await page.setViewportSize({ width: 375, height: 776 });
@@ -1112,7 +1216,7 @@ export function registerNavigationAccountCases(mode: string): void {
       await page.goto("/account/usage");
       const summary = page.getByTestId("run-quota-summary");
       await expect(summary.locator(".usage-remaining")).toHaveText("残り 0 回");
-      await expect(summary).toContainText("過去30日間の上限に達しました");
+      await expect(summary).toContainText("過去30日間の上限です。");
       await expect(summary.locator('[data-quota-metric="today"]')).toContainText("3 / 12 回 使用");
       await expect(summary.locator('[data-quota-metric="month"]')).toContainText("21 / 20 回 使用");
       await expect(summary.locator('[data-quota-metric="maxDuration"]')).toContainText("1 分 30 秒");

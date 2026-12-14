@@ -5,8 +5,8 @@ import { localizedServiceNames } from "../../../../../../dashboard/src/lib/servi
 import type { UsageEvent } from "../../../../../../dashboard/src/lib/control-api.ts";
 import { formatBillingNumber } from "../../../../../../dashboard/src/lib/billing-format.ts";
 import { setLocale, locale } from "../../../../../../dashboard/src/i18n/index.ts";
-import { runQuotaDurationLabel } from "../../../../../../dashboard/src/views/account/lib/run-quota.ts";
-import { groupLoadedUsage, quotaBalance, remainingRuns, usageEstimate } from "../../../../../../dashboard/src/views/workspace/tabs/usage-summary.ts";
+import { quotaBalance, remainingRuns, runQuotaDurationLabel } from "../../../../../../dashboard/src/views/account/lib/run-quota.ts";
+import { groupLoadedUsage, rollingSlotTime, usageEstimate } from "../../../../../../dashboard/src/views/workspace/tabs/usage-summary.ts";
 import { en } from "../../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../../dashboard/src/i18n/ja.ts";
 
@@ -47,12 +47,12 @@ test("BillingTab shows usage directly, as cards, with paging", () => {
   // This section exists to show use: it reads on open instead of hiding the
   // list behind a disclosure.
   expect(source).toContain("USAGE_PAGE_SIZE = 25");
-  expect(source).toContain("onMount(() => void loadUsage(false))");
+  expect(source).toContain('onMount(() => void loadUsage("history"))');
   expect(source).not.toContain("<details");
   expect(source).not.toContain("<DataTable");
   expect(source).toContain('class="acct-row tg-card"');
   expect(source).toContain("usageCursor");
-  expect(source).toContain("loadUsage(true)");
+  expect(source).toContain('loadUsage("more")');
   // Usage rows name the app, falling back for removed apps.
   expect(source).toContain("createServiceNames(() => props.workspaceId, locale)");
   expect(source).toContain('t("billing.usage.removedApp")');
@@ -112,6 +112,14 @@ test("run headroom is bounded by the tightest rolling window and needs valid lim
   expect(remainingRuns([period(12, 12), period(11, 140)])).toBe(0);
   expect(remainingRuns([period(0, 0), period(11, 140)])).toBeUndefined();
   expect(remainingRuns([period(0, 12), period(1.5, 140)])).toBeUndefined();
+});
+
+test("the usage page accepts only complete minute estimates from the server", () => {
+  const iso = "2026-12-20T16:11:00.000Z";
+  expect(rollingSlotTime(iso)).toBe(Date.parse(iso));
+  for (const raw of [undefined, null, 0, "", "12:30", "2026-02-31T16:11:00.000Z", "2026-12-20T16:11:55.000Z"]) {
+    expect(rollingSlotTime(raw)).toBeUndefined();
+  }
 });
 
 test("a small nonzero quantity is never displayed as zero", () => {

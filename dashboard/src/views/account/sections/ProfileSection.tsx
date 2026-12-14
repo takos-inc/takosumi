@@ -35,6 +35,7 @@ import DeferredSettings from "../../../components/DeferredSettings.tsx";
 import { routeModule } from "../../../lib/route-module.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
 import {
+  compactRunQuotaDisplayRows,
   runQuotaDisplayRows,
   runQuotaDurationLabel,
 } from "../lib/run-quota.ts";
@@ -132,11 +133,7 @@ export default function ProfileSection(props: {
     }
   });
   const quotaRows = () => runQuotaDisplayRows(readyOrUndefined(accountQuota));
-  const compactQuotaRows = () => {
-    const rows = quotaRows();
-    const preferred = rows.filter((row) => row.key === "today" || row.key === "apps");
-    return preferred.length > 0 ? preferred : rows.slice(0, 2);
-  };
+  const compactQuotaRows = () => compactRunQuotaDisplayRows(quotaRows());
   const quotaDurationLabel = () =>
     runQuotaDurationLabel(readyOrUndefined(accountQuota));
   const profile = () => {

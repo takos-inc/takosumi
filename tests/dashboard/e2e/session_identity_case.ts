@@ -256,6 +256,41 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
       });
     }
 
+    test("Account compact quota shows the exhausted month window and full active limit", async ({ page }) => {
+      const headers = { "x-takosumi-shared-auth-read": "1" };
+      const writes: string[] = [];
+      let quotaReads = 0;
+      page.on("request", request => {
+        if (request.method() !== "GET") writes.push(new URL(request.url()).pathname);
+      });
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.route("**/auth/oidc/session", route => route.fulfill({ json: { authenticated: true } }));
+      await page.route("**/api/v1/dashboard/bootstrap?**", route => route.fulfill({
+        headers, json: { session: { subject: "account-quota-summary" }, notifications: [] },
+      }));
+      await page.route("**/api/v1/account/session/me?include=profile", route => route.fulfill({
+        headers, json: { subject: "account-quota-summary", displayName: "Guest" },
+      }));
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        quotaReads++;
+        return route.fulfill({ headers, json: { usageEvents: [], runQuota: {
+          active: 2, maxConcurrent: 2,
+          usedToday: 3, maxPerDay: 12,
+          usedMonth: 140, maxPerMonth: 140,
+          resources: { capsules: 3, maxCapsules: 5 },
+        } } });
+      });
+
+      await page.goto("/account", { waitUntil: "domcontentloaded" });
+      const quota = page.getByTestId("account-run-quota-summary");
+      await expect(quota.locator('[data-quota-metric="month"]')).toContainText("140 / 140");
+      await expect(quota.locator('[data-quota-metric="active"]')).toContainText("2 / 2");
+      await expect(quota.locator('[data-quota-metric="today"]')).toHaveCount(0);
+      await expect(quota.locator('[data-quota-metric="apps"]')).toHaveCount(0);
+      expect(quotaReads).toBe(1);
+      expect(writes).toEqual([]);
+    });
+
     test("usage reuses the current check for the connection list only and refreshes on retry", async ({ page }) => {
       const marker = "x-takosumi-shared-auth-read";
       const headers = { [marker]: "1" };

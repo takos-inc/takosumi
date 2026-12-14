@@ -1,5 +1,5 @@
 /** User input while data is arriving wins over restoring a previous selection. */
-export function onListInteraction(cancel: () => void): () => void {
+export function onListInteraction(cancel: (event: Event) => void): () => void {
   const controller = new AbortController();
   for (const event of ["keydown", "pointerdown", "wheel", "touchstart"]) {
     window.addEventListener(event, cancel, { passive: true, capture: true, signal: controller.signal });
