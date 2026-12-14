@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { localizedServiceNames } from "../../../../../../dashboard/src/lib/service-names.ts";
 import type { UsageEvent } from "../../../../../../dashboard/src/lib/control-api.ts";
 import { setLocale, locale } from "../../../../../../dashboard/src/i18n/index.ts";
 import { runQuotaDurationLabel } from "../../../../../../dashboard/src/views/account/lib/run-quota.ts";
@@ -143,4 +144,32 @@ test("application groups keep events, separate units and never turn quantities i
     .toEqual({ micros: 12_001, priced: 2 });
   expect(usageEstimate([{ ...zero, usdMicros: -1 }])).toBeUndefined();
   expect(usageEstimate([{ ...zero, usdMicros: Number.MAX_SAFE_INTEGER }, { ...zero, usdMicros: 1 }])).toBeUndefined();
+});
+
+test("two installations with the same title stay recognizable without exposing generated identifiers", () => {
+  const title = { ja: "朝のノート", en: "Notes" };
+  const first = { id: "cap_first", name: "personal", displayName: title };
+  const second = { id: "cap_second", name: "team", displayName: { ...title, en: "Team notes" } };
+  const labels = localizedServiceNames([first, second], "ja");
+  expect(labels.get(first.id)).toBe("朝のノート · personal");
+  expect(labels.get(second.id)).toBe("朝のノート · team");
+  expect(localizedServiceNames([first, second], "en").get(second.id)).toBe("Team notes");
+  const auto = [
+    { ...first, name: "app-abcddcba-1122-4abc-8abc-1234ccddffee" },
+    { ...second, name: "app-abcddeed-1122-8abc-8abc-1234ccddffee" },
+  ];
+  const names = localizedServiceNames(auto, "ja");
+  expect(names.get(first.id)).toBe("朝のノート (1)");
+  expect(names.get(second.id)).toBe("朝のノート (2)");
+  expect(localizedServiceNames([...auto].reverse(), "ja")).toEqual(names);
+  expect(localizedServiceNames([
+    { id: first.id, displayName: title }, { id: second.id, displayName: title },
+  ], "ja")).toEqual(names);
+  expect(localizedServiceNames([{ id: "cap_removed", name: "cap_removed" }], "ja").size).toBe(0);
+  const fallback = localizedServiceNames([
+    { ...first, displayName: first.id },
+    { ...second, displayName: { ja: auto[1]!.name } },
+  ], "ja");
+  expect(fallback.get(first.id)).toBe("personal");
+  expect(fallback.get(second.id)).toBe("team");
 });

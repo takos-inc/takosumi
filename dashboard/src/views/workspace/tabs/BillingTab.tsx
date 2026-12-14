@@ -63,7 +63,7 @@ import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-
 import { currentSessionCheck, readSession } from "../../account/lib/session.ts";
 import { listWorkspacesCached } from "../../../lib/workspace-list.ts";
 import { createServiceNames } from "../../../lib/service-names.ts";
-import { intlLocale, locale, type MessageKey, t } from "../../../i18n/index.ts";
+import { formatDateTime, intlLocale, locale, type MessageKey, t } from "../../../i18n/index.ts";
 import {
   Button,
   Card,
@@ -300,7 +300,13 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
 
   const quotaRows = createMemo(() => runQuotaDisplayRows(runQuota(), "usage"));
   const isWindow = (row: RunQuotaDisplayRow) => row.key === "today" || row.key === "month";
-  const windows = createMemo(() => quotaRows().filter(isWindow));
+  const windows = createMemo(() => quotaRows().filter(isWindow).map(row => ({
+    ...row, balance: quotaBalance(row.used, row.limit),
+  })));
+  // A positive remainder in one window can look like permission to run
+  // even after the other limit has been reached.
+  const mixedAvailability = () => windows().some(row => row.balance?.remaining === 0) &&
+    windows().some(row => (row.balance?.remaining ?? 0) > 0);
   const capacities = createMemo(() => quotaRows().filter(row => !isWindow(row)));
   const ratio = (row: RunQuotaDisplayRow) => t(row.ratioKey, {
     used: formatBillingNumber(row.used),
@@ -327,8 +333,11 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
             <div class="usage-event-summary">
               <strong>{list.insideApp ? usageKindLabel(event.kind) : appLabel(event.capsuleId)}</strong>
               <div class="usage-event-meta">
-                <Show when={!list.insideApp}><span>{usageKindLabel(event.kind)}</span></Show>
-                <RelativeTime iso={event.createdAt} />
+                <Show when={list.insideApp} fallback={
+                  <><span>{usageKindLabel(event.kind)}</span><RelativeTime iso={event.createdAt} /></>
+                }>
+                  <time datetime={event.createdAt}>{formatDateTime(event.createdAt)}</time>
+                </Show>
               </div>
             </div>
             <div class="acct-row-amount">
@@ -523,13 +532,14 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
               </button>
             </Show>
           </div>
-          <p class="usage-note" id={limitNote} hidden={!explainLimits() || !windows().length}>
-            {t("billing.quota.explanation")}
+          <p class="usage-note" hidden={!windows().length || (!mixedAvailability() && !explainLimits())}>
+            <Show when={windows().length > 1}>{t("billing.quota.bothWindows")}{" "}</Show>
+            <span id={limitNote} hidden={!explainLimits()}>{t("billing.quota.explanation")}</span>
           </p>
           <Show when={windows().length}>
             <div class="usage-windows">
               <For each={windows()}>{(row) => {
-                const balance = quotaBalance(row.used, row.limit);
+                const { balance } = row;
                 return (
                   <div class="usage-window" data-quota-metric={row.key}>
                     <span class="usage-period">{t(row.labelKey)}</span>

@@ -1061,12 +1061,16 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(summary.locator('[data-quota-metric="today"]')).toContainText("残り 9 回");
       await expect(summary.locator('[data-quota-metric="month"]')).toContainText("残り 0 回");
       await expect(summary.locator('[data-quota-metric="maxDuration"]')).toContainText("1 分 30 秒");
+      const bothLimits = summary.getByText(/両方の枠に空き/);
+      await expect(bothLimits).toBeVisible();
       const help = summary.getByRole("button", { name: "数え方" });
       await help.press("Enter");
       await expect(help).toHaveAttribute("aria-expanded", "true");
       await expect(summary.getByText(/集計期間/)).toBeVisible();
       await help.press("Space");
       await expect(help).toHaveAttribute("aria-expanded", "false");
+      await expect(bothLimits).toBeVisible();
+      await expect(summary.getByText(/集計期間/)).toBeHidden();
       const history = page.getByRole("region", { name: "利用履歴" });
       await expect(history.locator(".acct-row-amount")).toHaveCount(3);
       await expect(history.getByText("未計算", { exact: true })).toHaveCount(1);
@@ -1092,6 +1096,48 @@ export function registerNavigationAccountCases(mode: string): void {
       await history.getByRole("button", { name: "時系列" }).click();
       await expect(history.locator(".acct-row-amount")).toHaveCount(4);
       expect(cursors).toEqual([null, "more"]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("matching app titles stay distinct and show local record times inside a group", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 375, height: 812 });
+      const fixture = await accountFixture(page);
+      const [minutes, action] = portableUsageResponse().usageEvents;
+      const firstApp = minutes!.capsuleId;
+      const otherApp = "cap_other_notes";
+      const recorded = "2026-10-15T12:34:00.000Z";
+      await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
+        apps: [firstApp, otherApp].map((capsuleId, i) => ({
+          capsuleId, name: i ? "team" : "personal", displayName: { en: "Notes", ja: "ノート" },
+          role: "owner", state: "installed",
+        })),
+      } }));
+      let reads = 0;
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        reads++;
+        return route.fulfill({ json: { usageEvents: [
+          { ...minutes, createdAt: recorded }, { ...action, capsuleId: otherApp },
+        ] } });
+      });
+      await page.goto("/account/usage");
+      const history = page.getByRole("region", { name: "Usage history" });
+      await expect(history.getByText("Notes · personal")).toBeVisible();
+      await expect(history.getByText("Notes · team")).toBeVisible();
+      await history.getByRole("button", { name: "By app", exact: true }).click();
+      const personal = history.getByRole("button", { name: /Notes · personal/ });
+      const team = history.getByRole("button", { name: /Notes · team/ });
+      await personal.press("Space");
+      await expect(personal).toHaveAttribute("aria-expanded", "true");
+      await expect(team).toHaveAttribute("aria-expanded", "false");
+      const local = await page.evaluate(iso => new Intl.DateTimeFormat("en-US", {
+        dateStyle: "medium", timeStyle: "short",
+      }).format(Date.parse(iso)), recorded);
+      await expect(history.locator("time")).toHaveText(local);
+      await expect(history.locator("time")).toHaveAttribute("datetime", recorded);
+      await expect(history.locator(".acct-row-amount")).toHaveCount(1);
+      await expect(history).not.toContainText(firstApp);
+      expect(reads).toBe(1);
       expect(fixture.mutations).toEqual([]);
     });
 
