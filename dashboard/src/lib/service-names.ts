@@ -1,15 +1,7 @@
-/**
- * Service id → current name for the selected Workspace, for screens whose
- * records carry only the opaque Capsule id (history, hosted resources,
- * Interface recovery). Deleted services are included because those records
- * outlive them. A failed read yields an empty map: callers fall back to the
- * unnamed wording or the id, never to an error.
- */
-import { type Accessor, createMemo, createResource } from "solid-js";
-import { listAccessibleApps } from "./control-api.ts";
+import { batch, createMemo, createSignal } from "solid-js";
+import { listAccessibleAppsPage } from "./control-api.ts";
 import { listCapsulesCached } from "./capsule-list.ts";
 import { readableAppTitle } from "./workspace-labels.ts";
-import { readyOrUndefined } from "./resource-read.ts";
 
 interface NamedService {
   readonly id: string;
@@ -47,22 +39,92 @@ export function localizedServiceNames(services: readonly NamedService[], lang: "
   return names;
 }
 
+// Match the bounded account page traversal used by listAccessibleApps.
+const MAX_NAME_PAGES = 100;
+
+type NameRead = {
+  readonly signal: AbortSignal;
+  readonly isCurrent: () => boolean;
+  readonly temporary: (error: unknown) => boolean;
+};
+
+/**
+ * Use account pages only to label the history already on screen. Retain the
+ * next cursor for Load more, never turn this partial list into app inventory.
+ */
 export function createServiceNames(
   workspaceId: () => string | null | undefined,
-  displayLocale?: () => "ja" | "en",
-): Accessor<ReadonlyMap<string, string>> & { readonly loading: Accessor<boolean> } {
-  const [services] = createResource(
-    () => ({ workspaceId: workspaceId() || undefined }),
-    async (key) => {
-      const apps = await listAccessibleApps();
-      if (apps !== undefined) return apps.map((app) => ({ id: app.capsuleId, name: app.name, displayName: app.displayName }));
-      return key.workspaceId ? await listCapsulesCached(key.workspaceId, { includeDestroyed: true }) : [];
-    },
-  );
-  const names = createMemo(() => {
-    const rows = readyOrUndefined(services) ?? [];
-    const lang = displayLocale?.();
-    return lang ? localizedServiceNames(rows, lang) : new Map(rows.map(row => [row.id, row.name]));
-  });
-  return Object.assign(names, { loading: () => services.loading });
+  displayLocale: () => "ja" | "en",
+) {
+  const [rows, setRows] = createSignal<readonly NamedService[]>([]);
+  const [phase, setPhase] = createSignal<"idle" | "loading" | "failed" | "retrying" | "done">("idle");
+  const names = createMemo(() => localizedServiceNames(rows(), displayLocale()));
+  const indexed = new Map<string, NamedService>();
+  const wanted = new Set<string>();
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  let generation = 0;
+  const loading = () => phase() === "loading" || phase() === "retrying";
+  const retryable = () => phase() === "failed" || phase() === "retrying";
+  const publish = () => setRows(Array.from(wanted).flatMap(id => indexed.get(id) ?? []));
+  const missing = () => Array.from(wanted).some(id => !indexed.has(id));
+
+  function clear() {
+    generation++;
+    cursor = undefined;
+    indexed.clear();
+    wanted.clear();
+    cursors.clear();
+    batch(() => { setRows([]); setPhase("idle"); });
+  }
+
+  async function include(ids: readonly string[], scope: NameRead, retry = false) {
+    if (scope.signal.aborted || !scope.isCurrent()) return;
+    const key = { workspaceId: workspaceId() || undefined };
+    const readGeneration = generation;
+    const current = () => generation === readGeneration && !scope.signal.aborted &&
+      scope.isCurrent() && key.workspaceId === (workspaceId() || undefined);
+    const size = wanted.size;
+    for (const id of ids) if (id) wanted.add(id);
+    if (wanted.size !== size) publish();
+    if (loading() || phase() === "done" || (retryable() && !retry) || !missing()) return;
+    setPhase(retry ? "retrying" : "loading");
+    try {
+      while (current() && missing()) {
+        // A different screen may have populated the shared list before
+        // access changed. Keep each page and explicit retry in this view.
+        const page = await listAccessibleAppsPage(cursor, scope.signal, "", { isCurrent: current });
+        if (!current()) return;
+        if (!page) {
+          // Only an absent account route can fall back to the legacy list.
+          const legacy = key.workspaceId
+            ? await listCapsulesCached(key.workspaceId, { includeDestroyed: true })
+            : [];
+          if (!current()) return;
+          for (const { id, name, displayName } of legacy) indexed.set(id, { id, name, displayName });
+          batch(() => { publish(); setPhase("done"); });
+          return;
+        }
+
+        for (const { capsuleId: id, name, displayName } of page.apps) indexed.set(id, { id, name, displayName });
+        cursor = page.nextCursor;
+        publish();
+        if (!cursor || cursors.has(cursor) || cursors.size + 1 >= MAX_NAME_PAGES) {
+          setPhase("done");
+          return;
+        }
+        cursors.add(cursor);
+      }
+      if (current()) setPhase("idle");
+    } catch (error) {
+      if (!current()) return;
+      if (scope.temporary(error)) {
+        // Leave known rows visible. Retry resumes the same unread cursor.
+        setPhase("failed");
+      } else {
+        batch(() => { clear(); setPhase("done"); });
+      }
+    }
+  }
+  return { names, include, clear, loading, retryable };
 }

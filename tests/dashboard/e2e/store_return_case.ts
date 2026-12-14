@@ -824,6 +824,82 @@ export function registerStoreReturnCases(mode: string): void {
       expect(writes).toEqual([]);
     });
 
+    test("a legacy saved review ignores another Plan then follows its own Apply without a revisit", async ({ page }) => {
+      const start = Date.now();
+      await page.clock.install({ time: start - 60_000 });
+      await page.clock.pauseAt(start);
+      const id = "gip_0000000000000078";
+      const otherId = "gip_0000000000000079";
+      const otherKey = "takosumi.installActivity.v1." + createHash("sha256").update(JSON.stringify([
+        "sub_other_actor", "sub_other_actor", "ws_alpha",
+      ])).digest("hex");
+      await page.addInitScript(({ key, id, otherKey, otherId }) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
+        localStorage.setItem(otherKey, JSON.stringify([{ attemptId: otherId, at: Date.now() - 1_000 }]));
+      }, { key: portableActivityKey(), id, otherKey, otherId });
+      let phase: "foreign_workspace" | "separate_review" | "own_apply" = "foreign_workspace";
+      const planReads: string[] = [];
+      const runReads: string[] = [];
+      const writes: string[] = [];
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (path.startsWith("/api/v1/") && request.method() !== "GET") writes.push(`${request.method()} ${path}`);
+      });
+      await page.route("**/api/v1/apps**", route => route.fulfill({ json: { projection: "home", apps: [] } }));
+      await page.route("**/api/v1/install-plans/*", route => {
+        const attemptId = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        planReads.push(attemptId);
+        if (attemptId !== id) return route.fulfill({ status: 404, json: { error: "not_found" } });
+        const { backgroundInstall: _unused, ...legacy } = installStatus(id, "Notes", "preparing");
+        return route.fulfill({ json: legacy });
+      });
+      await page.route("**/api/v1/capsules/cap_notes/app", route => {
+        const own = phase === "own_apply";
+        const latest = { id: own ? "apply_notes" : "plan_other", type: own ? "apply" : "plan",
+          status: own ? "running" : "succeeded", createdAt: new Date().toISOString() };
+        return route.fulfill({ json: { app: {
+          kind: "takosumi.capsule-app@v1", capsuleId: "cap_notes", workspaceId: "ws_alpha",
+          viewerRole: "owner", applied: false, name: "Notes", state: "installing", primaryAction: "none",
+          problems: [], version: {}, uninstall: {}, screens: [], latestRun: latest,
+          progress: own ? { run: latest } : { review: { runId: "plan_other", runType: "plan" } },
+        } } });
+      });
+      await page.route("**/api/v1/runs/*", route => {
+        const runId = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        runReads.push(runId);
+        return route.fulfill({ json: { run: {
+          id: runId, capsuleId: "cap_notes",
+          workspaceId: phase === "foreign_workspace" ? "ws_other" : "ws_alpha",
+          type: runId === "apply_notes" ? "apply" : "plan",
+          status: runId === "apply_notes" ? "running" : "succeeded",
+          ...(runId === "apply_notes" ? { planRunId: "plan_notes" } : {}),
+        } } });
+      });
+
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect.poll(() => runReads.length).toBe(1);
+      await expect(page.getByTestId("home-install-activity")).toHaveCount(0);
+      expect(runReads).toEqual(["plan_other"]);
+      expect(planReads).toEqual([id]);
+
+      phase = "separate_review";
+      await page.clock.fastForward(8_100);
+      await expect.poll(() => runReads.length).toBe(2);
+      await expect(page.getByTestId("home-install-activity")).toHaveCount(0);
+      expect(runReads).toEqual(["plan_other", "plan_other"]);
+
+      phase = "own_apply";
+      await page.clock.fastForward(8_100);
+      const receipt = page.getByTestId("home-install-activity").getByRole("link");
+      await expect(receipt).toHaveAccessibleName("Notes · Installing");
+      await expect(receipt).toHaveAttribute("href", "/new?installPlan=" + id);
+      expect(runReads).toEqual(["plan_other", "plan_other", "apply_notes"]);
+      expect(planReads).toEqual([id, id, id]);
+      expect(writes).toEqual([]);
+    });
+
     test("a first install stays searchable by its displayed name and never exposes other drafts", async ({ page }) => {
       const id = "gip_000000000000000e";
       await page.addInitScript(({ key, id }) => {

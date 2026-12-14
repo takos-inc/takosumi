@@ -214,10 +214,18 @@ export function followInstallActivity(
           }
           const latest = app.progress.run ?? app.latestRun;
           if (latest?.id && latest.id !== plan.planRunId) {
-            const apply = await getRunWithOptions(latest.id, { signal: controller.signal, isCurrent: isAttemptCurrent });
-            if (!isAttemptCurrent() || apply.id !== latest.id || apply.capsuleId !== plan.capsuleId ||
-              apply.workspaceId !== plan.workspaceId || apply.type !== "apply" ||
-              apply.planRunId !== plan.planRunId) return;
+            const run = await getRunWithOptions(latest.id, { signal: controller.signal, isCurrent: isAttemptCurrent });
+            if (!isAttemptCurrent() || run.id !== latest.id || run.capsuleId !== plan.capsuleId ||
+              run.workspaceId !== plan.workspaceId) return;
+            // A different, confirmed review is a successful read, not an
+            // outage. It cannot stand in for this attempt. Keep the original
+            // receipt intact and let the existing app offer Install another.
+            if (run.type === "plan" && run.status === "succeeded" &&
+              app.progress.review?.runId === run.id && app.progress.review.runType === "plan") {
+              resolved.delete(attemptId);
+              return "separate-review";
+            }
+            if (run.type !== "apply" || run.planRunId !== plan.planRunId) return;
             if (app.state === "installing") verifiedStage = "installing";
           }
         } else if (plan.phase === "awaiting_input" &&
@@ -274,10 +282,11 @@ export function followInstallActivity(
         done.add(id);
         publish();
       };
+      let separateReview = false;
       const finishRead = () => {
         // This includes a failed namespace read before the attempt GET.
         // A verified empty result and a temporary outage must stay distinct.
-        if (!done.has(id) && !resolved.has(id)) unresolved.add(id);
+        if (!separateReview && !done.has(id) && !resolved.has(id)) unresolved.add(id);
         else unresolved.delete(id);
         setUnavailable(unresolved.size > 0);
         settleInitial();
@@ -292,12 +301,14 @@ export function followInstallActivity(
         }
         reading = true;
         try {
-          await refresh(id);
+          // A later read may still confirm the original operation. Keep its
+          // normal bounded observation, even after seeing a separate review.
+          separateReview = await refresh(id) === "separate-review";
         } finally {
           reading = false;
           if (current()) batch(() => {
             const stage = resolved.get(id)?.stage;
-            if (stage || done.has(id)) schedule.running = stage === "preparing" || stage === "installing";
+            if (stage || done.has(id) || separateReview) schedule.running = stage === "preparing" || stage === "installing";
             const remaining = expiresAt - Date.now();
             if (remaining <= 0) expire();
             else if (!document.hidden && !done.has(id) && (schedule.polls < FAST_REFRESHES || schedule.running)) {

@@ -1279,6 +1279,8 @@ export const en: Record<keyof typeof ja, string> = {
   "billing.usage.quantityLine": "{quantity} (unit unknown)",
   "billing.usage.amountUnknown": "Not priced",
   "billing.usage.removedApp": "App name unavailable",
+  "billing.usage.namesUnavailable": "Some app names are unavailable.",
+  "billing.usage.retryNames": "Retry app names",
   "billing.usage.appPending": "Loading app name",
   "billing.usage.pricedSubset": "{records} of {total} loaded are priced",
   "billing.usage.allPriced": "All {records} loaded",

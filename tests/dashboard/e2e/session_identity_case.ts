@@ -305,14 +305,17 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
       await expect(retry).toBeVisible();
       await expect(section.getByText("Usage sample")).toHaveCount(0);
       expect(usageReads).toEqual([false]);
-      expect(probes.filter(search => !search)).toHaveLength(1);
+      expect(probes.filter(search => !search)).toHaveLength(0);
+      // With an empty history only the small route probes are needed.
+      expect(probes.length).toBeGreaterThan(0);
+      expect(probes.every(search => new URLSearchParams(search).get("limit") === "1")).toBe(true);
       const beforeRetry = reads.length;
       await retry.click();
       await expect(section).toContainText("7 runs remaining");
       expect(reads.length).toBeGreaterThan(beforeRetry);
       expect(lists).toEqual([true, false]);
       expect(usageReads).toEqual([false, false]);
-      expect(probes.filter(search => !search)).toHaveLength(1);
+      expect(probes.filter(search => !search)).toHaveLength(0);
       expect(writes).toEqual([]);
     });
 

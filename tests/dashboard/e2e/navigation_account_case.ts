@@ -1174,6 +1174,181 @@ export function registerNavigationAccountCases(mode: string): void {
       }
     });
 
+    test("empty usage history does not read app-name pages", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const fixture = await accountFixture(page);
+      const appReads: (string | null)[] = [];
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.has("projection")) return route.fallback();
+        appReads.push(url.searchParams.get("cursor"));
+        return route.fulfill({ json: { apps: [], nextCursor: "names-two" } });
+      });
+      await page.route(url => url.pathname === "/api/v1/usage", route => route.fulfill({
+        json: { ...portableUsageResponse(), usageEvents: [] },
+      }));
+
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const history = page.locator(".acct-usage-history");
+      await expect(history.locator(".acct-row-amount")).toHaveCount(0);
+      await expect(history).toContainText("まだ利用履歴はありません。");
+      expect(appReads).toEqual([]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("usage reads only app-name pages needed by loaded records and retries the failed page", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const fixture = await accountFixture(page);
+      const appReads: (string | null)[] = [];
+      const usageCursors: (string | null)[] = [];
+      const [firstEvent, secondEvent] = portableUsageResponse().usageEvents;
+      const firstId = firstEvent!.capsuleId;
+      const secondId = "cap_usage_name_page_two";
+
+      await page.route(url => url.pathname === "/api/v1/apps", async route => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.has("projection")) return route.fallback();
+        const cursor = url.searchParams.get("cursor");
+        appReads.push(cursor);
+        if (cursor === "names-two") {
+          if (appReads.filter(value => value === "names-two").length === 1) {
+            return route.fulfill({ status: 503, json: { error: "temporary_names_failure" } });
+          }
+          return route.fulfill({ json: { apps: [
+            { capsuleId: secondId, role: "owner", name: "internal-two", displayName: { ja: "会議メモ", en: "Meetings" }, state: "installed" },
+          ] } });
+        }
+        return route.fulfill({ json: {
+          apps: [
+            { capsuleId: firstId, role: "owner", name: "internal-one", displayName: { ja: "朝のノート", en: "Notes" }, state: "installed" },
+          ],
+          nextCursor: "names-two",
+        } });
+      });
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        const cursor = new URL(route.request().url()).searchParams.get("cursor");
+        usageCursors.push(cursor);
+        if (cursor === "history-two") {
+          return route.fulfill({ json: { usageEvents: [{ ...secondEvent!, id: "history-second", capsuleId: secondId }] } });
+        }
+        return route.fulfill({ json: {
+          ...portableUsageResponse(),
+          usageEvents: [{ ...firstEvent!, id: "history-first", capsuleId: firstId }],
+          nextCursor: "history-two",
+        } });
+      });
+
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const history = page.locator(".acct-usage-history");
+      await expect(history.locator(".acct-row-amount")).toHaveCount(1);
+      await expect(history).toContainText("朝のノート");
+      await expect.poll(() => appReads).toEqual([null]);
+      await history.getByRole("button", { name: "アプリ別" }).click();
+      await expect(history.getByRole("button", { name: /朝のノート/u })).toBeVisible();
+      await history.getByRole("button", { name: "時系列" }).click();
+      expect(appReads).toEqual([null]);
+      await history.getByRole("button", { name: "アプリ別" }).click();
+      const firstGroup = history.getByRole("button", { name: /朝のノート/u });
+      await firstGroup.press("Enter");
+      await expect(firstGroup).toHaveAttribute("aria-expanded", "true");
+
+      await history.getByRole("button", { name: "さらに読み込む" }).click();
+      // The second app is collapsed. Only the open group's event is rendered.
+      await expect(history.locator(".usage-app")).toHaveCount(2);
+      await expect(history.locator(".acct-row-amount")).toHaveCount(1);
+      await expect(history.getByRole("button", { name: /アプリ名不明/u })).toBeVisible();
+      await expect(history.getByRole("button", { name: "アプリ名を再取得", exact: true })).toBeVisible();
+      await expect(history).toContainText("朝のノート");
+      await expect(firstGroup).toHaveAttribute("aria-expanded", "true");
+      expect(appReads).toEqual([null, "names-two"]);
+      expect(usageCursors).toEqual([null, "history-two"]);
+
+      await history.getByRole("button", { name: "アプリ名を再取得", exact: true }).press("Enter");
+      await expect(history.getByRole("button", { name: /会議メモ/u })).toBeFocused();
+      await expect(history).toContainText("会議メモ");
+      await expect(history).toContainText("朝のノート");
+      await expect(firstGroup).toHaveAttribute("aria-expanded", "true");
+      expect(appReads).toEqual([null, "names-two", "names-two"]);
+      expect(usageCursors).toEqual([null, "history-two"]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("usage discards resolved app names after a later names page is forbidden", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const fixture = await accountFixture(page);
+      const appReads: (string | null)[] = [];
+      const usageCursors: (string | null)[] = [];
+      const [firstEvent, secondEvent] = portableUsageResponse().usageEvents;
+      const firstId = firstEvent!.capsuleId;
+      const secondId = "cap_usage_forbidden_name_page";
+
+      await page.route(url => url.pathname === "/api/v1/apps", async route => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.has("projection")) return route.fallback();
+        const cursor = url.searchParams.get("cursor");
+        appReads.push(cursor);
+        if (cursor === "names-two") {
+          return route.fulfill({ status: 403, json: { error: "names_forbidden" } });
+        }
+        return route.fulfill({ json: {
+          apps: [
+            { capsuleId: firstId, role: "owner", name: "internal-one", displayName: { ja: "朝のノート", en: "Notes" }, state: "installed" },
+          ],
+          nextCursor: "names-two",
+        } });
+      });
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        const cursor = new URL(route.request().url()).searchParams.get("cursor");
+        usageCursors.push(cursor);
+        return route.fulfill({ json: cursor === "history-two"
+          ? { usageEvents: [{ ...secondEvent!, id: "history-second", capsuleId: secondId }] }
+          : {
+              ...portableUsageResponse(),
+              usageEvents: [{ ...firstEvent!, id: "history-first", capsuleId: firstId }],
+              nextCursor: "history-two",
+            } });
+      });
+
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const history = page.locator(".acct-usage-history");
+      await expect(history).toContainText("朝のノート");
+      await history.getByRole("button", { name: "さらに読み込む" }).click();
+      await expect(history.locator(".acct-row-amount")).toHaveCount(2);
+      await expect(history).toContainText("アプリ名不明");
+      await expect(history).not.toContainText("朝のノート");
+      await expect(history.getByRole("button", { name: "アプリ名を再取得", exact: true })).toHaveCount(0);
+      expect(appReads).toEqual([null, "names-two"]);
+      expect(usageCursors).toEqual([null, "history-two"]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("returning to usage rechecks app names instead of trusting another visit", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const fixture = await accountFixture(page);
+      const first = portableUsageResponse().usageEvents[0]!;
+      let nameReads = 0;
+      let visible = true;
+      await page.route(url => url.pathname === "/api/v1/apps" && !url.searchParams.has("projection"), route => {
+        nameReads++;
+        if (!visible) return route.fulfill({ status: 403, json: { error: "forbidden" } });
+        return route.fulfill({ json: { apps: [{
+          capsuleId: first.capsuleId, role: "owner", name: "reading",
+          displayName: { ja: "週末の読書", en: "Weekend reading" }, state: "installed",
+        }] } });
+      });
+      await page.goto("/account/usage");
+      const history = page.locator(".acct-usage-history");
+      await expect(history).toContainText("週末の読書");
+      await page.locator(".tg-settings-back").click();
+      visible = false;
+      await page.locator('[data-account-section="usage"]').click();
+      await expect(history).toContainText("アプリ名不明");
+      await expect(history).not.toContainText("週末の読書");
+      await expect(history.getByRole("button", { name: "アプリ名を再取得" })).toHaveCount(0);
+      expect(nameReads).toBe(2);
+      expect(fixture.mutations).toEqual([]);
+    });
+
     test("matching app titles stay distinct and show local record times inside a group", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       await page.setViewportSize({ width: 375, height: 812 });

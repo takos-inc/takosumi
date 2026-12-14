@@ -1268,6 +1268,8 @@ export const ja = {
   "billing.usage.quantityLine": "{quantity}（単位不明）",
   "billing.usage.amountUnknown": "未計算",
   "billing.usage.removedApp": "アプリ名不明",
+  "billing.usage.namesUnavailable": "一部の名前を表示できません。",
+  "billing.usage.retryNames": "アプリ名を再取得",
   "billing.usage.appPending": "アプリ名を確認中",
   "billing.usage.pricedSubset": "読み込んだ{total}のうち{records}件分",
   "billing.usage.allPriced": "読み込んだ{records}分",

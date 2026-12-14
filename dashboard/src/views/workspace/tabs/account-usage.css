@@ -144,6 +144,25 @@
   background: var(--tg-bg-hi);
   border-radius: var(--tg-r-sm);
 }
+.usage-name-retry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 var(--tg-s-2);
+}
+.usage-name-retry .acct-quota-compact-link {
+  min-height: 44px;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--tg-fs-sm);
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+.usage-name-retry .acct-quota-compact-link[aria-disabled="true"] { cursor: wait; }
 .usage-recap {
   display: flex;
   align-items: baseline;

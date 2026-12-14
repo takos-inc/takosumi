@@ -187,6 +187,13 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   const workspaceId = props.workspaceId;
   const isCurrent = () => !workspaceReadOwner.signal.aborted && sessionIsCurrent() && props.workspaceId === workspaceId;
 
+  const nameScope = {
+    isCurrent,
+    signal: workspaceReadOwner.signal,
+    temporary: (error: unknown) => temporaryReadFailure(error) || error instanceof TypeError ||
+      (error instanceof SharedAuthSessionPreflightError && error.status === 503),
+  };
+
   const loadUsage = async (append: boolean) => {
     if (usageLoading() || !isCurrent()) return;
     setUsageLoading(true);
@@ -203,6 +210,9 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
         : await listPersonalUsagePage(undefined, options);
       if (!isCurrent()) return;
       setMoreFailed(false);
+      // Names can arrive independently. Only look up apps present in the
+      // authorized history, without holding up amounts or the quota readout.
+      void appNames.include(page.usageEvents.flatMap(event => event.capsuleId ?? []), nameScope);
       setUsageRows((rows) =>
         append ? [...rows, ...page.usageEvents] : page.usageEvents,
       );
@@ -221,6 +231,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
         return;
       }
       setMoreFailed(false);
+      appNames.clear();
       setUsageRows([]);
       setUsageCursor(undefined);
       setRunQuota(undefined);
@@ -233,6 +244,21 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       }
     }
   };
+
+  async function retryNames(button: HTMLButtonElement) {
+    if (!isCurrent() || !appNames.retryable() || appNames.loading()) return;
+    const history = button.closest(".acct-usage-history");
+    const row = history?.querySelector(".usage-name-unavailable")?.closest<HTMLElement>(".usage-event, .usage-app");
+    let restore = document.activeElement === button;
+    const stop = onListInteraction(() => { restore = false; });
+    try {
+      await appNames.include([], nameScope, true);
+    } finally {
+      stop();
+    }
+    if (restore && isCurrent() && !document.hidden && !button.isConnected &&
+      document.activeElement === document.body && row?.isConnected) restoreListFocus(row);
+  }
 
   async function loadMore(button: HTMLButtonElement, keyboard: boolean) {
     const history = button.closest(".acct-usage-history");
@@ -404,7 +430,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
     const labels = new Map<string, number>();
     if (appNames.loading()) return labels;
     for (const { capsuleId } of usageRows()) {
-      if (capsuleId && !appNames().has(capsuleId) && !labels.has(capsuleId)) {
+      if (capsuleId && !appNames.names().has(capsuleId) && !labels.has(capsuleId)) {
         labels.set(capsuleId, labels.size + 1);
       }
     }
@@ -413,15 +439,17 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   function AppTitle(props: { readonly id?: string }) {
     const name = () => {
       if (!props.id) return t("billing.usage.noApp");
-      const title = appNames().get(props.id);
+      const title = appNames.names().get(props.id);
       if (title) return title;
       const number = unknownNames().get(props.id);
       return t("billing.usage.removedApp") + (number && unknownNames().size > 1 ? " (" + number + ")" : "");
     };
     return (
-      <Show when={!props.id || !appNames.loading()} fallback={
+      <Show when={!props.id || appNames.names().has(props.id) || !appNames.loading()} fallback={
         <span class="usage-name-pending" role="img" aria-label={t("billing.usage.appPending")} />
-      }>{name()}</Show>
+      }>
+        <span classList={{ "usage-name-unavailable": !!props.id && !appNames.names().has(props.id) }}>{name()}</span>
+      </Show>
     );
   }
   const countLabel = (count: number) => count === 1
@@ -785,6 +813,20 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                   </>
                 )}</Show>
               </div>
+              <Show when={appNames.retryable()}>
+                <div class="usage-name-retry">
+                  <span role="status" class="usage-note">{t("billing.usage.namesUnavailable")}</span>
+                  <button
+                    type="button"
+                    class="acct-quota-compact-link"
+                    aria-busy={appNames.loading()}
+                    aria-disabled={appNames.loading()}
+                    onClick={event => void retryNames(event.currentTarget)}
+                  >
+                    {t(appNames.loading() ? "common.loading" : "billing.usage.retryNames")}
+                  </button>
+                </div>
+              </Show>
               <Show when={byApp()} fallback={<Events rows={usageRows()} />}>
                 <UsageByApp />
               </Show>
