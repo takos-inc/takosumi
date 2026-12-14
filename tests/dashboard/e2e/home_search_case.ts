@@ -857,6 +857,85 @@ export function registerHomeSearchCases(mode: string): void {
         expect(reads).toEqual([0, 50]);
         expect(writes).toEqual([]);
       });
+
+      for (const returnVia of ["app Home link", "browser Back"] as const) {
+        for (const changeSearch of [false, true]) test(
+          changeSearch ? `a new Home search cancels old page restoration via ${returnVia}`
+            : `searched second-page management return via ${returnVia} keeps its selection`,
+          async ({ page }) => {
+            const targetId = "cap_repository_office";
+            const rows = Array.from({ length: 100 }, (_, i) =>
+              app(i === 99 ? targetId : "entry_" + i, "App " + String(i).padStart(3, "0")));
+            const reads: string[] = [];
+            const writes: string[] = [];
+            const restoreEntered = Promise.withResolvers<void>();
+            const restoreGate = heldResponse();
+            const restoreFinished = Promise.withResolvers<void>();
+            page.on("request", request => {
+              if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+            });
+            await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", async route => {
+              const params = new URL(route.request().url()).searchParams;
+              const q = params.get("q") ?? "";
+              const cursor = params.get("cursor");
+              if (q) reads.push(q + ":" + (cursor ?? "first"));
+              if (q === "weather") return route.fulfill({ json: {
+                projection: "home", apps: [app("weather_app", "Weather app")], appliedQuery: q,
+              } });
+              const returning = q === "app" && reads.length >= 3;
+              const held = changeSearch && returning && !cursor;
+              if (held) {
+                restoreEntered.resolve();
+                await restoreGate.ready;
+              }
+              await route.fulfill({ json: {
+                projection: "home", apps: cursor ? rows.slice(50) : rows.slice(0, 50),
+                ...(!cursor ? { nextCursor: returning ? "fresh" : "next" } : {}),
+                ...(q ? { appliedQuery: q } : {}),
+              } });
+              if (held) restoreFinished.resolve();
+            });
+            try {
+              await page.setViewportSize({ width: 1440, height: 900 });
+              await page.goto("/", { waitUntil: "domcontentloaded" });
+              const grid = page.getByTestId("home-apps");
+              const search = page.getByRole("searchbox", { name: "Search your apps" });
+              await search.fill("App");
+              const tile = grid.locator('[data-capsule-id="cap_repository_office"] .av-tile');
+              // A response can arrive before the virtual grid has measured the
+              // first page. Scroll the rendered list until the tile is mounted.
+              await expect.poll(async () => {
+                await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" }));
+                return tile.count();
+              }).toBe(1);
+              await expect.poll(() => reads).toEqual(["app:first", "app:next"]);
+              await tile.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+              const top = await tile.evaluate(el => el.getBoundingClientRect().top);
+              await tile.click();
+              await expect(page.getByTestId("app-management")).toBeVisible();
+              if (returnVia === "app Home link") await page.getByTestId("app-home-back").click();
+              else await page.goBack();
+              if (changeSearch) {
+                await restoreEntered.promise;
+                await search.fill("Weather");
+                await expect(grid.locator('[data-capsule-id="weather_app"] .av-tile')).toBeVisible();
+                restoreGate.release();
+                await restoreFinished.promise;
+                await expect(search).toHaveValue("Weather");
+                await expect(tile).toHaveCount(0);
+              } else {
+                await expect(tile).toBeFocused();
+                await expect(tile).toBeInViewport({ ratio: 1 });
+                expect(Math.abs(await tile.evaluate(el => el.getBoundingClientRect().top) - top)).toBeLessThan(2);
+              }
+              expect(reads).toEqual(["app:first", "app:next", "app:first", changeSearch ? "weather:first" : "app:fresh"]);
+              expect(writes).toEqual([]);
+            } finally {
+              restoreGate.release();
+            }
+          },
+        );
+      }
     });
 
     test("Home sends the strict projection selector for browse and applied-query search", async ({ page }) => {
