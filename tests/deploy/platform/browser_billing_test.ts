@@ -1429,3 +1429,41 @@ test("Next Account GET forwards only normalized browser language while POST and 
   expect(f.seen.auth.at(-1)!.headers.has("accept-language")).toBe(false);
   expect(f.seen.dashboard.at(-1)!.request.headers.has("accept-language")).toBe(false);
 });
+
+test("Next statements are scoped GETs with a bounded period and payment offset", async () => {
+  const f = fixture();
+  const account = "/api/v1/billing/account";
+  const statement = account + "/statement";
+  const work = "?workspaceId=ws_selected";
+  const complete = work + "&startMs=1769860800000&after=20";
+  expect((await fetch(request(statement + complete), f.env)).status).toBe(503);
+  f.env.TAKOSUMI_PLATFORM_EXTENSIONS = JSON.stringify([{
+    ...f.route,
+    contributions: [{
+      id: "hosted-workspace-billing", slot: "workspace.billing", href: account,
+      label: "Usage and billing", presentation: "link",
+    }],
+  }]);
+  const value = request(statement + complete, { headers: { "accept-language": "ja-JP" } });
+  const response = await fetch(value, f.env);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  const forwarded = f.seen.dashboard.at(-1)?.request;
+  expect(forwarded?.url).toBe(value.url);
+  expect(forwarded?.headers.get("accept-language")).toBe("ja");
+  expect(f.seen.dashboard.at(-1)?.session).toEqual({ authKind: "session", subject: "tsub_canonical" });
+  for (const query of [
+    "?startMs=1&after=0", work, work + "&startMs=1", work + "&after=0",
+    work + "&startMs=1&after=01", work + "&startMs=+1&after=0",
+    work + "&startMs=8640000000000001&after=0",
+    work + "&startMs=1&after=9007199254740992",
+    complete + "&after=0", complete + "&orderId=order-1",
+    complete + "&workspaceId=ws_second", complete + "&lang=en",
+  ]) {
+    expect((await fetch(request(statement + query), f.env)).status).toBe(400);
+  }
+  expect((await fetch(request(account + complete), f.env)).status).toBe(400);
+  expect((await fetch(request(statement + complete, { method: "POST" }), f.env)).status).toBe(405);
+  expect(f.seen.dashboard).toHaveLength(1);
+  expect(f.seen.generic).toHaveLength(0);
+});

@@ -14,7 +14,8 @@ import type { PlatformExtensionRoute } from "./platform_extensions.ts";
 const basePath = "/api/v1/billing";
 const failurePhaseHeader = "x-takosumi-failure-phase";
 const accountPath = "/api/v1/billing/account";
-const readPaths = new Set([accountPath, basePath, `${basePath}/subscription`, `${basePath}/top-up`]);
+const statementPath = `${accountPath}/statement`;
+const readPaths = new Set([accountPath, statementPath, basePath, `${basePath}/subscription`, `${basePath}/top-up`]);
 const actionPaths = new Set([
   `${accountPath}/quote`, `${accountPath}/approve`, `${accountPath}/cancel`,
   basePath,
@@ -271,9 +272,21 @@ export async function handlePlatformBrowserBillingRequest(
   if (foreignOrigin || (method === "POST" && origin !== url.origin) || foreignSite) {
     return response(403, "csrf_failed");
   }
-  const allowedQuery = account
+  const statement = url.pathname === statementPath;
+  const allowedQuery = statement
+    ? ["workspaceId", "startMs", "after"]
+    : account
     ? method === "GET" ? ["workspaceId", "orderId"] : ["workspaceId"]
     : method === "GET" ? ["workspaceId", "format"] : ["workspaceId"];
+  if (statement) {
+    const period = query.get("startMs") ?? "";
+    const after = query.get("after") ?? "";
+    const decimal = /^(0|[1-9][0-9]{0,15})$/u;
+    if (!decimal.test(period) || !Number.isFinite(new Date(Number(period)).getTime()) ||
+      !decimal.test(after) || !Number.isSafeInteger(Number(after)) || url.hash) {
+      return response(400, "invalid_billing_request");
+    }
+  }
   if (account && (!exactViewWorkspace(selectedWorkspace) ||
     (query.has("orderId") && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(query.get("orderId") ?? "")))) {
     return response(400, "invalid_billing_request");

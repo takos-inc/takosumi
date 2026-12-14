@@ -506,6 +506,13 @@ presentation. The selected Workspace is added at navigation time. This
 choice does not supply payment authority or configure the Hosted operator
 binding. Without that binding the private handler stays unavailable.
 
+The same selected account route can read a statement at
+`GET /api/v1/billing/account/statement`. The only query fields are the
+selected `workspaceId`, the period start `startMs` in UTC epoch milliseconds
+and a nonnegative payment offset `after`. The Hosted receiver rechecks
+membership and the organization binding before returning that page. The
+statement path cannot submit a purchase or serve as a Dashboard entry.
+
 The official recipe requires `TAKOSUMI_SHARED_AUTH_PROFILE=shared-account` and
 `TAKOSUMI_SHARED_AUTH_ORIGIN=https://app-staging.takosumi.com` in the staging
 config. Production cannot select this third descriptor. The established two
