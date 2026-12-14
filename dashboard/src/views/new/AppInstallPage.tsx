@@ -92,6 +92,7 @@ import {
   copyGitDraft,
   installHistoryState,
   installPageIdentity,
+  relatedStoreInstalls,
   storeBase,
   storeHandoff,
   type StoreDirectInstallHandoff,
@@ -179,6 +180,7 @@ export default function AppInstallPage(props: {
   readonly installActivity: ReturnType<typeof createInstallActivityFeed>;
   readonly selection: {
     readonly pickedListing?: TcsListing;
+    readonly backToStore: (event: MouseEvent) => void;
     readonly entryProjection?: StoreInstalledProjectionHandoff;
     readonly entryDirectInstall?: StoreDirectInstallHandoff;
   };
@@ -347,8 +349,9 @@ export default function AppInstallPage(props: {
   const listingReadFailed = () => Boolean(store() && (listing.error || resolvedListing()?.detailReadFailed));
   const listingUnavailable = () => store() && listing.state === "ready" && listing.latest === null;
   const selectedGitUrl = () => fromStore() ? listed()?.source.url ?? storeGit() : storeGit();
-  const returnToGit = (event: MouseEvent) => {
-    if (fromStore() || event.defaultPrevented || event.button !== 0 || event.ctrlKey ||
+  const returnToSource = (event: MouseEvent) => {
+    if (fromStore()) return props.selection.backToStore(event);
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey ||
       event.metaKey || event.altKey || event.shiftKey) return;
     const state = copyGitDraft(location, props, selectedGitUrl());
     if (!state) return;
@@ -464,6 +467,14 @@ export default function AppInstallPage(props: {
   ));
   const submissions = createMemo(() => pendingInstallChoices(matchingSubmissions(), existingApps()));
   const submitted = () => submissions().length > 0;
+  const related = createMemo(() => {
+    const item = listed();
+    if (!fromStore() || !item || attemptId() || choosingStoreConfiguration() ||
+        candidateSourcePath() !== "." || candidateModulePath()) return [];
+    return relatedStoreInstalls(props.installActivity.activities(),
+      readyOrUndefined(installedApps)?.installedApps ?? [], { ...item.source, ref: ref().trim() });
+  });
+  const relatedIds = () => related().map(row => row.attemptId).join(",");
   // Use the same names as Home when they distinguish all installations.
   // Listings often supply one shared display name; keep the distinct app
   // names in that case, including in the accessible action labels.
@@ -651,7 +662,10 @@ export default function AppInstallPage(props: {
     !listingInDevelopment() &&
     (!choosingStoreConfiguration() || canChooseStoreConfiguration());
 
-  const install = () => {
+  const install = (separateFrom = "") => {
+    // A Store tap or an outstanding inventory refresh must not bypass a
+    // newly discovered receipt. Only the separate-app action opts into this.
+    if (separateFrom !== relatedIds()) return;
     if (!canStartInstall() || attempt.mutating() || verifyingInstalled()) return;
     if (needsFreshInstalledBeforeStart) {
       const owner = transferredProjection;
@@ -669,7 +683,7 @@ export default function AppInstallPage(props: {
         needsFreshInstalledBeforeStart = false;
         if (matches !== existingApps().map((app) => app.capsuleId).sort().join("\n")) return;
         setVerifyingInstalled(false);
-        install();
+        install(separateFrom);
       }).catch(() => {
         // The existing installed-app error and Retry keep the action blocked.
       }).finally(() => setVerifyingInstalled(false));
@@ -713,7 +727,7 @@ export default function AppInstallPage(props: {
       listingUnavailable() ||
       listingInDevelopment() ||
       sourceMismatch() ||
-      installedApps.error || submitted() || props.installActivity.unavailable(gitUrl()) ||
+      installedApps.error || submitted() || related().length || props.installActivity.unavailable(gitUrl()) ||
       (installedApps.state === "ready" && (installedApps()?.complete === false || existingApps().length > 0))
     ) {
       skipFirstDirectInstallEvent = false;
@@ -1027,7 +1041,7 @@ export default function AppInstallPage(props: {
   return (
     <div class="iv-page iv-configure-page" data-install-state={stage()}>
       <Show when={activityReturn(location)} fallback={
-        <a class="iv-back-link" href={fromStore() ? "/new" : GIT_INSTALL_ENTRY} onClick={returnToGit}>
+        <a class="iv-back-link" href={fromStore() ? "/new" : GIT_INSTALL_ENTRY} onClick={returnToSource}>
           <ArrowLeft size={18} aria-hidden="true" />{t(fromStore() ? "installStore.back" : "installStore.backToGit")}
         </a>
       }>
@@ -1085,6 +1099,34 @@ export default function AppInstallPage(props: {
               {t("installStore.retryListing")}
             </Button>
           </div>
+        </Show>
+
+        <Show when={isListingCandidate() && !sourceMismatch() && related().length}>
+          <section class="iv-activities iv-related" aria-labelledby="iv-related-title" data-testid="install-related-activity">
+            <h2 id="iv-related-title">{t("installStore.relatedInstalls")}</h2>
+            <For each={related().map(row => row.attemptId)}>{(id, index) => {
+              const row = () => related()[index()]!;
+              const label = () => {
+                const current = row();
+                const same = related().filter(item => item.label === current.label &&
+                  item.modulePath === current.modulePath && versionLabel(item.source.ref) === versionLabel(current.source.ref));
+                return same.length < 2 ? current.label
+                  : current.label + " (" + (same.findIndex(item => item.attemptId === id) + 1) + ")";
+              };
+              return (
+                <A class="iv-activity" href={row().href} state={{ activityOrigin: "store" }}>
+                  <span class="iv-activity-name">
+                    <strong>{label()}</strong>
+                    <span><bdi>{row().modulePath}</bdi> · <bdi>{versionLabel(row().source.ref) ?? t("installStore.defaultBranch")}</bdi></span>
+                  </span>
+                  <span class="iv-activity-status" data-stage={row().stage}>
+                    {installActivityLabel(row().stage, locale())}
+                    <ArrowRight size={16} aria-hidden="true" />
+                  </span>
+                </A>
+              );
+            }}</For>
+          </section>
         </Show>
 
         <Show when={sourceMismatch() ? undefined : completed()} fallback={
@@ -1160,7 +1202,7 @@ export default function AppInstallPage(props: {
                   }}
                 >
                   <Show
-                    when={existingApps().length > 0}
+                    when={existingApps().length > 0 || related().length > 0}
                     fallback={
                       <div class="iv-decision">
                         <div class="iv-action-row">
@@ -1181,16 +1223,22 @@ export default function AppInstallPage(props: {
                       </div>
                     }
                   >
-                    <ExistingInstances />
+                    <Show when={existingApps().length}><ExistingInstances /></Show>
                     <div class="iv-install-another">
                       <Button
-                        type="submit"
+                        type={related().length ? "button" : "submit"}
                         variant="ghost"
                         size="sm"
                         busy={attempt.mutating() === "start"}
                         disabled={!canStartInstall() || verifyingInstalled()}
+                        onClick={event => {
+                          if (!related().length) return;
+                          event.preventDefault();
+                          install(relatedIds());
+                        }}
                       >
-                        {handoff() ? t("installStore.createNewAnother") : t("installStore.prepareAnother")}
+                        {related().length ? t("installStore.installSeparate")
+                          : handoff() ? t("installStore.createNewAnother") : t("installStore.prepareAnother")}
                       </Button>
                       <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
                     </div>

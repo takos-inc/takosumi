@@ -573,7 +573,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       }
     });
 
-    test("previous versions load on demand and the saved rollback repeats its exact target", async ({ page }) => {
+    test("previous versions load on demand, stay loaded when reopened and keep the rollback target", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const contextPath = `/api/v1/capsules/${CAPSULE_ID}`;
       const oldRef = "v1.2.3";
@@ -650,10 +650,17 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(section.getByTestId("app-current-version")).toContainText(currentRef);
       await expect(section.getByText("Applied", { exact: true })).toBeVisible();
       expect([stateReads, historyReads, sourcePages.length]).toEqual([0, 0, 0]);
-      await section.locator("summary").filter({ hasText: "Go back to a previous version" }).click();
+      const previousVersions = section.locator("summary").filter({ hasText: "Go back to a previous version" });
+      await previousVersions.click();
       const earlier = section.getByTestId("app-previous-versions");
       await expect(earlier).toContainText(oldRef);
       await expect(earlier.getByRole("listitem")).toHaveCount(1);
+      expect([stateReads, historyReads, sourcePages]).toEqual([1, 1, [null]]);
+      await previousVersions.click();
+      await expect(earlier).toBeHidden();
+      await previousVersions.click();
+      await expect(earlier).toBeVisible();
+      await expect(earlier).toContainText(oldRef);
       expect([stateReads, historyReads, sourcePages]).toEqual([1, 1, [null]]);
       await earlier.getByRole("button", { name: "Go back to this version", exact: true }).click();
       const verifyReview = async () => {

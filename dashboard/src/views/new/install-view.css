@@ -547,6 +547,9 @@
   font-weight: 650;
 }
 .iv-activities { min-width: 0; }
+.iv-related h2 { margin: 0 0 var(--tg-s-1); color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); font-weight: 550; }
+.iv-activity-name { display: grid; min-width: 0; gap: var(--tg-s-1); }
+.iv-activity-name > span { color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); overflow-wrap: anywhere; }
 .iv-activity-check {
   display: flex;
   align-items: center;

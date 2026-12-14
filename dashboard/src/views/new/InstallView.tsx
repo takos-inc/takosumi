@@ -32,7 +32,7 @@ import { currentSessionCheck } from "../account/lib/session.ts";
 import AppFace from "../../components/AppFace.tsx";
 import { appMonogramTone } from "../../lib/app-face.ts";
 import { Button, FormField, Input } from "../../components/ui/index.ts";
-import { StoreBrowser, type StoreCatalogCache } from "../store/StoreBrowser.tsx";
+import { markStoreEntry, StoreBrowser, type StoreCatalogCache } from "../store/StoreBrowser.tsx";
 import { buildNewQuery } from "../store/store-link.ts";
 import { ensurePageMessages, locale, setDocumentTitle, t } from "../../i18n/index.ts";
 import { GIT_INSTALL_ENTRY, hasInstallPrefillParams, isSafeHttpsGitUrl, parseInstallPrefill } from "../../lib/install-link.ts";
@@ -51,6 +51,7 @@ import {
   gitDraftOrigin,
   gitDraftScope,
   installPageIdentity,
+  relatedStoreInstalls,
   storeBase,
   storeHandoff,
   type StoreDirectInstallHandoff,
@@ -85,11 +86,15 @@ export default function InstallView() {
 }
 
 /** The selected listing stays recognizable and Back works during the download. */
-function PendingStoreApp(props: { readonly listing: TcsListing; readonly installing: boolean }) {
+function PendingStoreApp(props: {
+  readonly listing: TcsListing;
+  readonly installing: boolean;
+  readonly backToStore: (event: MouseEvent) => void;
+}) {
   const name = () => props.listing.name[locale()]?.trim() || props.listing.suggestedName || t("app.pageTitle");
   return (
     <div class="iv-page iv-configure-page" data-testid="pending-store-app">
-      <a class="iv-back-link" href="/new">
+      <a class="iv-back-link" href="/new" onClick={props.backToStore}>
         <ArrowLeft size={18} aria-hidden="true" />{t("installStore.back")}
       </a>
       <div class="iv-app-surface">
@@ -113,6 +118,11 @@ function PendingStoreApp(props: { readonly listing: TcsListing; readonly install
   );
 }
 
+function ordinaryClick(event: MouseEvent) {
+  return !event.defaultPrevented && event.button === 0 && !event.ctrlKey && !event.metaKey &&
+    !event.altKey && !event.shiftKey;
+}
+
 function storeEntryKey(state: unknown) {
   return state && typeof state === "object" && "takosumiStoreEntry" in state &&
     typeof state.takosumiStoreEntry === "string" ? state.takosumiStoreEntry : undefined;
@@ -134,6 +144,39 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
     browse: filters && { search: filters.search, store: filters.store, sort: filters.sort },
   };
   if (browse) browse.memory.catalogue = catalogCache;
+  const navigate = useNavigate();
+  // Only a child pushed here, from the plain catalogue in this document,
+  // can pop back to it. The configuration and attempt can change in that
+  // same entry via replace. A bookmark or reload keeps the normal /new link.
+  let visit: { key: string; route: string; isCurrent: () => boolean } | undefined;
+  const openChild = (target: string, directInstall = false) => {
+    const key = !directInstall && catalogCache.historyEntryKey;
+    visit = undefined;
+    if (!key) {
+      navigate(target);
+      return;
+    }
+    if (location.pathname + location.search + location.hash === "/new" &&
+      storeEntryKey(window.history.state) === key) {
+      const session = currentSessionCheck();
+      const workspace = currentWorkspaceId();
+      visit = { key, route: target, isCurrent: () => session() && workspace === currentWorkspaceId() };
+    }
+    navigate(target, { state: { takosumiStoreEntry: key } });
+  };
+  const createStoreBack = () => {
+    let pending = false;
+    return (event: MouseEvent) => {
+      if (!ordinaryClick(event) || !visit || !visit.isCurrent() ||
+        visit.key !== catalogCache.historyEntryKey || visit.key !== storeEntryKey(location.state) ||
+        visit.key !== storeEntryKey(window.history.state) ||
+        location.hash || visit.route !== installPageIdentity(location.pathname, location.search)) return;
+      event.preventDefault();
+      if (pending) return;
+      pending = true;
+      navigate(-1);
+    };
+  };
   // Share status reads between the Store and candidate details. An exact
   // attempt URL has its own read and must never start another attempt.
   const showActivities = createMemo(() =>
@@ -155,6 +198,7 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
     <Switch fallback={
       <StorePage
         catalogCache={catalogCache}
+        openChild={openChild}
         installActivity={installActivity}
         rejectedInstallLink={hasInstallPrefillParams(withoutInstallContext(location.search))}
         principalId={props.principalId}
@@ -173,6 +217,7 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
             // download or interrupted navigation cannot arm a later visit.
             const selection = {
               pickedListing,
+              backToStore: createStoreBack(),
               entryProjection: pendingStoreInstalledProjection,
               entryDirectInstall: pendingStoreDirectInstall,
             };
@@ -189,13 +234,13 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
             // Commit this history entry immediately. Keeping the Store in a
             // pending router transition would let a quick Back skip the list.
             return picked && location.pathname + location.search === `/new?${buildNewQuery(picked)}`
-              ? <Suspense fallback={<PendingStoreApp listing={picked} installing={installing} />}>{detail()}</Suspense>
+              ? <Suspense fallback={<PendingStoreApp listing={picked} installing={installing} backToStore={selection.backToStore} />}>{detail()}</Suspense>
               : detail();
           }}
         </Show>
       </Match>
       <Match when={`${location.pathname}${location.search}` === GIT_INSTALL_ENTRY}>
-        <GitInstallPage principalId={props.principalId} accountId={props.accountId} />
+        <GitInstallPage principalId={props.principalId} accountId={props.accountId} backToStore={createStoreBack()} />
       </Match>
     </Switch>
   );
@@ -206,6 +251,7 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
 function StorePage(props: {
   readonly rejectedInstallLink: boolean;
   readonly catalogCache: StoreCatalogCache;
+  readonly openChild: (target: string, directInstall?: boolean) => void;
   readonly installActivity: ReturnType<typeof createInstallActivityFeed>;
   readonly principalId: string;
   readonly accountId: string;
@@ -219,7 +265,6 @@ function StorePage(props: {
     props.catalogCache.entry = undefined;
     props.catalogCache.historyEntryKey = undefined;
   }
-  const navigate = useNavigate();
   onMount(() => {
     clearLegacyStoreInstallReceipts();
   });
@@ -280,21 +325,26 @@ function StorePage(props: {
       }
       : undefined;
     pickedListing = listing;
-    const key = !directInstall && props.catalogCache.historyEntryKey;
-    if (key) navigate(target, { state: { takosumiStoreEntry: key } });
-    else navigate(target);
+    props.openChild(target, directInstall);
   };
   // Selecting a listing card opens its read-only detail page.
   const choose = (listing: TcsListing) => openStoreListing(listing, false);
   // Clicking the card's primary Install button arms a 1-tap direct install.
   const checkingInstalls = (listing: TcsListing) =>
-    props.installActivity.loading(listing.source.url) || props.installActivity.unavailable(listing.source.url);
+    props.installActivity.loading(listing.source.url) || props.installActivity.unavailable(listing.source.url) ||
+    relatedStoreInstalls(props.installActivity.activities(),
+      readyOrUndefined(installedApps)?.installedApps ?? [], listing.source).length > 0;
   const installFromStore = (listing: TcsListing) => openStoreListing(listing, !checkingInstalls(listing));
   return (
     <div class="iv-page iv-browse-page">
       <header class="iv-hero iv-page-heading">
         <h1>{t("installStore.title")}</h1>
-        <a class="iv-git-link" href={GIT_INSTALL_ENTRY} title={t("installStore.gitHint")}>
+        <a class="iv-git-link" href={GIT_INSTALL_ENTRY} title={t("installStore.gitHint")} onClick={event => {
+          if (!ordinaryClick(event)) return;
+          event.preventDefault();
+          markStoreEntry(props.catalogCache);
+          props.openChild(GIT_INSTALL_ENTRY);
+        }}>
           {t("installStore.fromGit")}
           <ArrowRight size={16} aria-hidden="true" />
         </a>
@@ -329,7 +379,11 @@ function StorePage(props: {
 }
 
 // Direct Git URL install entry.
-function GitInstallPage(props: { readonly principalId: string; readonly accountId: string }) {
+function GitInstallPage(props: {
+  readonly principalId: string;
+  readonly accountId: string;
+  readonly backToStore: (event: MouseEvent) => void;
+}) {
   const navigate = useNavigate();
   const location = useLocation();
   const [gitUrl, setGitUrl] = useInstallHistoryDraft(
@@ -343,7 +397,7 @@ function GitInstallPage(props: { readonly principalId: string; readonly accountI
   });
   return (
     <div class="iv-page iv-browse-page iv-git-entry">
-      <a class="iv-back-link" href="/new">
+      <a class="iv-back-link" href="/new" onClick={props.backToStore}>
         <ArrowLeft size={18} aria-hidden="true" />{t("installStore.back")}
       </a>
       <header class="iv-hero iv-page-heading"><h1>{t("installStore.fromGit")}</h1></header>

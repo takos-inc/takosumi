@@ -10,6 +10,9 @@ import {
 } from "solid-js";
 import { type Location, useLocation } from "@solidjs/router";
 import type { GitInstallPlanResponse, InstalledAppSummary } from "takosumi-contract";
+import { installConfigSourceCoordinateMatches, isCanonicalRepositoryDirectoryPath } from "takosumi-contract";
+import type { VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
+import { pendingInstallChoices } from "../../lib/install-activity-link.ts";
 import { matchingActivityVisit, useTabBrowse, type ActivityVisit } from "../../lib/tab-browse.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { type AccessibleApp, listAccessibleApps, listHomeAppsPage, listInstalledApps } from "../../lib/control-api.ts";
@@ -20,6 +23,22 @@ import { randomUuid } from "../../lib/random-uuid.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { CHOOSE_STORE_CONFIGURATION_PARAM, withInstallAttempt } from "./install-attempt-url.ts";
+
+// A listing with no module hint may have led to a later choice in the
+// repository scan. Offer these receipts by their own id, never as an exact
+// match for the root app or a different, explicitly chosen configuration.
+export function relatedStoreInstalls(
+  rows: readonly VerifiedInstallActivity[],
+  installed: readonly InstalledAppSummary[],
+  source: { readonly url: string; readonly path?: string; readonly ref?: string },
+) {
+  if (source.path || !rows.length) return [];
+  return pendingInstallChoices(rows.filter(row =>
+    row.modulePath !== "." && isCanonicalRepositoryDirectoryPath(row.modulePath) &&
+    (!source.ref || row.source.ref === source.ref) &&
+    installConfigSourceCoordinateMatches(row.source, { url: source.url, path: "." })
+  ), installed);
+}
 
 export function storeBase(value: string | undefined): string | undefined {
   if (!value) return undefined;

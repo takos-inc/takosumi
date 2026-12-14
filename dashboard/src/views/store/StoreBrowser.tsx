@@ -259,7 +259,7 @@ export interface StoreCatalogCache {
 
 // Tie a return to its exact history entry, never to a URL that could also
 // be opened directly. Filters, listing identity and scroll stay in memory.
-function markStoreEntry(cache: StoreCatalogCache) {
+export function markStoreEntry(cache: StoreCatalogCache) {
   cache.historyEntryKey = undefined;
   try {
     const previous: unknown = window.history.state;

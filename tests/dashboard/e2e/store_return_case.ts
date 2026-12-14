@@ -50,7 +50,7 @@ function listings(server: "alpha" | "beta", count: number) {
     const serial = String(index + 1).padStart(2, "0");
     return {
       id: `fixture/app-${serial}`,
-      source: { git: `https://github.com/store-return-${server}/app-${serial}.git`, path: "." },
+      source: { git: `https://github.com/store-return-${server}/app-${serial}.git`, path: "." as string | undefined },
       kind: "worker",
       surface: "service",
       provider: "cloudflare",
@@ -1292,6 +1292,87 @@ export function registerStoreReturnCases(mode: string): void {
       }
     });
 
+    for (const entry of ["card", "bookmark"] as const) {
+      test(`a Store ${entry} with no module hint offers the ongoing configurations without starting another`, async ({ page, baseURL }) => {
+        const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+        const store = origin + "/tcs-fixture/alpha";
+        const git = "https://github.com/store-return-alpha/app-01.git";
+        const paths = ["deploy/office", entry === "card" ? "deploy/worker" : "deploy/office", "deploy/other", "deploy/foreign"];
+        const ids = paths.map((_, i) => "gip_000000000000002" + i);
+        const first = ids[0]!;
+        const writes: string[] = [];
+        const reads = new Set<string>();
+        await page.setViewportSize({ width: 320, height: 720 });
+        await storeFixture(page, origin, rows => {
+          rows.alpha[0]!.source.path = undefined;
+        });
+        await page.addInitScript(({ key, ids, store }) => {
+          localStorage.setItem("tg_lang", "en");
+          localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+          localStorage.setItem("tcs.stores", JSON.stringify([store]));
+          localStorage.setItem(key, JSON.stringify(ids.map(attemptId => ({ attemptId, at: Date.now() - 1_000 }))));
+        }, { key: portableActivityKey(), ids, store });
+        page.on("request", request => {
+          const path = new URL(request.url()).pathname;
+          if (path.startsWith("/api/v1/") && request.method() !== "GET") writes.push(path);
+        });
+        await page.route("**/api/v1/apps**", route => {
+          const installed = new URL(route.request().url()).searchParams.get("projection") === "installed";
+          return route.fulfill({ json: installed ? { projection: "installed", installedApps: [], complete: true }
+            : { projection: "home", apps: [] } });
+        });
+        await page.route(url => url.pathname.startsWith("/api/v1/install-plans/"), route => {
+          const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+          reads.add(id);
+          const index = ids.indexOf(id);
+          const status = catalogInstallStatus(id);
+          return route.fulfill({ json: { ...status, installPlan: {
+            ...status.installPlan, installModulePath: paths[index],
+            source: { ...status.installPlan.source, path: index === 2 ? "another-source" : ".",
+              ref: index === 1 ? "v1.0.0" : "v2.0.0" },
+            ...(index === 3 ? { createdBy: "other_actor" } : {}),
+            capsuleId: "cap_pending_" + index,
+          }, userAction: { ...status.userAction, capsuleId: "cap_pending_" + index } } });
+        });
+        const url = "/new?" + new URLSearchParams({ tcsBase: store, tcsListing: "fixture/app-01", git });
+        await page.goto(entry === "card" ? "/new" : url);
+        await expect.poll(() => reads.size).toBe(ids.length);
+        if (entry === "card") {
+          const card = page.locator('[data-tcs-listing-id="fixture/app-01"]');
+          const check = card.getByRole("button", { name: "Check status: Needle alpha app 01" });
+          await expect(check).toBeVisible();
+          await check.click();
+          expect(new URL(page.url()).searchParams.has("path")).toBe(false);
+        }
+        const choices = page.getByTestId("install-related-activity");
+        await expect(choices.getByRole("link")).toHaveCount(2);
+        const office = choices.getByRole("link", { name: /deploy\/office.*v2\.0\.0/u });
+        await expect(office).toHaveAttribute("href", "/new?installPlan=" + first);
+        const older = choices.getByRole("link", { name: /v1\.0\.0/u });
+        await expect(older).toContainText(paths[1]!);
+        await expect(older).toHaveAttribute("href", "/new?installPlan=" + ids[1]);
+        await expect(page.getByRole("button", { name: "Install", exact: true })).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "Install as a separate app", exact: true })).toBeEnabled();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+        if (entry === "card") {
+          await office.click();
+          await expect(page).toHaveURL("/new?installPlan=" + first);
+          await expect(page.getByTestId("background-install-progress")).toBeVisible();
+        } else {
+          await page.goto(url + "&ref=v1.0.0");
+          await expect(choices.getByRole("link")).toHaveCount(1);
+          await expect(older).toHaveAttribute("href", "/new?installPlan=" + ids[1]);
+          // Neither an explicit module nor a different version is interchangeable.
+          for (const selector of ["path=.", "path=deploy/elsewhere", "ref=other"]) {
+            await page.goto(url + "&" + selector);
+            await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+            await expect(choices).toHaveCount(0);
+          }
+        }
+        expect(writes).toEqual([]);
+      });
+    }
+
     test("only the exact remembered module is continued and completion returns to Open", async ({ page, baseURL }) => {
       const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
       // The number of automatic refreshes must not depend on host load.
@@ -1600,6 +1681,106 @@ export function registerStoreReturnCases(mode: string): void {
       expect(stored.local).not.toContain("fixture/app-48");
     });
 
+    for (const screen of ["app detail", "pending detail", "configuration", "Git entry"] as const) {
+      test(`Back to Store from ${screen} returns to the same results without a history loop`, async ({ page, baseURL }) => {
+        const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+        const fixture = await storeFixture(page, origin, rows => {
+          if (screen === "configuration") rows.alpha[47]!.source.path = "deploy/office";
+        });
+        await page.addInitScript(store => {
+          localStorage.setItem("tg_lang", "en");
+          localStorage.setItem("tcs.stores", JSON.stringify([store]));
+        }, origin + "/tcs-fixture/alpha");
+        await page.setViewportSize({ width: 375, height: 812 });
+        const writes: string[] = [];
+        page.on("request", request => {
+          const path = new URL(request.url()).pathname;
+          if (path.startsWith("/api/v1/") && request.method() !== "GET") writes.push(path);
+        });
+        const chunk = Promise.withResolvers<void>();
+        if (screen === "pending detail") {
+          await page.route("**/assets/AppInstallPage-*.js", async route => {
+            await chunk.promise;
+            await route.continue().catch(() => {});
+          });
+        }
+        const search = page.getByRole("searchbox", { name: "Search apps…" });
+        const title = page.getByRole("button", { name: "Needle alpha app 48", exact: true });
+        try {
+          await page.goto("/");
+          await page.locator('.mobile-tabs a[href="/new"]').click();
+          await search.fill("Needle");
+          await page.getByRole("button", { name: "Load more" }).click();
+          await expect(title).toBeVisible();
+          if (screen === "Git entry") {
+            await page.locator(".iv-git-link").click();
+            await page.locator('input[name="gitUrl"]').fill("https://github.com/example/notes");
+          } else {
+            await title.click();
+            await expect(page.getByTestId(screen === "pending detail" ? "pending-store-app" : "install-app-header")).toBeVisible();
+          }
+          if (screen === "configuration") {
+            await page.getByTestId("install-source-fields").locator("summary").click();
+            await page.locator("#install-source-configuration").selectOption("choose");
+            await expect(page).toHaveURL(/chooseConfiguration=1/u);
+          }
+          const depth = await page.evaluate(() => history.length);
+          const back = page.getByRole("link", { name: "Back to Store", exact: true });
+          await expect(back).toHaveAttribute("href", "/new");
+          await back.click();
+          await expect(page).toHaveURL(/\/new$/u);
+          await expect(search).toHaveValue("Needle");
+          if (screen !== "Git entry") {
+            await expect(title).toBeFocused();
+            await expect(title).toBeInViewport();
+          }
+          expect(await page.evaluate(() => history.length)).toBe(depth);
+          expect(fixture.listReads.get("alpha")).toBe(2);
+          await page.goBack();
+          await expect(page).toHaveURL("/");
+          await expect(page.getByTestId("home-apps")).toBeVisible();
+          expect(fixture.detailReads()).toBe(screen === "app detail" || screen === "configuration" ? 1 : 0);
+        } finally {
+          chunk.resolve();
+        }
+        await page.goForward();
+        await expect(page).toHaveURL(/\/new$/u);
+        await page.goForward();
+        if (screen === "Git entry") {
+          await expect(page.locator('input[name="gitUrl"]')).toHaveValue("https://github.com/example/notes");
+        } else {
+          await expect(page.getByTestId("install-app-header")).toContainText("Needle alpha app 48");
+          if (screen === "configuration") await expect(page).toHaveURL(/chooseConfiguration=1/u);
+        }
+        expect(writes).toEqual([]);
+      });
+    }
+
+    test("Back to Store on a reopened link cannot pop an unrelated page", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      await storeFixture(page, origin);
+      await page.addInitScript(store => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
+      }, origin + "/tcs-fixture/alpha");
+      await page.goto("/");
+      await page.goto("/new?entry=git");
+      await expect(page.locator('input[name="gitUrl"]')).toBeVisible();
+      await page.evaluate(() => history.replaceState({ ...history.state, takosumiStoreEntry: "another-tab" }, ""));
+      await page.reload();
+      await page.getByRole("link", { name: "Back to Store" }).click();
+      await expect(page).toHaveURL(/\/new$/u);
+      await expect(page.getByRole("searchbox", { name: "Search apps…" })).toBeVisible();
+      await page.getByRole("button", { name: "Needle alpha app 01", exact: true }).click();
+      await expect(page.getByTestId("install-app-header")).toBeVisible();
+      const bookmark = page.url();
+      await page.goto("/");
+      await page.goto(bookmark);
+      await page.getByRole("link", { name: "Back to Store" }).click();
+      await expect(page).toHaveURL(/\/new$/u);
+      await expect(page.getByRole("searchbox", { name: "Search apps…" })).toBeVisible();
+    });
+
     test("a different Store history entry cannot inherit the previous listing focus", async ({ page, baseURL }) => {
       const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
       const fixture = await storeFixture(page, origin);
@@ -1622,7 +1803,9 @@ export function registerStoreReturnCases(mode: string): void {
       await expect(page.getByRole("heading", { name: "Needle alpha app 48", exact: true })).toBeVisible();
       const originalKey = await page.evaluate(() => (history.state as Record<string, unknown>).takosumiStoreEntry);
       expect(originalKey).toEqual(expect.any(String));
-      await page.getByRole("link", { name: "Back to Store" }).click();
+      // The Store tab opens a separate visit. The detail's Back link reuses
+      // the existing catalogue entry and would not create this history.
+      await page.locator('nav:visible a[href="/new"]').click();
       await expect(page).toHaveURL(/\/new$/u);
       await search.fill("Needle alpha app 01");
       const next = page.getByRole("button", { name: "Needle alpha app 01", exact: true });

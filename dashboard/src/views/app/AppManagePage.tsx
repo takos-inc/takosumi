@@ -447,9 +447,12 @@ function AppManageContent({ page: props, reads, homeLink }: {
       {t("common.loading")}
     </p>
   );
-  const [previousVersionsOpen, setPreviousVersionsOpen] = createSignal(false);
+  const [previousVersionsVisited, setPreviousVersionsVisited] = createSignal(false);
   const [shownVersionIds, setShownVersionIds] = createSignal<readonly string[]>([]);
-  const versionHistoryNeeded = () => sectionVisited("history") || previousVersionsOpen();
+  const versionHistoryNeeded = () => sectionVisited("history") || previousVersionsVisited();
+  const onPreviousVersionsOpen = (open: boolean) => {
+    if (open) setPreviousVersionsVisited(true);
+  };
   const appPaneHref = (section?: AppPageSection) =>
     `${appPageHref(capsuleId())}${location.search}${section ? `#${APP_PAGE_SECTIONS[section]}` : ""}`;
   const openSection = (section: AppPageSection) => {
@@ -874,7 +877,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
   const snapshotQuery = createMemo(() => {
     const source = capsule()?.sourceId;
     const inHistory = activeSection() === "history";
-    if (!source || (!inHistory && !(activeSection() === "version" && previousVersionsOpen()))) return;
+    if (!source || (!inHistory && !(activeSection() === "version" && previousVersionsVisited()))) return;
     const runs = historyRuns();
     let relevantRuns: readonly Run[];
     if (inHistory) {
@@ -2918,7 +2921,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
                   stateVersions={stateVersionList()}
                   stateVersionsLoading={stateVersions.state === "unresolved" || stateVersions.loading}
                   stateVersionsFailed={Boolean(stateVersions.error)}
-                  onPreviousOpen={setPreviousVersionsOpen}
+                  onPreviousOpen={onPreviousVersionsOpen}
                   onShownVersions={setShownVersionIds}
                   onRetryStateVersions={() => {
                     if (ownsPage() && activeSection() === "version" && !stateVersions.loading) void refetchStateVersions();

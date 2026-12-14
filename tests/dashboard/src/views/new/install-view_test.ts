@@ -295,7 +295,7 @@ describe("attempt-driven install page", () => {
     expect(view).toContain("setDocumentTitle(t(\"installStore.fromGit\"))");
     expect(view).toContain("setDocumentTitle(title() || t(\"installStore.title\"))");
     const gitEntry = storeView.slice(storeView.indexOf("function GitInstallPage("));
-    expect(gitEntry).toContain('<a class="iv-back-link" href="/new">');
+    expect(gitEntry).toContain('<a class="iv-back-link" href="/new" onClick={props.backToStore}>');
     // Selecting a listing reflects it into the URL so back and share work.
     expect(view).toContain("const target = `/new?${buildNewQuery(listing)}`;");
     expect(view).toContain("navigate(target);");

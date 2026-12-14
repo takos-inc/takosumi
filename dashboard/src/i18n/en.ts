@@ -14,6 +14,7 @@ export const en: Record<keyof typeof ja, string> = {
   "installStore.installed": "Installed",
   "installStore.installedCount": "{count} installed",
   "installStore.prepare": "Install",
+  "installStore.relatedInstalls": "Installs from this repository",
   "installStore.installSeparate": "Install as a separate app",
   "installStore.prepareAnother": "Install another",
   "installStore.privateSourceOptions": "Private repository",

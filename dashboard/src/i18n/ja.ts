@@ -24,6 +24,7 @@ export const ja = {
   "installStore.installed": "インストール済み",
   "installStore.installedCount": "{count}件インストール済み",
   "installStore.prepare": "インストール",
+  "installStore.relatedInstalls": "同じ配布元のインストール",
   "installStore.installSeparate": "別のアプリとしてインストール",
   "installStore.prepareAnother": "もう1つインストール",
   "installStore.privateSourceOptions": "非公開リポジトリ",
