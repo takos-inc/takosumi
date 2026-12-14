@@ -1584,6 +1584,8 @@ export function registerNavigationAccountCases(mode: string): void {
             periodStart: "2026-12-01T12:00:00Z", periodEnd: "2026-12-31T12:00:00Z" },
           { asset: "CREDITS", limit: "150", label: "上限だけ" },
           { asset: "CREDITS", activeAllowances: 0, label: "利用枠だけ" },
+          { asset: "USD", spent: "4.999999", remaining: "0.000001", limit: "5", label: "少額の残り" },
+          { asset: "POINTS", remaining: "0.00000000000000000000000000000000000003" },
         ] },
         {},
       ];
@@ -1620,6 +1622,10 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(budgets).toContainText("上限 150 CREDITS");
       await expect(budgets).not.toContainText("残り 150");
       await expect(budgets).toContainText("利用枠 0 件");
+      await expect(budgets).toContainText("残り $0.000001 / $5.00");
+      await expect(budgets).toContainText("利用済み $4.999999");
+      await expect(budgets).toContainText("0.00000000000000000000000000000000000003 POINTS");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       await expect(budgets).toContainText("期間:");
       const empty = rows.nth(2);
       await empty.scrollIntoViewIfNeeded();
