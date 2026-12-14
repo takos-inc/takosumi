@@ -20,10 +20,13 @@ import {
   createMemo,
   createResource,
   createSignal,
+  ErrorBoundary,
   For,
+  lazy,
   Match,
   onCleanup,
   Show,
+  Suspense,
   Switch,
 } from "solid-js";
 import { useIsRouting, useLocation, useNavigate, useParams } from "@solidjs/router";
@@ -142,7 +145,7 @@ import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
 import { appPageHref } from "../../lib/app-links.ts";
 import { forgetAppHistoryReturn, historyReturnKey, readAppHistoryReturn } from "../app/app-history-return.ts";
 import { runGroupReturnHref } from "../../lib/run-group-links.ts";
-import AppPhoneSection from "../app/AppPhoneSection.tsx";
+import { routeModule } from "../../lib/route-module.ts";
 import { fetchFailedMessage } from "../../lib/error-copy.ts";
 import { observeRun } from "./run-observation.ts";
 import { createRunApplyRecovery, type ApplyAttempt } from "./run-apply-recovery.ts";
@@ -154,9 +157,10 @@ import {
 const APPLY_REQUEST_TIMEOUT_MS = 45_000;
 const REVIEW_STATE_READ_TIMEOUT_MS = 5_000;
 const RELEASE_ACTIVATION_POLL_MS = 3_000;
-/** Newest-slice size of the Workspace Run ledger fetched to decide whether a
- * succeeded review run's deploy approval was already consumed by a later
- * apply (matches the run history's first page). */
+
+// Most runs have no launcher. Fetch phone and QR support only for the
+// confirmed launch URL, independently of the Run summary and logs.
+const AppPhoneSection = lazy(routeModule(() => import("../app/AppPhoneSection.tsx")));
 
 export default function RunView() {
   return <Page>{(session) => <Inner session={session()} />}</Page>;
@@ -2209,17 +2213,6 @@ function Inner(props: { readonly session: SessionRecord }) {
                   </Show>
                 </Card>
 
-                {/* Its own card beside the summary, not nested in it. Not
-                    while an app that sent the person here takes them back. */}
-                <Show when={!appHandoff && r().status === "succeeded" && r().type === "apply" && completedRunLaunchUrl()}>
-                  {(url) => (
-                    <AppPhoneSection
-                      url={url()}
-                      appName={completedRunLaunchName() ?? appName() ?? ""}
-                    />
-                  )}
-                </Show>
-
                 {/* ===== changes (recorded counts, lists folded). Read-only
                     preparation runs (確認 / 取得) never change resources —
                     an all-zero strip there is noise, so it renders only for
@@ -2475,6 +2468,28 @@ function Inner(props: { readonly session: SessionRecord }) {
                     </details>
                   </div>
                 </details>
+
+                {/* A late QR card must not move the recorded changes or the
+                    reference disclosure while the person is reading them. */}
+                <Show when={!appHandoff && r().status === "succeeded" && r().type === "apply" && completedRunLaunchUrl()}>
+                  {(url) => (
+                    <ErrorBoundary fallback={() => {
+                      const id = capsuleId();
+                      return id ? (
+                        <a class="tg-btn tg-btn-secondary" href={appPageHref(id, "phone")} rel="external">
+                          {t("app.phone.title")}
+                        </a>
+                      ) : null;
+                    }}>
+                      <Suspense>
+                        <AppPhoneSection
+                          url={url()}
+                          appName={completedRunLaunchName() ?? appName() ?? ""}
+                        />
+                      </Suspense>
+                    </ErrorBoundary>
+                  )}
+                </Show>
               </div>
             )}
           </Match>

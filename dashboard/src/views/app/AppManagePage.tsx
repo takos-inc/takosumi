@@ -90,6 +90,8 @@ import { friendlyError } from "../../lib/error-copy.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import { refreshNotificationFeed } from "../../lib/notifications.ts";
 import { createLastGoodValue, readyOrUndefined } from "../../lib/resource-read.ts";
+import { createAppPaneLoading, type PaneLoaders } from "./app-pane-loading.tsx";
+import { routeModule } from "../../lib/route-module.ts";
 import { type AppManagementReads, type AppReadTrigger, isAppReadRefusal } from "./app-management-reads.ts";
 import {
   releaseObservedRevisionPlanAttempt,
@@ -154,28 +156,37 @@ import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-
 import RunPolicyReasons from "./RunPolicyReasons.tsx";
 import { nativeHomeShortcutHref } from "../../lib/app-launch.ts";
 
-const AppSettingsSection = lazy(() => import("./AppSettingsSection.tsx"));
+const AppSettingsSection = lazy(routeModule(() => import("./AppSettingsSection.tsx")));
 const InstallExecution = lazy(() => import("../new/InstallExecution.tsx"));
-const AppVersionSection = lazy(() => import("./AppVersionSection.tsx"));
+const AppVersionSection = lazy(routeModule(() => import("./AppVersionSection.tsx")));
 const AppReAdoptionInputs = lazy(() => import("./AppReAdoptionInputs.tsx"));
-const AppCreatedSection = lazy(() => import("./AppCreatedSection.tsx"));
-const AppHistorySection = lazy(() => import("./AppHistorySection.tsx"));
-const AppLinkedSection = lazy(() => import("./AppLinkedSection.tsx"));
-const AppPhoneSection = lazy(() => import("./AppPhoneSection.tsx"));
-const AppSharingSection = lazy(() => import("./AppSharingSection.tsx"));
+const AppCreatedSection = lazy(routeModule(() => import("./AppCreatedSection.tsx")));
+const AppHistorySection = lazy(routeModule(() => import("./AppHistorySection.tsx")));
+const AppLinkedSection = lazy(routeModule(() => import("./AppLinkedSection.tsx")));
+const AppPhoneSection = lazy(routeModule(() => import("./AppPhoneSection.tsx")));
+const AppSharingSection = lazy(routeModule(() => import("./AppSharingSection.tsx")));
 const AppUninstallFlow = lazy(() => import("./AppUninstallFlow.tsx"));
 
 // The overview needs none of these modules. Preload only the selected pane so
 // direct fragment navigation can focus its real heading after the chunk mounts.
-const appPanePreloads: Partial<Record<AppPageSection, () => Promise<unknown>>> = {
-  version: () => AppVersionSection.preload(),
-  settings: () => AppSettingsSection.preload(),
-  connections: () => AppSettingsSection.preload(),
-  created: () => AppCreatedSection.preload(),
-  history: () => AppHistorySection.preload(),
-  links: () => AppLinkedSection.preload(),
-  phone: () => AppPhoneSection.preload(),
-  sharing: () => AppSharingSection.preload(),
+const appPanePreloads: PaneLoaders = {
+  version: AppVersionSection.preload,
+  settings: AppSettingsSection.preload,
+  connections: AppSettingsSection.preload,
+  created: AppCreatedSection.preload,
+  history: AppHistorySection.preload,
+  links: AppLinkedSection.preload,
+  phone: AppPhoneSection.preload,
+  sharing: AppSharingSection.preload,
+};
+
+const paneTitles: Partial<Record<AppPageSection, MessageKey>> = {
+  version: "app.version.title",
+  history: "app.history.title",
+  sharing: "app.sharing.title",
+  links: "app.links.title",
+  phone: "app.phone.title",
+  created: "app.created.title",
 };
 
 /** Runs read per history page (the server accepts at most 100). */
@@ -404,15 +415,19 @@ function AppManageContent({ page: props, reads, homeLink }: {
   const ownsPage = () => !disposed && (props.routeIsCurrent?.() ?? true);
   const capsuleId = () => props.capsuleId;
   const activeSection = () => props.section;
+  const [hasSettingsDraft, setHasSettingsDraft] = createSignal(false);
+  const { paneLoaded, requestedSection, waitingForCode, focusPaneReady, paneStatus } = createAppPaneLoading(
+    appPanePreloads, activeSection, ownsPage, hasSettingsDraft,
+  );
   const [visited, setVisited] = createSignal<{
     readonly capsuleId: string;
     readonly sections: ReadonlySet<AppPageSection>;
   }>({ capsuleId: capsuleId(), sections: new Set() });
   const sectionVisited = (...sections: readonly AppPageSection[]) => sections.some((section) =>
-    activeSection() === section ||
+    requestedSection() === section ||
     (visited().capsuleId === capsuleId() && visited().sections.has(section))
   );
-  createEffect(on([capsuleId, activeSection], ([id, section]) => {
+  createEffect(on([capsuleId, requestedSection], ([id, section]) => {
     setVisited((previous) => {
       const seen = previous.capsuleId === id ? previous.sections : new Set<AppPageSection>();
       if (!section || seen.has(section)) return previous.capsuleId === id ? previous : { capsuleId: id, sections: seen };
@@ -432,23 +447,6 @@ function AppManageContent({ page: props, reads, homeLink }: {
       {t("common.loading")}
     </p>
   );
-  const [activePaneReady] = createResource(
-    () => {
-      const section = activeSection();
-      return section && appPanePreloads[section] ? section : null;
-    },
-    async (section) => {
-      await appPanePreloads[section]!();
-      return section;
-    },
-  );
-  const focusPaneReady = () => {
-    const section = activeSection();
-    // Settings and connections have a synchronous AppSection heading outside
-    // the lazy form, so their focus must not wait for the form chunk.
-    return !section || section === "settings" || section === "connections" ||
-      !appPanePreloads[section] || activePaneReady() === section;
-  };
   const [previousVersionsOpen, setPreviousVersionsOpen] = createSignal(false);
   const [shownVersionIds, setShownVersionIds] = createSignal<readonly string[]>([]);
   const versionHistoryNeeded = () => sectionVisited("history") || previousVersionsOpen();
@@ -550,7 +548,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
   );
   const stateVersionList = () => stateVersions.error ? [] : settledValue(stateVersions) ?? [];
   const [currentVersionFact] = createResource(
-    () => activeSection() === "version" && !versionHistoryNeeded() ? capsule()?.currentStateVersionId : undefined,
+    () => requestedSection() === "version" && !versionHistoryNeeded() ? capsule()?.currentStateVersionId : undefined,
     (id) => getStateVersion(id, { ...reads.readOptions(capsuleId(), false), cache: "no-store" }),
   );
   const currentStateVersion = createMemo(() => {
@@ -703,6 +701,28 @@ function AppManageContent({ page: props, reads, homeLink }: {
       ? JSON.stringify([props.principalId, props.accountId, workspace, currentRole])
       : undefined;
   };
+  // A touch on History can leave the pointer above a new Run link.
+  // WebKit sends mousemove there as the rows appear, which the router
+  // interprets as hover. Keep real mouse motion, keyboard and taps intact.
+  let historyTap: { x: number; y: number; time: number } | undefined;
+  const markHistoryTap = (event: PointerEvent) => {
+    historyTap = event.pointerType === "touch" && event.target instanceof Element &&
+      event.target.closest('[data-app-section-link="history"]')
+      ? { x: event.clientX, y: event.clientY, time: event.timeStamp } : undefined;
+  };
+  const skipRetargetedHover = (event: MouseEvent) => {
+    const tap = historyTap;
+    if (!tap) return;
+    if (event.buttons || event.timeStamp - tap.time > 700 ||
+      Math.abs(event.clientX - tap.x) > 1 || Math.abs(event.clientY - tap.y) > 1) {
+      historyTap = undefined;
+      return;
+    }
+    if (event.target instanceof Element && event.target.closest("[data-app-history-run]")) {
+      event.preventDefault();
+    }
+  };
+
   const openHistoryRun = (runId: string, event: MouseEvent & { currentTarget: HTMLAnchorElement }) => {
     if (!isPlainClick(event)) return;
     const first = historyFirstValue();
@@ -2550,6 +2570,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
             <div
               class="ap-page"
               data-testid="app-page"
+              on:pointerup={markHistoryTap}
+              on:mousemove={skipRetargetedHover}
               data-app-state={view().state}
               data-primary-action={view().primaryAction}
               data-app-section={activeSection() ?? "overview"}
@@ -2875,7 +2897,18 @@ function AppManageContent({ page: props, reads, homeLink }: {
                 </div>
               </Show>
               {reservedRemovalControl(submittedRemovalReceipt)}
-              <Show when={managed() && sectionVisited("version")}>
+              <Show when={waitingForCode()} keyed>
+                {(section) => (
+                  <Show when={paneTitles[section]}>
+                    {(title) => (
+                      <AppSection id={section} title={t(title())}>
+                        {paneStatus(section, sectionLoading(section))}
+                      </AppSection>
+                    )}
+                  </Show>
+                )}
+              </Show>
+              <Show when={managed() && paneLoaded("version") && sectionVisited("version")}>
                 <Suspense fallback={sectionLoading("version")}>
                 <AppVersionSection
                   version={view().version}
@@ -2922,14 +2955,18 @@ function AppManageContent({ page: props, reads, homeLink }: {
                 />
                 </Suspense>
               </Show>
-              <Show when={managed() && settingsVisited()}>
+              <Show when={managed() && (settingsVisited() || waitingForCode() === "settings" || waitingForCode() === "connections")}>
                 <AppSection
                   id={settingsPane()}
                   title={t(settingsPane() === "connections" ? "app.manage.connections" : "app.settings.title")}
                   testId="app-settings"
                 >
-                  <Suspense fallback={<p class="ap-muted" role="status">{t("common.loading")}</p>}>
+                  <Show when={paneLoaded("settings")} fallback={
+                    <Show when={waitingForCode()} keyed>{(section) => paneStatus(section, sectionLoading(section))}</Show>
+                  }>
+                    <Suspense fallback={sectionLoading(settingsPane())}>
                     <AppSettingsSection
+                      onReloadRiskChange={setHasSettingsDraft}
                       capsuleId={capsuleId()}
                       pane={settingsPane()}
                       workspaceId={inst().workspaceId}
@@ -2969,17 +3006,18 @@ function AppManageContent({ page: props, reads, homeLink }: {
                       onReview={(create) => void startReview("settings", "apply", create, { restartable: false })}
                       review={reviewPanel("settings")}
                     />
-                  </Suspense>
+                    </Suspense>
+                  </Show>
                 </AppSection>
               </Show>
-              <Show when={managed() && sectionVisited("links") &&
+              <Show when={managed() && paneLoaded("links") && sectionVisited("links") &&
                 JSON.stringify([capsuleId(), props.accountId, props.principalId])} keyed>
                 <Suspense fallback={sectionLoading("links")}>
                 <AppLinkedSection app={view()} active={activeSection() === "links"} isAppCurrent={ownsPage}
                   onChanged={async (scope) => { await refetchApp({ ...scope, cache: "no-store" }); }} />
                 </Suspense>
               </Show>
-              <Show when={managed() && resourcesVisited()}>
+              <Show when={managed() && paneLoaded("created") && resourcesVisited()}>
                 <Suspense fallback={sectionLoading("created")}>
                 <AppCreatedSection
                   inventory={inventoryValue()}
@@ -2998,7 +3036,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
 
               {/* Wherever Open is offered, the same screen can go to a phone,
                   and on a phone this is where it chooses how the screen opens. */}
-              <Show when={sectionVisited("phone") && (view().primaryAction === "open" || secondaryScreens(view()))
+              <Show when={paneLoaded("phone") && sectionVisited("phone") && (view().primaryAction === "open" || secondaryScreens(view()))
                 ? chooserScreen() : undefined}>
                 {(screen) => (
                   <Suspense fallback={sectionLoading("phone")}>
@@ -3014,7 +3052,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
                 )}
               </Show>
 
-              <Show when={sectionVisited("history")}>
+              <Show when={paneLoaded("history") && sectionVisited("history")}>
               <Suspense fallback={sectionLoading("history")}>
               <AppHistorySection
                 events={historyRows.events}
@@ -3031,7 +3069,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
               </Suspense>
               </Show>
 
-              <Show when={sectionVisited("sharing") && !destroyed()}>
+              <Show when={paneLoaded("sharing") && sectionVisited("sharing") && !destroyed()}>
               <Suspense fallback={sectionLoading("sharing")}>
               <AppSharingSection
                 capsuleId={capsuleId()}

@@ -672,6 +672,63 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(writes).toEqual([`POST ${rollbackPath}`]);
     });
 
+    test("opening history on touch ignores a retargeted hover but keeps intentional mouse and keyboard access", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 390, height: 844 });
+      const run = lifecycleRun("run_history_hover", "apply", "succeeded", "2026-11-23T00:00:00Z");
+      const runPath = `/api/v1/runs/${run.id}`;
+      const errors = pageErrors(page);
+      const writes: string[] = [];
+      const modules: string[] = [];
+      let detailReads = 0;
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (/\/assets\/(?:RunView|AppPhoneSection)-[^/]+\.js$/.test(path)) modules.push(path);
+      });
+      await page.route("**/api/v1/**", async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (request.method() !== "GET") writes.push(request.method());
+        if (url.pathname === `/api/v1/capsules/${CAPSULE_ID}/runs` && url.searchParams.has("limit")) {
+          return route.fulfill({ json: { runs: [run] } });
+        }
+        if (url.pathname === runPath) {
+          detailReads++;
+          return route.fulfill({ json: { run } });
+        }
+        if (url.pathname === `${runPath}/logs`) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+        return route.fallback();
+      });
+      await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
+      await ensureAppOverviewRowVisible(page, "history");
+      await appOverviewRow(page, "history").evaluate((row: HTMLElement) => {
+        const end = new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", clientX: 160, clientY: 439 });
+        Object.defineProperty(end, "timeStamp", { value: 1000 });
+        row.dispatchEvent(end);
+        row.click();
+      });
+      const link = page.getByTestId("app-history").locator("[data-app-history-run]");
+      await expect(link).toHaveAttribute("href", `/runs/${run.id}?from=app-history`);
+      // WebKit sends a compatibility mousemove to the element under the
+      // released finger after the history list replaces the overview.
+      const move = (x: number) => link.evaluate((target, x) => {
+        const event = new MouseEvent("mousemove", { cancelable: true, bubbles: true, clientX: x, clientY: 439 });
+        Object.defineProperty(event, "timeStamp", { value: 1110 });
+        return target.dispatchEvent(event);
+      }, x);
+      expect(await move(160)).toBe(false);
+      expect(modules).toEqual([]);
+      expect(await move(176)).toBe(true);
+      await expect.poll(() => modules.some((path) => path.includes("/RunView-"))).toBe(true);
+      expect(detailReads).toBe(0);
+      expect(modules.some((path) => path.includes("/AppPhoneSection-"))).toBe(false);
+      await link.press("Enter");
+      await expect(page.getByRole("link", { name: "Back to app history", exact: true })).toBeVisible();
+      expect(detailReads).toBe(1);
+      expect(writes).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
     for (const via of [
       "Run link",
       "browser Back",
@@ -2192,6 +2249,122 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         release();
       }
     });
+
+    for (const pane of ["history", "settings"] as const) {
+      test(`an offline first visit to ${pane} keeps the app and resumes in place`, async ({ page, context }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        await page.setViewportSize({ width: 375, height: 760 });
+        const errors = pageErrors(page);
+        const writes: string[] = [];
+        const panelRequests: string[] = [];
+        const module = pane === "history" ? "/assets/AppHistorySection-" : "/assets/AppSettingsSection-";
+        const data = pane === "history" ? `/api/v1/capsules/${CAPSULE_ID}/runs` : `/api/v1/capsule-configs/${INSTALL_CONFIG_ID}`;
+        page.on("request", (request) => {
+          const path = new URL(request.url()).pathname;
+          if (request.method() !== "GET" && path.startsWith("/api/")) writes.push(path);
+          if (path.startsWith(module) && path.endsWith(".js") || path === data) panelRequests.push(path);
+        });
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        await ensureAppOverviewRowVisible(page, pane);
+        const documentStart = await page.evaluate(() => performance.timeOrigin);
+        const interrupted = page.getByTestId("app-pane-interrupted");
+        const retry = interrupted.getByRole("button", { name: "Try again" });
+        try {
+          await context.setOffline(true);
+          await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+          await openAppPane(page, pane);
+          await expect(interrupted).toBeVisible();
+          await expect(page.getByTestId("app-section-back")).toBeVisible();
+          await expect(retry).toBeDisabled();
+          expect(panelRequests).toEqual([]);
+          await showAppOverview(page);
+          await expect(appOverviewRow(page, pane)).toBeFocused();
+          await openAppPane(page, pane);
+          await expect(retry).toBeDisabled();
+          expect(panelRequests).toEqual([]);
+        } finally {
+          await context.setOffline(false);
+        }
+        // A suspended tab may miss the online event until its first interaction.
+        await page.keyboard.press("Tab");
+        await expect(retry).toBeEnabled();
+        await retry.click();
+        await expect(interrupted).toHaveCount(0);
+        await expect(page.locator(pane === "history" ? '[data-testid="app-history"]' : ".ap-settings-form")).toBeVisible();
+        await expect(page.locator(`#${pane}-title`)).toBeFocused();
+        expect(panelRequests.filter((path) => path === data)).toHaveLength(1);
+        expect(panelRequests.filter((path) => path.startsWith(module))).toHaveLength(1);
+        expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+        expect(writes).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+    }
+
+    for (const pane of ["settings", "connections"] as const) {
+      test(`an interrupted history download preserves unsaved ${pane} until an explicit reload`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const errors = pageErrors(page);
+        const writes: string[] = [];
+        let fail = true;
+        await page.route("**/assets/AppHistorySection-*.js", (route) => fail
+          ? route.fulfill({ status: 503, contentType: "application/javascript", body: "" })
+          : route.continue());
+        await page.route("**/api/v1/**", (route) => {
+          const request = route.request();
+          const path = new URL(request.url()).pathname;
+          if (request.method() !== "GET") writes.push(path);
+          if (path === `/api/v1/capsule-configs/${INSTALL_CONFIG_ID}`) {
+            return route.fulfill({ json: { installConfig: {
+              id: INSTALL_CONFIG_ID, workspaceId: "ws_alpha", name: "Repository Office", policy: {},
+              variableMapping: { region: "initial" }, variablePresentation: [{ name: "region", type: "string", required: true }],
+              outputAllowlist: {}, interfaceBlueprints: [],
+            } } });
+          }
+          if (path === `/api/v1/capsules/${CAPSULE_ID}/provider-bindings`) {
+            return route.fulfill({ json: { providerBindingSet: {
+              id: "pbs_history_recovery", workspaceId: "ws_alpha", capsuleId: CAPSULE_ID, environment: "production",
+              bindings: [{ provider: CLOUDFLARE, moduleLocalName: "cloudflare", connectionId: "pc_cloudflare_direct" }],
+              createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
+            } } });
+          }
+          if (path === "/api/v1/connections") return route.fulfill({ json: { connections: PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS } });
+          if (path === "/api/v1/credential-recipes") return route.fulfill({ json: { recipes: REFERENCE_CREDENTIAL_RECIPES } });
+          return route.fallback();
+        });
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        const documentStart = await page.evaluate(() => performance.timeOrigin);
+        await openAppPane(page, pane);
+        const settings = page.getByTestId("app-settings");
+        if (pane === "connections") await settings.getByRole("button", { name: "Connect another account", exact: true }).click();
+        const draft = pane === "connections" ? settings.locator("#connection-display-name") : settings.getByRole("textbox", { name: /^region/iu });
+        await draft.fill("private edit");
+        await showAppOverview(page);
+        await openAppPane(page, "history");
+        const panel = page.getByTestId("app-pane-interrupted");
+        const reload = panel.getByRole("button", { name: "Reload", exact: true });
+        await expect(reload).toBeVisible();
+        await expect(panel.getByRole("button", { name: "Try again" })).toHaveCount(0);
+        await reload.click();
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toContainText("Discard your changes?");
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await showAppOverview(page);
+        await openAppPane(page, pane);
+        await expect(draft).toHaveValue("private edit");
+        expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+        await showAppOverview(page);
+        await openAppPane(page, "history");
+        await reload.click();
+        await expect(dialog).toBeVisible();
+        fail = false;
+        await dialog.getByRole("button", { name: "Reload", exact: true }).click();
+        await expect(page.getByTestId("app-history")).toBeVisible();
+        await expect(panel).toHaveCount(0);
+        expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(documentStart);
+        expect(writes).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+    }
 
     test("a deferred pane cannot leave loading or steal focus after another pane opens", async ({ page }) => {
       const errors = pageErrors(page);

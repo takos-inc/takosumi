@@ -170,6 +170,7 @@ function experienceVariableNames(config: InstallConfig | undefined): ReadonlySet
 }
 
 export default function AppSettingsSection(props: {
+  readonly onReloadRiskChange?: (atRisk: boolean) => void;
   readonly capsuleId: string;
   readonly pane?: "settings" | "connections";
   readonly workspaceId?: string;
@@ -244,6 +245,11 @@ export default function AppSettingsSection(props: {
   const dirty = () =>
     bindingsDirty() ||
     variableRows().some((row) => row.dirty || row.deleted === true || row.resetToDefault);
+  // The connection editor owns its unsaved fields and any login in progress.
+  // Keep them local. Only tell the parent whether a reload can lose work.
+  createEffect(() => props.onReloadRiskChange?.(dirty() || connecting() !== undefined));
+  onCleanup(() => props.onReloadRiskChange?.(false));
+
   // The config, current authority, and bindings arrive in separate reads.
   // Never adopt a refreshing response as the new base of a draft.
   const configCurrent = () =>

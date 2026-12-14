@@ -1919,6 +1919,8 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
     for (const [scenario, title] of [
       ["apply", "a completed shared Apply keeps authorized Open without redundant session or cost reads"],
       ["apply_receipt", "a committed Apply opens with one exact version read and no history scan"],
+      ["apply_phone_delay", "a delayed phone card leaves the completed Apply and reference info usable and still"],
+      ["apply_phone_error", "a failed phone module keeps the completed Apply open with a phone recovery link"],
       ["apply_screen_recovery", "a completed Apply reloads its screen after a stalled read and a 503"],
       ["apply_without_open", "a completed shared Apply without Open offers one app return"],
       ["superseded_apply", "a historical Apply stops waiting for activation after a newer state"],
@@ -1939,7 +1941,18 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         const guardedWaiting = scenario === "waiting_approval";
         const waiting = guardedWaiting || scenario === "approval_read_failed";
         const reviewReadFailed = scenario === "approval_read_failed" || scenario === "apply_read_failed";
-        const receipt = scenario === "apply_receipt";
+        const phoneCase = scenario === "apply_phone_delay" || scenario === "apply_phone_error";
+        const receipt = scenario === "apply_receipt" || phoneCase;
+        const releasePhone = Promise.withResolvers<void>();
+        let phoneRequests = 0;
+        if (phoneCase || scenario === "apply_without_open" || scenario === "superseded_apply") {
+          await page.route(/\/assets\/AppPhoneSection-[^/]+\.js$/, async (route) => {
+            phoneRequests++;
+            if (scenario === "apply_phone_delay") await releasePhone.promise;
+            if (scenario === "apply_phone_error") return route.fulfill({ status: 503, body: "" });
+            return route.continue();
+          });
+        }
         const removed = scenario === "removed_apply";
         const unavailable = scenario === "unavailable_apply";
         const historical = scenario === "superseded_apply" || removed || unavailable;
@@ -2258,6 +2271,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           await expect(open).toHaveCount(0);
           await expect(reload).toHaveCount(0);
           expect(launcherReads).toEqual([]);
+          expect(phoneRequests).toBe(0);
           await backToApp.click();
           await expect(page).toHaveURL((url) => url.pathname === `/apps/${capsuleId}`);
           expect(mutations).toEqual([]);
@@ -2267,6 +2281,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         if (scenario === "apply_without_open" || scenario === "destroy_apply") {
           await expect(page.getByText(runType === "apply" ? "Applied." : "Deletion complete.", { exact: true })).toBeVisible();
           if (surfacesResponse) expect(await surfacesResponse).toBeNull();
+          expect(phoneRequests).toBe(0);
           expect(launcherReads).toEqual(runType === "apply" ? [`?capsuleId=${capsuleId}`] : []);
           await expect(open).toHaveCount(0);
           await expect(reload).toHaveCount(0);
@@ -2275,6 +2290,37 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           expect(requests.filter(({ path }) => path === `/api/v1/runs/${runId}/cost`)).toEqual([]);
           await backToApp.click();
           await expect(page).toHaveURL((url) => url.pathname === `/apps/${capsuleId}`);
+          expect(mutations).toEqual([]);
+          expect(errors).toEqual([]);
+          return;
+        }
+        if (phoneCase) {
+          const reference = page.getByText("Reference info", { exact: true });
+          const referenceTop = () => reference.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+          let before: number;
+          try {
+            await expect.poll(() => phoneRequests).toBe(1);
+            await expect(open).toHaveAttribute("href", launchUrl);
+            await expect(backToApp).toHaveAttribute("href", `/apps/${capsuleId}`);
+            await expect(reference).toBeVisible();
+            await expect(page.getByTestId("app-phone-qr")).toHaveCount(0);
+            before = await referenceTop();
+          } finally {
+            releasePhone.resolve();
+          }
+          if (scenario === "apply_phone_delay") {
+            await expect(page.getByTestId("app-phone-url")).toHaveText(launchUrl);
+            await expect(page.getByTestId("app-phone-qr")).toBeVisible();
+            expect(Math.abs(await referenceTop() - before)).toBeLessThan(1);
+          } else {
+            const retry = page.getByRole("link", { name: "Use on your phone", exact: true });
+            await expect(retry).toHaveAttribute("href", `/apps/${capsuleId}#phone`);
+            await expect(retry).toHaveAttribute("rel", "external");
+          }
+          await expect(open).toHaveAttribute("href", launchUrl);
+          await expect(backToApp).toHaveCount(1);
+          expect(launcherReads).toEqual([`?capsuleId=${capsuleId}`]);
+          expect(requests.filter(({ path }) => path === `/api/v1/runs/${runId}/logs`)).toHaveLength(1);
           expect(mutations).toEqual([]);
           expect(errors).toEqual([]);
           return;
