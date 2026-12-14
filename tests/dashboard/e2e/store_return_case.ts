@@ -516,6 +516,117 @@ export function registerStoreReturnCases(mode: string): void {
       expect(writes).toEqual([]);
     });
 
+    test("Home continues low-frequency status checks after the fast install polling budget", async ({ page }) => {
+      const start = Date.now();
+      await page.clock.install({ time: start - 60_000 });
+      await page.clock.pauseAt(start);
+      const id = "gip_0000000000000010";
+      await page.addInitScript(({ key, id }) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
+      }, { key: portableActivityKey(), id });
+      let stage: "preparing" | "installing" | "complete" = "preparing";
+      let planReads = 0;
+      let homeReads = 0;
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route("**/api/v1/apps**", (route) => {
+        homeReads++;
+        return route.fulfill({ json: { projection: "home", apps: stage === "complete" ? [{
+          capsuleId: "cap_long_wait", name: "Long Wait", role: "owner", state: "installed", applied: true, screens: [],
+        }] : [] } });
+      });
+      await page.route("**/api/v1/install-plans/*", (route) => {
+        planReads++;
+        return route.fulfill({ json: installStatus(id, "Long Wait", stage) });
+      });
+
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const receipt = page.getByTestId("home-install-activity");
+      await expect(receipt).toContainText("Preparing");
+      await expect.poll(() => planReads).toBe(1);
+      for (let expected = 2; expected <= 31; expected++) {
+        // Leave enough simulated time for each bounded-backoff interval, then
+        // let the request settle before advancing the next interval.
+        await page.clock.runFor(31_000);
+        await expect.poll(() => planReads).toBe(expected);
+      }
+      await expect(receipt).toContainText("Preparing");
+      expect(homeReads).toBe(1);
+
+      // The thirty fast/backoff refreshes are bounded. A pending attempt then
+      // keeps one slow timer while this same Home page remains visible.
+      await page.clock.runFor(59_000);
+      expect(planReads).toBe(31);
+      await page.clock.runFor(2_000);
+      await expect.poll(() => planReads).toBe(32);
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect.poll(() => planReads).toBe(33);
+      await page.clock.runFor(59_000);
+      expect(planReads).toBe(33);
+      // A storage notification rebuilds the readers. The current attempt
+      // is checked again, but must not start another fast polling period.
+      stage = "installing";
+      await page.evaluate(key => window.dispatchEvent(new StorageEvent("storage", { key })), portableActivityKey());
+      await expect(receipt).toContainText("Installing");
+      expect(planReads).toBe(34);
+      await page.clock.runFor(59_000);
+      expect(planReads).toBe(34);
+      stage = "complete";
+      await page.clock.runFor(2_000);
+      await expect.poll(() => planReads).toBe(35);
+      await expect(receipt).toHaveCount(0);
+      await expect(page.locator('[data-capsule-id="cap_long_wait"] .av-tile')).toBeAttached();
+      await expect.poll(() => homeReads).toBe(2);
+      expect(writes).toEqual([]);
+    });
+
+    test("unverified install attempts do not enter low-frequency polling after repeated read failures", async ({ page }) => {
+      const start = Date.now();
+      await page.clock.install({ time: start - 60_000 });
+      await page.clock.pauseAt(start);
+      const id = "gip_0000000000000011";
+      await page.addInitScript(({ key, id }) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
+      }, { key: portableActivityKey(), id });
+      let planReads = 0;
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.method());
+      });
+      let otherReads = 0;
+      const other = "gip_0000000000000012";
+      await page.route("**/api/v1/install-plans/*", (route) => {
+        if (new URL(route.request().url()).pathname.endsWith(other)) otherReads++;
+        else planReads++;
+        return route.fulfill({ status: 503, json: { error: "temporary_failure" } });
+      });
+
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect.poll(() => planReads).toBe(1);
+      for (let expected = 2; expected <= 31; expected++) {
+        await page.clock.runFor(31_000);
+        await expect.poll(() => planReads).toBe(expected);
+      }
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await page.clock.runFor(61_000);
+      expect(planReads).toBe(31);
+      await page.evaluate(({ key, other }) => {
+        const existing = JSON.parse(localStorage.getItem(key)!);
+        localStorage.setItem(key, JSON.stringify([{ attemptId: other, at: Date.now() }, ...existing]));
+        window.dispatchEvent(new StorageEvent("storage", { key }));
+      }, { key: portableActivityKey(), other });
+      await expect.poll(() => otherReads).toBe(1);
+      await page.clock.runFor(10_000);
+      expect(planReads).toBe(31);
+      expect(writes).toEqual([]);
+    });
+
     for (const sameWorkspace of [true, false]) test(sameWorkspace
       ? "a receipt beyond the first Home page reads only its own appearance once"
       : "a receipt rejects a later-page appearance from another workspace",

@@ -4,13 +4,15 @@ import { appOwnershipAvailable, ControlApiError, getCapsuleApp, getGitInstallPla
 import { onSessionStateChange, type SessionState } from "../views/account/lib/session.ts";
 import {
   forgetInstallActivity,
+  INSTALL_ACTIVITY_TTL_MS,
   onInstallActivityChange,
   readInstallActivityRecords,
   type InstallActivityOwner,
 } from "./install-activity.ts";
 
 const POLL_MS = 8_000;
-const MAX_REFRESHES = 30;
+const FAST_REFRESHES = 30;
+const SLOW_POLL_MS = 60_000;
 const ACCEPTANCE_CHECK_MS = 60_000;
 
 function repositoryLabel(value: string): string {
@@ -61,17 +63,35 @@ export function followInstallActivity(
   });
   onCleanup(unsubscribeSession);
 
+  // Keep the polling cadence independent of the read model. Another
+  // pointer or a same-session refresh must not restart exhausted clocks.
+  const schedules = new Map<string, { at: number; polls: number; running: boolean }>();
+  let sameOwner: (() => boolean) | undefined;
+
   // Only changes to the pointer list can reuse verified rows. A different
   // session, workspace or owner always starts with an empty read model.
   const tracking = createMemo(() => {
     sessionRevision();
-    if (!enabled()) return;
+    if (!enabled()) {
+      schedules.clear();
+      return;
+    }
+    if (!sameOwner?.()) schedules.clear();
+    const scope = owner();
+    const sessionIsCurrent = sessionCheck();
+    const ownsScope = () => sessionIsCurrent() &&
+      (liveSessionState === undefined || liveSessionState.kind === "authenticated" &&
+        liveSessionState.session.subject === scope.principalId &&
+        (liveSessionState.session.primaryAccountId ?? liveSessionState.session.subject) === scope.accountId) &&
+      owner().principalId === scope.principalId && owner().accountId === scope.accountId &&
+      owner().workspaceId === scope.workspaceId;
+    sameOwner = ownsScope;
     const [inventoryChange, notifyInventory] = createSignal<{
       readonly capsuleIds: readonly string[];
       readonly unresolved?: boolean;
     }>();
     return {
-      scope: owner(), sessionIsCurrent: sessionCheck(), resolved: new Map<string, VerifiedInstallActivity>(),
+      scope, ownsScope, resolved: new Map<string, VerifiedInstallActivity>(),
       inventoryChange, notifyInventory,
     };
   });
@@ -83,36 +103,40 @@ export function followInstallActivity(
       setLoading(false);
       return;
     }
-    const { scope, sessionIsCurrent, resolved } = active;
+    const { scope, resolved } = active;
     storageRevision();
     const controller = new AbortController();
     const done = new Set<string>();
     const records = readInstallActivityRecords(scope);
     const ids = records.map((record) => record.attemptId);
     const rememberedAt = new Map(records.map((record) => [record.attemptId, record.at]));
-    for (const id of resolved.keys()) if (!rememberedAt.has(id)) resolved.delete(id);
+    for (const [id, schedule] of schedules) {
+      if (schedule.at !== rememberedAt.get(id)) {
+        schedules.delete(id);
+        resolved.delete(id);
+      }
+    }
     const publish = () => setActivities(ids.flatMap((id) => resolved.get(id) ?? []));
     publish();
     const initial = new Set(ids);
     setLoading(initial.size > 0);
-    const current = () => !controller.signal.aborted && sessionIsCurrent() &&
-      (liveSessionState === undefined || liveSessionState.kind === "authenticated" &&
-        liveSessionState.session.subject === scope.principalId &&
-        (liveSessionState.session.primaryAccountId ?? liveSessionState.session.subject) === scope.accountId) &&
-      owner().principalId === scope.principalId && owner().accountId === scope.accountId &&
-      owner().workspaceId === scope.workspaceId;
+    const current = () => !controller.signal.aborted && active.ownsScope();
+    const attemptCurrent = (attemptId: string) => current() &&
+      Date.now() - (rememberedAt.get(attemptId) ?? 0) < INSTALL_ACTIVITY_TTL_MS;
 
     // Discover the account collection once for this session and selection.
     // Refreshing Home after another install clears its list cache. That
     // inventory read must not stall this attempt's own authorized status GET.
     let personalNamespace: boolean | undefined;
     const refresh = async (attemptId: string) => {
+      const isAttemptCurrent = () => attemptCurrent(attemptId);
+      if (!isAttemptCurrent()) return;
       try {
         personalNamespace ??= await appOwnershipAvailable(controller.signal);
       } catch {
         return;
       }
-      if (!current()) return;
+      if (!isAttemptCurrent()) return;
       if (!personalNamespace && !scope.workspaceId) {
         done.add(attemptId);
         resolved.delete(attemptId);
@@ -127,9 +151,9 @@ export function followInstallActivity(
       let completed: string | undefined;
       try {
         const result = await getGitInstallPlan(attemptId, {
-          signal: controller.signal, isCurrent: current, omitReviewSummary: true,
+          signal: controller.signal, isCurrent: isAttemptCurrent, omitReviewSummary: true,
         });
-        if (!current()) return;
+        if (!isAttemptCurrent()) return;
         const plan = result.installPlan;
         if (
           plan.id !== attemptId || plan.mode !== "attempt" ||
@@ -173,9 +197,9 @@ export function followInstallActivity(
           if (plan.phase !== "reviewable" || !plan.planRunId || result.userAction.kind !== "review_run" ||
             result.userAction.capsuleId !== plan.capsuleId || result.userAction.planRunId !== plan.planRunId) return;
           const app = await getCapsuleApp(plan.capsuleId, {
-            workspaceId: plan.workspaceId, signal: controller.signal, isCurrent: current,
+            workspaceId: plan.workspaceId, signal: controller.signal, isCurrent: isAttemptCurrent,
           });
-          if (!current() || app.capsuleId !== plan.capsuleId || app.workspaceId !== plan.workspaceId) return;
+          if (!isAttemptCurrent() || app.capsuleId !== plan.capsuleId || app.workspaceId !== plan.workspaceId) return;
           if (app.applied && app.state === "installed") {
             remove();
             completed = app.capsuleId;
@@ -183,8 +207,8 @@ export function followInstallActivity(
           }
           const latest = app.progress.run ?? app.latestRun;
           if (latest?.id && latest.id !== plan.planRunId) {
-            const apply = await getRunWithOptions(latest.id, { signal: controller.signal, isCurrent: current });
-            if (!current() || apply.id !== latest.id || apply.capsuleId !== plan.capsuleId ||
+            const apply = await getRunWithOptions(latest.id, { signal: controller.signal, isCurrent: isAttemptCurrent });
+            if (!isAttemptCurrent() || apply.id !== latest.id || apply.capsuleId !== plan.capsuleId ||
               apply.workspaceId !== plan.workspaceId || apply.type !== "apply" ||
               apply.planRunId !== plan.planRunId) return;
             if (app.state === "installing") verifiedStage = "installing";
@@ -216,7 +240,7 @@ export function followInstallActivity(
         });
       } catch (failure) {
         // A transient failure is not evidence that the attempt ended.
-        if (current() && failure instanceof ControlApiError &&
+        if (isAttemptCurrent() && failure instanceof ControlApiError &&
           (failure.status === 403 || failure.status === 404 &&
             Date.now() - (rememberedAt.get(attemptId) ?? 0) >= ACCEPTANCE_CHECK_MS)) {
           remove();
@@ -231,22 +255,43 @@ export function followInstallActivity(
 
     // At most four separate clocks. A stalled request must not prevent a
     // different install from updating, or start a second read of the same id.
-    const watchers = ids.map((id) => {
-      let polls = 0;
+    const watchers = records.map(({ attemptId: id, at }) => {
+      const schedule = schedules.get(id) ?? { at, polls: 0, running: false };
+      schedules.set(id, schedule);
+      const expiresAt = at + INSTALL_ACTIVITY_TTL_MS;
+      const settleInitial = () => {
+        if (initial.delete(id) && !initial.size) setLoading(false);
+      };
+      const expire = () => {
+        resolved.delete(id);
+        done.add(id);
+        publish();
+      };
       let reading = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const read = async () => {
         if (reading || !current() || done.has(id) || document.hidden) return;
+        if (Date.now() >= expiresAt) {
+          expire();
+          settleInitial();
+          return;
+        }
         reading = true;
         try {
           await refresh(id);
         } finally {
           reading = false;
           if (current()) {
-            if (initial.delete(id) && !initial.size) setLoading(false);
-            if (!document.hidden && !done.has(id) && polls < MAX_REFRESHES) {
-              const delay = Math.min(30_000, POLL_MS * (1 + Math.floor(polls / 4)));
-              timer = setTimeout(() => { polls++; void read(); }, delay);
+            settleInitial();
+            const stage = resolved.get(id)?.stage;
+            if (stage || done.has(id)) schedule.running = stage === "preparing" || stage === "installing";
+            const remaining = expiresAt - Date.now();
+            if (remaining <= 0) expire();
+            else if (!document.hidden && !done.has(id) && (schedule.polls < FAST_REFRESHES || schedule.running)) {
+              const delay = schedule.polls < FAST_REFRESHES
+                ? Math.min(30_000, POLL_MS * (1 + Math.floor(schedule.polls / 4)))
+                : SLOW_POLL_MS;
+              timer = setTimeout(() => { schedule.polls++; void read(); }, Math.min(delay, remaining));
             }
           }
         }
@@ -254,8 +299,10 @@ export function followInstallActivity(
       const stop = () => clearTimeout(timer);
       const resume = () => {
         stop();
-        polls = 0;
-        void read();
+        // Refresh a confirmed install immediately on return, without
+        // restarting fast polling or waking unverified attempts indefinitely.
+        if (schedule.polls < FAST_REFRESHES || schedule.running || Date.now() >= expiresAt) void read();
+        else settleInitial();
       };
       return { resume, stop };
     });

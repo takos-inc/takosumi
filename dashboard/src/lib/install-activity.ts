@@ -21,7 +21,7 @@ export interface InstallActivityRecord {
 type StoredAttempt = InstallActivityRecord;
 
 const MAX_ATTEMPTS = 4;
-const TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const INSTALL_ACTIVITY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_SCOPES = 12;
 const ATTEMPT_ID = /^gip_[a-f0-9]{16}$/u;
 
@@ -50,7 +50,7 @@ function readEntries(key: string, now = Date.now()): StoredAttempt[] {
         const value = entry as Record<string, unknown>;
         return typeof value.attemptId === "string" && ATTEMPT_ID.test(value.attemptId) &&
           typeof value.at === "number" && Number.isSafeInteger(value.at) &&
-          value.at <= now && now - value.at < TTL_MS;
+          value.at <= now && now - value.at < INSTALL_ACTIVITY_TTL_MS;
       })
       .filter((entry) => {
         if (seen.has(entry.attemptId)) return false;
