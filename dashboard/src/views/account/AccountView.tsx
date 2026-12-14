@@ -1,6 +1,6 @@
 /** Account settings and their direct links. */
 import "../../styles/account-views.css";
-import { createEffect, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
 import { A, Navigate, useBeforeLeave, useIsRouting, useParams } from "@solidjs/router";
 import { ArrowLeft, Bell, ChevronRight, KeyRound, Receipt } from "lucide-solid";
 import Page from "./components/auth/Page.tsx";
@@ -70,6 +70,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   const params = useParams<{ section?: string }>();
   const section = () => sectionFromParam(params.section);
   const isRouting = useIsRouting();
+  const [billingActions, setBillingActions] = createSignal<HTMLDivElement>();
   let content: HTMLDivElement | undefined;
   let heading: HTMLHeadingElement | undefined;
 
@@ -103,10 +104,15 @@ function Inner(props: { readonly session: SessionRecord }) {
       {(current) => (
         <div class="acct-page tg-settings-page acct-account" ref={content}>
           <Show when={current() !== "me"}>
-            <A class="tg-settings-back" href="/account">
-              <ArrowLeft size={16} aria-hidden="true" />
-              {t("account.title")}
-            </A>
+            <div classList={{ "acct-usage-nav": current() === "usage" }}>
+              <A class="tg-settings-back" href="/account">
+                <ArrowLeft size={16} aria-hidden="true" />
+                {t("account.title")}
+              </A>
+              <Show when={current() === "usage"}>
+                <div ref={setBillingActions} class="acct-usage-action" />
+              </Show>
+            </div>
           </Show>
           <header class="tg-page-header">
             <div class="tg-page-header-text">
@@ -134,7 +140,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                 </ProfileSection>
               </Match>
               <Match when={current() === "usage"}>
-                <BillingTab />
+                <BillingTab actionTarget={billingActions()} />
               </Match>
               <Match when={current() === "cli"}>
                 <TakosumiApiKeysCard subject={props.session.subject} />

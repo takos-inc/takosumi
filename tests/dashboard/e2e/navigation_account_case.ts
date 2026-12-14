@@ -247,6 +247,7 @@ export function registerNavigationAccountCases(mode: string): void {
       test(`Account usage links only to advertised Hosted personal billing (${language}, ${scenario})`, async ({ page }) => {
         const fixture = await accountFixture(page);
         const holdWorkspaceRead = scenario === "retired view" || scenario === "signed out";
+        if (scenario === "shared") await page.setViewportSize({ width: 375, height: 812 });
         await page.addInitScript(({ lang, hold }) => {
           localStorage.setItem("tg_lang", lang);
           localStorage.setItem("takosumi.currentWorkspaceId", "ws_team");
@@ -285,6 +286,7 @@ export function registerNavigationAccountCases(mode: string): void {
           expect(new URL(route.request().url()).searchParams.get("limit")).toBe("50");
           cursors.push(cursor);
           workspaceReadStarted.resolve();
+          if (scenario === "shared" && !cursor) await releaseWorkspaceRead.promise;
           if (holdWorkspaceRead) {
             await releaseWorkspaceRead.promise;
             if (scenario === "retired view") return route.fulfill({ status: 401, json: { error: "unauthenticated" } });
@@ -335,7 +337,20 @@ export function registerNavigationAccountCases(mode: string): void {
         const link = page.getByRole("link", { name: label, exact: true });
         if (scenario === "shared") {
           const href = `/api/v1/billing?workspaceId=ws_personal&lang=${language}`;
+          const switcher = page.locator(".usage-view button").last();
+          const top = () => switcher.evaluate(button => button.getBoundingClientRect().top + window.scrollY);
+          let before: number;
+          try {
+            await expect(switcher).toBeVisible();
+            await expect(link).toHaveCount(0);
+            await switcher.focus();
+            before = await top();
+          } finally {
+            releaseWorkspaceRead.resolve();
+          }
           await expect(link).toHaveAttribute("href", href);
+          await expect(switcher).toBeFocused();
+          expect(Math.abs(await top() - before)).toBeLessThan(1);
           await expect(page.getByText(label, { exact: true })).toHaveCount(1);
           await expect(page.getByText(language === "ja" ? "料金明細を確認" : "Rates and invoices", { exact: true })).toBeVisible();
           expect(cursors).toEqual([null, "next_workspace_page"]);
@@ -1058,8 +1073,10 @@ export function registerNavigationAccountCases(mode: string): void {
       });
       await page.goto("/account/usage");
       const summary = page.getByTestId("run-quota-summary");
-      await expect(summary.locator('[data-quota-metric="today"]')).toContainText("残り 9 回");
-      await expect(summary.locator('[data-quota-metric="month"]')).toContainText("残り 0 回");
+      await expect(summary.locator(".usage-remaining")).toHaveText("残り 0 回");
+      await expect(summary).toContainText("過去30日間の上限に達しました");
+      await expect(summary.locator('[data-quota-metric="today"]')).toContainText("3 / 12 回 使用");
+      await expect(summary.locator('[data-quota-metric="month"]')).toContainText("21 / 20 回 使用");
       await expect(summary.locator('[data-quota-metric="maxDuration"]')).toContainText("1 分 30 秒");
       const bothLimits = summary.getByText(/両方の枠に空き/);
       await expect(bothLimits).toBeVisible();
@@ -1067,12 +1084,17 @@ export function registerNavigationAccountCases(mode: string): void {
       await help.press("Enter");
       await expect(help).toHaveAttribute("aria-expanded", "true");
       await expect(summary.getByText(/集計期間/)).toBeVisible();
+      await expect(summary.locator('[data-quota-metric="today"]')).toContainText("残り 9 回");
+      await expect(summary.locator('[data-quota-metric="month"]')).toContainText("残り 0 回");
       await help.press("Space");
       await expect(help).toHaveAttribute("aria-expanded", "false");
       await expect(bothLimits).toBeVisible();
       await expect(summary.getByText(/集計期間/)).toBeHidden();
       const history = page.getByRole("region", { name: "利用履歴" });
       await expect(history.locator(".acct-row-amount")).toHaveCount(3);
+      const recap = history.locator(".usage-recap");
+      await expect(recap).toContainText("読み込んだ3件のうち2件分");
+      await expect(recap).toContainText("概算 $0.012");
       await expect(history.getByText("未計算", { exact: true })).toHaveCount(1);
       await expect(history.getByText("$0.00", { exact: true })).toHaveCount(1);
       await expect(history.getByText("朝のノート", { exact: true })).toHaveCount(2);
@@ -1082,14 +1104,16 @@ export function registerNavigationAccountCases(mode: string): void {
       const group = history.getByRole("button", { name: /朝のノート/ });
       await expect(group).toContainText("実行 3分");
       await expect(group).toContainText("概算 $0.012");
-      await expect(group).toContainText("（1件分）");
+      await expect(group).toContainText("（2件中1件分）");
       await expect(group).toContainText("操作 1回");
       await group.press("Enter");
       await expect(group).toHaveAttribute("aria-expanded", "true");
       await expect(history.locator(".acct-row-amount")).toHaveCount(2);
       expect(cursors).toEqual([null]);
       await history.getByRole("button", { name: "さらに読み込む" }).click();
-      await expect(history).toContainText("読み込んだ4件");
+      await expect(recap).toContainText("読み込んだ4件のうち3件分");
+      await expect(recap).toContainText("概算 $0.024");
+      await expect(group).toContainText("（3件中2件分）");
       await expect(group).toContainText("実行 5分");
       await expect(group).toHaveAttribute("aria-expanded", "true");
       await expect(history.locator(".acct-row-amount")).toHaveCount(3);
@@ -1097,6 +1121,57 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(history.locator(".acct-row-amount")).toHaveCount(4);
       expect(cursors).toEqual([null, "more"]);
       expect(fixture.mutations).toEqual([]);
+    });
+
+    test("usage distinguishes a full run slot, tiny metered quantities and a delayed name lookup", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 320, height: 740 });
+      const fixture = await accountFixture(page);
+      const [minutes] = portableUsageResponse().usageEvents;
+      const names = Promise.withResolvers<void>();
+      const rows = [minutes!.capsuleId, "cap_missing_1", "cap_missing_2"].map((capsuleId, index) => ({
+        ...minutes, capsuleId, id: "charge-" + index, quantity: index || 0.0003,
+        kind: index ? "storage" : "runner_minute", usdMicros: index ? 0 : 1,
+      }));
+      await page.route(url => url.pathname === "/api/v1/apps", async route => {
+        if (new URL(route.request().url()).searchParams.has("projection")) return route.fallback();
+        await names.promise;
+        return route.fulfill({ json: { apps: [{
+          capsuleId: minutes!.capsuleId, role: "owner", name: "test", displayName: { ja: "朝のノート" }, state: "installed",
+        }] } });
+      });
+      let reads = 0;
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        reads++;
+        return route.fulfill({ json: {
+          runQuota: { usedToday: 3, maxPerDay: 12, usedMonth: 138, maxPerMonth: 140, active: 2, maxConcurrent: 2 },
+          usageEvents: rows,
+        } });
+      });
+      try {
+        await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+        const history = page.locator(".acct-usage-history");
+        await expect(history.locator(".acct-row-amount")).toHaveCount(3);
+        await expect(page.getByTestId("run-quota-summary")).toContainText("同時実行の上限");
+        await expect(page.locator(".usage-remaining")).toHaveText("残り 2 回");
+        await expect(history.locator(".usage-recap")).toContainText("概算 $0.000001");
+        await expect(history).toContainText("0.0003 分");
+        await expect(history).toContainText("1（単位不明）");
+        await expect(history).not.toContainText("アプリ名不明");
+        names.resolve();
+        await expect(history).toContainText("朝のノート");
+        await history.getByRole("button", { name: "アプリ別" }).click();
+        for (const number of [1, 2]) {
+          await expect(history.getByRole("button", { name: new RegExp("アプリ名不明 \\(" + number + "\\)") })).toBeVisible();
+        }
+        await expect(history).not.toContainText("cap_missing");
+        await expect(history).toContainText("実行 0.0003分");
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+        expect(reads).toBe(1);
+        expect(fixture.mutations).toEqual([]);
+      } finally {
+        names.resolve();
+      }
     });
 
     test("matching app titles stay distinct and show local record times inside a group", async ({ page }) => {

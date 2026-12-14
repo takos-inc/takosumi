@@ -3,9 +3,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { localizedServiceNames } from "../../../../../../dashboard/src/lib/service-names.ts";
 import type { UsageEvent } from "../../../../../../dashboard/src/lib/control-api.ts";
+import { formatBillingNumber } from "../../../../../../dashboard/src/lib/billing-format.ts";
 import { setLocale, locale } from "../../../../../../dashboard/src/i18n/index.ts";
 import { runQuotaDurationLabel } from "../../../../../../dashboard/src/views/account/lib/run-quota.ts";
-import { groupLoadedUsage, quotaBalance, usageEstimate } from "../../../../../../dashboard/src/views/workspace/tabs/usage-summary.ts";
+import { groupLoadedUsage, quotaBalance, remainingRuns, usageEstimate } from "../../../../../../dashboard/src/views/workspace/tabs/usage-summary.ts";
 import { en } from "../../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../../dashboard/src/i18n/ja.ts";
 
@@ -99,6 +100,25 @@ test("quota bars show headroom for the server's rolling windows and never a nega
     expect(quotaBalance(input, 5)).toBeUndefined();
   }
   expect(quotaBalance(0, 0)).toBeUndefined();
+});
+
+test("run headroom is bounded by the tightest rolling window and needs valid limits", () => {
+  const period = (used: number, limit: number) => ({ balance: quotaBalance(used, limit) });
+  expect(remainingRuns([])).toBeUndefined();
+  expect(remainingRuns([period(3, 12)])).toBe(9);
+  expect(remainingRuns([period(3, 12), period(14, 140)])).toBe(9);
+  expect(remainingRuns([period(3, 12), period(138, 140)])).toBe(2);
+  expect(remainingRuns([period(3, 12), period(141, 140)])).toBe(0);
+  expect(remainingRuns([period(12, 12), period(11, 140)])).toBe(0);
+  expect(remainingRuns([period(0, 0), period(11, 140)])).toBeUndefined();
+  expect(remainingRuns([period(0, 12), period(1.5, 140)])).toBeUndefined();
+});
+
+test("a small nonzero quantity is never displayed as zero", () => {
+  expect(formatBillingNumber(0.0003)).toBe("0.0003");
+  expect(formatBillingNumber(0.0000001)).toBe("0.0000001");
+  expect(formatBillingNumber(0)).toBe("0");
+  expect(formatBillingNumber(0.1 + 0.2)).toBe("0.3");
 });
 
 test("the per-run cap keeps seconds for non-minute limits", () => {

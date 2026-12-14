@@ -28,6 +28,9 @@ import { matchingInstalledApps, normalizeInstallConfigSourceUrl, type GitInstall
 import { currentSessionCheck } from "../account/lib/session.ts";
 import AppFace from "../../components/AppFace.tsx";
 import { activityReturn } from "./install-attempt-url.ts";
+import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
+import { pendingInstallChoices } from "../../lib/install-activity-link.ts";
+import { readableAppTitle } from "../../lib/workspace-labels.ts";
 import { appMonogramTone } from "../../lib/app-face.ts";
 import {
   Button,
@@ -304,8 +307,10 @@ export default function AppInstallPage(props: {
     const current = attempt.response();
     if (!current || current.installPlan.id !== installAttemptId(event.from.search) ||
       attempt.locked() || attempt.mutating() || attempt.confirming() || attempt.driving() ||
-      attempt.error() || attempt.nameDraft() !== undefined || attempt.versionDraft() !== undefined ||
+      attempt.nameDraft() !== undefined || attempt.versionDraft() !== undefined ||
       attempt.outdated() || sourceMismatch()) return;
+    // A failed confirmation can leave the same sheet pending. Only its
+    // editable, public fields can return, after a matching fresh owner read.
     const saved = rememberInstallInputs(props, current, attempt.drafts(), sameSession);
     if (saved) browse.memory.takeInstallInputs = holdInstallInputs(saved);
   });
@@ -412,9 +417,9 @@ export default function AppInstallPage(props: {
   // Keep an already submitted job discoverable even from the app title or a
   // pasted link. A different configuration or explicit version stays separate.
   const waitingForModule = () => fromStore() && listing.loading && !listed() && !prefill()?.path;
-  const submitted = createMemo(() => {
-    if (attemptId() || waitingForModule() || choosingStoreConfiguration() || !gitUrl()) return;
-    return props.installActivity.activities().find((item) => installActivityMatchesSource(item, {
+  const matchingSubmissions = createMemo(() => {
+    if (attemptId() || waitingForModule() || choosingStoreConfiguration() || !gitUrl()) return [];
+    return props.installActivity.activities().filter((item) => installActivityMatchesSource(item, {
       url: gitUrl(), sourcePath: candidateSourcePath(), path: candidateModulePath(), ref: ref().trim(),
     }));
   });
@@ -448,6 +453,8 @@ export default function AppInstallPage(props: {
         .filter((part) => part && part !== ".").join("/") || ".",
     },
   ));
+  const submissions = createMemo(() => pendingInstallChoices(matchingSubmissions(), existingApps()));
+  const submitted = () => submissions().length > 0;
   // Use the same names as Home when they distinguish all installations.
   // Listings often supply one shared display name; keep the distinct app
   // names in that case, including in the accessible action labels.
@@ -628,7 +635,7 @@ export default function AppInstallPage(props: {
   // submit action that would just repeat the same incomplete recheck.
   const partialInventory = () => installedApps.state === "ready" && installedApps()?.complete === false;
   const canStartInstall = () => !sourceMismatch() && Boolean(gitUrl()) &&
-    !submitted() && !props.installActivity.loading() &&
+    !submitted() && !props.installActivity.loading() && !props.installActivity.unavailable() &&
     installedApps.state === "ready" && !(needsFreshInstalledBeforeStart && partialInventory()) &&
     !(store() !== undefined && listing.loading) &&
     !listingInDevelopment() &&
@@ -696,7 +703,7 @@ export default function AppInstallPage(props: {
       listingUnavailable() ||
       listingInDevelopment() ||
       sourceMismatch() ||
-      installedApps.error || submitted() ||
+      installedApps.error || submitted() || props.installActivity.unavailable() ||
       (installedApps.state === "ready" && (installedApps()?.complete === false || existingApps().length > 0))
     ) {
       skipFirstDirectInstallEvent = false;
@@ -795,6 +802,127 @@ export default function AppInstallPage(props: {
     setDocumentTitle(title() || t("installStore.title"));
   });
 
+  // A pending install is not a replacement for a separate, usable app.
+  // Keep the existing open/manage controls outside the submission form too.
+  const ExistingInstances = () => (
+    <div class="iv-existing-apps" data-testid="install-existing-apps">
+      <p class="iv-muted">{installedLabel()}</p>
+      <For each={existingApps()}>{(app, index) => {
+        const multiple = () => existingApps().length > 1 || submitted();
+        const label = () => {
+          const display = readableAppTitle(app.displayName?.[locale()], app.capsuleId);
+          if (distinctLabels() && display) return display;
+          const specific = multiple() && readableAppTitle(app.name, app.capsuleId);
+          if (specific) return specific;
+          const name = display || displayTitle();
+          return existingApps().length > 1 ? name + " (" + (index() + 1) + ")" : name;
+        };
+        const route = () => openRoutes().get(app.capsuleId);
+        const connectHref = () => createAppHandoffConnectHref(
+          handoff(),
+          appUrls().get(app.capsuleId),
+          { capsuleId: app.capsuleId },
+        );
+        const anchor = () => {
+          const resolved = route();
+          return resolved && openRouteAnchor(resolved);
+        };
+        return (
+          <div class="iv-existing-instance" role="group" aria-label={label()}>
+            <Show when={multiple()}><p class="iv-instance-name">{label()}</p></Show>
+            <div class="iv-action-row">
+              <Show
+                when={connectHref()}
+                fallback={
+                  <Show when={anchor()}>{(target) => (
+                    <Button
+                      variant="primary"
+                      size="lg"
+                      href={target().href}
+                      target={target().target}
+                      rel={target().rel}
+                      icon={route()?.kind === "web" ? <ExternalLink size={16} /> : undefined}
+                      aria-label={`${t("installStore.open")}: ${label()}`}
+                    >
+                      {t("installStore.open")}
+                    </Button>
+                  )}</Show>
+                }
+              >
+                {(href) => {
+                  const product = () => appHandoffProductLabel(handoff()!.product);
+                  return (
+                    <Button
+                      variant="primary"
+                      size="lg"
+                      href={href()}
+                      data-testid="install-existing-connect"
+                      aria-label={`${t("installStore.connectExistingAndReturn", { product: product() })}: ${label()}`}
+                    >
+                      {t("installStore.connectExistingAndReturn", { product: product() })}
+                    </Button>
+                  );
+                }}
+              </Show>
+              <Button
+                variant={route() ? "secondary" : "primary"}
+                size={route() ? "md" : "lg"}
+                href={appPageHref(app.capsuleId)}
+                aria-label={`${t("installStore.manageApp")}: ${label()}`}
+              >
+                {t("installStore.manageApp")}
+              </Button>
+              <Show when={app.updateAvailable}>
+                <Button
+                  variant="secondary"
+                  href={appPageHref(app.capsuleId, "version")}
+                  aria-label={`${t("app.version.update")}: ${label()}`}
+                >
+                  {t("app.version.update")}
+                </Button>
+              </Show>
+            </div>
+          </div>
+        );
+      }}</For>
+    </div>
+  );
+  const RetryInstalledRead = () => (
+    <>
+      <p class="iv-error" role="alert">{t("installStore.installedReadFailed")}</p>
+      <Button type="button" variant="secondary" onClick={() => void refetchInstalledApps()}>{t("common.retry")}</Button>
+    </>
+  );
+  // Never treat an unresolved status read as permission to submit. A
+  // dedicated attempt link already has its own authenticated read and retry.
+  const [retryActivityFrom, setRetryActivityFrom] = createSignal<HTMLButtonElement>();
+  const activityUnavailable = () => !attemptId() &&
+    (props.installActivity.unavailable() || (retryActivityFrom() && props.installActivity.loading()));
+  const retryActivity = (button: HTMLButtonElement) => {
+    if (props.installActivity.loading()) return;
+    props.installActivity.retry();
+    if (props.installActivity.loading()) setRetryActivityFrom(button);
+  };
+  // Retain the retry target through the reader import and status GET. A
+  // keyboard retry should lead to the recovered status, never to Install.
+  createEffect(on(retryActivityFrom, (button) => {
+    if (!button) return;
+    let ownsFocus = document.activeElement === button;
+    const stop = onListInteraction(() => { ownsFocus = false; });
+    onCleanup(stop);
+    createEffect(() => {
+      if (props.installActivity.loading()) return;
+      queueMicrotask(() => {
+        if (disposed || retryActivityFrom() !== button || props.installActivity.loading()) return;
+        setRetryActivityFrom(undefined);
+        if (!ownsFocus || document.hidden || attemptId() || button.isConnected ||
+          document.activeElement !== document.body) return;
+        const target = document.querySelector<HTMLElement>(".iv-app-surface .iv-activity") ??
+          document.getElementById("iv-app-title");
+        if (target) restoreListFocus(target);
+      });
+    });
+  }));
   const stage = () => attempt.view().stage;
   // Preparing the form is independent of creating or reopening an attempt.
   // A listing visit alone must never download it or start an installation.
@@ -907,7 +1035,7 @@ export default function AppInstallPage(props: {
               monogramFrameClass={`iv-app-monogram iv-app-tone-${appMonogramTone(listed()?.category)}`}
             />
             <div class="iv-app-intro">
-              <h1 id="iv-app-title">{displayTitle()}</h1>
+              <h1 id="iv-app-title" tabindex="-1">{displayTitle()}</h1>
               <Show when={hostOnly()}>{(host) =>
                 <span class="iv-app-source">{t("installStore.metaSource")} <bdi>{host()}</bdi></span>
               }</Show>
@@ -959,15 +1087,46 @@ export default function AppInstallPage(props: {
                 </Button>
               </section>
             </Match>
-            <Match when={stage() === "candidate" && submitted()}>
-              {(activity) => (
-                <section class="iv-workbench iv-start" data-testid="install-saved-activity">
-                  <Button href={location.pathname + withInstallAttempt(location.search, activity().attemptId)}
-                    variant="secondary" size="lg" icon={<ArrowRight size={16} />}>
-                    {installActivityLabel(activity().stage, locale())}
-                  </Button>
-                </section>
-              )}
+            <Match when={stage() === "candidate" && (submitted() || activityUnavailable())}>
+              <section class="iv-workbench iv-start">
+                <Show when={submitted()}>
+                  <div class="iv-activities" classList={{ "iv-single-progress": submissions().length === 1 && !existingApps().length }} data-testid="install-saved-activity">
+                    <For each={submissions().map(row => row.attemptId)}>{(id, index) => {
+                      const row = () => submissions()[index()]!;
+                      const label = () => {
+                        const name = row().label;
+                        const same = submissions().filter(item => item.label === name);
+                        if (same.length < 2) return name;
+                        return name + " (" + (same.findIndex(item => item.attemptId === id) + 1) + ")";
+                      };
+                      return (
+                        <a class="iv-activity" href={location.pathname + withInstallAttempt(location.search, id)}>
+                          <Show when={submissions().length > 1 || existingApps().length}>
+                            <strong>{label()}</strong>
+                          </Show>
+                          <span class="iv-activity-status" data-stage={row().stage}>
+                            {installActivityLabel(row().stage, locale())}
+                            <ArrowRight size={16} aria-hidden="true" />
+                          </span>
+                        </a>
+                      );
+                    }}</For>
+                  </div>
+                </Show>
+                <Show when={activityUnavailable()}>
+                  <div class="iv-activity-retry" data-testid="install-activity-unavailable">
+                    <p class="iv-error" role="alert">{t("installStore.activityUnavailable")}</p>
+                    <button type="button" class="tg-btn tg-btn-secondary"
+                      aria-busy={props.installActivity.loading()}
+                      aria-disabled={props.installActivity.loading()}
+                      onClick={event => retryActivity(event.currentTarget)}>
+                      {t(props.installActivity.loading() ? "common.loading" : "common.retry")}
+                    </button>
+                  </div>
+                </Show>
+                <Show when={existingApps().length}><ExistingInstances /></Show>
+                <Show when={installedApps.error || partialInventory()}><RetryInstalledRead /></Show>
+              </section>
             </Match>
             <Match when={startingDirect()}>{preparing()}</Match>
             <Match when={isListingCandidate() && !gitUrl() && (listingReadFailed() || listingUnavailable())}>
@@ -1006,82 +1165,7 @@ export default function AppInstallPage(props: {
                       </div>
                     }
                   >
-                    <div class="iv-existing-apps" data-testid="install-existing-apps">
-                      <p class="iv-muted">{installedLabel()}</p>
-                      <For each={existingApps()}>{(app) => {
-                        const multiple = () => existingApps().length > 1;
-                        const label = () => distinctLabels()
-                          ? app.displayName?.[locale()]?.trim() || (multiple() ? app.name : title())
-                          : app.name;
-                        const route = () => openRoutes().get(app.capsuleId);
-                        const connectHref = () => createAppHandoffConnectHref(
-                          handoff(),
-                          appUrls().get(app.capsuleId),
-                          { capsuleId: app.capsuleId },
-                        );
-                        const anchor = () => {
-                          const resolved = route();
-                          return resolved && openRouteAnchor(resolved);
-                        };
-                        return (
-                          <div class="iv-existing-instance" role="group" aria-label={label()}>
-                            <Show when={multiple()}><p class="iv-instance-name">{label()}</p></Show>
-                            <div class="iv-action-row">
-                              <Show
-                                when={connectHref()}
-                                fallback={
-                                  <Show when={anchor()}>{(target) => (
-                                    <Button
-                                      variant="primary"
-                                      size="lg"
-                                      href={target().href}
-                                      target={target().target}
-                                      rel={target().rel}
-                                      icon={route()?.kind === "web" ? <ExternalLink size={16} /> : undefined}
-                                      aria-label={`${t("installStore.open")}: ${label()}`}
-                                    >
-                                      {t("installStore.open")}
-                                    </Button>
-                                  )}</Show>
-                                }
-                              >
-                                {(href) => {
-                                  const product = () => appHandoffProductLabel(handoff()!.product);
-                                  return (
-                                    <Button
-                                      variant="primary"
-                                      size="lg"
-                                      href={href()}
-                                      data-testid="install-existing-connect"
-                                      aria-label={`${t("installStore.connectExistingAndReturn", { product: product() })}: ${label()}`}
-                                    >
-                                      {t("installStore.connectExistingAndReturn", { product: product() })}
-                                    </Button>
-                                  );
-                                }}
-                              </Show>
-                              <Button
-                                variant={route() ? "secondary" : "primary"}
-                                size={route() ? "md" : "lg"}
-                                href={appPageHref(app.capsuleId)}
-                                aria-label={`${t("installStore.manageApp")}: ${label()}`}
-                              >
-                                {t("installStore.manageApp")}
-                              </Button>
-                              <Show when={app.updateAvailable}>
-                                <Button
-                                  variant="secondary"
-                                  href={appPageHref(app.capsuleId, "version")}
-                                  aria-label={`${t("app.version.update")}: ${label()}`}
-                                >
-                                  {t("app.version.update")}
-                                </Button>
-                              </Show>
-                            </div>
-                          </div>
-                        );
-                      }}</For>
-                    </div>
+                    <ExistingInstances />
                     <div class="iv-install-another">
                       <Button
                         type="submit"
@@ -1096,8 +1180,7 @@ export default function AppInstallPage(props: {
                     </div>
                   </Show>
                   <Show when={installedApps.error || partialInventory()}>
-                    <p class="iv-error" role="alert">{t("installStore.installedReadFailed")}</p>
-                    <Button type="button" variant="secondary" onClick={() => void refetchInstalledApps()}>{t("common.retry")}</Button>
+                    <RetryInstalledRead />
                   </Show>
                 </form>
               </section>

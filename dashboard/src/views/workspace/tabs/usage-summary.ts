@@ -12,6 +12,17 @@ export function quotaBalance(used: number, limit: number) {
   };
 }
 
+/** A normal run counts against every configured time window. Concurrency
+ * is separate. A missing or invalid balance must not look like headroom. */
+export function remainingRuns(windows: readonly { readonly balance: ReturnType<typeof quotaBalance> }[]) {
+  let remaining: number | undefined;
+  for (const { balance } of windows) {
+    if (!balance) return undefined;
+    remaining = Math.min(remaining ?? balance.remaining, balance.remaining);
+  }
+  return remaining;
+}
+
 export interface AppUsageGroup {
   readonly events: UsageEvent[];
   minutes?: number;

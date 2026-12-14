@@ -43,6 +43,7 @@ export function followInstallActivity(
   sessionCheck: () => () => boolean,
   enabled: Accessor<boolean> = () => true,
 ) {
+  let retryCurrent: () => void = () => undefined;
   const [activities, setActivities] = createSignal<readonly VerifiedInstallActivity[]>([], {
     // Repeated reads must not replace a Store button while it has focus.
     equals: (a, b) => a.length === b.length && a.every((item, index) => {
@@ -54,6 +55,7 @@ export function followInstallActivity(
     }),
   });
   const [loading, setLoading] = createSignal(true);
+  const [unavailable, setUnavailable] = createSignal(false);
   const [sessionRevision, setSessionRevision] = createSignal(0);
   const [storageRevision, setStorageRevision] = createSignal(0);
   let liveSessionState: SessionState | undefined;
@@ -101,6 +103,7 @@ export function followInstallActivity(
     if (!active) {
       setActivities([]);
       setLoading(false);
+      setUnavailable(false);
       return;
     }
     const { scope, resolved } = active;
@@ -110,6 +113,8 @@ export function followInstallActivity(
     const records = readInstallActivityRecords(scope);
     const ids = records.map((record) => record.attemptId);
     const rememberedAt = new Map(records.map((record) => [record.attemptId, record.at]));
+    const unresolved = new Set<string>();
+    setUnavailable(false);
     for (const [id, schedule] of schedules) {
       if (schedule.at !== rememberedAt.get(id)) {
         schedules.delete(id);
@@ -269,13 +274,20 @@ export function followInstallActivity(
         done.add(id);
         publish();
       };
+      const finishRead = () => {
+        // This includes a failed namespace read before the attempt GET.
+        // A verified empty result and a temporary outage must stay distinct.
+        if (!done.has(id) && !resolved.has(id)) unresolved.add(id);
+        else unresolved.delete(id);
+        setUnavailable(unresolved.size > 0);
+        settleInitial();
+      };
       let reading = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const read = async () => {
         if (reading || !current() || done.has(id) || document.hidden) return;
         if (Date.now() >= expiresAt) {
-          expire();
-          settleInitial();
+          batch(() => { expire(); finishRead(); });
           return;
         }
         reading = true;
@@ -283,8 +295,7 @@ export function followInstallActivity(
           await refresh(id);
         } finally {
           reading = false;
-          if (current()) {
-            settleInitial();
+          if (current()) batch(() => {
             const stage = resolved.get(id)?.stage;
             if (stage || done.has(id)) schedule.running = stage === "preparing" || stage === "installing";
             const remaining = expiresAt - Date.now();
@@ -295,7 +306,8 @@ export function followInstallActivity(
                 : SLOW_POLL_MS;
               timer = setTimeout(() => { schedule.polls++; void read(); }, Math.min(delay, remaining));
             }
-          }
+            finishRead();
+          });
         }
       };
       const stop = () => clearTimeout(timer);
@@ -304,11 +316,21 @@ export function followInstallActivity(
         // Refresh a confirmed install immediately on return, without
         // restarting fast polling or waking unverified attempts indefinitely.
         if (schedule.polls < FAST_REFRESHES || schedule.running || Date.now() >= expiresAt) void read();
-        else settleInitial();
+        else finishRead();
       };
-      return { resume, stop };
+      const retry = () => {
+        if (!unresolved.has(id) || done.has(id) || reading || document.hidden || !current()) return;
+        stop();
+        // An explicit retry must not restart an exhausted polling budget.
+        initial.add(id);
+        setLoading(true);
+        void read();
+      };
+      return { resume, stop, retry };
     });
     const resume = () => watchers.forEach((watcher) => watcher.resume());
+    const retry = () => watchers.forEach((watcher) => watcher.retry());
+    retryCurrent = retry;
     const unsubscribe = onInstallActivityChange(scope, () => {
       if (!current()) return;
       // Another tab may finish even before our first GET returns. A removed
@@ -332,8 +354,15 @@ export function followInstallActivity(
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("online", resume);
       unsubscribe();
+      if (retryCurrent === retry) retryCurrent = () => undefined;
     });
   });
 
-  return { activities, inventoryChange: () => tracking()?.inventoryChange(), loading };
+  return {
+    activities,
+    inventoryChange: () => tracking()?.inventoryChange(),
+    loading,
+    unavailable,
+    retry: () => { if (tracking()) retryCurrent(); },
+  };
 }

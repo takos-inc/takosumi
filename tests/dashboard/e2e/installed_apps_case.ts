@@ -19,6 +19,38 @@ function app(capsuleId: string, name: string): InstalledAppSummary {
   return { capsuleId, name, state: "installed", installedFrom: { url: `${repository}.git/`, path: `./${modulePath}/` } };
 }
 
+function activityKey(principalId = "sub_portable_e2e", accountId = principalId): string {
+  return "takosumi.installActivity.v1." + createHash("sha256").update(JSON.stringify([
+    principalId, accountId, "ws_alpha",
+  ])).digest("hex");
+}
+
+function savedInstallStatus(
+  id: string,
+  name: string,
+  stage: "review" | "installing",
+  selectedModule = modulePath,
+) {
+  const capsuleId = `cap_${name.toLowerCase().replaceAll(" ", "_")}`;
+  const planRunId = `plan_${name.toLowerCase().replaceAll(" ", "_")}`;
+  const now = new Date().toISOString();
+  return {
+    installPlan: {
+      id, workspaceId: "ws_alpha", createdBy: "sub_portable_e2e", mode: "attempt", operation: "install",
+      requestDigest: "sha256:owned", source: { name, url: `${repository}.git`, ref: "main", path: "." },
+      capsule: { name, environment: "production" }, options: { modulePath: selectedModule }, phase: "reviewable",
+      capsuleId, planRunId, generation: 1, createdAt: now, updatedAt: now,
+    },
+    backgroundInstall: {
+      stage,
+      ...(stage === "installing" ? { applyRunId: `apply_${name.toLowerCase().replaceAll(" ", "_")}` } : {}),
+    },
+    nextAction: "review_run",
+    userAction: { kind: "review_run", capsuleId, planRunId },
+    links: { self: `/api/v1/install-plans/${id}` },
+  };
+}
+
 type FixtureOptions = { readonly legacy?: boolean; readonly updateAvailableFor?: string };
 
 function isInstalledProjection(url: URL): boolean {
@@ -986,6 +1018,74 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await expect(page.getByTestId("install-existing-apps")).toHaveCount(0);
       await expect(page.getByRole("button", { name: "インストール", exact: true })).toBeEnabled();
       expect(h.mutations).toEqual([]);
+      expect(h.errors).toEqual([]);
+    });
+
+    test("shows each saved install beside the existing app on a narrow Store detail", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 720 });
+      const h = await fixture(page, [app("cap_existing_office", "shared-office-existing")]);
+      const installingId = "gip_0000000000000071";
+      const reviewId = "gip_0000000000000072";
+      const otherModuleId = "gip_0000000000000073";
+      const otherActorId = "gip_0000000000000074";
+      const staleId = "gip_0000000000000075";
+      const planReads: string[] = [];
+      await page.addInitScript(({ ownKey, otherKey, ids, otherActorId: foreignId }) => {
+        const at = Date.now() - 1_000;
+        localStorage.setItem("tg_lang", "ja");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(ownKey, JSON.stringify(ids.map((attemptId) => ({ attemptId, at }))));
+        localStorage.setItem(otherKey, JSON.stringify([{ attemptId: foreignId, at }]));
+      }, {
+        ownKey: activityKey(),
+        otherKey: activityKey("sub_other_actor", "sub_other_actor"),
+        ids: [installingId, reviewId, otherModuleId, staleId],
+        otherActorId,
+      });
+      await page.route("**/api/v1/install-plans/*", (route) => {
+        const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        if (route.request().method() !== "GET") return route.fallback();
+        planReads.push(id);
+        if (id === installingId) return route.fulfill({ json: savedInstallStatus(id, "Team Notes", "installing") });
+        if (id === reviewId) return route.fulfill({ json: savedInstallStatus(id, "Personal Notes", "review") });
+        if (id === otherModuleId) return route.fulfill({ json: savedInstallStatus(id, "Other Module", "installing", "deploy/other") });
+        // The installed projection has already confirmed cap_existing_office.
+        if (id === staleId) return route.fulfill({ json: savedInstallStatus(id, "Existing Office", "installing") });
+        if (id === otherActorId) return route.fulfill({ json: savedInstallStatus(id, "Other Person", "installing") });
+        return route.fulfill({ status: 404, json: { error: "not_found" } });
+      });
+
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      await expect(card).toContainText("2件中1件が要確認");
+      await card.getByRole("button", { name: "選ぶ: 共有オフィス", exact: true }).click();
+      const activities = page.getByTestId("install-saved-activity");
+      await expect(activities).toBeVisible();
+      const links = activities.getByRole("link");
+      await expect(links).toHaveCount(2);
+      const installing = links.filter({ hasText: "Team Notes" });
+      await expect(installing).toContainText("インストール中");
+      await expect.poll(() => installing.evaluate((link) => {
+        const url = new URL((link as HTMLAnchorElement).href);
+        return { pathname: url.pathname, attempts: url.searchParams.getAll("installPlan") };
+      })).toEqual({ pathname: "/new", attempts: [installingId] });
+      const review = links.filter({ hasText: "Personal Notes" });
+      await expect(review).toContainText("確認が必要です");
+      await expect.poll(() => review.evaluate((link) => {
+        const url = new URL((link as HTMLAnchorElement).href);
+        return { pathname: url.pathname, attempts: url.searchParams.getAll("installPlan") };
+      })).toEqual({ pathname: "/new", attempts: [reviewId] });
+      await expect(activities).not.toContainText("Existing Office");
+      await expect(activities).not.toContainText("Other Module");
+      await expect(activities).not.toContainText("Other Person");
+
+      const existing = page.getByTestId("install-existing-apps");
+      await expect(existing.getByRole("link", { name: "アプリを管理: shared-office-existing", exact: true }))
+        .toHaveAttribute("href", "/apps/cap_existing_office");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+      await expect.poll(() => [...new Set(planReads)].sort()).toEqual([installingId, otherModuleId, reviewId, staleId].sort());
+      expect(planReads).not.toContain(otherActorId);
+      expect(h.mutations.filter((entry) => /install-plans|\/apply(?:$|\/)/u.test(entry))).toEqual([]);
       expect(h.errors).toEqual([]);
     });
 

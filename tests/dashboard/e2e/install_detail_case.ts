@@ -577,6 +577,87 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations).toEqual([]);
     });
 
+    test("a pending public setting survives a failed confirmation and Store Back", async ({ page }) => {
+      await page.clock.install();
+      const variables = [{ name: "welcome", required: true, type: "string" as const, sensitive: false, userEditable: true }];
+      const f = await detailFixture(page, base, false, false, "estimated", { variables, resources: [] });
+      const plans = "/api/v1/install-plans";
+      expect(f.attempts.handle({
+        method: "POST", path: plans, idempotencyKey: "input-return-error",
+        body: { mode: "attempt", source: { url: new URLSearchParams(sourceUrl.split("?")[1]).get("git"), ref: sourceCommit } },
+      })?.status).toBe(201);
+      const attempt = f.attempts.latest()!;
+      const path = `${plans}/${attempt.id}`;
+      for (let i = 0; i < 2; ++i) {
+        expect(f.attempts.handle({ method: "POST", path: `${path}/reconcile` })?.status).toBe(200);
+      }
+      const pending = () => f.attempts.handle({ method: "GET", path })!.json as GitInstallPlanResponse;
+      expect(pending().userAction.kind).toBe("provide_inputs");
+      const inputGeneration = pending().installPlan.generation;
+      const expiresAt = new Date(Date.now() + 60_000).toISOString();
+      let allowReadback = true;
+      let rejectContinue = false;
+      let failedReadbacks = 0;
+      const sentAnswers: unknown[] = [];
+      await page.route(`**${path}`, async (route) => {
+        const request = route.request();
+        if (request.method() === "PATCH") {
+          const body = request.postDataJSON() as { continue?: boolean };
+          if (body.continue) {
+            sentAnswers.push(body);
+            if (rejectContinue) return route.fulfill({ status: 503, json: { error: "fixture_continue_unavailable" } });
+          }
+          return route.fallback();
+        }
+        if (request.method() === "GET") {
+          if (!allowReadback) {
+            failedReadbacks += 1;
+            return route.fulfill({ status: 503, json: { error: "fixture_readback_unavailable" } });
+          }
+          const current = f.attempts.handle({ method: "GET", path })!.json as GitInstallPlanResponse;
+          return route.fulfill({ json: {
+            ...current, installPlan: { ...current.installPlan, expiresAt, installModulePath: ".", sourceSnapshotId: "snap_input_return_error" },
+          } });
+        }
+        return route.fallback();
+      });
+
+      const store = "https://store.example.test";
+      const listingId = "fixture/input-return-error";
+      const detail = `${store}/tcs/v2/listings/${listingId}`;
+      await page.route(`${detail}/reviews**`, (route) => route.fulfill({ json: { items: [] } }));
+      await page.route(detail, (route) => route.fulfill({ json: {
+        id: listingId, source: { git: "https://github.com/example/cloudflare-service.git", path: "." },
+        name: { en: "Cloudflare Service" }, createdAt: now, updatedAt: now,
+      } }));
+
+      const href = `${sourceUrl}&tcsBase=${encodeURIComponent(store)}&tcsListing=${encodeURIComponent(listingId)}&installPlan=${attempt.id}`;
+      await page.goto(href);
+      const welcome = page.locator('[data-variable-name="welcome"]');
+      await welcome.fill("Friday book club");
+      rejectContinue = true;
+      allowReadback = false;
+      await page.getByRole("button", { name: "Install", exact: true }).click();
+      await expect(page.getByRole("status").filter({ hasText: /unavailable|confirm|try again/i }).first()).toBeVisible();
+      expect(f.attempts.log.answers).toEqual([]);
+      expect(sentAnswers).toHaveLength(1);
+      expect(failedReadbacks).toBeGreaterThan(0);
+      expect(pending()).toMatchObject({ installPlan: { phase: "awaiting_input", generation: inputGeneration }, userAction: { kind: "provide_inputs" } });
+
+      await page.getByRole("link", { name: "Back to Store", exact: true }).click();
+      await expect(page).toHaveURL("/new");
+      allowReadback = true;
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`installPlan=${attempt.id}`, "u"));
+      expect(pending()).toMatchObject({ installPlan: { phase: "awaiting_input", generation: inputGeneration }, userAction: { kind: "provide_inputs" } });
+      await expect(welcome).toBeVisible();
+      await expect(welcome).toHaveValue("Friday book club");
+      await page.clock.runFor(1_000);
+      expect(sentAnswers).toHaveLength(1);
+      expect(f.attempts.log.answers).toEqual([]);
+      expect(failedReadbacks).toBeGreaterThan(0);
+    });
+
     test("a stalled Git connection read can be retried before choosing a private repository connection", async ({ page }) => {
       await page.clock.install();
       const f = await detailFixture(page, base);

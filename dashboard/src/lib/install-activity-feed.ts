@@ -2,6 +2,7 @@ import { batch, createEffect, createMemo, createSignal, onCleanup, type Accessor
 import { installConfigSourceCoordinateMatches, normalizeInstallConfigSourcePath } from "takosumi-contract";
 import type { InstallActivityOwner } from "./install-activity.ts";
 import { hasInstallActivity, INSTALL_ACTIVITY_PREFIX } from "./install-activity-key.ts";
+import { failedRouteModule, routeModule } from "./route-module.ts";
 
 export type InstallActivityStage = "checking" | "preparing" | "review" | "installing" | "refreshing" | "failed";
 export interface VerifiedInstallActivity {
@@ -16,6 +17,17 @@ export interface VerifiedInstallActivity {
 }
 
 type Reader = typeof import("./install-activity-reader.ts");
+const loadReader = routeModule(() => import("./install-activity-reader.ts"));
+
+/** Only retry the exact same-origin reader chunk observed in Vite's preload. */
+function readerRecoveryUrl(error: unknown): string | undefined {
+  const observed = failedRouteModule(error);
+  if (!observed || typeof location === "undefined") return;
+  const url = new URL(observed);
+  if (url.origin !== location.origin || url.search || url.hash ||
+    !/^\/assets\/install-activity-reader-[\w-]{8}\.js$/u.test(url.pathname)) return;
+  return url.href;
+}
 
 /** Keep the status reader, storage digests and polling off the initial
  * Home/Store path when there are no submitted installs in this browser. */
@@ -26,39 +38,116 @@ export function createInstallActivityFeed(
 ) {
   const [reader, setReader] = createSignal<Reader>();
   const [loading, setLoading] = createSignal(false);
+  const [unavailable, setUnavailable] = createSignal(false);
   const feed = createMemo(() => reader()?.followInstallActivity(owner, sessionCheck, enabled));
+  let retryReaderImport: (() => void) | undefined;
   createEffect(() => {
-    if (reader() || !enabled()) return;
+    if (reader()) return;
+    if (!enabled()) {
+      setUnavailable(false);
+      return;
+    }
+    setUnavailable(false);
     let retired = false;
     let pending = false;
-    const start = () => {
-      if (pending || !hasInstallActivity()) return;
+    let recoveryAsset: string | undefined;
+    let recoveryNumber = 0;
+    let recoveryAttempted = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const start = (explicit = false) => {
+      if (pending || (!explicit && recoveryAttempted) || document.hidden || !hasInstallActivity()) return;
       pending = true;
       setLoading(true);
-      void import("./install-activity-reader.ts").then((module) => {
-        if (!retired) batch(() => { setReader(module); setLoading(false); });
-      }, () => {
+      const recovering = Boolean(recoveryAsset);
+      if (recovering) recoveryAttempted = true;
+      const request: Promise<Reader> = recoveryAsset
+        ? import(/* @vite-ignore */ `${recoveryAsset}?install-activity-retry=${++recoveryNumber}`)
+        : loadReader();
+      void request.then((module) => {
+        if (!retired) batch(() => { setReader(module); setLoading(false); setUnavailable(false); });
+      }, (error: unknown) => {
         pending = false;
-        if (!retired) setLoading(false);
+        if (retired) return;
+        const hasPointers = hasInstallActivity();
+        if (recovering || explicit) {
+          batch(() => {
+            setLoading(false);
+            setUnavailable(hasPointers);
+          });
+          return;
+        }
+        recoveryAsset = readerRecoveryUrl(error);
+        if (hasPointers && recoveryAsset && navigator.onLine !== false) {
+          // One bounded retry. A failed module URL is cached by the browser;
+          // a new query makes it a new request after a transient 503.
+          retryTimer = setTimeout(() => {
+            retryTimer = undefined;
+            start();
+            if (!pending) batch(() => { setUnavailable(hasInstallActivity()); setLoading(false); });
+          }, 1_000);
+        } else {
+          batch(() => {
+            setLoading(false);
+            setUnavailable(hasPointers);
+          });
+        }
       });
     };
     const changed = (event: StorageEvent) => {
-      if (event.key?.startsWith(INSTALL_ACTIVITY_PREFIX) && event.newValue) start();
+      if (event.key !== null && !event.key.startsWith(INSTALL_ACTIVITY_PREFIX)) return;
+      if (!hasInstallActivity()) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+        batch(() => { setLoading(false); setUnavailable(false); });
+        return;
+      }
+      if (event.newValue) start();
     };
+    const online = () => start();
+    const retryImport = () => {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      recoveryAttempted = false;
+      start(true);
+    };
+    retryReaderImport = retryImport;
     window.addEventListener("storage", changed);
-    window.addEventListener("online", start);
+    window.addEventListener("online", online);
+    const visible = () => { if (!document.hidden) start(); };
+    document.addEventListener("visibilitychange", visible);
     onCleanup(() => {
       retired = true;
+      clearTimeout(retryTimer);
       setLoading(false);
       window.removeEventListener("storage", changed);
-      window.removeEventListener("online", start);
+      window.removeEventListener("online", online);
+      document.removeEventListener("visibilitychange", visible);
+      if (retryReaderImport === retryImport) retryReaderImport = undefined;
     });
     start();
   });
+  const retry = () => {
+    if (!enabled() || loading()) return;
+    const active = feed();
+    if (active) {
+      active.retry();
+      return;
+    }
+    if (!hasInstallActivity()) {
+      setUnavailable(false);
+      return;
+    }
+    // An explicit user retry may exceed the single automatic chunk recovery.
+    // The reader's owner-scope checks still decide which pointers are usable.
+    setUnavailable(true);
+    retryReaderImport?.();
+  };
   return {
     activities: () => feed()?.activities() ?? [],
     inventoryChange: () => feed()?.inventoryChange(),
     loading: () => loading() || Boolean(feed()?.loading()),
+    unavailable: () => Boolean(enabled() && (unavailable() || feed()?.unavailable())),
+    retry,
   };
 }
 

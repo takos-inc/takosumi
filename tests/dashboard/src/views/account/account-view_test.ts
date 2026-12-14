@@ -33,7 +33,7 @@ describe("AccountView", () => {
     expect(source).toContain("<ProfileSection session={props.session}>");
     expect(source).not.toContain("ConnectionsTab");
     expect(source).not.toContain("/account/connections");
-    expect(source).toContain("<BillingTab />");
+    expect(source).toContain("<BillingTab actionTarget={billingActions()} />");
     expect(source).not.toContain("MembersTab");
     expect(source).not.toContain("WorkspaceTab");
     expect(source).toContain("TakosumiApiKeysCard");

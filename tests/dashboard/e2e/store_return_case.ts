@@ -27,6 +27,14 @@ function installStatus(id: string, name: string, stage: "preparing" | "installin
   };
 }
 
+function catalogInstallStatus(id: string) {
+  const status = installStatus(id, "Pending app", "preparing");
+  return { ...status, installPlan: {
+    ...status.installPlan,
+    source: { ...status.installPlan.source, url: "https://github.com/store-return-alpha/app-01.git" },
+  } };
+}
+
 function listings(server: "alpha" | "beta", count: number) {
   return Array.from({ length: count }, (_, index) => {
     const serial = String(index + 1).padStart(2, "0");
@@ -137,6 +145,120 @@ async function openSecondPage(page: Page, origin: string) {
 export function registerStoreReturnCases(mode: string): void {
   test.describe("Store search return", () => {
     test.skip(mode !== "portable", "synthetic Store fixtures; no live Store reads");
+
+    test("reader chunk 503 recovers without another install action", async ({ page }) => {
+      const id = "gip_0000000000000075";
+      await page.addInitScript(({ key, id }) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
+      }, { key: portableActivityKey(), id });
+      let chunkReads = 0;
+      let planReads = 0;
+      const writes: string[] = [];
+      page.on("request", request => {
+        if (request.url().includes("/api/v1/") && request.method() !== "GET") writes.push(request.url());
+      });
+      await page.route(url => /^\/assets\/install-activity-reader-[\w-]+\.js$/u.test(url.pathname), route => {
+        chunkReads++;
+        return chunkReads === 1 ? route.fulfill({ status: 503, contentType: "text/javascript", body: "" }) : route.continue();
+      });
+      await page.route("**/api/v1/apps**", route => route.fulfill({ json: { projection: "home", apps: [] } }));
+      await page.route("**/api/v1/install-plans/*", route => {
+        planReads++;
+        return route.fulfill({ json: installStatus(id, "Recovered", "preparing") });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect.poll(() => chunkReads).toBe(1);
+      await expect(page.getByTestId("home-install-activity")).toHaveCount(0);
+      await expect(page.getByTestId("home-install-activity")).toContainText("Preparing", { timeout: 6_000 });
+      expect(chunkReads).toBe(2);
+      expect(planReads).toBe(1);
+      expect(writes).toEqual([]);
+    });
+
+    for (const failure of ["reader chunk", "progress read", "account app lookup"] as const) {
+      test(`${failure} unavailable blocks a second install and recovers by explicit retry`, async ({ page, baseURL }) => {
+        const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+        await storeFixture(page, origin);
+        const id = failure === "reader chunk" ? "gip_0000000000000076" : "gip_0000000000000077";
+        const writes: string[] = [];
+        let readerRequests = 0;
+        let planRequests = 0;
+        let recovered = failure === "reader chunk";
+        const firstPlanStarted = Promise.withResolvers<void>();
+        const releaseFirstPlan = Promise.withResolvers<void>();
+        page.on("request", request => {
+          if (new URL(request.url()).pathname.startsWith("/api/v1/") && request.method() !== "GET") {
+            writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+          }
+        });
+        await page.addInitScript(({ key, id, store }) => {
+          localStorage.setItem("tg_lang", "en");
+          localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+          localStorage.setItem("tcs.stores", JSON.stringify([store]));
+          localStorage.setItem(key, JSON.stringify([{ attemptId: id, at: Date.now() - 1_000 }]));
+        }, { key: portableActivityKey(), id, store: `${origin}/tcs-fixture/alpha` });
+        if (failure === "reader chunk") {
+          await page.route(url => /^\/assets\/install-activity-reader-[\w-]+\.js$/u.test(url.pathname), route => {
+            readerRequests++;
+            return readerRequests <= 2
+              ? route.fulfill({ status: 503, contentType: "text/javascript", body: "" })
+              : route.continue();
+          });
+        }
+        await page.route("**/api/v1/apps**", route => {
+          const projection = new URL(route.request().url()).searchParams.get("projection");
+          if (failure === "account app lookup" && projection === "home" && !recovered) {
+            firstPlanStarted.resolve();
+            return route.fulfill({ status: 503, json: { error: "temporary_failure" } });
+          }
+          return route.fulfill({ json: projection === "installed"
+            ? { projection: "installed", installedApps: [], complete: true }
+            : { projection: "home", apps: [] } });
+        });
+        await page.route("**/api/v1/install-plans/*", async route => {
+          if (route.request().method() !== "GET") return route.fallback();
+          planRequests++;
+          if (failure === "progress read" && planRequests === 1) {
+            firstPlanStarted.resolve();
+            await releaseFirstPlan.promise;
+          }
+          return recovered
+            ? route.fulfill({ json: catalogInstallStatus(id) })
+            : route.fulfill({ status: 503, json: { error: "temporary_failure" } });
+        });
+
+        try {
+          await page.goto("/new", { waitUntil: "domcontentloaded" });
+          const card = page.locator('[data-tcs-listing-id="fixture/app-01"]').first();
+          await expect(card).toBeVisible();
+          if (failure === "reader chunk") await expect.poll(() => readerRequests).toBe(2);
+          else if (failure === "progress read") await firstPlanStarted.promise;
+          const check = card.getByTestId("store-check-install-status");
+          await expect(check).toBeVisible();
+          await check.click();
+          expect(writes).toEqual([]);
+          if (failure === "progress read") releaseFirstPlan.resolve();
+          const unavailable = page.getByTestId("install-activity-unavailable");
+          await expect(unavailable).toBeVisible();
+          expect(writes).toEqual([]);
+          if (failure === "account app lookup") expect(planRequests).toBe(0);
+          recovered = true;
+          await unavailable.getByRole("button").press("Enter");
+          const saved = page.getByTestId("install-saved-activity").getByRole("link");
+          await expect(saved).toHaveAttribute("href", new RegExp(`installPlan=${id}`, "u"));
+          await expect(saved).toBeFocused();
+          await saved.press("Enter");
+          await expect(page.getByTestId("background-install-progress")).toBeVisible();
+          expect(writes).toEqual([]);
+          expect(planRequests).toBeGreaterThan(0);
+          if (failure === "reader chunk") expect(readerRequests).toBe(3);
+        } finally {
+          releaseFirstPlan.resolve();
+        }
+      });
+    }
 
     test("large text leaves a readable Store title and a distinct install target", async ({ page, baseURL }) => {
       const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;

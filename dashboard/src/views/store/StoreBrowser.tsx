@@ -54,6 +54,7 @@ import { matchingInstalledApps, type InstalledAppSummary } from "takosumi-contra
 import { appPageHref } from "../../lib/app-links.ts";
 import { tcsCategoryLabel } from "./store-labels.ts";
 import { rankStoreListings, selectAlgorithmicSpotlight } from "./store-ranking.ts";
+import { pendingInstallChoices } from "../../lib/install-activity-link.ts";
 import { installActivityLabel, installActivityMatchesSource, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import "./StoreBrowser.css";
@@ -147,6 +148,9 @@ const STR = {
   installed: { ja: "インストール済み", en: "Installed" },
   installedCount: { ja: "{count}件インストール済み", en: "{count} installed" },
   choose: { ja: "選ぶ", en: "Choose" },
+  progressCount: { ja: "インストール状況（{count}件）", en: "{count} installations" },
+  attentionCount: { ja: "{count}件中{attention}件が要確認", en: "{attention} of {count} need attention" },
+  checkDetail: { ja: "状況を確認", en: "Check status" },
   chooseAria: { ja: "選ぶ: {name}", en: "Choose {name}" },
   open: { ja: "開く", en: "Open" },
   openAria: { ja: "開く: {name}", en: "Open {name}" },
@@ -273,6 +277,7 @@ export interface StoreBrowserProps {
   readonly onConfigure: (listing: TcsListing) => void;
   readonly installedApps?: readonly InstalledAppSummary[];
   readonly installActivities?: readonly VerifiedInstallActivity[];
+  readonly checkingInstalls?: boolean;
   readonly installedAppsLoading?: boolean;
   readonly installedAppsError?: boolean;
   readonly installedAppsComplete?: boolean;
@@ -643,9 +648,22 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     props.installedApps ?? [],
     { url: listing.source.url, path: listing.source.path ?? "." },
   );
-  const activityFor = (listing: TcsListing) => props.installActivities?.find((activity) =>
-    installActivityMatchesSource(activity, { url: listing.source.url, path: listing.source.path ?? "." })
-  );
+  const activitiesFor = (listing: TcsListing) => {
+    const activities = props.installActivities?.filter((activity) =>
+      installActivityMatchesSource(activity, { url: listing.source.url, path: listing.source.path ?? "." })
+    ) ?? [];
+    return activities.length ? pendingInstallChoices(activities, installedFor(listing)) : activities;
+  };
+  const progressSummary = (listing: TcsListing) => {
+    const activities = activitiesFor(listing);
+    if (!activities.length) return;
+    if (activities.length === 1) {
+      return installedFor(listing).length ? installActivityLabel(activities[0]!.stage, props.locale) : undefined;
+    }
+    const attention = activities.filter(row => row.stage === "review" || row.stage === "failed").length;
+    return s(attention ? "attentionCount" : "progressCount", props.locale)
+      .replace("{count}", String(activities.length)).replace("{attention}", String(attention));
+  };
   const installedLabel = (count: number) => count === 1
     ? s("installed", props.locale)
     : s("installedCount", props.locale).replace("{count}", String(count));
@@ -708,7 +726,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   const activityLink = (listing: TcsListing, activity: VerifiedInstallActivity, prominent: boolean) => (
     <a
-      class={prominent ? "tcs-btn tcs-primary tcs-install-activity" : "tcs-btn tcs-install tcs-install-activity"}
+      class={prominent ? "tcs-btn tcs-open-btn tcs-install-activity" : "tcs-btn tcs-install tcs-install-activity"}
       href={activity.href}
       aria-label={`${installActivityLabel(activity.stage, props.locale)}: ${pick(listing.name, props.locale)}`}
       onClick={(event) => {
@@ -724,19 +742,17 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   );
 
   const storeCardAction = (listing: AggregatedTcsListing) => {
-    if (isInDevelopment(listing)) {
+    const activities = activitiesFor(listing);
+    if (isInDevelopment(listing) && !activities.length) {
       return (
         <span class="tcs-status-pill tcs-card-dev" data-testid="tcs-in-development">
           {s("inDevelopment", props.locale)}
         </span>
       );
     }
-    const activity = activityFor(listing);
-    if (activity) return activityLink(listing, activity, true);
     const matches = installedFor(listing);
-    // A listing can be installed more than once. Let the person choose a
-    // named instance on the detail page instead of picking the first screen.
-    if (matches.length > 1) {
+    // A single link must not hide a second install or a usable instance.
+    if (matches.length + activities.length > 1) {
       return (
         <button
           type="button"
@@ -748,6 +764,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         </button>
       );
     }
+    if (activities.length) return activityLink(listing, activities[0]!, true);
     const app = matches[0];
     if (app) {
       // Never put a management link under a pointer waiting to open an app.
@@ -768,6 +785,21 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       );
     }
     if (props.installedAppsLoading || props.installedAppsComplete !== true) return undefined;
+    if (props.checkingInstalls) {
+      // A progress lookup can outlive the catalogue read. Until it resolves
+      // a tap may view the listing, but must never submit a second request.
+      return (
+        <button
+          type="button"
+          class="tcs-btn tcs-install"
+          data-testid="store-check-install-status"
+          aria-label={s("checkDetail", props.locale) + ": " + pick(listing.name, props.locale)}
+          onClick={() => selectListing(listing)}
+        >
+          {s("checkDetail", props.locale)}
+        </button>
+      );
+    }
     return (
       <button
         type="button"
@@ -781,8 +813,10 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   };
 
   const installButton = (listing: TcsListing, prominent = false) => {
-    const activity = activityFor(listing);
-    if (activity) return activityLink(listing, activity, prominent);
+    const activities = activitiesFor(listing);
+    if (activities.length) {
+      return <For each={activities}>{activity => activityLink(listing, activity, prominent)}</For>;
+    }
     return installButtonWithoutActivity(listing, prominent);
   };
 
@@ -989,6 +1023,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     namedCategoryShelf: boolean,
   ) => {
     const showCategory = () => !namedCategoryShelf && Boolean(listing.category);
+    const progress = createMemo(() => progressSummary(listing));
     const showMultiStoreMeta = () =>
       (storeChoices().length > 1 || listing.seenOn.length > 1) && Boolean(publisherLabel(listing));
     return (
@@ -1010,7 +1045,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                 )}
               </Show>
             </div>
-            <Show when={pick(listing.description, props.locale)}>
+            <Show when={progress() || pick(listing.description, props.locale)}>
               {(description) => <p class="tcs-card-desc">{description()}</p>}
             </Show>
             <Show when={showMultiStoreMeta()}>

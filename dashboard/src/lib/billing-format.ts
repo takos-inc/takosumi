@@ -2,15 +2,16 @@ import { locale } from "../i18n/index.ts";
 import type { ConnectionUsageBudget, UsageEvent } from "./control-api.ts";
 
 // A page may contain dozens of quantities and amounts. There are only
-// three formats per supported language, so reuse them as the list grows.
+// a few formats per language, so reuse them as the list grows.
 const numberFormats = new Map<string, Intl.NumberFormat>();
-function numberFormat(kind: "quantity" | "usd" | "usdMicros") {
+function numberFormat(kind: "quantity" | "smallQuantity" | "usd" | "usdMicros") {
   const lang = locale();
   const key = lang + "/" + kind;
   let format = numberFormats.get(key);
   if (!format) {
     format = new Intl.NumberFormat(lang === "ja" ? "ja-JP" : "en-US", kind === "quantity"
       ? { maximumFractionDigits: 3 }
+      : kind === "smallQuantity" ? { maximumSignificantDigits: 3 }
       : { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: kind === "usd" ? 2 : 6 });
     numberFormats.set(key, format);
   }
@@ -18,7 +19,9 @@ function numberFormat(kind: "quantity" | "usd" | "usdMicros") {
 }
 
 export function formatBillingNumber(value: number): string {
-  return Number.isFinite(value) ? numberFormat("quantity").format(value) : "-";
+  if (!Number.isFinite(value)) return "-";
+  // Preserve a nonzero metered quantity even below the usual display precision.
+  return numberFormat(value !== 0 && Math.abs(value) < 0.001 ? "smallQuantity" : "quantity").format(value);
 }
 
 export function formatUsdMicros(value: number): string {

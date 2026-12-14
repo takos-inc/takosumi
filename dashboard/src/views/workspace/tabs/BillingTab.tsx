@@ -11,7 +11,7 @@
  */
 import "../../../styles/wave-b.css";
 import "./account-usage.css";
-import { groupLoadedUsage, quotaBalance, usageEstimate } from "./usage-summary.ts";
+import { groupLoadedUsage, quotaBalance, remainingRuns, usageEstimate } from "./usage-summary.ts";
 import {
   createMemo,
   createResource,
@@ -25,6 +25,7 @@ import {
   Switch,
 } from "solid-js";
 import { A } from "@solidjs/router";
+import { Portal } from "solid-js/web";
 import { ArrowDown, ChevronDown, ExternalLink } from "lucide-solid";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
 import { listViewport, onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
@@ -95,7 +96,7 @@ function temporaryReadFailure(error: unknown) {
       error.status === 408 || error.status === 429 || error.status >= 500));
 }
 
-export default function BillingTab(props: { readonly workspaceId?: string }) {
+export default function BillingTab(props: { readonly workspaceId?: string; readonly actionTarget?: HTMLElement }) {
   const [billing, { refetch }] = createResource(
     () => props.workspaceId ?? null,
     (workspaceId) => workspaceId ? getWorkspaceBilling(workspaceId) : undefined,
@@ -384,10 +385,10 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
   const windows = createMemo(() => quotaRows().filter(isWindow).map(row => ({
     ...row, balance: quotaBalance(row.used, row.limit),
   })));
-  // A positive remainder in one window can look like permission to run
-  // even after the other limit has been reached.
-  const mixedAvailability = () => windows().some(row => row.balance?.remaining === 0) &&
-    windows().some(row => (row.balance?.remaining ?? 0) > 0);
+  const remaining = createMemo(() => remainingRuns(windows()));
+  const atCapacity = () => capacities().some(row =>
+    row.key === "active" && row.limit > 0 && row.used >= row.limit);
+  const exhausted = createMemo(() => windows().filter(row => row.balance?.remaining === 0));
   const capacities = createMemo(() => quotaRows().filter(row => !isWindow(row)));
   const ratio = (row: RunQuotaDisplayRow) => t(row.ratioKey, {
     used: formatBillingNumber(row.used),
@@ -398,10 +399,31 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
   const [explainLimits, setExplainLimits] = createSignal(false);
   const limitNote = createUniqueId();
   const hasPrice = createMemo(() => usageRows().some(event => event.ratingStatus === "rated"));
-  const hasUnpriced = createMemo(() => usageRows().some(event => event.ratingStatus !== "rated"));
-  const appLabel = (id: string | undefined) => id
-    ? appNames().get(id) ?? t("billing.usage.removedApp")
-    : t("billing.usage.noApp");
+  const loadedEstimate = createMemo(() => usageEstimate(usageRows()));
+  const unknownNames = createMemo(() => {
+    const labels = new Map<string, number>();
+    if (appNames.loading()) return labels;
+    for (const { capsuleId } of usageRows()) {
+      if (capsuleId && !appNames().has(capsuleId) && !labels.has(capsuleId)) {
+        labels.set(capsuleId, labels.size + 1);
+      }
+    }
+    return labels;
+  });
+  function AppTitle(props: { readonly id?: string }) {
+    const name = () => {
+      if (!props.id) return t("billing.usage.noApp");
+      const title = appNames().get(props.id);
+      if (title) return title;
+      const number = unknownNames().get(props.id);
+      return t("billing.usage.removedApp") + (number && unknownNames().size > 1 ? " (" + number + ")" : "");
+    };
+    return (
+      <Show when={!props.id || !appNames.loading()} fallback={
+        <span class="usage-name-pending" role="img" aria-label={t("billing.usage.appPending")} />
+      }>{name()}</Show>
+    );
+  }
   const countLabel = (count: number) => count === 1
     ? t("billing.usage.recordOne")
     : t("billing.usage.records", { count: formatBillingNumber(count) });
@@ -412,7 +434,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
         <For each={list.rows}>{(event) => (
           <li class="usage-event" tabindex="-1">
             <div class="usage-event-summary">
-              <strong>{list.insideApp ? usageKindLabel(event.kind) : appLabel(event.capsuleId)}</strong>
+              <strong>{list.insideApp ? usageKindLabel(event.kind) : <AppTitle id={event.capsuleId} />}</strong>
               <div class="usage-event-meta">
                 <Show when={list.insideApp} fallback={
                   <><span>{usageKindLabel(event.kind)}</span><RelativeTime iso={event.createdAt} /></>
@@ -472,13 +494,15 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
                 onClick={event => toggle(event.currentTarget)}
               >
                 <span class="usage-app-label">
-                  <strong>{appLabel(key)}</strong>
+                  <strong><AppTitle id={key} /></strong>
                   <span>{countLabel(group().events.length)}</span>
                   <Show when={estimate()}>{(value) => (
                     <span class="usage-estimate">
                       {t("billing.usage.estimate")} {formatUsdMicros(value().micros)}
                       <Show when={value().priced < group().events.length}>
-                        {" "}{t("billing.usage.pricedOnly", { records: countLabel(value().priced) })}
+                        {" "}{t("billing.usage.pricedOnly", {
+                          records: formatBillingNumber(value().priced), total: countLabel(group().events.length),
+                        })}
                       </Show>
                     </span>
                   )}</Show>
@@ -545,6 +569,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
             platformContributionLabel(contribution, intlLocale());
           const description = () =>
             platformContributionDescription(contribution, intlLocale());
+          const descriptionId = createUniqueId();
           const accountHostedLink = () => !props.workspaceId && isHostedBillingLink(contribution);
           const workspace = () => accountHostedLink()
             ? hostedBillingEnabled() && !hostedBillingWorkspace.loading && hostedBillingWorkspace()
@@ -572,14 +597,29 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
                       workspaceId={workspaceId}
                     />
                   </Match>
-                  <Match when>
-                    <Card class={accountHostedLink() ? "usage-billing-link" : undefined}>
-                      <Show when={!accountHostedLink()}>
-                        <CardHeader title={label()} subtitle={description()} />
-                      </Show>
-                      <Show when={accountHostedLink() && description()}>
-                        {(details) => <p class="tg-card-subtitle">{details()}</p>}
-                      </Show>
+                  <Match when={accountHostedLink() && props.actionTarget}>
+                    {(target) => (
+                      // The owned Workspace may arrive long after the usage rows.
+                      // Keep the action in the navigation row to avoid moving them.
+                      <Portal mount={target()}>
+                        <a
+                          class="usage-billing-link"
+                          href={platformContributionHref(contribution, workspaceId)}
+                          rel="external"
+                          aria-label={label()}
+                          aria-describedby={description() ? descriptionId : undefined}
+                        >
+                          <span>{label()} <ExternalLink size={14} aria-hidden="true" /></span>
+                          <Show when={description()}>{(details) => (
+                            <span id={descriptionId}>{details()}</span>
+                          )}</Show>
+                        </a>
+                      </Portal>
+                    )}
+                  </Match>
+                  <Match when={!accountHostedLink()}>
+                    <Card>
+                      <CardHeader title={label()} subtitle={description()} />
                       <a
                         class="tg-btn tg-btn-secondary"
                         href={platformContributionHref(
@@ -603,9 +643,16 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
       <Show when={quotaRows().length > 0 || durationLabel()}>
         <section class="usage-limits" data-testid="run-quota-summary" aria-labelledby="usage-limits-title">
           <div class="usage-limit-header">
-            <h2 class="acct-list-title" id="usage-limits-title">
-              {t(windows().length ? "billing.quota.runLimits" : "billing.quota.limits")}
-            </h2>
+            <div class="usage-headroom">
+              <h2 class="acct-list-title" id="usage-limits-title">
+                {t(windows().length ? "billing.quota.runLimits" : "billing.quota.limits")}
+              </h2>
+              <Show when={remaining() !== undefined}>
+                <strong class="usage-remaining">{t("billing.quota.remainingRuns", {
+                  count: formatBillingNumber(remaining()!),
+                })}</strong>
+              </Show>
+            </div>
             <Show when={windows().length}>
               <button type="button" class="usage-explain" aria-expanded={explainLimits()} aria-controls={limitNote}
                 onClick={() => setExplainLimits(value => !value)}>
@@ -613,34 +660,42 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
               </button>
             </Show>
           </div>
-          <p class="usage-note" hidden={!windows().length || (!mixedAvailability() && !explainLimits())}>
-            <Show when={windows().length > 1}>{t("billing.quota.bothWindows")}{" "}</Show>
-            <span id={limitNote} hidden={!explainLimits()}>{t("billing.quota.explanation")}</span>
+          <Show when={exhausted().length > 0}>
+            <p class="usage-note usage-limit-notice">
+              <Show when={exhausted().length === 1}>
+                {t("billing.quota.exhausted", { period: t(exhausted()[0]!.labelKey) })}{" "}
+              </Show>
+              <Show when={windows().length > 1}>{t("billing.quota.bothWindows")}</Show>
+            </p>
+          </Show>
+          <p class="usage-note" id={limitNote} hidden={!explainLimits()}>
+            <Show when={windows().length > 1 && remaining() !== undefined}>
+              {t("billing.quota.limitingWindow")}{" "}
+            </Show>
+            {t("billing.quota.explanation")}
           </p>
           <Show when={windows().length}>
             <div class="usage-windows">
-              <For each={windows()}>{(row) => {
-                const { balance } = row;
-                return (
-                  <div class="usage-window" data-quota-metric={row.key}>
-                    <span class="usage-period">{t(row.labelKey)}</span>
-                    <Show when={balance}>
-                      {(value) => (
-                        <>
-                          <strong class="usage-remaining" classList={{ "usage-full": value().remaining === 0 }}>
-                            {t("billing.quota.remainingRuns", { count: formatBillingNumber(value().remaining) })}
-                          </strong>
-                          <span class="usage-track" aria-hidden="true">
-                            <span style={{ width: value().usedPercent + "%" }} />
-                          </span>
-                        </>
-                      )}
-                    </Show>
-                    <span class="usage-ratio">{t("billing.quota.used", { ratio: ratio(row) })}</span>
-                  </div>
-                );
-              }}</For>
+              <For each={windows()}>{(row) => (
+                <div class="usage-window" data-quota-metric={row.key}>
+                  <span class="usage-period">{t(row.labelKey)}</span>
+                  <Show when={row.balance}>{(value) => (
+                    <span class="usage-track" classList={{ "usage-full": value().remaining === 0 }} aria-hidden="true">
+                      <span style={{ width: value().usedPercent + "%" }} />
+                    </span>
+                  )}</Show>
+                  <span class="usage-ratio">{t("billing.quota.used", { ratio: ratio(row) })}</span>
+                  <Show when={explainLimits() && row.balance}>{(value) => (
+                    <span class="usage-breakdown">{t("billing.quota.remainingRuns", {
+                      count: formatBillingNumber(value().remaining),
+                    })}</span>
+                  )}</Show>
+                </div>
+              )}</For>
             </div>
+          </Show>
+          <Show when={atCapacity()}>
+            <p class="usage-note usage-limit-notice">{t("billing.quota.atCapacity")}</p>
           </Show>
           <Show when={capacities().length}>
             <dl class="usage-capacities">
@@ -711,19 +766,27 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
                   {t("billing.usage.byApp")}
                 </button>
               </div>
-              <Show when={!hasPrice()}>
-                <p class="usage-note">{t("billing.usage.nonePriced")}</p>
-              </Show>
+              {/* The subtotal covers only rated rows in the pages read so far.
+                  Keep both the price and its scope together in either view. */}
+              <div class="usage-recap usage-note" aria-live="polite" aria-atomic="true">
+                <Show when={loadedEstimate()} fallback={
+                  <>
+                    <Show when={byApp()}>{t("billing.usage.subtitle", { records: countLabel(usageRows().length) })}{" "}</Show>
+                    <span>{t(hasPrice() ? "billing.usage.noSubtotal" : "billing.usage.nonePriced")}</span>
+                  </>
+                }>{(value) => (
+                  <>
+                    <span>{value().priced === usageRows().length
+                      ? t("billing.usage.allPriced", { records: countLabel(value().priced) })
+                      : t("billing.usage.pricedSubset", {
+                          records: formatBillingNumber(value().priced), total: countLabel(usageRows().length),
+                        })}</span>
+                    <strong>{t("billing.usage.estimate")} {formatUsdMicros(value().micros)}</strong>
+                  </>
+                )}</Show>
+              </div>
               <Show when={byApp()} fallback={<Events rows={usageRows()} />}>
-                {/* A page can update only collapsed groups. Announce the new
-                    count and keep Load more ready when there is no new row. */}
-                <p class="usage-note" aria-live="polite" aria-atomic="true">
-                  {t("billing.usage.subtitle", { records: countLabel(usageRows().length) })}
-                </p>
                 <UsageByApp />
-              </Show>
-              <Show when={hasPrice() && hasUnpriced()}>
-                <p class="usage-note">{t("billing.usage.pricingHint")}</p>
               </Show>
               <Show when={usageCursor()}>
                 <Show when={moreFailed()}>
