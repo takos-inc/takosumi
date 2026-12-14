@@ -1271,7 +1271,7 @@ export const ja = {
   "billing.usage.retryNames": "アプリ名を再取得",
   "billing.usage.appPending": "アプリ名を確認中",
   "billing.usage.pricedSubset": "読み込んだ{total}のうち{records}件分",
-  "billing.usage.allPriced": "読み込んだ{records}分",
+  "billing.usage.allPriced": "{records}分",
   "billing.usage.title": "利用履歴",
   "billing.usage.subtitle": "読み込んだ{records}の内訳です。",
   "billing.usage.noApp": "アプリ指定なし",

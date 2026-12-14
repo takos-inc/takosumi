@@ -8,6 +8,29 @@ export function rollingSlotTime(value: unknown): number | undefined {
   return Number.isFinite(ms) && new Date(ms).toISOString() === value ? ms : undefined;
 }
 
+/** Dates of the displayed records, not a billing period. The account reader
+ * confirms timestamp order, so extending a long history needs only its two
+ * endpoints. An unknown date must not turn into a misleading range. */
+export function usageDateRange(
+  rows: readonly Pick<UsageEvent, "createdAt">[],
+  language: string,
+  now = new Date(),
+): string | undefined {
+  if (!rows.length || !Intl.DateTimeFormat.prototype.formatRange) return undefined;
+  const from = rows[rows.length - 1]!.createdAt;
+  const to = rows[0]!.createdAt;
+  if (typeof from !== "string" || typeof to !== "string") return undefined;
+  const oldest = new Date(from);
+  const newest = new Date(to);
+  if (!Number.isFinite(oldest.getTime()) || !Number.isFinite(newest.getTime()) || oldest > newest) return undefined;
+  const sameYear = oldest.getFullYear() === now.getFullYear() && newest.getFullYear() === now.getFullYear();
+  return new Intl.DateTimeFormat(language, {
+    ...(sameYear ? {} : { year: "numeric" }),
+    month: language === "ja-JP" ? "numeric" : "short",
+    day: "numeric",
+  }).formatRange(oldest, newest);
+}
+
 export interface AppUsageGroup {
   readonly events: UsageEvent[];
   minutes?: number;

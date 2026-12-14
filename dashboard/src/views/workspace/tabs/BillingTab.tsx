@@ -11,7 +11,7 @@
  */
 import "../../../styles/wave-b.css";
 import "./account-usage.css";
-import { groupLoadedUsage, rollingSlotTime, usageEstimate } from "./usage-summary.ts";
+import { groupLoadedUsage, rollingSlotTime, usageDateRange, usageEstimate } from "./usage-summary.ts";
 import {
   createMemo,
   createResource,
@@ -508,6 +508,9 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   const limitNote = createUniqueId();
   const hasPrice = createMemo(() => usageRows().some(event => event.ratingStatus === "rated"));
   const loadedEstimate = createMemo(() => usageEstimate(usageRows()));
+  const recordDates = createMemo(() => historyOrder() === "created_desc"
+    ? usageDateRange(usageRows(), intlLocale())
+    : undefined);
   const unknownNames = createMemo(() => {
     const labels = new Map<string, number>();
     if (appNames.loading()) return labels;
@@ -537,6 +540,18 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   const countLabel = (count: number) => count === 1
     ? t("billing.usage.recordOne")
     : t("billing.usage.records", { count: formatBillingNumber(count) });
+
+  const recordCount = createMemo(() => {
+    const total = countLabel(usageRows().length);
+    const estimate = loadedEstimate();
+    if (!estimate) {
+      if (recordDates()) return total;
+      return byApp() ? t("billing.usage.subtitle", { records: total }) : undefined;
+    }
+    return estimate.priced === usageRows().length
+      ? t("billing.usage.allPriced", { records: total })
+      : t("billing.usage.pricedSubset", { records: formatBillingNumber(estimate.priced), total });
+  });
 
   function Events(list: { readonly rows: readonly UsageEvent[]; readonly insideApp?: boolean }) {
     return (
@@ -894,20 +909,16 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
               {/* The subtotal covers only rated rows in the pages read so far.
                   Keep both the price and its scope together in either view. */}
               <div class="usage-recap usage-note" aria-live="polite" aria-atomic="true">
+                <Show when={recordCount()}>{count => (
+                  <span class="usage-coverage">
+                    <Show when={recordDates()}>{dates => <span class="usage-dates">{dates()}</span>}</Show>
+                    {" "}<span>{count()}</span>
+                  </span>
+                )}</Show>
                 <Show when={loadedEstimate()} fallback={
-                  <>
-                    <Show when={byApp()}>{t("billing.usage.subtitle", { records: countLabel(usageRows().length) })}{" "}</Show>
-                    <span>{t(hasPrice() ? "billing.usage.noSubtotal" : "billing.usage.nonePriced")}</span>
-                  </>
+                  <span>{t(hasPrice() ? "billing.usage.noSubtotal" : "billing.usage.nonePriced")}</span>
                 }>{(value) => (
-                  <>
-                    <span>{value().priced === usageRows().length
-                      ? t("billing.usage.allPriced", { records: countLabel(value().priced) })
-                      : t("billing.usage.pricedSubset", {
-                          records: formatBillingNumber(value().priced), total: countLabel(usageRows().length),
-                        })}</span>
-                    <strong>{t("billing.usage.estimate")} {formatUsdMicros(value().micros)}</strong>
-                  </>
+                  <strong>{t("billing.usage.estimate")} {formatUsdMicros(value().micros)}</strong>
                 )}</Show>
               </div>
               <Show when={appNames.retryable()}>

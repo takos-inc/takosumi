@@ -1205,6 +1205,47 @@ export function registerNavigationAccountCases(mode: string): void {
       });
     }
 
+    test("a partial usage subtotal spells out its range without claiming all history is loaded", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 320, height: 740 });
+      const fixture = await accountFixture(page);
+      const [record] = portableUsageResponse().usageEvents;
+      const read: (string | null)[] = [];
+      const timestamps = ["2026-12-14T00:10:00.000Z", "2026-12-02T00:10:00.000Z", "2025-12-31T01:00:00.000Z"];
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        const params = new URL(route.request().url()).searchParams;
+        const cursor = params.get("cursor");
+        read.push(cursor);
+        return route.fulfill({ json: {
+          appliedOrder: "created_desc",
+          usageEvents: (cursor ? [2] : [0, 1]).map(i => ({
+            ...record, id: "item-" + i, ratingStatus: "rated", usdMicros: 12500, createdAt: timestamps[i],
+          })),
+          ...(!cursor ? { nextCursor: "older" } : {}),
+        } });
+      });
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const view = page.locator(".acct-usage-history");
+      const recap = view.locator(".usage-recap");
+      const dates = recap.locator(".usage-dates");
+      await expect(recap).toContainText("2 records");
+      expect(await recap.innerText()).not.toContain("All 2 records loaded");
+      await expect(recap).toContainText("$0.025");
+      await expect(dates).toBeVisible();
+      const before = await dates.innerText();
+      await view.getByRole("button", { name: "By app" }).click();
+      await expect(dates).toHaveText(before);
+      await view.getByRole("button", { name: "Load more" }).click();
+      await expect(recap).toContainText("3 records");
+      await expect(recap).toContainText("$0.0375");
+      await expect(dates).toContainText("2025");
+      await expect(dates).toContainText("2026");
+      await expect(recap).not.toContainText(before);
+      expect(await recap.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      expect(read).toEqual([null, "older"]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
     test("a denied quota check clears personal history and never estimates an over-limit window", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const fixture = await accountFixture(page);
@@ -1279,6 +1320,7 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(history.locator(".acct-row-amount")).toHaveCount(3);
       const recap = history.locator(".usage-recap");
       await expect(recap).toContainText("読み込んだ3件のうち2件分");
+      await expect(recap.locator(".usage-dates")).toHaveCount(0);
       await expect(recap).toContainText("概算 $0.012");
       await expect(history.getByText("未計算", { exact: true })).toHaveCount(1);
       await expect(history.getByText("$0.00", { exact: true })).toHaveCount(1);
@@ -1580,12 +1622,18 @@ export function registerNavigationAccountCases(mode: string): void {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const fixture = await accountFixture(page);
       await page.route(url => url.pathname === "/api/v1/usage", route => route.fulfill({ json: {
-        usageEvents: [1, 2].map(id => ({ ...portableUsageResponse().usageEvents[1], id: "unpriced-" + id })),
+        appliedOrder: "created_desc",
+        usageEvents: [1, 2].map(id => ({
+          ...portableUsageResponse().usageEvents[1], id: "unpriced-" + id, createdAt: "2026-12-12T12:00:00.000Z",
+        })),
       } }));
       await page.goto("/account/usage");
       const history = page.locator(".acct-usage-history");
       await expect(history.locator(".acct-row-amount")).toHaveCount(2);
       await expect(history.getByText("None of the records shown have been priced.")).toHaveCount(1);
+      await expect(history.locator(".usage-coverage")).toContainText("2 records");
+      await expect(history.locator(".usage-dates")).toBeVisible();
+      await expect(history.locator(".usage-recap strong")).toHaveCount(0);
       await expect(history).not.toContainText("$0.00");
       await expect(page.getByTestId("run-quota-summary")).toHaveCount(0);
       expect(fixture.mutations).toEqual([]);

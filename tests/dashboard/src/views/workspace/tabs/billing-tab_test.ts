@@ -6,7 +6,7 @@ import type { UsageEvent } from "../../../../../../dashboard/src/lib/control-api
 import { formatBillingNumber } from "../../../../../../dashboard/src/lib/billing-format.ts";
 import { setLocale, locale } from "../../../../../../dashboard/src/i18n/index.ts";
 import { quotaBalance, remainingRuns, runQuotaDurationLabel } from "../../../../../../dashboard/src/views/account/lib/run-quota.ts";
-import { groupLoadedUsage, rollingSlotTime, usageEstimate } from "../../../../../../dashboard/src/views/workspace/tabs/usage-summary.ts";
+import { groupLoadedUsage, rollingSlotTime, usageDateRange, usageEstimate } from "../../../../../../dashboard/src/views/workspace/tabs/usage-summary.ts";
 import { en } from "../../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../../dashboard/src/i18n/ja.ts";
 
@@ -119,6 +119,27 @@ test("the usage page accepts only complete minute estimates from the server", ()
   expect(rollingSlotTime(iso)).toBe(Date.parse(iso));
   for (const raw of [undefined, null, 0, "", "12:30", "2026-02-31T16:11:00.000Z", "2026-12-20T16:11:55.000Z"]) {
     expect(rollingSlotTime(raw)).toBeUndefined();
+  }
+});
+
+test("the dates shown for a subtotal use the two local days and include the year when needed", () => {
+  const row = (stamp: string) => ({ createdAt: stamp });
+  const now = new Date(2026, 11, 14, 10);
+  const newest = new Date(2026, 11, 14, 11);
+  const earlier = new Date(2026, 11, 2, 10);
+  const oldYear = new Date(2025, 11, 31, 23, 59);
+  const make = (...times: Date[]) => times.map(date => row(date.toISOString()));
+  expect(usageDateRange([], "ja-JP", now)).toBeUndefined();
+  expect(usageDateRange([row("not a date")], "ja-JP", now)).toBeUndefined();
+  expect(usageDateRange(make(earlier, newest), "ja-JP", now)).toBeUndefined();
+  for (const locale of ["ja-JP", "en-US"]) {
+    const month = locale === "ja-JP" ? "numeric" : "short";
+    const short = new Intl.DateTimeFormat(locale, { month, day: "numeric" });
+    expect(usageDateRange(make(newest, earlier), locale, now)).toBe(short.formatRange(earlier, newest));
+    expect(usageDateRange(make(newest, now), locale, now)).toBe(short.format(newest));
+    const across = usageDateRange(make(newest, oldYear), locale, now);
+    expect(across).toContain("2025");
+    expect(across).toContain("2026");
   }
 });
 
