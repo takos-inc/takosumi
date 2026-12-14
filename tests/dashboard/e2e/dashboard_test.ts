@@ -2842,10 +2842,23 @@ test.describe("Takosumi dashboard browser surface", () => {
     await assertNoPageErrors(errors);
   });
 
-  for (const failure of ["missing", "unavailable", "html"] as const) {
+  for (const failure of ["missing", "unavailable", "html", "late-link"] as const) {
     test(`an unrecovered screen keeps the current document and menu: ${failure}`, async ({ page }) => {
       test.skip(mode !== "portable", "isolated dashboard build transition");
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      if (failure === "late-link") await page.addInitScript(() => {
+        // Deliver the actual preload notification after the import rejects.
+        // WebKit has no URL in its import error, so needs the late event.
+        const delayed = new WeakSet<HTMLLinkElement>();
+        window.addEventListener("error", event => {
+          const link = event.target;
+          if (!(link instanceof HTMLLinkElement) || delayed.has(link) ||
+            link.rel !== "modulepreload" || !link.href.includes("/assets/AccountView-")) return;
+          delayed.add(link);
+          event.stopImmediatePropagation();
+          setTimeout(() => link.dispatchEvent(new Event("error")), 90);
+        }, true);
+      });
       await gotoDashboardDocument(page, "/");
       await expect(page.getByTestId("home-app").first()).toBeVisible();
       const shell = await page.locator("main").elementHandle();

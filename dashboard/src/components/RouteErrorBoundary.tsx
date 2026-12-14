@@ -38,7 +38,9 @@ function RouteErrorFallback(props: {
   if (interrupted) onCleanup(() => cancelDashboardRecovery(props.error));
   // Commit the destination URL first. Reloading during render can reopen
   // the previous screen, or cancel the navigation the user just requested.
-  if (!unrequested && !offline()) {
+  // Only a known preload can be verified. Without one keep the current
+  // document usable and leave the explicit reload to the person.
+  if (interrupted && !offline()) {
     const frame = requestAnimationFrame(() => reloadForStaleAsset(props.error));
     onCleanup(() => cancelAnimationFrame(frame));
   }

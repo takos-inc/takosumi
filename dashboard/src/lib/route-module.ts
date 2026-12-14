@@ -38,14 +38,19 @@ export function routeModule<T>(load: () => Promise<T>, prepare?: () => Promise<v
 
     // Observe the links created by this import before Vite settles its preload.
     const failed: HTMLLinkElement[] = [];
+    const modulePreloads: string[] = [];
+    let notifyFailure: (() => void) | undefined;
     const listeners = new AbortController();
     for (let node = before ? before.nextElementSibling : head.firstElementChild; node; node = node.nextElementSibling) {
       if (!(node instanceof HTMLLinkElement)) continue;
       if (node.rel === "modulepreload" && node.href.startsWith(location.origin + "/assets/")) {
         const url = new URL(node.href);
         if (!url.search && !url.hash && /^\/assets\/[\w.-]+-[\w-]{8}\.js$/u.test(url.pathname)) {
-          node.addEventListener("error", () => { failedModule ??= url.href; },
-            { capture: true, once: true, signal: listeners.signal });
+          modulePreloads.push(url.href);
+          node.addEventListener("error", () => {
+            failedModule ??= url.href;
+            notifyFailure?.();
+          }, { capture: true, once: true, signal: listeners.signal });
         }
       }
       if (!isRouteStyle(node)) continue;
@@ -57,7 +62,27 @@ export function routeModule<T>(load: () => Promise<T>, prepare?: () => Promise<v
       failedModule = undefined;
       return module;
     } catch (error) {
-      if (failedModule && error instanceof Error) failedModuleUrls.set(error, failedModule);
+      if (error instanceof Error) {
+        // An import can reject before its modulepreload error event fires.
+        // Match only a complete native message to one of this load's trusted
+        // links. Never parse a URL from the error or guess a dependency.
+        failedModule ??= modulePreloads.find(href =>
+          error.message === `Failed to fetch dynamically imported module: ${href}` ||
+          error.message === `error loading dynamically imported module: ${href}`
+        );
+        // WebKit omits the URL. Allow a late notification for this load
+        // only, without delaying successful imports or guessing an asset.
+        if (!failedModule && modulePreloads.length && error.message === "Importing a module script failed.") {
+          await new Promise<void>((resolve) => {
+            const timer = window.setTimeout(resolve, 200);
+            notifyFailure = () => {
+              window.clearTimeout(timer);
+              resolve();
+            };
+          });
+        }
+        if (failedModule) failedModuleUrls.set(error, failedModule);
+      }
       // Only retry a CSS preload, never a module evaluation or a data read.
       // Error text identifies the failure but is never used as a URL.
       if (!(error instanceof Error) || !failed.some(link =>
