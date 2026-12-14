@@ -346,6 +346,7 @@ export interface RunQuotaUsageSummary {
 }
 
 export interface UsageEventsPage {
+  readonly appliedOrder?: "created_desc";
   readonly usageEvents: readonly UsageEvent[];
   readonly nextCursor?: string;
   readonly runQuota?: RunQuotaUsageSummary;
@@ -3938,15 +3939,21 @@ export async function listIncomingOwnershipTransfers(
   });
 }
 
-export async function listPersonalUsagePage(workspaceId?: string, options: { readonly cursor?: string; readonly limit?: number; readonly signal?: AbortSignal } = {}): Promise<UsageEventsPage> {
+export async function listPersonalUsagePage(workspaceId?: string, options: {
+  readonly cursor?: string;
+  readonly limit?: number;
+  readonly order?: "created_desc";
+  readonly signal?: AbortSignal;
+} = {}): Promise<UsageEventsPage> {
   // Kept as a positional compatibility argument for existing views only.
   void workspaceId;
   const body = await controlFetch<UsageEventsPage>(
-    `${BASE}/usage${query({ cursor: options.cursor, limit: options.limit })}`,
+    `${BASE}/usage${query({ cursor: options.cursor, limit: options.limit, order: options.order })}`,
     { signal: options.signal, identifyReadTransportFailure: !!options.cursor },
   );
   return {
     usageEvents: body.usageEvents ?? [],
+    ...(body.appliedOrder === "created_desc" ? { appliedOrder: body.appliedOrder } : {}),
     ...(body.nextCursor ? { nextCursor: body.nextCursor } : {}),
     ...(body.runQuota ? { runQuota: body.runQuota } : {}),
   };

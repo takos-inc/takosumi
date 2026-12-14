@@ -89,6 +89,7 @@ const MODE_KEY: Record<string, MessageKey> = {
   disabled: "billing.mode.disabled",
   showback: "billing.mode.showback",
 };
+class UsageOrderChanged extends Error {}
 const USAGE_PAGE_SIZE = 25;
 const CLOUD_PAGE_SIZE = 12;
 
@@ -137,6 +138,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   const appNames = createServiceNames(() => props.workspaceId, locale);
   const [usageRows, setUsageRows] = createSignal<readonly UsageEvent[]>([]);
   const [usageCursor, setUsageCursor] = createSignal<string | undefined>();
+  const [historyOrder, setHistoryOrder] = createSignal<"created_desc">();
   const [runQuota, setRunQuota] = createSignal<RunQuotaUsageSummary | undefined>();
   type UsageRead = "history" | "more" | "quota";
   const [usageRead, setUsageRead] = createSignal<UsageRead>();
@@ -241,6 +243,11 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       const options = {
         signal: workspaceReadOwner.signal,
         limit: read === "quota" ? 1 : USAGE_PAGE_SIZE,
+        // Ask the store for the newest page. Sorting the first 25 on the
+        // client would still hide the latest activity from long histories.
+        ...(!props.workspaceId && read !== "quota"
+          ? { order: append ? historyOrder() : "created_desc" as const }
+          : {}),
         ...(append && usageCursor() ? { cursor: usageCursor() } : {}),
       };
       const page = props.workspaceId
@@ -251,6 +258,10 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
         setRunQuota(page.runQuota);
         return;
       }
+      // Older hosts ignore the order parameter. Keep their cursors in
+      // default order and never append pages from opposite directions.
+      if (append && page.appliedOrder !== historyOrder()) throw new UsageOrderChanged();
+      setHistoryOrder(page.appliedOrder);
       setMoreFailed(false);
       // Names can arrive independently. Only look up apps present in the
       // authorized history, without holding up amounts or the quota readout.
@@ -281,7 +292,8 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       setUsageRows([]);
       setUsageCursor(undefined);
       setRunQuota(undefined);
-      if (error instanceof ControlApiError && error.status === 404) setUsageUnsupported(true);
+      if (error instanceof UsageOrderChanged) setUsageError(t("billing.usage.orderChanged"));
+      else if (error instanceof ControlApiError && error.status === 404) setUsageUnsupported(true);
       else setUsageError(friendlyError(error, t).message);
     } finally {
       if (isCurrent()) {
@@ -764,8 +776,8 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                 <Show when={exhausted().length === 1}>
                   <p class="usage-note">{t("billing.quota.exhausted", { period: t(exhausted()[0]!.labelKey) })}</p>
                 </Show>
-                <Show when={exhausted().length > 0 && windows().length > 1 && !slotTime()}>
-                  <p class="usage-note">{t("billing.quota.bothWindows")}</p>
+                <Show when={exhausted().length > 0 && windows().length > 1}>
+                  <p class="usage-note">{t(slotTime() ? "billing.quota.bothShort" : "billing.quota.bothWindows")}</p>
                 </Show>
                 <Show when={atCapacity()}>
                   <p class="usage-note">{t("billing.quota.atCapacity")}</p>
@@ -873,7 +885,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
             <Match when>
               <div class="usage-view" role="group" aria-label={t("billing.usage.display")}>
                 <button type="button" aria-pressed={!byApp()} onClick={() => setByApp(false)}>
-                  {t("billing.usage.chronological")}
+                  {t(historyOrder() === "created_desc" ? "billing.usage.latest" : "billing.usage.chronological")}
                 </button>
                 <button type="button" aria-pressed={byApp()} onClick={() => setByApp(true)}>
                   {t("billing.usage.byApp")}

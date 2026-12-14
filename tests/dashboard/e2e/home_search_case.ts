@@ -660,13 +660,17 @@ export function registerHomeSearchCases(mode: string): void {
         await expect(home.getByRole("alert")).toHaveCount(0);
         await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
         const notice = home.getByText("インストールを確認中", { exact: true });
+        const progress = home.locator(".av-home-check");
         await expect(notice).toHaveCount(0);
+        await expect(progress).not.toHaveAttribute("role", "status");
         const originalTop = await existing.evaluate(tile => tile.getBoundingClientRect().top);
         await page.clock.fastForward(400);
         await expect(notice).toBeVisible();
+        await expect(progress).toHaveAttribute("role", "status");
         expect(await existing.evaluate(tile => tile.getBoundingClientRect().top)).toBe(originalTop);
         held.release();
         await expect(home.getByRole("alert")).toHaveText("インストール状況を確認できません。");
+        await expect(progress).not.toHaveAttribute("role", "status");
         await expect(home.getByTestId("home-app")).toContainText("既存アプリ");
         const query = page.waitForResponse(r => new URL(r.url()).searchParams.get("q") === "pending");
         await home.getByRole("searchbox").fill("pending");

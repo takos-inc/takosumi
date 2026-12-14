@@ -306,6 +306,8 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     const timer = setTimeout(() => setSlowCheck(true), 350);
     onCleanup(() => clearTimeout(timer));
   });
+  const showInstallCheck = createMemo(() =>
+    checkingInstalls() && (slowCheck() || (!matches().length && !installations().length)));
   const hasLibraryContent = () =>
     !!(apps().length || cursor() || term() || installations().length || checkingInstalls());
   const [usingTools, setUsingTools] = createSignal(false);
@@ -416,8 +418,8 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
               </a>
             </Show>
           </div>
-          <div class="av-home-check" role="status">
-            <Show when={checkingInstalls() && (slowCheck() || (!matches().length && !installations().length))}>
+          <div class="av-home-check" aria-live="polite" aria-atomic="true" role={showInstallCheck() ? "status" : undefined}>
+            <Show when={showInstallCheck()}>
               <span><Spinner decorative size={13} />{t("apps.checkingInstalls")}</span>
             </Show>
           </div>

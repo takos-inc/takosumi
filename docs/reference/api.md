@@ -450,6 +450,14 @@ Home shows launch and lifecycle state. Update availability is checked on the app
 | POST | `/api/v1/install-plans` | Account credential, or a designated delegate app's token acting for its user; an install attempt (`mode: "attempt"`) or the plain install-plan body of the Workspace route (no `mode`, stops at review), never a workspace field; caller (the user, for a delegate) owns app. A malformed plain body is refused before any internal namespace is created |
 | GET | `/api/v1/usage` | Account credential; caller's payer usage only. An independent meter event is attributed only when its usage span (event time ±2 hours, never before the app's creation or after it was recorded) lies inside one ownership interval delimited by accepted transfers; otherwise, or with incomplete transfer history, it stays unattributed |
 
+The dashboard requests `GET /api/v1/usage?order=created_desc` to show the
+most recent records first. The default and `order=created_asc` keep the
+oldest records first. A newest-first page returns `appliedOrder: "created_desc"`.
+If a host omits that field on the first page, continue in the default order.
+When sending `nextCursor` as `cursor`, keep the order of the first response.
+Equal timestamps use the event ID in the selected direction.
+Filtering by the signed-in payer precedes pagination in both orders.
+
 On `GET /api/v1/usage`, the optional `runQuota` describes account-wide limits
 independently of the page of usage events. When a rolling run limit is full,
 `runQuota.rollingSlotEstimateAt` can give the earliest whole UTC minute when

@@ -215,6 +215,8 @@ test("personal usage preserves the payer response and never substitutes legacy w
   stub(() => Response.json({ usageEvents: [{ id: "mine" }], nextCursor: "more" }));
   expect(await listPersonalUsagePage(undefined, { limit: 5, cursor: "a" })).toEqual({ usageEvents: [{ id: "mine" }], nextCursor: "more" });
   expect(calls[0]?.path).toBe("/api/v1/usage?cursor=a&limit=5");
+  await listPersonalUsagePage(undefined, { cursor: "older", limit: 25, order: "created_desc" });
+  expect(calls.at(-1)?.path).toBe("/api/v1/usage?cursor=older&limit=25&order=created_desc");
   stub((path) => path.startsWith("/api/v1/usage") ? Response.json({ error: { code: "route_not_found" } }, { status: 404 }) : Response.json({ usageEvents: [{ id: "legacy" }] }));
   await expect(listPersonalUsagePage("old")).rejects.toMatchObject({ status: 404 });
   expect(calls.map((call) => call.path)).toEqual(["/api/v1/usage"]);

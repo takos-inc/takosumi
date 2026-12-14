@@ -12,6 +12,40 @@ import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts
 import { handleControlRoute } from "../../../../accounts/service/src/control-routes.ts";
 import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
 
+async function latestPayerPages(reader: ReturnType<typeof d1AccountResourceReader>) {
+  const get = async (order: string, cursor?: string) => {
+    const url = new URL("https://app.example.test/api/v1/usage?limit=1&" + order);
+    if (cursor) url.searchParams.set("cursor", cursor);
+    return await handleUsage({
+      request: new Request(url),
+      url,
+      session: { subject: "account_a" },
+      operations: { accountResources: reader },
+    } as ControlDispatchContext, ["usage"], "GET");
+  };
+  const ids: string[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 3; page++) {
+    const response = await get("order=created_desc", cursor);
+    expect(response?.status).toBe(200);
+    const data = await response!.json() as { usageEvents: { id: string }[]; nextCursor?: string };
+    expect(data).toHaveProperty("appliedOrder", "created_desc");
+    expect(data.usageEvents).toHaveLength(1);
+    ids.push(data.usageEvents[0]!.id);
+    cursor = data.nextCursor;
+    expect(Boolean(cursor)).toBe(page < 2);
+  }
+  // Two rows share a timestamp across a page boundary. Only this payer's
+  // records can consume a slot or supply the next cursor.
+  expect(ids).toEqual(["usage_a3", "usage_a2", "usage_a1"]);
+  const ascending = await get("order=created_asc");
+  const first = await ascending!.json();
+  expect(first).not.toHaveProperty("appliedOrder");
+  expect(first.usageEvents[0].id).toBe("usage_a1");
+  expect((await get("order=unknown"))?.status).toBe(400);
+  expect((await get("order=created_desc&order=created_asc"))?.status).toBe(400);
+}
+
 test("D1 account resource reader filters physical owners and payers before paging", async () => {
   const db = new SqliteFakeD1();
   await db.exec(`
@@ -38,6 +72,7 @@ test("D1 account resource reader filters physical owners and payers before pagin
     ["usage_a1", "account_a", "2026-01-01T00:00:00.000Z"],
     ["usage_b", "account_b", "2026-01-02T00:00:00.000Z"],
     ["usage_a2", "account_a", "2026-01-03T00:00:00.000Z"],
+    ["usage_a3", "account_a", "2026-01-03T00:00:00.000Z"],
   ] as const) {
     await db.prepare(`insert into usage_events
       (id,workspace_id,payer_account_id,kind,quantity,usd_micros,rating_status,source,idempotency_key,created_at)
@@ -49,6 +84,7 @@ test("D1 account resource reader filters physical owners and payers before pagin
   expect(firstConnections.items.map((item) => item.id)).toEqual(["conn_a1"]);
   expect(firstConnections.nextCursor).toBeDefined();
   expect((await reader.listConnections("account_a", { limit: 1, cursor: firstConnections.nextCursor })).items.map((item) => item.id)).toEqual(["conn_a2"]);
+  await latestPayerPages(reader);
   const firstUsage = await reader.listUsage("account_a", { limit: 1 });
   expect(firstUsage.items.map((item) => item.id)).toEqual(["usage_a1"]);
   expect(firstUsage.nextCursor).toBeDefined();
@@ -95,6 +131,14 @@ test("Postgres account resource reader preserves physical owner and payer filter
   const usage = (await reader.listUsage("account_a", {})).items;
   expect(usage.map((item) => item.id)).toEqual(["usage_a"]);
   expect(usage[0]?.usdMicros).toBe(100);
+  await db.exec(`
+    update takosumi_usage_events set id='usage_a1' where id='usage_a';
+    insert into takosumi_usage_events
+      (id,workspace_id,payer_account_id,kind,quantity,usd_micros,rating_status,source,idempotency_key,created_at)
+    values ('usage_a2','ws','account_a','run',1,100,'rated','test','usage_a2','2026-01-03T00:00:00.000Z'),
+      ('usage_a3','ws','account_a','run',1,100,'rated','test','usage_a3','2026-01-03T00:00:00.000Z');
+  `);
+  await latestPayerPages(reader);
   await db.close();
 });
 

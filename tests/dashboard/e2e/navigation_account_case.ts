@@ -1096,11 +1096,13 @@ export function registerNavigationAccountCases(mode: string): void {
       const release = Promise.withResolvers<void>();
       const reads: string[] = [];
       const refreshed = Promise.withResolvers<void>();
+      const orders: (string | null)[] = [];
       const estimate = "2026-12-14T09:00:00.000Z";
       const full = { usedToday: 3, maxPerDay: 12, usedMonth: 20, maxPerMonth: 20, active: 0, rollingSlotEstimateAt: estimate };
       await page.route(url => url.pathname === "/api/v1/usage", async route => {
         const params = new URL(route.request().url()).searchParams;
         reads.push(params.get("cursor") ?? params.get("limit") ?? "none");
+        orders.push(params.get("order"));
         if (params.get("limit") === "1") {
           if (reads.length === 2) {
             await release.promise;
@@ -1111,14 +1113,18 @@ export function registerNavigationAccountCases(mode: string): void {
             usageEvents: [{ ...first, quantity: 99999 }], runQuota: { ...full, usedMonth: 19 },
           } });
         }
-        if (params.has("cursor")) return route.fulfill({ json: { usageEvents: [{ ...first, id: "second" }] } });
-        return route.fulfill({ json: { usageEvents: [first], runQuota: full, nextCursor: "page-two" } });
+        if (params.has("cursor")) return route.fulfill({ json: {
+          usageEvents: [{ ...first, id: "second" }], appliedOrder: "created_desc",
+        } });
+        return route.fulfill({ json: { usageEvents: [first], runQuota: full, nextCursor: "page-two", appliedOrder: "created_desc" } });
       });
       await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
       const limits = page.getByTestId("run-quota-summary");
       const time = limits.locator("time");
       const action = limits.getByRole("button", { name: "残りを確認" });
       await expect(time).toHaveAttribute("datetime", estimate);
+      await expect(limits).toContainText("両方の枠に空きが必要です");
+      await expect(page.getByRole("button", { name: "新しい順" })).toHaveAttribute("aria-pressed", "true");
       await expect(time).toHaveText(await page.evaluate(iso => new Intl.DateTimeFormat("ja-JP", {
         dateStyle: "medium", timeStyle: "short",
       }).format(Date.parse(iso)), estimate));
@@ -1159,8 +1165,45 @@ export function registerNavigationAccountCases(mode: string): void {
       await page.getByRole("button", { name: "さらに読み込む" }).click();
       await expect(page.locator(".usage-event")).toHaveCount(2);
       expect(reads).toEqual(["25", "1", "1", "page-two"]);
+      expect(orders).toEqual(["created_desc", null, null, "created_desc"]);
       expect(fixture.mutations).toEqual([]);
     });
+
+    for (const startWithNewest of [false, true]) {
+      test("usage keeps the first page order across a host update from " + (startWithNewest ? "newest" : "legacy"), async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const fixture = await accountFixture(page);
+        const [event] = portableUsageResponse().usageEvents;
+        const reads: [string | null, string | null][] = [];
+        await page.route(url => url.pathname === "/api/v1/usage", route => {
+          const params = new URL(route.request().url()).searchParams;
+          reads.push([params.get("cursor"), params.get("order")]);
+          if (reads.length === 1) return route.fulfill({ json: {
+            usageEvents: [{ ...event, quantity: 12 }],
+            ...(startWithNewest ? { appliedOrder: "created_desc" } : {}),
+            nextCursor: "next",
+          } });
+          // An older backend does not acknowledge a descending request.
+          return route.fulfill({ json: { usageEvents: [{ ...event, id: "other", quantity: 42 }] } });
+        });
+        await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+        const history = page.locator(".acct-usage-history");
+        await expect(history.getByRole("button", { name: startWithNewest ? "Newest first" : "Timeline" })).toBeVisible();
+        await history.getByRole("button", { name: "Load more" }).click();
+        if (startWithNewest) {
+          await expect(history).toContainText("The order changed.");
+          await expect(history.locator(".usage-event")).toHaveCount(0);
+          await history.getByRole("button", { name: "Retry" }).click();
+          await expect(history.locator(".usage-event")).toHaveCount(1);
+          await expect(history.getByRole("button", { name: "Timeline" })).toBeVisible();
+          expect(reads).toEqual([[null, "created_desc"], ["next", "created_desc"], [null, "created_desc"]]);
+        } else {
+          await expect(history.locator(".usage-event")).toHaveCount(2);
+          expect(reads).toEqual([[null, "created_desc"], ["next", null]]);
+        }
+        expect(fixture.mutations).toEqual([]);
+      });
+    }
 
     test("a denied quota check clears personal history and never estimates an over-limit window", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
