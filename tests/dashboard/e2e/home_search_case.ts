@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
 import { PORTABLE_APPS } from "./fixture-data.ts";
 
 function app(id: string, name: string) {
@@ -8,6 +9,27 @@ function heldResponse() {
   let release!: () => void;
   const ready = new Promise<void>((resolve) => { release = resolve; });
   return { ready, release };
+}
+function activityKey() {
+  return "takosumi.installActivity.v1." + createHash("sha256").update(JSON.stringify([
+    "sub_portable_e2e", "sub_portable_e2e", "ws_alpha",
+  ])).digest("hex");
+}
+function preparingInstallStatus(id: string) {
+  const capsuleId = "cap_pending_notes";
+  const planRunId = "plan_pending_notes";
+  const now = new Date().toISOString();
+  return {
+    installPlan: {
+      id, workspaceId: "ws_alpha", createdBy: "sub_portable_e2e", mode: "attempt", operation: "install",
+      requestDigest: "sha256:fixture", source: { name: "Pending Notes", url: "https://example.test/notes.git", ref: "main", path: "." },
+      capsule: { name: "Pending Notes", environment: "production" }, options: {}, phase: "reviewable",
+      capsuleId, planRunId, generation: 1, createdAt: now, updatedAt: now,
+    },
+    backgroundInstall: { stage: "preparing" },
+    nextAction: "review_run", userAction: { kind: "review_run", capsuleId, planRunId },
+    links: { self: `/api/v1/install-plans/${id}` },
+  };
 }
 function initialsFit(label: Element): boolean {
   const text = document.createRange();
@@ -529,6 +551,123 @@ export function registerHomeSearchCases(mode: string): void {
       await home.getByRole("link", { name: "Find apps", exact: true }).click();
       await expect(page).toHaveURL(/\/new$/u);
       expect(writes).toEqual([]);
+    });
+
+    test("an empty Home keeps Store available and lets a person retry an unavailable install status", async ({ page }) => {
+      const attemptId = "gip_0000000000000000";
+      const held = heldResponse();
+      const retryHeld = heldResponse();
+      const writes: string[] = [];
+      let statusReads = 0;
+      await page.clock.install();
+      await page.setViewportSize({ width: 320, height: 568 });
+      await page.addInitScript((key) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: "gip_0000000000000000", at: Date.now() }]));
+      }, activityKey());
+      page.on("request", (request) => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        const sharedRead = "x-takosumi-shared-auth-read";
+        const headers = route.request().headers()[sharedRead] === "1" ? { [sharedRead]: "1" } : undefined;
+        return route.fulfill({ headers, json: { ...(projection === "home" ? { projection: "home" } : {}), apps: [] } });
+      });
+      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, async route => {
+        statusReads++;
+        if (statusReads === 1) {
+          await held.ready;
+          return route.fulfill({ status: 503, json: { error: { code: "unavailable" } } });
+        }
+        await retryHeld.ready;
+        return route.fulfill({ json: preparingInstallStatus(attemptId) });
+      });
+      try {
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const home = page.getByTestId("home-apps");
+        await expect.poll(() => statusReads).toBe(1);
+        await expect(home.getByRole("alert")).toHaveCount(0);
+        held.release();
+        await expect(home.getByRole("alert")).toHaveText("Couldn’t check installation progress.");
+        await expect(home.getByRole("heading", { name: "Your apps" })).toBeVisible();
+        await expect(home.getByRole("heading", { name: "No apps yet" })).toHaveCount(0);
+        await expect(home.getByRole("link", { name: "Find apps", exact: true })).toHaveAttribute("href", "/new");
+        expect(await home.evaluate(element => element.scrollWidth <= window.innerWidth)).toBe(true);
+
+        const retry = home.getByRole("button", { name: "Retry", exact: true });
+        await retry.focus();
+        await page.keyboard.press("Enter");
+        await expect.poll(() => statusReads).toBe(2);
+        await expect(retry).toHaveAttribute("aria-busy", "true");
+        await expect(retry).toBeFocused();
+        await expect(home.getByRole("link", { name: "Find apps", exact: true })).toBeVisible();
+        retryHeld.release();
+        await expect(home.locator(".av-install-tile")).toContainText("Preparing");
+        await expect(home.locator(".av-install-tile")).toBeFocused();
+        expect(statusReads).toBe(2);
+        expect(writes).toEqual([]);
+      } finally {
+        held.release();
+        retryHeld.release();
+      }
+    });
+
+    test("an unavailable install status does not hide existing Home apps", async ({ page }) => {
+      const attemptId = "gip_0000000000000000";
+      const held = heldResponse();
+      let statusReads = 0;
+      const writes: string[] = [];
+      await page.clock.install();
+      await page.addInitScript((key) => {
+        localStorage.setItem("tg_lang", "ja");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: "gip_0000000000000000", at: Date.now() }]));
+      }, activityKey());
+      page.on("request", (request) => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        const sharedRead = "x-takosumi-shared-auth-read";
+        const headers = route.request().headers()[sharedRead] === "1" ? { [sharedRead]: "1" } : undefined;
+        const q = new URL(route.request().url()).searchParams.get("q");
+        return route.fulfill({ json: {
+          ...(projection === "home" ? { projection: "home" } : {}),
+          ...(q ? { apps: [], appliedQuery: q } : { apps: [app("existing_home_app", "既存アプリ")] }),
+        }, headers });
+      });
+      await page.route(url => url.pathname === `/api/v1/install-plans/${attemptId}`, async route => {
+        statusReads++;
+        await held.ready;
+        if (statusReads > 1) return route.fulfill({ json: preparingInstallStatus(attemptId) });
+        return route.fulfill({ status: 503, json: { error: { code: "unavailable" } } });
+      });
+      try {
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        const home = page.getByTestId("home-apps");
+        await expect(home.getByTestId("home-app")).toContainText("既存アプリ");
+        await expect.poll(() => statusReads).toBe(1);
+        await expect(home.getByRole("alert")).toHaveCount(0);
+        held.release();
+        await expect(home.getByRole("alert")).toHaveText("インストール状況を確認できません。");
+        await expect(home.getByTestId("home-app")).toContainText("既存アプリ");
+        const query = page.waitForResponse(r => new URL(r.url()).searchParams.get("q") === "pending");
+        await home.getByRole("searchbox").fill("pending");
+        await query;
+        await expect(home.getByTestId("home-app")).toHaveCount(0);
+        await expect(home.getByRole("alert")).toBeVisible();
+        await expect(home.locator(".av-search-empty")).toHaveCount(0);
+        await home.getByRole("button", { name: "再試行", exact: true }).press("Enter");
+        await expect(home.locator(".av-install-tile")).toBeFocused();
+        await expect(home.getByRole("searchbox")).toHaveValue("pending");
+        await expect(home.getByRole("alert")).toHaveCount(0);
+        expect(statusReads).toBe(2);
+        expect(writes).toEqual([]);
+      } finally {
+        held.release();
+      }
     });
 
     test("applied-query search follows an empty candidate page without showing false no-results", async ({ page }) => {

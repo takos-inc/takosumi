@@ -50,7 +50,9 @@ import { randomUuid } from "../../lib/random-uuid.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
-import { rememberInstallActivity, forgetInstallActivity } from "../../lib/install-activity.ts";
+import {
+  rememberInstallActivity, forgetInstallActivity, rememberInstallRepository, type InstallRepositories,
+} from "../../lib/install-activity.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import { t } from "../../i18n/index.ts";
 import {
@@ -329,6 +331,7 @@ export function installErrorMessage(cause: unknown): string {
 }
 
 export interface InstallAttemptOptions {
+  readonly repositories?: InstallRepositories;
   readonly principalId: string;
   readonly accountId: string;
   /** A fresh GET may restore typing, never a confirmation or a click. */
@@ -653,16 +656,27 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     principalId: options.principalId, accountId: options.accountId,
     workspaceId: currentWorkspaceId() || undefined,
   });
+  const dispatchSession = currentSessionCheck();
+  const rememberDispatch = (plan: GitInstallPlan) => {
+    const owner = activityOwner();
+    // This attempt has already come from the coordinator. Never use the
+    // selected card, a draft, or a URL parameter to classify a submission.
+    const record = rememberInstallActivity(owner, plan.id);
+    rememberInstallRepository(options.repositories, owner, record, plan, dispatchSession);
+  };
   const rememberSubmission = () => {
     const plan = untrack(response)?.installPlan;
     if (!disposed && plan?.id === untrack(options.attemptId) && plan?.createdBy === options.principalId &&
       plan.capsuleId && plan.planRunId && plan.mode === "attempt") {
-      rememberInstallActivity(activityOwner(), plan.id);
+      rememberDispatch(plan);
     }
   };
   const forgetActivity = () => {
     const plan = untrack(response)?.installPlan;
-    if (plan && plan.createdBy === options.principalId) forgetInstallActivity(activityOwner(), plan.id);
+    if (plan && plan.createdBy === options.principalId) {
+      options.repositories?.delete(plan.id);
+      forgetInstallActivity(activityOwner(), plan.id);
+    }
   };
 
   const forgetInputs = () => {
@@ -1278,7 +1292,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
             // leaving the detail cannot revoke or resubmit the user's click.
             beforeDispatch: () => {
               if (answerAbort === controller) answerAbort = undefined;
-              rememberInstallActivity(activityOwner(), current.installPlan.id);
+              rememberDispatch(current.installPlan);
               setInstallDispatched(true);
             },
           } : {}),

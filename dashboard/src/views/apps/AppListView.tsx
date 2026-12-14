@@ -287,6 +287,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
   // Home is already signed in. Keep search and the Store usable while the
   // first list is in flight. A late empty response must not remove an input
   // the person is composing in or a link they just pressed.
+  const hasLibraryContent = () => !!(apps().length || cursor() || term() || installations().length);
   const [usingTools, setUsingTools] = createSignal(false);
   const firstPagePending = () => home.loading && !firstPage();
   const holdTools = () => {
@@ -315,7 +316,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
         </Show>
         <Show when={showSearch() || home.error}>
           <div class="av-section-head">
-            <h1 id={titleId}>{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>
+            <h1 id={titleId} tabindex="-1">{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>
             <Show when={showSearch()}>
               <div class="av-home-toolbar">
                 <button
@@ -408,9 +409,17 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
             </Toast>
           </Match>
           <Match when={firstPage()}>
-            <Show when={apps().length > 0 || cursor() || term() || installations().length} fallback={
-              <Show when={installActivity.loading() || home.loading} fallback={<AppStartPanel hasToolbar={showSearch()} />}><HomeLauncherSkeleton /></Show>
+            <Show when={hasLibraryContent()} fallback={
+              <Show when={(installActivity.loading() && !installActivity.unavailable()) || home.loading} fallback={
+                <AppStartPanel hasToolbar={showSearch()} progress={installActivity} />
+              }><HomeLauncherSkeleton /></Show>
             }>
+              <Show when={installActivity.unavailable()}>
+                <div class="install-status-notice">
+                  <p role="alert">{t("installStore.activityUnavailable")}</p>
+                  <RetryInstallStatus progress={installActivity} />
+                </div>
+              </Show>
               <Show when={firstPage()?.surfacesFailed || failedScreens()}>
                 <Toast tone="error">
                   {t("apps.listIncomplete")}
@@ -423,7 +432,8 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                   <Button variant="secondary" size="sm" type="button" onClick={() => void loadNext()}>{t("common.retry")}</Button>
                 </Toast>
               </Show>
-              <Show when={term() && !matches().length && !installations().length && searchComplete()}>
+              <Show when={term() && !matches().length && !installations().length && searchComplete() &&
+                !installActivity.loading() && !installActivity.unavailable()}>
                 <div class="av-search-empty-wrap">
                   <p class="av-search-empty" role="status">{t("apps.noMatches")}</p>
                   <Button variant="secondary" size="sm" type="button" onClick={clearSearch}>
@@ -834,20 +844,62 @@ function HomeAppTile(props: {
   );
 }
 
-function AppStartPanel(props: { readonly hasToolbar: boolean }) {
+type ProgressReader = ReturnType<typeof createInstallActivityFeed>;
+
+function RetryInstallStatus(props: { readonly progress: ProgressReader; readonly primary?: boolean }) {
+  let button!: HTMLButtonElement;
+  let previous: Set<string> | undefined;
+  onCleanup(() => {
+    if (!previous || document.activeElement !== button) return;
+    const home = button.closest("main");
+    // Focus a single newly recovered tile, never an unrelated app. If
+    // the search or someone else's action moved focus, leave it alone.
+    queueMicrotask(() => {
+      if (!home?.isConnected || document.hidden || document.activeElement !== document.body) return;
+      const links = [...home.querySelectorAll<HTMLAnchorElement>("a.av-install-tile")]
+        .filter(link => !previous?.has(link.getAttribute("href") ?? ""));
+      const target = links.length === 1 ? links[0] : home.querySelector<HTMLElement>("h1");
+      if (target) restoreListFocus(target);
+    });
+  });
   return (
-    <section class="av-start" aria-label={t("apps.start.aria")}>
+    <button
+      ref={button}
+      type="button"
+      class={props.primary ? "av-start-action" : "tg-btn tg-btn-secondary tg-btn-sm"}
+      aria-label={t("common.retry")}
+      aria-busy={props.progress.loading()}
+      aria-disabled={props.progress.loading()}
+      onFocus={() => { previous = new Set(props.progress.activities().map(row => row.href)); }}
+      onClick={() => props.progress.retry()}
+    >
+      {t(props.progress.loading() ? "common.loading" : "common.retry")}
+    </button>
+  );
+}
+
+function AppStartPanel(props: { readonly hasToolbar: boolean; readonly progress: ProgressReader }) {
+  const title = () => t(props.progress.unavailable() ? "apps.sectionYours" : "apps.start.titleEmpty");
+  return (
+    <section class="av-start" aria-label={props.progress.unavailable() ? title() : t("apps.start.aria")}>
       <div class="av-start-copy">
-        <Show when={props.hasToolbar} fallback={<h1 class="av-start-title">{t("apps.start.titleEmpty")}</h1>}>
-          <h2 class="av-start-title">{t("apps.start.titleEmpty")}</h2>
+        <Show when={props.hasToolbar} fallback={<h1 class="av-start-title" tabindex="-1">{title()}</h1>}>
+          <Show when={!props.progress.unavailable()}><h2 class="av-start-title">{title()}</h2></Show>
         </Show>
-        <p class="av-start-sub">{t("apps.start.subtitleEmpty")}</p>
+        <Show when={props.progress.unavailable()} fallback={<p class="av-start-sub">{t("apps.start.subtitleEmpty")}</p>}>
+          <p class="av-start-sub" role="alert">{t("installStore.activityUnavailable")}</p>
+        </Show>
       </div>
       <div class="av-start-actions">
+        <Show when={props.progress.unavailable()}><RetryInstallStatus progress={props.progress} primary /></Show>
         <Show when={!props.hasToolbar}>
-          <a href="/new" class="av-start-action"><span>{t("apps.start.optionStore")}</span></a>
+          <a href="/new" class={props.progress.unavailable() ? "av-start-secondary" : "av-start-action"}>
+            <span>{t("apps.start.optionStore")}</span>
+          </a>
         </Show>
-        <a href={PROVIDER_CONNECTIONS_PATH} class="av-start-secondary">{t("apps.start.optionConnect")}</a>
+        <Show when={!props.progress.unavailable()}>
+          <a href={PROVIDER_CONNECTIONS_PATH} class="av-start-secondary">{t("apps.start.optionConnect")}</a>
+        </Show>
       </div>
     </section>
   );

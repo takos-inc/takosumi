@@ -417,6 +417,86 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(fixture.mutations.some((entry) => entry.endsWith("/apply"))).toBe(false);
     });
 
+    test("leaving a pending Store detail read aborts it and reopens with a fresh read", async ({ page }) => {
+      const fixture = await detailFixture(page, base);
+      const store = "https://cancel-detail-store.example.test";
+      const id = "example/cancel-on-return";
+      const detail = `${store}/tcs/v2/listings/${id}`;
+      const listing = {
+        id, source: { git: "https://github.com/example/cancel-detail.git", path: "." },
+        name: { en: "Returnable app", ja: "戻れるアプリ" },
+        suggestedName: "returnable-app", createdAt: now, updatedAt: now,
+      };
+      const releaseFirst = Promise.withResolvers<void>();
+      let detailReads = 0;
+      let firstFailure: string | undefined;
+      let catalogueReads = 0;
+      await page.addInitScript(({ store, detail }) => {
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
+        const original = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if (url === detail && init?.signal) {
+            const signal = init.signal;
+            // A deadline also cancels the HTTP request. Require the route
+            // cleanup itself to have cancelled it, independent of test load.
+            signal.addEventListener("abort", () => {
+              document.documentElement.dataset.detailAbort = signal.reason?.name;
+            }, { once: true });
+          }
+          return original(input, init);
+        };
+      }, { store, detail });
+      await page.route(`${store}/tcs/v2/listings?**`, route => {
+        catalogueReads++;
+        return route.fulfill({ json: { items: [listing] } });
+      });
+      await page.route(`${detail}/reviews**`, route => route.fulfill({ json: { items: [] } }));
+      page.on("requestfailed", request => {
+        if (request.url() !== detail) return;
+        firstFailure = request.failure()?.errorText ?? "cancelled";
+        // Let the intercepted request handler unwind after its client abort.
+        releaseFirst.resolve();
+      });
+      await page.route(detail, async route => {
+        detailReads++;
+        if (detailReads === 1) {
+          await releaseFirst.promise;
+          if (firstFailure || route.request().failure()) return;
+        }
+        return route.fulfill({ json: listing });
+      });
+
+      const search = page.getByRole("searchbox", { name: "Search apps…" });
+      const card = page.getByRole("button", { name: "Returnable app", exact: true });
+      try {
+        await page.goto("/new", { waitUntil: "domcontentloaded" });
+        await search.fill("Returnable");
+        await card.click();
+        await expect(page.getByRole("heading", { name: "Returnable app", exact: true })).toBeVisible();
+        await expect.poll(() => detailReads).toBe(1);
+        const back = page.getByRole("link", { name: "Back to Store", exact: true });
+        await expect(back).toBeVisible();
+        await back.click();
+        await expect(page).toHaveURL(/\/new$/u);
+        await expect(search).toHaveValue("Returnable");
+        await expect(card).toBeFocused();
+        expect(await page.locator("html").getAttribute("data-detail-abort")).toBe("AbortError");
+        await expect.poll(() => /abort|cancel/iu.test(firstFailure ?? "")).toBe(true);
+        expect(catalogueReads).toBe(1);
+        expect(fixture.mutations).toEqual([]);
+      } finally {
+        // Also release the intercepted route if the abort assertion fails.
+        releaseFirst.resolve();
+      }
+
+      await card.click();
+      await expect(page.getByRole("heading", { name: "Returnable app", exact: true })).toBeVisible();
+      await expect.poll(() => detailReads).toBe(2);
+      expect(catalogueReads).toBe(1);
+      expect(fixture.mutations).toEqual([]);
+    });
+
     test("browser history restores a safe Git draft without retaining credential URLs", async ({ page }) => {
       const fixture = await detailFixture(page, base);
       const git = "https://github.com/example/cloudflare-service.git";
@@ -2419,6 +2499,38 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(fixture.attempts.log.answers).toHaveLength(1);
       expect(fixture.mutations.filter((mutation) => mutation === attemptPost)).toHaveLength(1);
       expect(fixture.mutations.some((mutation) => mutation.includes("/apply") || mutation.includes("/approve"))).toBe(false);
+    });
+
+    test("the first progress outage after submission leaves a different Store app available", async ({ page }) => {
+      const fixture = await detailFixture(page, base, false, false, "rated_zero", {
+        resources: [], backgroundInstall: () => ({ stage: "preparing" }),
+      });
+      const store = "https://store.example.test";
+      await page.addInitScript(value => localStorage.setItem("tcs.stores", JSON.stringify([value])), store);
+      const items = ["cloudflare-service", "other-app"].map(slug => ({
+        id: "example/" + slug,
+        source: { git: "https://github.com/example/" + slug, path: "." },
+        name: { ja: slug, en: slug }, suggestedName: slug, createdAt: now, updatedAt: now,
+      }));
+      await page.route(`${store}/tcs/v2/listings?**`, route => route.fulfill({ json: { items } }));
+      await page.goto(sourceUrl);
+      await openInstallSheet(page);
+      await expect(page.getByTestId("background-install-progress")).toBeVisible();
+      const id = fixture.attempts.latest()!.id;
+      const before = [...fixture.mutations];
+      const failed = Promise.withResolvers<void>();
+      await page.route(url => url.pathname === "/api/v1/install-plans/" + id, async route => {
+        if (route.request().method() !== "GET") return route.fallback();
+        await route.fulfill({ status: 503, json: { error: "temporary_failure" } });
+        failed.resolve();
+      });
+      await page.locator('nav a[href="/new"]:visible').first().click();
+      await failed.promise;
+      await expect(page.locator('[data-tcs-listing-id="example/cloudflare-service"]')
+        .getByTestId("store-check-install-status")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Install other-app", exact: true })).toBeEnabled();
+      expect(fixture.mutations).toEqual(before);
+      expect(fixture.attempts.log.answers).toHaveLength(1);
     });
 
     test("background install returns to the same authorized app through Home and rechecks by GET", async ({ page }) => {

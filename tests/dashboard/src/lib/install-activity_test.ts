@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   forgetInstallActivity,
+  installRepository,
+  readInstallRepository,
+  rememberInstallRepository,
+  type InstallRepositories,
   readInstallActivityIds,
   rememberInstallActivity,
   type InstallActivityOwner,
@@ -61,6 +65,52 @@ describe("install activity pointers", () => {
     }).join(" ");
     expect(values).toContain('"attemptId":"gip_0000000000000005"');
     expect(values).not.toMatch(/https?:|displayName|credential|secret/iu);
+  });
+
+  test("only a matching live tab and verified install can rule out another repository", () => {
+    const { localStorage } = installWindow();
+    Date.now = () => 1_000_000;
+    const record = rememberInstallActivity(owner, "gip_0000000000000001")!;
+    const known: InstallRepositories = new Map();
+    const plan = {
+      id: record.attemptId, mode: "attempt", createdBy: owner.principalId, workspaceId: owner.workspaceId!,
+      operation: "install", generation: 2, phase: "awaiting_input", options: {}, requestDigest: "digest",
+      capsule: { name: "notes", environment: "production" },
+      source: { name: "notes", url: "https://example.test/Team/Notes.git", path: ".", ref: "HEAD" },
+      createdAt: "2026-01-12T00:00:00Z", updatedAt: "2026-01-12T00:00:00Z",
+    } as const;
+    let current = true;
+    const remember = () => rememberInstallRepository(known, owner, record, plan, () => current);
+    remember();
+    expect(readInstallRepository(known, owner, record)).toBe(installRepository("https://example.test/team/notes/"));
+    expect(readInstallRepository(known, owner, record)).not.toBe(installRepository("https://example.test/team/music"));
+    expect(readInstallRepository(new Map(), owner, record)).toBeUndefined();
+    expect(readInstallRepository(known, owner, { ...record, at: record.at - 1 })).toBeUndefined();
+    for (const other of [{ workspaceId: "ws-other" }, { principalId: "someone" }, { accountId: "else" }]) {
+      expect(readInstallRepository(known, { ...owner, ...other }, record)).toBeUndefined();
+    }
+    expect(JSON.parse(localStorage.getItem(localStorage.key(0)!)!)).toEqual([record]);
+    expect(Object.keys(record).sort()).toEqual(["at", "attemptId"]);
+    for (const change of [
+      { id: "gip_0000000000000002" }, { createdBy: "someone" }, { operation: "revision" }, { mode: undefined },
+      { source: { ...plan.source, url: "ssh://example.test/team/notes" } },
+    ] as const) {
+      rememberInstallRepository(known, owner, record, { ...plan, ...change }, () => current);
+      expect(readInstallRepository(known, owner, record)).toBeUndefined();
+      remember();
+    }
+    current = false;
+    expect(readInstallRepository(known, owner, record)).toBeUndefined();
+    current = true;
+    Date.now = () => record.at + 7 * 24 * 60 * 60 * 1000;
+    expect(readInstallRepository(known, owner, record)).toBeUndefined();
+  });
+
+  test("ambiguous repository text does not distinguish two installs", () => {
+    for (const url of ["", "not a URL", "https://example.test/%61", "https://example.test/team?ref=1",
+      "https://test@example.test/team/a", "https://example.test/", "https://example.test/team#main"]) {
+      expect(installRepository(url)).toBeUndefined();
+    }
   });
 
   test("expires old pointers and forgets only the requested attempt", () => {

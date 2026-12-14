@@ -21,7 +21,6 @@ export const en: Record<keyof typeof ja, string> = {
   "installStore.planTarget": "Install to",
   "installStore.planUrl": "Public URL",
   "installStore.installAnotherHint": "This installs a separate app. Its data and settings are not shared.",
-  "installStore.activityUnavailable": "We couldn’t check installation progress. Check again before installing.",
   "installStore.installedReadFailed": "Installed apps could not be checked.",
   "app.links.title": "Linked apps",
   "app.links.uses": "Features this app uses",

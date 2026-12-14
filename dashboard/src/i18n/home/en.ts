@@ -236,6 +236,7 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "apps.showAllApps": "Show all apps",
   "apps.noMatches": "No matching apps. Try another name.",
   "apps.openApp": "Open app",
+  "installStore.activityUnavailable": "Couldn’t check installation progress.",
   "apps.start.aria": "First app",
   "apps.start.titleEmpty": "No apps yet",
   "apps.start.subtitleEmpty": "Pick an app from the Store to get started on your own cloud in minutes.",

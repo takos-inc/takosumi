@@ -146,6 +146,153 @@ export function registerStoreReturnCases(mode: string): void {
   test.describe("Store search return", () => {
     test.skip(mode !== "portable", "synthetic Store fixtures; no live Store reads");
 
+    async function verifiedAttemptThenStore(
+      page: Page,
+      baseURL: string | undefined,
+      variant: "different" | "reload" | "unknown" | "same-repo-path" | "recent-404" | "pair",
+      holdStatus?: Promise<void>,
+    ) {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      const id = "gip_0000000000000081";
+      const unknownId = "gip_0000000000000082";
+      await storeFixture(page, origin, rows => {
+        // The catalog omits .git while the already verified Plan includes it.
+        rows.alpha[0]!.source.git = "https://github.com/store-return-alpha/app-01";
+        // Store aggregation keeps one card per repository even if several
+        // paths are advertised. Exercise a different path on that very card.
+        if (variant === "same-repo-path") rows.alpha[0]!.source.path = "deploy/other";
+      });
+      const writes: string[] = [];
+      const posts: unknown[] = [];
+      const reads: string[] = [];
+      let failKnown = false;
+      const ids = variant === "pair" ? [id, unknownId] : [id];
+      await page.addInitScript(({ key, ids, store }) => {
+        localStorage.setItem("tg_lang", "en");
+        localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        localStorage.setItem("tcs.stores", JSON.stringify([store]));
+        if (!localStorage.getItem(key)) localStorage.setItem(key,
+          JSON.stringify(ids.map(attemptId => ({ attemptId, at: Date.now() - 1_000 }))));
+      }, { key: portableActivityKey(), ids, store: `${origin}/tcs-fixture/alpha` });
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (path.startsWith("/api/v1/") && request.method() !== "GET") writes.push(`${request.method()} ${path}`);
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const projection = new URL(route.request().url()).searchParams.get("projection");
+        return route.fulfill({ json: projection === "installed"
+          ? { projection: "installed", installedApps: [], complete: true }
+          : { projection: "home", apps: [] } });
+      });
+      await page.route(url => url.pathname.startsWith("/api/v1/install-plans/"), async route => {
+        const attemptId = new URL(route.request().url()).pathname.split("/").at(-1)!;
+        reads.push(attemptId);
+        if (variant === "pair" && !failKnown && attemptId === unknownId) {
+          const other = installStatus(unknownId, "Notes", "preparing");
+          other.installPlan.source.url = "https://github.com/store-return-alpha/app-02";
+          return route.fulfill({ json: other });
+        }
+        if (attemptId === id && (!failKnown || variant === "pair" && reads.filter(key => key === id).length === 3)) {
+          return route.fulfill({ json: catalogInstallStatus(id) });
+        }
+        if (holdStatus && (variant !== "pair" || attemptId !== id)) await holdStatus;
+        return variant === "recent-404"
+          ? route.fulfill({ status: 404, json: { error: "not_found" } })
+          : route.fulfill({ status: 503, json: { error: "temporary_failure" } });
+      });
+      await page.route(url => url.pathname === "/api/v1/install-plans", route => {
+        if (route.request().method() !== "POST") return route.fallback();
+        posts.push(route.request().postDataJSON());
+        return route.fulfill({ status: 422, json: { error: { code: "fixture_stop", message: "No install was accepted." } } });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect(page.getByTestId("home-install-activity")).toContainText(ids.map(() => "Preparing"));
+      expect([...reads].sort()).toEqual(ids);
+      failKnown = true;
+      await page.evaluate(() => { document.documentElement.dataset.sameInstallDocument = "yes"; });
+      if (variant === "unknown") await page.evaluate(({ key, unknownId }) => {
+        const entries = JSON.parse(localStorage.getItem(key) ?? "[]");
+        localStorage.setItem(key, JSON.stringify([{ attemptId: unknownId, at: Date.now() }, ...entries]));
+      }, { key: portableActivityKey(), unknownId });
+      await page.locator('a.av-home-browse[href="/new"]').click();
+      await expect(page).toHaveURL(/\/new$/u);
+      if (variant === "reload") await page.reload({ waitUntil: "domcontentloaded" });
+      else expect(await page.locator("html").getAttribute("data-same-install-document")).toBe("yes");
+      return { id, unknownId, reads, writes, posts };
+    }
+
+    test("a known attempt outage holds its own Store app but leaves another repository installable", async ({ page, baseURL }) => {
+      const { writes, posts } = await verifiedAttemptThenStore(page, baseURL, "different");
+      const saved = page.locator('[data-tcs-listing-id="fixture/app-01"]').first();
+      const other = page.locator('[data-tcs-listing-id="fixture/app-02"]').first();
+      await expect(saved.getByTestId("store-check-install-status")).toBeVisible();
+      await expect(other.getByRole("button", { name: "Install Needle alpha app 02" })).toBeVisible();
+      await saved.getByTestId("store-check-install-status").click();
+      await expect(page.getByTestId("install-activity-unavailable")).toBeVisible();
+      expect(posts).toEqual([]);
+      await page.getByRole("link", { name: "Back to Store" }).click();
+      await other.getByRole("button", { name: "Install Needle alpha app 02" }).click();
+      await expect.poll(() => posts.length).toBe(1);
+      expect(posts[0]).toMatchObject({
+        mode: "attempt", source: { url: "https://github.com/store-return-alpha/app-02" },
+      });
+      expect(writes).toEqual(["POST /api/v1/install-plans"]);
+    });
+
+    test("a slow known status does not delay a different Store repository", async ({ page, baseURL }) => {
+      const hold = Promise.withResolvers<void>();
+      try {
+        const { id, reads, writes, posts } = await verifiedAttemptThenStore(page, baseURL, "different", hold.promise);
+        await expect.poll(() => reads).toEqual([id, id]);
+        const first = page.locator('[data-tcs-listing-id="fixture/app-01"]').first();
+        await expect(first.getByTestId("store-check-install-status")).toBeVisible();
+        const next = page.locator('[data-tcs-listing-id="fixture/app-02"]').first();
+        const install = next.getByRole("button", { name: "Install Needle alpha app 02" });
+        await expect(install).toBeVisible();
+        await install.click();
+        await expect.poll(() => posts.length).toBe(1);
+        expect(posts[0]).toMatchObject({ source: { url: "https://github.com/store-return-alpha/app-02" } });
+        expect(writes).toEqual(["POST /api/v1/install-plans"]);
+      } finally {
+        hold.resolve();
+      }
+    });
+
+    for (const pending of [true, false]) {
+      test(`retrying one Store app neither waits for nor retries another ${pending ? "pending" : "failed"} lookup`, async ({ page, baseURL }) => {
+        const other = Promise.withResolvers<void>();
+        try {
+          const { id, unknownId, reads, writes } = await verifiedAttemptThenStore(page, baseURL, "pair", pending ? other.promise : undefined);
+          await expect.poll(() => reads.length).toBe(4);
+          await page.locator('[data-tcs-listing-id="fixture/app-01"]').first().getByTestId("store-check-install-status").click();
+          const retry = page.getByTestId("install-activity-unavailable").getByRole("button");
+          await expect(retry).toBeEnabled();
+          await retry.press("Enter");
+          const saved = page.getByTestId("install-saved-activity").getByRole("link");
+          await expect(saved).toBeFocused();
+          await expect(saved).toHaveAttribute("href", new RegExp(`installPlan=${id}`, "u"));
+          expect(reads.filter(key => key === unknownId)).toHaveLength(2);
+          expect(writes).toEqual([]);
+        } finally {
+          other.resolve();
+        }
+      });
+    }
+
+    for (const variant of ["reload", "unknown", "same-repo-path", "recent-404"] as const) {
+      test(`${variant} keeps an uncertain Store install on read-only status checking`, async ({ page, baseURL }) => {
+        const { unknownId, reads, writes, posts } = await verifiedAttemptThenStore(page, baseURL, variant);
+        const slug = variant === "same-repo-path" ? "app-01" : "app-02";
+        const target = page.locator(`[data-tcs-listing-id="fixture/${slug}"]`).first();
+        await expect(target.getByTestId("store-check-install-status")).toBeVisible();
+        await target.getByTestId("store-check-install-status").click();
+        await expect(page.getByTestId("install-activity-unavailable")).toBeVisible();
+        expect(posts).toEqual([]);
+        expect(writes).toEqual([]);
+        if (variant === "unknown") expect(reads).toContain(unknownId);
+      });
+    }
+
     test("reader chunk 503 recovers without another install action", async ({ page }) => {
       const id = "gip_0000000000000075";
       await page.addInitScript(({ key, id }) => {

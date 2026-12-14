@@ -375,6 +375,24 @@
   letter-spacing: -0.025em;
   color: var(--tg-fg);
 }
+.install-status-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2) var(--tg-s-3);
+  max-width: 32rem;
+  margin-block: var(--tg-s-2) var(--tg-s-4);
+}
+.install-status-notice p {
+  flex: 1 1 12rem;
+  margin: 0;
+  font-size: var(--tg-fs-sm);
+  line-height: 1.5;
+  color: var(--tg-fg-muted);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.install-status-notice .tg-btn { min-height: 44px; }
 .av-home-toast {
   margin-bottom: var(--tg-s-4);
 }

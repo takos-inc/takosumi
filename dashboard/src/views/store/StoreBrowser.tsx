@@ -277,7 +277,7 @@ export interface StoreBrowserProps {
   readonly onConfigure: (listing: TcsListing) => void;
   readonly installedApps?: readonly InstalledAppSummary[];
   readonly installActivities?: readonly VerifiedInstallActivity[];
-  readonly checkingInstalls?: boolean;
+  readonly checkingInstalls?: (listing: TcsListing) => boolean;
   readonly installedAppsLoading?: boolean;
   readonly installedAppsError?: boolean;
   readonly installedAppsComplete?: boolean;
@@ -785,7 +785,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       );
     }
     if (props.installedAppsLoading || props.installedAppsComplete !== true) return undefined;
-    if (props.checkingInstalls) {
+    if (props.checkingInstalls?.(listing)) {
       // A progress lookup can outlive the catalogue read. Until it resolves
       // a tap may view the listing, but must never submit a second request.
       return (

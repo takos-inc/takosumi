@@ -126,11 +126,11 @@ export function createInstallActivityFeed(
     });
     start();
   });
-  const retry = () => {
+  const retry = (url?: string) => {
     if (!enabled() || loading()) return;
     const active = feed();
     if (active) {
-      active.retry();
+      active.retry(url);
       return;
     }
     if (!hasInstallActivity()) {
@@ -145,8 +145,8 @@ export function createInstallActivityFeed(
   return {
     activities: () => feed()?.activities() ?? [],
     inventoryChange: () => feed()?.inventoryChange(),
-    loading: () => loading() || Boolean(feed()?.loading()),
-    unavailable: () => Boolean(enabled() && (unavailable() || feed()?.unavailable())),
+    loading: (url?: string) => loading() || Boolean(feed()?.loading(url)),
+    unavailable: (url?: string) => Boolean(enabled() && (unavailable() || feed()?.unavailable(url))),
     retry,
   };
 }

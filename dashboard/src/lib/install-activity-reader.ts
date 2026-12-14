@@ -2,8 +2,12 @@ import { batch, createEffect, createMemo, createSignal, onCleanup, type Accessor
 import type { InstallActivityStage, VerifiedInstallActivity } from "./install-activity-feed.ts";
 import { appOwnershipAvailable, ControlApiError, getCapsuleApp, getGitInstallPlan, getRunWithOptions } from "./control-api.ts";
 import { onSessionStateChange, type SessionState } from "../views/account/lib/session.ts";
+import { useTabBrowse } from "./tab-browse.ts";
 import {
   forgetInstallActivity,
+  installRepository,
+  readInstallRepository,
+  rememberInstallRepository,
   INSTALL_ACTIVITY_TTL_MS,
   onInstallActivityChange,
   readInstallActivityRecords,
@@ -34,6 +38,22 @@ function humanActivityLabel(capsuleName: string | undefined, repositoryUrl: stri
   return candidate && !looksLikeGeneratedId ? candidate : repositoryLabel(repositoryUrl);
 }
 
+// Unknown IDs hold every new install. A slow or failed status read for a
+// previously verified ID can only conflict with that same repository.
+function repositoryGate(initial: readonly (string | undefined)[] = []) {
+  const [entries, setEntries] = createSignal(initial, {
+    // A repeated 503 must not replace a button that has keyboard focus.
+    equals: (a, b) => a.length === b.length && a.every((url, i) => url === b[i]),
+  });
+  const includes = (url?: string) => {
+    const repositories = entries();
+    if (!repositories.length) return false;
+    const target = installRepository(url);
+    return !target || repositories.some(repo => !repo || repo === target);
+  };
+  return [includes, setEntries] as const;
+}
+
 /**
  * Read only remembered explicit attempts. Local storage supplies candidate ids,
  * never status or authority; each id is re-authorized and identity checked.
@@ -43,7 +63,7 @@ export function followInstallActivity(
   sessionCheck: () => () => boolean,
   enabled: Accessor<boolean> = () => true,
 ) {
-  let retryCurrent: () => void = () => undefined;
+  let retryCurrent: (repository?: string) => void = () => undefined;
   const [activities, setActivities] = createSignal<readonly VerifiedInstallActivity[]>([], {
     // Repeated reads must not replace a Store button while it has focus.
     equals: (a, b) => a.length === b.length && a.every((item, index) => {
@@ -54,8 +74,8 @@ export function followInstallActivity(
         item.source.url === next.source.url && item.source.path === next.source.path && item.source.ref === next.source.ref;
     }),
   });
-  const [loading, setLoading] = createSignal(true);
-  const [unavailable, setUnavailable] = createSignal(false);
+  const [loading, setLoading] = repositoryGate([undefined]);
+  const [unavailable, setMissing] = repositoryGate();
   const [sessionRevision, setSessionRevision] = createSignal(0);
   const [storageRevision, setStorageRevision] = createSignal(0);
   let liveSessionState: SessionState | undefined;
@@ -93,7 +113,8 @@ export function followInstallActivity(
       readonly unresolved?: boolean;
     }>();
     return {
-      scope, ownsScope, resolved: new Map<string, VerifiedInstallActivity>(),
+      scope, ownsScope, sessionIsCurrent, repositories: useTabBrowse(undefined)?.memory.installRepositories,
+      resolved: new Map<string, VerifiedInstallActivity>(),
       inventoryChange, notifyInventory,
     };
   });
@@ -102,19 +123,19 @@ export function followInstallActivity(
     const active = tracking();
     if (!active) {
       setActivities([]);
-      setLoading(false);
-      setUnavailable(false);
+      setLoading([]);
+      setMissing([]);
       return;
     }
-    const { scope, resolved } = active;
+    const { scope, resolved, repositories } = active;
     storageRevision();
     const controller = new AbortController();
     const done = new Set<string>();
     const records = readInstallActivityRecords(scope);
     const ids = records.map((record) => record.attemptId);
     const rememberedAt = new Map(records.map((record) => [record.attemptId, record.at]));
-    const unresolved = new Set<string>();
-    setUnavailable(false);
+    const unresolved = new Map<string, string | undefined>();
+    setMissing([]);
     for (const [id, schedule] of schedules) {
       if (schedule.at !== rememberedAt.get(id)) {
         schedules.delete(id);
@@ -125,8 +146,9 @@ export function followInstallActivity(
     }
     const publish = () => setActivities(ids.flatMap((id) => resolved.get(id) ?? []));
     publish();
-    const initial = new Set(ids);
-    setLoading(initial.size > 0);
+    const initial = new Map<string, string | undefined>(ids.map(id => [id, undefined]));
+    const publishLoading = () => setLoading([...initial.values()]);
+    publishLoading();
     const current = () => !controller.signal.aborted && active.ownsScope();
     const attemptCurrent = (attemptId: string) => current() &&
       Date.now() - (rememberedAt.get(attemptId) ?? 0) < INSTALL_ACTIVITY_TTL_MS;
@@ -135,7 +157,7 @@ export function followInstallActivity(
     // Refreshing Home after another install clears its list cache. That
     // inventory read must not stall this attempt's own authorized status GET.
     let personalNamespace: boolean | undefined;
-    const refresh = async (attemptId: string) => {
+    const refresh = async (attemptId: string, at: number) => {
       const isAttemptCurrent = () => attemptCurrent(attemptId);
       if (!isAttemptCurrent()) return;
       try {
@@ -150,7 +172,14 @@ export function followInstallActivity(
         publish();
         return;
       }
+      if (initial.has(attemptId)) {
+        // Only after the current namespace check. The status GET still runs
+        // even when another repository can be installed without waiting.
+        initial.set(attemptId, readInstallRepository(repositories, scope, { attemptId, at }));
+        publishLoading();
+      }
       const remove = () => {
+        repositories?.delete(attemptId);
         resolved.delete(attemptId);
         done.add(attemptId);
         forgetInstallActivity(scope, attemptId);
@@ -161,6 +190,9 @@ export function followInstallActivity(
           signal: controller.signal, isCurrent: isAttemptCurrent, omitReviewSummary: true,
         });
         if (!isAttemptCurrent()) return;
+        // An actual response supersedes the remembered identity. Repopulate
+        // only after the owner, attempt and returned stage have been checked.
+        repositories?.delete(attemptId);
         const plan = result.installPlan;
         if (
           plan.id !== attemptId || plan.mode !== "attempt" ||
@@ -242,6 +274,7 @@ export function followInstallActivity(
           return;
         }
         if ((verifiedStage === "review" && !fresh) || verifiedStage === "failed") done.add(attemptId);
+        rememberInstallRepository(repositories, scope, { attemptId, at }, plan, active.sessionIsCurrent);
         resolved.set(attemptId, {
           attemptId, workspaceId: plan.workspaceId,
           ...(plan.capsuleId ? { capsuleId: plan.capsuleId } : {}),
@@ -255,11 +288,13 @@ export function followInstallActivity(
         });
       } catch (failure) {
         // A transient failure is not evidence that the attempt ended.
-        if (isAttemptCurrent() && failure instanceof ControlApiError &&
-          (failure.status === 403 || failure.status === 404 &&
-            Date.now() - (rememberedAt.get(attemptId) ?? 0) >= ACCEPTANCE_CHECK_MS)) {
-          remove();
-        }
+        if (!isAttemptCurrent()) return;
+        if (failure instanceof ControlApiError
+          ? failure.status === 0 || failure.status >= 500
+          : failure instanceof TypeError) return "unavailable";
+        repositories?.delete(attemptId);
+        if (failure instanceof ControlApiError &&
+          (failure.status === 403 || failure.status === 404 && Date.now() - at >= ACCEPTANCE_CHECK_MS)) remove();
       } finally {
         if (current()) batch(() => {
           publish();
@@ -275,20 +310,23 @@ export function followInstallActivity(
       schedules.set(id, schedule);
       const expiresAt = at + INSTALL_ACTIVITY_TTL_MS;
       const settleInitial = () => {
-        if (initial.delete(id) && !initial.size) setLoading(false);
+        if (initial.delete(id)) publishLoading();
       };
       const expire = () => {
+        repositories?.delete(id);
         resolved.delete(id);
         done.add(id);
         publish();
       };
-      let separateReview = false;
+      let outcome: Awaited<ReturnType<typeof refresh>>;
       const finishRead = () => {
         // This includes a failed namespace read before the attempt GET.
         // A verified empty result and a temporary outage must stay distinct.
-        if (!separateReview && !done.has(id) && !resolved.has(id)) unresolved.add(id);
-        else unresolved.delete(id);
-        setUnavailable(unresolved.size > 0);
+        if (outcome !== "separate-review" && !done.has(id) && !resolved.has(id)) {
+          unresolved.set(id, outcome === "unavailable"
+            ? readInstallRepository(repositories, scope, { attemptId: id, at }) : undefined);
+        } else unresolved.delete(id);
+        setMissing([...unresolved.values()]);
         settleInitial();
       };
       let reading = false;
@@ -303,12 +341,12 @@ export function followInstallActivity(
         try {
           // A later read may still confirm the original operation. Keep its
           // normal bounded observation, even after seeing a separate review.
-          separateReview = await refresh(id) === "separate-review";
+          outcome = await refresh(id, at);
         } finally {
           reading = false;
           if (current()) batch(() => {
             const stage = resolved.get(id)?.stage;
-            if (stage || done.has(id) || separateReview) schedule.running = stage === "preparing" || stage === "installing";
+            if (stage || done.has(id) || outcome === "separate-review") schedule.running = stage === "preparing" || stage === "installing";
             const remaining = expiresAt - Date.now();
             if (remaining <= 0) expire();
             else if (!document.hidden && !done.has(id) && (schedule.polls < FAST_REFRESHES || schedule.running)) {
@@ -329,18 +367,22 @@ export function followInstallActivity(
         if (schedule.polls < FAST_REFRESHES || schedule.running || Date.now() >= expiresAt) void read();
         else finishRead();
       };
-      const retry = () => {
+      const retry = (target?: string) => {
         if (!unresolved.has(id) || done.has(id) || reading || document.hidden || !current()) return;
+        // Home asks about all submissions. A detail page asks about one
+        // repository plus any IDs whose identity is still unknown.
+        const repository = unresolved.get(id);
+        if (target && repository && target !== repository) return;
         stop();
         // An explicit retry must not restart an exhausted polling budget.
-        initial.add(id);
-        setLoading(true);
+        initial.set(id, repository);
+        publishLoading();
         void read();
       };
       return { resume, stop, retry };
     });
     const resume = () => watchers.forEach((watcher) => watcher.resume());
-    const retry = () => watchers.forEach((watcher) => watcher.retry());
+    const retry = (target?: string) => watchers.forEach((watcher) => watcher.retry(target));
     retryCurrent = retry;
     const unsubscribe = onInstallActivityChange(scope, () => {
       if (!current()) return;
@@ -374,6 +416,6 @@ export function followInstallActivity(
     inventoryChange: () => tracking()?.inventoryChange(),
     loading,
     unavailable,
-    retry: () => { if (tracking()) retryCurrent(); },
+    retry: (url?: string) => { if (tracking()) retryCurrent(installRepository(url)); },
   };
 }

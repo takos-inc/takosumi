@@ -287,8 +287,9 @@ function StorePage(props: {
   // Selecting a listing card opens its read-only detail page.
   const choose = (listing: TcsListing) => openStoreListing(listing, false);
   // Clicking the card's primary Install button arms a 1-tap direct install.
-  const checkingInstalls = () => props.installActivity.loading() || props.installActivity.unavailable();
-  const installFromStore = (listing: TcsListing) => openStoreListing(listing, !checkingInstalls());
+  const checkingInstalls = (listing: TcsListing) =>
+    props.installActivity.loading(listing.source.url) || props.installActivity.unavailable(listing.source.url);
+  const installFromStore = (listing: TcsListing) => openStoreListing(listing, !checkingInstalls(listing));
   return (
     <div class="iv-page iv-browse-page">
       <header class="iv-hero iv-page-heading">
@@ -309,7 +310,7 @@ function StorePage(props: {
           catalogCache={props.catalogCache}
           installedApps={readyOrUndefined(installedApps)?.installedApps}
           installActivities={props.installActivity.activities()}
-          checkingInstalls={checkingInstalls()}
+          checkingInstalls={checkingInstalls}
           installedAppsLoading={installedApps.loading}
           installedAppsError={installedApps.error !== undefined}
           installedAppsComplete={installedApps.state === "ready" && installedApps()?.complete === true}

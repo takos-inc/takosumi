@@ -578,16 +578,6 @@
   padding: var(--tg-s-2) var(--tg-s-3);
 }
 .iv-activity-status:only-child { width: 100%; justify-content: center; font-size: inherit; color: var(--tg-fg); }
-.iv-activity-retry {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--tg-s-3);
-  margin-block: var(--tg-s-3);
-}
-.iv-activity-retry p { margin: 0; }
-.iv-activity-retry .tg-btn { min-height: 44px; }
 .iv-activity-status:is([data-stage="review"], [data-stage="failed"]),
 .iv-activity:hover .iv-activity-status { color: var(--tg-accent-text); }
 .iv-activities + .iv-existing-apps {

@@ -237,6 +237,7 @@ export const jaHome = {
   "apps.showAllApps": "すべてのアプリを表示",
   "apps.noMatches": "該当するアプリがありません。別の名前で検索してください。",
   "apps.openApp": "アプリを開く",
+  "installStore.activityUnavailable": "インストール状況を確認できません。",
   "apps.start.aria": "最初のアプリ",
   "apps.start.titleEmpty": "アプリがありません",
   "apps.start.subtitleEmpty": "ストアからアプリを選ぶだけで、自分のクラウドですぐ使い始められます。",

@@ -1,5 +1,6 @@
 import { createContext, createMemo, useContext } from "solid-js";
 import { useBeforeLeave, type Location } from "@solidjs/router";
+import type { InstallRepositories } from "./install-activity.ts";
 import type { VerifiedInstallActivity } from "./install-activity-feed.ts";
 import type { StoreCatalogCache } from "../views/store/StoreBrowser.tsx";
 import type { InstallInputReturn } from "../views/new/install-input-return.ts";
@@ -38,6 +39,7 @@ export function matchingHomeApp(visit: HomeAppVisit | undefined, state: unknown,
 }
 
 interface BrowseState {
+  readonly installRepositories: InstallRepositories;
   homeApp?: HomeAppVisit;
   takeInstallInputs?: () => InstallInputReturn | undefined;
   activity?: ActivityVisit;
@@ -59,7 +61,7 @@ export function createTabBrowse() {
   // AuthGuard remounts the shell when the subject or account changes.
   const scope = createMemo<{ workspaceId: string; state: BrowseState }>(() => ({
     workspaceId: currentWorkspaceId(),
-    state: {},
+    state: { installRepositories: new Map() },
   }));
   let historyStep = false;
   let traversal = false;

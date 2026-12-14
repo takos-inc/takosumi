@@ -31,7 +31,6 @@ export const ja = {
   "installStore.planTarget": "インストール先",
   "installStore.planUrl": "アプリのURL",
   "installStore.installAnotherHint": "別のアプリとして新しくインストールします。データや設定は共有されません。",
-  "installStore.activityUnavailable": "まだインストール状況を確認できていません。もう一度確認してください。",
   "installStore.installedReadFailed": "インストール済みのアプリを確認できませんでした。",
   "app.links.title": "アプリ間の連携",
   "app.links.uses": "このアプリが使う機能",

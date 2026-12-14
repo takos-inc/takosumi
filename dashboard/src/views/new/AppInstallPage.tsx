@@ -137,12 +137,14 @@ function cachedListing(handoff: StoreHandoff, picked?: TcsListing, expectedGit?:
     : undefined;
 }
 
-async function readListing(handoff: StoreHandoff, selected?: TcsListing, expectedGit?: string): Promise<StoreListingRead | null> {
+async function readListing(
+  handoff: StoreHandoff, signal: AbortSignal, selected?: TcsListing, expectedGit?: string,
+): Promise<StoreListingRead | null> {
   // A product can be repointed after the card or a shared link was made.
   // Don't replace that link's Git source with the new one.
   const picked = cachedListing(handoff, selected, expectedGit);
   try {
-    const listing = await fetchTcsListing(handoff.base, handoff.listingId, AbortSignal.timeout(8000));
+    const listing = await fetchTcsListing(handoff.base, handoff.listingId, AbortSignal.any([signal, AbortSignal.timeout(8000)]));
     if (!listing || listing.id !== handoff.listingId ||
       !matchesStoreRepository(listing, expectedGit ?? picked?.source.url)) return null;
     const source = picked?.source ?? listing.source;
@@ -155,6 +157,7 @@ async function readListing(handoff: StoreHandoff, selected?: TcsListing, expecte
       verifiedModulePath: sameModule ? listing.source.path : undefined,
     };
   } catch (error) {
+    if (signal.aborted) return null;
     if (picked) return { listing: picked, detailReadFailed: true };
     throw error;
   }
@@ -242,9 +245,14 @@ export default function AppInstallPage(props: {
   const [listing, { refetch: refetchListing }] = createResource(
     () => {
       const source = store();
-      return source ? { ...source, expectedGit: storeGit() } : false;
+      if (!source) return false;
+      // Stop a superseded or abandoned detail read, including its response
+      // body. A retry on the same page still gets a fresh timeout.
+      const controller = new AbortController();
+      onCleanup(() => controller.abort());
+      return { source, expectedGit: storeGit(), signal: controller.signal };
     },
-    ({ expectedGit, ...source }) => readListing(source, pickedListing, expectedGit),
+    ({ source, expectedGit, signal }) => readListing(source, signal, pickedListing, expectedGit),
   );
   const [completed, setCompleted] = createSignal<InstallCompletionTarget & {
     readonly screen: "reading" | "empty" | "unavailable" | "ready";
@@ -289,6 +297,7 @@ export default function AppInstallPage(props: {
   if (!browse?.historyStep || !attemptId()) takeInputs?.();
   onCleanup(() => { takeInputs?.(); });
   const attempt = useInstallAttempt({
+    repositories: browse?.memory.installRepositories,
     restoreInputs: (fresh) => returnedInstallInputs(takeInputs?.(), props, fresh),
     principalId: props.principalId,
     accountId: props.accountId,
@@ -634,8 +643,9 @@ export default function AppInstallPage(props: {
   // recheck was incomplete, Retry owns the next read; do not show a live
   // submit action that would just repeat the same incomplete recheck.
   const partialInventory = () => installedApps.state === "ready" && installedApps()?.complete === false;
+  const checkingActivity = () => props.installActivity.loading(gitUrl());
   const canStartInstall = () => !sourceMismatch() && Boolean(gitUrl()) &&
-    !submitted() && !props.installActivity.loading() && !props.installActivity.unavailable() &&
+    !submitted() && !checkingActivity() && !props.installActivity.unavailable(gitUrl()) &&
     installedApps.state === "ready" && !(needsFreshInstalledBeforeStart && partialInventory()) &&
     !(store() !== undefined && listing.loading) &&
     !listingInDevelopment() &&
@@ -703,7 +713,7 @@ export default function AppInstallPage(props: {
       listingUnavailable() ||
       listingInDevelopment() ||
       sourceMismatch() ||
-      installedApps.error || submitted() || props.installActivity.unavailable() ||
+      installedApps.error || submitted() || props.installActivity.unavailable(gitUrl()) ||
       (installedApps.state === "ready" && (installedApps()?.complete === false || existingApps().length > 0))
     ) {
       skipFirstDirectInstallEvent = false;
@@ -893,15 +903,15 @@ export default function AppInstallPage(props: {
       <Button type="button" variant="secondary" onClick={() => void refetchInstalledApps()}>{t("common.retry")}</Button>
     </>
   );
-  // Never treat an unresolved status read as permission to submit. A
-  // dedicated attempt link already has its own authenticated read and retry.
+  // An unresolved status for this repository (or for an unknown one)
+  // keeps this candidate read-only. The receipt itself has its own retry.
   const [retryActivityFrom, setRetryActivityFrom] = createSignal<HTMLButtonElement>();
   const activityUnavailable = () => !attemptId() &&
-    (props.installActivity.unavailable() || (retryActivityFrom() && props.installActivity.loading()));
+    (props.installActivity.unavailable(gitUrl()) || (retryActivityFrom() && checkingActivity()));
   const retryActivity = (button: HTMLButtonElement) => {
-    if (props.installActivity.loading()) return;
-    props.installActivity.retry();
-    if (props.installActivity.loading()) setRetryActivityFrom(button);
+    if (checkingActivity()) return;
+    props.installActivity.retry(gitUrl());
+    if (checkingActivity()) setRetryActivityFrom(button);
   };
   // Retain the retry target through the reader import and status GET. A
   // keyboard retry should lead to the recovered status, never to Install.
@@ -911,9 +921,9 @@ export default function AppInstallPage(props: {
     const stop = onListInteraction(() => { ownsFocus = false; });
     onCleanup(stop);
     createEffect(() => {
-      if (props.installActivity.loading()) return;
+      if (checkingActivity()) return;
       queueMicrotask(() => {
-        if (disposed || retryActivityFrom() !== button || props.installActivity.loading()) return;
+        if (disposed || retryActivityFrom() !== button || checkingActivity()) return;
         setRetryActivityFrom(undefined);
         if (!ownsFocus || document.hidden || attemptId() || button.isConnected ||
           document.activeElement !== document.body) return;
@@ -1114,13 +1124,13 @@ export default function AppInstallPage(props: {
                   </div>
                 </Show>
                 <Show when={activityUnavailable()}>
-                  <div class="iv-activity-retry" data-testid="install-activity-unavailable">
-                    <p class="iv-error" role="alert">{t("installStore.activityUnavailable")}</p>
+                  <div class="install-status-notice" data-testid="install-activity-unavailable">
+                    <p role="alert">{t("installStore.activityUnavailable")}</p>
                     <button type="button" class="tg-btn tg-btn-secondary"
-                      aria-busy={props.installActivity.loading()}
-                      aria-disabled={props.installActivity.loading()}
+                      aria-busy={checkingActivity()}
+                      aria-disabled={checkingActivity()}
                       onClick={event => retryActivity(event.currentTarget)}>
-                      {t(props.installActivity.loading() ? "common.loading" : "common.retry")}
+                      {t(checkingActivity() ? "common.loading" : "common.retry")}
                     </button>
                   </div>
                 </Show>

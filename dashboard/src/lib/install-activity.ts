@@ -1,5 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import { normalizeInstallConfigSourceUrl, type GitInstallPlan } from "takosumi-contract";
+import { isSafeHttpsGitUrl } from "./install-link.ts";
 import { INSTALL_ACTIVITY_PREFIX as PREFIX } from "./install-activity-key.ts";
 
 /**
@@ -29,6 +31,50 @@ function scopeKey(owner: InstallActivityOwner): string | undefined {
   if (!owner.principalId || !owner.accountId) return;
   const tuple = [owner.principalId, owner.accountId, owner.workspaceId ?? undefined];
   return PREFIX + bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(tuple))));
+}
+
+/** Private to one authenticated shell. Never serialized with an attempt.
+ * A plan's repository is immutable, even when its answers change module or
+ * version. This can rule out an unrelated repository, never confirm status. */
+export type InstallRepositories = Map<string, {
+  readonly scope: string;
+  readonly at: number;
+  readonly repository: string;
+  readonly current: () => boolean;
+}>;
+
+export function installRepository(url?: string): string | undefined {
+  if (typeof url !== "string" || !isSafeHttpsGitUrl(url)) return;
+  // Treat case and spelling variants conservatively. Do not distinguish
+  // ambiguous encoded paths or infer identity from the listing's name.
+  const normalized = normalizeInstallConfigSourceUrl(url);
+  if (!/^https:\/\/[^/]+\/[\w./-]+$/iu.test(normalized)) return;
+  return normalized.toLowerCase();
+}
+
+export function rememberInstallRepository(
+  known: InstallRepositories | undefined, owner: InstallActivityOwner,
+  record: InstallActivityRecord | undefined, plan: GitInstallPlan, current: () => boolean,
+): void {
+  if (!known || !record || !current()) return;
+  known.delete(record.attemptId);
+  const scope = scopeKey(owner);
+  if (!scope || plan.id !== record.attemptId || plan.createdBy !== owner.principalId ||
+    plan.mode !== "attempt" || plan.operation !== "install" || !plan.workspaceId) return;
+  const repository = installRepository(plan.source?.url);
+  if (!repository) return;
+  if (known.size >= MAX_ATTEMPTS) known.delete(known.keys().next().value!);
+  known.set(record.attemptId, { scope, at: record.at, repository, current });
+}
+
+export function readInstallRepository(
+  known: InstallRepositories | undefined, owner: InstallActivityOwner, record: InstallActivityRecord,
+): string | undefined {
+  const hint = known?.get(record.attemptId);
+  const age = Date.now() - record.at;
+  if (!hint || hint.at !== record.at || age < 0 || age >= INSTALL_ACTIVITY_TTL_MS ||
+    !hint.current() || hint.scope !== scopeKey(owner)) return;
+  return hint.repository;
 }
 
 function storage(): Storage | undefined {
@@ -94,7 +140,7 @@ function pruneScopes(currentKey: string): void {
 }
 
 /** Set a pointer at dispatch. It is never evidence that the service accepted the action. */
-export function rememberInstallActivity(owner: InstallActivityOwner, attemptId: string): void {
+export function rememberInstallActivity(owner: InstallActivityOwner, attemptId: string): InstallActivityRecord | undefined {
   const key = scopeKey(owner);
   if (!key || !ATTEMPT_ID.test(attemptId)) return;
   const now = Date.now();
@@ -102,6 +148,7 @@ export function rememberInstallActivity(owner: InstallActivityOwner, attemptId: 
   entries.unshift({ attemptId, at: now });
   writeEntries(key, entries);
   pruneScopes(key);
+  return entries[0];
 }
 
 export function forgetInstallActivity(owner: InstallActivityOwner, attemptId: string): void {
