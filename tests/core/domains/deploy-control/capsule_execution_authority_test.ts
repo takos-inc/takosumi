@@ -1,7 +1,6 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
-import { cp, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { closedD1Template, withD1Cleanup } from "../../../helpers/closed_d1_template.ts";
 import { join } from "node:path";
 import type { ApplyRun, PlanRun } from "@takosumi/internal/deploy-control-api";
 import type { Run } from "takosumi-contract/runs";
@@ -69,7 +68,6 @@ const BATCH_CAPSULE_PRE_PROVIDER_FAILURE =
 const BATCH_CAPSULE_NOT_DISPATCHED = "capsule_authority_batch_not_dispatched";
 const BATCH_CAPSULE_PRE_DESTROY_RAN = "capsule_authority_batch_pre_destroy_ran";
 const clients: PGliteSqlClient[] = [];
-let capsuleAuthorityWorkerdRuntime: Miniflare | undefined;
 
 interface RecordedQuery {
   readonly sql: string;
@@ -129,111 +127,54 @@ afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
 });
 
-function nativeGitGenerationRuntime(directory: string): Miniflare {
+const nativeSchema = closedD1Template("capsule-authority", async (directory) => {
+  const runtime = authorityRuntime("CONTROL", directory);
+  await withD1Cleanup(async () => {
+    const database = workerdD1Database(runtime);
+    await ensureD1OpenTofuLedgerSchema(database);
+    await verifyD1OpenTofuLedgerSchemaPredeployed(database);
+    await verifyEmpty(database);
+  }, () => runtime.dispose());
+});
+afterAll(() => nativeSchema.close());
+
+function authorityRuntime(binding: string, directory?: string): Miniflare {
   return new Miniflare({
     compatibilityDate: "2026-07-17",
-    modules: [workerdD1Module("git-generation-workerd.mjs")],
-    d1Databases: { CONTROL: "git-generation-workerd" },
-    d1Persist: join(directory, "d1"),
+    modules: [workerdD1Module("capsule-authority-workerd.mjs", [binding])],
+    // The D1 id selects the prepared file. Each runtime owns its own directory.
+    d1Databases: { [binding]: "capsule-authority" },
+    ...(directory ? { d1Persist: join(directory, "d1") } : {}),
   });
 }
 
-async function createNativeGitGenerationBaseline(): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-git-generation-baseline-"));
-  try {
-    const runtime = nativeGitGenerationRuntime(directory);
-    try {
-      const database = workerdD1Database(runtime);
-      await ensureD1OpenTofuLedgerSchema(database);
-      await verifyD1OpenTofuLedgerSchemaPredeployed(database);
-      const contents = await database.prepare(
-        "select (exists(select 1 from workspaces) or exists(select 1 from git_install_plans)) as seeded",
-      ).first<{ readonly seeded: number }>();
-      if (contents?.seeded !== 0) {
-        throw new Error("Native Git generation schema fixture is not empty");
-      }
-    } finally {
-      await runtime.dispose();
-    }
-    return directory;
-  } catch (error) {
-    await rm(directory, { recursive: true, force: true });
-    throw error;
-  }
+async function verifyEmpty(database: D1Database) {
+  const contents = await database.prepare(
+    "select (exists(select 1 from workspaces) or exists(select 1 from git_install_plans)) as seeded",
+  ).first<{ readonly seeded: number }>();
+  if (contents?.seeded !== 0) throw new Error("Native authority schema fixture is not empty");
 }
 
-let nativeGitGenerationBaseline: Promise<string> | undefined;
-afterAll(async () => {
-  try {
-    await capsuleAuthorityWorkerdRuntime?.dispose();
-  } finally {
-    capsuleAuthorityWorkerdRuntime = undefined;
-    await nativeGitGenerationBaseline?.then(
-      (directory) => rm(directory, { recursive: true, force: true }),
-      () => undefined,
-    );
-  }
-});
-
-const capsuleAuthorityDatabases = {
-  ISOLATION_ONE: "capsule-isolation-one-workerd",
-  ISOLATION_TWO: "capsule-isolation-two-workerd",
-  RUNTIME_SAFETY: "capsule-runtime-safety-workerd",
-  WORKSPACE_WRITES: "capsule-workspace-writes-workerd",
-  CONNECTION_REGISTRATION: "capsule-connection-registration-workerd",
-  CONNECTION_REVOKE: "capsule-connection-revoke-workerd",
-  CONNECTION_ACTOR: "capsule-connection-actor-workerd",
-  CONNECTION_TEST: "capsule-connection-test-workerd",
-  RUN_MANAGEMENT: "capsule-run-management-workerd",
-  RUNTIME_SECRET_RETIREMENT: "capsule-runtime-secret-retirement-workerd",
-  TERMINAL_APPLY_FINALIZERS: "capsule-terminal-apply-finalizers-workerd",
-  AUTHORITY_BATCH: "capsule-authority-batch-workerd",
-  SOURCE_MANAGEMENT: "capsule-source-management-workerd",
-  COMPATIBILITY_SETTLEMENT: "capsule-compatibility-settlement-workerd",
-  FREEZE_PLAN: "capsule-freeze-plan-workerd",
-  GIT_INTERFACE_MANAGEMENT: "capsule-git-interface-management-workerd",
-} as const;
-
-// Reuse only the worker process. Every case targets a separate native database.
-// Persistence/restart cases continue to own independent workerd processes.
-function capsuleAuthorityRuntime(): Miniflare {
-  capsuleAuthorityWorkerdRuntime ??= new Miniflare({
-    compatibilityDate: "2026-07-17",
-    modules: [workerdD1Module(
-      "capsule-authority-shared-workerd.mjs",
-      Object.keys(capsuleAuthorityDatabases),
-    )],
-    d1Databases: capsuleAuthorityDatabases,
-  });
-  return capsuleAuthorityWorkerdRuntime;
-}
-
-function capsuleAuthorityDatabase(binding: keyof typeof capsuleAuthorityDatabases) {
-  const runtime = capsuleAuthorityRuntime();
-  return workerdD1Database(runtime, binding);
-}
-
-async function openNativeGitGenerationDatabase() {
-  const baseline = await (nativeGitGenerationBaseline ??= createNativeGitGenerationBaseline());
-  const directory = await mkdtemp(join(tmpdir(), "takosumi-git-generation-native-"));
-  let runtime: Miniflare | undefined;
-  const close = async () => {
-    try {
-      await runtime?.dispose();
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+// A timed-out case can lose its child process. No following case may depend
+// on a live runtime or an in-flight initialization from that case.
+function nativeCase(
+  binding: string,
+  run: (db: D1Database) => Promise<void>,
+  start: "prepared" | "empty" = "prepared",
+) {
+  return async () => {
+    const copy = start === "empty" ? undefined : await nativeSchema.open();
+    let runtime: Miniflare | undefined;
+    await withD1Cleanup(async () => {
+      runtime = authorityRuntime(binding, copy?.directory);
+      const database = workerdD1Database(runtime, binding);
+      if (copy) await verifyEmpty(database);
+      await run(database);
+    }, () => withD1Cleanup(
+      async () => { await runtime?.dispose(); },
+      async () => { await copy?.close(); },
+    ));
   };
-  try {
-    // Copy the schema only after its owner has closed. Each case retains a
-    // distinct mutable database, a fresh Workerd and regular bootstrap mode.
-    await cp(join(baseline, "d1"), join(directory, "d1"), { recursive: true });
-    runtime = nativeGitGenerationRuntime(directory);
-    return { database: workerdD1Database(runtime), close };
-  } catch (error) {
-    await close();
-    throw error;
-  }
 }
 
 function capsule(status: Capsule["status"] = "active"): Capsule {
@@ -548,10 +489,15 @@ async function expectInitiallyDestroyedDefault(
 
 describe("Capsule execution authority", () => {
   test("shared workerd fixture isolates scenario D1 bindings and rejects unknown bindings", async () => {
-    const first = capsuleAuthorityDatabase("ISOLATION_ONE");
-    const second = capsuleAuthorityDatabase("ISOLATION_TWO");
-    const runtime = capsuleAuthorityRuntime();
-    try {
+    const bindings = { ISOLATION_ONE: "capsule-isolation-one", ISOLATION_TWO: "capsule-isolation-two" };
+    const runtime = new Miniflare({
+      compatibilityDate: "2026-07-17",
+      modules: [workerdD1Module("capsule-authority-shared-workerd.mjs", Object.keys(bindings))],
+      d1Databases: bindings,
+    });
+    await withD1Cleanup(async () => {
+      const first = workerdD1Database(runtime, "ISOLATION_ONE");
+      const second = workerdD1Database(runtime, "ISOLATION_TWO");
       await first.prepare("CREATE TABLE fixture_isolation_probe (id TEXT PRIMARY KEY)").run();
       await first.prepare("INSERT INTO fixture_isolation_probe (id) VALUES (?)")
         .bind("first-only")
@@ -577,13 +523,28 @@ describe("Capsule execution authority", () => {
       await expect(unknownBinding.json()).resolves.toEqual({
         error: "Unknown D1 fixture binding",
       });
-    } finally {
       await first.prepare("DROP TABLE IF EXISTS fixture_isolation_probe").run();
-    }
+    }, () => runtime.dispose());
   }, 30_000);
 
-  test("workerd D1 runtime-safety read excludes only the queued Destroy", async () => {
-    const database = capsuleAuthorityDatabase("RUNTIME_SAFETY");
+  test("two live authority cases using the same binding cannot see one another's writes", nativeCase("CONTROL", async (first) => {
+    await first.prepare("CREATE TABLE fixture_case(value TEXT)").run();
+    await first.prepare("INSERT INTO fixture_case(value) VALUES ('outer')").run();
+    const interrupted = new Error("interrupted fixture");
+    const inner = nativeCase("CONTROL", async (second) => {
+      const row = await second.prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='fixture_case'",
+      ).first();
+      expect(row).toBeNull();
+      await second.prepare("CREATE TABLE fixture_case(value TEXT)").run();
+      await second.prepare("INSERT INTO fixture_case(value) VALUES ('inner')").run();
+      throw interrupted;
+    });
+    await expect(inner()).rejects.toBe(interrupted);
+    expect(await first.prepare("SELECT value FROM fixture_case").first()).toEqual({ value: "outer" });
+  }), 30_000);
+
+  test("workerd D1 runtime-safety read excludes only the queued Destroy", nativeCase("RUNTIME_SAFETY", async (database) => {
     {
       const store = new CloudflareD1OpenTofuControlStore(database);
       await store.putCapsule(capsule());
@@ -615,7 +576,7 @@ describe("Capsule execution authority", () => {
         phase: "unknown", runId: prior.id, runType: "apply",
       });
     }
-  }, 30_000);
+  }, "empty"), 30_000);
 
   test("InMemory keeps the same private terminal-transition semantics", async () => {
     const store = new InMemoryOpenTofuControlStore();
@@ -697,8 +658,7 @@ describe("Capsule execution authority", () => {
     ).toBe(true);
   });
 
-  test("Workspace metadata and member guards execute on isolated workerd D1", async () => {
-    const database = capsuleAuthorityDatabase("WORKSPACE_WRITES");
+  test("Workspace metadata and member guards execute on isolated workerd D1", nativeCase("WORKSPACE_WRITES", async (database) => {
     {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const service = new WorkspacesService({ store });
@@ -742,10 +702,9 @@ describe("Capsule execution authority", () => {
       })).rejects.toBeInstanceOf(WorkspaceManagementAdmissionConflictError);
       expect(await new CloudflareD1OpenTofuControlStore(database).getWorkspace(workspace.id)).toEqual(changed);
     }
-  }, 30_000);
+  }), 30_000);
 
-  test("Connection registration rolls back a failed blob insert on isolated workerd D1", async () => {
-    const database = capsuleAuthorityDatabase("CONNECTION_REGISTRATION");
+  test("Connection registration rolls back a failed blob insert on isolated workerd D1", nativeCase("CONNECTION_REGISTRATION", async (database) => {
     {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const service = new WorkspacesService({ store });
@@ -789,10 +748,9 @@ describe("Capsule execution authority", () => {
       expect(await new CloudflareD1OpenTofuControlStore(database).getConnection(fresh.id)).toEqual({ ...fresh, ownerAccountId: workspace.ownerUserId });
       expect(await store.getSecretBlob(fresh.id)).toBeDefined();
     }
-  }, 30_000);
+  }), 30_000);
 
-  test("Connection revocation rolls back a failed second delete on isolated workerd D1", async () => {
-    const database = capsuleAuthorityDatabase("CONNECTION_REVOKE");
+  test("Connection revocation rolls back a failed second delete on isolated workerd D1", nativeCase("CONNECTION_REVOKE", async (database) => {
     {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const service = new WorkspacesService({ store });
@@ -826,10 +784,9 @@ describe("Capsule execution authority", () => {
       expect(await reopened.getSecretBlob(connection.id)).toBeUndefined();
       expect(await vault.revoke(connection.id, undefined, null)).toBe(false);
     }
-  }, 30_000);
+  }), 30_000);
 
-  test("Connection actor revocation fences final writes on isolated workerd D1", async () => {
-    const database = capsuleAuthorityDatabase("CONNECTION_ACTOR");
+  test("Connection actor revocation fences final writes on isolated workerd D1", nativeCase("CONNECTION_ACTOR", async (database) => {
     {
       let beforeBatch: (() => Promise<void>) | undefined;
       const store = new CloudflareD1OpenTofuControlStore({
@@ -877,10 +834,9 @@ describe("Capsule execution authority", () => {
         expect(await reopened.getWorkspaceMember(workspace.id, "admin")).toMatchObject({ status: "suspended" });
       }
     }
-  }, 30_000);
+  }), 30_000);
 
-  test("Connection test results fence in-batch races on isolated workerd D1", async () => {
-    const database = capsuleAuthorityDatabase("CONNECTION_TEST");
+  test("Connection test results fence in-batch races on isolated workerd D1", nativeCase("CONNECTION_TEST", async (database) => {
     {
       let beforeBatch: (() => Promise<void>) | undefined;
       const interleaved: D1Database = {
@@ -944,10 +900,9 @@ describe("Capsule execution authority", () => {
         );
       }
     }
-  }, 30_000);
+  }), 30_000);
 
-  test("Run claims, approvals and continuation markers require their original epoch in the final workerd D1 update", async () => {
-    const database = capsuleAuthorityDatabase("RUN_MANAGEMENT");
+  test("Run claims, approvals and continuation markers require their original epoch in the final workerd D1 update", nativeCase("RUN_MANAGEMENT", async (database) => {
     {
       let beforeClaim: (() => Promise<void>) | undefined;
       const store = new CloudflareD1OpenTofuControlStore({
@@ -1114,10 +1069,9 @@ describe("Capsule execution authority", () => {
       expect(await reopened.getCapsule(stale.id)).toEqual(stale);
       expect(await reopened.getWorkspaceManagement(workspaceId)).toEqual({ ...original, managementEpoch: 3 });
     }
-  }, 30_000);
+  }), 30_000);
 
-  test("runtime-secret retirement ordered markers on isolated workerd D1", async () => {
-    const database = capsuleAuthorityDatabase("RUNTIME_SECRET_RETIREMENT");
+  test("runtime-secret retirement ordered markers on isolated workerd D1", nativeCase("RUNTIME_SECRET_RETIREMENT", async (database) => {
     {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const run: ApplyRun = {
@@ -1215,10 +1169,9 @@ describe("Capsule execution authority", () => {
         }),
       ).toBe(false);
     }
-  }, 30_000);
+  }), 30_000);
 
-  test("terminal Apply finalizers preserve ordered billing and retirement markers on isolated workerd D1", async () => {
-    const database = capsuleAuthorityDatabase("TERMINAL_APPLY_FINALIZERS");
+  test("terminal Apply finalizers preserve ordered billing and retirement markers on isolated workerd D1", nativeCase("TERMINAL_APPLY_FINALIZERS", async (database) => {
     {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const r0: ApplyRun = {
@@ -1357,16 +1310,14 @@ describe("Capsule execution authority", () => {
         "runtime_secret.retirement.completed",
       ]);
     }
-  }, 30_000);
+  }), 30_000);
 
-  test("ordered authority batches execute on an isolated workerd D1", async () => {
-    const database = capsuleAuthorityDatabase("AUTHORITY_BATCH");
+  test("ordered authority batches execute on an isolated workerd D1", nativeCase("AUTHORITY_BATCH", async (database) => {
     const store = new CloudflareD1OpenTofuControlStore(database);
     await expectBatchAuthorityParity(store);
-  }, 30_000);
+  }), 30_000);
 
-  test("Source management fences execute on isolated workerd D1 without blocking the current lease", async () => {
-    const database = capsuleAuthorityDatabase("SOURCE_MANAGEMENT");
+  test("Source management fences execute on isolated workerd D1 without blocking the current lease", nativeCase("SOURCE_MANAGEMENT", async (database) => {
     {
       const store = new CloudflareD1OpenTofuControlStore(database);
       await store.putWorkspace({
@@ -1540,10 +1491,9 @@ describe("Capsule execution authority", () => {
         run: { ...fresh, status: "running" }, setLeaseToken: "fresh-lease",
       })).toEqual({ won: true, run: { ...fresh, status: "running" } });
     }
-  }, 30_000);
+  }), 30_000);
 
-  test("Compatibility settlement rolls back the report when its terminal Run update fails on isolated workerd D1", async () => {
-    const database = capsuleAuthorityDatabase("COMPATIBILITY_SETTLEMENT");
+  test("Compatibility settlement rolls back the report when its terminal Run update fails on isolated workerd D1", nativeCase("COMPATIBILITY_SETTLEMENT", async (database) => {
     {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const workspaceId = "compatibility-settlement-workerd";
@@ -1646,10 +1596,9 @@ describe("Capsule execution authority", () => {
         report,
       });
     }
-  }, 30_000);
+  }), 30_000);
 
-  test("workerd D1 freeze validates Plan environment projection and approval settlement", async () => {
-    const database = capsuleAuthorityDatabase("FREEZE_PLAN");
+  test("workerd D1 freeze validates Plan environment projection and approval settlement", nativeCase("FREEZE_PLAN", async (database) => {
     {
       const store = new CloudflareD1OpenTofuControlStore(database);
       const workspace = (id: string) => ({
@@ -1996,144 +1945,138 @@ describe("Capsule execution authority", () => {
         expectedWorkspaceManagementAuthority: authority,
       })).rejects.toBeInstanceOf(WorkspaceManagementAdmissionConflictError);
     }
-  }, 30_000);
+  }), 30_000);
 
   for (const operation of ["install", "revision"] as const) {
     for (const retainedReal of [false, true]) {
-      test(`D1 ${operation} coordinator ${retainedReal ? "reclaims retained real generation" : "writes integer generation"} after lease expiry`, async () => {
-        const { database, close } = await openNativeGitGenerationDatabase();
-        try {
-          const management = new CloudflareD1OpenTofuControlStore(database);
-          await management.putWorkspace({
-            id: WORKSPACE_ID,
-            handle: "git-generation",
-            displayName: "Git generation recovery",
-            type: "personal",
-            ownerUserId: "generation-owner",
-            createdAt: NOW,
-            updatedAt: NOW,
-          });
-          const authority: WorkspaceManagementAuthority = {
-            workspaceId: WORKSPACE_ID,
-            managementState: "active",
-            managementEpoch: 1,
-          };
-          const plan: StoredGitInstallPlan = {
-            id: "git-generation-plan",
-            workspaceId: WORKSPACE_ID,
-            workspaceManagementAuthority: authority,
-            createdBy: "generation-owner",
-            actorSubject: "generation-owner",
-            idempotencyKeyHash: "generation-request-hash",
-            requestDigest: "generation-request-digest",
-            source: {
-              name: "repo",
-              url: "https://example.com/source.git",
-              ref: "main",
-              path: ".",
-            },
-            capsule: { name: "generation", environment: "staging" },
-            options: {},
-            ...(operation === "revision" ? {
-              operation,
-              sourceId: "generation-source",
-              capsuleId: CAPSULE_ID,
-              installConfigId: "generation-config",
-              installConfigBaseId: "generation-config",
-              installConfigBaseDigest: "sha256:config",
-              installModulePath: ".",
-              revision: {
-                targetRef: "release/v2",
-                base: {
-                  capsuleStateGeneration: 2,
-                  installConfigId: "generation-config",
-                  installConfigDigest: "sha256:config",
-                  sourceDefaultRef: "main",
-                  sourceDefaultPath: ".",
-                },
+      test(`D1 ${operation} coordinator ${retainedReal ? "reclaims retained real generation" : "writes integer generation"} after lease expiry`, nativeCase("CONTROL", async (database) => {
+        const management = new CloudflareD1OpenTofuControlStore(database);
+        await management.putWorkspace({
+          id: WORKSPACE_ID,
+          handle: "git-generation",
+          displayName: "Git generation recovery",
+          type: "personal",
+          ownerUserId: "generation-owner",
+          createdAt: NOW,
+          updatedAt: NOW,
+        });
+        const authority: WorkspaceManagementAuthority = {
+          workspaceId: WORKSPACE_ID,
+          managementState: "active",
+          managementEpoch: 1,
+        };
+        const plan: StoredGitInstallPlan = {
+          id: "git-generation-plan",
+          workspaceId: WORKSPACE_ID,
+          workspaceManagementAuthority: authority,
+          createdBy: "generation-owner",
+          actorSubject: "generation-owner",
+          idempotencyKeyHash: "generation-request-hash",
+          requestDigest: "generation-request-digest",
+          source: {
+            name: "repo",
+            url: "https://example.com/source.git",
+            ref: "main",
+            path: ".",
+          },
+          capsule: { name: "generation", environment: "staging" },
+          options: {},
+          ...(operation === "revision" ? {
+            operation,
+            sourceId: "generation-source",
+            capsuleId: CAPSULE_ID,
+            installConfigId: "generation-config",
+            installConfigBaseId: "generation-config",
+            installConfigBaseDigest: "sha256:config",
+            installModulePath: ".",
+            revision: {
+              targetRef: "release/v2",
+              base: {
+                capsuleStateGeneration: 2,
+                installConfigId: "generation-config",
+                installConfigDigest: "sha256:config",
+                sourceDefaultRef: "main",
+                sourceDefaultPath: ".",
               },
-            } : {}),
-            phase: "syncing_source",
-            generation: 0,
-            createdAt: NOW,
-            updatedAt: NOW,
-          };
-          const git = new D1GitInstallPlanStore(database);
-          expect((await git.create(plan, authority)).status).toBe("created");
-          const first = await git.claimReconcile({
-            id: plan.id,
-            expectedGeneration: 0,
-            leaseToken: "interrupted-lease",
-            claimedAt: NOW,
-            leaseExpiresAt: "2026-08-10T00:00:30.000Z",
-            expectedWorkspaceManagementAuthority: authority,
-          });
-          expect(first.status).toBe("claimed");
-          if (first.status !== "claimed") throw new Error("first lease was not acquired");
-          if (retainedReal) {
-            // Reproduce rows written by the pre-fix D1 claim, without changing
-            // the physical integer generation or the live management epoch.
-            await database.prepare(
-              "update git_install_plans set record_json = json_set(record_json, '$.generation', json('1.0')) where id = ?",
-            ).bind(plan.id).run();
-          }
-          const generationRow = () => database.prepare(
-            `select generation, typeof(generation) as physical_type,
-                    json_type(record_json, '$.generation') as json_type
-               from git_install_plans where id = ?`,
-          ).bind(plan.id).first();
-          expect(await generationRow()).toEqual({
-            generation: 1,
-            physical_type: "integer",
-            json_type: retainedReal ? "real" : "integer",
-          });
-          const retry = {
-            id: plan.id,
-            expectedGeneration: 1,
-            leaseToken: "resumed-lease",
-            claimedAt: "2026-08-10T00:00:30.000Z",
-            leaseExpiresAt: "2026-08-10T00:01:00.000Z",
-            expectedWorkspaceManagementAuthority: authority,
-          };
-          expect(await git.claimReconcile({
-            ...retry,
-            claimedAt: "2026-08-10T00:00:29.999Z",
-          })).toMatchObject({ status: "busy", plan: { generation: 1 } });
-          expect(await git.claimReconcile({ ...retry, expectedGeneration: 0 }))
-            .toMatchObject({ status: "conflict", plan: { generation: 1 } });
-          await expect(git.claimReconcile({
-            ...retry,
-            expectedWorkspaceManagementAuthority: { ...authority, managementEpoch: 2 },
-          })).rejects.toBeInstanceOf(WorkspaceManagementAdmissionConflictError);
-          const resumed = await git.claimReconcile(retry);
-          expect(resumed).toMatchObject({ status: "claimed", claim: { plan: { generation: 2 } } });
-          if (resumed.status !== "claimed") throw new Error("expired lease was not reclaimed");
-          expect(await generationRow()).toEqual({
-            generation: 2,
-            physical_type: "integer",
-            json_type: "integer",
-          });
-          expect(await git.completeReconcile({
-            id: plan.id,
-            expectedGeneration: 1,
-            leaseToken: "interrupted-lease",
-            plan: first.claim.plan,
-          })).toMatchObject({ status: "conflict", plan: { generation: 2 } });
-          expect(await git.completeReconcile({
-            id: plan.id,
-            expectedGeneration: 2,
-            leaseToken: retry.leaseToken,
-            plan: { ...resumed.claim.plan, phase: "compiling_install" },
-          })).toMatchObject({ status: "completed", plan: { generation: 2, phase: "compiling_install" } });
-        } finally {
-          await close();
+            },
+          } : {}),
+          phase: "syncing_source",
+          generation: 0,
+          createdAt: NOW,
+          updatedAt: NOW,
+        };
+        const git = new D1GitInstallPlanStore(database);
+        expect((await git.create(plan, authority)).status).toBe("created");
+        const first = await git.claimReconcile({
+          id: plan.id,
+          expectedGeneration: 0,
+          leaseToken: "interrupted-lease",
+          claimedAt: NOW,
+          leaseExpiresAt: "2026-08-10T00:00:30.000Z",
+          expectedWorkspaceManagementAuthority: authority,
+        });
+        expect(first.status).toBe("claimed");
+        if (first.status !== "claimed") throw new Error("first lease was not acquired");
+        if (retainedReal) {
+          // Reproduce rows written by the pre-fix D1 claim, without changing
+          // the physical integer generation or the live management epoch.
+          await database.prepare(
+            "update git_install_plans set record_json = json_set(record_json, '$.generation', json('1.0')) where id = ?",
+          ).bind(plan.id).run();
         }
-      }, 30_000);
+        const generationRow = () => database.prepare(
+          `select generation, typeof(generation) as physical_type,
+                  json_type(record_json, '$.generation') as json_type
+             from git_install_plans where id = ?`,
+        ).bind(plan.id).first();
+        expect(await generationRow()).toEqual({
+          generation: 1,
+          physical_type: "integer",
+          json_type: retainedReal ? "real" : "integer",
+        });
+        const retry = {
+          id: plan.id,
+          expectedGeneration: 1,
+          leaseToken: "resumed-lease",
+          claimedAt: "2026-08-10T00:00:30.000Z",
+          leaseExpiresAt: "2026-08-10T00:01:00.000Z",
+          expectedWorkspaceManagementAuthority: authority,
+        };
+        expect(await git.claimReconcile({
+          ...retry,
+          claimedAt: "2026-08-10T00:00:29.999Z",
+        })).toMatchObject({ status: "busy", plan: { generation: 1 } });
+        expect(await git.claimReconcile({ ...retry, expectedGeneration: 0 }))
+          .toMatchObject({ status: "conflict", plan: { generation: 1 } });
+        await expect(git.claimReconcile({
+          ...retry,
+          expectedWorkspaceManagementAuthority: { ...authority, managementEpoch: 2 },
+        })).rejects.toBeInstanceOf(WorkspaceManagementAdmissionConflictError);
+        const resumed = await git.claimReconcile(retry);
+        expect(resumed).toMatchObject({ status: "claimed", claim: { plan: { generation: 2 } } });
+        if (resumed.status !== "claimed") throw new Error("expired lease was not reclaimed");
+        expect(await generationRow()).toEqual({
+          generation: 2,
+          physical_type: "integer",
+          json_type: "integer",
+        });
+        expect(await git.completeReconcile({
+          id: plan.id,
+          expectedGeneration: 1,
+          leaseToken: "interrupted-lease",
+          plan: first.claim.plan,
+        })).toMatchObject({ status: "conflict", plan: { generation: 2 } });
+        expect(await git.completeReconcile({
+          id: plan.id,
+          expectedGeneration: 2,
+          leaseToken: retry.leaseToken,
+          plan: { ...resumed.claim.plan, phase: "compiling_install" },
+        })).toMatchObject({ status: "completed", plan: { generation: 2, phase: "compiling_install" } });
+      }), 30_000);
     }
   }
 
-  test("Git, InstallConfig and Interface admission share the Workspace fence on isolated workerd D1", async () => {
-    const database = capsuleAuthorityDatabase("GIT_INTERFACE_MANAGEMENT");
+  test("Git, InstallConfig and Interface admission share the Workspace fence on isolated workerd D1", nativeCase("GIT_INTERFACE_MANAGEMENT", async (database) => {
     {
       const management = new CloudflareD1OpenTofuControlStore(database);
       await management.putWorkspace({
@@ -2357,7 +2300,7 @@ describe("Capsule execution authority", () => {
       })).status).toBe("completed");
       expect(await interfaces.interfaces.compareAndSet(observed, guard)).toBe(true);
     }
-  }, 30_000);
+  }), 30_000);
 
   test("durable resolvers use one indexed database snapshot", async () => {
     const d1Records: RecordedQuery[] = [];
