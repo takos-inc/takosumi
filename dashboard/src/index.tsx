@@ -10,7 +10,7 @@ import {
   useLocation,
   useParams,
 } from "@solidjs/router";
-import { routeModule } from "./lib/route-module.ts";
+import { createEntryPreloader, routeModule } from "./lib/route-module.ts";
 import { isAppLaunchEntry, SHELL_ENTRY_PATH } from "./lib/shell-entry.ts";
 import { AppManagePage } from "./views/app/lazy-management.ts";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
@@ -378,14 +378,15 @@ const runtimeReady = initializeTakosumiRuntimeCapabilities();
 if (signedInEntry) {
   // Select the session route from discovery, then check it alongside the
   // dictionary and screen chunks. AuthGuard shares this read on mount.
-  const sessionStarted = Promise.all([runtimeReady, import("./views/account/lib/session.ts")])
+  const preload = createEntryPreloader();
+  const sessionStarted = Promise.all([runtimeReady, preload(() => import("./views/account/lib/session.ts"))])
     .then(([capabilities, session]) => {
       if (capabilities && window.location.pathname === entryPath) session.preloadInitialSession();
     })
     .catch(() => {});
 
   // The shared shell can load while discovery is still pending.
-  const shellReady = ShellLayout.preload().catch(() => {});
+  const shellReady = preload(() => ShellLayout.preload()).catch(() => {});
   const entryScreen = {
     "": AppListView,
     new: InstallView,
@@ -403,7 +404,7 @@ if (signedInEntry) {
   void Promise.race([sessionStarted, shellReady]).then(() => {
     if (window.location.pathname !== entryPath) return;
     const screen = entryScreen[section];
-    void screen?.preload().catch(() => {});
+    if (screen) void preload(() => screen.preload()).catch(() => {});
     // Start just the dictionary alongside a management entry. Downloading
     // every pane dependency here can queue the very access reads it needs.
     if (screen === AppManagement && !isAppLaunchEntry(window.location)) void ensurePageMessages().catch(() => {});

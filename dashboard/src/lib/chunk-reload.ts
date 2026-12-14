@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { failedRouteModule } from "./route-module.ts";
+import { entryFailures, failedEntryModules, failedRouteModule } from "./route-module.ts";
 
 const RELOAD_KEY = "takosumi.dashboard.stale-asset-reload@v1";
 const RELOAD_COOLDOWN_MS = 60_000;
@@ -30,13 +30,14 @@ function requestReload(error: unknown, automatic: boolean): boolean {
   if (activeCheck()) return false;
   const page = window.location.href;
   const moduleUrl = failedRouteModule(error);
-  if (!moduleUrl) return reloadNow(automatic);
+  const entry = failedEntryModules(error);
+  if (!moduleUrl && !entry) return reloadNow(automatic);
   if (window.navigator.onLine === false) return false;
   const check = { error, controller: new AbortController() };
   setActiveCheck(check);
   // WebKit can retain a failed module preload across a document reload.
-  // Revalidate only that static asset. Neither import nor run the response.
-  void refreshModule(moduleUrl, check.controller).then((recovered) => {
+  // Revalidate only failed static scripts. Never import the responses.
+  void refreshModules(moduleUrl, entry, check.controller).then((recovered) => {
     if (activeCheck() !== check) return;
     setActiveCheck(undefined);
     // A failed recheck must not throw away a working shell or consume the
@@ -61,6 +62,25 @@ function reloadNow(automatic: boolean): boolean {
   ignoreAbortedImportsUntil = performance.now() + RELOAD_COOLDOWN_MS;
   window.location.reload();
   return true;
+}
+
+async function refreshModules(
+  primary: string | undefined,
+  entry: ReturnType<typeof failedEntryModules>,
+  controller: AbortController,
+): Promise<boolean> {
+  const urls = entry ? await entryFailures(entry) : new Set<string>();
+  if (controller.signal.aborted || (entry && entry.page !== window.location.href)) return false;
+  // A browser can report the parent module in its exception when a
+  // dependency was missing. Its own preload may already have succeeded.
+  if (primary && !entry?.available.has(primary)) urls.add(primary);
+  const checks = [...urls].filter(url => !entry?.available.has(url)).map(async url => {
+    const ok = await refreshModule(url, controller);
+    if (ok) entry?.available.add(url);
+    return ok;
+  });
+  if (!urls.size || !(await Promise.all(checks)).every(Boolean)) return false;
+  return !entry || [...entry.failed].every(url => entry.available.has(url));
 }
 
 async function refreshModule(url: string, controller: AbortController): Promise<boolean> {

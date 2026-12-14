@@ -12,7 +12,7 @@
  * animates.
  */
 import { ErrorBoundary as SolidErrorBoundary, type JSX } from "solid-js";
-import { reloadDashboard, reloadForStaleAsset } from "../lib/chunk-reload.ts";
+import { checkingDashboardAsset, reloadDashboard, reloadForStaleAsset } from "../lib/chunk-reload.ts";
 import { t } from "../i18n/index.ts";
 
 export default function ErrorBoundary(props: {
@@ -34,6 +34,8 @@ export default function ErrorBoundary(props: {
               <button
                 type="button"
                 class="tg-btn tg-btn-primary"
+                disabled={checkingDashboardAsset(err)}
+                aria-busy={checkingDashboardAsset(err)}
                 onClick={() => reloadDashboard(err)}
               >
                 {t("errorBoundary.reload")}

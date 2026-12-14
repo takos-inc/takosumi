@@ -48,6 +48,7 @@ if (${SHELL_ENTRY_PATH}.test(location.pathname)) {
     link.rel = "modulepreload";
     link.crossOrigin = "anonymous";
     link.href = src;
+    link.addEventListener("error", () => { link.takosumiFailedHint = src; }, { once: true });
     document.head.append(link);
   }
 }`;

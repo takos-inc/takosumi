@@ -1050,6 +1050,68 @@ export function registerNavigationAccountCases(mode: string): void {
       expect(fixture.mutations).toEqual([]);
     });
 
+    for (const scenario of ["all", "manual", "session"] as const) {
+      test(`an interrupted usage entry checks only failed scripts (${scenario})`, async ({ page }) => {
+        const blocked = scenario === "manual";
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const fixture = await accountFixture(page);
+        const documents: string[] = [];
+        const checks: string[] = [];
+        const failed = new Set<string>();
+        const recovered = new Set<string>();
+        let ready = !blocked;
+        const names = scenario === "session" ? ["session"] : ["AccountView", "ShellLayout", "session"];
+        page.on("request", request => {
+          if (request.isNavigationRequest()) documents.push(new URL(request.url()).pathname);
+        });
+        await page.route("**/assets/*.js", route => {
+          const request = route.request();
+          const path = new URL(request.url()).pathname;
+          const name = names.find(id => path.startsWith("/assets/" + id + "-"));
+          if (request.resourceType() === "fetch") {
+            checks.push(name ?? path);
+            if (name === "session" && !ready) return route.fulfill({ status: 200, contentType: "text/html", body: "<p>wait</p>" });
+            if (name) recovered.add(name);
+          } else if (name && documents.length === 1 && !recovered.has(name)) {
+            failed.add(name);
+            return route.fulfill({ status: 404, contentType: "text/plain", body: "not found" });
+          }
+          return route.continue();
+        });
+        // Also exercise the generated hint losing the session asset before
+        // the entry module is available to register its import listeners.
+        const entry = Promise.withResolvers<void>();
+        if (blocked) await page.route(/\/assets\/index-[^/]+\.js$/u, async route => {
+          await entry.promise;
+          await route.continue();
+        });
+        try {
+          await page.goto("/account/usage", { waitUntil: "commit" });
+          if (blocked) await expect.poll(() => failed.has("session")).toBe(true);
+        } finally {
+          entry.resolve();
+        }
+        await expect.poll(() => [...checks].sort()).toEqual(names);
+        if (blocked) {
+          const reload = page.getByRole("button", { name: "Reload", exact: true });
+          await expect(reload).toBeEnabled();
+          expect(documents).toEqual(["/account/usage"]);
+          // The fixture can advertise its public capabilities separately.
+          expect(fixture.reads.filter(path => path !== "/api/v1/capabilities")).toEqual([]);
+          expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
+          ready = true;
+          await reload.click();
+        }
+        await expect(page.locator(".acct-usage-history .usage-event").first()).toBeVisible();
+        expect([...failed].sort()).toEqual(names);
+        expect([...recovered].sort()).toEqual(names);
+        expect(documents).toEqual(["/account/usage", "/account/usage"]);
+        expect(checks.sort()).toEqual(blocked ? [...names, "session"] : names);
+        expect(fixture.reads.filter(path => path.startsWith("/api/v1/usage?"))).toHaveLength(1);
+        expect(fixture.mutations).toEqual([]);
+      });
+    }
+
     test("a direct usage visit fetches its code during session verification and keeps personal reads behind it", async ({ page }) => {
       const errors = collectPageErrors(page);
       const fixture = await accountFixture(page);
