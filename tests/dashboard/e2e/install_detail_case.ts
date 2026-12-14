@@ -2462,7 +2462,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await page.goto(sourceUrl);
       await page.getByRole("button", { name: "User menu" }).click();
       await page.getByRole("button", { name: "日本語", exact: true }).click();
-      await page.getByRole("button", { name: "User menu", exact: true }).click();
+      await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
       await page.getByRole("button", { name: "インストール", exact: true }).click();
       try {
         const progress = page.getByTestId("install-progress");
@@ -2630,7 +2630,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       await expect(review.getByTestId("install-plan-cost")).toContainText("$12.50");
       await page.getByRole("button", { name: "User menu", exact: true }).click();
       await page.getByRole("button", { name: "日本語", exact: true }).click();
-      await page.getByRole("button", { name: "User menu", exact: true }).click();
+      await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
       const confirm = review.getByRole("button", { name: "この内容でインストール", exact: true });
       await expect(confirm).toBeEnabled();
       await page.screenshot({ path: test.info().outputPath("install-review-ja-375.png") });
@@ -2819,7 +2819,7 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       const review = await waitForPlan(page);
       await page.getByRole("button", { name: "User menu", exact: true }).click();
       await page.getByRole("button", { name: "日本語", exact: true }).click();
-      await page.getByRole("button", { name: "User menu", exact: true }).click();
+      await page.getByRole("button", { name: "ユーザーメニュー", exact: true }).click();
       const install = review.getByRole("button", { name: "インストール", exact: true });
       await expect(install).toBeVisible();
       await expect(review.getByTestId("install-plan-cost")).toContainText("$12.50");

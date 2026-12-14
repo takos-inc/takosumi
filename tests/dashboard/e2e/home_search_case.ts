@@ -589,6 +589,10 @@ export function registerHomeSearchCases(mode: string): void {
         const home = page.getByTestId("home-apps");
         await expect.poll(() => statusReads).toBe(1);
         await expect(home.getByRole("alert")).toHaveCount(0);
+        await expect(home.getByText("Checking installs…", { exact: true })).toBeVisible();
+        await expect(home.getByRole("heading", { name: "Your apps" })).toBeVisible();
+        await expect(home.getByRole("link", { name: "Find apps", exact: true })).toBeVisible();
+        await expect(home.locator(".av-tile-skel, .av-start")).toHaveCount(0);
         held.release();
         await expect(home.getByRole("alert")).toHaveText("Couldn’t check installation progress.");
         await expect(home.getByRole("heading", { name: "Your apps" })).toBeVisible();
@@ -619,7 +623,10 @@ export function registerHomeSearchCases(mode: string): void {
       const held = heldResponse();
       let statusReads = 0;
       const writes: string[] = [];
-      await page.clock.install();
+      const start = Date.now();
+      await page.clock.install({ time: start - 60_000 });
+      await page.clock.pauseAt(start);
+      await page.setViewportSize({ width: 320, height: 640 });
       await page.addInitScript((key) => {
         localStorage.setItem("tg_lang", "ja");
         localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
@@ -647,14 +654,23 @@ export function registerHomeSearchCases(mode: string): void {
       try {
         await page.goto("/", { waitUntil: "domcontentloaded" });
         const home = page.getByTestId("home-apps");
-        await expect(home.getByTestId("home-app")).toContainText("既存アプリ");
+        const existing = home.getByTestId("home-app");
+        await expect(existing).toContainText("既存アプリ");
         await expect.poll(() => statusReads).toBe(1);
         await expect(home.getByRole("alert")).toHaveCount(0);
+        await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+        const notice = home.getByText("インストールを確認中", { exact: true });
+        await expect(notice).toHaveCount(0);
+        const originalTop = await existing.evaluate(tile => tile.getBoundingClientRect().top);
+        await page.clock.fastForward(400);
+        await expect(notice).toBeVisible();
+        expect(await existing.evaluate(tile => tile.getBoundingClientRect().top)).toBe(originalTop);
         held.release();
         await expect(home.getByRole("alert")).toHaveText("インストール状況を確認できません。");
         await expect(home.getByTestId("home-app")).toContainText("既存アプリ");
         const query = page.waitForResponse(r => new URL(r.url()).searchParams.get("q") === "pending");
         await home.getByRole("searchbox").fill("pending");
+        await page.clock.fastForward(250);
         await query;
         await expect(home.getByTestId("home-app")).toHaveCount(0);
         await expect(home.getByRole("alert")).toBeVisible();

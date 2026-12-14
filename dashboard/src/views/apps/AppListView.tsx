@@ -287,14 +287,34 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
   // Home is already signed in. Keep search and the Store usable while the
   // first list is in flight. A late empty response must not remove an input
   // the person is composing in or a link they just pressed.
-  const hasLibraryContent = () => !!(apps().length || cursor() || term() || installations().length);
+  // A slow receipt read must not turn a completed, empty inventory into
+  // another grid of placeholders. Keep the toolbar and the Store reachable.
+  const checkingInstalls = createMemo(() => {
+    if (managing() || installActivity.unavailable() || !firstPage()) return false;
+    if (installActivity.loading() && !home.loading) return true;
+    // When the first read already says complete there is no earlier tile
+    // to retain. Carry this same hint through the inventory handoff.
+    const change = inventoryUpdate();
+    return !!change && change !== settled() && !installations().length && !term();
+  });
+  const [slowCheck, setSlowCheck] = createSignal(false);
+  createEffect(() => {
+    if (!checkingInstalls()) {
+      setSlowCheck(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowCheck(true), 350);
+    onCleanup(() => clearTimeout(timer));
+  });
+  const hasLibraryContent = () =>
+    !!(apps().length || cursor() || term() || installations().length || checkingInstalls());
   const [usingTools, setUsingTools] = createSignal(false);
   const firstPagePending = () => home.loading && !firstPage();
   const holdTools = () => {
-    if (!firstPage()) setUsingTools(true);
+    if (!firstPage() || checkingInstalls()) setUsingTools(true);
   };
   const showSearch = createMemo<boolean>((wasShown) => {
-    if (usingTools() || term() || installations().length || firstPagePending()) return true;
+    if (usingTools() || term() || installations().length || firstPagePending() || checkingInstalls()) return true;
     if (home.loading || home.error) return wasShown;
     return Boolean(firstPage() && (apps().length > 0 || cursor()));
   }, false);
@@ -396,6 +416,11 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
               </a>
             </Show>
           </div>
+          <div class="av-home-check" role="status">
+            <Show when={checkingInstalls() && (slowCheck() || (!matches().length && !installations().length))}>
+              <span><Spinner decorative size={13} />{t("apps.checkingInstalls")}</span>
+            </Show>
+          </div>
         </Show>
         <Switch>
           <Match when={loadingFirstPage() || (searching() && !firstPage())}><HomeLauncherSkeleton /></Match>
@@ -410,7 +435,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
           </Match>
           <Match when={firstPage()}>
             <Show when={hasLibraryContent()} fallback={
-              <Show when={(installActivity.loading() && !installActivity.unavailable()) || home.loading} fallback={
+              <Show when={home.loading} fallback={
                 <AppStartPanel hasToolbar={showSearch()} progress={installActivity} />
               }><HomeLauncherSkeleton /></Show>
             }>

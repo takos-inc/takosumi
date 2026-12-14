@@ -386,7 +386,13 @@ export function registerStoreReturnCases(mode: string): void {
           await expect(check).toBeVisible();
           await check.click();
           expect(writes).toEqual([]);
-          if (failure === "progress read") releaseFirstPlan.resolve();
+          if (failure === "progress read") {
+            const notice = page.getByTestId("install-activity-pending");
+            await expect(notice).toHaveText("Checking installed apps…");
+            await expect(page.locator("#install-start-form")).toHaveCount(0);
+            await expect(page.getByRole("link", { name: "Back to Store", exact: true })).toBeVisible();
+            releaseFirstPlan.resolve();
+          }
           const unavailable = page.getByTestId("install-activity-unavailable");
           await expect(unavailable).toBeVisible();
           expect(writes).toEqual([]);
@@ -539,7 +545,10 @@ export function registerStoreReturnCases(mode: string): void {
       }
     });
 
-    test("first install keeps its status link until the launcher can take over", async ({ page }) => {
+    for (const alreadyFinished of [true, false]) test(alreadyFinished
+      ? "first install already finished on return keeps Home usable through the inventory read"
+      : "first install keeps its status link until the launcher can take over",
+    async ({ page }) => {
       const start = Date.now();
       await page.clock.install({ time: start - 60_000 });
       await page.clock.pauseAt(start);
@@ -562,25 +571,40 @@ export function registerStoreReturnCases(mode: string): void {
           }] : [],
         } });
       });
-      await page.route("**/api/v1/install-plans/*", (route) =>
-        route.fulfill({ json: installStatus(id, "Notes", complete ? "complete" : "installing") }));
+      await page.route("**/api/v1/install-plans/*", (route) => {
+        if (alreadyFinished) complete = true;
+        return route.fulfill({ json: installStatus(id, "Notes", complete ? "complete" : "installing") });
+      });
       try {
         await page.goto("/", { waitUntil: "domcontentloaded" });
         const status = page.getByTestId("home-install-activity").getByRole("link");
-        await expect(status).toContainText("Installing");
-        await status.focus();
-        complete = true;
-        await page.clock.fastForward(8_100);
+        const home = page.getByTestId("home-apps");
+        const browse = home.getByRole("link", { name: "Find apps" });
+        if (!alreadyFinished) {
+          await expect(status).toContainText("Installing");
+          await status.focus();
+          complete = true;
+          await page.clock.fastForward(8_100);
+        }
         await expect.poll(() => inventoryReads).toBe(2);
-        await expect(status).toHaveAttribute("href", "/new?installPlan=" + id);
-        await expect(status).toContainText("Refreshing");
-        await expect(status).toBeFocused();
+        if (alreadyFinished) {
+          await expect(home.getByText("Checking installs…", { exact: true })).toBeVisible();
+          await expect(browse).toBeVisible();
+          await browse.focus();
+          await expect(status).toHaveCount(0);
+        } else {
+          await expect(status).toHaveAttribute("href", "/new?installPlan=" + id);
+          await expect(status).toContainText("Refreshing");
+          await expect(status).toBeFocused();
+        }
+        await expect(home.locator(".av-tile-skel")).toHaveCount(0);
         await expect(page.getByRole("heading", { name: "No apps yet" })).toHaveCount(0);
         await expect(page.getByTestId("home-app")).toHaveCount(0);
         inventory.resolve();
         const tile = page.getByTestId("home-app").locator(".av-tile");
         await expect(tile).toHaveAttribute("href", "/apps/cap_notes");
-        await expect(tile).toBeFocused();
+        await expect(alreadyFinished ? browse : tile).toBeFocused();
+        await expect(home.getByText("Checking installs…", { exact: true })).toHaveCount(0);
         await expect(status).toHaveCount(0);
       } finally {
         inventory.resolve();

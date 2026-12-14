@@ -451,7 +451,21 @@
   display: flex;
   align-items: center;
   gap: var(--tg-s-3);
-  margin-bottom: var(--tg-s-5);
+}
+/* Reuse the gap below Search without moving a launcher under a fingertip. */
+.av-home-check {
+  display: grid;
+  align-items: center;
+  min-height: max(var(--tg-s-5), 1.35em);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
+  line-height: 1.35;
+}
+.av-home-check > span {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-1);
+  overflow-wrap: anywhere;
 }
 .av-home-transfer {
   flex: none;

@@ -232,6 +232,7 @@ export const enHome: Record<keyof typeof jaHome, string> = {
   "apps.menuUninstall": "Uninstall",
   "apps.shared": "Shared app",
   "apps.search": "Search your apps",
+  "apps.checkingInstalls": "Checking installs…",
   "apps.clearSearch": "Clear search",
   "apps.showAllApps": "Show all apps",
   "apps.noMatches": "No matching apps. Try another name.",

@@ -1097,8 +1097,14 @@ export default function AppInstallPage(props: {
                 </Button>
               </section>
             </Match>
-            <Match when={stage() === "candidate" && (submitted() || activityUnavailable())}>
+            <Match when={stage() === "candidate" &&
+              (submitted() || activityUnavailable() || (!startingDirect() && checkingActivity()))}>
               <section class="iv-workbench iv-start">
+                <Show when={!submitted() && !activityUnavailable()}>
+                  <p class="iv-activity-check" role="status" data-testid="install-activity-pending">
+                    <Spinner decorative size={16} />{t("installStore.progress.checkingApps")}
+                  </p>
+                </Show>
                 <Show when={submitted()}>
                   <div class="iv-activities" classList={{ "iv-single-progress": submissions().length === 1 && !existingApps().length }} data-testid="install-saved-activity">
                     <For each={submissions().map(row => row.attemptId)}>{(id, index) => {

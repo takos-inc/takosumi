@@ -547,6 +547,17 @@
   font-weight: 650;
 }
 .iv-activities { min-width: 0; }
+.iv-activity-check {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-2);
+  min-height: max(2.75rem, 44px);
+  margin: 0;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
 .iv-activity {
   display: flex;
   align-items: center;
