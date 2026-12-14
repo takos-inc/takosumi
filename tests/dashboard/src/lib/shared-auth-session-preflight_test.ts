@@ -615,7 +615,7 @@ test("settings, Run detail and transfers use one availability read and each prot
     ["/api/v1/capsules/cap_test", { capsule, installConfigReAdoption: { authorityGuard: "guard_test" } }],
     ["/api/v1/capsules/cap_test/provider-bindings", { providerBindingSet: null }],
     ["/api/v1/capsule-configs/conf_test", { installConfig: { id: "conf_test" } }],
-    ["/api/v1/apps", { apps: [] }],
+    ["/api/v1/apps?projection=home&limit=1", { apps: [], projection: "home" }],
     ["/api/v1/connections", { connections: [] }],
     ["/api/v1/runs/run_test", { run }],
     ["/api/v1/runs/run_test/logs", { lines: [] }],

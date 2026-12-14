@@ -53,8 +53,11 @@ export default function HomeAppGrid(props: {
     };
   };
   let frame = 0;
+  let measuredWidth = 0;
   function measure() {
     frame = 0;
+    if (!grid.isConnected || !grid.clientWidth) return;
+    measuredWidth = window.innerWidth;
     const css = getComputedStyle(grid);
     // Explicit child positions can create implicit CSS tracks during resize.
     // Derive the new column count from available width, never those old tracks.
@@ -78,6 +81,14 @@ export default function HomeAppGrid(props: {
     if (end >= count()) props.onNearEnd();
   }
   function schedule() { if (!frame) frame = requestAnimationFrame(measure); }
+  function viewportChanged() {
+    // A queued scroll frame can be delayed while the viewport has already
+    // changed. Do not leave the old explicit tracks and tile positions on
+    // a narrower screen. Keep height-only changes and scrolling coalesced.
+    if (window.innerWidth === measuredWidth) return schedule();
+    cancelAnimationFrame(frame);
+    measure();
+  }
   function focusChanged() {
     // Pin synchronously before the one-shot restoration pin is released.
     setFocusedId(grid.querySelector<HTMLElement>("[data-capsule-id]:focus-within")?.dataset.capsuleId);
@@ -86,7 +97,7 @@ export default function HomeAppGrid(props: {
     const resize = new ResizeObserver(schedule);
     resize.observe(grid);
     document.addEventListener("scroll", schedule, true);
-    globalThis.addEventListener("resize", schedule);
+    globalThis.addEventListener("resize", viewportChanged);
     if (grid.isConnected) {
       cancelAnimationFrame(frame);
       measure();
@@ -94,7 +105,7 @@ export default function HomeAppGrid(props: {
     onCleanup(() => {
       resize.disconnect();
       document.removeEventListener("scroll", schedule, true);
-      globalThis.removeEventListener("resize", schedule);
+      globalThis.removeEventListener("resize", viewportChanged);
       cancelAnimationFrame(frame);
     });
   });

@@ -59,7 +59,7 @@ import {
   type PlatformContribution,
 } from "../../../lib/platform-contributions.ts";
 import { hasPlatformExtensionCapability } from "../../../lib/runtime-capabilities.ts";
-import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
+import { isKnownSharedAuthRoutePresent, SharedAuthSessionPreflightError } from "../../../lib/shared-auth-session-preflight.ts";
 import { currentSessionCheck, readSession } from "../../account/lib/session.ts";
 import { listWorkspacesCached } from "../../../lib/workspace-list.ts";
 import { createServiceNames } from "../../../lib/service-names.ts";
@@ -278,6 +278,9 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
       const connections = await listProviderConnections(workspaceId, {
         signal: workspaceReadOwner.signal,
         isCurrent,
+        // Only the canonical list supports the server-confirmed read.
+        // Usage requests and an explicit retry keep their normal preflight.
+        reuseRecentSharedAuthProbe: !retry,
       });
       if (!isCurrent()) return;
       const owned = connections.filter(row => row.scope !== "operator" && row.status === "verified");
@@ -290,7 +293,10 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
     } catch (error) {
       // Connection discovery still reports an interrupted fetch as TypeError.
       // Retry only this optional list, with no cached connections to reveal.
-      if (isCurrent()) setProviderList(error instanceof TypeError || temporaryReadFailure(error) ? "failed" : "hidden");
+      if (!isCurrent()) return;
+      const retryable = error instanceof TypeError || temporaryReadFailure(error) ||
+        (error instanceof SharedAuthSessionPreflightError && error.status === 503);
+      setProviderList(retryable ? "failed" : "hidden");
     }
   };
 

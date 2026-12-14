@@ -739,6 +739,39 @@ export function registerHomeSearchCases(mode: string): void {
         expect(writes).toEqual([]);
       });
 
+      test("the launcher follows a new viewport width before a delayed animation frame", async ({ page }) => {
+        await page.clock.install();
+        const apps = Array.from({ length: 50 }, (_, i) => app("cap_width_" + i, "Test " + i));
+        const writes: string[] = [];
+        page.on("request", request => {
+          if (request.method() !== "GET") writes.push(new URL(request.url()).pathname);
+        });
+        await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home",
+          route => route.fulfill({ json: { projection: "home", apps } }));
+        const grid = await openHome(page);
+        const items = grid.getByTestId("home-app");
+        const columns = () => items.evaluateAll(nodes =>
+          new Set(nodes.map(node => Math.round(node.getBoundingClientRect().left))).size);
+        await expect.poll(columns).toBe(5);
+        const tile = items.nth(1).locator(".av-tile");
+        await tile.focus();
+        const selected = await items.nth(1).getAttribute("data-capsule-id");
+        await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
+        try {
+          await page.setViewportSize({ width: 320, height: 844 });
+          await expect.poll(columns).toBe(3);
+          expect(await items.count()).toBeLessThan(apps.length);
+          await expect(tile).toBeFocused();
+          expect(await items.nth(1).getAttribute("data-capsule-id")).toBe(selected);
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await expect.poll(columns).toBe(5);
+        } finally {
+          await page.clock.resume();
+        }
+        await expect(tile).toBeFocused();
+        expect(writes).toEqual([]);
+      });
+
       test("large text keeps the launcher, app management and account navigation usable", async ({ page }) => {
         await page.setViewportSize({ width: 320, height: 640 });
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));

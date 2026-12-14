@@ -256,6 +256,66 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
       });
     }
 
+    test("usage reuses the current check for the connection list only and refreshes on retry", async ({ page }) => {
+      const marker = "x-takosumi-shared-auth-read";
+      const headers = { [marker]: "1" };
+      const reads: string[] = [];
+      const lists: boolean[] = [];
+      const probes: string[] = [];
+      const writes: string[] = [];
+      const usageReads: boolean[] = [];
+      const subject = "account_usage";
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      page.on("request", request => {
+        if (request.method() !== "GET") writes.push(new URL(request.url()).pathname);
+      });
+      await page.route("**/auth/oidc/session", route => {
+        reads.push("session");
+        return route.fulfill({ json: { authenticated: true } });
+      });
+      await page.route("**/api/v1/dashboard/bootstrap?**", route =>
+        route.fulfill({ headers, json: { session: { subject }, notifications: [] } }));
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        probes.push(new URL(route.request().url()).search);
+        return route.fulfill({ headers, json: { apps: [] } });
+      });
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        usageReads.push(route.request().headers()[marker] === "1");
+        return route.fulfill({ json: { usageEvents: [] } });
+      });
+      await page.route(url => url.pathname === "/api/v1/connections", route => {
+        lists.push(route.request().headers()[marker] === "1");
+        // A response without the required confirmation must not supply usage rows.
+        return route.fulfill({ json: { connections: [{
+          id: "test_usage", status: "verified", scope: "personal", displayName: "Usage sample",
+          ownerAccountId: subject, providerSource: "example.org/demo/cloud",
+        }] } });
+      });
+      await page.route("**/api/v1/connections/test_usage/usage", route => {
+        usageReads.push(route.request().headers()[marker] === "1");
+        return route.fulfill({ json: {
+          usage: { status: "available", quotas: [{ key: "requests", used: 3, limit: 10, unit: "runs" }] },
+        } });
+      });
+      await page.goto("/account/usage");
+      const section = page.getByTestId("provider-usage-section");
+      await expect.poll(() => lists.length).toBe(1);
+      expect(lists).toEqual([true]);
+      const retry = section.getByRole("button", { name: "Retry", exact: true });
+      await expect(retry).toBeVisible();
+      await expect(section.getByText("Usage sample")).toHaveCount(0);
+      expect(usageReads).toEqual([false]);
+      expect(probes.filter(search => !search)).toHaveLength(1);
+      const beforeRetry = reads.length;
+      await retry.click();
+      await expect(section).toContainText("7 runs remaining");
+      expect(reads.length).toBeGreaterThan(beforeRetry);
+      expect(lists).toEqual([true, false]);
+      expect(usageReads).toEqual([false, false]);
+      expect(probes.filter(search => !search)).toHaveLength(1);
+      expect(writes).toEqual([]);
+    });
+
     test("a short Account visit reads the profile without also requesting quota and operator pages", async ({ page }) => {
       const start = Date.parse("2026-12-13T00:00:00Z");
       await page.clock.install({ time: start });

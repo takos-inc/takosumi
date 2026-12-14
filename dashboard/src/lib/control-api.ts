@@ -3104,8 +3104,11 @@ export async function listProviderConnectionsWithSignal(
   const scope = { signal, ...options };
   // A caller-owned preflight must be able to retire its entire read and
   // retry even if a shared account capability request is still pending.
+  // This scoped read only checks whether the account route exists. Keep
+  // caller cancellation and fresh authorization, but don't fetch details
+  // for a full page of apps a second time just to discard them.
   const accountOwned = options.isCurrent
-    ? (await listAccessibleAppsPage(undefined, signal, "", options)) !== undefined
+    ? (await listAccessibleAppsPage(undefined, signal, "", { ...options, limit: 1 }, "home")) !== undefined
     : await appOwnershipAvailable(signal);
   throwIfReadRetired(scope);
   if (accountOwned) return await readConnectionsForOwnership(workspaceId, scope, true);
