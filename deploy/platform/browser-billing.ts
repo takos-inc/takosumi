@@ -431,9 +431,14 @@ function accountFields(path: string, fields: Record<string, unknown>): boolean {
   if (path === `${accountPath}/approve`) return names.length === 1 && typeof fields.order === "string" && !!fields.order;
   if (typeof fields.key !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{15,127}$/u.test(fields.key)) return false;
   if (path === `${accountPath}/cancel`) return names.length === 2 && (fields.service === "management" || fields.service === "runtime");
+  // Accept exactly one displayed limit. The billing owner independently
+  // verifies the installed currency and agreement, including prior caps.
+  const maximum = fields.maximumYen !== undefined
+    ? fields.maximumUsd === undefined && typeof fields.maximumYen === "string" && /^[1-9][0-9]{0,9}$/u.test(fields.maximumYen)
+    : typeof fields.maximumUsd === "string" && !!fields.maximumUsd;
   return path === `${accountPath}/quote` && names.every(name =>
-    ["key", "paymentMethodId", "maximumUsd", "management", "runtime"].includes(name)) &&
-    !!fields.paymentMethodId && !!fields.maximumUsd && (fields.management === "1" || fields.runtime === "1") &&
+    ["key", "paymentMethodId", "maximumUsd", "maximumYen", "management", "runtime"].includes(name)) &&
+    !!fields.paymentMethodId && maximum && (fields.management === "1" || fields.runtime === "1") &&
     (fields.management === undefined || fields.management === "1") && (fields.runtime === undefined || fields.runtime === "1");
 }
 function validAccountReturn(location: string, source: URL, workspace: string | null): boolean {

@@ -1365,6 +1365,16 @@ test("Next checkout uses a dedicated opted-in Workspace route and the existing p
     request.method === "POST" && new URL(request.url).pathname === next + "/quote");
   expect(quoted).toHaveLength(1);
   expect(await quoted[0]!.request.text()).toBe(new URLSearchParams(quote).toString());
+  const yen = { key: "yen-quote-00000001", paymentMethodId: "method-1", maximumYen: "200", management: "1" };
+  expect((await send("/quote", yen)).status).toBe(200);
+  expect(await f.seen.dashboard.at(-1)!.request.text()).toBe(new URLSearchParams(yen).toString());
+  const count = f.seen.dashboard.length;
+  for (const maximumYen of ["0", "1.2", "1e3", "-1", " 2", "", "10000000000"]) {
+    expect((await send("/quote", { ...yen, maximumYen })).status).toBe(400);
+  }
+  expect((await send("/quote", { ...quote, maximumYen: "200" })).status).toBe(400);
+  expect((await send("/quote", { ...yen, maximumUsd: "" })).status).toBe(400);
+  expect(f.seen.dashboard).toHaveLength(count);
   expect((await send("/quote", { ...quote, organization: "other" })).status).toBe(400);
   expect((await send("/approve", { order: "{}" }, "https://other.example")).status).toBe(403);
   expect((await send("/cancel", { service: "management", key: "cancel-next-0000001" })).status).toBe(200);
