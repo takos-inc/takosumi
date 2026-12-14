@@ -113,7 +113,9 @@ export function followInstallActivity(
     for (const [id, schedule] of schedules) {
       if (schedule.at !== rememberedAt.get(id)) {
         schedules.delete(id);
-        resolved.delete(id);
+        // Another tab can renew the same pointer while finishing a different
+        // install. Reset its cadence without unmounting a still-valid tile.
+        if (!rememberedAt.has(id) || Date.now() - schedule.at >= INSTALL_ACTIVITY_TTL_MS) resolved.delete(id);
       }
     }
     const publish = () => setActivities(ids.flatMap((id) => resolved.get(id) ?? []));
