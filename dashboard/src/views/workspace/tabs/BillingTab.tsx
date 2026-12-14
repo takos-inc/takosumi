@@ -137,6 +137,9 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   const [contributions] = createResource(loadPlatformContributions);
   const appNames = createServiceNames(() => props.workspaceId, locale);
   const [usageRows, setUsageRows] = createSignal<readonly UsageEvent[]>([]);
+  // Keep disclosure choices while comparing the same history. Only app keys
+  // survive a view switch; the inactive list and its rows are unmounted.
+  const [expandedApps, setExpandedApps] = createSignal<ReadonlySet<string>>(new Set());
   const [usageCursor, setUsageCursor] = createSignal<string | undefined>();
   const [historyOrder, setHistoryOrder] = createSignal<"created_desc">();
   const [runQuota, setRunQuota] = createSignal<RunQuotaUsageSummary | undefined>();
@@ -289,6 +292,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       }
       setMoreFailed(false);
       appNames.clear();
+      setExpandedApps(new Set<string>());
       setUsageRows([]);
       setUsageCursor(undefined);
       setRunQuota(undefined);
@@ -590,10 +594,13 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
         <For each={[...groups().keys()]}>{(key) => {
           const group = () => groups().get(key)!;
           const estimate = createMemo(() => usageEstimate(group().events));
-          const [open, setOpen] = createSignal(false);
+          const open = () => expandedApps().has(key);
           const detailsId = createUniqueId();
           const toggle = (button: HTMLButtonElement) => {
-            setOpen(value => !value);
+            const next = new Set(expandedApps());
+            if (open()) next.delete(key);
+            else next.add(key);
+            setExpandedApps(next);
             if (!open()) return;
             // Keep the first record visible above the phone tabs. Never move
             // the list again when names, pages or optional cloud data arrive.

@@ -1251,7 +1251,7 @@ export function registerNavigationAccountCases(mode: string): void {
       const fixture = await accountFixture(page);
       let reads = 0;
       await page.route(url => url.pathname === "/api/v1/usage", route => {
-        if (++reads > 1) return route.fulfill({ status: 403, json: { error: "permission_denied" } });
+        if (++reads === 2) return route.fulfill({ status: 403, json: { error: "permission_denied" } });
         return route.fulfill({ json: {
           ...portableUsageResponse(),
           runQuota: {
@@ -1265,11 +1265,19 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(limits).toBeVisible();
       await expect(limits.locator("time")).toHaveCount(0);
       await expect(page.locator(".usage-event").first()).toBeVisible();
+      const history = page.locator(".acct-usage-history");
+      await history.getByRole("button", { name: "By app" }).click();
+      const first = history.locator(".usage-app").first();
+      await first.click();
+      await expect(first).toHaveAttribute("aria-expanded", "true");
       await limits.getByRole("button", { name: "Check remaining runs" }).click();
       await expect(limits).toHaveCount(0);
       await expect(page.locator(".usage-event")).toHaveCount(0);
-      await expect(page.locator(".acct-usage-history").getByRole("button", { name: "Retry" })).toBeVisible();
-      expect(reads).toBe(2);
+      await expect(history.locator(".usage-app")).toHaveCount(0);
+      await history.getByRole("button", { name: "Retry" }).click();
+      await expect(first).toHaveAttribute("aria-expanded", "false");
+      await expect(history.locator(".usage-event")).toHaveCount(0);
+      expect(reads).toBe(3);
       expect(fixture.mutations).toEqual([]);
     });
 
@@ -1613,6 +1621,23 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(history.locator("time")).toHaveText(local);
       await expect(history.locator("time")).toHaveAttribute("datetime", recorded);
       await expect(history.locator(".acct-row-amount")).toHaveCount(1);
+      const timeline = history.getByRole("button", { name: "Timeline" });
+      const byApp = history.getByRole("button", { name: "By app" });
+      await timeline.click();
+      await expect(history.locator(".usage-app")).toHaveCount(0);
+      await expect(history.locator(".usage-event")).toHaveCount(2);
+      await byApp.press("Enter");
+      await expect(personal).toHaveAttribute("aria-expanded", "true");
+      await expect(team).toHaveAttribute("aria-expanded", "false");
+      await expect(history.locator("time")).toHaveAttribute("datetime", recorded);
+      await team.click();
+      await expect(history.locator(".usage-event")).toHaveCount(2);
+      await personal.click();
+      await timeline.click();
+      await byApp.click();
+      await expect(personal).toHaveAttribute("aria-expanded", "false");
+      await expect(team).toHaveAttribute("aria-expanded", "true");
+      await expect(history.locator(".usage-event")).toHaveCount(1);
       await expect(history).not.toContainText(firstApp);
       expect(reads).toBe(1);
       expect(fixture.mutations).toEqual([]);
