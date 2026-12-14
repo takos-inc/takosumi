@@ -9,6 +9,15 @@ function heldResponse() {
   const ready = new Promise<void>((resolve) => { release = resolve; });
   return { ready, release };
 }
+function initialsFit(label: Element): boolean {
+  const text = document.createRange();
+  text.selectNodeContents(label);
+  const face = label.parentElement!.getBoundingClientRect();
+  const ink = text.getBoundingClientRect();
+  return text.getClientRects().length === 1 && ink.left >= face.left - 1 && ink.right <= face.right + 1 &&
+    ink.top >= face.top - 1 && ink.bottom <= face.bottom + 1;
+}
+
 async function openHome(page: Page) {
   await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -336,6 +345,136 @@ export function registerHomeSearchCases(mode: string): void {
         await expect(home.getByRole("menu")).toHaveCount(0);
       }
       expect(writes).toEqual([]);
+    });
+
+    for (const scenario of ["layout", "search", "composition", "store"] as const) {
+      test(`Home while the first app list is pending retains ${scenario}`, async ({ page }) => {
+        const held = heldResponse();
+        const queries: string[] = [];
+        const writes: string[] = [];
+        const names = ["コミュニティ", "仕事のメモ", "ゆるみーと", "会議", "旅行", "写真"];
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+        await page.setViewportSize({ width: 320, height: 740 });
+        page.on("request", (request) => {
+          if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) {
+            writes.push(request.method());
+          }
+        });
+        await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", async (route) => {
+          const q = new URL(route.request().url()).searchParams.get("q") ?? "";
+          queries.push(q);
+          if (queries.length === 1) await held.ready;
+          const items = q || scenario === "layout" ? names.filter(name => name.includes(q)) : [];
+          await route.fulfill({ json: {
+            projection: "home", apps: items.map((name, i) => app(`cap_early_${i}`, name)),
+            ...(q ? { appliedQuery: q } : {}),
+          } }).catch(() => {});
+        });
+        const home = page.getByTestId("home-apps");
+        const search = home.getByRole("searchbox");
+        const add = home.getByRole("link", { name: "アプリを探す", exact: true });
+        const placeholders = home.locator(".av-tile-skel");
+        const positions = (selector: string) => home.locator(selector).evaluateAll(nodes => nodes.map(node => {
+          const rect = node.getBoundingClientRect();
+          return [rect.x, rect.y, rect.width, rect.height].map(Math.round);
+        }));
+        try {
+          await page.goto("/", { waitUntil: "domcontentloaded" });
+          await expect.poll(() => queries).toEqual([""]);
+          await expect(search).toBeEditable();
+          await expect(add).toHaveAttribute("href", "/new");
+          await expect(home.getByTestId("home-manage-toggle")).not.toBeVisible();
+          await expect(placeholders).toHaveCount(6);
+          await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+          const start = await page.evaluate(() => performance.timeOrigin);
+          if (scenario === "layout") {
+            const pending = await positions(".av-tile-skel");
+            const searchBox = await search.boundingBox();
+            const addBox = await add.boundingBox();
+            held.release();
+            await expect(home.getByTestId("home-app")).toHaveCount(6);
+            await expect.poll(() => positions(".av-tile-icon")).toEqual(pending);
+            expect(await search.boundingBox()).toEqual(searchBox);
+            expect(await add.boundingBox()).toEqual(addBox);
+            await expect(home.getByTestId("home-manage-toggle")).toBeEnabled();
+            const glyphs = await home.locator(".av-tile-mono").all();
+            expect(glyphs).toHaveLength(6);
+            for (const glyph of glyphs) expect(await glyph.evaluate(initialsFit)).toBe(true);
+          } else if (scenario === "store") {
+            const box = (await add.boundingBox())!;
+            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+            await page.mouse.down();
+            held.release();
+            await expect(home.locator(".av-start")).toBeVisible();
+            expect(await add.boundingBox()).toEqual(box);
+            await page.mouse.up();
+            await expect(page).toHaveURL(/\/new$/u);
+          } else {
+            if (scenario === "composition") {
+              await search.focus();
+              await search.evaluate((field: HTMLInputElement) => {
+                field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+                field.value = "しご";
+                field.dispatchEvent(new InputEvent("input", { bubbles: true, data: "しご", isComposing: true }));
+              });
+              held.release();
+              await expect(home.locator(".av-start")).toBeVisible();
+              await expect(search).toHaveValue("しご");
+              await expect(search).toBeFocused();
+              await expect(home.locator("h1")).toHaveCount(1);
+              await expect(add).toHaveCount(1);
+              expect(queries).toEqual([""]);
+              await search.evaluate((field: HTMLInputElement) => {
+                field.value = "仕事";
+                field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "仕事" }));
+              });
+            } else {
+              await search.fill("仕事");
+            }
+            await expect(home.getByTestId("home-app")).toContainText("仕事のメモ");
+            held.release();
+            await expect(search).toHaveValue("仕事");
+            await expect(search).toBeFocused();
+            expect(queries).toEqual(["", "仕事"]);
+          }
+          expect(await page.evaluate(() => performance.timeOrigin)).toBe(start);
+          expect(writes).toEqual([]);
+        } finally {
+          held.release();
+        }
+      });
+    }
+
+    test("two full-width initials fit the same app in management and the Store at 200% text", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 740 });
+      await page.addInitScript(() => {
+        localStorage.setItem("tg_lang", "ja");
+        localStorage.setItem("tcs.stores", JSON.stringify([location.origin]));
+      });
+      const displayName = { ja: "コミュニティ", en: "Community" };
+      await page.route("**/api/v1/capsules/cap_repository_office/app", async (route) => {
+        const response = await route.fetch();
+        const data = await response.json();
+        await route.fulfill({ response, json: { app: { ...data.app, displayName, iconUrl: undefined, screens: [] } } });
+      });
+      await page.route(url => url.pathname.startsWith("/tcs/"), (route) => {
+        if (route.request().method() === "POST") return route.fulfill({ status: 204 });
+        return route.fulfill({ json: { items: [{
+          id: "example/notes", name: displayName, suggestedName: "notes",
+          description: { ja: "説明", en: "Notes" }, source: { git: "https://github.com/example/notes.git", path: "." },
+          createdAt: "2026-11-21T00:00:00Z", updatedAt: "2026-11-21T00:00:00Z",
+        }] } });
+      });
+      for (const [path, selector] of [
+        ["/apps/cap_repository_office", ".ap-icon > span"],
+        ["/new", '[data-tcs-listing-id="example/notes"] .tcs-app-mono'],
+      ] as const) {
+        await page.goto(path, { waitUntil: "domcontentloaded" });
+        await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+        const label = page.locator(selector).first();
+        await expect(label).toHaveText("コニ");
+        expect(await label.evaluate(initialsFit)).toBe(true);
+      }
     });
 
     test("a stalled home app list offers Retry and then loads with reads only", async ({ page }) => {

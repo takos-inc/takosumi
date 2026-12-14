@@ -284,8 +284,16 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     const search = term();
     return search ? installTiles().filter((item) => item.label.toLowerCase().includes(search)) : installTiles();
   });
-  const showSearch = createMemo((wasShown) => {
-    if (term() || installations().length) return true;
+  // Home is already signed in. Keep search and the Store usable while the
+  // first list is in flight. A late empty response must not remove an input
+  // the person is composing in or a link they just pressed.
+  const [usingTools, setUsingTools] = createSignal(false);
+  const firstPagePending = () => home.loading && !firstPage();
+  const holdTools = () => {
+    if (!firstPage()) setUsingTools(true);
+  };
+  const showSearch = createMemo<boolean>((wasShown) => {
+    if (usingTools() || term() || installations().length || firstPagePending()) return true;
     if (home.loading || home.error) return wasShown;
     return Boolean(firstPage() && (apps().length > 0 || cursor()));
   }, false);
@@ -305,24 +313,29 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
             </div>
           )}
         </Show>
-        <Show when={showSearch() || (home.loading && !firstPage()) || home.error}>
+        <Show when={showSearch() || home.error}>
           <div class="av-section-head">
             <h1 id={titleId}>{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>
             <Show when={showSearch()}>
               <div class="av-home-toolbar">
-                <Show when={apps().length > 0}>
-                  <button
-                    type="button"
-                    class="av-home-manage-toggle"
-                    data-testid="home-manage-toggle"
-                    aria-pressed={managing()}
-                    onClick={() => setSearchParams({ manage: managing() ? undefined : "1" }, { replace: true, scroll: false })}
-                  >
-                    {t(managing() ? "apps.doneManaging" : "apps.manageApps")}
-                  </button>
-                </Show>
-                <a class="av-home-browse av-home-add" href="/new" aria-label={t("apps.browse")}>
-                  <Plus size={20} aria-hidden="true" />
+                <button
+                  disabled={!apps().length}
+                  type="button"
+                  class="av-home-manage-toggle"
+                  data-testid="home-manage-toggle"
+                  aria-pressed={managing()}
+                  onClick={() => setSearchParams({ manage: managing() ? undefined : "1" }, { replace: true, scroll: false })}
+                >
+                  {t(managing() ? "apps.doneManaging" : "apps.manageApps")}
+                </button>
+                <a
+                  class="av-home-browse av-home-add"
+                  href="/new"
+                  aria-label={t("apps.browse")}
+                  onPointerDown={holdTools}
+                  onFocus={holdTools}
+                >
+                  <Plus size={22} aria-hidden="true" />
                   <span>{t("apps.browse")}</span>
                 </a>
               </div>
@@ -336,6 +349,8 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
               <Input
                 ref={searchInput}
                 name="homeSearch"
+                onPointerDown={holdTools}
+                onFocus={holdTools}
                 type="search"
                 maxLength={200}
                 aria-label={t("apps.search")}
@@ -382,7 +397,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
           </div>
         </Show>
         <Switch>
-          <Match when={loadingFirstPage()}><HomeLauncherSkeleton /></Match>
+          <Match when={loadingFirstPage() || (searching() && !firstPage())}><HomeLauncherSkeleton /></Match>
           <Match when={home.error}>
             <Toast tone="error">
               {t("common.fetchFailedGeneric")}
@@ -394,7 +409,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
           </Match>
           <Match when={firstPage()}>
             <Show when={apps().length > 0 || cursor() || term() || installations().length} fallback={
-              <Show when={installActivity.loading() || home.loading} fallback={<AppStartPanel />}><HomeLauncherSkeleton /></Show>
+              <Show when={installActivity.loading() || home.loading} fallback={<AppStartPanel hasToolbar={showSearch()} />}><HomeLauncherSkeleton /></Show>
             }>
               <Show when={firstPage()?.surfacesFailed || failedScreens()}>
                 <Toast tone="error">
@@ -819,15 +834,19 @@ function HomeAppTile(props: {
   );
 }
 
-function AppStartPanel() {
+function AppStartPanel(props: { readonly hasToolbar: boolean }) {
   return (
     <section class="av-start" aria-label={t("apps.start.aria")}>
       <div class="av-start-copy">
-        <h1 class="av-start-title">{t("apps.start.titleEmpty")}</h1>
+        <Show when={props.hasToolbar} fallback={<h1 class="av-start-title">{t("apps.start.titleEmpty")}</h1>}>
+          <h2 class="av-start-title">{t("apps.start.titleEmpty")}</h2>
+        </Show>
         <p class="av-start-sub">{t("apps.start.subtitleEmpty")}</p>
       </div>
       <div class="av-start-actions">
-        <a href="/new" class="av-start-action"><span>{t("apps.start.optionStore")}</span></a>
+        <Show when={!props.hasToolbar}>
+          <a href="/new" class="av-start-action"><span>{t("apps.start.optionStore")}</span></a>
+        </Show>
         <a href={PROVIDER_CONNECTIONS_PATH} class="av-start-secondary">{t("apps.start.optionConnect")}</a>
       </div>
     </section>

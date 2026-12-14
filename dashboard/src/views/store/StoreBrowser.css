@@ -363,10 +363,13 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-fg) 10%, transparent);
   pointer-events: none;
 }
+/* These are initials in a fixed-size icon. The name beside it can wrap. */
 .tcs-app-mono {
+  line-height: 1;
+  white-space: nowrap;
   font-family: var(--tg-font-display, inherit);
   font-weight: 700;
-  font-size: var(--tg-fs-xl, 1.31rem);
+  font-size: min(var(--tg-fs-xl, 1.31rem), 24px);
   letter-spacing: -0.02em;
 }
 .tcs-app-icon img {
@@ -900,7 +903,7 @@
 }
 
 .tcs-page-list .tcs-app-mono {
-  font-size: 1.12rem;
+  font-size: min(1.12rem, 21px);
 }
 
 .tcs-page-list .tcs-card-main {
@@ -1063,7 +1066,7 @@
     border-radius: 11px;
   }
   .tcs-page-list .tcs-app-mono {
-    font-size: 1rem;
+    font-size: min(1rem, 18px);
   }
   .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {

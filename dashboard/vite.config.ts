@@ -126,9 +126,16 @@ export default defineConfig(({ isSsrBuild }) => ({
                 includeDependenciesRecursively: true,
               },
               {
-                // The shell and lists always use these tiny shared icons.
+                // The signed-in bootstrap loads this entire dependency tree.
+                // Keep it separate from the public entry and lazy screens.
+                name: "session",
+                test: /\/dashboard\/src\/views\/account\/lib\/session\.ts$/,
+                includeDependenciesRecursively: true,
+              },
+              {
+                // The shell and lists share these small navigation assets.
                 name: "navigation-icons",
-                test: /\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users)\.jsx?$/,
+                test: /\/(?:node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?|src\/views\/account\/components\/brand\/LogoMark\.tsx)$/,
               },
               {
                 name: "controls",
@@ -145,6 +152,12 @@ export default defineConfig(({ isSsrBuild }) => ({
                 // Store startup reads its directory, sources and client together.
                 name: "store-catalogue",
                 test: /\/src\/lib\/tcs-(?:aggregate|client|servers|listing-source)\.ts$/,
+              },
+              {
+                // Home, Store and management choose and render app links together.
+                name: "open-routing",
+                test: /\/dashboard\/src\/lib\/app-launch-link\.ts$/,
+                includeDependenciesRecursively: true,
               },
               {
                 name: "app-identity",

@@ -1654,7 +1654,9 @@ test.describe("Takosumi dashboard browser surface", () => {
       page.on("request", (request) => {
         const { pathname, search } = new URL(request.url());
         if (pathname === "/.well-known/takosumi") discovery.push(pathname + search);
-        if (pathname.startsWith("/api/") || pathname.startsWith("/auth/")) reads.push(pathname);
+        if (pathname.startsWith("/api/") || pathname.startsWith("/auth/") || pathname.startsWith("/__takosumi/")) {
+          reads.push(pathname);
+        }
       });
       await page.route(/\/assets\/index-[^/]+\.js$/u, async (route) => {
         await entry.promise;
@@ -1666,6 +1668,9 @@ test.describe("Takosumi dashboard browser surface", () => {
         await expect.poll(() => discovery).toEqual(["/.well-known/takosumi?include=capabilities"]);
         const hints = page.locator('link[rel="modulepreload"][href^="/assets/session-"]');
         await expect(hints).toHaveCount(path === "/" ? 1 : 0);
+        // The static session client should arrive with the session hint,
+        // without another request per control or interface helper.
+        await expect(page.locator('link[rel="modulepreload"][href^="/assets/control-api-"], link[rel="modulepreload"][href^="/assets/interface-display-"]')).toHaveCount(0);
         expect(reads).toEqual([]);
       } finally {
         entry.resolve();

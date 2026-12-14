@@ -397,6 +397,9 @@
     background var(--tg-dur) var(--tg-ease),
     border-color var(--tg-dur) var(--tg-ease);
 }
+/* The shell sets an inherited link color. SVG follows currentColor, not
+   the text fill, so also give the add icon the on-accent foreground. */
+.av-home-browse > svg { color: var(--tg-accent-fg); }
 .av-home-browse:visited,
 .av-home-browse:focus-visible {
   color: var(--tg-accent-fg);
@@ -712,6 +715,8 @@
   stroke-width: 1.85;
 }
 .av-tile-mono {
+  white-space: nowrap;
+  line-height: 1;
   font-family: var(--tg-font-display);
   font-weight: 700;
   font-size: 1.5rem;
@@ -1336,6 +1341,10 @@
     border-color var(--tg-dur) var(--tg-ease),
     color var(--tg-dur) var(--tg-ease);
 }
+/* Reserve the width of the localized action without exposing a control
+   before the first list has supplied any apps. */
+.av-home-manage-toggle:disabled { visibility: hidden; }
+.av-home-grid[aria-hidden="true"] { height: auto; pointer-events: none; }
 .av-home-manage-toggle[aria-pressed="true"] {
   border-color: var(--tg-accent);
   background: color-mix(in srgb, var(--tg-accent) 10%, var(--tg-bg-elev));
@@ -1382,6 +1391,11 @@
 @container dashboard-shell (width < 18rem) {
   .av-section-head h1 { font-size: var(--tg-fs-lg); }
   .av-launcher { --home-column-min: 46%; }
+  /* The face stops growing at 80px. Keep space for two lines of name,
+     status and owner without scaling the empty space like a second icon. */
+  .av-home-grid { --home-row-height: min(9.5rem, calc(80px + 4.35rem + 32px)); }
+  /* Two full-width initials must fit even after the icon reaches 80px. */
+  .av-tile-mono { font-size: min(1.5rem, 32px); }
   .av-tile-face, .av-tile-skel, .av-tile-icon {
     width: min(3.5rem, 80px);
     height: min(3.5rem, 80px);
