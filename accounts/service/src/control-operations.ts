@@ -137,7 +137,7 @@ import type {
   RetryCapsuleInterfaceMaterializationFailureInput,
 } from "../../../core/domains/interfaces/materialization_intent_failures.ts";
 import type { TakoformV1DirectLoginService } from "../../../core/api/takoform_v1_direct_login.ts";
-import type { RunQuotaUsageSummary } from "../../../core/domains/deploy-control/run_quota.ts";
+import type { RunQuotaStatusScope, RunQuotaUsageSummary } from "../../../core/domains/deploy-control/run_quota.ts";
 
 interface CapsuleListPageParams extends PageParams {
   readonly includeDestroyed?: boolean;
@@ -582,10 +582,7 @@ export interface ControlPlaneOperations {
     readonly usageEvents: readonly UsageEvent[];
     readonly nextCursor?: string;
   }>;
-  getRunQuotaStatus?(scope: {
-    readonly workspaceId?: string;
-    readonly accountId?: string;
-  }): Promise<RunQuotaUsageSummary | undefined>;
+  getRunQuotaStatus?(scope: RunQuotaStatusScope): Promise<RunQuotaUsageSummary | undefined>;
   /** True when operator policy disables automatic source polling (`TAKOSUMI_FREE_DISABLE_AUTO_SYNC`). */
   readonly autoSyncDisabled?: boolean;
   /** True when operator policy disables `sourceBuild` execution (`TAKOSUMI_DISABLE_SOURCE_BUILD`). */

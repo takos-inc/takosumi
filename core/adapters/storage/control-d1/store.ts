@@ -10430,11 +10430,21 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
   ): Promise<RunQuotaUsageCounts> {
     const createdAtMs = d1QuotaRunCreatedAtMillis();
     const countable = d1RunCountedInRollingQuotaSql();
+    // Keep the estimate in the same aggregate as the counts. A single
+    // other or unknown creator suppresses timing for that whole window.
+    const oldest = (since: number) => sql<number | null>`min(case
+      when ${createdAtMs} >= ${since} and ${countable}
+      then case when json_extract(${schema.runs.runJson}, '$.createdBy') = ${accountId} then ${createdAtMs} else -1 end
+    end)`;
     const [row] = await this.#orm
       .select({
         active: sql<number>`coalesce(sum(case when ${schema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)`,
         lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} and ${countable} then 1 else 0 end), 0)`,
         lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} and ${countable} then 1 else 0 end), 0)`,
+        ...(windows.includeRollingEstimate ? {
+          oldestDayMs: oldest(windows.daySinceMs),
+          oldestMonthMs: oldest(windows.monthSinceMs),
+        } : {}),
       })
       .from(schema.runs)
       .where(
@@ -10444,6 +10454,8 @@ export class CloudflareD1OpenTofuControlStore implements OpenTofuControlStore {
       active: Number(row?.active ?? 0),
       lastDay: Number(row?.lastDay ?? 0),
       lastMonth: Number(row?.lastMonth ?? 0),
+      ...(row?.oldestDayMs != null ? { oldestDayMs: Number(row.oldestDayMs) } : {}),
+      ...(row?.oldestMonthMs != null ? { oldestMonthMs: Number(row.oldestMonthMs) } : {}),
     };
   }
 

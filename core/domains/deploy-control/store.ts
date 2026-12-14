@@ -8227,7 +8227,10 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
   #countRunsForWorkspaceSet(
     workspaceIds: ReadonlySet<string>,
     windows: RunQuotaCountWindow,
+    estimateFor?: string,
   ): RunQuotaUsageCounts {
+    let oldestDayMs: number | undefined;
+    let oldestMonthMs: number | undefined;
     let active = 0;
     let lastDay = 0;
     let lastMonth = 0;
@@ -8240,8 +8243,18 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
       const createdAtMs = parseRunCreatedAtMs(record.createdAt);
       if (createdAtMs >= windows.daySinceMs) lastDay += 1;
       if (createdAtMs >= windows.monthSinceMs) lastMonth += 1;
+      if (estimateFor !== undefined) {
+        // Any other creator makes this window's estimate unavailable.
+        const time = "createdBy" in record && record.createdBy === estimateFor ? createdAtMs : -1;
+        if (createdAtMs >= windows.daySinceMs) oldestDayMs = Math.min(oldestDayMs ?? Infinity, time);
+        if (createdAtMs >= windows.monthSinceMs) oldestMonthMs = Math.min(oldestMonthMs ?? Infinity, time);
+      }
     }
-    return { active, lastDay, lastMonth };
+    return {
+      active, lastDay, lastMonth,
+      ...(oldestDayMs !== undefined ? { oldestDayMs } : {}),
+      ...(oldestMonthMs !== undefined ? { oldestMonthMs } : {}),
+    };
   }
 
   #capsuleHasMutatingRun(capsuleId: string): boolean {
@@ -8342,7 +8355,7 @@ export class InMemoryOpenTofuControlStore implements OpenTofuControlStore {
     windows: RunQuotaCountWindow,
   ): Promise<RunQuotaUsageCounts> {
     const { workspaceIds } = this.#ownedWorkspaceIds(undefined, accountId);
-    return this.#countRunsForWorkspaceSet(workspaceIds, windows);
+    return this.#countRunsForWorkspaceSet(workspaceIds, windows, windows.includeRollingEstimate ? accountId : undefined);
   }
 
   async countFreeTierResources(input: {

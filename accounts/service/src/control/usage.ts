@@ -13,7 +13,7 @@ export async function handleUsage(ctx: ControlDispatchContext, segments: readonl
   try {
     const result = await ctx.operations.accountResources.listUsage(ctx.session.subject, page.params);
     const runQuota = ctx.operations.getRunQuotaStatus
-      ? await ctx.operations.getRunQuotaStatus({ accountId: ctx.session.subject })
+      ? await ctx.operations.getRunQuotaStatus({ accountId: ctx.session.subject, includeRollingEstimate: true })
       : undefined;
     return json({
       usageEvents: result.items,

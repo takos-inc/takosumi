@@ -450,6 +450,16 @@ Home shows launch and lifecycle state. Update availability is checked on the app
 | POST | `/api/v1/install-plans` | Account credential, or a designated delegate app's token acting for its user; an install attempt (`mode: "attempt"`) or the plain install-plan body of the Workspace route (no `mode`, stops at review), never a workspace field; caller (the user, for a delegate) owns app. A malformed plain body is refused before any internal namespace is created |
 | GET | `/api/v1/usage` | Account credential; caller's payer usage only. An independent meter event is attributed only when its usage span (event time ±2 hours, never before the app's creation or after it was recorded) lies inside one ownership interval delimited by accepted transfers; otherwise, or with incomplete transfer history, it stays unattributed |
 
+On `GET /api/v1/usage`, the optional `runQuota` describes account-wide limits
+independently of the page of usage events. When a rolling run limit is full,
+`runQuota.rollingSlotEstimateAt` can give the earliest whole UTC minute when
+both the 24-hour and 30-day limits would allow another run, assuming no new
+runs or policy changes. The timestamp is an ISO 8601 estimate. Each new run
+still goes through the usual checks. The service omits the estimate if the
+concurrency limit is full, a count exceeds its limit, or a full window lacks
+reliable timing exclusively for this account's own runs. Clients can refresh
+the counts with `GET /api/v1/usage?limit=1` without replacing visible history.
+
 While the operator sets `TAKOSUMI_APP_OWNERSHIP_MUTATIONS=frozen`, member add/remove/leave and transfer offer/accept/cancel return `409 failed_precondition` with `details.reason: "app_ownership_mutations_frozen"` before any app is read. Member addition returns `202 { accepted: true }` for both unknown emails and verified accounts. The owner consent `connections_and_code` is retained in the audit ledger. Accepting a transfer removes all existing members and records notification recipients in the audit ledger. Member management, transfers, acceptance, cancellation and uninstall require the person's own session or a PAT with explicit scopes; installed-app OAuth access tokens are refused.
 
 PATs may set `appIds`; effective permission is token scopes intersected with the caller's current app role. App-bound credentials cannot read account-wide personal resources. Workspace routes and claims remain compatibility surfaces. Installed-app OIDC accepts any account and always identifies the app with `takosumi.capsule_id`; only current managers receive `takosumi.app_role`. Nonmembers receive no management role.

@@ -67,6 +67,7 @@ import {
 import {
   runQuotaConfigFromEnv,
   type OperatorRunQuotaConfig,
+  type RunQuotaStatusScope,
   type RunQuotaUsageSummary,
 } from "./domains/deploy-control/run_quota.ts";
 import type {
@@ -812,10 +813,7 @@ export interface TakosumiOperations {
     readonly usageEvents: readonly UsageEvent[];
     readonly nextCursor?: string;
   }>;
-  getRunQuotaStatus(scope: {
-    readonly workspaceId?: string;
-    readonly accountId?: string;
-  }): Promise<RunQuotaUsageSummary | undefined>;
+  getRunQuotaStatus(scope: RunQuotaStatusScope): Promise<RunQuotaUsageSummary | undefined>;
   /** True when operator policy disables automatic source polling (`TAKOSUMI_FREE_DISABLE_AUTO_SYNC`). */
   readonly autoSyncDisabled: boolean;
   /** True when operator policy disables `sourceBuild` execution (`TAKOSUMI_DISABLE_SOURCE_BUILD`). */
