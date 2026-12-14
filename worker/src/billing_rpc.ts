@@ -7,13 +7,14 @@ import type {
 } from "takosumi-contract/billing";
 import type { JsonValue } from "takosumi-contract";
 import type { CloudflareWorkerEnv } from "./bindings.ts";
+import type { SharedAuthEnvironment } from "./shared_auth_rpc.ts";
 
 type BillingBindings = Pick<
   CloudflareWorkerEnv,
   | "TAKOSUMI_BILLING"
   | "TAKOSUMI_BILLING_REQUIRED"
   | "TAKOSUMI_BILLING_EXTENSION_FACTORY"
->;
+> & Pick<SharedAuthEnvironment, "TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION">;
 
 const METHODS = [
   "ratePlan", "rateUsage", "reservePlanBilling", "assertReservationSatisfied",
@@ -32,6 +33,14 @@ export function workerBillingComposition(env: BillingBindings): {
   if (required !== undefined && required !== "1") {
     throw new TypeError("TAKOSUMI_BILLING_REQUIRED must be 1 or omitted");
   }
+  const management = env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION;
+  if (management !== undefined && management !== "1") {
+    throw new TypeError("TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION must be 1 or omitted");
+  }
+  // A management subscription check alone does not reserve a billable Run.
+  // The operator's complete decision port is mandatory in this composition,
+  // including when a Workspace has turned off its optional USD showback.
+  const enforce = required === "1" || management === "1";
   const service = env.TAKOSUMI_BILLING;
   const factory = env.TAKOSUMI_BILLING_EXTENSION_FACTORY;
   if (service !== undefined && factory !== undefined) {
@@ -52,12 +61,12 @@ export function workerBillingComposition(env: BillingBindings): {
       throw new TypeError("TAKOSUMI_BILLING_EXTENSION_FACTORY must implement create()");
     }
     billingExtensionFactory = factory;
-  } else if (required === "1") {
+  } else if (enforce) {
     throw new TypeError("Required billing service is not configured");
   }
   return {
     ...(billingExtensionFactory ? { billingExtensionFactory } : {}),
-    ...(required === "1" ? { billingEnforcementRequired: true } : {}),
+    ...(enforce ? { billingEnforcementRequired: true } : {}),
   };
 }
 

@@ -14,6 +14,15 @@ Workspace ID comes from the existing Workspace or addressed resource record,
 or from a body-selected Workspace only after local authorization. An
 Organization ID or client identity header is never used as authority.
 
+The Worker composition requires a complete host billing port whenever this
+profile is selected. The subscription verdict covers management access.
+The port separately prices or declines each managed Run and checks its
+reservation before apply. A Workspace's disabled showback setting does not
+turn off these decisions. Missing required ports fail initialization before
+opening the Control store. Configure the same mandatory composition on
+each Run owner, including any separately configured Worker. Hosts without
+the management flag retain their [existing billing modes](../operations/cloud-pricing.md).
+
 The private `HOSTED` binding may supply two separate RPCs:
 
 ```ts
