@@ -1239,6 +1239,18 @@ export function registerNavigationAccountCases(mode: string): void {
         expect(providerReads.every(id => personal.slice(0, 12).some(connection => connection.id === id))).toBe(true);
         expect(providerReads.filter(id => id === "pc_billing_1")).toHaveLength(2);
         expect(new Set(providerReads).size).toBe(providerReads.length - 1);
+
+        const showMore = clouds.getByRole("button", { name: "Show 4 more connections", exact: true });
+        await showMore.scrollIntoViewIfNeeded();
+        await showMore.click();
+        await expect(row(13)).toContainText("7 runs remaining");
+        await row(16).scrollIntoViewIfNeeded();
+        await expect(row(16)).toContainText("3 / 10 runs used");
+        await expect(clouds.getByRole("listitem")).toHaveCount(15);
+        expect(providerReads.every(id => personal.some(connection => connection.id === id))).toBe(true);
+        for (const id of new Set(providerReads)) {
+          expect(providerReads.filter(value => value === id)).toHaveLength(id === "pc_billing_1" ? 2 : 1);
+        }
         expect(fixture.mutations).toEqual([]);
       } finally {
         catalog.resolve();
@@ -1246,6 +1258,192 @@ export function registerNavigationAccountCases(mode: string): void {
         retry.resolve();
       }
     });
+
+    test("usage can reveal the one supported connection after the first twelve are unsupported", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const fixture = await accountFixture(page);
+      const historyReads: string[] = [];
+      const providerReads: string[] = [];
+      const personal = Array.from({ length: 13 }, (_, index) => ({
+        ...DIRECT, id: `pc_unsupported_${index}`, displayName: `Cloud ${index + 1}`,
+        scope: "personal", status: "verified", ownerAccountId: "sub_portable_e2e",
+      }));
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (request.method() === "GET" && url.pathname === "/api/v1/usage") historyReads.push(url.pathname);
+      });
+      await page.route(url => url.pathname === "/api/v1/connections", route => route.fulfill({ json: {
+        connections: [OPERATOR, { ...DIRECT, id: "pc_revoked", displayName: "Revoked cloud", scope: "personal", status: "revoked" }, ...personal],
+      } }));
+      await page.route(url => url.pathname === "/api/v1/usage", route => route.fulfill({ json: portableUsageResponse() }));
+      await page.route(url => /^\/api\/v1\/connections\/[^/]+\/usage$/u.test(url.pathname), route => {
+        const id = new URL(route.request().url()).pathname.split("/")[4]!;
+        providerReads.push(id);
+        const index = personal.findIndex(connection => connection.id === id);
+        if (index < 0) return route.fulfill({ status: 404, json: { error: "unknown_fixture_connection" } });
+        const usage = index < 12 ? { status: "unsupported" } : {
+          status: "available", quotas: [{ key: "requests", label: "Requests", used: 3, limit: 10, unit: "runs" }],
+        };
+        return route.fulfill({ json: { usage } });
+      });
+
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const events = page.locator(".acct-row-amount");
+      await expect(events).toHaveCount(2);
+      const clouds = page.getByTestId("provider-usage-section");
+      await clouds.scrollIntoViewIfNeeded();
+      const row = (number: number) => clouds.getByRole("listitem").filter({
+        has: page.getByText(`Cloud ${number}`, { exact: true }),
+      });
+      // Several unsupported rows may disappear together. Their order of
+      // arrival is irrelevant; none may pull in the thirteenth connection.
+      await expect.poll(() => providerReads.length).toBe(12);
+      await expect(clouds.getByRole("listitem")).toHaveCount(0);
+      await expect(clouds.getByText("No connected clouds currently report live usage.", { exact: true })).toHaveCount(0);
+      expect(new Set(providerReads)).toEqual(new Set(personal.slice(0, 12).map(connection => connection.id)));
+      const showMore = clouds.getByRole("button", { name: "Show 1 more connection", exact: true });
+      await showMore.focus();
+      await page.keyboard.press("Enter");
+      await expect(row(13).getByText("Cloud 13", { exact: true })).toBeFocused();
+      await expect(row(13)).toContainText("3 / 10");
+      expect(providerReads.at(-1)).toBe(personal[12]!.id);
+      await expect(events).toHaveCount(2);
+      expect(historyReads).toHaveLength(1);
+      expect(providerReads).not.toContain(OPERATOR.id);
+      expect(providerReads).not.toContain("pc_revoked");
+      expect(new Set(providerReads).size).toBe(providerReads.length);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("cloud usage distinguishes reported balances, whole quotas, empty data and time periods", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 375, height: 812 });
+      const fixture = await accountFixture(page);
+      const asOf = "2026-12-14T01:00:00.000Z";
+      const resetsAt = "2026-12-15T00:00:00.000Z";
+      const responses = [
+        { quotas: [
+          { key: "builds", label: "ビルド", used: 3, limit: 10, unit: "回", resetsAt },
+          { key: "searches", label: "検索", used: 14, limit: 10, unit: "回" },
+          { key: "jobs", label: "ジョブ", used: 4, limit: 4 },
+          { key: "storage", label: "ストレージ", used: 1.5, limit: 5.2, unit: "GB" },
+          { key: "archives", label: "アーカイブ", used: 1, limit: 0, unit: "GB" },
+        ] },
+        { budgets: [
+          { asset: "USD", remaining: "12.50", spent: "7.50", limit: "20", label: "制作費",
+            periodStart: "2026-12-01T12:00:00Z", periodEnd: "2026-12-31T12:00:00Z" },
+          { asset: "CREDITS", limit: "150", label: "上限だけ" },
+          { asset: "CREDITS", activeAllowances: 0, label: "利用枠だけ" },
+        ] },
+        {},
+      ];
+      const connections = responses.map((_, index) => ({
+        ...DIRECT, id: "pc_cloud_" + index, displayName: "接続 " + index, scope: "personal",
+        ownerAccountId: "sub_portable_e2e", status: "verified",
+      }));
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: { connections } }));
+      await page.route(url => url.pathname === "/api/v1/usage", route =>
+        route.fulfill({ json: { usageEvents: [] } }));
+      await page.route(url => /^\/api\/v1\/connections\/[^/]+\/usage$/u.test(url.pathname), route => {
+        const index = connections.findIndex(c => c.id === new URL(route.request().url()).pathname.split("/")[4]);
+        return route.fulfill({ json: { usage: { status: "available", asOf, ...responses[index] } } });
+      });
+      await page.goto("/account/usage");
+      const clouds = page.getByTestId("provider-usage-section");
+      const rows = clouds.getByRole("listitem");
+      const counts = rows.nth(0);
+      await expect(counts).toContainText("残り 7 回");
+      await expect(counts).toContainText("3 / 10 回 使用");
+      await expect(counts).toContainText("4 回 超過");
+      await expect(counts).toContainText("14 / 10 回 使用");
+      await expect(counts).toContainText("残り 0");
+      await expect(counts).toContainText("単位の記載なし");
+      await expect(counts).toContainText("1.5 / 5.2 GB 使用");
+      await expect(counts).toContainText("使用 1 GB・上限 0 GB");
+      await expect(counts.locator("time").first()).toHaveAttribute("datetime", asOf);
+      await expect(counts.locator("time").last()).toHaveAttribute("datetime", resetsAt);
+      const budgets = rows.nth(1);
+      await budgets.scrollIntoViewIfNeeded();
+      await expect(budgets).toContainText("残り $12.50 / $20.00");
+      await expect(budgets).toContainText("利用済み $7.50");
+      await expect(budgets).toContainText("上限 150 CREDITS");
+      await expect(budgets).not.toContainText("残り 150");
+      await expect(budgets).toContainText("利用枠 0 件");
+      await expect(budgets).toContainText("期間:");
+      const empty = rows.nth(2);
+      await empty.scrollIntoViewIfNeeded();
+      await expect(empty).toContainText("利用量の数値は届いていません");
+      await expect(empty).not.toContainText("$0.00");
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    for (const failure of ["service", "offline", "deadline"] as const) {
+      test("usage connection discovery can retry a temporary failure without rerunning history " + failure, async ({ page }) => {
+        if (failure === "deadline") await page.clock.install();
+        const firstRequest = Promise.withResolvers<void>();
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const fixture = await accountFixture(page);
+        const historyReads: string[] = [];
+        const connectionReads: string[] = [];
+        const retryResponse = Promise.withResolvers<void>();
+        page.on("request", request => {
+          const url = new URL(request.url());
+          if (request.method() === "GET" && url.pathname === "/api/v1/usage") historyReads.push(url.pathname);
+        });
+        await page.route(url => url.pathname === "/api/v1/connections", async route => {
+          connectionReads.push(route.request().method());
+          if (connectionReads.length === 1) {
+            if (failure === "offline") return route.abort("internetdisconnected");
+            if (failure === "deadline") {
+              await firstRequest.promise;
+              return route.fulfill({ json: { connections: [] } });
+            }
+            return route.fulfill({ status: 503, json: { error: "fixture_unavailable" } });
+          }
+          if (connectionReads.length === 2) {
+            await retryResponse.promise;
+            return route.fulfill({ json: { connections: [DIRECT] } });
+          }
+          return route.fulfill({ status: 500, json: { error: "duplicate_connection_read" } });
+        });
+        await page.route(url => url.pathname === "/api/v1/usage", route => route.fulfill({ json: portableUsageResponse() }));
+        await page.route(url => /^\/api\/v1\/connections\/[^/]+\/usage$/u.test(url.pathname), route => route.fulfill({ json: {
+          usage: { status: "available", quotas: [{ key: "requests", label: "Requests", used: 3, limit: 10, unit: "runs" }] },
+        } }));
+
+        try {
+          await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+          const events = page.locator(".acct-row-amount");
+          await expect(events).toHaveCount(2);
+          if (failure === "deadline") {
+            await expect.poll(() => connectionReads.length).toBe(1);
+            await page.clock.fastForward(30_001);
+          }
+          const clouds = page.getByTestId("provider-usage-section");
+          const retry = clouds.getByRole("button", { name: "Retry", exact: true });
+          await expect(retry).toBeVisible();
+          await retry.click();
+          await expect.poll(() => connectionReads.length).toBe(2);
+          const pending = clouds.getByRole("button");
+          await expect(pending).toBeFocused();
+          await expect(pending).toHaveAttribute("aria-disabled", "true");
+          await pending.evaluate((button: HTMLButtonElement) => button.click());
+          expect(connectionReads).toEqual(["GET", "GET"]);
+          expect(historyReads).toHaveLength(1);
+          retryResponse.resolve();
+          await expect(clouds.getByRole("listitem")).toHaveCount(1);
+          expect(await clouds.evaluate(section => section.contains(document.activeElement))).toBe(true);
+          await expect(events).toHaveCount(2);
+          expect(connectionReads).toEqual(["GET", "GET"]);
+          expect(historyReads).toHaveLength(1);
+          expect(fixture.mutations).toEqual([]);
+        } finally {
+          retryResponse.resolve();
+          firstRequest.resolve();
+        }
+      });
+    }
 
     for (const view of ["timeline", "expanded", "collapsed"] as const) {
       test(`paging usage preserves the reading position (${view})`, async ({ page }) => {
@@ -1317,7 +1515,7 @@ export function registerNavigationAccountCases(mode: string): void {
       });
     }
 
-    for (const status of [503, 403] as const) {
+    for (const status of [503, 403, "offline"] as const) {
       test("paging usage distinguishes an interrupted page from refusal " + status, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         const fixture = await accountFixture(page);
@@ -1328,7 +1526,10 @@ export function registerNavigationAccountCases(mode: string): void {
           const cursor = new URL(route.request().url()).searchParams.get("cursor");
           cursors.push(cursor);
           if (!cursor) return route.fulfill({ json: { ...portableUsageResponse(), nextCursor: "page-two" } });
-          if (cursors.length === 2) return route.fulfill({ status, json: { error: "fixture_response" } });
+          if (cursors.length === 2) {
+            if (status === "offline") return route.abort("internetdisconnected");
+            return route.fulfill({ status, json: { error: "fixture_response" } });
+          }
           return route.fulfill({ json: { usageEvents: [{ ...portableUsageResponse().usageEvents[0], id: "last" }] } });
         });
         await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
@@ -1338,9 +1539,9 @@ export function registerNavigationAccountCases(mode: string): void {
         await history.getByRole("button", { name: "Load more" }).click();
         const again = history.getByRole("button", { name: "Retry", exact: true });
         await expect(again).toBeVisible();
-        await expect(events).toHaveCount(status === 503 ? 2 : 0);
+        await expect(events).toHaveCount(status !== 403 ? 2 : 0);
         expect(cursors).toEqual([null, "page-two"]);
-        if (status === 503) {
+        if (status !== 403) {
           await again.click();
           await expect(events).toHaveCount(3);
           await expect(again).toHaveCount(0);

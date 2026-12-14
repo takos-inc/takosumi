@@ -14,7 +14,7 @@ import {
   formatBillingNumber,
   formatUsageAmount,
 } from "../../../lib/billing-format.ts";
-import { formatDate, t } from "../../../i18n/index.ts";
+import { formatDate, formatDateTime, t } from "../../../i18n/index.ts";
 
 function safeHttpsHref(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
@@ -35,23 +35,8 @@ export function connectionUsageInlineSummary(
 ): string | undefined {
   if (!usage || usage.status !== "available") return undefined;
   const budget = usage.budgets?.[0];
-  if (budget) {
-    if (budget.remaining !== undefined && budget.limit !== undefined) {
-      return t("conn.usage.remainingOf", {
-        remaining: formatUsageAmount(budget.remaining, budget.asset),
-        limit: formatUsageAmount(budget.limit, budget.asset),
-      });
-    }
-    if (budget.remaining !== undefined) {
-      return t("conn.usage.remaining", {
-        amount: formatUsageAmount(budget.remaining, budget.asset),
-      });
-    }
-    if (budget.spent !== undefined) {
-      return t("conn.usage.spent", {
-        amount: formatUsageAmount(budget.spent, budget.asset),
-      });
-    }
+  if (budget && (budget.remaining !== undefined || budget.spent !== undefined)) {
+    return budgetHeadline(budget);
   }
   const quota = usage.quotas?.[0];
   if (quota) {
@@ -78,7 +63,13 @@ function budgetHeadline(budget: ConnectionUsageBudget): string {
       amount: formatUsageAmount(budget.spent, budget.asset),
     });
   }
-  return budget.label ?? budget.asset;
+  if (budget.limit !== undefined) {
+    return t("conn.usage.limit", { amount: formatUsageAmount(budget.limit, budget.asset) });
+  }
+  if (budget.activeAllowances !== undefined) {
+    return t("conn.usage.allowances", { count: formatBillingNumber(budget.activeAllowances) });
+  }
+  return t("conn.usage.noValues");
 }
 
 function quotaPercent(item: ConnectionUsageQuotaItem): number | undefined {
@@ -88,24 +79,30 @@ function quotaPercent(item: ConnectionUsageQuotaItem): number | undefined {
   return Math.max(0, Math.min(100, Math.round((item.used / item.limit) * 100)));
 }
 
+function periodLabel(start?: string, end?: string) {
+  if (start && end) return t("conn.usage.period", { start: formatDate(start), end: formatDate(end) });
+  if (start) return t("conn.usage.periodStart", { start: formatDate(start) });
+  if (end) return t("conn.usage.periodEnd", { end: formatDate(end) });
+  return undefined;
+}
+
+// Subtract only whole counts with a positive cap. Budget balances always
+// come from the connection, never from a difference computed by the client.
+function countLabel(item: ConnectionUsageQuotaItem) {
+  if (!Number.isSafeInteger(item.used) || item.used < 0 ||
+    !Number.isSafeInteger(item.limit) || item.limit <= 0) return undefined;
+  const left = item.limit - item.used;
+  const amount = formatBillingNumber(Math.abs(left)) + (item.unit ? " " + item.unit : "");
+  return t(left < 0 ? "conn.usage.over" : "conn.usage.remaining", { amount });
+}
+
 export default function ConnectionUsageBlock(props: {
   readonly usage: ConnectionUsageSummary;
+  readonly timestampInHeading?: boolean;
 }) {
   const manageHref = () => safeHttpsHref(props.usage.manageUrl);
-  const periodLabel = () => {
-    const start = props.usage.periodStart;
-    const end = props.usage.periodEnd;
-    if (start && end) {
-      return t("conn.usage.period", {
-        start: formatDate(start),
-        end: formatDate(end),
-      });
-    }
-    if (end) {
-      return t("conn.usage.periodEnd", { end: formatDate(end) });
-    }
-    return undefined;
-  };
+  const period = () => periodLabel(props.usage.periodStart, props.usage.periodEnd);
+  const timestamp = () => !props.timestampInHeading && props.usage.asOf;
 
   return (
     <Show when={props.usage.status !== "unsupported"}>
@@ -126,16 +123,18 @@ export default function ConnectionUsageBlock(props: {
             </div>
           }
         >
+          <Show when={!props.usage.budgets?.length && !props.usage.quotas?.length}>
+            <span class="conn-usage-meta">{t("conn.usage.noValues")}</span>
+          </Show>
           <For each={props.usage.budgets ?? []}>
             {(budget) => {
               const pct = () => budgetUsagePercent(budget);
+              const dates = () => periodLabel(budget.periodStart, budget.periodEnd);
               return (
                 <>
                   <div class="conn-usage-head">
-                    <span class="conn-usage-primary">{budgetHeadline(budget)}</span>
-                    <Show when={budget.label}>
-                      {(label) => <span class="muted">{label()}</span>}
-                    </Show>
+                    <span>{budget.label || budget.asset}</span>
+                    <strong class="conn-usage-primary">{budgetHeadline(budget)}</strong>
                   </div>
                   <Show when={pct() !== undefined}>
                     <div class="conn-usage-bar" aria-hidden="true">
@@ -145,14 +144,15 @@ export default function ConnectionUsageBlock(props: {
                       />
                     </div>
                   </Show>
-                  <Show when={budget.spent !== undefined && budget.remaining !== undefined}>
+                  <Show when={budget.spent !== undefined && (budget.remaining !== undefined || budget.limit !== undefined)}>
                     <div class="conn-usage-meta">
-                      <span>
-                        {t("conn.usage.spent", {
-                          amount: formatUsageAmount(budget.spent, budget.asset),
-                        })}
-                      </span>
+                      <span>{budget.remaining !== undefined
+                        ? t("conn.usage.spent", { amount: formatUsageAmount(budget.spent, budget.asset) })
+                        : t("conn.usage.limit", { amount: formatUsageAmount(budget.limit, budget.asset) })}</span>
                     </div>
+                  </Show>
+                  <Show when={dates() && dates() !== period()}>
+                    <span class="conn-usage-meta">{dates()}</span>
                   </Show>
                 </>
               );
@@ -161,33 +161,49 @@ export default function ConnectionUsageBlock(props: {
           <For each={props.usage.quotas ?? []}>
             {(item) => {
               const pct = () => quotaPercent(item);
-              const unit = () => (item.unit ? ` ${item.unit}` : "");
+              const label = () => countLabel(item);
+              const unit = item.unit ? " " + item.unit : "";
+              const used = () => {
+                const quantity = formatBillingNumber(item.used);
+                const limit = formatBillingNumber(item.limit);
+                if (item.limit === 0) return t("conn.usage.zeroLimit", { used: quantity + unit, limit: limit + unit });
+                return t("conn.usage.quotaUsed", { amount: quantity + " / " + limit + unit });
+              };
               return (
                 <>
                   <div class="conn-usage-head">
-                    <span class="conn-usage-primary">{item.label ?? item.key}</span>
-                    <span>
-                      {formatBillingNumber(item.used)} / {formatBillingNumber(item.limit)}
-                      {unit()}
-                    </span>
+                    <span>{item.label ?? item.key}</span>
+                    <strong class="conn-usage-primary">{label() ?? used()}</strong>
                   </div>
                   <Show when={pct() !== undefined}>
-                    <div class="conn-usage-bar" aria-hidden="true">
+                    <div class="conn-usage-bar" classList={{ "usage-at-limit": item.used >= item.limit }} aria-hidden="true">
                       <div
                         class="conn-usage-bar-fill"
                         style={{ width: `${pct()}%` }}
                       />
                     </div>
                   </Show>
+                  <Show when={label() || item.resetsAt || !item.unit}>
+                    <div class="conn-usage-meta">
+                      <Show when={label()}><span>{used()}</span></Show>
+                      <Show when={!item.unit}><span>{t("conn.usage.noUnit")}</span></Show>
+                      <Show when={item.resetsAt}>{(date) => (
+                        <time datetime={date()}>{t("conn.usage.resets", { time: formatDateTime(date()) })}</time>
+                      )}</Show>
+                    </div>
+                  </Show>
                 </>
               );
             }}
           </For>
-          <Show when={periodLabel() || manageHref()}>
+          <Show when={period() || timestamp() || manageHref()}>
             <div class="conn-usage-meta">
-              <Show when={periodLabel()}>
+              <Show when={period()}>
                 {(label) => <span>{label()}</span>}
               </Show>
+              <Show when={timestamp()}>{(date) => (
+                <time datetime={date()}>{t("conn.usage.asOf", { time: formatDateTime(date()) })}</time>
+              )}</Show>
               <Show when={manageHref()}>
                 {(href) => (
                   <a href={href()} target="_blank" rel="noopener noreferrer">

@@ -87,6 +87,13 @@ const MODE_KEY: Record<string, MessageKey> = {
   showback: "billing.mode.showback",
 };
 const USAGE_PAGE_SIZE = 25;
+const CLOUD_PAGE_SIZE = 12;
+
+function temporaryReadFailure(error: unknown) {
+  return error instanceof ControlReadTransportError || (error instanceof ControlApiError &&
+    ((error.status === 0 && error.code === "request_timeout") ||
+      error.status === 408 || error.status === 429 || error.status >= 500));
+}
 
 export default function BillingTab(props: { readonly workspaceId?: string }) {
   const [billing, { refetch }] = createResource(
@@ -106,8 +113,10 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
   const [reachedEnd, setReachedEnd] = createSignal(false);
   const [historySettled, setHistorySettled] = createSignal(false);
   const [providerRows, setProviderRows] = createSignal<readonly ProviderConnection[]>([]);
-  const [hasOwnedConnections, setHasOwnedConnections] = createSignal(false);
-  const showClouds = () => historySettled() && hasOwnedConnections();
+  const [otherProviders, setOtherProviders] = createSignal<readonly ProviderConnection[]>([]);
+  const [providerList, setProviderList] = createSignal<"hidden" | "ready" | "failed" | "retrying">("hidden");
+  const showClouds = () => historySettled() && providerList() !== "hidden";
+  const nextCloudCount = () => Math.min(CLOUD_PAGE_SIZE, otherProviders().length);
   const observeUsage = createVisibleUsageObserver();
   let cloudHeading: HTMLHeadingElement | undefined;
 
@@ -206,8 +215,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
       if (!isCurrent()) return;
       // A temporary failure on page N need not discard pages 1..N-1.
       // A refused read still takes the normal failure path.
-      if (append && (error instanceof ControlReadTransportError || (error instanceof ControlApiError &&
-        (error.status === 408 || error.status === 429 || error.status >= 500)))) {
+      if (append && temporaryReadFailure(error)) {
         setMoreFailed(true);
         return;
       }
@@ -263,7 +271,9 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
     if (delta > 0 && rect.top < window.innerHeight) window.scrollBy({ top: delta, behavior: "instant" });
   }
 
-  const loadProviderRows = async () => {
+  const loadProviderRows = async (retry?: HTMLButtonElement) => {
+    if (!isCurrent() || providerList() === "retrying") return;
+    if (retry) setProviderList("retrying");
     try {
       const connections = await listProviderConnections(workspaceId, {
         signal: workspaceReadOwner.signal,
@@ -271,12 +281,30 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
       });
       if (!isCurrent()) return;
       const owned = connections.filter(row => row.scope !== "operator" && row.status === "verified");
-      setProviderRows(owned.slice(0, 12));
-      setHasOwnedConnections(owned.length > 0);
-    } catch {
-      // Optional connection discovery cannot block the person's history.
+      // Removing an unsupported row must not initiate a new read. The next
+      // batch is an explicit choice, even if every row above was unsupported.
+      setProviderRows(owned.slice(0, CLOUD_PAGE_SIZE));
+      setOtherProviders(owned.slice(CLOUD_PAGE_SIZE));
+      if (retry && document.activeElement === retry) cloudHeading?.focus({ preventScroll: true });
+      setProviderList(owned.length || retry ? "ready" : "hidden");
+    } catch (error) {
+      // Connection discovery still reports an interrupted fetch as TypeError.
+      // Retry only this optional list, with no cached connections to reveal.
+      if (isCurrent()) setProviderList(error instanceof TypeError || temporaryReadFailure(error) ? "failed" : "hidden");
     }
   };
+
+  function moreClouds(button: HTMLButtonElement, keyboard: boolean) {
+    if (!isCurrent() || !nextCloudCount()) return;
+    const section = button.closest("section");
+    const index = providerRows().length;
+    const moveFocus = keyboard && document.activeElement === button;
+    const more = otherProviders();
+    setProviderRows(rows => [...rows, ...more.slice(0, CLOUD_PAGE_SIZE)]);
+    setOtherProviders(more.slice(CLOUD_PAGE_SIZE));
+    const first = section?.querySelectorAll<HTMLElement>(".acct-row-title strong")[index];
+    if (first && moveFocus) restoreListFocus(first);
+  }
 
   function CloudUsageRow(row: { readonly connection: ProviderConnection }) {
     const [usage, setUsage] = createSignal<ConnectionUsageSummary>();
@@ -297,7 +325,10 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
       if (removed || !isCurrent()) return;
       const restore = retry && document.activeElement === retry;
       if (result.status === "unsupported") {
-        if (restore) cloudHeading?.focus({ preventScroll: true });
+        if (restore || document.activeElement === name) {
+          const next = name?.closest("li")?.nextElementSibling?.querySelector<HTMLElement>(".acct-row-title strong");
+          (next ?? cloudHeading)?.focus({ preventScroll: true });
+        }
         setProviderRows(rows => rows.filter(item => item !== row.connection));
         return;
       }
@@ -316,9 +347,12 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
             <strong ref={name} tabindex="-1">
               {providerConnectionDisplayName(row.connection) || readableProviderSourceLabel(row.connection.providerSource)}
             </strong>
+            <Show when={usage()?.status === "available" && usage()?.asOf}>{(date) => (
+              <time class="usage-note" datetime={date()}>{t("conn.usage.asOf", { time: formatDateTime(date()) })}</time>
+            )}</Show>
           </div>
           <Show when={usage()} fallback={<span class="muted">{t("common.loading")}</span>}>
-            {(summary) => <ConnectionUsageBlock usage={summary()} />}
+            {(summary) => <ConnectionUsageBlock usage={summary()} timestampInHeading />}
           </Show>
           <Show when={usage()?.status === "unavailable"}>
             <Button type="button" variant="secondary" size="sm" aria-disabled={reading()}
@@ -709,7 +743,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
         </section>
       </Show>
       <Show when={showClouds()}>
-        <section class="acct-list-section" aria-labelledby="cloud-usage" data-testid="provider-usage-section">
+        <section class="acct-list-section usage-clouds" aria-labelledby="cloud-usage" data-testid="provider-usage-section">
           <div class="tg-settings-section-head">
             <h2 id="cloud-usage" ref={cloudHeading} tabindex="-1" class="acct-list-title">
               {t("billing.providerUsage.title")}
@@ -718,11 +752,33 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
               {t("billing.providerUsage.openConnections")}
             </A>
           </div>
-          <p class="muted">{t("billing.providerUsage.subtitle")}</p>
-          <Show when={providerRows().length > 0} fallback={<p class="muted">{t("billing.providerUsage.empty")}</p>}>
-            <ul class="acct-list">
-              <For each={providerRows()}>{connection => <CloudUsageRow connection={connection} />}</For>
-            </ul>
+          <Show when={providerList() === "ready"} fallback={
+            <>
+              <p class="usage-note" role="alert">{t("billing.providerUsage.failed")}</p>
+              <Button type="button" variant="secondary" size="sm" aria-disabled={providerList() === "retrying"}
+                aria-busy={providerList() === "retrying"} onClick={event => void loadProviderRows(event.currentTarget)}>
+                {providerList() === "retrying" ? t("common.loading") : t("common.retry")}
+              </Button>
+            </>
+          }>
+            <Show when={providerRows().length > 0}>
+              <p class="usage-note usage-cloud-hint">{t("billing.providerUsage.subtitle")}</p>
+              <ul class="acct-list">
+                <For each={providerRows()}>{connection => <CloudUsageRow connection={connection} />}</For>
+              </ul>
+            </Show>
+            <Show when={!providerRows().length}>
+              <p class="usage-note" role="status">
+                {t(nextCloudCount() ? "billing.providerUsage.moreAvailable" : "billing.providerUsage.empty")}
+              </p>
+            </Show>
+            <Show when={nextCloudCount()}>
+              <button type="button" class="tg-btn tg-btn-secondary"
+                onClick={event => moreClouds(event.currentTarget, event.detail === 0)}>
+                {nextCloudCount() === 1 ? t("billing.providerUsage.moreOne") :
+                  t("billing.providerUsage.more", { count: formatBillingNumber(nextCloudCount()) })}
+              </button>
+            </Show>
           </Show>
         </section>
       </Show>

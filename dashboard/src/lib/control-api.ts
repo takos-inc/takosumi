@@ -849,7 +849,7 @@ export async function listWorkspaceUsagePage(
       cursor: options.cursor,
       limit: options.limit,
     })}`,
-    { signal: options.signal },
+    { signal: options.signal, identifyReadTransportFailure: !!options.cursor },
   );
   return {
     usageEvents: body.usageEvents ?? [],
@@ -3936,7 +3936,10 @@ export async function listIncomingOwnershipTransfers(
 export async function listPersonalUsagePage(workspaceId?: string, options: { readonly cursor?: string; readonly limit?: number; readonly signal?: AbortSignal } = {}): Promise<UsageEventsPage> {
   // Kept as a positional compatibility argument for existing views only.
   void workspaceId;
-  const body = await controlFetch<UsageEventsPage>(`${BASE}/usage${query({ cursor: options.cursor, limit: options.limit })}`, { signal: options.signal });
+  const body = await controlFetch<UsageEventsPage>(
+    `${BASE}/usage${query({ cursor: options.cursor, limit: options.limit })}`,
+    { signal: options.signal, identifyReadTransportFailure: !!options.cursor },
+  );
   return {
     usageEvents: body.usageEvents ?? [],
     ...(body.nextCursor ? { nextCursor: body.nextCursor } : {}),
