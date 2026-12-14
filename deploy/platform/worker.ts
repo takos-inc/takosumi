@@ -1910,7 +1910,11 @@ async function platformExtensionSessionAppPartition(
       // same shared-auth control dispatch the dashboard uses, which
       // authenticates the shared RP identity and applies the per-app view.
       headers.delete("authorization");
-      response = await handlePlatformSharedAuthControlRequest(capsuleRequest(headers), env);
+      response = await handlePlatformSharedAuthControlRequest(capsuleRequest(headers), env, {
+        // Partition lookup is authorization context for an independently
+        // billed extension target, not a Takosumi management read.
+        appPartitionAuthorizationOnly: true,
+      });
     } else {
       response = await accountsWorker.fetch(capsuleRequest(headers), env, options.context);
     }
@@ -2181,12 +2185,17 @@ export async function handlePlatformSharedAuthControlRequest(
     readonly resolveOperations?: () => Promise<ControlPlaneOperations>;
     readonly runStreamTiming?: RunStreamTiming;
     readonly initialDashboardSession?: true;
+    /** Internal exact Capsule view for extension partition authorization only. */
+    readonly appPartitionAuthorizationOnly?: true;
     readonly issueFederatedAssertion?: (
       claims: Record<string, unknown>,
     ) => Promise<string>;
     readonly federatedLoginFetch?: typeof fetch;
   } = {},
 ): Promise<Response | undefined> {
+  if (env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION !== undefined &&
+    (env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION !== "1" ||
+      env.TAKOSUMI_SHARED_AUTH_PROFILE !== "shared-account")) return sharedAuthUnavailableResponse();
   if (!sharedAuthConfigured(env)) return undefined;
   const url = new URL(request.url);
   // Preserve the original RP authentication headers before the control route
@@ -2197,6 +2206,35 @@ export async function handlePlatformSharedAuthControlRequest(
     if (value !== null) runtimeAuthHeaders.set(name, value);
   }
   const hostedBinding = env.HOSTED;
+  const officialManagement = env.TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION === "1";
+  const managementAuthorizationMethod = hostedBinding && typeof hostedBinding === "object"
+    ? Reflect.get(hostedBinding, "readNextManagementAuthorization") : undefined;
+  const machineManagementAuthorizationMethod = hostedBinding && typeof hostedBinding === "object"
+    ? Reflect.get(hostedBinding, "readNextMachineManagementAuthorization") : undefined;
+  let verifiedSessionSubject: string | undefined;
+  const officialManagementAuthorization = officialManagement
+    ? async (session: ControlSession, workspaceId: string): Promise<boolean> => {
+        if (!workspaceId || session.requireCurrentMembership !== true) return false;
+        try {
+          if (session.reauthorizeBearer && await session.reauthorizeBearer() !== "current") return false;
+          let allowed: unknown;
+          if (session.credential === "session" && session.workspaceId === undefined &&
+            session.appIds === undefined && verifiedSessionSubject === session.subject &&
+            typeof managementAuthorizationMethod === "function") {
+            allowed = await Reflect.apply(managementAuthorizationMethod, hostedBinding, [
+              new Request(request.url, { method: request.method, headers: runtimeAuthHeaders, signal: request.signal }),
+              { authKind: "session", subject: session.subject }, workspaceId,
+            ]);
+          } else if (session.credential === "personal-access-token" &&
+            typeof machineManagementAuthorizationMethod === "function") {
+            // Local Accounts PAT validation and current Workspace membership
+            // have already run. No credential or browser-selected payer crosses RPC.
+            allowed = await Reflect.apply(machineManagementAuthorizationMethod, hostedBinding, [session.subject, workspaceId]);
+          }
+          return allowed === true && (!session.reauthorizeBearer || await session.reauthorizeBearer() === "current");
+        } catch { return false; }
+      }
+    : undefined;
   const runtimeAuthorizationMethod = hostedBinding && typeof hostedBinding === "object"
     ? Reflect.get(hostedBinding, "readNextRuntimeAuthorization")
     : undefined;
@@ -2215,6 +2253,8 @@ export async function handlePlatformSharedAuthControlRequest(
     : undefined;
   const resource = controlInventoryResourceKey(url.pathname);
   if (!resource || !CONTROL_DISPATCH_RESOURCE_KEYS.includes(resource)) return undefined;
+  const appPartitionAuthorizationOnly = dependencies.appPartitionAuthorizationOnly === true &&
+    request.method === "GET" && /^\/api\/v1\/capsules\/[^/]+$/u.test(url.pathname);
   const initialDashboardSession = dependencies.initialDashboardSession &&
     request.method === "GET" && url.pathname === "/api/v1/dashboard/bootstrap" &&
     url.search === "?includeWorkspaces=false";
@@ -2232,6 +2272,7 @@ export async function handlePlatformSharedAuthControlRequest(
     const oauthCallback = connectionOAuthCallbackHelperId(url.pathname, request.method);
     const controlOptions = () => ({
       ...platformLegacyWorkspaceSunsetOption(env),
+      ...(officialManagementAuthorization && !appPartitionAuthorizationOnly ? { officialManagementAuthorization } : {}),
       ...(resolveTakoformV1ApprovedAllowance ? { resolveTakoformV1ApprovedAllowance } : {}),
       ...(parseAppOwnershipMutationsFrozen(env.TAKOSUMI_APP_OWNERSHIP_MUTATIONS) ? { appOwnershipMutationsFrozen: true } : {}),
       trustedNativeClients: trustedNativeClientsFromEnv(env.TAKOSUMI_ACCOUNTS_TRUSTED_NATIVE_CLIENTS),
@@ -2279,11 +2320,37 @@ export async function handlePlatformSharedAuthControlRequest(
       }
       // Keep the attempt cookie for the provider redirect. The Accounts callback
       // checks its own proof and uses the same store as the session-authenticated start.
+      const callbackStore = dependencies.store ?? platformAccountsStore(env);
+      let officialConnectionOAuthAuthorization: ((subject: string, workspaceId: string) => Promise<boolean>) | undefined;
+      if (officialManagement) {
+        const identity = await authenticateSharedAuthRequest(request, env);
+        if (identity?.kind === "unavailable") return sharedAuthUnavailableResponse();
+        if (identity?.kind !== "authenticated") return Response.json({ error: "unauthenticated" }, {
+          status: 401, headers: { "cache-control": "no-store" },
+        });
+        const account = await callbackStore.findAccount(identity.accountId as TakosumiSubject);
+        if (!account || account.disabledAt !== undefined) return Response.json({ error: "account_suspended" }, {
+          status: 403, headers: { "cache-control": "no-store" },
+        });
+        verifiedSessionSubject = identity.accountId;
+        officialConnectionOAuthAuthorization = async (subject, workspaceId) => {
+          if (subject !== identity.accountId || !officialManagementAuthorization) return false;
+          const session: ControlSession = {
+            subject, credential: "session", requireCurrentMembership: true, requiredAccess: "write",
+            reauthorizeBearer: async () => {
+              const current = await authenticateSharedAuthRequest(request, env);
+              return current?.kind === "authenticated" && current.accountId === subject ? "current" : "denied";
+            },
+          };
+          return await officialManagementAuthorization(session, workspaceId);
+        };
+      }
       return await handleControlRoute({
         request,
         url,
-        store: dependencies.store ?? platformAccountsStore(env),
+        store: callbackStore,
         resolveOperations,
+        ...(officialConnectionOAuthAuthorization ? { officialConnectionOAuthAuthorization } : {}),
       }) ?? Response.json({ error: "not found" }, {
         status: 404, headers: { "cache-control": "no-store" },
       });
@@ -2314,6 +2381,7 @@ export async function handlePlatformSharedAuthControlRequest(
         status: 401, headers: { "cache-control": "no-store" },
       });
     }
+    verifiedSessionSubject = identity.accountId;
     const csrfFailure = platformExtensionSessionCsrfFailure(request, env, {
       authenticated: true, authKind: "session", sharedAccount: true,
     });

@@ -186,6 +186,8 @@ export interface ControlDispatchContext {
   readonly url: URL;
   readonly operations: ControlPlaneOperations;
   readonly store: AccountsStore;
+  /** Trusted official composition admission, never read from an HTTP field. */
+  readonly officialManagementAuthorization?: (session: ControlSession, workspaceId: string) => Promise<boolean>;
   readonly resolveTakoformV1ApprovedAllowance?: (
     request: Request,
     session: ControlSession,

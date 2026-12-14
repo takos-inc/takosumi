@@ -77,7 +77,7 @@ async function fixture() {
       addMember: async () => { throw new Error("A suspended account cannot reach the member writer"); },
       acceptTransfer: async () => { throw new Error("A suspended account cannot reach the transfer writer"); },
     },
-    workspaces: { getWorkspace: async () => ({ id: workspaceId, ownerUserId: subject }) },
+    workspaces: { getWorkspace: async (id: string) => ({ id, ownerUserId: subject }) },
     members: { getMember: async () => ({ workspaceId, accountId: subject, status: memberStatus, roles: ["owner"] }) },
     listCapsuleRunsPage: async () => ({ runs: [] }),
   } as unknown as ControlPlaneOperations;
@@ -163,6 +163,49 @@ test("shared Control checks the PAT, its scopes, app fence and current Workspace
   h.removeAppRole();
   expect((await h.control(request(runsPath)))?.status).toBe(403);
   expect(h.browserCalls()).toBe(0);
+});
+
+test("official management machine port accepts only a locally verified PAT and the current Workspace", async () => {
+  const h = await fixture();
+  const token = "synthetic-next-machine-key";
+  await h.store.savePersonalAccessToken(token, {
+    tokenId: "pat_next_machine", tokenPrefix: "fixture", subject, name: "Next machine fixture",
+    scopes: ["read", "write"], createdAt: h.now,
+  });
+  const forwarded: [string, string][] = [];
+  let funded = false;
+  const selected = { ...h.env, TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1", HOSTED: {
+    ...(h.env.HOSTED as object),
+    readNextMachineManagementAuthorization: async (account: string, workspace: string) => {
+      forwarded.push([account, workspace]);
+      return funded;
+    },
+  } } as CloudflareWorkerEnv;
+  const get = (chosen = selected) => h.control(new Request(origin + "/api/v1/workspaces/" + workspaceId, {
+    headers: bearer(token),
+  }), chosen);
+  expect((await get())?.status).toBe(403);
+  expect(forwarded).toEqual([[subject, workspaceId]]);
+  funded = true;
+  expect((await get())?.status).toBe(200);
+  const scopedToken = "synthetic-next-workspace-key";
+  await h.store.savePersonalAccessToken(scopedToken, {
+    tokenId: "pat_next_workspace", tokenPrefix: "fixture", subject, name: "Next Workspace fixture",
+    scopes: ["read"], workspaceId, createdAt: h.now,
+  });
+  expect((await h.control(new Request(origin + "/api/v1/workspaces/" + workspaceId, {
+    headers: bearer(scopedToken),
+  }), selected))?.status).toBe(200);
+  h.setMemberStatus("suspended");
+  expect((await get())?.status).toBe(403);
+  expect(forwarded).toHaveLength(3);
+  h.setMemberStatus("active");
+  expect((await get({ ...selected, HOSTED: { ...(h.env.HOSTED as object) } } as CloudflareWorkerEnv))?.status).toBe(403);
+  const wrongScope = await h.control(new Request(origin + "/api/v1/workspaces/ws_else", {
+    headers: bearer(token),
+  }), selected);
+  expect(wrongScope?.status).toBe(403);
+  expect(forwarded).toHaveLength(3);
 });
 
 test("shared PATs cannot use app management or a pending transfer while membership is suspended", async () => {

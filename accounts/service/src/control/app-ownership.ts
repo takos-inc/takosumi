@@ -143,7 +143,8 @@ function requiresSharedPatMembership(ctx: ControlDispatchContext): boolean {
 
 async function capsuleWithinBearerScope(ctx: ControlDispatchContext, capsuleId: string): Promise<boolean> {
   if (!bearerAppAllows(ctx.session, capsuleId)) return false;
-  const requireMembership = requiresSharedPatMembership(ctx);
+  const requireMembership = requiresSharedPatMembership(ctx) ||
+    (ctx.officialManagementAuthorization !== undefined && ctx.request.method === "GET");
   if (!ctx.session.workspaceId && !requireMembership) return true;
   const capsule = await ctx.operations.capsules.getCapsule(capsuleId);
   if (capsule.id !== capsuleId ||
@@ -502,6 +503,18 @@ async function changeTransfer(ctx: ControlDispatchContext, transferId: string, a
   const transfer = await port.getTransfer(transferId);
   if (!transfer) return errorJson("not_found", "Transfer was not found.", 404, ctx.request);
   if (!await capsuleWithinBearerScope(ctx, transfer.capsuleId)) return denied(ctx.request);
+  if (ctx.officialManagementAuthorization) {
+    const capsule = await ctx.operations.capsules.getCapsule(transfer.capsuleId);
+    if (capsule.id !== transfer.capsuleId || !await canAccessWorkspace({
+      operations: ctx.operations, store: ctx.store,
+      session: { ...ctx.session, requiredAccess: "read" }, workspaceId: capsule.workspaceId,
+      ...(!accept ? { capsuleId: capsule.id } : {}),
+    })) return denied(ctx.request);
+    if (ctx.session.reauthorizeBearer && await ctx.session.reauthorizeBearer() !== "current") return denied(ctx.request);
+    if (accept && !await ctx.officialManagementAuthorization(ctx.session, capsule.workspaceId)) {
+      return errorJson("management_subscription_required", "An active funded management subscription is required.", 403, ctx.request);
+    }
+  }
   if (accept) {
     if (transfer.toAccountId !== ctx.session.subject) return denied(ctx.request);
     try {

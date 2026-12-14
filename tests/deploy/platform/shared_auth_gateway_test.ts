@@ -18,6 +18,9 @@ import {
 import { D1AccountsStore } from "../../../accounts/service/src/d1-store.ts";
 import { InMemoryAccountsStore } from "../../../accounts/service/src/store.ts";
 import { canAccessWorkspace } from "../../../accounts/service/src/control/shared.ts";
+import { officialManagementFailure } from "../../../accounts/service/src/control/official-management.ts";
+import { ensureAutoConnectedTakoformPresets } from "../../../accounts/service/src/control/connections.ts";
+import type { ControlDispatchContext } from "../../../accounts/service/src/control/shared.ts";
 import type { ControlPlaneOperations } from "../../../accounts/service/src/control-operations.ts";
 import {
   TAKOSUMI_SHARED_DASHBOARD_SESSION_PATH as dashboardSessionPath,
@@ -580,6 +583,323 @@ test("shared current-membership policy denies a suspended owner and mismatched m
   expect(await canAccessWorkspace({ ...base, session: { subject: "tsub_canonical", requireCurrentMembership: true } })).toBe(false);
   status = "active";
   expect(await canAccessWorkspace({ ...base, session: { subject: "tsub_canonical", requireCurrentMembership: true } })).toBe(true);
+});
+
+test("opted-in official management requires the funded Workspace verdict independently of Runner allowance", async () => {
+  let funded: unknown = false;
+  let memberActive = true;
+  const calls: string[] = [];
+  const official = configured({
+    ...rpc,
+    readNextRuntimeAuthorization: async () => ({ hostOrigin: origin }),
+    readNextManagementAuthorization: async (forwarded: Request, session: unknown, workspaceId: string) => {
+      expect(forwarded.headers.get("authorization")).toBeNull();
+      expect(forwarded.headers.get("x-takosumi-workspace-id")).toBeNull();
+      expect(forwarded.body).toBeNull();
+      expect(session).toEqual({ authKind: "session", subject: "tsub_canonical" });
+      calls.push(workspaceId);
+      return funded;
+    },
+  } as SharedAuthRpc) as CloudflareWorkerEnv;
+  const env = { ...official, TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" } as CloudflareWorkerEnv;
+  const operations = {
+    workspaces: { getWorkspace: async (id: string) => ({ id, ownerUserId: "tsub_canonical" }) },
+    members: { getMember: async (id: string) => id === "ws_live" && memberActive
+      ? { workspaceId: id, accountId: "tsub_canonical", status: "active", roles: ["owner"] }
+      : undefined },
+    capsules: { getCapsule: async (id: string) => ({ id, workspaceId: "ws_live", status: "active" }) },
+    listCapsuleRunsPage: async () => ({ runs: [] }),
+  } as unknown as ControlPlaneOperations;
+  const deps = { store: new InMemoryAccountsStore(), resolveOperations: async () => operations };
+  const view = (path: string, selected = env) => handlePlatformSharedAuthControlRequest(request(path), selected, deps);
+  expect((await view("/api/v1/workspaces/ws_live", official))?.status).toBe(200);
+  expect((await view("/api/v1/workspaces/ws_live"))?.status).toBe(403);
+  expect((await view("/api/v1/capsules/cap_live"))?.status).toBe(403);
+  expect(calls).toEqual(["ws_live", "ws_live"]);
+  // The internal extension partition lookup reuses the app's own Control
+  // authorization without imposing Takosumi's subscription on another target.
+  memberActive = false;
+  expect((await handlePlatformSharedAuthControlRequest(request("/api/v1/capsules/cap_live"), env, {
+    ...deps, appPartitionAuthorizationOnly: true,
+  }))?.status).toBe(403);
+  memberActive = true;
+  expect(calls).toHaveLength(2);
+  expect((await handlePlatformSharedAuthControlRequest(request("/api/v1/capsules/cap_live/install-config-re-adoption-context"), env, {
+    ...deps, appPartitionAuthorizationOnly: true,
+  }))?.status).toBe(403);
+  expect(calls).toHaveLength(3);
+  expect((await view("/api/v1/workspaces/ws_wrong"))?.status).toBe(403);
+  expect(calls).toHaveLength(3);
+  expect((await view("/api/v1/dashboard/bootstrap?includeWorkspaces=false"))?.status).toBe(200);
+  expect((await view("/api/v1/workspaces/ws_live", { ...env, HOSTED: { ...rpc } } as CloudflareWorkerEnv))?.status).toBe(403);
+  funded = { active: true };
+  expect((await view("/api/v1/workspaces/ws_live"))?.status).toBe(403);
+  funded = true;
+  expect((await view("/api/v1/workspaces/ws_live"))?.status).toBe(200);
+  const install = await handlePlatformSharedAuthControlRequest(request("/api/v1/workspaces/ws_live/install-plans", {
+    method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: "{}",
+  }), env, deps);
+  expect(install?.status).toBe(400); // Passed paid admission; idempotency key is absent.
+  memberActive = false;
+  expect((await view("/api/v1/workspaces/ws_live"))?.status).toBe(403);
+  expect((await view("/api/v1/workspaces/ws_live", official))?.status).toBe(403);
+  expect((await view("/api/v1/workspaces/ws_live", { ...official, TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "typo" } as CloudflareWorkerEnv))?.status).toBe(503);
+  expect(await handlePlatformSharedAuthControlRequest(request("/api/v1/workspaces/ws_live"), {} as CloudflareWorkerEnv, deps)).toBeUndefined();
+});
+
+test("unfunded official recovery and discovery stay open while unknown management writers deny", async () => {
+  let consulted = 0;
+  const base = {
+    session: { subject: "tsub_canonical", credential: "session" as const, requireCurrentMembership: true as const },
+    operations: {} as ControlPlaneOperations,
+    store: new InMemoryAccountsStore(),
+    authorize: async () => { consulted++; return false; },
+  };
+  for (const [path, method] of [
+    ["/api/v1/dashboard/bootstrap", "GET"],
+    ["/api/v1/dashboard/notifications/acknowledge", "POST"],
+    ["/api/v1/connections/takoform-v1/login/start", "POST"],
+    ["/api/v1/connections/takoform-v1/login/poll", "POST"],
+    ["/api/v1/connections/oauth/cloudflare/start", "POST"],
+    ["/api/v1/workspaces", "GET"],
+    ["/api/v1/workspaces/ws_live/billing", "GET"],
+    ["/api/v1/workspaces/ws_live/installed-apps", "GET"],
+    ["/api/v1/workspaces/ws_live/runs", "GET"],
+    ["/api/v1/sources/src_live/snapshots", "GET"],
+    ["/api/v1/capsules/cap_live/outputs", "GET"],
+    ["/api/v1/capsules/cap_live/runs", "GET"],
+    ["/api/v1/runs/run_live/cancel", "POST"],
+    ["/api/v1/capsules/cap_live/destroy-plan", "POST"],
+    ["/api/v1/capsules/cap_live/uninstall", "POST"],
+    ["/api/v1/state-versions/sv_live/rollback-plan", "POST"],
+  ] as const) {
+    expect(await officialManagementFailure({ ...base, request: request(path, { method }) })).toBeUndefined();
+  }
+  expect(consulted).toBe(0);
+  const unknown = await officialManagementFailure({ ...base, request: request("/api/v1/new-paid-management", { method: "POST" }) });
+  expect(unknown?.status).toBe(503);
+  expect(consulted).toBe(0);
+});
+
+test("destroy and restore Run approval is a canonical recovery exception; ordinary apply stays paid", async () => {
+  let runType: "destroy_plan" | "restore" | "plan" = "destroy_plan";
+  let consulted = 0;
+  const operations = {
+    getRun: async () => ({ id: "run_live", workspaceId: "ws_live", type: runType }),
+    workspaces: { getWorkspace: async () => ({ id: "ws_live", ownerUserId: "tsub_canonical" }) },
+    members: { getMember: async () => ({ workspaceId: "ws_live", accountId: "tsub_canonical", status: "active", roles: ["owner"] }) },
+  } as unknown as ControlPlaneOperations;
+  const base = {
+    session: { subject: "tsub_canonical", credential: "session" as const, requireCurrentMembership: true as const, requiredAccess: "write" as const },
+    operations, store: new InMemoryAccountsStore(),
+    authorize: async () => { consulted++; return false; },
+  };
+  const invoke = (leaf: string) => officialManagementFailure({
+    ...base, request: request(`/api/v1/runs/run_live/${leaf}`, { method: "POST" }),
+  });
+  expect(await invoke("approve")).toBeUndefined();
+  runType = "restore";
+  expect(await invoke("approve")).toBeUndefined();
+  runType = "plan";
+  expect((await invoke("apply"))?.status).toBe(403);
+  expect(consulted).toBe(1);
+});
+
+test("official transfer decisions bind the transfer's Capsule Workspace and current actor", async () => {
+  let actor = "recipient";
+  let targetWorkspace = "ws_live";
+  let memberActive = true;
+  let funded = false;
+  let revokeAfterFirstGrant = false;
+  let accepted = 0;
+  let cancelled = 0;
+  const checked: string[] = [];
+  const env = { ...configured({
+    ...rpc,
+    authenticateSharedAuth: async () => ({ kind: "authenticated", accountId: actor }),
+    readNextManagementAuthorization: async (_request, session, workspaceId) => {
+      expect(session.subject).toBe(actor);
+      checked.push(workspaceId);
+      if (revokeAfterFirstGrant && workspaceId === "ws_live") {
+        revokeAfterFirstGrant = false;
+        funded = false;
+        return true;
+      }
+      return funded && workspaceId === "ws_live";
+    },
+  }), TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" } as CloudflareWorkerEnv;
+  const transfer = { transferId: "tx_live", capsuleId: "cap_live", fromAccountId: "sender",
+    toAccountId: "recipient", state: "pending" as const };
+  const operations = {
+    appAuthorization: {
+      getTransfer: async () => transfer,
+      listTransfers: async () => [transfer],
+      acceptTransfer: async () => { accepted++; return { transferId: "tx_live", state: "accepted" }; },
+      cancelTransfer: async () => { cancelled++; },
+    },
+    appAccess: { resolveAppAccess: async (subject: string) => subject === "sender"
+      ? { capsuleId: "cap_live", ownerAccountId: "sender", ownershipEpoch: 1, role: "owner" } : undefined },
+    capsules: {
+      getCapsule: async () => ({ id: "cap_live", workspaceId: targetWorkspace, status: "active" }),
+      getCapsulesByIds: async () => [],
+    },
+    workspaces: { getWorkspace: async (id: string) => ({ id, ownerUserId: "sender" }) },
+    members: { getMember: async (id: string, subject: string) => memberActive
+      ? { workspaceId: id, accountId: subject, status: "active", roles: [subject === "sender" ? "owner" : "member"] }
+      : undefined },
+  } as unknown as ControlPlaneOperations;
+  const deps = { store: new InMemoryAccountsStore(), resolveOperations: async () => operations };
+  const decide = (path: string, method: string) => handlePlatformSharedAuthControlRequest(request(path, {
+    method, headers: { cookie, origin },
+  }), env, deps);
+  expect((await decide("/api/v1/ownership-transfers/tx_live/accept", "POST"))?.status).toBe(403);
+  expect(accepted).toBe(0);
+  funded = true;
+  expect((await decide("/api/v1/ownership-transfers/tx_live/accept", "POST"))?.status).toBe(200);
+  expect(accepted).toBe(1);
+  revokeAfterFirstGrant = true;
+  expect((await decide("/api/v1/ownership-transfers/tx_live/accept", "POST"))?.status).toBe(403);
+  expect(accepted).toBe(1);
+  funded = true;
+  targetWorkspace = "ws_else";
+  expect((await decide("/api/v1/ownership-transfers/tx_live/accept", "POST"))?.status).toBe(403);
+  expect(checked.at(-1)).toBe("ws_else");
+  expect(accepted).toBe(1);
+  targetWorkspace = "ws_live";
+  memberActive = false;
+  const beforeRevocation = checked.length;
+  expect((await decide("/api/v1/ownership-transfers/tx_live/accept", "POST"))?.status).toBe(403);
+  expect(checked).toHaveLength(beforeRevocation);
+  const staleList = await handlePlatformSharedAuthControlRequest(request("/api/v1/ownership-transfers"), env, deps);
+  expect(await staleList?.json()).toEqual({ ownershipTransfers: [] });
+  actor = "sender";
+  memberActive = true;
+  funded = false;
+  expect((await decide("/api/v1/ownership-transfers/tx_live", "DELETE"))?.status).toBe(204);
+  expect(cancelled).toBe(1);
+  expect((await decide("/api/v1/ownership-transfers/tx_live/accept", "POST"))?.status).toBe(403);
+});
+
+test("official OAuth callback requires the original RP session and funded canonical namespace before Connection mint", async () => {
+  const store = new InMemoryAccountsStore();
+  const now = Date.now();
+  await store.saveAccount({ subject: "tsub_canonical", createdAt: now, updatedAt: now });
+  const workspace = { id: "ws_personal", type: "personal", ownerUserId: "tsub_canonical",
+    createdAt: "2026-12-14T00:00:00Z", archivedAt: undefined };
+  let funded = false;
+  let minted = 0;
+  let memberActive = true;
+  const observed: string[] = [];
+  const env = { ...configured({
+    ...rpc,
+    authenticateSharedAuth: async (incoming) => incoming.headers.get("cookie") === cookie
+      ? { kind: "authenticated", accountId: "tsub_canonical" } : { kind: "unauthenticated" },
+    readNextManagementAuthorization: async (forwarded, session, workspaceId) => {
+      expect(forwarded.body).toBeNull();
+      expect(session).toEqual({ authKind: "session", subject: "tsub_canonical" });
+      observed.push(workspaceId);
+      return funded;
+    },
+  }), TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" } as CloudflareWorkerEnv;
+  const operations = {
+    connectionOAuth: { cloudflare: { complete: async () => ({
+      subject: "tsub_canonical",
+      request: { scope: "personal", ownerAccountId: "tsub_canonical", provider: "fixture", providerSource: "fixture" },
+    }) } },
+    workspaces: { listWorkspacesByOwner: async () => [workspace], getWorkspace: async () => workspace },
+    members: { getMember: async () => memberActive
+      ? { workspaceId: workspace.id, accountId: "tsub_canonical", status: "active", roles: ["owner"] }
+      : undefined },
+    createConnection: async () => { minted++; return { connection: { id: `conn_${minted}` } }; },
+    testConnection: async () => ({ status: "verified" }),
+  } as unknown as ControlPlaneOperations;
+  const path = "/api/v1/connections/oauth/cloudflare/callback?code=synthetic&state=opaque";
+  const call = (headers: HeadersInit) => handlePlatformSharedAuthControlRequest(request(path, { headers }), env, {
+    store, resolveOperations: async () => operations,
+  });
+  expect((await call({}))?.status).toBe(401);
+  expect(minted).toBe(0);
+  const unpaid = await call({ cookie });
+  expect(unpaid?.status).toBe(303);
+  expect(unpaid?.headers.get("location")).toContain("connection_error=management_subscription_required");
+  expect(minted).toBe(0);
+  expect(observed).toEqual([workspace.id]);
+  memberActive = false;
+  funded = true;
+  expect((await call({ cookie }))?.headers.get("location")).toContain("connection_error=management_subscription_required");
+  expect(observed).toHaveLength(1);
+  memberActive = true;
+  const approved = await call({ cookie });
+  expect(approved?.status).toBe(303);
+  expect(approved?.headers.get("location")).toContain("connected=1");
+  expect(minted).toBe(1);
+});
+
+test("official Direct Login poll uses the signed state's Workspace and refuses stale membership before mint", async () => {
+  let stateWorkspace = "ws_live";
+  let memberActive = true;
+  let funded = false;
+  let minted = 0;
+  const checked: string[] = [];
+  const env = { ...configured({
+    ...rpc,
+    readNextManagementAuthorization: async (_request, _session, workspaceId) => {
+      checked.push(workspaceId);
+      return funded;
+    },
+  }), TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION: "1" } as CloudflareWorkerEnv;
+  const operations = {
+    workspaces: {
+      getWorkspace: async (id: string) => ({ id, ownerUserId: "tsub_canonical" }),
+      captureManagementAuthority: async () => ({}),
+    },
+    members: { getMember: async () => memberActive
+      ? { workspaceId: "ws_live", accountId: "tsub_canonical", status: "active", roles: ["owner"] }
+      : undefined },
+    takoformV1DirectLogin: {
+      inspectState: async () => ({ consumed: false, scope: "workspace", workspaceId: stateWorkspace, endpoint: "https://host.example.test" }),
+      poll: async () => ({ status: "approved", nonce: "nonce_fixture", request: { scope: "workspace", ownerAccountId: "tsub_canonical" } }),
+    },
+    createConnection: async () => { minted++; throw new Error("unexpected Connection mint"); },
+  } as unknown as ControlPlaneOperations;
+  const deps = { store: new InMemoryAccountsStore(), resolveOperations: async () => operations };
+  const poll = () => handlePlatformSharedAuthControlRequest(request("/api/v1/connections/takoform-v1/login/poll", {
+    method: "POST", headers: { cookie, origin, "content-type": "application/json" }, body: '{"state":"signed_fixture"}',
+  }), env, deps);
+  expect((await poll())?.status).toBe(403);
+  expect(checked).toEqual(["ws_live"]);
+  expect(minted).toBe(0);
+  stateWorkspace = "ws_else";
+  funded = true;
+  expect((await poll())?.status).toBe(403);
+  expect(checked).toHaveLength(1);
+  stateWorkspace = "ws_live";
+  memberActive = false;
+  expect((await poll())?.status).toBe(403);
+  expect(checked).toHaveLength(1);
+  expect(minted).toBe(0);
+});
+
+test("unfunded dashboard and connection discovery cannot auto-connect a third-party preset", async () => {
+  const workspace = { id: "ws_live", type: "personal", ownerUserId: "tsub_canonical", archivedAt: undefined, createdAt: "2026-12-14T00:00:00Z" };
+  let writes = 0;
+  let grants = 0;
+  const operations = {
+    workspaces: { listWorkspacesByOwner: async () => [workspace], getWorkspace: async () => workspace },
+    members: { getMember: async () => ({ workspaceId: workspace.id, accountId: workspace.ownerUserId, status: "active", roles: ["owner"] }) },
+    takoformV1DirectLogin: { autoConnectPresets: () => [{ id: "fixture" }] },
+    listCredentialRecipes: async () => { writes++; throw new Error("paid auto-connect preparation reached"); },
+  } as unknown as ControlPlaneOperations;
+  const ctx = {
+    request: request("/api/v1/dashboard/bootstrap"), url: new URL(origin + "/api/v1/dashboard/bootstrap"),
+    operations, store: new InMemoryAccountsStore(),
+    session: { subject: "tsub_canonical", credential: "session", requireCurrentMembership: true },
+    issuer: origin, issueFederatedAssertion: async () => "unused",
+    officialManagementAuthorization: async () => { grants++; return false; },
+  } as ControlDispatchContext;
+  expect(await ensureAutoConnectedTakoformPresets(ctx)).toBe(false);
+  expect(grants).toBe(1);
+  expect(writes).toBe(0);
 });
 
 test("public shared Control gate never initializes Control for invalid identity, CSRF, or issuer-header impersonation", async () => {

@@ -238,6 +238,7 @@ export async function handleConnections(
       store,
       ctx.session,
       ctx.resolveTakoformV1ApprovedAllowance,
+      ctx.officialManagementAuthorization,
     );
   }
 
@@ -1268,6 +1269,7 @@ export async function completeConnectionOAuth(
   url: URL,
   helperId: string,
   request?: Request,
+  officialConnectionOAuthAuthorization?: (subject: string, workspaceId: string) => Promise<boolean>,
 ): Promise<Response> {
   const helper = operations.connectionOAuth?.[helperId];
   if (!helper) return connectionOAuthUnavailable();
@@ -1340,6 +1342,21 @@ export async function completeConnectionOAuth(
   if (!await store.findAccount(subject as TakosumiSubject)) {
     return redirectToConnections(url, { error: "forbidden" });
   }
+  const mayMintOfficialConnection = async (selectedWorkspaceId?: string): Promise<boolean> => {
+    if (!officialConnectionOAuthAuthorization) return true;
+    try {
+      const workspace = selectedWorkspaceId
+        ? await operations.workspaces.getWorkspace(selectedWorkspaceId)
+        : await personalResourceNamespace(operations, store, { subject, requireCurrentMembership: true });
+      if (!workspace || (selectedWorkspaceId && workspace.id !== selectedWorkspaceId)) return false;
+      const local = await requireWorkspaceAccess({
+        operations, store,
+        session: { subject, credential: "session", requireCurrentMembership: true, requiredAccess: "write" },
+        workspaceId: workspace.id, workspace,
+      });
+      return local.ok && await officialConnectionOAuthAuthorization(subject, workspace.id) === true;
+    } catch { return false; }
+  };
   const stateDigest = await stableJsonDigest(state);
   const signedReconnectId = parseSignedReconnectConnectionId(createRequest.displayName);
   const existingReconnectIntent = await store.findConnectionReconnectIntent?.(stateDigest);
@@ -1380,6 +1397,9 @@ export async function completeConnectionOAuth(
         return redirectToConnections(url, { error: "oauth_failed" });
       }
       const target = checked.connection;
+      if (!await mayMintOfficialConnection(target.workspaceId)) {
+        return redirectToConnections(url, { error: "management_subscription_required" });
+      }
       const authority = target.workspaceId
         ? await operations.workspaces.captureManagementAuthority(target.workspaceId)
         : undefined;
@@ -1424,6 +1444,9 @@ export async function completeConnectionOAuth(
     } catch {
       return redirectToConnections(url, { error: "oauth_failed" });
     }
+    if (!await mayMintOfficialConnection(namespaceId)) {
+      return redirectToConnections(url, { error: "management_subscription_required" });
+    }
     let created: { readonly connection: { readonly id: string } };
     try {
       created = await operations.createConnection({
@@ -1439,6 +1462,9 @@ export async function completeConnectionOAuth(
       connectionStatus = "pending";
     }
     return redirectToConnections(url, { connected: subject, connectionId: created.connection.id, connectionStatus });
+  }
+  if (!await mayMintOfficialConnection()) {
+    return redirectToConnections(url, { error: "management_subscription_required" });
   }
   try {
     const created = await operations.createConnection({ ...createRequest, scope: "personal", ownerAccountId: subject }, undefined, subject);
@@ -1603,6 +1629,7 @@ async function pollTakoformV1DirectLogin(
   store: AccountsStore,
   session: ControlSession,
   resolveApprovedAllowance?: ControlDispatchContext["resolveTakoformV1ApprovedAllowance"],
+  officialManagementAuthorization?: ControlDispatchContext["officialManagementAuthorization"],
 ): Promise<Response> {
   if (!operations.takoformV1DirectLogin) {
     return errorJson(
@@ -1668,6 +1695,9 @@ async function pollTakoformV1DirectLogin(
     }
   }
   const isReconnectFlow = pendingReconnect !== undefined;
+  if (pendingReconnect?.workspaceId && workspaceId && pendingReconnect.workspaceId !== workspaceId) {
+    return errorJson("conflict", "The reconnect Workspace changed.", 409, request);
+  }
   if (!isReconnectFlow) {
     await operations.assertCanCreateConnection?.({
       scope: stateMeta.scope,
@@ -1692,6 +1722,18 @@ async function pollTakoformV1DirectLogin(
   if (result.status !== "approved") {
     return json(result, 200, { "cache-control": "no-store" });
   }
+  if (officialManagementAuthorization &&
+    (result.request.ownerAccountId !== session.subject ||
+      result.request.scope !== stateMeta.scope ||
+      (result.request.workspaceId !== undefined && result.request.workspaceId !== workspaceId))) {
+    return errorJson("invalid_request", "The Direct Login result changed its account or Workspace.", 400, request);
+  }
+  const paidWorkspaceId = pendingReconnect?.workspaceId ?? workspaceId;
+  const paidFailure = await officialConnectionManagementFailure({
+    request, operations, store, session, workspaceId: paidWorkspaceId,
+    authorize: officialManagementAuthorization,
+  });
+  if (paidFailure) return paidFailure;
   if (session.reauthorizeBearer && await session.reauthorizeBearer() !== "current") {
     return errorJson("app_access_denied", "Account session changed before connection creation.", 403);
   }
@@ -1795,6 +1837,14 @@ async function pollTakoformV1DirectLogin(
       );
     }
     const target = checked.connection;
+    if (officialManagementAuthorization && target.workspaceId !== paidWorkspaceId) {
+      return errorJson("conflict", "The reconnect Workspace changed.", 409, request);
+    }
+    const changedGrant = await officialConnectionManagementFailure({
+      request, operations, store, session, workspaceId: paidWorkspaceId,
+      authorize: officialManagementAuthorization,
+    });
+    if (changedGrant) return changedGrant;
     const targetAuthority = target.workspaceId
       ? (authority ?? (await operations.workspaces.captureManagementAuthority(target.workspaceId)))
       : undefined;
@@ -1836,6 +1886,11 @@ async function pollTakoformV1DirectLogin(
       { "cache-control": "no-store" },
     );
   }
+  const currentGrant = await officialConnectionManagementFailure({
+    request, operations, store, session, workspaceId: paidWorkspaceId,
+    authorize: officialManagementAuthorization,
+  });
+  if (currentGrant) return currentGrant;
   const created = await operations.createConnection(
     {
       ...result.request,
@@ -1870,6 +1925,35 @@ async function pollTakoformV1DirectLogin(
     200,
     { "cache-control": "no-store" },
   );
+}
+
+/** A Direct Login poll may return pending while unpaid; only an approved
+ * Connection mint needs current official management admission. */
+async function officialConnectionManagementFailure(input: {
+  readonly request: Request;
+  readonly operations: ControlPlaneOperations;
+  readonly store: AccountsStore;
+  readonly session: ControlSession;
+  readonly workspaceId?: string;
+  readonly authorize?: ControlDispatchContext["officialManagementAuthorization"];
+}): Promise<Response | undefined> {
+  if (!input.authorize) return undefined;
+  try {
+    const workspace = input.workspaceId
+      ? await input.operations.workspaces.getWorkspace(input.workspaceId)
+      : await personalResourceNamespace(input.operations, input.store, input.session);
+    if (!workspace || (input.workspaceId && workspace.id !== input.workspaceId)) {
+      return errorJson("management_authorization_unavailable", "Management authorization is unavailable.", 503, input.request);
+    }
+    const local = await requireWorkspaceAccess({
+      operations: input.operations, store: input.store,
+      session: { ...input.session, requiredAccess: "write" }, workspaceId: workspace.id,
+      workspace,
+    });
+    if (!local.ok) return local.response;
+    if (await input.authorize(input.session, workspace.id) === true) return undefined;
+  } catch { /* Invalid or unavailable evidence cannot mint a Connection. */ }
+  return errorJson("management_subscription_required", "An active funded management subscription is required.", 403, input.request);
 }
 
 /**
@@ -2217,6 +2301,18 @@ export async function ensureAutoConnectedTakoformPresets(
   }
   const presets = operations.takoformV1DirectLogin?.autoConnectPresets?.();
   if (!presets || presets.length === 0) return false;
+  if (ctx.officialManagementAuthorization) {
+    // These account GETs can create a Provider Connection as a convenience.
+    // Keep discovery available without doing that paid management write.
+    try {
+      const namespace = await personalResourceNamespace(operations, store, session, false);
+      if (!namespace) return false;
+      const local = await requireWorkspaceAccess({
+        operations, store, session: { ...session, requiredAccess: "write" }, workspaceId: namespace.id,
+      });
+      if (!local.ok || !await ctx.officialManagementAuthorization(session, namespace.id)) return false;
+    } catch { return false; }
+  }
   const rawTimeoutMs = options?.timeoutMs;
   const timeoutMs =
     typeof rawTimeoutMs === "number" &&

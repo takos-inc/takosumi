@@ -29,6 +29,14 @@ export type SharedAuthWorkspace =
 export interface SharedAuthRpc {
   fetchSharedAuth(request: Request): Promise<Response | null>;
   authenticateSharedAuth(request: Request): Promise<SharedAuthIdentity>;
+  /** Official-only subscription admission; exact RP session, no browser body. */
+  readNextManagementAuthorization?(
+    request: Request,
+    session: { readonly authKind: "session"; readonly subject: string },
+    workspaceId: string,
+  ): Promise<boolean>;
+  /** Official-only machine admission after local Accounts PAT and Workspace checks. */
+  readNextMachineManagementAuthorization?(account: string, workspaceId: string): Promise<boolean>;
   authenticateAppAuthorization?: CapsuleAuthorizeSessionResolver;
   resolveSharedAuthWorkspace(
     request: Request,
@@ -44,6 +52,8 @@ export interface SharedAuthLoginRateLimiter {
 
 export interface SharedAuthEnvironment {
   readonly TAKOSUMI_SHARED_AUTH_PROFILE?: string;
+  /** Explicit Hosted-only management subscription admission on Control routes. */
+  readonly TAKOSUMI_NEXT_MANAGEMENT_AUTHORIZATION?: string;
   readonly TAKOSUMI_SHARED_AUTH_ORIGIN?: string;
   readonly TAKOSUMI_HOSTED_AUTH_MAINTENANCE_ENABLED?: string;
   readonly TAKOSUMI_SHARED_AUTH_API_KEYS?: string;

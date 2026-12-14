@@ -568,6 +568,8 @@ describe("In-Place Connection Reconnect (OAuth helper + Takoform v1 Direct Login
       expiresAt: new Date(Date.now() - 60_000).toISOString(),
     });
 
+    let fundedManagement = false;
+    const managementChecks: string[] = [];
     const call = (path: string, body: unknown) => {
       const url = new URL(`${ORIGIN}${path}`);
       return handleControlRoute({
@@ -583,6 +585,10 @@ describe("In-Place Connection Reconnect (OAuth helper + Takoform v1 Direct Login
         url,
         store,
         operations: quotaOps,
+        officialManagementAuthorization: async (_session, workspaceId) => {
+          managementChecks.push(workspaceId);
+          return fundedManagement;
+        },
       });
     };
 
@@ -595,9 +601,26 @@ describe("In-Place Connection Reconnect (OAuth helper + Takoform v1 Direct Login
     const started = await startRes!.json() as { state: string; verificationUrl: string };
     expect(started.verificationUrl).toContain(`${HOST_ORIGIN}/device/verify`);
 
+    // The unaffiliated Host may complete authentication, but no official
+    // management Connection is minted while this Workspace is unfunded.
+    const blockedPoll = await call("/api/v1/connections/takoform-v1/login/poll", {
+      state: started.state,
+    });
+    expect(blockedPoll!.status).toBe(403);
+    expect(managementChecks).toHaveLength(1);
+    expect((await operations.connections.listOwnedConnections!("user_owner"))[0]?.status).toBe("expired");
+    fundedManagement = true;
+    // The external approval has already been consumed; restarting after
+    // funding produces a fresh signed login state instead of replaying it.
+    const fundedStart = await call("/api/v1/connections/takoform-v1/login/start", {
+      endpoint: HOST_ORIGIN, reconnectConnectionId: targetId,
+    });
+    expect(fundedStart!.status).toBe(200);
+    const fundedState = (await fundedStart!.json() as { state: string }).state;
+
     // Poll updates the existing connection in place.
     const pollRes = await call("/api/v1/connections/takoform-v1/login/poll", {
-      state: started.state,
+      state: fundedState,
     });
     expect(pollRes!.status).toBe(200);
     const polled = await pollRes!.json() as { status: string; reconnected?: boolean; connection: { id: string; status: string } };
@@ -614,7 +637,7 @@ describe("In-Place Connection Reconnect (OAuth helper + Takoform v1 Direct Login
     expect(allOwned[0]!.expiresAt === undefined || Date.parse(allOwned[0]!.expiresAt) > Date.now() + 20 * 24 * 60 * 60 * 1000).toBe(true);
     // Replaying the same poll state fails closed (409 conflict).
     const replayPoll = await call("/api/v1/connections/takoform-v1/login/poll", {
-      state: started.state,
+      state: fundedState,
     });
     expect(replayPoll!.status).toBe(409);
 

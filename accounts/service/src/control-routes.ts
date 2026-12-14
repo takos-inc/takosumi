@@ -80,6 +80,7 @@ import { handleAccountActivity } from "./control/app-activity.ts";
 import type { ActivityCursorSealer } from "./control/activity-cursor.ts";
 import { handleAccountUiSurfaces } from "./control/app-launcher.ts";
 import { handleRevisionPlans } from "./control/revision-plans.ts";
+import { officialManagementFailure, type OfficialManagementAuthorization } from "./control/official-management.ts";
 import { isWorkspaceMutationRoute, workspaceFrozenResponse } from "./workspace-mutations-freeze.ts";
 import {
   appendServerTiming,
@@ -230,6 +231,10 @@ interface ControlRouteContext {
   readonly request: Request;
   readonly url: URL;
   readonly store: AccountsStore;
+  /** Explicit official Hosted composition only; absent for OSS and legacy profiles. */
+  readonly officialManagementAuthorization?: OfficialManagementAuthorization;
+  /** Private RP continuation check for the one cross-site credential callback. */
+  readonly officialConnectionOAuthAuthorization?: (subject: string, workspaceId: string) => Promise<boolean>;
   /** Trusted composition resolver; never derived from the login request body. */
   readonly resolveTakoformV1ApprovedAllowance?: (
     request: Request,
@@ -662,6 +667,30 @@ async function dispatchAuthenticatedControlRouteForSession(
   if (!operations)
     return appendServerTiming(controlPlaneUnavailable(), timings);
   try {
+    let managementWorkspaceId: string | undefined;
+    if (context.officialManagementAuthorization) {
+      const failure = await officialManagementFailure({
+        request, session: context.session, operations, store: context.store,
+        authorize: async (session, workspaceId) => {
+          const allowed = await context.officialManagementAuthorization!(session, workspaceId);
+          if (allowed) managementWorkspaceId = workspaceId;
+          return allowed;
+        },
+      });
+      if (failure) return appendServerTiming(failure, timings);
+    }
+    const dispatchSession = managementWorkspaceId && context.session.reauthorizeBearer &&
+        context.officialManagementAuthorization
+      ? {
+          ...context.session,
+          reauthorizeBearer: async (): Promise<ControlCredentialRecheck> => {
+            const current = await context.session.reauthorizeBearer!();
+            if (current !== "current") return current;
+            return await context.officialManagementAuthorization!(context.session, managementWorkspaceId!)
+              ? "current" : "denied";
+          },
+        }
+      : context.session;
     const response = await measureRequestPhase(
       context.diagnostics,
       "control_dispatch",
@@ -672,6 +701,9 @@ async function dispatchAuthenticatedControlRouteForSession(
           tail,
           operations,
           store: context.store,
+          ...(context.officialManagementAuthorization
+            ? { officialManagementAuthorization: context.officialManagementAuthorization }
+            : {}),
           ...(context.resolveTakoformV1ApprovedAllowance
             ? { resolveTakoformV1ApprovedAllowance: context.resolveTakoformV1ApprovedAllowance }
             : {}),
@@ -686,7 +718,7 @@ async function dispatchAuthenticatedControlRouteForSession(
           ...(context.activityCursorSealer ? { activityCursorSealer: context.activityCursorSealer } : {}),
           ...(context.issueFederatedAssertion ? { issueFederatedAssertion: context.issueFederatedAssertion } : {}),
           ...(context.federatedLoginFetch ? { federatedLoginFetch: context.federatedLoginFetch } : {}),
-          session: context.session,
+          session: dispatchSession,
           legacyWorkspace,
         }),
       ),
@@ -739,6 +771,7 @@ export async function handleControlRoute(
         url,
         connectionOAuthHelperId,
         request,
+        context.officialConnectionOAuthAuthorization,
       );
       return appendServerTiming(response, timings);
     } catch (error) {
@@ -874,6 +907,7 @@ interface DispatchInput {
   readonly tail: string;
   readonly operations: ControlPlaneOperations;
   readonly store: AccountsStore;
+  readonly officialManagementAuthorization?: OfficialManagementAuthorization;
   readonly resolveTakoformV1ApprovedAllowance?: ControlRouteContext["resolveTakoformV1ApprovedAllowance"];
   readonly issuer?: string;
   readonly session: ControlSession;
@@ -910,6 +944,9 @@ async function dispatch(input: DispatchInput): Promise<Response> {
       url: input.url,
       operations: input.operations,
       store: input.store,
+      ...(input.officialManagementAuthorization
+        ? { officialManagementAuthorization: input.officialManagementAuthorization }
+        : {}),
       ...(input.resolveTakoformV1ApprovedAllowance
         ? { resolveTakoformV1ApprovedAllowance: input.resolveTakoformV1ApprovedAllowance }
         : {}),
