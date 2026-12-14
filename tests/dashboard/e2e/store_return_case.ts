@@ -921,7 +921,9 @@ export function registerStoreReturnCases(mode: string): void {
       await page.clock.fastForward(8_100);
       await expect.poll(() => planReads.get(attemptId)).toBe(2);
       await expect.poll(() => installedReads, { timeout: 4_000 }).toBeGreaterThan(readsBeforeCompletion);
-      await expect(firstCard.getByRole("link", { name: "Open Needle alpha app 01" })).toBeVisible();
+      await expect(firstCard.getByRole("link", { name: "Manage Needle alpha app 01" }))
+        .toHaveAttribute("href", "/apps/cap_store_return_01");
+      await expect(firstCard.getByRole("link", { name: "Open Needle alpha app 01" })).toHaveCount(0);
       expect(writes).toEqual([]);
       expect(fixture.listReads.get("alpha")).toBe(1);
     });

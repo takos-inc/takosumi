@@ -140,6 +140,8 @@ const STR = {
   openRepo: { ja: "取得元を開く", en: "Open source" },
   installed: { ja: "インストール済み", en: "Installed" },
   installedCount: { ja: "{count}件インストール済み", en: "{count} installed" },
+  choose: { ja: "選ぶ", en: "Choose" },
+  chooseAria: { ja: "選ぶ: {name}", en: "Choose {name}" },
   open: { ja: "開く", en: "Open" },
   openAria: { ja: "開く: {name}", en: "Open {name}" },
   inDevelopment: { ja: "開発中", en: "In development" },
@@ -252,6 +254,7 @@ export interface StoreBrowserProps {
   readonly installedAppsError?: boolean;
   readonly installedAppsComplete?: boolean;
   readonly onRetryInstalledApps?: () => void;
+  readonly checkingRoutes?: boolean;
   /** Authorized direct launch routes keyed by installed app capsuleId. */
   readonly openRoutes?: ReadonlyMap<string, OpenRoute>;
   /** Hosts with their own persistent detail view can skip this component's drawer. */
@@ -611,7 +614,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   const openAnchorFor = (app: InstalledAppSummary) => {
     const route = props.openRoutes?.get(app.capsuleId);
-    return route ? openRouteAnchor(route) : { href: appPageHref(app.capsuleId) };
+    return route && openRouteAnchor(route);
   };
 
   const activityLink = (listing: TcsListing, activity: VerifiedInstallActivity, prominent: boolean) => (
@@ -642,15 +645,33 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     const activity = activityFor(listing);
     if (activity) return activityLink(listing, activity, true);
     const matches = installedFor(listing);
-    if (matches.length > 0) {
-      const primary = matches.find((app) => props.openRoutes?.has(app.capsuleId)) ?? matches[0]!;
+    // A listing can be installed more than once. Let the person choose a
+    // named instance on the detail page instead of picking the first screen.
+    if (matches.length > 1) {
+      return (
+        <button
+          type="button"
+          class="tcs-btn tcs-open-btn"
+          aria-label={s("chooseAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
+          onClick={() => selectListing(listing)}
+        >
+          {s("choose", props.locale)}
+        </button>
+      );
+    }
+    const app = matches[0];
+    if (app) {
+      // Never put a management link under a pointer waiting to open an app.
+      // The title still opens the details during the launcher read.
+      if (props.checkingRoutes) return <span class="tcs-status-pill">{s("checking", props.locale)}</span>;
+      const target = openAnchorFor(app);
       return (
         <a
           class="tcs-btn tcs-open-btn"
-          {...openAnchorFor(primary)}
-          aria-label={s("openAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
+          {...(target ?? { href: appPageHref(app.capsuleId) })}
+          aria-label={s(target ? "openAria" : "manageAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
         >
-          {s("open", props.locale)}
+          {s(target ? "open" : "manage", props.locale)}
         </a>
       );
     }
@@ -699,14 +720,22 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
               <p class="tcs-installed-hint">{s("installedUnknownHint", props.locale)}</p>
             </Show>
             <For each={installed()}>{(app) => {
-              const label = () => pick(app.displayName ?? listing.name, props.locale);
+              const multiple = () => installed().length > 1;
+              const label = () => multiple() ? app.name : pick(app.displayName ?? listing.name, props.locale);
+              const target = () => openAnchorFor(app);
               return (
                 <>
-                  <a class="tcs-btn tcs-primary" {...openAnchorFor(app)} aria-label={s("openAria", props.locale).replace("{name}", label())}>
-                    {s("open", props.locale)}<Show when={installed().length > 1}> · {label()}</Show>
-                  </a>
-                  <a class="tcs-btn tcs-quiet" href={appPageHref(app.capsuleId)} aria-label={s("manageAria", props.locale).replace("{name}", label())}>
-                    {s("manage", props.locale)}
+                  <Show when={target()}>{(anchor) => (
+                    <a class="tcs-btn tcs-primary" {...anchor()} aria-label={s("openAria", props.locale).replace("{name}", label())}>
+                      {s("open", props.locale)}<Show when={multiple()}> · {label()}</Show>
+                    </a>
+                  )}</Show>
+                  <a
+                    class={target() ? "tcs-btn tcs-quiet" : "tcs-btn tcs-primary"}
+                    href={appPageHref(app.capsuleId)}
+                    aria-label={s("manageAria", props.locale).replace("{name}", label())}
+                  >
+                    {s("manage", props.locale)}<Show when={multiple()}> · {label()}</Show>
                   </a>
                 </>
               );

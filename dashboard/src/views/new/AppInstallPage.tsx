@@ -448,6 +448,14 @@ export default function AppInstallPage(props: {
         .filter((part) => part && part !== ".").join("/") || ".",
     },
   ));
+  // Use the same names as Home when they distinguish all installations.
+  // Listings often supply one shared display name; keep the distinct app
+  // names in that case, including in the accessible action labels.
+  const distinctLabels = createMemo(() => {
+    const apps = existingApps();
+    return apps.length < 2 ||
+      new Set(apps.map(app => app.displayName?.[locale()]?.trim() || app.name)).size === apps.length;
+  });
   const installedLabel = () => existingApps().length === 1
     ? t("installStore.installed")
     : t("installStore.installedCount", { count: existingApps().length });
@@ -1000,36 +1008,41 @@ export default function AppInstallPage(props: {
                   >
                     <div class="iv-existing-apps" data-testid="install-existing-apps">
                       <p class="iv-muted">{installedLabel()}</p>
-                      <div class="iv-action-row">
-                        <For each={existingApps()}>{(app) => {
-                          const multiple = () => existingApps().length > 1;
-                          const label = () => multiple() ? app.name : app.displayName?.[locale()] || title();
-                          const route = () => openRoutes().get(app.capsuleId);
-                          const connectHref = () => createAppHandoffConnectHref(
-                            handoff(),
-                            appUrls().get(app.capsuleId),
-                            { capsuleId: app.capsuleId },
-                          );
-                          const anchor = () => {
-                            const resolved = route();
-                            return resolved ? openRouteAnchor(resolved) : { href: appPageHref(app.capsuleId) };
-                          };
-                          return (
-                            <>
+                      <For each={existingApps()}>{(app) => {
+                        const multiple = () => existingApps().length > 1;
+                        const label = () => distinctLabels()
+                          ? app.displayName?.[locale()]?.trim() || (multiple() ? app.name : title())
+                          : app.name;
+                        const route = () => openRoutes().get(app.capsuleId);
+                        const connectHref = () => createAppHandoffConnectHref(
+                          handoff(),
+                          appUrls().get(app.capsuleId),
+                          { capsuleId: app.capsuleId },
+                        );
+                        const anchor = () => {
+                          const resolved = route();
+                          return resolved && openRouteAnchor(resolved);
+                        };
+                        return (
+                          <div class="iv-existing-instance" role="group" aria-label={label()}>
+                            <Show when={multiple()}><p class="iv-instance-name">{label()}</p></Show>
+                            <div class="iv-action-row">
                               <Show
                                 when={connectHref()}
                                 fallback={
-                                  <Button
-                                    variant="primary"
-                                    size="lg"
-                                    href={anchor().href}
-                                    target={anchor().target}
-                                    rel={anchor().rel}
-                                    icon={route()?.kind === "web" ? <ExternalLink size={16} /> : undefined}
-                                    aria-label={`${t("installStore.open")}: ${label()}`}
-                                  >
-                                    {t("installStore.open")}<Show when={multiple()}> · {label()}</Show>
-                                  </Button>
+                                  <Show when={anchor()}>{(target) => (
+                                    <Button
+                                      variant="primary"
+                                      size="lg"
+                                      href={target().href}
+                                      target={target().target}
+                                      rel={target().rel}
+                                      icon={route()?.kind === "web" ? <ExternalLink size={16} /> : undefined}
+                                      aria-label={`${t("installStore.open")}: ${label()}`}
+                                    >
+                                      {t("installStore.open")}
+                                    </Button>
+                                  )}</Show>
                                 }
                               >
                                 {(href) => {
@@ -1043,17 +1056,17 @@ export default function AppInstallPage(props: {
                                       aria-label={`${t("installStore.connectExistingAndReturn", { product: product() })}: ${label()}`}
                                     >
                                       {t("installStore.connectExistingAndReturn", { product: product() })}
-                                      <Show when={multiple()}> · {label()}</Show>
                                     </Button>
                                   );
                                 }}
                               </Show>
                               <Button
-                                variant="secondary"
+                                variant={route() ? "secondary" : "primary"}
+                                size={route() ? "md" : "lg"}
                                 href={appPageHref(app.capsuleId)}
                                 aria-label={`${t("installStore.manageApp")}: ${label()}`}
                               >
-                                {t("installStore.manageApp")}<Show when={multiple()}> · {label()}</Show>
+                                {t("installStore.manageApp")}
                               </Button>
                               <Show when={app.updateAvailable}>
                                 <Button
@@ -1061,13 +1074,13 @@ export default function AppInstallPage(props: {
                                   href={appPageHref(app.capsuleId, "version")}
                                   aria-label={`${t("app.version.update")}: ${label()}`}
                                 >
-                                  {t("app.version.update")}<Show when={multiple()}> · {label()}</Show>
+                                  {t("app.version.update")}
                                 </Button>
                               </Show>
-                            </>
-                          );
-                        }}</For>
-                      </div>
+                            </div>
+                          </div>
+                        );
+                      }}</For>
                     </div>
                     <div class="iv-install-another">
                       <Button

@@ -546,6 +546,20 @@
   border-radius: var(--tg-r-full);
   font-weight: 650;
 }
+.iv-existing-instance { margin-top: var(--tg-s-4); min-width: 0; }
+.iv-existing-instance + .iv-existing-instance {
+  padding-top: var(--tg-s-4);
+  border-top: 1px solid var(--tg-line);
+}
+.iv-instance-name { margin: 0 0 var(--tg-s-2); font-weight: 650; overflow-wrap: anywhere; }
+.iv-existing-instance .iv-action-row { margin-top: 0; }
+.iv-existing-instance .iv-action-row .tg-btn {
+  min-height: max(44px, 2.5em);
+  padding-block: 0.35em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
 .iv-existing-apps .iv-action-row > .tg-btn-secondary {
   border-radius: var(--tg-r-full);
 }

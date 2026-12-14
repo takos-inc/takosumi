@@ -166,7 +166,8 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       expect(await page.evaluate((key) => localStorage.getItem(key), receiptKey)).toBeNull();
       projected = true;
       await page.reload();
-      await expect(card.getByRole("link", { name: "開く: 共有オフィス" })).toBeVisible();
+      await expect(card.getByRole("link", { name: "管理: 共有オフィス" })).toHaveAttribute("href", "/apps/cap_repository_office");
+      await expect(card.getByRole("link", { name: /^開く/ })).toHaveCount(0);
       await expect(card.getByRole("button", { name: "状況を見る: 共有オフィス" })).toHaveCount(0);
       expect(f.mutations).toEqual([]);
     });
@@ -232,9 +233,14 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
 
     test("a confirmed matching app keeps Open while one list-level notice covers incomplete inventory", async ({ page }) => {
       const f = await fixture(page, [app("cap_repository_office", "office-personal")], false);
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home",
+        route => route.fulfill({ json: { projection: "home", apps: [{
+          capsuleId: "cap_repository_office", name: "office-personal", role: "owner", state: "installed",
+          screens: [{ interfaceId: "if_office_web", url: "https://office.example.test/" }],
+        }] } }));
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
-      await expect(card.getByRole("link", { name: "開く: 共有オフィス" })).toBeVisible();
+      await expect(card.getByRole("link", { name: "開く: 共有オフィス" })).toHaveAttribute("href", "https://office.example.test/");
       const inventoryNotice = page.getByTestId("store-installed-inventory-status");
       await expect(inventoryNotice).toContainText("一部のアプリのインストール状況を確認できません");
       await expect(inventoryNotice.getByRole("button", { name: "再試行", exact: true })).toBeVisible();
@@ -353,6 +359,124 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       }
     });
 
+    test("a delayed launcher check cannot redirect a management click to an external screen", async ({ page }) => {
+      const id = "cap_repository_office";
+      const f = await fixture(page, [app(id, "office-personal")]);
+      const release = Promise.withResolvers<void>();
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home", async route => {
+        await release.promise;
+        return route.fulfill({ json: { projection: "home", apps: [{
+          capsuleId: id, role: "owner", state: "installed",
+          screens: [{ interfaceId: "if_office_web", url: "https://office.example.test/" }],
+        }] } });
+      });
+      try {
+        await page.goto("/new");
+        const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+        await expect(card.getByText("確認中…", { exact: true })).toBeVisible();
+        await expect(card.getByRole("link")).toHaveCount(0);
+        await expect(card.getByRole("button", { name: "共有オフィス", exact: true })).toBeEnabled();
+        release.resolve();
+        const open = card.getByRole("link", { name: "開く: 共有オフィス" });
+        await expect(open).toHaveAttribute("href", "https://office.example.test/");
+        await expect(open).toHaveAttribute("target", "_blank");
+        expect(f.mutations).toEqual([]);
+        expect(f.errors).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+    });
+
+    test("an inventory retry retires a launch link when the last installed app stops", async ({ page }) => {
+      const id = "cap_repository_office";
+      const f = await fixture(page, [app(id, "office-personal")]);
+      let inventoryReads = 0;
+      let launcherReads = 0;
+      await page.route(isInstalledProjection, route => {
+        const stopped = ++inventoryReads > 1;
+        return route.fulfill({ json: {
+          projection: INSTALLED_APP_PROJECTION, complete: stopped,
+          installedApps: [{
+            capsuleId: id, name: "office-personal", state: stopped ? "stopped" : "installed",
+            installedFrom: { url: repository, path: modulePath },
+          }],
+        } });
+      });
+      await page.route(url => url.pathname === "/api/v1/apps" && !isInstalledProjection(url), route => {
+        launcherReads++;
+        return route.fulfill({ json: { projection: "home", apps: [{
+          capsuleId: id, role: "owner", state: "installed",
+          screens: [{ interfaceId: "if_office_web", url: "https://office.example.test/" }],
+        }] } });
+      });
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      const open = card.getByRole("link", { name: "開く: 共有オフィス" });
+      await expect(open).toHaveAttribute("href", "https://office.example.test/");
+      await page.getByTestId("store-installed-inventory-status").getByRole("button", { name: "再試行" }).click();
+      await expect(card.getByRole("link", { name: "管理: 共有オフィス" })).toHaveAttribute("href", "/apps/" + id);
+      await expect(open).toHaveCount(0);
+      expect(inventoryReads).toBe(2);
+      expect(launcherReads).toBe(1);
+      expect(f.mutations).toEqual([]);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("an updating app has only management even if the launcher has an old screen", async ({ page }) => {
+      const id = "cap_repository_office";
+      const f = await fixture(page, [app(id, "office-personal")]);
+      await page.route(url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home",
+        route => route.fulfill({ json: { projection: "home", apps: [{
+          capsuleId: id, role: "owner", state: "updating",
+          screens: [{ interfaceId: "if_old", url: "https://old.example.test/" }],
+        }] } }));
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      await expect(card.getByRole("link", { name: "管理: 共有オフィス" })).toHaveAttribute("href", "/apps/" + id);
+      await card.getByRole("button", { name: "共有オフィス", exact: true }).click();
+      const existing = page.getByTestId("install-existing-apps");
+      await expect(existing.getByRole("link")).toHaveCount(1);
+      await expect(existing.getByRole("link", { name: "アプリを管理: 共有オフィス" })).toHaveAttribute("href", "/apps/" + id);
+      expect(f.mutations).toEqual([]);
+      expect(f.errors).toEqual([]);
+    });
+
+    test("the Store asks which installation to use and keeps launch routes with their own app", async ({ page }) => {
+      const personal = {
+        ...app("cap_repository_office", "office-personal"), state: "stopped" as const,
+        displayName: { ja: "個人ノート", en: "My Notes" },
+      };
+      const team = {
+        ...app("cap_imported_state", "office-team"),
+        displayName: { ja: "会議ノート", en: "Meeting Notes" },
+      };
+      const f = await fixture(page, [personal, team]);
+      const requests: string[] = [];
+      await page.route(url => url.pathname === "/api/v1/apps" && !isInstalledProjection(url), route => {
+        const url = new URL(route.request().url());
+        requests.push(url.search);
+        return route.fulfill({ json: { projection: "home", apps: [{
+          capsuleId: team.capsuleId, role: "owner", state: "installed",
+          screens: [{ interfaceId: "if_team", url: "https://team.example.test/" }],
+        }], nextCursor: "unrelated" } });
+      });
+      await page.setViewportSize({ width: 320, height: 680 });
+      await page.goto("/new");
+      const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
+      await card.getByRole("button", { name: "選ぶ: 共有オフィス" }).click();
+      const existing = page.getByTestId("install-existing-apps");
+      const first = existing.getByRole("group", { name: personal.displayName.ja });
+      await expect(first.getByRole("link")).toHaveCount(1);
+      await expect(first.getByRole("link")).toHaveAttribute("href", "/apps/" + personal.capsuleId);
+      const second = existing.getByRole("group", { name: team.displayName.ja });
+      await expect(second.getByRole("link", { name: "開く: 会議ノート" })).toHaveAttribute("href", "https://team.example.test/");
+      await expect(second.getByRole("link", { name: "アプリを管理: 会議ノート" })).toHaveAttribute("href", "/apps/" + team.capsuleId);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+      expect(requests).toEqual(["?projection=home"]);
+      expect(f.mutations).toEqual([]);
+      expect(f.errors).toEqual([]);
+    });
+
     test("Store shares Home screens, crosses an empty page and stops at the installed app", async ({ page }) => {
       const id = "cap_repository_office";
       const f = await fixture(page, [app(id, "office-personal")]);
@@ -402,7 +526,7 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
       await expect.poll(() => requests).toEqual(["?projection=home", "?cursor=second&projection=home"]);
-      await expect(card.locator("a.tcs-open-btn")).toHaveAttribute("href", "/apps/" + id);
+      await expect(card.getByRole("link", { name: "管理: 共有オフィス" })).toHaveAttribute("href", "/apps/" + id);
       await card.getByRole("heading").getByRole("button").click();
       await expect(page.getByTestId("install-existing-apps")).toBeVisible();
       await expect(page.locator('a[href^="https://mismatched.example.test/"]')).toHaveCount(0);
@@ -693,6 +817,8 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
       await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
       const installed = page.getByTestId("install-existing-apps");
       await expect(installed.getByText("インストール済み", { exact: true })).toBeVisible();
+      await expect(installed.getByRole("link")).toHaveCount(1);
+      await expect(installed.getByRole("link", { name: /^開く/ })).toHaveCount(0);
       expect(h.reads).not.toContain("/api/v1/capsules/cap_repository_office");
       expect(h.reads.some((path) => path.startsWith("/api/v1/capsule-configs/"))).toBe(false);
       await expect(page.getByRole("button", { name: "もう1つインストール", exact: true })).toBeEnabled();
@@ -716,18 +842,23 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
     });
 
     test("shows two distinct installed apps and excludes a different module", async ({ page }) => {
-      const h = await fixture(page, [app("cap_repository_office", "office-personal"), app("cap_imported_state", "office-team")],
-        true, { updateAvailableFor: "cap_imported_state" });
+      const h = await fixture(page, [
+        { ...app("cap_repository_office", "office-personal"), displayName: listing.name },
+        { ...app("cap_imported_state", "office-team"), displayName: listing.name },
+      ], true, { updateAvailableFor: "cap_imported_state" });
       await page.goto("/new");
       const card = page.locator('[data-tcs-listing-id="example/installed-app"]');
       await expect(card.getByRole("heading", { name: "共有オフィス" })).toBeVisible();
       await capture(page, "store-installed-two");
-      await card.getByRole("heading", { name: "共有オフィス" }).getByRole("button").click();
+      await expect(card.getByRole("link")).toHaveCount(0);
+      await card.getByRole("button", { name: "選ぶ: 共有オフィス" }).click();
       const existing = page.getByTestId("install-existing-apps");
       await expect(existing.getByText("2件インストール済み", { exact: true })).toBeVisible();
-      await expect(existing.getByRole("link", { name: "開く: office-personal", exact: true })).toHaveAttribute("href", "/apps/cap_repository_office");
+      await expect(existing.getByRole("group", { name: "office-personal", exact: true })).toBeVisible();
+      await expect(existing.getByRole("link", { name: "開く: office-personal", exact: true })).toHaveCount(0);
       await expect(existing.getByRole("link", { name: "アプリを管理: office-personal", exact: true })).toHaveAttribute("href", "/apps/cap_repository_office");
-      await expect(existing.getByRole("link", { name: "開く: office-team", exact: true })).toHaveAttribute("href", "/apps/cap_imported_state");
+      await expect(existing.getByRole("group", { name: "office-team", exact: true })).toBeVisible();
+      await expect(existing.getByRole("link", { name: "開く: office-team", exact: true })).toHaveCount(0);
       await expect(existing.getByRole("link", { name: "アプリを管理: office-team", exact: true })).toHaveAttribute("href", "/apps/cap_imported_state");
       const update = existing.getByRole("link", { name: "更新: office-team", exact: true });
       await expect(update).toHaveAttribute("href", "/apps/cap_imported_state#version");

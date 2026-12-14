@@ -134,7 +134,7 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("localListings");
     // Catalog cards show direct pill actions only when the current inventory
     // confirms installation status; incomplete inventory keeps unknown cards
-    // on the detail route and preserves Open for confirmed matches.
+    // on the detail route. Open requires an actual launch route.
     expect(storeBrowserSource).toContain('"tcs-btn tcs-primary tcs-install"');
     expect(storeBrowserSource).not.toContain('ja: "入手"');
     expect(storeBrowserSource).not.toContain('ja: "詳細を見る"');

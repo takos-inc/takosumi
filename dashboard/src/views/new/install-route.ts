@@ -9,7 +9,7 @@ import {
   onMount,
 } from "solid-js";
 import { type Location, useLocation } from "@solidjs/router";
-import type { GitInstallPlanResponse } from "takosumi-contract";
+import type { GitInstallPlanResponse, InstalledAppSummary } from "takosumi-contract";
 import { matchingActivityVisit, useTabBrowse, type ActivityVisit } from "../../lib/tab-browse.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { type AccessibleApp, listAccessibleApps, listHomeAppsPage, listInstalledApps } from "../../lib/control-api.ts";
@@ -98,6 +98,7 @@ export interface StoreDirectInstallHandoff {
 
 const NON_LAUNCHABLE_STATES = new Set([
   "installing",
+  "updating",
   "needs_attention",
   "uninstalling",
   "uninstall_scheduled",
@@ -105,7 +106,7 @@ const NON_LAUNCHABLE_STATES = new Set([
   "stopped",
 ]);
 
-type InstalledTargets = readonly { readonly capsuleId: string }[];
+type InstalledTargets = readonly Pick<InstalledAppSummary, "capsuleId" | "state">[];
 
 /** Screens come from the same authorized launcher response as Home. Stop at
  * the last requested app, even if the account has many more pages. A server
@@ -123,7 +124,8 @@ async function readInstalledTargets(
     const page = await listHomeAppsPage(cursor, signal);
     if (signal.aborted || !isCurrent() || !page) return undefined;
     if (page.projection !== "home") {
-      return index === 0 ? listAccessibleApps(signal) : undefined;
+      if (index !== 0) return undefined;
+      return (await listAccessibleApps(signal))?.filter(row => remaining.has(row.capsuleId));
     }
     for (const row of page.apps) {
       if (remaining.delete(row.capsuleId)) found.push(row);
@@ -141,13 +143,16 @@ export function useInstalledAppTargets(
   principalId: () => string,
   accountId: () => string,
 ): {
+  readonly checkingRoutes: () => boolean;
   readonly openRoutes: () => ReadonlyMap<string, OpenRoute>;
   readonly appUrls: () => ReadonlyMap<string, string>;
 } {
   // Retire the reader when the selection clears as well as on unmount. A
   // request for an earlier account must never follow cursors in a new one.
   const source = createMemo(() => {
-    const rows = targets();
+    // A stopped or changing installation can still have an old screen.
+    // Don't request launch targets for it, or restore it via a legacy list.
+    const rows = targets()?.filter(row => !NON_LAUNCHABLE_STATES.has(row.state));
     if (!rows?.length) return false;
     const controller = new AbortController();
     onCleanup(() => controller.abort());
@@ -165,15 +170,18 @@ export function useInstalledAppTargets(
       const sessionIsCurrent = currentSessionCheck();
       const isCurrent = () => sessionIsCurrent() && workspaceId === currentWorkspaceId();
       const apps = await readInstalledTargets(rows, signal, isCurrent).catch(() => undefined);
-      return !signal.aborted && isCurrent() ? apps : undefined;
+      return apps && !signal.aborted && isCurrent() ? { apps, signal } : undefined;
     },
   );
   const resolved = createMemo(() => {
     const routes = new Map<string, OpenRoute>();
     const urls = new Map<string, string>();
-    const apps = readyOrUndefined(accessibleApps);
-    if (!apps) return { routes, urls };
-    for (const app of apps) {
+    // Disabling a Solid resource retains its last value. Only the current
+    // selection may supply launch links or handoff URLs, even after a retry.
+    const selection = source();
+    const result = readyOrUndefined(accessibleApps);
+    if (!selection || result?.signal !== selection.signal) return { routes, urls };
+    for (const app of result.apps) {
       if (NON_LAUNCHABLE_STATES.has(app.state)) continue;
       const first = openableScreens(app.screens ?? [])[0];
       if (!first) continue;
@@ -183,6 +191,7 @@ export function useInstalledAppTargets(
     return { routes, urls };
   });
   return {
+    checkingRoutes: () => !!source() && accessibleApps.loading,
     openRoutes: () => resolved().routes,
     appUrls: () => resolved().urls,
   };

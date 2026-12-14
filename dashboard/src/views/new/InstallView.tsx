@@ -214,7 +214,7 @@ function StorePage(props: {
       void refreshInstalledApps();
     }
   }, { defer: true }));
-  const { openRoutes } = useInstalledAppTargets(
+  const { checkingRoutes, openRoutes } = useInstalledAppTargets(
     () => readyOrUndefined(installedApps)?.installedApps,
     () => props.principalId,
     () => props.accountId,
@@ -292,6 +292,7 @@ function StorePage(props: {
           installedAppsError={installedApps.error !== undefined}
           installedAppsComplete={installedApps.state === "ready" && installedApps()?.complete === true}
           onRetryInstalledApps={() => void refreshInstalledApps()}
+          checkingRoutes={checkingRoutes()}
           openRoutes={openRoutes()}
           onConfigure={installFromStore}
           onOpenActivity={openActivity}
