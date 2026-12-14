@@ -4,7 +4,9 @@ import type { ControlMergeAdmission, ControlIdentityAuthorityReader } from "../.
 import { InMemoryInterfaceBindingStore, InMemoryInterfaceStore } from "../../../../core/domains/interfaces/stores.ts";
 import { createSqlInterfaceStores } from "../../../../core/domains/interfaces/sql_stores.ts";
 import { createD1InterfaceStores } from "../../../../core/domains/interfaces/d1_stores.ts";
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
+import { join } from "node:path";
+import { closedD1Template, rethrowAfterCleanup, withD1Cleanup } from "../../../helpers/closed_d1_template.ts";
 import { Miniflare } from "miniflare";
 import { WorkspacesService } from "../../../../core/domains/workspaces/mod.ts";
 import type { D1Database, D1PreparedStatement, D1Result } from "../../../../worker/src/bindings.ts";
@@ -20,35 +22,74 @@ import {
   type OpenTofuControlStore,
 } from "../../../../core/domains/deploy-control/store.ts";
 import { SqlOpenTofuControlStore } from "../../../../core/domains/deploy-control/store_sql.ts";
-import { CloudflareD1OpenTofuControlStore, verifyD1OpenTofuLedgerSchemaPredeployed } from "../../../../worker/src/d1_opentofu_store.ts";
+import { CloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema, verifyD1OpenTofuLedgerSchemaPredeployed } from "../../../../worker/src/d1_opentofu_store.ts";
 import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
 import {
   workerdD1Database,
   workerdD1Module,
 } from "../../../helpers/deploy-control/workerd_d1.ts";
 
-async function adapters() {
-  const postgres = await PGliteSqlClient.create();
-  const runtime = new Miniflare({
+function financialRuntime(directory?: string) {
+  return new Miniflare({
     compatibilityDate: "2026-07-17",
     modules: [workerdD1Module("workspace-financial-source-native.mjs")],
     d1Databases: { CONTROL: "workspace-financial-source-native" },
+    ...(directory ? { d1Persist: join(directory, "d1") } : {}),
   });
-  await runtime.ready;
-  const native = workerdD1Database(runtime);
-  const memory = new InMemoryOpenTofuControlStore();
-  memory.attachIdentityReconciliationPrincipalStore(new InMemoryInterfaceBindingStore(new InMemoryInterfaceStore()));
-  createSqlInterfaceStores(postgres);
-  createD1InterfaceStores(native);
-  const rows: readonly { label: string; store: OpenTofuControlStore }[] = [
-    { label: "memory", store: memory },
-    { label: "postgres", store: new SqlOpenTofuControlStore({ client: postgres }) },
-    { label: "native-d1", store: new CloudflareD1OpenTofuControlStore(native) },
-  ];
-  return { rows, native, postgres, close: async () => {
-    await runtime.dispose();
-    await postgres.close();
-  } };
+}
+
+// Only a successfully closed, empty native schema is shared. Member rows,
+// financial originals, triggers altered by a test and live bindings are not.
+const baseline = closedD1Template("financial-source", async directory => {
+  const runtime = financialRuntime(directory);
+  await withD1Cleanup(async () => {
+    await runtime.ready;
+    const db = workerdD1Database(runtime);
+    await ensureD1OpenTofuLedgerSchema(db);
+    await verifyD1OpenTofuLedgerSchemaPredeployed(db);
+  }, () => runtime.dispose());
+});
+afterAll(() => baseline.close());
+
+async function nativeFinancial(start: "empty" | "prepared" = "prepared") {
+  const seed = start === "prepared" ? await baseline.open() : undefined;
+  let runtime: Miniflare | undefined;
+  async function close() {
+    await withD1Cleanup(async () => { await runtime?.dispose(); }, async () => { await seed?.close(); });
+  }
+  try {
+    runtime = financialRuntime(seed?.directory);
+    await runtime.ready;
+    const native = workerdD1Database(runtime);
+    if (seed) {
+      const empty = await native.prepare(
+        "select (exists(select 1 from workspaces) or exists(select 1 from workspace_financial_sources) or exists(select 1 from workspace_financial_events)) as populated",
+      ).first<{ populated: number }>();
+      if (empty?.populated !== 0) throw new Error("Nonempty financial schema fixture");
+    }
+    createD1InterfaceStores(native);
+    return { native, store: new CloudflareD1OpenTofuControlStore(native), close };
+  } catch (error) { return rethrowAfterCleanup(error, close); }
+}
+
+async function adapters(start: "empty" | "prepared" = "prepared") {
+  const d1 = await nativeFinancial(start);
+  let postgres: PGliteSqlClient | undefined;
+  async function close() {
+    await withD1Cleanup(d1.close, async () => { await postgres?.close(); });
+  }
+  try {
+    postgres = await PGliteSqlClient.create();
+    const memory = new InMemoryOpenTofuControlStore();
+    memory.attachIdentityReconciliationPrincipalStore(new InMemoryInterfaceBindingStore(new InMemoryInterfaceStore()));
+    createSqlInterfaceStores(postgres);
+    const rows: readonly { label: string; store: OpenTofuControlStore }[] = [
+      { label: "memory", store: memory },
+      { label: "postgres", store: new SqlOpenTofuControlStore({ client: postgres }) },
+      { label: "native-d1", store: d1.store },
+    ];
+    return { rows, native: d1.native, postgres, close };
+  } catch (error) { return rethrowAfterCleanup(error, close); }
 }
 
 function service(store: OpenTofuControlStore, prefix: string) {
@@ -61,7 +102,8 @@ function service(store: OpenTofuControlStore, prefix: string) {
 }
 
 test("enrolled actual member mutation advances its independent financial permission source and invalidates the original snapshot", async () => {
-  const f = await adapters();
+  // Keep a full bootstrap through the application on an empty D1.
+  const f = await adapters("empty");
   try {
     for (const { label, store } of f.rows) {
       const owner = service(store, label);
@@ -171,6 +213,13 @@ function guardedOriginalD1(base:D1Database, mode:OriginalD1ResultMode="actual") 
   return {db,counts};
 }
 
+function originalColumns(row: Record<string, unknown>) {
+  return [row.registration_json, row.enrollment_json, row.identity_json, row.enrolled_at].map(value => {
+    if (typeof value !== "string") throw new Error("Unexpected stored financial original");
+    return value;
+  });
+}
+
 test("retained seq0 enrollment original is exact across memory, PGlite and native D1 after advance and closure", async () => {
   const f = await adapters();
   try {
@@ -200,11 +249,11 @@ test("retained seq0 enrollment original is exact across memory, PGlite and nativ
       if (label === "postgres") {
         const row = (await f.postgres.query("select registration_json,enrollment_json,identity_json,enrolled_at from takosumi_workspace_financial_sources where workspace_id=$1", [c.workspace.id])).rows[0]!;
         expect([first!.registrationJson, first!.enrollmentJson, first!.identityJson, first!.enrolledAt], label)
-          .toEqual([row.registration_json, row.enrollment_json, row.identity_json, row.enrolled_at]);
+          .toEqual(originalColumns(row));
       } else if (label === "native-d1") {
         const row = (await f.native.prepare("select registration_json,enrollment_json,identity_json,enrolled_at from workspace_financial_sources where workspace_id=?").bind(c.workspace.id).first<Record<string, unknown>>())!;
         expect([first!.registrationJson, first!.enrollmentJson, first!.identityJson, first!.enrolledAt], label)
-          .toEqual([row.registration_json, row.enrollment_json, row.identity_json, row.enrolled_at]);
+          .toEqual(originalColumns(row));
       }
       const exact = { ...first! };
       originals.push(exact);
@@ -239,7 +288,7 @@ test("retained seq0 enrollment original is exact across memory, PGlite and nativ
 }, 30_000);
 
 test("native D1 historical original uses exact read-only schema and rejects unknown results without bootstrap writes", async () => {
-  const f=await adapters();
+  const f=await nativeFinancial();
   const coldRuntime=new Miniflare({compatibilityDate:"2026-07-17",
     modules:[workerdD1Module("workspace-financial-original-cold.mjs")],
     d1Databases:{CONTROL:"workspace-financial-original-cold"}});
@@ -253,7 +302,7 @@ test("native D1 historical original uses exact read-only schema and rejects unkn
     await expect(coldReader.readEnrollmentOriginal(query)).rejects.toMatchObject({code:"unavailable"});
     expect(cold.counts).toEqual({mutatingPrepares:0,runs:0,batches:0,originalReads:0});
 
-    const c=await enrolled(f.rows[2]!.store,"original_read_only");
+    const c=await enrolled(f.store,"original_read_only");
     const exact={workspaceId:c.workspace.id,sourceRef:c.registration.sourceRef,incarnation:c.registration.incarnation};
     const actual=guardedOriginalD1(f.native);
     const reader=new WorkspaceFinancialSourceService(new CloudflareD1OpenTofuControlStore(actual.db),()=>{
@@ -271,7 +320,7 @@ test("native D1 historical original uses exact read-only schema and rejects unkn
       await expect(failing.readEnrollmentOriginal(query)).rejects.toMatchObject({code:"unavailable"});
       expect(guarded.counts,mode).toEqual({mutatingPrepares:0,runs:0,batches:0,originalReads:1});
     }
-  } finally {await coldRuntime.dispose();await f.close();}
+  } finally {await withD1Cleanup(() => coldRuntime.dispose(), f.close);}
 },30_000);
 
 test("original reader separates positive absence, occupied full keys and unavailable retained rows without writes", async () => {
@@ -460,8 +509,9 @@ test("actual canonical archive/management/strict-delete seams advance the source
     expect(await c.owner.financialSource.readHead(c.workspace.id),label).toMatchObject({permissionSequence:1,closed:false});
     expect(await c.owner.financialSource.captureFinancialSourceSnapshot({workspaceId:c.workspace.id,actorAccountId:"actor_original"}),label).toBeUndefined();
     await c.owner.updateWorkspaceForAccount(c.workspace.id,{archived:false},"actor_original",undefined,{requireCurrentMembership:true});
-    const authority=(await store.getWorkspaceManagement(c.workspace.id))!;
-    await store.beginWorkspaceDraining(c.workspace.id,authority);
+    const authority = await store.getWorkspaceManagement(c.workspace.id);
+    if (authority?.managementState !== "active") throw new Error("Expected active management before draining");
+    await store.beginWorkspaceDraining(c.workspace.id, { ...authority, managementState: authority.managementState });
     expect(await c.owner.financialSource.readHead(c.workspace.id),label).toMatchObject({permissionSequence:3,managementState:"draining"});
     expect((await store.getWorkspaceManagement(c.workspace.id))?.managementEpoch,label).toBe(2);
     const deletion=await enrolled(store,`strictdelete_${label}`,"deletion_actor");
@@ -595,8 +645,8 @@ test("memory receipt custody uses injective source-event/receiver tuples for leg
 
 for(const variant of["partial-source","partial-event","collation","wrong-name"]as const){
   test(`native D1 source global uniqueness qualification rejects ${variant}`,async()=>{
-    const f=await adapters();try{
-      const store=f.rows.find(row=>row.label==="native-d1")!.store,c=await enrolled(store,`idx_${variant}`);
+    const f=await nativeFinancial();try{
+      const c=await enrolled(f.store,`idx_${variant}`);
       const event=variant==="partial-event",table=event?"workspace_financial_events":"workspace_financial_sources",
         name=event?"workspace_financial_events_workspace_sequence_unique":"workspace_financial_sources_source_ref_unique",
         columns=event?"workspace_id,sequence":variant==="collation"?"source_ref collate nocase":"source_ref";
@@ -612,8 +662,8 @@ for(const variant of["partial-source","partial-event","collation","wrong-name"]a
 
 for(const variant of["missing","when-false"]as const){
   test(`strict exported native D1 v75 readiness rejects ${variant} financial hook`,async()=>{
-    const f=await adapters();try{
-      const store=f.rows.find(row=>row.label==="native-d1")!.store,c=await enrolled(store,`strict_${variant}`);
+    const f=await nativeFinancial();try{
+      const c=await enrolled(f.store,`strict_${variant}`);
       const original=await f.native.prepare("select sql from sqlite_master where type='trigger' and name='workspace_members_financial_source_update'").first<{sql:string}>();
       if(!original)throw new Error("Missing actual original hook");
       await f.native.prepare("drop trigger workspace_members_financial_source_update").run();

@@ -1,4 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
+import { join } from "node:path";
+import { closedD1Template, rethrowAfterCleanup, withD1Cleanup } from "../../helpers/closed_d1_template.ts";
 import { Miniflare } from "miniflare";
 import { chmod } from "node:fs/promises";
 import { CloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema, verifyD1BackupOwnerIndexesPredeployed, verifyD1OpenTofuLedgerSchemaPredeployed } from "../../../worker/src/d1_opentofu_store.ts";
@@ -26,6 +28,7 @@ const ORIGINAL = `select r.id, r.space_id, r.source_id, r.installation_id, r.env
  or case when json_valid(b.record_json) then json_extract(b.record_json, '$.createdByRunId') = r.id else 0 end) as has_record
  from runs r where r.id = ? limit 2`;
 type Native = Awaited<ReturnType<Miniflare["getD1Database"]>>;
+interface SchemaRow { version: number; name: string; checksum: string; applied_at: string }
 interface Captured { readonly sql: string; readonly params: readonly unknown[]; readonly rows: readonly Record<string, unknown>[]; readonly rowsRead: number | undefined }
 function bridge(native: Native, captures: Captured[], afterShape?: () => Promise<void>): D1Database {
   const actual = new WeakMap<D1PreparedStatement, ReturnType<Native["prepare"]>>();
@@ -40,27 +43,56 @@ function bridge(native: Native, captures: Captured[], afterShape?: () => Promise
         return result;
       },
       run: <T>() => underlying.run<T>(),
-      raw: (...args) => underlying.raw(...args),
+      raw: underlying.raw.bind(underlying),
     };
     actual.set(wrapped, underlying); return wrapped;
   };
-  return { prepare: sql => statement(sql), async batch<T>(statements) { return await native.batch<T>(statements.map(statement => actual.get(statement)!)); } };
+  return { prepare: sql => statement(sql), async batch<T>(statements: readonly D1PreparedStatement[]) { return await native.batch<T>(statements.map(statement => actual.get(statement)!)); } };
 }
-async function fixture(head = 74) {
-  const runtime = new Miniflare({ host: "127.0.0.1", port: 0, compatibilityDate: "2026-06-01", modules: [{ type: "ESModule", path: "backup-index-native.mjs", contents: "export default {fetch(){return new Response('isolated native D1/R2')}}" }], d1Databases: { DB: "backup-index-native" }, r2Buckets: ["BACKUPS"] });
+function indexRuntime(directory: string) {
+  return new Miniflare({
+    host: "127.0.0.1", port: 0, compatibilityDate: "2026-06-01",
+    modules: [{ type: "ESModule", path: "backup-index-native.mjs", contents: "export default {fetch(){return new Response('isolated native D1/R2')}}" }],
+    d1Databases: { DB: "backup-index-native" }, d1Persist: join(directory, "d1"),
+    r2Buckets: ["BACKUPS"],
+  });
+}
+
+// Copy only the closed, empty common prefix. Each case still creates its
+// own native D1/R2 runtime, applies the migrations under test and fences
+// independently. No v74 index or application rows enter the template.
+const baseline = closedD1Template("backup-owner-index", async directory => {
+  const runtime = indexRuntime(directory);
+  await withD1Cleanup(async () => {
+    const native = await runtime.getD1Database("DB");
+    await ensureD1OpenTofuLedgerSchema(bridge(native, []), { throughMigrationVersion: 71 });
+  }, () => runtime.dispose());
+});
+afterAll(() => baseline.close());
+
+async function fixture(head: 71 | 73 | 74 = 74) {
+  const seed = await baseline.open();
+  let runtime: Miniflare | undefined;
+  async function close() {
+    await withD1Cleanup(async () => { await runtime?.dispose(); }, seed.close);
+  }
   try {
+    runtime = indexRuntime(seed.directory);
     const native = await runtime.getD1Database("DB"), captures: Captured[] = [];
     const db = bridge(native, captures);
-    await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: head });
+    expect(await native.prepare("select max(version) as version from schema_migrations").first("version")).toBe(71);
+    if (head > 71) await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: head });
     const fence = await acquireControlD1MaintenanceFence(db, FIXTURE_MAINTENANCE_IDENTITY, NOW);
     await releaseControlD1MaintenanceFence(db, fence, "2026-10-14T00:01:00.000Z");
-    return { runtime, native, db, captures, fence, store: new CloudflareD1OpenTofuControlStore(db, { schemaMode: "predeployed" }), async close() { await runtime.dispose(); } };
-  } catch (error) { await runtime.dispose(); throw error; }
+    return { runtime, native, db, captures, fence, store: new CloudflareD1OpenTofuControlStore(db, { schemaMode: "predeployed" }), close };
+  } catch (error) { return rethrowAfterCleanup(error, close); }
 }
+async function rejectBatch(): Promise<never> { throw new Error("read-only fixture attempted a batch"); }
+
 async function inventory(db: Native) {
-  const objects = (await db.prepare("select type,name,tbl_name,sql from sqlite_master where name not in (?,?) order by type,name").bind(PHYSICAL, LEGACY).all<Record<string, unknown>>()).results;
+  const objects: Record<string, unknown>[] = (await db.prepare("select type,name,tbl_name,sql from sqlite_master where name not in (?,?) order by type,name").bind(PHYSICAL, LEGACY).all<Record<string, unknown>>()).results;
   const names = objects.filter(row => row.type === "table").map(row => String(row.name));
-  const protectedTables = names.filter(name => name === "_cf_METADATA");
+  const protectedTables: string[] = names.filter(name => name === "_cf_METADATA");
   const protectedReadRefusals: Record<string, string> = {};
   for (const name of protectedTables) {
     try { await db.prepare(`select * from "${name}"`).all(); }
@@ -163,17 +195,18 @@ test("native actual-union74 indexed guard preserves all38 original-affinity case
     expect(currentLedger).toHaveLength(originalLedger.length + 1);
     expect(currentLedger.at(-1)).toMatchObject({ version: 74, name: "d1_backup_owner_lookup_indexes" });
     expect(currentLedger.at(-1)!.checksum).toMatch(/^sha256:[a-f0-9]{64}$/u);
-    const bucket = await f.runtime.getR2Bucket("BACKUPS");
+    const bucket = await f.runtime.getR2Bucket("BACKUPS") as unknown as R2Bucket;
     const measurements: { name: string; originalRowsRead: number; actualRowsRead: number | undefined; conflict: unknown }[] = [];
     // A session simulator verifies routing, not replica freshness: first-primary
     // guarantees only the first query, which must be the actual authority read.
     let primarySessions = 0;
     const primaryBinding = {
+      batch: rejectBatch,
       prepare: (sql: string) => f.db.prepare(sql),
       withSession(constraint: string): D1Database {
         expect(constraint).toBe("first-primary"); primarySessions++;
         let first = true;
-        return { prepare(sql) {
+        return { batch: rejectBatch, prepare(sql) {
           if (first) { expect(sql.trimStart().startsWith("select r.id, r.space_id,")).toBe(true); first = false; }
           return f.db.prepare(sql);
         } };
@@ -190,7 +223,7 @@ test("native actual-union74 indexed guard preserves all38 original-affinity case
           async confirmStoredObject() { throw new Error("unexpected confirm"); }, async cancelStoredObject() { throw new Error("unexpected cancel"); },
         },
       };
-      const context = createBackupStoredOwnerContext(new ObjectKeyArtifactReferenceAllocator(), composition, bucket as unknown as R2Bucket, primaryBinding);
+      const context = createBackupStoredOwnerContext(new ObjectKeyArtifactReferenceAllocator(), composition, bucket, primaryBinding);
       const backupId = "backup_case_" + i;
       const ref = await context.allocator.allocate({ kind: "backup_control", workspaceId: "workspace_original", backupId });
       const insertedId = probe.exactId ? backupId : "fixture_other_backup";
@@ -212,7 +245,7 @@ test("native actual-union74 indexed guard preserves all38 original-affinity case
     }
     const captured = f.captures[0]!;
     expect(primarySessions).toBe(probes.length);
-    const plan = (await f.native.prepare("explain query plan " + captured.sql).bind(...captured.params).all<{ detail: string }>()).results.map(row => row.detail);
+    const plan: string[] = (await f.native.prepare("explain query plan " + captured.sql).bind(...captured.params).all<{ detail: string }>()).results.map((row: { detail: string }) => row.detail);
     expect(plan.filter(detail => detail.startsWith("SEARCH"))).toHaveLength(4);
     expect(plan.some(detail => detail.startsWith("SCAN"))).toBe(false);
     expect(plan.some(detail => detail.includes(LEGACY) && detail.includes("<expr>=?"))).toBe(true);
@@ -229,7 +262,7 @@ test("native actual-union74 indexed guard preserves all38 original-affinity case
 test("native74 cold/warm indexed readiness rejects exact-name wrong shape, evicts rejection and recovers read-only", async () => {
   const f = await fixture();
   try {
-    const sql = new Map((await f.native.prepare("select name,sql from sqlite_master where name in (?,?)").bind(PHYSICAL, LEGACY).all<{ name: string; sql: string }>()).results.map(row => [row.name, row.sql]));
+    const sql = new Map<string, string>((await f.native.prepare("select name,sql from sqlite_master where name in (?,?)").bind(PHYSICAL, LEGACY).all<{ name: string; sql: string }>()).results.map((row: { name: string; sql: string }) => [row.name, row.sql]));
     const variants = [
       { name: PHYSICAL, ddl: null },
       { name: LEGACY, ddl: null },
@@ -256,7 +289,7 @@ test("native74 cold/warm indexed readiness rejects exact-name wrong shape, evict
       if (variant.ddl) await f.native.prepare(`drop index ${variant.name}`).run();
       await f.native.prepare(sql.get(variant.name)!).run();
       const observed: string[] = [];
-      const readonly: D1Database = { prepare(query) { observed.push(query); if (!/^\s*(?:select|pragma)\b/iu.test(query)) throw new Error("readiness attempted mutation"); return f.db.prepare(query); } };
+      const readonly: D1Database = { batch: rejectBatch, prepare(query) { observed.push(query); if (!/^\s*(?:select|pragma)\b/iu.test(query)) throw new Error("readiness attempted mutation"); return f.db.prepare(query); } };
       await verifyD1BackupOwnerIndexesPredeployed(readonly);
       expect(observed.every(query => /^\s*(?:select|pragma)\b/iu.test(query))).toBe(true);
       await verifyD1BackupOwnerIndexesPredeployed(f.db); // rejected promise evicted
@@ -286,7 +319,7 @@ test("native indexed warm74 proof rejects a completed-maintenance future tail or
   const f = await fixture();
   try {
     await verifyD1BackupOwnerIndexesPredeployed(f.db);
-    const ledger = (await f.native.prepare("select * from schema_migrations order by version").all<{ version: number; name: string; checksum: string; applied_at: string }>()).results;
+    const ledger: SchemaRow[] = (await f.native.prepare("select * from schema_migrations order by version").all<SchemaRow>()).results;
     const indexes = (await f.native.prepare("select name,sql from sqlite_master where name in (?,?) order by name").bind(PHYSICAL, LEGACY).all()).results;
     const fence = await acquireControlD1MaintenanceFence(f.db, { sourceCommit: "c".repeat(40), manifestDigest: "sha256:" + "d".repeat(64), environment: "backup-index-native-test", databaseRole: "in_place", releasePolicy: "in_place" }, NOW);
     await f.db.batch!(await wrapControlD1MaintenanceMigrationBatch(f.db, fence, [f.db.prepare("insert into schema_migrations values(75,'unknown_future',?,?)").bind("sha256:" + "f".repeat(64), NOW)]));
@@ -351,7 +384,7 @@ test("native exact71/72/73/74/75/76 request bridge separates ordinary, billing, 
       }, async batch() { throw new Error("request attempted batch mutation"); } };
       const store = new CloudflareD1OpenTofuControlStore(readonly, { schemaMode: "predeployed" });
       expect(await store.getWorkspace(workspace.id)).toEqual(workspace);
-      const coldPage = new CloudflareD1OpenTofuControlStore({ prepare: sql => readonly.prepare(sql) }, { schemaMode: "predeployed" });
+      const coldPage = new CloudflareD1OpenTofuControlStore({ batch: rejectBatch, prepare: sql => readonly.prepare(sql) }, { schemaMode: "predeployed" });
       expect((await coldPage.listWorkspacesForAccountPage(member.accountId, { limit: 1 })).items).toEqual([workspace]);
       if (head >= 72) expect(await store.getWorkspaceBillingBinding(workspace.id)).toBeUndefined();
       else await expect(store.getWorkspaceBillingBinding(workspace.id)).rejects.toThrow();
