@@ -1,4 +1,6 @@
-# Prepaid billing in Japanese yen
+# Earlier prepaid billing in Japanese yen
+
+This guide describes earlier JPY orders and their approved terms. It does not offer the new USD service for purchase.
 
 Use this guide if your organization receives an order in **JPY** with a monthly
 base fee and usage rates. The order shows the prices that apply to you.
@@ -58,6 +60,6 @@ under the rates you approved. Restarting in the same period preserves prior
 spending and any base fee already paid. If rates have changed, review and
 approve the new quote before restarting.
 
-[Existing Free and USD terms](./pricing.md) stay separate. Your previous USD
+[Earlier plans and USD terms](./legacy-pricing.md) stay separate. Your previous USD
 orders and statements keep their original currency. Signing in does not
 convert credit, exchange balances or approve a new plan.

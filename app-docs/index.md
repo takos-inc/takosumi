@@ -4,11 +4,10 @@ The Takosumi hosted service runs OpenTofu modules from Git and connects them to
 the cloud services they need. A Workspace keeps Plans, Applies, state,
 outputs, audit and usage together. Your organization owns the billing account.
 
-**Check your organization's terms.** If your order shows a monthly base fee
-in JPY, read [Prepaid billing in Japanese yen](./prepaid.md). Hosted management
-and runtime are separate paid services that share one balance. Organizations
-on the original free-tier-only launch keep their [Free terms](./pricing.md).
-Signing in never enrolls you in a paid service.
+**The adopted new Hosted pricing is $2 per organization each month plus usage.** The new offer is not yet available for purchase or live billing. You can review
+[prices and terms](./pricing.md) before subscribing. Signing in does not
+start a subscription. If an earlier approved order specifies prepayment in JPY, see
+[Prepaid billing in Japanese yen](./prepaid.md).
 
 The dashboard and the authenticated Takosumi catalog show the current
 `available` state.
@@ -81,7 +80,7 @@ The Takosumi hosted service provides:
 
 - the hosted dashboard, Accounts, runner, state, outputs, and audit;
 - provider connections and runner-only credential materialization;
-- prepaid credit, usage, quota, and spend guards;
+- billing, usage, quotas and spending limits;
 - available hosted services and standard protocol endpoints; and
 - Interface and InterfaceBinding authorization for deployed services.
 
@@ -100,7 +99,7 @@ Takoform is still an ordinary provider rather than a hidden runner mode. The hos
 
 ## Data endpoints
 
-During the free-tier launch, `app.takosumi.com` provides the control plane (dashboard, Accounts, OpenTofu runner, state, and audit) and does not mount S3-compatible object gateway or OpenAI-compatible AI gateway endpoints. Data paths, when offered by a hosted service, are never creation APIs: the repository's provider graph always owns lifecycle, and outputs and Interfaces provide the endpoint and authorization.
+`app.takosumi.com` provides the control plane (dashboard, Accounts, OpenTofu runner, state, and audit) and does not mount S3-compatible object gateway or OpenAI-compatible AI gateway endpoints. Data paths, when offered by a hosted service, are never creation APIs: the repository's provider graph always owns lifecycle, and outputs and Interfaces provide the endpoint and authorization.
 
 - [Resources and providers](./resources.md)
 - [Data endpoints](./endpoints.md)

@@ -1,5 +1,6 @@
 import { For } from "solid-js";
 import AdringWidget from "~/components/AdringWidget";
+import Pricing from "~/components/Pricing";
 import { FEATURED_APPS, type FeaturedApp } from "~/content/apps";
 import { CAPTURES, DASHBOARD_CAPTURES } from "~/content/captures";
 
@@ -237,14 +238,13 @@ export default function Home() {
             <div class="section-heading-copy">
               <h2 id="apps-title">公開リポジトリから選ぶ</h2>
               <p>
-                公式ホスティング（app.takosumi.com）の無料枠では{" "}
-                <code>takos-inc/edge 1.0.1</code> 対応の Edge Counter（スターター）や
-                Yurucommu をすぐ試せます。セルフホストでは他の OpenTofu 定義も Git URL
-                から同じ手順で追加できます。
+                Edge Counter と Yurucommu は Takoform v1 に対応しています。公式 Hosted
+                で利用できるアプリと条件はサービス開始前に案内します。セルフホストでは、ほかの OpenTofu
+                定義も Git URL から追加できます。
               </p>
             </div>
             <a class="text-link" href="https://store.takosumi.com/">
-              ストアで無料枠対応アプリを見る <Arrow />
+              ストアでアプリを見る <Arrow />
             </a>
           </div>
 
@@ -310,6 +310,8 @@ export default function Home() {
           </div>
         </section>
 
+        <Pricing />
+
         <section id="start" class="section-block site-width" aria-labelledby="start-title">
           <div class="section-heading">
             <div class="section-heading-copy">
@@ -334,16 +336,13 @@ export default function Home() {
             </div>
 
             <div class="start-column">
-              <h3>公式ホスティング</h3>
+              <h3>公式サービス</h3>
               <p>
-                カード不要の無料枠（app.takosumi.com 無料 Run クォータ＋Takoserver 個人組織の毎月 $1.50 無料クレジット）で公開中です。有料プランは後日提供予定です。
+                提供準備中です。公式 Takosumi の管理と Takoserver の稼働で利用できるアプリや条件は、提供前に案内します。
               </p>
               <div class="start-actions">
-                <a class="button button-secondary" href="https://app.takosumi.com/">
-                  公式ホスティングを開く <Arrow />
-                </a>
-                <a class="text-link" href="https://app.takosumi.com/docs/pricing">
-                  無料枠・料金 <Arrow />
+                <a class="button button-secondary" href="#pricing">
+                  料金の考え方を見る <Arrow />
                 </a>
                 <a class="text-link" href="https://app.takosumi.com/docs/">
                   ドキュメント <Arrow />
@@ -359,29 +358,18 @@ export default function Home() {
                 <dd>
                   OSS 現行{" "}
                   <a href="https://github.com/takos-inc/takosumi/releases">v2.0.0</a>（
-                  <a href="/docs/">OSS ドキュメント</a>）／ 公式ホスティング{" "}
-                  <a href="https://app.takosumi.com/">app.takosumi.com</a>（無料枠ローンチ、
-                  <a href="https://app.takosumi.com/docs/">Hosted ドキュメント</a>）／
+                  <a href="/docs/">OSS ドキュメント</a>）／ 公式ホスティングは提供準備中 ／
                   アプリ一覧 <a href="https://store.takosumi.com/">store.takosumi.com</a>
                 </dd>
               </div>
               <div>
                 <dt>Takoform / Takoserver</dt>
                 <dd>
-                  <a href="https://takoserver.com/">Takoserver</a>（<code>takoform.com/v1</code>
-                  ・個人組織へ毎月 <code>$1.50</code> 無料クレジット、カード不要）・
+                  <a href="https://takoserver.com/">Takoserver</a>（<code>takoform.com/v1</code>）・
                   <a href="https://takoform.com/">Takoform v1 仕様</a>・
                   OpenTofu / Terraform Provider <code>takos-inc/edge</code>{" "}
                   <code>1.0.1</code>・<code>takos-inc/takoform</code>{" "}
                   <code>1.0.1</code>
-                </dd>
-              </div>
-              <div>
-                <dt>無料枠と有料プラン</dt>
-                <dd>
-                  <code>app.takosumi.com</code> は無料 Run クォータで運用しており、
-                  <code>takos-inc/edge</code> <code>1.0.1</code>・
-                  <code>takos-inc/takoform</code> <code>1.0.1</code> を使ったアプリ追加をカード不要で試せます。有料プランは後日提供予定です。
                 </dd>
               </div>
             </dl>
@@ -403,7 +391,7 @@ export default function Home() {
             <a href="https://store.takosumi.com/">
               ストア <Arrow />
             </a>
-            <a href="https://app.takosumi.com/docs/pricing">無料枠・料金</a>
+            <a href="#pricing">料金</a>
             <a href="https://takoserver.com/">
               Takoserver <Arrow />
             </a>

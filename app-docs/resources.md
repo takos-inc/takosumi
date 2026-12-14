@@ -46,7 +46,7 @@ These facts are checked independently:
 - the provider or protocol is released;
 - the hosted-service backend and capacity are configured;
 - the commercial offering is enabled; and
-- the Workspace has enough credit, quota, and permission.
+- the Workspace has permission, payment authorization and enough remaining quota.
 
 If any check fails, execution stops before a provider or billing backend call.
 
@@ -62,14 +62,14 @@ endpoint instead of guessing a hostname.
 
 ## Takoform availability
 
-Takoform owns the portable contract and OpenTofu/Terraform providers (`takos-inc/edge` `1.0.1` and `takos-inc/takoform` `1.0.1`). During the free-tier launch, `app.takosumi.com` connects to Takoserver (`takoform.com/v1`) via Direct Login. An unpublished candidate is never marked available in the catalog: availability requires an exact released contract, production adapter, and staging evidence.
+Takoform owns the portable contract and OpenTofu/Terraform providers (`takos-inc/edge` `1.0.1` and `takos-inc/takoform` `1.0.1`). `app.takosumi.com` connects to Takoserver (`takoform.com/v1`) via Direct Login. An unpublished candidate is never marked available in the catalog: availability requires an exact released contract, production adapter, and staging evidence.
 
 Unsupported compute families such as VMs are not inferred. The authenticated
 catalog, rather than a hard-coded resource list, is the current truth.
 
 ## Billing and deletion
 
-Paid operations check the quote, credit, and spend limit before execution.
+Paid operations check the quote, payment authorization and spending limit before execution.
 Usage records both the source Workspace and the paying owner. See
 [Pricing](./pricing.md).
 

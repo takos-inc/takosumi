@@ -1,131 +1,37 @@
-# Takosumi Hosted pricing
+# Takosumi Hosted and Takoserver pricing
 
-**Does your order show a monthly fee in yen?** See
-[Prepaid billing in Japanese yen](./prepaid.md) for the shared balance,
-how to start or cancel each service and how the monthly spending limit works.
-Free Run quotas and USD credits do not apply to those prepaid orders.
+The new official service has **one $2 monthly base fee per organization plus usage**. This is the adopted pricing policy for a future offer, not an active checkout or an authorization to bill. Hosted management and Takoserver runtime are still being prepared. The applicable quote, supported resources, payment method and terms must be shown and approved before service begins. Signing in, browsing apps and viewing prices do not start a subscription.
 
-## Existing Free and USD terms
-
-The rest of this page covers the original Free launch and its USD pricing
-references. A price listed here does not activate a plan or change an
-existing order.
-
-The original `app.takosumi.com` launch offered the Free tier.
-No credit card is required: you can run apps within the `app.takosumi.com` free
-Run quotas together with Takoserver's (`takoform.com/v1`) monthly `$1.50`
-personal-organization free credit.
-
-> Under the Free terms, reaching a quota stops execution by default.
-> The service never upgrades you to a paid plan automatically.
-
-## Launch availability (Free tier)
-
-| Plan | Monthly price | Included allowance / quotas | Card | Status |
-| --- | ---: | --- | --- | --- |
-| Free | `$0` | `app.takosumi.com` free Run quotas + Takoserver personal-org `$1.50/month` free credit | Not required | Available |
-| Paid plans | TBA | Expanded quotas, paid balance, and top-ups | Required (once launched) | Coming later |
-
-- Free-tier limits per account on `app.takosumi.com` are listed below. Check your current usage in the dashboard under **Account → Billing and usage** (and **Account → Profile**).
-
-| Limit | Free tier |
-| --- | ---: |
-| Concurrent Runs | `1` |
-| Rolling 24-hour Runs | `30` |
-| Rolling 30-day Runs | `200` |
-| Max duration per Run | `10 min` |
-| Installed apps | `5` |
-| Sources (repositories) | `10` |
-| Provider connections | `5` |
-
-- Takoserver (`takoform.com/v1`) grants personal organizations an expiring `$1.50/month` free credit (resetting on the 1st of each UTC month). Supported OpenTofu / Terraform providers are `takos-inc/edge` `1.0.1` and `takos-inc/takoform` `1.0.1`.
-
-## Account, Workspace and balance
-
-Sign in on `app.takosumi.com` and connect Takoserver or another Takoform v1 Host
-via Direct Login without a credit card. Matching email addresses alone never
-grant access to another Workspace. Your existing agreement determines the
-credit available to the organization.
-
-## Usage prices (planned paid tiers)
-
-For upcoming paid tiers and metered usage, Cloudflare-backed usage is planned
-at **three times** the Cloudflare usage rate in the versioned price revision
-supplied by Takoserver. A change to a public supplier price does not make the
-browser recalculate a charge.
-
-[Takoserver shared hosted pricing](https://github.com/takos-inc/takoserver/blob/main/config/shared-hosted-pricing.json)
-owns the supplied price definitions. Takosumi Hosted displays supplied price
-and plan snapshots instead of creating another price authority or commercial
-ledger. Unpriced meters and upcoming paid plans are not enabled by this page.
-
-### Container launch rates
-
-Containers will use the same rate across execution paths, based on Cloudflare
-Containers costs. These adopted additional meters are awaiting publication
-and activation of the price revision.
-
-| Meter | Billing unit | Launch rate |
-| --- | --- | ---: |
-| CPU | vCPU-second | `$0.000060` |
-| Memory | GiB-second | `$0.0000075` |
-| Egress | GB | `$0.075` |
-| Image storage | GB-month | `$0.045` |
-
-CPU and memory use the overage rates in
-[Cloudflare Containers pricing](https://developers.cloudflare.com/containers/platform/pricing/).
-Egress uses one rate across regions, at three times the `$0.025 / GB` supplier baseline (`$0.075 / GB`). Image storage uses the
-[R2 Standard storage rate](https://developers.cloudflare.com/r2/pricing/) of
-`$0.015 / GB-month`. Disk is not an added meter in this revision. Usage of
-Workers or other services serving a Container is charged by their applicable
-enabled meters.
-
-## Usage display and spending limits
-
-The usage display shows the percentage of the allowance consumed and warns
-at 80% and 95%. The default `onLimit` is `stop`, which stops consumption beyond
-the allowance or balance. It does not automatically select a paid plan or
-switch to postpaid billing.
-
-| `onLimit` | Policy |
+| Service | What it covers |
 | --- | --- |
-| `stop` | Default; stop affected consumption at the limit |
-| `prepaid` | Use purchased balance only when explicitly selected |
-| `postpaid` | Explicitly select postpaid billing after support and eligibility checks |
-| `on-demand` | Explicitly select metered usage after checking payment method and terms |
+| Takosumi Hosted | Managing installations, updates, Runner work and state. Official management is paid even when you use your own Runner or deploy the app to your own Cloudflare account. |
+| Takoserver | Running apps and storing their data. You can use it independently of official management. |
 
-Only choices enabled by the authenticated contract are shown. The current
-supplier price definition marks `postpaid` as unsupported; it is not currently
-an available choice. Reaching a limit does not automatically delete existing
-Resources. Delete them through the provider graph that created them.
+Choose either service or both. The organization pays the base fee once per billing period while either is active; adding the second service in the same period does not add another base fee. Usage is charged from the first unit and is not included in the $2. There is no ongoing free tier, free Runner quota or introductory credit for new subscriptions.
 
-## Preview and invoice contract
+## Adopted rates and items awaiting a price
 
-Before execution, Preview shows the applicable price revision, meter, rate,
-tax treatment, estimate and expiry. Apply uses the reviewed exact quote. An
-unpriced meter, inactive catalog, missing manager, or expired quote stops
-execution before the backend is called. Usage, reservations, refunds or
-credits and invoice lines are reconciled before closing the billing period.
+| Item | Rate | Scope |
+| --- | ---: | --- |
+| Organization base fee | $2 per month | Once across management and runtime. |
+| Official Runner | $0.01 per work minute | Round execution seconds up **once per work item**. Queuing, approval waits and operator-caused retries are excluded. Normal Runner traffic is included. Your own Runner is not metered by this rate. |
+| Managed state | $0.03 per GB per 30 days | Stored management data over time. App resource storage is separate. |
+| Takoserver Worker requests | $0.50 per million | Actual accepted requests, including supported non-HTTP invocations. |
+| Takoserver Worker CPU | $0.03 per million CPU ms | Measured CPU time. |
+| Other app resources | To be determined | Database, storage, queue, Container and other rates require a supported meter and a price before sale. Container outbound transfer has no adopted rate. |
 
-## Amount precision and tax
+Normal management traffic is included in the base fee; normal Runner traffic is included in its time rate. Takoserver Worker responses have no separate transfer rate in this proposal. You pay your own Cloudflare provider for apps running there; Takosumi does **not** add official runtime charges to their app traffic or CPU. Official management and official Runner charges still apply when selected.
 
-The shared ledger stores integer micro-USD (`$1 = 1,000,000 micro-USD`). For
-example, Container memory costs `7,500 micro-USD` per `1,000 GiB-second`.
-Fractional usage events are not each rounded up to a cent. The aggregated
-billed amount is rounded up to cents once at payment time. Check Checkout and
-the invoice for tax and the total payable amount.
+For example, one 61-second official Runner work item costs $0.02. Twenty five-minute items plus 1 GB of management state kept for 30 days would cost $1.03 in usage, or $3.03 with the base fee, before any Takoserver runtime charges. One million Takoserver Worker requests and three million CPU ms add $0.59. These examples do not price unapproved resources.
 
-## App addresses
+## Billing and limits
 
-Hosted apps deployed to Takoserver receive a Takoserver-managed HTTPS endpoint,
-surfaced in Run Outputs and the app's **Open** action.
-Hosted custom domains are planned after the free-tier launch. Self-hosted
-CustomDomain choices remain available.
+The adopted collection policy is to collect $10 whenever confirmed, unsettled usage reaches $10, then collect only the remaining amount at monthly renewal. The threshold is neither a surcharge nor a monthly cap. Your own Cloudflare invoice is outside this calculation. A spending limit, supported unit prices, currency, payment method, renewal and cancellation terms must appear in the quote before approval. This collection flow is not live yet.
 
-## Bring your own provider
+If the next operation would exceed an approved limit, new paid work stops. Reaching a limit does not delete data or authorize a limit increase. Ending management and runtime separately is possible; the shared base fee ends after both contracts end. Disconnecting a provider is not cancellation. Earlier usage remains governed by its original terms.
 
-An external provider connected through your own Provider Connection bills
-you directly under its own contract. The Hosted allowance and three-times
-rule are not applied again to that provider's charges. Self-hosted Takosumi
-software has no usage fee. Pay the execution environment and external
-provider costs to their respective suppliers.
+## Self-hosting and existing agreements
+
+The open-source Takosumi Core has no official usage fee when you operate it yourself. External providers bill under their own agreements. Running only self-hosted management and your own Runner does not create an official subscription.
+
+[Earlier Free and USD terms](./legacy-pricing.md) remain historical and apply only where an existing agreement says so. Approved orders, balances, currencies and past statements are not converted by this new policy. An earlier [prepaid order in Japanese yen](./prepaid.md) retains its own approved terms; it is not a way to buy this new USD offer.

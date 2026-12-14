@@ -32,12 +32,11 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
           {isPrivacy ? (
             <>
               <header class="legal-header">
-                <p class="legal-eyebrow">Takosumi (app.takosumi.com)</p>
+                <p class="legal-eyebrow">Takosumi Hosted / Takoserver</p>
                 <h1>プライバシーポリシー / Privacy Policy</h1>
                 <p class="legal-lead">
-                  本ポリシーは、Takos Inc.（以下「運営者」）が提供する公式ホスティング{" "}
-                  <code>app.takosumi.com</code> および <code>takosumi.com</code>{" "}
-                  における利用者情報の取り扱いを説明します。セルフホスト環境の情報は各環境の運営者が管理します。
+                  本ポリシーは、Takos Inc.（以下「運営者」）が提供する公式 Takosumi と Takoserver のサービスにおける
+                  利用者情報の取り扱いを説明します。セルフホスト環境の情報は各環境の運営者が管理します。
                 </p>
               </header>
 
@@ -51,7 +50,7 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
                     <strong>接続・設定情報:</strong> 利用者が登録したプロバイダ接続（暗号化保管される認証情報）、アプリ設定、実行ログ・実行履歴。
                   </li>
                   <li>
-                    <strong>無料枠ローンチ時の決済情報:</strong> 無料枠ローンチ時点ではクレジットカードや決済情報の登録は不要であり、運営者はカード番号等を収集しません。
+                    <strong>料金・請求情報:</strong> 料金や請求に伴い取り扱う情報の範囲は、サービスの提供条件とあわせて案内します。
                   </li>
                 </ul>
               </section>
@@ -60,7 +59,7 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
                 <h2>2. 利用目的</h2>
                 <ul>
                   <li>認証、セッション管理、および利用者が開始した OpenTofu 実行（Plan / Apply / Destroy / Sync）の提供。</li>
-                  <li>無料枠クォータ（同時実行数・日次/月次上限・リソース数上限）の管理および不正利用・悪用の防止。</li>
+                  <li>契約、利用状況、料金と利用上限の管理、および不正利用・悪用の防止。</li>
                   <li>障害対応、セキュリティ監査、および利用者からのお問い合わせへの回答。</li>
                 </ul>
               </section>
@@ -84,11 +83,10 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
               <section class="legal-section" lang="en">
                 <h2>English Summary</h2>
                 <p>
-                  This Privacy Policy governs the official Takosumi deployment (<code>app.takosumi.com</code> and{" "}
-                  <code>takosumi.com</code>) operated by Takos Inc. We collect authentication identity data (such as
-                  Google sign-in identity claims), encrypted provider connection settings, and run audit/quota
-                  records solely to operate the service and enforce free-tier quotas. No credit card or payment details
-                  are collected during the free-tier launch. To request account deletion or ask privacy questions, contact{" "}
+                  This Privacy Policy governs official Takosumi services operated by Takos Inc. We handle account
+                  identity, encrypted provider connection settings, and run records. The information handled for
+                  pricing and billing will be described with the applicable service terms. To request account deletion
+                  or ask privacy questions, contact{" "}
                   <a href="mailto:support@takos.jp">support@takos.jp</a>.
                 </p>
               </section>
@@ -96,21 +94,24 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
           ) : (
             <>
               <header class="legal-header">
-                <p class="legal-eyebrow">Takosumi (app.takosumi.com)</p>
+                <p class="legal-eyebrow">Takosumi Hosted / Takoserver</p>
                 <h1>利用規約 / Terms of Service</h1>
                 <p class="legal-lead">
-                  本規約は、Takos Inc.（以下「運営者」）が提供する公式ホスティング{" "}
-                  <code>app.takosumi.com</code> および <code>takosumi.com</code>{" "}
-                  の利用条件を定めるものです。OSS 本体（Takosumi Core）は AGPL-3.0 ライセンスの下で公開されています。
+                  本規約は、Takos Inc.（以下「運営者」）が提供する公式 Takosumi と Takoserver のサービスの
+                  利用条件を定めるものです。OSS 本体（Takosumi Core）は AGPL-3.0 ライセンスの下で公開されています。
                 </p>
               </header>
 
               <section class="legal-section">
-                <h2>1. 提供範囲と無料枠ローンチ</h2>
+                <h2>1. 提供範囲と料金</h2>
                 <p>
-                  <code>app.takosumi.com</code> は、カード不要の無料枠（同時実行数・日次/月次 Run 数・実行時間・リソース数の上限付き）で提供されます。
-                  アプリの実行先クラウドや外部ホスト（Takoserver 個人組織の毎月 $1.50 無料クレジットを含む）の利用条件・料金は、各プロバイダの規約に従います。
-                  上限到達時は実行が停止され、利用者の明示的な選択なく有料プランへ移行することはありません。
+                  公式 Takosumi の管理または Takoserver の稼働を利用開始する場合は有料です。登録、アプリの閲覧、見積もりの確認だけでは料金は発生しません。
+                  公式の管理と稼働は個別に契約でき、同じ組織で両方を利用する場合も月の基本料は1回です。基本料に、各サービスの実際の利用分が加わります。
+                  無料枠、無料 Runner、初回クレジットはありません。
+                  新規の価格方針は組織あたり月 $2 と従量料金です。公式 Runner は作業ごとに分単位で $0.01、管理データ保存は $0.03/GB・30日、Takoserver Worker は100万呼出あたり $0.50 と100万 CPU ms あたり $0.03 です。その他の単価は未確定です。
+                  見積もりの確認は任意です。契約・利用開始前に、契約範囲、適用単価、月間上限、通貨、決済方法および契約条件を提示し、同意を確認します。新方式は提供準備中で、現在この表示から購入や実課金はできません。
+                  既存の契約には、それぞれの契約条件が適用されます。
+                  外部クラウド事業者の料金は別途かかる場合があります。
                 </p>
               </section>
 
@@ -125,7 +126,7 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
               <section class="legal-section">
                 <h2>3. 禁止事項</h2>
                 <ul>
-                  <li>無料枠クォータや実行制限の回避、暗号資産マイニング、DDoS・スパム・マルウェア配布等の不正利用。</li>
+                  <li>利用制限の回避、暗号資産マイニング、DDoS・スパム・マルウェア配布等の不正利用。</li>
                   <li>実行コンテナや基盤に対する未許可のアクセス試行、または他の利用者の利用を妨害する行為。</li>
                   <li>法令または公序良俗に違反するコンテンツやサービスの公開。</li>
                 </ul>
@@ -137,7 +138,7 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
               <section class="legal-section">
                 <h2>4. 免責・変更・お問い合わせ</h2>
                 <p>
-                  無料枠サービスは現状有姿（AS-IS）で提供され、特定目的適合性や無停止稼働を保証しません。
+                  公式サービスは現状有姿（AS-IS）で提供され、特定目的適合性や無停止稼働を保証しません。
                   アカウント削除や本規約に関するお問い合わせは{" "}
                   <a href="mailto:support@takos.jp">support@takos.jp</a> までご連絡ください。
                 </p>
@@ -146,11 +147,19 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
               <section class="legal-section" lang="en">
                 <h2>English Summary</h2>
                 <p>
-                  <code>app.takosumi.com</code> is operated by Takos Inc. on a free-tier-only launch basis with enforced
-                  run and resource quotas and no credit card requirement. You remain responsible for the repositories
-                  you deploy and the external provider accounts (such as Takoserver or Cloudflare) you connect. Abuse,
-                  quota circumvention, unauthorized security probing, and unlawful workloads are prohibited and may
-                  result in suspension. The service is provided as-is. Contact{" "}
+                  Official Takosumi management and Takoserver runtime are paid services from activation. Registration,
+                  browsing apps, and reviewing a quote do not incur charges. Each service can be contracted separately;
+                  an organization has one monthly base fee, plus actual usage for each service. Contract scope, price,
+                  and monthly caps are shown before activation, with consent required to proceed. The adopted new-service
+                  policy is $2 per organization each month plus usage: official Runner $0.01 per work minute, managed
+                  state $0.03 per GB per 30 days, and Takoserver Worker $0.50 per million requests plus $0.03 per million
+                  CPU ms. Other rates and payment terms will be shown before service availability. The new offer is not
+                  yet available for purchase or live billing. There is no complimentary tier, free Runner allowance,
+                  or initial credit. Existing agreements remain
+                  subject to their own terms. You remain responsible for the repositories you deploy and
+                  external provider accounts you connect. Abuse, usage-limit circumvention, unauthorized security
+                  probing, and unlawful workloads are prohibited and may result in suspension. The service is provided
+                  as-is. Contact{" "}
                   <a href="mailto:support@takos.jp">support@takos.jp</a> for support or account deletion requests.
                 </p>
               </section>

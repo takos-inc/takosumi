@@ -29,6 +29,7 @@ const REQUIRED_PUBLIC_DOCS = [
   "app-docs/resources.md",
   "app-docs/endpoints.md",
   "app-docs/pricing.md",
+  "app-docs/legacy-pricing.md",
   "app-docs/prepaid.md",
   "app-docs/support.md",
   "app-docs/sla.md",
@@ -175,7 +176,7 @@ test("hosted Takosumi availability stays catalog-driven and separate from Form m
   const resources = await readText(new URL("app-docs/resources.md", ROOT));
   const endpoints = await readText(new URL("app-docs/endpoints.md", ROOT));
 
-  assert.match(index, /free-tier-only launch/);
+  assert.match(index, /not yet available for purchase or live billing/);
   assert.doesNotMatch(index, /Pre-GA/);
   assert.match(index, /Form maturity/);
   assert.match(index, /authenticated Takosumi catalog/);
@@ -183,9 +184,13 @@ test("hosted Takosumi availability stays catalog-driven and separate from Form m
   assert.doesNotMatch(index, /seven\s+Stable|eight offerings/);
   assert.doesNotMatch(index, /\|\s*(?:Stable|Preview)\s*\|/);
 
-  assert.match(pricing, /unpriced meter, inactive catalog, missing manager/);
-  assert.match(pricing, /\$0\.075/);
-  assert.doesNotMatch(pricing, /\$0\.15/);
+  assert.match(pricing, /\$2 monthly base fee per organization/);
+  assert.match(pricing, /\$0\.01 per work minute/);
+  assert.match(pricing, /\$0\.03 per GB per 30 days/);
+  assert.match(pricing, /\$0\.50 per million/);
+  assert.match(pricing, /\$0\.03 per million CPU ms/);
+  assert.match(pricing, /unsettled usage reaches \$10/);
+  assert.doesNotMatch(pricing, /\$0\.075|three times|free-tier-only/);
   assert.doesNotMatch(pricing, /app\.takos\.jp/);
   assert.match(resources, /hard-coded resource list/);
   assert.match(resources, /unpublished candidate is\s+never marked available/);
@@ -195,7 +200,7 @@ test("hosted Takosumi availability stays catalog-driven and separate from Form m
   assert.doesNotMatch(endpoints, /Resource Shape|TargetPool|NativeResource/);
 });
 
-test("hosted prepaid terms stay distinct from Free and USD pricing references", async () => {
+test("historical prepaid and Free terms stay separate from new USD pricing", async () => {
   for (const entry of ["index", "pricing"]) {
     const page = await readText(new URL(`app-docs/${entry}.md`, ROOT));
     assert.match(page, /\]\(\.\/prepaid\.md\)/);
@@ -206,6 +211,11 @@ test("hosted prepaid terms stay distinct from Free and USD pricing references", 
   assert.match(prepaid, /approve the order/i);
   assert.match(prepaid, /adding money leaves the limit unchanged/i);
   assert.doesNotMatch(prepaid, /\$1\.50|\$0\.075|free-tier-only/);
+  const legacy = await readText(new URL("app-docs/legacy-pricing.md", ROOT));
+  assert.match(legacy, /earlier offers/);
+  assert.match(legacy, /\$1\.50/);
+  assert.match(legacy, /\$0\.075/);
+  assert.match(legacy, /not a\s+price list for new subscriptions/);
 });
 
 test("Form package operations require exact Host Support facts, not retired admission authority", async () => {
@@ -750,17 +760,19 @@ test("hosted Takosumi publishes the reviewed SLA and support boundary", async ()
   }
 });
 
-test("public launch pricing stays free-tier-only and separate from OSS quota policy", async () => {
+test("public pricing presents the adopted new policy separately from OSS quota policy", async () => {
   const pricing = [
     await readText(new URL("website/src/content/pricing.ts", ROOT)),
     await readText(new URL("website/src/components/Pricing.tsx", ROOT)),
     await readText(new URL("website/src/styles/global.css", ROOT)),
   ].join("\n");
-  assert.match(pricing, /無料枠ローンチ/);
-  assert.match(pricing, /Free はカード不要/);
-  assert.match(pricing, /\$1\.50\/月分/);
-  assert.match(pricing, /有料プラン.*後日/);
-  assert.match(pricing, /上限到達時は停止が初期値/);
+  assert.match(pricing, /月 \$2 \/ 組織 \+ 従量/);
+  assert.match(pricing, /\$0\.01\/分/);
+  assert.match(pricing, /\$0\.03\/GB・30日/);
+  assert.match(pricing, /\$0\.50/);
+  assert.match(pricing, /\$10/);
+  assert.match(pricing, /提供準備中/);
+  assert.doesNotMatch(pricing, /\$1\.50|無料枠ローンチ/);
   assert.doesNotMatch(pricing, /月額固定費なし|\$0\.25/);
   assert.doesNotMatch(pricing, /Lite\s*\/\s*Plus\s*\/\s*Pro/);
   assert.doesNotMatch(pricing, /subscription \+ usage/);
