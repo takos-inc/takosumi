@@ -53,6 +53,8 @@ export interface TcsAggregateState {
   readonly locale: TcsLocale;
   readonly limitPerServer: number;
   readonly cursors: Record<string, string | null | undefined>;
+  /** Cursor of each failed read; only an explicit retry may use it. */
+  readonly failedCursors?: Readonly<Record<string, string | undefined>>;
   readonly serverPageCounts?: Readonly<Record<string, number>>;
   readonly serverSortFallbacks?: Readonly<Record<string, "updated">>;
   readonly items: readonly AggregatedTcsListing[];
@@ -75,6 +77,7 @@ export function initTcsState(
     locale: opts.locale,
     limitPerServer: opts.limitPerServer ?? DEFAULT_PAGE_LIMIT,
     cursors: {},
+    failedCursors: {},
     serverPageCounts: {},
     serverSortFallbacks: {},
     items: [],
@@ -312,13 +315,17 @@ function applyPages(
   state: TcsAggregateState,
   settled: readonly PageResult[],
   loading: boolean,
+  attemptedCursors = state.cursors,
 ): TcsAggregateState {
   const cursors = { ...state.cursors };
+  const failedCursors = { ...state.failedCursors };
   const serverPageCounts = { ...state.serverPageCounts };
   const serverSortFallbacks = { ...state.serverSortFallbacks };
   const batches: TcsListingBatch[] = [];
   for (const r of settled) {
     cursors[r.server.base] = r.nextCursor;
+    if (r.ok) delete failedCursors[r.server.base];
+    else failedCursors[r.server.base] = attemptedCursors[r.server.base] ?? undefined;
     if (state.sort === "recommended" && r.ok && r.appliedSort === "updated") {
       serverSortFallbacks[r.server.base] = "updated";
     }
@@ -354,6 +361,7 @@ function applyPages(
   return {
     ...state,
     cursors,
+    failedCursors,
     serverPageCounts,
     serverSortFallbacks,
     items: sortTcsItems(merged, state.sort, state.locale),
@@ -364,25 +372,49 @@ function applyPages(
 }
 
 /** Merge completed pages while leaving other servers free to finish. */
-export async function loadMoreTcs(
+async function readSelectedTcs(
   state: TcsAggregateState,
-  timeoutMs = PAGE_TIMEOUT_MS,
+  readState: TcsAggregateState,
+  targets: readonly TcsServer[],
+  timeoutMs: number,
   onProgress?: (partial: TcsAggregateState) => void,
 ): Promise<TcsAggregateState> {
-  const targets = state.servers.filter((s) => state.cursors[s.base] !== null);
-  if (targets.length === 0) return { ...state, done: true, loading: false };
-
   // Keep the original server order for equal-priority duplicate listings,
   // even if they arrived in a different order.
   const pages: PageResult[] = [];
   let remaining = targets.length;
   await Promise.all(targets.map(async (server, index) => {
-    const page = await readPage(state, server, timeoutMs);
+    const page = await readPage(readState, server, timeoutMs);
     pages[index] = page;
     remaining--;
     if (page.items.length > 0 && remaining > 0 && onProgress) {
-      onProgress(applyPages(state, pages.filter(Boolean), true));
+      onProgress(applyPages(state, pages.filter(Boolean), true, readState.cursors));
     }
   }));
-  return applyPages(state, pages, false);
+  return applyPages(state, pages, false, readState.cursors);
+}
+
+export function loadMoreTcs(
+  state: TcsAggregateState,
+  timeoutMs = PAGE_TIMEOUT_MS,
+  onProgress?: (partial: TcsAggregateState) => void,
+): Promise<TcsAggregateState> {
+  const targets = state.servers.filter((s) => state.cursors[s.base] !== null);
+  if (targets.length === 0) return Promise.resolve({ ...state, done: true, loading: false });
+  return readSelectedTcs(state, state, targets, timeoutMs, onProgress);
+}
+
+/** Retry only failed servers, at the cursor of their failed page. */
+export function retryFailedTcs(
+  state: TcsAggregateState,
+  timeoutMs = PAGE_TIMEOUT_MS,
+  onProgress?: (partial: TcsAggregateState) => void,
+): Promise<TcsAggregateState> {
+  const failed = new Set(state.status.filter((status) => !status.ok).map((status) => status.base));
+  const targets = state.servers.filter((server) => failed.has(server.base) &&
+    Object.hasOwn(state.failedCursors ?? {}, server.base));
+  if (targets.length === 0) return Promise.resolve(state);
+  const readState = { ...state, cursors: { ...state.cursors } };
+  for (const server of targets) readState.cursors[server.base] = state.failedCursors?.[server.base];
+  return readSelectedTcs(state, readState, targets, timeoutMs, onProgress);
 }

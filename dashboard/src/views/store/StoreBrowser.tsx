@@ -21,6 +21,7 @@ import {
   filterTcsItems,
   initTcsState,
   loadMoreTcs,
+  retryFailedTcs,
   PAGE_TIMEOUT_MS,
   sortTcsItems,
   tcsListingForStore,
@@ -43,7 +44,7 @@ import {
 } from "../../lib/tcs-servers.ts";
 import { ChevronRight, Search, SlidersHorizontal, X } from "lucide-solid";
 import { openModalDialog } from "../../lib/modal-dialog.ts";
-import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
+import { listViewport, onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import AppFace from "../../components/AppFace.tsx";
 import { appMonogramTone } from "../../lib/app-face.ts";
@@ -76,6 +77,10 @@ const STR = {
   storeFilter: { ja: "表示ストア", en: "Store" },
   allStores: { ja: "すべてのストア", en: "All stores" },
   loadMore: { ja: "さらに読み込む", en: "Load more" },
+  pageFailed: {
+    ja: "一覧の続きを読み込めませんでした。",
+    en: "Couldn’t load the next page.",
+  },
   none: { ja: "該当するアプリがありません", en: "No matching apps" },
   noneUnfetched: {
     ja: "読み込み済みの範囲には該当がありません。続きを読み込むと検索対象が増えます。",
@@ -342,14 +347,15 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     }
   };
 
-  async function loadPage(base: TcsAggregateState, returnPages = 1) {
+  async function loadPage(base: TcsAggregateState, returnPages = 1, retry = false) {
     const token = ++reqToken;
     const deadline = performance.now() + PAGE_TIMEOUT_MS;
-    let next = await loadMoreTcs(base, undefined, (partial) => {
-      if (token === reqToken) setAgg(partial);
+    const read = retry ? retryFailedTcs : loadMoreTcs;
+    let next = await read(base, undefined, (partial) => {
+      if (token === reqToken) publishPage(partial);
     });
     if (token !== reqToken) return;
-    loadedPages++;
+    if (!retry) loadedPages++;
     // Share the first page's deadline. Keep the last successful page and its
     // cursor if an extra read fails, or the user starts browsing again.
     while (returnTarget && loadedPages < returnPages && !next.done &&
@@ -366,8 +372,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       loadedPages++;
       next = more;
     }
-    setAgg(next);
+    publishPage(next);
     remember(next);
+    return true;
   }
 
   async function rebuild(reuse = false) {
@@ -412,6 +419,10 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   });
 
   let searchEl: HTMLInputElement | undefined;
+  let pageRetry: HTMLButtonElement | undefined;
+  let catalogRetry: HTMLButtonElement | undefined;
+  let moreButton: HTMLButtonElement | undefined;
+  const pageFailureId = createUniqueId();
   let optionsTriggerEl: HTMLButtonElement | undefined;
   const clearSearch = () => {
     setSearchInput("");
@@ -435,11 +446,38 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     setSort(v);
     void rebuild();
   };
-  const onLoadMore = async () => {
+  const readFromButton = async (event: MouseEvent & { currentTarget: HTMLButtonElement }, retry = false) => {
     const current = agg();
-    if (current.loading || current.done) return;
-    setAgg({ ...current, loading: true });
-    await loadPage(current);
+    if (current.loading || (!retry && current.done)) return;
+    const button = event.currentTarget;
+    const keyboard = event.detail === 0 && document.activeElement === button;
+    const previous = new Set(displayed().map(listingKey));
+    let interrupted = false;
+    const stop = onListInteraction(() => { interrupted = true; });
+    try {
+      setAgg({ ...current, loading: true });
+      if (!await loadPage(current, 1, retry)) return;
+    } finally {
+      stop();
+    }
+    if (interrupted || document.hidden) return;
+    if (keyboard && document.activeElement !== button && document.activeElement !== document.body) return;
+    const first = displayed().find(listing => !previous.has(listingKey(listing)));
+    const title = first && listingButtons.get(listingKey(first));
+    const target = [title, pageRetry, catalogRetry, moreButton].find(element => element?.isConnected);
+    if (target?.isConnected) {
+      const card = target.closest<HTMLElement>("[data-tcs-listing-id]") ?? target;
+      if (keyboard) restoreListFocus(target, undefined, card);
+      else {
+        const rect = card.getBoundingClientRect();
+        const viewport = listViewport(card);
+        // Inserting new categories above the reader must not pull them up the page.
+        const delta = Math.min(rect.bottom - viewport.bottom + 8, rect.top - viewport.top - 8);
+        if (delta > 0 && rect.top < window.innerHeight) window.scrollBy({ top: delta, behavior: "instant" });
+      }
+    } else if (keyboard && !displayed().length && searchEl?.isConnected) {
+      restoreListFocus(searchEl);
+    }
   };
   const onAddServer = (e: Event) => {
     e.preventDefault();
@@ -460,13 +498,15 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   // Store nodes are the single source of installable listings; the dashboard
   // no longer hardcodes a built-in template list.
+  // Loading and error flags do not change the records being ranked.
+  const catalogItems = createMemo(() => agg().items);
   const storeScopedItems = createMemo(() => {
     const base = activeStore();
     const items = base
-      ? agg().items
+      ? catalogItems()
         .map((listing) => tcsListingForStore(listing, base))
         .filter((listing) => listing !== undefined)
-      : agg().items;
+      : catalogItems();
     if (sort() === "recommended") {
       return rankStoreListings(items, {
         locale: props.locale,
@@ -479,13 +519,16 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   const storeChoices = createMemo(() => agg().status.map((st) => st.base));
 
+  const failedPage = createMemo(() =>
+    Object.values(agg().failedCursors ?? {}).some(cursor => typeof cursor === "string")
+  );
   const loadFailed = createMemo(() =>
     !agg().loading && agg().status.length > 0 && agg().status.every((status) => !status.ok)
   );
   // The visible notice and its persistent live region share this state.
   const partialOutage = createMemo(
     () =>
-      !agg().loading &&
+      !agg().loading && !failedPage() &&
       agg().status.some((st) => st.ok) &&
       agg().status.some((st) => !st.ok),
   );
@@ -500,6 +543,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     if (!catalogStarted()) return "";
     const state = agg();
     if (state.loading) return s("loadingAnnounce", props.locale);
+    if (failedPage()) return s("pageFailed", props.locale);
     if (loadFailed()) return s("loadFailed", props.locale);
     const count = displayed().length;
     if (count > 0) return s("resultsAnnounce", props.locale).replace("{n}", String(count));
@@ -521,6 +565,27 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const listingKey = (listing: TcsListing) =>
     JSON.stringify([listing.primaryServer, listing.id, tcsListingIdentity(listing.source)]);
   const listingButtons = new Map<string, HTMLButtonElement>();
+  // A second Store may supply the preferred copy of a repository while
+  // someone is reading its title. The new card must use the new metadata;
+  // transfer only the reading position, never focus an install action.
+  const publishPage = (page: TcsAggregateState) => {
+    const active = document.activeElement;
+    const selected = active instanceof HTMLButtonElement && active.classList.contains("tcs-card-open")
+      ? displayed().find(item => listingButtons.get(listingKey(item)) === active)
+      : undefined;
+    const card = selected && active?.closest<HTMLElement>("[data-tcs-listing-id]");
+    const top = card?.getBoundingClientRect().top;
+    setAgg(page);
+    if (!selected || active?.isConnected || document.activeElement !== document.body) return;
+    const source = tcsListingIdentity(selected.source);
+    const next = displayed().find(item => tcsListingIdentity(item.source) === source);
+    const title = next && listingButtons.get(listingKey(next));
+    if (!title?.isConnected) return;
+    const viewport = listViewport(title);
+    if (top !== undefined && top >= viewport.top && top < viewport.bottom) {
+      restoreListFocus(title, top, title.closest<HTMLElement>("[data-tcs-listing-id]") ?? title);
+    } else title.focus({ preventScroll: true });
+  };
   const rememberListing = (listing: TcsListing) => {
     if (!props.catalogCache) return;
     markStoreEntry(props.catalogCache);
@@ -886,13 +951,27 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     return [{ key: "single", namedCategory: false, items }];
   });
 
+  // Render shelves by their stable identity. A search keystroke or a
+  // second page should not remount the cards that stayed on the shelf.
+  const shelfIndex = createMemo(() => new Map(shelves().map(shelf => [
+    (shelf.namedCategory ? "category:" : "group:") + shelf.key, shelf,
+  ] as const)));
+
   const renderCardTitle = (listing: AggregatedTcsListing, level: 2 | 3) => {
+    const key = listingKey(listing);
+    let title: HTMLButtonElement;
+    onCleanup(() => {
+      if (listingButtons.get(key) === title) listingButtons.delete(key);
+    });
     const openBtn = (
       <button
         type="button"
         class="tcs-card-open"
         aria-description={s("detailsAction", props.locale)}
-        ref={(button) => listingButtons.set(listingKey(listing), button)}
+        ref={(button) => {
+          title = button;
+          listingButtons.set(key, button);
+        }}
         onClick={() => selectListing(listing)}
       >
         <span class="tcs-card-open-name">{pick(listing.name, props.locale)}</span>
@@ -1173,8 +1252,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           {s("partialOutage", props.locale)}{" "}
           <button
             type="button"
+            ref={catalogRetry}
             class="tcs-btn tcs-sm"
-            onClick={() => void rebuild()}
+            onClick={event => void readFromButton(event, true)}
           >
             {s("retry", props.locale)}
           </button>
@@ -1182,7 +1262,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       </Show>
 
       <Show
-        when={displayed().length > 0}
+        when={displayed().length > 0 || failedPage()}
         fallback={
           <Show
             when={loadFailed()}
@@ -1243,8 +1323,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
               <p class="tcs-err">{s("loadFailed", props.locale)}</p>
               <button
                 type="button"
+                ref={catalogRetry}
                 class="tcs-btn"
-                onClick={() => void rebuild()}
+                onClick={event => void readFromButton(event, true)}
               >
                 {s("retry", props.locale)}
               </button>
@@ -1333,43 +1414,53 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                 </div>
               </section>
             </Show>
-            <For each={shelves()}>
-              {(shelf) => (
-                <section
-                  class="tcs-shelf"
-                  data-testid="tcs-shelf"
-                  data-tcs-shelf-category={shelf.key}
-                >
-                  <Show when={shelf.label}>
-                    {(label) => (
-                      <h2 class="tcs-shelf-heading">{label()}</h2>
-                    )}
-                  </Show>
-                  <div class="tcs-grid">
-                    <For each={shelf.items}>
-                      {(listing) =>
-                        renderPageRow(
-                          listing,
-                          shelf.label ? 3 : 2,
-                          shelf.namedCategory,
-                        )
-                      }
-                    </For>
-                  </div>
-                </section>
-              )}
+            <For each={[...shelfIndex().keys()]}>
+              {(id) => {
+                const shelf = () => shelfIndex().get(id);
+                const { key, namedCategory } = shelf()!;
+                return (
+                  <section class="tcs-shelf" data-testid="tcs-shelf" data-tcs-shelf-category={key}>
+                    <Show when={shelf()?.label}>
+                      {(label) => <h2 class="tcs-shelf-heading">{label()}</h2>}
+                    </Show>
+                    <div class="tcs-grid">
+                      <For each={shelf()?.items}>
+                        {(listing) => renderPageRow(listing, shelf()?.label ? 3 : 2, namedCategory)}
+                      </For>
+                    </div>
+                  </section>
+                );
+              }}
             </For>
           </div>
         </Show>
       </Show>
 
+      <Show when={failedPage()}>
+        <div class="tcs-page-retry">
+          <span id={pageFailureId}>{s("pageFailed", props.locale)}</span>
+          <button
+            type="button"
+            ref={pageRetry}
+            class="tcs-btn"
+            aria-describedby={pageFailureId}
+            aria-disabled={agg().loading}
+            aria-busy={agg().loading}
+            onClick={event => void readFromButton(event, true)}
+          >
+            {s("retry", props.locale)}
+          </button>
+        </div>
+      </Show>
       <Show when={!agg().done}>
         <div class="tcs-loadmore">
           <button
             type="button"
             class="tcs-btn"
-            disabled={agg().loading}
-            onClick={onLoadMore}
+            ref={moreButton}
+            aria-busy={agg().loading}
+            aria-disabled={agg().loading}
+            onClick={event => void readFromButton(event)}
           >
             {agg().loading ? "…" : s("loadMore", props.locale)}
           </button>

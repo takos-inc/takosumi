@@ -137,6 +137,121 @@ export function registerInstalledAppsCases(mode: DashboardE2EMode) {
   test.describe("Store installed apps", () => {
     test.skip(mode !== "portable", "deterministic installed app identity fixture; not production evidence");
 
+    for (const action of ["retry", "no match yet", "keep reading"] as const) {
+      test(`the next Store page preserves the search and existing cards (${action})`, async ({ page }) => {
+        const f = await fixture(page, []);
+        await page.setViewportSize({ width: 375, height: 812 });
+        const cursors: (string | null)[] = [];
+        const pending = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const rows = Array.from({ length: 48 }, (_, i) => ({
+          ...listing,
+          id: "example/notebook-" + (i + 1),
+          name: { ja: "手帳 " + (i + 1), en: "Notebook " + (i + 1) },
+          source: { git: "https://github.com/example/notebook-" + (i + 1), path: "." },
+        }));
+        await page.route(url => url.origin === "https://store.example.test" && url.pathname === "/tcs/v2/listings", async route => {
+          const cursor = new URL(route.request().url()).searchParams.get("cursor");
+          cursors.push(cursor);
+          if (!cursor) return route.fulfill({ json: { items: rows.slice(0, 24), nextCursor: "next-batch" } });
+          if (cursors.length === 2) {
+            pending.resolve();
+            await release.promise;
+            if (action !== "keep reading") return route.fulfill({ status: 503, json: { error: "fixture_busy" } });
+          }
+          return route.fulfill({ json: { items: rows.slice(24) } });
+        });
+        try {
+          await page.goto("/new");
+          const store = page.locator(".tcs-root");
+          const search = store.getByRole("searchbox");
+          const cards = store.locator("[data-tcs-listing-id]");
+          const query = action === "no match yet" ? "手帳 33" : "手帳";
+          await expect(cards).toHaveCount(24);
+          await search.fill(query);
+          const current = store.getByRole("button", { name: "手帳 21", exact: true });
+          const kept = action === "no match yet" ? undefined : await current.elementHandle();
+          await store.getByRole("button", { name: "さらに読み込む" }).press("Enter");
+          await pending.promise;
+          if (action === "keep reading") await current.focus();
+          release.resolve();
+          if (action === "keep reading") {
+            await expect(cards).toHaveCount(48);
+            await expect(current).toBeFocused();
+            expect(cursors).toEqual([null, "next-batch"]);
+          } else {
+            const retry = store.getByRole("button", { name: "再試行", exact: true });
+            await expect(retry).toBeFocused();
+            await expect(retry).toHaveAccessibleDescription("一覧の続きを読み込めませんでした。");
+            await expect(cards).toHaveCount(action === "retry" ? 24 : 0);
+            await retry.press("Space");
+            const target = store.getByRole("button", { name: action === "retry" ? "手帳 25" : "手帳 33", exact: true });
+            await expect(target).toBeFocused();
+            await expect(target).toBeInViewport();
+            await expect(cards).toHaveCount(action === "retry" ? 48 : 1);
+            await expect(retry).toHaveCount(0);
+            expect(cursors).toEqual([null, "next-batch", "next-batch"]);
+          }
+          if (kept) expect(await kept.evaluate(node => node.isConnected)).toBe(true);
+          await expect(search).toHaveValue(query);
+          expect(f.mutations).toEqual([]);
+          expect(f.errors).toEqual([]);
+        } finally {
+          release.resolve();
+        }
+      });
+    }
+
+    test("retrying one Store keeps the focused title when a preferred copy arrives", async ({ page, baseURL }) => {
+      const origin = new URL(baseURL ?? "http://127.0.0.1:4179").origin;
+      await page.addInitScript(({ a, b }) => {
+        localStorage.setItem("tg_lang", "ja");
+        localStorage.setItem("tcs.stores", JSON.stringify([a, b]));
+      }, { a: origin + "/alpha", b: origin + "/beta" });
+      const reads: string[] = [];
+      const writes: string[] = [];
+      const requested = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      page.on("request", request => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.method());
+      });
+      await page.route(url => /^\/(alpha|beta)\/tcs\/v2\/listings$/u.test(url.pathname), async route => {
+        const url = new URL(route.request().url());
+        const server = url.pathname.split("/")[1]!;
+        const cursor = url.searchParams.get("cursor");
+        reads.push(server + ":" + (cursor ?? "first"));
+        if (server === "beta") return route.fulfill({ json: { items: [listing] } });
+        if (!cursor) return route.fulfill({ json: { items: [], nextCursor: "more" } });
+        if (reads.filter(x => x === "alpha:more").length === 1) return route.fulfill({ status: 503 });
+        requested.resolve();
+        await release.promise;
+        return route.fulfill({ json: { items: [{
+          ...listing, id: "example/current-office", name: { ja: "新版のオフィス", en: "Updated office" },
+          source: { git: repository, path: "deploy/current" }, updatedAt: "2026-12-10T00:00:00.000Z",
+        }] } });
+      });
+      try {
+        await page.goto("/new");
+        const store = page.locator(".tcs-root");
+        const old = store.getByRole("button", { name: "共有オフィス", exact: true });
+        await expect(old).toBeVisible();
+        await store.getByRole("button", { name: "さらに読み込む" }).click();
+        await store.getByRole("button", { name: "再試行", exact: true }).press("Enter");
+        await requested.promise;
+        await old.focus();
+        await page.keyboard.press("ArrowRight");
+        release.resolve();
+        const current = store.getByRole("button", { name: "新版のオフィス", exact: true });
+        await expect(current).toBeFocused();
+        await expect(old).toHaveCount(0);
+        await expect(store.locator("[data-tcs-listing-id]")).toHaveCount(1);
+        expect(reads.sort()).toEqual(["alpha:first", "alpha:more", "alpha:more", "beta:first"]);
+        expect(writes).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+    });
+
     test("legacy localStorage Store attempt receipts are cleared and never hijack Store cards", async ({ page }) => {
       const installed = app("cap_repository_office", "office-personal");
       const f = await fixture(page, [installed]);

@@ -628,6 +628,21 @@
 .tcs-inventory span { min-width: 0; overflow-wrap: anywhere; }
 .tcs-inventory .tcs-btn { flex: none; min-width: 44px; min-height: 44px; white-space: nowrap; }
 .tcs-inventory .tcs-btn[aria-disabled="true"] { cursor: wait; color: var(--c-muted); }
+.tcs-page-retry {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2, 8px) var(--tg-s-4, 16px);
+  margin-top: var(--tg-s-4, 16px);
+  color: var(--c-muted);
+  font-size: var(--tg-fs-sm, 0.88rem);
+  overflow-wrap: anywhere;
+}
+.tcs-page-retry .tcs-btn,
+.tcs-loadmore .tcs-btn { min-height: 44px; }
+.tcs-page-retry .tcs-btn[aria-disabled="true"],
+.tcs-loadmore .tcs-btn[aria-disabled="true"] { cursor: wait; }
 .tcs-loadmore {
   display: flex;
   justify-content: center;

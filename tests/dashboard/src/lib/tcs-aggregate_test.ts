@@ -8,6 +8,7 @@ import {
   initTcsState,
   filterTcsItems,
   loadMoreTcs,
+  retryFailedTcs,
   mergeTcsListingBatches,
   prefetchDefaultTcsPage,
   sortTcsItems,
@@ -410,6 +411,98 @@ describe("tcs aggregate", () => {
     );
     expect(s.items.map((i) => i.id)).toEqual(["x"]);
     expect(s.status.find((st) => st.base === "https://b.test")!.ok).toBe(false);
+  });
+
+  test("retries only a failed first page, including a second failure, then continues its cursor", async () => {
+    const servers: TcsServer[] = [
+      { base: "https://retry-a.test", isDefault: true },
+      { base: "https://retry-b.test", isDefault: false },
+    ];
+    const requests: string[] = [];
+    let firstA = 0;
+    stub((url) => {
+      const cursor = url.searchParams.get("cursor");
+      requests.push(`${url.host}:${cursor ?? "first"}`);
+      if (url.host === "retry-a.test") {
+        if (cursor) return json({ items: [W("a2")] });
+        return ++firstA < 3
+          ? json({}, 503)
+          : json({ items: [W("shared-a", SHARED), W("a1")], nextCursor: "A2" });
+      }
+      return cursor
+        ? json({ items: [W("b2")] })
+        : json({ items: [W("b1"), W("shared-b", SHARED)], nextCursor: "B2" });
+    });
+
+    let state = await loadMoreTcs(initTcsState(servers, { sort: "updated", locale: "en" }));
+    expect(state.cursors[servers[0]!.base]).toBeNull();
+    expect(Object.hasOwn(state.failedCursors ?? {}, servers[0]!.base)).toBe(true);
+    expect(state.failedCursors?.[servers[0]!.base]).toBeUndefined();
+    expect(state.cursors[servers[1]!.base]).toBe("B2");
+    state = await loadMoreTcs(state);
+    expect(requests).toEqual(["retry-a.test:first", "retry-b.test:first", "retry-b.test:B2"]);
+    expect(state.done).toBe(true);
+
+    state = await retryFailedTcs(state);
+    expect(state.status[0]?.ok).toBe(false);
+    expect(state.items.map((item) => item.id).sort()).toEqual(["b1", "b2", "shared-b"]);
+    state = await retryFailedTcs(state);
+    expect(state.status.every((status) => status.ok)).toBe(true);
+    expect(state.cursors[servers[0]!.base]).toBe("A2");
+    expect(state.done).toBe(false);
+    const shared = state.items.find((item) => item.id === "shared-a");
+    expect(shared?.primaryServer).toBe(servers[0]!.base);
+    expect(shared?.seenOn.toSorted()).toEqual(servers.map((server) => server.base).toSorted());
+    expect(shared?.serverRank).toBe(0);
+    state = await loadMoreTcs(state);
+    expect(state.done).toBe(true);
+    expect(state.items.map((item) => item.id).sort()).toEqual(["a1", "a2", "b1", "b2", "shared-a"]);
+    expect(requests).toEqual([
+      "retry-a.test:first", "retry-b.test:first", "retry-b.test:B2",
+      "retry-a.test:first", "retry-a.test:first", "retry-a.test:A2",
+    ]);
+    const settled = await retryFailedTcs(state);
+    expect(settled).toBe(state);
+    expect(requests).toHaveLength(6);
+  });
+
+  test("retries a failed later page at its cursor and keeps the legacy sort fallback", async () => {
+    const servers: TcsServer[] = [
+      { base: "https://later-a.test", isDefault: true },
+      { base: "https://later-b.test", isDefault: false },
+    ];
+    const requests: string[] = [];
+    let secondB = 0;
+    stub((url) => {
+      const sort = url.searchParams.get("sort");
+      const cursor = url.searchParams.get("cursor");
+      requests.push(`${url.host}:${sort}:${cursor ?? "first"}`);
+      if (url.host === "later-a.test") {
+        return cursor
+          ? json({ items: [W("a2")] })
+          : json({ items: [W("shared-a", SHARED)], nextCursor: "A2" });
+      }
+      if (sort === "recommended") return json({ error: "invalid_argument" }, 400);
+      if (!cursor) return json({ items: [W("b1")], nextCursor: "B2" });
+      return ++secondB === 1 ? json({}, 503) : json({ items: [W("shared-b", SHARED), W("b2")] });
+    });
+
+    let state = await loadMoreTcs(initTcsState(servers, { sort: "recommended", locale: "en" }));
+    expect(state.serverSortFallbacks?.[servers[1]!.base]).toBe("updated");
+    state = await loadMoreTcs(state);
+    expect(state.cursors[servers[1]!.base]).toBeNull();
+    expect(state.failedCursors?.[servers[1]!.base]).toBe("B2");
+    expect(state.items.map((item) => item.id)).toEqual(["shared-a", "a2", "b1"]);
+    state = await retryFailedTcs(state);
+    expect(state.done).toBe(true);
+    expect(state.status.every((status) => status.ok)).toBe(true);
+    expect(state.serverSortFallbacks?.[servers[1]!.base]).toBe("updated");
+    expect(state.items.find((item) => item.id === "b2")?.serverRank).toBe(2);
+    expect(state.items.find((item) => item.id === "shared-a")?.seenOn).toEqual([servers[0]!.base, servers[1]!.base]);
+    expect(requests).toEqual([
+      "later-a.test:recommended:first", "later-b.test:recommended:first", "later-b.test:updated:first",
+      "later-a.test:recommended:A2", "later-b.test:updated:B2", "later-b.test:updated:B2",
+    ]);
   });
 
   test("searches loaded metadata locally without calling the reserved search route", async () => {
