@@ -2,7 +2,7 @@
  * Pre-apply cost / shortfall panel — backend-computed values only.
  *
  * Renders one {@link RunCostDisplayState} (lib/run-cost.ts): a positive
- * estimate, an explicit "unrated" line for measured-but-unpriced usage, and an
+ * estimate, an explicit "unrated" line for an unavailable USD estimate, and an
  * explicit "unavailable" line when the cost read failed — an unknown cost is
  * never presented as free. A rated zero or a billing-disabled workspace has no
  * line of its own, so the panel then renders only for a blocked decision (and
@@ -13,6 +13,7 @@ import { For, Match, Show, Switch } from "solid-js";
 import { t } from "../../i18n/index.ts";
 import { hasPlatformExtensionCapability } from "../../lib/runtime-capabilities.ts";
 import {
+  formatRunCostReason,
   formatUsdMicros,
   runCostDisplayHasContent,
   type RunCostDisplayState,
@@ -55,7 +56,7 @@ export default function CostSummary(props: CostSummaryProps) {
           <p class="wa-error">{t("run.cost.capacityBlocked")}</p>
           <Show when={reasons().length > 0}>
             <ul class="wa-cost-reasons">
-              <For each={reasons()}>{(reason) => <li>{reason}</li>}</For>
+              <For each={reasons()}>{(reason) => <li>{formatRunCostReason(reason)}</li>}</For>
             </ul>
           </Show>
           <Show

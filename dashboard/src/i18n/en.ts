@@ -1156,7 +1156,9 @@ export const en: Record<keyof typeof ja, string> = {
   "run.cancelConfirm.cta": "Cancel run",
   "run.cancelConfirm.keep": "Keep running",
   "run.cost.required": "Estimated cost: ~{n}",
-  "run.cost.unrated": "Usage measured; no price policy is configured.",
+  "run.cost.unrated": "This view cannot show the estimate. Charges may apply.",
+  "run.cost.monthlyLimit": "The estimate exceeds the remaining monthly spending limit.",
+  "run.cost.insufficientFunds": "The available balance cannot cover this estimate.",
   "run.cost.capacityBlocked": "This app can't run this action.",
   "run.cost.billingCta": "Open billing",
   "run.cost.operatorHelp":

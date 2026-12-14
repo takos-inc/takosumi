@@ -231,7 +231,9 @@ export class BillingService {
       ratingStatus: rating.ratingStatus,
       planResourceChanges,
     }) : { reasons: [] };
-    const enforcement = identity ? await this.#enforcement.reservePlanBilling({
+    // A quota refusal already blocks this plan. Reserving here could
+    // leave funds held for a plan that can never proceed to apply.
+    const enforcement = identity && quota.reasons.length === 0 ? await this.#enforcement.reservePlanBilling({
       ...identity,
       workspaceId,
       billingSubjectId: identity.payerAccountId,

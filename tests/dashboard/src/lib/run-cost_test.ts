@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { locale, setLocale } from "../../../../dashboard/src/i18n/index.ts";
 import type { RunCostInfo } from "../../../../dashboard/src/lib/control-api.ts";
 import {
+  formatRunCostReason,
   formatUsdMicros,
   readRunCost,
   runCostDisplayHasContent,
@@ -99,6 +100,28 @@ describe("runCostDisplayState", () => {
     });
     expect(state.kind).toBe("unrated");
   });
+});
+
+test("limit and balance decisions have distinct explanations in both languages", () => {
+  const previous = locale();
+  try {
+    setLocale("ja");
+    expect(formatRunCostReason("monthly_spending_limit")).toContain("今期の残り上限");
+    expect(formatRunCostReason("insufficient_funds")).toContain("残高が不足");
+    setLocale("en");
+    expect(formatRunCostReason("monthly_spending_limit")).toContain("monthly spending limit");
+    expect(formatRunCostReason("insufficient_funds")).toContain("available balance");
+    expect(formatRunCostReason("operator decision")).toBe("operator decision");
+    const state = runCostDisplayState({ status: "loaded", cost: cost({
+      billingMode: "disabled", ratingStatus: "not_applicable", blocked: true,
+      reasons: ["monthly_spending_limit"], extension: { rating: { currency: "JPY", maximumMicros: 32_000_000 } },
+    }) });
+    expect(state.kind).toBe("not_applicable");
+    expect(runCostDisplayHasContent(state)).toBe(true);
+    expect(state).not.toHaveProperty("estimatedUsdMicros");
+  } finally {
+    setLocale(previous);
+  }
 });
 
 describe("formatUsdMicros", () => {

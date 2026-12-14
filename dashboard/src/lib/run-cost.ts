@@ -4,12 +4,11 @@
  *
  * Product rule: an unknown cost is shown as unknown, never as free. A failed
  * cost read therefore stays its own state instead of collapsing into "nothing
- * to show", and an unrated showback estimate (usage measured, no price policy)
- * stays distinct from a rated zero and from a workspace whose billing does not
- * apply. Every amount is the backend's plan-time value; nothing is computed
- * here.
+ * to show". The absence of a USD estimate is distinct from a rated zero.
+ * Hosts can display non-USD pricing on their own account pages. Every
+ * amount here is the backend's plan-time value.
  */
-import { locale } from "../i18n/index.ts";
+import { locale, t } from "../i18n/index.ts";
 import type { RunCostInfo } from "./control-api.ts";
 
 /** One Run cost read. A failure is kept as `unavailable`, never as "no cost". */
@@ -20,9 +19,9 @@ export type RunCostRead =
 /**
  * What the cost summary can honestly say about one read:
  * - `estimated`: a price policy rated the change with a positive estimate;
- * - `unrated`: usage is measured but no price policy rates it (unknown);
+ * - `unrated`: this projection has no USD estimate for the run;
  * - `rated_zero`: a price policy rated the change at zero;
- * - `not_applicable`: workspace billing is disabled, so no estimate exists;
+ * - `not_applicable`: this workspace has disabled the OSS showback projection;
  * - `unavailable`: the cost read failed (unknown).
  * A host's `blocked` decision and its `reasons` stay on the loaded cost,
  * orthogonal to the kind.
@@ -86,6 +85,12 @@ export function runCostDisplayHasContent(state: RunCostDisplayState): boolean {
     case "not_applicable":
       return state.cost.blocked;
   }
+}
+
+export function formatRunCostReason(reason: string): string {
+  if (reason === "monthly_spending_limit") return t("run.cost.monthlyLimit");
+  if (reason === "insufficient_funds") return t("run.cost.insufficientFunds");
+  return reason;
 }
 
 export function formatUsdMicros(value: number): string {

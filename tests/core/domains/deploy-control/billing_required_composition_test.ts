@@ -135,6 +135,22 @@ test("switching showback off after planning preserves required capture and reser
   expect(await store.listUsageEvents("ws_required")).toEqual([]);
 });
 
+test("a denied quota keeps rating evidence and never requests a new hold", async () => {
+  for (const mode of ["disabled", "showback"] as const) {
+    const { billing, port, result, calls } = await fixture(true, { mode });
+    port.evaluatePlanQuota = async () => ({ reasons: ["capacity_reached"], audit: { available: 0 } });
+    const evaluation = await billing.evaluatePlanBilling({
+      planRun: planRun(), result, now, policyPassedBeforeBilling: true,
+    });
+    expect(calls.map(({ method }) => method)).toEqual(["ratePlan"]);
+    expect(evaluation.reasons).toEqual(["capacity_reached"]);
+    expect(evaluation.audit).toMatchObject({
+      mode, estimatedUsdMicros: 37, blocked: true, reasons: ["capacity_reached"],
+      extension: { quota: { available: 0 } },
+    });
+  }
+});
+
 test("required host outage blocks apply rather than using the OSS no-op", async () => {
   const { billing, port } = await fixture(true);
   port.assertReservationSatisfied = async () => { throw new Error("test host unavailable"); };

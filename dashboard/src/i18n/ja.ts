@@ -1166,7 +1166,9 @@ export const ja = {
   "run.cancelConfirm.cta": "実行をキャンセル",
   "run.cancelConfirm.keep": "実行を続ける",
   "run.cost.required": "見積費用: 約 {n}",
-  "run.cost.unrated": "使用量は計測済みですが、価格ポリシーが未設定です。",
+  "run.cost.unrated": "この画面では見積額を表示できません。料金が発生する場合があります。",
+  "run.cost.monthlyLimit": "見積額が今期の残り上限を超えています。",
+  "run.cost.insufficientFunds": "この見積額に対して利用可能な残高が不足しています。",
   "run.cost.capacityBlocked":
     "このアプリではこの操作を実行できません。",
   "run.cost.billingCta": "お支払いを開く",

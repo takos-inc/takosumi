@@ -185,8 +185,11 @@ describe("Run review ProviderConnection evidence", () => {
     );
     expect(runCostSource).toContain('cost.ratingStatus === "unrated"');
     expect(costSummarySource).toContain('t("run.cost.unrated")');
-    expect(en["run.cost.unrated"]).toContain("no price policy");
-    expect(ja["run.cost.unrated"]).toContain("価格ポリシー");
+    expect(en["run.cost.unrated"]).toContain("estimate");
+    expect(ja["run.cost.unrated"]).toContain("見積額");
+    expect(en["run.cost.unrated"]).not.toContain("no price policy");
+    expect(ja["run.cost.unrated"]).not.toContain("未設定");
+    expect(costSummarySource).toContain("formatRunCostReason(reason)");
   });
 
   test("shows a failed cost read as an unknown cost instead of hiding it", () => {
