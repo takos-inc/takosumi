@@ -1282,6 +1282,7 @@ export const ja = {
   "billing.usage.estimate": "概算",
   "billing.usage.pricedOnly": "（{records}分）",
   "billing.quota.sources": "取得元",
+  "billing.usage.end": "最後まで読み込みました（{records}）",
   "billing.usage.more": "さらに読み込む",
   "billing.usage.error": "利用量を読み込めませんでした: {message}",
   "billing.usage.empty": "まだ利用履歴はありません。",

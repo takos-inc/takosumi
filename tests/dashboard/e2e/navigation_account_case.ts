@@ -1247,6 +1247,76 @@ export function registerNavigationAccountCases(mode: string): void {
       }
     });
 
+    for (const view of ["timeline", "expanded", "collapsed"] as const) {
+      test(`paging usage preserves the reading position (${view})`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+        await page.setViewportSize({ width: 375, height: 812 });
+        const fixture = await accountFixture(page);
+        const cursors: (string | null)[] = [];
+        const next = Promise.withResolvers<void>();
+        const last = Promise.withResolvers<void>();
+        const [sample] = portableUsageResponse().usageEvents;
+        await page.route(url => url.pathname === "/api/v1/connections", route => route.fulfill({ json: { connections: [] } }));
+        await page.route(url => url.pathname === "/api/v1/usage", async route => {
+          const cursor = new URL(route.request().url()).searchParams.get("cursor");
+          cursors.push(cursor);
+          if (cursor) await (cursor === "25" ? next : last).promise;
+          const start = Number(cursor);
+          return route.fulfill({ json: {
+            usageEvents: Array.from({ length: 25 }, (_, i) => ({ ...sample, id: "line-" + (start + i) })),
+            ...(start < 50 ? { nextCursor: String(start + 25) } : {}),
+          } });
+        });
+
+        try {
+          await page.goto("/account/usage");
+          const history = page.getByRole("region", { name: "利用履歴" });
+          const more = history.getByRole("button", { name: "さらに読み込む" });
+          const pending = history.locator('button[aria-busy="true"]');
+          const rows = history.locator(".usage-event");
+          await expect(rows).toHaveCount(25);
+          if (view !== "timeline") await history.getByRole("button", { name: "アプリ別", exact: true }).click();
+          if (view === "expanded") await history.locator(".usage-app").click();
+          await more.press("Enter");
+          await expect(pending).toBeFocused();
+          await expect(pending).toHaveAttribute("aria-disabled", "true");
+          if (view === "collapsed") await page.keyboard.press("Enter");
+          next.resolve();
+          if (view === "collapsed") {
+            await expect(history.locator(".usage-app")).toContainText("50件");
+            await expect(history.locator('[aria-live="polite"].usage-note')).toContainText("50件");
+            await expect(rows).toHaveCount(0);
+          } else {
+            await expect(rows.nth(25)).toBeFocused();
+            expect(await rows.nth(25).evaluate(row => {
+              const rect = row.getBoundingClientRect();
+              const bottom = document.querySelector(".mobile-tabs")?.getBoundingClientRect();
+              return rect.top >= (document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0)
+                && rect.bottom <= (bottom?.height ? bottom.top : window.innerHeight);
+            })).toBe(true);
+            await page.keyboard.press("Tab");
+          }
+          await expect(more).toBeFocused();
+          await page.keyboard.press("Space");
+          await expect(pending).toBeFocused();
+          const timeline = history.getByRole("button", { name: "時系列", exact: true });
+          if (view === "expanded") await timeline.press("Enter");
+          last.resolve();
+          const end = history.getByRole("status");
+          await expect(end).toContainText("75件");
+          if (view === "collapsed") await expect(end).toBeFocused();
+          else if (view === "expanded") await expect(timeline).toBeFocused();
+          else await expect(rows.nth(50)).toBeFocused();
+          await expect(more).toHaveCount(0);
+          expect(cursors).toEqual([null, "25", "50"]);
+          expect(fixture.mutations).toEqual([]);
+        } finally {
+          next.resolve();
+          last.resolve();
+        }
+      });
+    }
+
     for (const status of [503, 403] as const) {
       test("paging usage distinguishes an interrupted page from refusal " + status, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));

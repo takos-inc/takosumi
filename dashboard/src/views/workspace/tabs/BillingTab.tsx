@@ -27,7 +27,7 @@ import {
 import { A } from "@solidjs/router";
 import { ArrowDown, ChevronDown, ExternalLink } from "lucide-solid";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
-import { listViewport } from "../../../lib/list-return.ts";
+import { listViewport, onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
 import { createVisibleUsageObserver } from "../connections/visible-usage.ts";
 import {
   formatBillingNumber,
@@ -103,6 +103,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
   const [usageError, setUsageError] = createSignal<string | undefined>();
   const [usageUnsupported, setUsageUnsupported] = createSignal(false);
   const [moreFailed, setMoreFailed] = createSignal(false);
+  const [reachedEnd, setReachedEnd] = createSignal(false);
   const [historySettled, setHistorySettled] = createSignal(false);
   const [providerRows, setProviderRows] = createSignal<readonly ProviderConnection[]>([]);
   const [hasOwnedConnections, setHasOwnedConnections] = createSignal(false);
@@ -196,6 +197,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
         append ? [...rows, ...page.usageEvents] : page.usageEvents,
       );
       setUsageCursor(page.nextCursor);
+      setReachedEnd(append && !page.nextCursor);
       if (page.runQuota !== undefined || !append) {
         setRunQuota(page.runQuota);
       }
@@ -222,6 +224,45 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
       }
     }
   };
+
+  async function loadMore(button: HTMLButtonElement, keyboard: boolean) {
+    const history = button.closest(".acct-usage-history");
+    if (!history || usageLoading() || !isCurrent()) return;
+
+    // Each open app has its own tail. Remember those rows, not the total
+    // event count, since one page may extend several groups or just totals.
+    const tails = Array.from(history.querySelectorAll(".usage-events > :last-child")).reverse();
+    const lastApp = history.querySelector(".usage-by-app > :last-child");
+    const active = document.activeElement;
+    let interrupted = false;
+    const stop = onListInteraction(() => { interrupted = true; });
+    try {
+      await loadUsage(true);
+    } finally {
+      stop();
+    }
+    if (interrupted || !isCurrent() || !history.isConnected || document.hidden ||
+      moreFailed() || !usageRows().length) return;
+    // Removing the final button sends focus to body. Any other focus
+    // change belongs to the user or to a different control.
+    const pagerRemoved = !button.isConnected && document.activeElement === document.body;
+    if (document.activeElement !== active && !pagerRemoved) return;
+
+    const first = tails.find(row => row.nextElementSibling)?.nextElementSibling
+      ?? lastApp?.nextElementSibling?.querySelector(".usage-app")
+      ?? history.querySelector(".usage-end");
+    if (!(first instanceof HTMLElement)) return;
+    if (keyboard && active === button) {
+      restoreListFocus(first);
+      return;
+    }
+    // A tap should not move focus. Reveal only a row obscured by the tab bar.
+    const viewport = listViewport(first);
+    const rect = first.getBoundingClientRect();
+    const delta = Math.min(rect.bottom - viewport.bottom + 8, rect.top - viewport.top - 8);
+    if (delta > 0 && rect.top < window.innerHeight) window.scrollBy({ top: delta, behavior: "instant" });
+  }
+
   const loadProviderRows = async () => {
     try {
       const connections = await listProviderConnections(workspaceId, {
@@ -329,7 +370,7 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
     return (
       <ul class="usage-events">
         <For each={list.rows}>{(event) => (
-          <li class="usage-event">
+          <li class="usage-event" tabindex="-1">
             <div class="usage-event-summary">
               <strong>{list.insideApp ? usageKindLabel(event.kind) : appLabel(event.capsuleId)}</strong>
               <div class="usage-event-meta">
@@ -634,7 +675,9 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
                 <p class="usage-note">{t("billing.usage.nonePriced")}</p>
               </Show>
               <Show when={byApp()} fallback={<Events rows={usageRows()} />}>
-                <p class="usage-note">
+                {/* A page can update only collapsed groups. Announce the new
+                    count and keep Load more ready when there is no new row. */}
+                <p class="usage-note" aria-live="polite" aria-atomic="true">
                   {t("billing.usage.subtitle", { records: countLabel(usageRows().length) })}
                 </p>
                 <UsageByApp />
@@ -646,13 +689,20 @@ export default function BillingTab(props: { readonly workspaceId?: string }) {
                 <Show when={moreFailed()}>
                   <p class="muted" role="alert">{t("common.fetchFailedGeneric")}</p>
                 </Show>
-                <Button
-                  variant="secondary"
-                  busy={usageLoading()}
-                  onClick={() => void loadUsage(true)}
+                <button
+                  type="button"
+                  class="tg-btn tg-btn-secondary"
+                  aria-disabled={usageLoading()}
+                  aria-busy={usageLoading()}
+                  onClick={event => void loadMore(event.currentTarget, event.detail === 0)}
                 >
-                  {moreFailed() ? t("common.retry") : t("billing.usage.more")}
-                </Button>
+                  {usageLoading() ? t("common.loading") : moreFailed() ? t("common.retry") : t("billing.usage.more")}
+                </button>
+              </Show>
+              <Show when={reachedEnd()}>
+                <p class="usage-note usage-end" role="status" tabindex="-1">
+                  {t("billing.usage.end", { records: countLabel(usageRows().length) })}
+                </p>
               </Show>
             </Match>
           </Switch>

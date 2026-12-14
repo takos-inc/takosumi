@@ -1293,6 +1293,7 @@ export const en: Record<keyof typeof ja, string> = {
   "billing.usage.estimate": "Est.",
   "billing.usage.pricedOnly": "({records} priced)",
   "billing.quota.sources": "Sources",
+  "billing.usage.end": "End of history · {records}",
   "billing.usage.more": "Load more",
   "billing.usage.error": "Couldn't load usage: {message}",
   "billing.usage.empty": "No usage yet.",
