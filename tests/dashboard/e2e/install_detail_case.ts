@@ -14,7 +14,7 @@ import {
 import { observeInstallMutationDispatches } from "./traffic-monitor.ts";
 
 type BaseFixture = { readonly mutations: string[] };
-type CostFixture = "not_applicable" | "rated_zero" | "estimated" | "unrated" | "unavailable";
+type CostFixture = "not_applicable" | "disabled_with_host_data" | "previous_run" | "rated_zero" | "estimated" | "unrated" | "unavailable";
 const capId = "cap_provider_destination_e2e";
 const sourceId = "src_provider_destination_e2e";
 const planId = "run_provider_plan_e2e";
@@ -218,10 +218,13 @@ async function detailFixture(
     if (path === "/api/v1/workspaces/ws_alpha/runs" || path === `/api/v1/capsules/${capId}/runs`) return route.fulfill({ json: { runs: applied ? [apply(), plan()] : [plan()] } });
     if (path.startsWith("/api/v1/runs/") && path.endsWith("/cost")) {
       if (cost === "unavailable") return route.fulfill({ status: 503, json: { error: "fixture_cost_unavailable" } });
+      const disabled = cost === "not_applicable" || cost === "disabled_with_host_data";
       return route.fulfill({ json: { cost: {
-        runId: path.split("/").at(-2), billingMode: cost === "not_applicable" ? "disabled" : "showback",
+        runId: cost === "previous_run" ? "run_previous" : path.split("/").at(-2),
+        billingMode: disabled ? "disabled" : "showback",
         estimatedUsdMicros: cost === "estimated" ? 12_500_000 : 0,
-        ratingStatus: cost === "rated_zero" || cost === "estimated" ? "rated" : cost,
+        ratingStatus: disabled ? "not_applicable" : cost === "unrated" ? "unrated" : "rated",
+        ...(cost === "disabled_with_host_data" ? { extension: { rating: { currency: "JPY", pricingVersion: "trial", maximumMicros: 32_000_000 } } } : {}),
         blocked: false, reasons: [],
       } } });
     }
@@ -2473,10 +2476,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         expect(f.mutations.some((mutation) => mutation.endsWith("/apply"))).toBe(false);
       });
     }
-    for (const cost of ["rated_zero", "estimated", "not_applicable", "unrated", "unavailable"] as const) {
+    for (const cost of ["rated_zero", "estimated", "not_applicable", "unrated", "unavailable", "disabled_with_host_data", "previous_run"] as const) {
       test(`review exposes planned resources and handles ${cost} cost cleanly`, async ({ page }) => {
         const autoApplies = cost === "rated_zero" || cost === "not_applicable";
-        if (cost === "estimated") await page.clock.install();
+        const confirmAfterReload = cost === "estimated" || cost === "disabled_with_host_data";
+        if (confirmAfterReload) await page.clock.install();
         const f = await detailFixture(page, base, false, false, cost);
         const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
         if (autoApplies) {
@@ -2504,7 +2508,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(costBlock).toHaveAccessibleName("Cost estimate");
         const expectedCost = {
           estimated: "Estimated cost: ~$12.50",
-          unrated: "Usage measured; no price policy is configured.",
+          unrated: "This view cannot show the estimate. Charges may apply.",
+          disabled_with_host_data: "This view cannot show the estimate. Charges may apply.",
+          previous_run: "Could not load costs. Check pricing with the connected cloud.",
           unavailable: "Could not load costs. Check pricing with the connected cloud.",
         }[cost];
         await expect(costBlock).toContainText(expectedCost);
@@ -2514,8 +2520,9 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(allow).toBeEnabled();
         await expect(review.getByRole("checkbox")).toHaveCount(0);
         expect(f.mutations).not.toContain(applyMutation);
-        if (cost !== "estimated") return;
-        await captureInstallState(page, "app-review");
+        if (!confirmAfterReload) return;
+        if (cost === "estimated") await captureInstallState(page, "app-review");
+        else await expect(costBlock).not.toContainText(/¥32|32000000|\$32/u);
         // A paused Plan waits for consent: no Apply across Run poll intervals.
         await page.clock.runFor(3_500);
         expect(f.mutations).not.toContain(applyMutation);
@@ -2531,6 +2538,40 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         expect(errors).toEqual([]);
       });
     }
+    test("a reopened install waits for its own cost and honors a refusal without usable reasons", async ({ page }) => {
+      const f = await detailFixture(page, base, false, false, "disabled_with_host_data");
+      await page.goto(sourceUrl);
+      await openInstallSheet(page);
+      await waitForPlan(page);
+      await expect(planReview(page).getByTestId("install-plan-cost")).toContainText("Charges may apply.");
+      expect(f.mutations).not.toContain(applyMutation);
+
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      await page.route((url) => url.pathname === `/api/v1/runs/${planId}/cost`, async (route) => {
+        started.resolve();
+        await release.promise;
+        await route.fulfill({ json: { cost: {
+          runId: planId, billingMode: "disabled", ratingStatus: "not_applicable",
+          estimatedUsdMicros: 0, blocked: true, reasons: [null],
+          extension: { rating: { currency: "JPY", maximumMicros: 32_000_000 } },
+        } } });
+      });
+      const allow = planReview(page).getByRole("button", { name: "Install", exact: true });
+      try {
+        await page.reload();
+        await started.promise;
+        await expect(allow).toBeVisible();
+        await expect(allow).toBeDisabled();
+        expect(f.mutations).not.toContain(applyMutation);
+      } finally {
+        release.resolve();
+      }
+      await expect(planReview(page).getByTestId("install-plan-cost")).toContainText("This app can't run this action.");
+      await expect(allow).toBeDisabled();
+      expect(f.mutations.filter((mutation) => mutation === attemptPost)).toHaveLength(1);
+      expect(f.mutations).not.toContain(applyMutation);
+    });
     test("Stop installing from the sheet discards the whole attempt and returns to the same app", async ({ page }) => {
       const f = await detailFixture(page, base, true);
       await page.goto(sourceUrl);

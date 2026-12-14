@@ -1,6 +1,8 @@
 # Usage and billing
 
-Takosumi records what was used and how much. **The software itself never bills anyone.**
+Takosumi can record resource usage and display Run estimates. The default
+self-hosted setup has no price list or payment collection. A hosting operator
+can supply pricing, spending limits and billing through its own services.
 
 ## Reading usage
 
@@ -29,20 +31,26 @@ curl -s "$TAKOSUMI_DEPLOY_CONTROL_URL/api/v1/workspaces/ws_example/billing" \
   -H "authorization: Bearer $TAKOSUMI_DEPLOY_CONTROL_TOKEN"
 ```
 
-Takosumi has two modes and no others.
+The Workspace setting controls the open-source usage ledger.
 
 | Mode | Meaning |
 | --- | --- |
-| `disabled` | Records nothing and bills nothing |
-| `showback` | Records usage but does not bill |
+| `disabled` | Skips usage entries in the open-source ledger |
+| `showback` | Records usage for reporting |
 
-**Running with real invoicing is not a feature of the software.** In the default OSS composition,
-nothing halts execution when a balance runs out, holds a price list, or reconciles against a
-payment method. Only when the people running Takosumi add a billing limit can that limit stop
-a plan. For prices and limits on the official hosted service, see its
-own documentation ([Product boundaries](./boundaries.md)).
+An operator can require a billing check in either mode. Switching off the
+usage ledger leaves the operator's spending limits in effect. The hosting
+service and each connected cloud provider set their own prices.
 
-When you self-host, usage records exist for your own visibility.
+## Review a Run
+
+The dashboard checks that the estimate belongs to the current Plan. A
+missing USD estimate can still mean charges apply. If the operator supplies
+additional billing information while reporting is disabled, the dashboard
+pauses installation for review. Check the operator's price and usage details
+before confirming. An estimate alone never starts a subscription.
+
+See [Product boundaries](./boundaries.md) for what the operator manages.
 
 ## Related
 

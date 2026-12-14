@@ -1173,7 +1173,7 @@ export const ja = {
     "このアプリではこの操作を実行できません。",
   "run.cost.billingCta": "お支払いを開く",
   "run.cost.operatorHelp":
-    "所有者が利用量と上限を見直すと、この操作を実行できます。",
+    "アプリの所有者に利用状況と上限を確認してください。",
   "run.cost.quotaCta": "使用量を確認",
   "run.changes.title": "変更される内容",
   "run.changes.titleDone": "変更された内容",

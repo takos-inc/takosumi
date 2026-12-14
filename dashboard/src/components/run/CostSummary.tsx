@@ -4,9 +4,9 @@
  * Renders one {@link RunCostDisplayState} (lib/run-cost.ts): a positive
  * estimate, an explicit "unrated" line for an unavailable USD estimate, and an
  * explicit "unavailable" line when the cost read failed — an unknown cost is
- * never presented as free. A rated zero or a billing-disabled workspace has no
- * line of its own, so the panel then renders only for a blocked decision (and
- * nothing at all otherwise).
+ * never presented as free. A rated zero or plain disabled showback only
+ * renders a blocked decision. Additional host evidence with disabled
+ * showback keeps the estimate unknown.
  */
 import "../../styles/wave-a.css";
 import { For, Match, Show, Switch } from "solid-js";

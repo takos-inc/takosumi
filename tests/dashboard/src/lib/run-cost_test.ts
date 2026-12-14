@@ -24,16 +24,57 @@ function cost(overrides: Partial<RunCostInfo> = {}): RunCostInfo {
 describe("readRunCost", () => {
   test("keeps a loaded cost", async () => {
     const loaded = cost({ estimatedUsdMicros: 1_500_000 });
-    expect(await readRunCost(async () => loaded)).toEqual({
+    expect(await readRunCost(async () => loaded, loaded.runId)).toEqual({
       status: "loaded",
       cost: loaded,
+    });
+  });
+
+  test("requires a matching Plan and a complete cost decision, even for zero", async () => {
+    for (const reply of [
+      cost({ runId: "run_previous" }),
+      cost({ estimatedUsdMicros: -1 }),
+      cost({ estimatedUsdMicros: Number.MAX_SAFE_INTEGER + 1 }),
+      cost({ estimatedUsdMicros: Number.NaN }),
+      cost({ estimatedUsdMicros: 0.5 }),
+      cost({ billingMode: "disabled", ratingStatus: "rated" }),
+      cost({ billingMode: "showback", ratingStatus: "not_applicable" }),
+      cost({ ratingStatus: "unrated", estimatedUsdMicros: 1 }),
+      { ...cost(), ratingStatus: undefined },
+      { ...cost(), blocked: undefined },
+      { ...cost(), reasons: [null] },
+    ]) {
+      const read = await readRunCost(async () => reply as RunCostInfo, "run_1");
+      const state = runCostDisplayState(read);
+      expect(["unavailable", "unrated"]).toContain(state.kind);
+      expect(runCostDisplayHasContent(state)).toBe(true);
+    }
+  });
+
+  test("retains a matching blocked decision even if its estimate is invalid", async () => {
+    const loaded = cost({
+      blocked: true, reasons: ["monthly_spending_limit"], estimatedUsdMicros: -1,
+    });
+    const read = await readRunCost(async () => loaded, loaded.runId);
+    expect(runCostDisplayState(read)).toEqual({ kind: "unrated", cost: loaded });
+  });
+
+  test("an unreadable explanation never clears the current Plan's refusal", async () => {
+    const refused = cost({ blocked: true, reasons: ["monthly_spending_limit"] });
+    const incomplete = { ...refused, reasons: [null] } as unknown as RunCostInfo;
+    expect(await readRunCost(async () => incomplete, refused.runId)).toEqual({
+      status: "loaded",
+      cost: { ...refused, reasons: [] },
+    });
+    expect(await readRunCost(async () => incomplete, "another_plan")).toEqual({
+      status: "unavailable",
     });
   });
 
   test("keeps a failed read as unavailable instead of no cost", async () => {
     const read = await readRunCost(async () => {
       throw new Error("503 Service Unavailable");
-    });
+    }, "run_1");
     expect(read).toEqual({ status: "unavailable" });
     // The failure never leaks raw error text into the display state.
     expect(JSON.stringify(read)).not.toContain("503");
@@ -76,6 +117,7 @@ describe("runCostDisplayState", () => {
     const state = runCostDisplayState({
       status: "loaded",
       cost: cost({
+        billingMode: "disabled",
         ratingStatus: "not_applicable",
         blocked: true,
         reasons: ["quota exceeded"],
@@ -116,12 +158,42 @@ test("limit and balance decisions have distinct explanations in both languages",
       billingMode: "disabled", ratingStatus: "not_applicable", blocked: true,
       reasons: ["monthly_spending_limit"], extension: { rating: { currency: "JPY", maximumMicros: 32_000_000 } },
     }) });
-    expect(state.kind).toBe("not_applicable");
+    expect(state.kind).toBe("unrated");
     expect(runCostDisplayHasContent(state)).toBe(true);
     expect(state).not.toHaveProperty("estimatedUsdMicros");
   } finally {
     setLocale(previous);
   }
+});
+
+test("a disabled USD estimate with opaque host evidence is unknown for installation review", () => {
+  for (const extension of [
+    { rating: { currency: "JPY", maximumMicros: 32_000_000 } },
+    { other: "opaque" },
+  ]) {
+    const state = runCostDisplayState({
+      status: "loaded",
+      cost: cost({ billingMode: "disabled", ratingStatus: "not_applicable", extension }),
+    });
+    expect(state.kind).toBe("unrated");
+    expect(runCostDisplayHasContent(state)).toBe(true);
+    expect(state).not.toHaveProperty("estimatedUsdMicros");
+  }
+});
+
+test("an empty extension or an explicit zero rating preserves the existing quiet state", () => {
+  const plain = runCostDisplayState({
+    status: "loaded",
+    cost: cost({ billingMode: "disabled", ratingStatus: "not_applicable", extension: {} }),
+  });
+  const zero = runCostDisplayState({
+    status: "loaded",
+    cost: cost({ ratingStatus: "rated", extension: { source: "explicit" } }),
+  });
+  expect(plain.kind).toBe("not_applicable");
+  expect(zero.kind).toBe("rated_zero");
+  expect(runCostDisplayHasContent(plain)).toBe(false);
+  expect(runCostDisplayHasContent(zero)).toBe(false);
 });
 
 describe("formatUsdMicros", () => {

@@ -740,7 +740,7 @@ export default function InstallExecution(props: Props) {
     if (attempt && !applying() && !checkingApply()) await recoverApply(attempt);
   };
   const install = async () => {
-    if (props.blockedReason || stalePlan() || refusedConnectionPlan() || applying() || applyUnconfirmed() || !planReady() || (destructive() && !confirmed())) return;
+    if (props.blockedReason || stalePlan() || refusedConnectionPlan() || applying() || applyUnconfirmed() || !planReady() || !canApplyWithCost() || (destructive() && !confirmed())) return;
     const plan = runLatest();
     if (!plan || plan.id !== runId() || plan.capsuleId !== props.capsuleId || !plan.workspaceId) return;
     const attempt = applyAttempt(plan);
@@ -863,13 +863,14 @@ export default function InstallExecution(props: Props) {
     const scope = readScope();
     return readRunCost(() => getRunCostInfo(id, {
       isCurrent: () => ownsRead(scope) && reviewedPlanRunId() === id,
-    }));
+    }), id);
   });
   const costState = (): RunCostDisplayState | undefined => {
     // Never show the previous Plan's cost while the current one loads.
     if (planCost.loading) return undefined;
     if (planCost.error) return { kind: "unavailable" };
     const read = planCost();
+    if (read?.status === "loaded" && read.cost.runId !== reviewedPlanRunId()) return undefined;
     return read ? runCostDisplayState(read) : undefined;
   };
   const isInstall = () => (props.purpose ?? "install") === "install";
@@ -884,6 +885,11 @@ export default function InstallExecution(props: Props) {
     const state = costState();
     return state && state.kind !== "unavailable" && state.cost.blocked;
   };
+  // A manual confirmation also waits for the current Plan's cost decision.
+  // An unavailable estimate requires review. A refusal keeps Apply disabled.
+  // Cleanup must remain possible without a paid-work reservation.
+  const canApplyWithCost = () =>
+    isRemoval() || (costState() !== undefined && !costIsBlocked());
   const costSafeForAutoApply = () => {
     const state = costState();
     if (!state) return false;
@@ -1268,7 +1274,7 @@ export default function InstallExecution(props: Props) {
                       variant="primary"
                       size="lg"
                       busy={applying()}
-                      disabled={applyUnconfirmed() || discarding() || (destructive() && !confirmed())}
+                      disabled={applyUnconfirmed() || discarding() || !canApplyWithCost() || (destructive() && !confirmed())}
                       // Held, not disabled, while the screen changed under it:
                       // still focusable so the reason is read out; the click
                       // does nothing (install() refuses).

@@ -1162,7 +1162,7 @@ export const en: Record<keyof typeof ja, string> = {
   "run.cost.capacityBlocked": "This app can't run this action.",
   "run.cost.billingCta": "Open billing",
   "run.cost.operatorHelp":
-    "The owner can review usage and limits to enable this action.",
+    "Ask the app owner to check current usage and limits.",
   "run.cost.quotaCta": "Review usage",
   "run.changes.title": "What will change",
   "run.changes.titleDone": "What changed",

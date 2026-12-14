@@ -1,14 +1,23 @@
 # Takosumi Hosted pricing
 
-`app.takosumi.com` (Takosumi Hosted) launches on a **free-tier-only** basis.
+**Does your order show a monthly fee in yen?** See
+[Prepaid billing in Japanese yen](./prepaid.md) for the shared balance,
+how to start or cancel each service and how the monthly spending limit works.
+Free Run quotas and USD credits do not apply to those prepaid orders.
+
+## Existing Free and USD terms
+
+The rest of this page covers the original Free launch and its USD pricing
+references. A price listed here does not activate a plan or change an
+existing order.
+
+The original `app.takosumi.com` launch offered the Free tier.
 No credit card is required: you can run apps within the `app.takosumi.com` free
 Run quotas together with Takoserver's (`takoform.com/v1`) monthly `$1.50`
 personal-organization free credit.
 
-> **Availability:** Only the Free tier is active at launch. Paid plans,
-> top-ups, and on-demand billing are planned for a later release, and no
-> payment method is collected at launch. Reaching a quota stops execution by
-> default and never upgrades you to a paid plan automatically.
+> Under the Free terms, reaching a quota stops execution by default.
+> The service never upgrades you to a paid plan automatically.
 
 ## Launch availability (Free tier)
 
@@ -35,8 +44,8 @@ personal-organization free credit.
 
 Sign in on `app.takosumi.com` and connect Takoserver or another Takoform v1 Host
 via Direct Login without a credit card. Matching email addresses alone never
-grant access to another Workspace. Shared Organization wallets and paid plans
-will roll out in a subsequent release.
+grant access to another Workspace. Your existing agreement determines the
+credit available to the organization.
 
 ## Usage prices (planned paid tiers)
 

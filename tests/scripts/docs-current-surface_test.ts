@@ -29,6 +29,7 @@ const REQUIRED_PUBLIC_DOCS = [
   "app-docs/resources.md",
   "app-docs/endpoints.md",
   "app-docs/pricing.md",
+  "app-docs/prepaid.md",
   "app-docs/support.md",
   "app-docs/sla.md",
 ] as const;
@@ -192,6 +193,19 @@ test("hosted Takosumi availability stays catalog-driven and separate from Form m
   assert.doesNotMatch(endpoints, /\/compat\/s3\/v1/);
   assert.doesNotMatch(endpoints, /\/api\/v1\/ai/);
   assert.doesNotMatch(endpoints, /Resource Shape|TargetPool|NativeResource/);
+});
+
+test("hosted prepaid terms stay distinct from Free and USD pricing references", async () => {
+  for (const entry of ["index", "pricing"]) {
+    const page = await readText(new URL(`app-docs/${entry}.md`, ROOT));
+    assert.match(page, /\]\(\.\/prepaid\.md\)/);
+  }
+  const prepaid = await readText(new URL("app-docs/prepaid.md", ROOT));
+  assert.match(prepaid, /one monthly\s+base fee/i);
+  assert.match(prepaid, /no free Runner quota/i);
+  assert.match(prepaid, /approve the order/i);
+  assert.match(prepaid, /adding money leaves the limit unchanged/i);
+  assert.doesNotMatch(prepaid, /\$1\.50|\$0\.075|free-tier-only/);
 });
 
 test("Form package operations require exact Host Support facts, not retired admission authority", async () => {

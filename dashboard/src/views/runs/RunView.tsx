@@ -647,7 +647,7 @@ function Inner(props: { readonly session: SessionRecord }) {
       scope,
       read: await readRunCost(() => getRunCostInfo(scope.run.id, {
         ...options, isCurrent: () => options.isCurrent() && costScope() === scope,
-      })),
+      }), scope.run.id),
     };
   });
   const costRead = () => {

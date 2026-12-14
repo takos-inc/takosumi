@@ -1,12 +1,17 @@
 # Takosumi hosted service
 
 The Takosumi hosted service runs OpenTofu modules from Git and connects them to
-the cloud services they need. A Workspace keeps the plan,
-apply, state, outputs, audit, usage, and prepaid credit together.
+the cloud services they need. A Workspace keeps Plans, Applies, state,
+outputs, audit and usage together. Your organization owns the billing account.
 
-> **Availability:** `app.takosumi.com` is live as a **free-tier-only launch**.
-> No credit card is required: use `app.takosumi.com` free Run quotas together with Takoserver's `$1.50/month` personal-organization free credit.
-> Paid plans and commercial billing are planned for a later GA release. The Dashboard and the authenticated Takosumi catalog expose the current `available` state.
+**Check your organization's terms.** If your order shows a monthly base fee
+in JPY, read [Prepaid billing in Japanese yen](./prepaid.md). Hosted management
+and runtime are separate paid services that share one balance. Organizations
+on the original free-tier-only launch keep their [Free terms](./pricing.md).
+Signing in never enrolls you in a paid service.
+
+The dashboard and the authenticated Takosumi catalog show the current
+`available` state.
 
 ## Your first install
 
@@ -22,7 +27,9 @@ apply, state, outputs, audit, usage, and prepaid credit together.
 5. Once nothing is missing, Takosumi says **Checking what will be created** and shows a cost estimate (or says when the cost can't be estimated).
    This check creates nothing in your cloud. Open **Resource details** to see what will be created; details open automatically for changes to existing resources or deletions.
    While preparing, Takosumi shows the next input or the current progress. When the review is ready, it shows **Install** with the numbers of resources to create, change, or delete and the cost estimate.
-   Nothing is applied until you press **Install** (changes that delete or replace something need an extra confirmation). Nothing applies automatically, and reloading or opening a URL never grants consent.
+   Pressing **Install** can complete a straightforward installation in one step.
+   A positive or unknown estimate pauses for review. Deletions and replacements
+   require extra confirmation. Reloading or opening a URL never grants consent.
 6. When the install finishes, the same screen offers **Open** (when the app has an authorized screen)
    and **Manage app** (the app's own page). Failures show the reason and the next step, and can be
    retried with a new review without discarding partially created state.
@@ -86,7 +93,8 @@ a hosted service.
 
 [Takoform](https://takoform.com/) owns the portable Form specification, Host API, and OpenTofu providers (`takos-inc/edge` `1.0.1` and `takos-inc/takoform` `1.0.1`).
 [Takoserver](https://takoserver.com/) is an independent, self-hostable cloud control plane and Takoform Host.
-From `app.takosumi.com`, you can connect Takoserver (`takoform.com/v1`) via Direct Login without a credit card and start with its `$1.50/month` personal-organization free credit.
+You can connect Takoserver (`takoform.com/v1`) via Direct Login. Your
+organization's active contract determines its allowance and currency.
 
 Takoform is still an ordinary provider rather than a hidden runner mode. The hosted-service default uses ProviderConnection and ProviderBinding, and users may replace it with their own compatible Host connection or external cloud providers (Cloudflare, AWS, Google Cloud, GitHub, and more).
 
