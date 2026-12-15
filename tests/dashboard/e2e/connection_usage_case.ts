@@ -312,6 +312,108 @@ export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
       }
     });
 
+    test("an HTTP 200 unavailable usage summary can be retried while preserving manageUrl and focus", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      let usageReads = 0;
+      const firstRetryStarted = Promise.withResolvers<void>();
+      const releaseFirstRetry = Promise.withResolvers<void>();
+      const secondRetryStarted = Promise.withResolvers<void>();
+      const releaseSecondRetry = Promise.withResolvers<void>();
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") {
+          writes.push(`${request.method()} ${url.pathname}`);
+        }
+      });
+      await page.route(
+        (url) => url.pathname === `/api/v1/connections/${CONNECTION.id}/usage`,
+        async (route) => {
+          usageReads++;
+          if (usageReads === 1) {
+            return route.fulfill({
+              status: 200,
+              json: {
+                usage: {
+                  status: "unavailable",
+                  provider: "cloudflare",
+                  manageUrl: "https://dash.cloudflare.com/billing",
+                },
+              },
+            });
+          }
+          if (usageReads === 2) {
+            firstRetryStarted.resolve();
+            await releaseFirstRetry.promise;
+            return route.fulfill({
+              status: 200,
+              json: {
+                usage: {
+                  status: "unavailable",
+                  provider: "cloudflare",
+                  manageUrl: "https://dash.cloudflare.com/billing",
+                },
+              },
+            });
+          }
+          if (usageReads === 3) {
+            secondRetryStarted.resolve();
+            await releaseSecondRetry.promise;
+            return route.fulfill({ json: usageResponse(4) });
+          }
+          return route.fulfill({ status: 500, json: { error: "duplicate_usage_read" } });
+        },
+      );
+
+      try {
+        await page.goto("/connections", { waitUntil: "domcontentloaded" });
+        const connection = page.locator(".conn-details").filter({ hasText: CONNECTION.displayName });
+        await expect(connection).toBeVisible();
+        await expect.poll(() => usageReads).toBe(1);
+        await connection.locator("summary").click();
+        const usageSummary = connection.getByTestId("connection-usage-summary");
+        const manageLink = usageSummary.getByRole("link", { name: "Manage on provider" });
+        const usageReadState = connection.locator(".conn-detail-body > .conn-usage-state[aria-busy]");
+        const retry = usageReadState.getByRole("button", { name: "Retry usage", exact: true });
+        await expect(usageSummary).toContainText("Usage unavailable");
+        await expect(manageLink).toHaveAttribute("href", "https://dash.cloudflare.com/billing");
+        await expect(retry).toBeVisible();
+
+        // First retry resolves back to HTTP 200 unavailable: manageUrl and Retry focus stay intact.
+        await retry.click();
+        await firstRetryStarted.promise;
+        await expect(usageReadState.getByRole("status")).toHaveText("Loading usage…");
+        await expect(manageLink).toBeVisible();
+        await expect(retry).toHaveAttribute("aria-disabled", "true");
+        await expect(retry).toBeFocused();
+        await retry.evaluate((button: HTMLButtonElement) => button.click());
+        expect(usageReads).toBe(2);
+
+        releaseFirstRetry.resolve();
+        await expect(usageReadState.getByRole("status")).toHaveCount(0);
+        await expect(retry).toBeFocused();
+        await expect(retry).toHaveAttribute("aria-disabled", "false");
+        await expect(manageLink).toBeVisible();
+
+        // Second retry resolves available: focus moves cleanly to <summary> and usage renders.
+        await retry.click();
+        await secondRetryStarted.promise;
+        await expect(manageLink).toBeVisible();
+        await expect(retry).toBeFocused();
+
+        releaseSecondRetry.resolve();
+        await expect(usageSummary).toContainText("4 / 10 runs");
+        await expect(connection.locator("[data-testid='conn-usage-inline']")).toContainText("4 / 10 runs");
+        await expect(connection.locator("summary")).toBeFocused();
+        await expect(retry).toHaveCount(0);
+        expect(usageReads).toBe(3);
+        expect(writes).toEqual([]);
+      } finally {
+        releaseFirstRetry.resolve();
+        releaseSecondRetry.resolve();
+      }
+    });
+
     test("a late response for the prior list revision cannot replace the current summary", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       let listReads = 0;

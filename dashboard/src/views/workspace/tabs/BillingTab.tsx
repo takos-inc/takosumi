@@ -49,7 +49,6 @@ import {
   type RunQuotaUsageSummary,
   type UsageEvent,
 } from "../../../lib/control-api.ts";
-import { providerConnectionDisplayName } from "../../../lib/provider-connections.ts";
 import { readableProviderSourceLabel } from "../../../lib/provider-labels.ts";
 import ConnectionUsageBlock from "../connections/ConnectionUsageBlock.tsx";
 import {
@@ -207,15 +206,17 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   });
 
   // Native commercial extensions retain their existing Workspace reference.
-  const [billingWorkspace] = createResource(
+  const [billingWorkspace, { refetch: refetchBillingWorkspace }] = createResource(
     () => props.workspaceId || (commercialBillingEnabled() ? "personal" : null),
-    async (scope) => {
+    async (scope: string, { refetching }): Promise<string | undefined> => {
       if (scope !== "personal") return scope;
       const session = readSession();
       if (!session) return undefined;
       const stillCurrent = currentSessionCheck();
       const identities = new Set([session.subject, session.primaryAccountId]);
-      const workspaces = await listWorkspacesCached();
+      const workspaces = await listWorkspacesCached(
+        refetching ? { force: true } : undefined,
+      );
       if (!stillCurrent()) return undefined;
       const owned = workspaces.filter((workspace) =>
         workspace.type === "personal" && identities.has(workspace.ownerUserId) && !workspace.archivedAt);
@@ -286,7 +287,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       }
       // A temporary failure on page N need not discard pages 1..N-1.
       // A refused read still takes the normal failure path.
-      if (append && temporaryReadFailure(error)) {
+      if (append && temporaryDetailFailure(error)) {
         setMoreFailed(true);
         return;
       }
@@ -462,7 +463,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
         <div class="acct-row-main">
           <div class="acct-row-title">
             <strong ref={name} tabindex="-1">
-              {providerConnectionDisplayName(row.connection) || readableProviderSourceLabel(row.connection.providerSource)}
+              {cloudConnectionLabel(row.connection)}
             </strong>
             <Show when={usage()?.status === "available" && usage()?.asOf}>{(date) => (
               <time class="usage-note" datetime={date()}>{t("conn.usage.asOf", { time: formatDateTime(date()) })}</time>
@@ -693,7 +694,17 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
       </Switch>
 
       <Show when={billingWorkspace.error}>
-        <Toast tone="error">{friendlyError(billingWorkspace.error, t).message}</Toast>
+        <Toast tone="error">
+          {friendlyError(billingWorkspace.error, t).message}
+          <Button
+            size="sm"
+            variant="secondary"
+            busy={billingWorkspace.loading}
+            onClick={() => void refetchBillingWorkspace()}
+          >
+            {t("common.retry")}
+          </Button>
+        </Toast>
       </Show>
       <For each={billingContributions()}>
         {(contribution) => {
@@ -1113,4 +1124,13 @@ function usageQuantity(event: UsageEvent): string {
   if (event.kind === "runner_minute") return t("billing.usage.minutes", value);
   if (event.kind === "operation") return t("billing.usage.operations", value);
   return t("billing.usage.quantityLine", value);
+}
+
+function cloudConnectionLabel(connection: ProviderConnection): string {
+  return (
+    connection.displayName?.trim() ||
+    readableProviderSourceLabel(connection.providerSource) ||
+    readableProviderSourceLabel(connection.provider) ||
+    connection.id
+  );
 }

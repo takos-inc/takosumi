@@ -2,7 +2,14 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { localizedServiceNames } from "../../../../../../dashboard/src/lib/service-names.ts";
-import type { UsageEvent } from "../../../../../../dashboard/src/lib/control-api.ts";
+import {
+  ControlApiError,
+  ControlReadTransportError,
+  type ProviderConnection,
+  type UsageEvent,
+} from "../../../../../../dashboard/src/lib/control-api.ts";
+import { readableProviderSourceLabel } from "../../../../../../dashboard/src/lib/provider-labels.ts";
+import { SharedAuthSessionPreflightError } from "../../../../../../dashboard/src/lib/shared-auth-session-preflight.ts";
 import { formatBillingNumber } from "../../../../../../dashboard/src/lib/billing-format.ts";
 import { setLocale, locale } from "../../../../../../dashboard/src/i18n/index.ts";
 import { quotaBalance, remainingRuns, runQuotaDurationLabel } from "../../../../../../dashboard/src/views/account/lib/run-quota.ts";
@@ -221,4 +228,137 @@ test("two installations with the same title stay recognizable without exposing g
   ], "ja");
   expect(fallback.get(first.id)).toBe("personal");
   expect(fallback.get(second.id)).toBe("team");
+});
+
+test("BillingTab preserves loaded usage pages on transient 503 preflight failures during load-more", () => {
+  expect(source).toContain("if (append && temporaryDetailFailure(error))");
+  expect(source).not.toContain("if (append && temporaryReadFailure(error))");
+
+  const tempReadStart = source.indexOf("function temporaryReadFailure(");
+  const tempReadEnd = source.indexOf("\n// The clock", tempReadStart);
+  const tempDetailStart = source.indexOf("  const temporaryDetailFailure =");
+  const tempDetailEnd = source.indexOf("\n  const nameScope =", tempDetailStart);
+  expect(tempReadStart).toBeGreaterThan(0);
+  expect(tempDetailStart).toBeGreaterThan(0);
+
+  const transpiled = new Bun.Transpiler({
+    loader: "ts",
+    target: "bun",
+  }).transformSync(
+    `${source.slice(tempReadStart, tempReadEnd)}\n${source.slice(tempDetailStart, tempDetailEnd)}`,
+  );
+  const temporaryDetailFailure = new Function(
+    "ControlReadTransportError",
+    "ControlApiError",
+    "SharedAuthSessionPreflightError",
+    `${transpiled}; return temporaryDetailFailure;`,
+  )(
+    ControlReadTransportError,
+    ControlApiError,
+    SharedAuthSessionPreflightError,
+  ) as (error: unknown) => boolean;
+
+  expect(
+    temporaryDetailFailure(
+      new SharedAuthSessionPreflightError(
+        503,
+        "Service Unavailable",
+        new Headers(),
+        undefined,
+        "Hosted session probe failed (503).",
+      ),
+    ),
+  ).toBe(true);
+  expect(temporaryDetailFailure(new TypeError("Failed to fetch"))).toBe(true);
+  expect(temporaryDetailFailure(new ControlReadTransportError("offline"))).toBe(
+    true,
+  );
+  expect(temporaryDetailFailure(new ControlApiError(503, undefined, "503"))).toBe(
+    true,
+  );
+  expect(
+    temporaryDetailFailure(
+      new SharedAuthSessionPreflightError(
+        401,
+        "Unauthorized",
+        new Headers(),
+        undefined,
+        "Unauthorized",
+      ),
+    ),
+  ).toBe(false);
+  expect(
+    temporaryDetailFailure(new ControlApiError(403, "forbidden", "Forbidden")),
+  ).toBe(false);
+});
+
+test("BillingTab offers Retry recovery when billingWorkspace resolution fails", () => {
+  expect(source).toContain(
+    "const [billingWorkspace, { refetch: refetchBillingWorkspace }] = createResource(",
+  );
+  expect(source).toContain("refetching ? { force: true } : undefined");
+  const errorBlockStart = source.indexOf("<Show when={billingWorkspace.error}>");
+  const errorBlockEnd = source.indexOf("</Show>", errorBlockStart);
+  expect(errorBlockStart).toBeGreaterThan(0);
+  const errorBlock = source.slice(errorBlockStart, errorBlockEnd);
+  expect(errorBlock).toContain("friendlyError(billingWorkspace.error, t).message");
+  expect(errorBlock).toContain("busy={billingWorkspace.loading}");
+  expect(errorBlock).toContain("refetchBillingWorkspace()");
+  expect(errorBlock).toContain('t("common.retry")');
+});
+
+test("BillingTab cloud usage row falls back to readable provider label instead of raw conn_ id", () => {
+  expect(source).toContain("{cloudConnectionLabel(row.connection)}");
+  expect(source).not.toContain("providerConnectionDisplayName(row.connection)");
+
+  const fnStart = source.indexOf("function cloudConnectionLabel(");
+  expect(fnStart).toBeGreaterThan(0);
+  const transpiled = new Bun.Transpiler({
+    loader: "ts",
+    target: "bun",
+  }).transformSync(source.slice(fnStart));
+  const cloudConnectionLabel = new Function(
+    "readableProviderSourceLabel",
+    `${transpiled}; return cloudConnectionLabel;`,
+  )(readableProviderSourceLabel) as (connection: ProviderConnection) => string;
+
+  const base: ProviderConnection = {
+    id: "conn_01JXYZ",
+    provider: "aws",
+    providerSource: "registry.opentofu.org/hashicorp/aws",
+    scope: "personal",
+    status: "verified",
+    materialization: "env",
+    createdAt: "2026-12-10T00:00:00Z",
+    updatedAt: "2026-12-10T00:00:00Z",
+  };
+  expect(
+    cloudConnectionLabel({ ...base, displayName: "  Production AWS  " }),
+  ).toBe("Production AWS");
+  expect(cloudConnectionLabel({ ...base, displayName: undefined })).toBe("AWS");
+  expect(cloudConnectionLabel({ ...base, displayName: "   " })).toBe("AWS");
+  expect(
+    cloudConnectionLabel({
+      ...base,
+      displayName: undefined,
+      providerSource: "registry.opentofu.org/example/cloud_dns",
+      provider: "cloud_dns",
+    }),
+  ).toBe("Cloud Dns");
+  expect(
+    cloudConnectionLabel({
+      ...base,
+      displayName: undefined,
+      providerSource: "",
+      provider: "hetzner",
+    }),
+  ).toBe("Hetzner");
+  expect(
+    cloudConnectionLabel({
+      ...base,
+      displayName: undefined,
+      providerSource: "",
+      provider: "",
+    }),
+  ).toBe("conn_01JXYZ");
 });

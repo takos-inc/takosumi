@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
-import { connectProviderWithPopup } from "../../../../dashboard/src/lib/connection-oauth-popup.ts";
+import {
+  connectProviderWithPopup,
+  ProviderOAuthPopupError,
+  providerOAuthPopupErrorKey,
+} from "../../../../dashboard/src/lib/connection-oauth-popup.ts";
 import { resetAppOwnershipCache } from "../../../../dashboard/src/lib/control-api.ts";
+import { en } from "../../../../dashboard/src/i18n/en.ts";
+import { ja } from "../../../../dashboard/src/i18n/ja.ts";
 
 test("OAuth popup accepts a personal result with a stale selector and follows an explicit legacy fallback", async () => {
   const realFetch = globalThis.fetch;
@@ -138,7 +144,7 @@ test("OAuth popup forwards reconnectConnectionId and resolves the existing recon
   }
 });
 
-test("[P0-11] OAuth popup detects closed window promptly instead of hanging for 10 minutes", async () => {
+test("[P0-11] OAuth popup detects closed window promptly after provider navigation instead of hanging for 10 minutes", async () => {
   const realFetch = globalThis.fetch;
   const realTimeout = globalThis.setTimeout;
   const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -160,8 +166,7 @@ test("[P0-11] OAuth popup detects closed window promptly instead of hanging for 
       location: {
         href: "https://provider.example.test/authorize",
         replace: () => {
-          // User closes popup immediately without completing consent.
-          popup.closed = true;
+          // Popup stays open on the cross-origin provider initially (no COOP severance).
         },
       },
     };
@@ -170,6 +175,8 @@ test("[P0-11] OAuth popup detects closed window promptly instead of hanging for 
       if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
       if (path === "/api/v1/connections") {
         pollCount += 1;
+        // After the first poll observes the popup open on the provider, the user closes it.
+        if (pollCount === 2) popup.closed = true;
         return Response.json({ connections: [] });
       }
       if (path.endsWith("/oauth/helper/start")) {
@@ -178,16 +185,248 @@ test("[P0-11] OAuth popup detects closed window promptly instead of hanging for 
       throw new Error(`unexpected ${path}`);
     }) as typeof fetch;
 
-    await expect(
-      connectProviderWithPopup({
+    let caught: unknown;
+    try {
+      await connectProviderWithPopup({
         helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
         signal: new AbortController().signal,
         popup: popup as unknown as Window,
-      }),
-    ).rejects.toThrow("Provider authorization was cancelled");
-    // 1 initial snapshot + 2 polls (closed tick + 1 final grace re-check)
-    expect(pollCount).toBeLessThanOrEqual(4);
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ProviderOAuthPopupError);
+    expect((caught as ProviderOAuthPopupError).code).toBe("cancelled");
+    // 1 initial snapshot + 1 open poll + 2 closed polls (closed tick + 1 final grace re-check)
+    expect(pollCount).toBeLessThanOrEqual(5);
     expect(channelClosed).toBe(true);
+  } finally {
+    resetAppOwnershipCache();
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realTimeout;
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (channelDescriptor) Object.defineProperty(globalThis, "BroadcastChannel", channelDescriptor);
+    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
+  }
+});
+
+test("OAuth popup survives COOP severance when popup.closed flips true on or right after navigation", async () => {
+  const realFetch = globalThis.fetch;
+  const realTimeout = globalThis.setTimeout;
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const channelDescriptor = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+  class SilentChannel {
+    set onmessage(_listener: (event: { data: unknown }) => void) {}
+    close() {}
+  }
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://dashboard.example.test" } } });
+  Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: SilentChannel });
+  globalThis.setTimeout = ((callback: TimerHandler, _milliseconds?: number, ...args: unknown[]) => realTimeout(callback, 0, ...args)) as typeof setTimeout;
+  try {
+    for (const mode of ["immediate", "after-about-blank"] as const) {
+      resetAppOwnershipCache();
+      let polls = 0;
+      const created = {
+        id: `conn_coop_${mode}`,
+        scope: "personal",
+        status: "verified",
+        credentialRecipe: { id: "recipe", authMode: "oauth" },
+        createdAt: new Date().toISOString(),
+      };
+      const popup = {
+        opener: {},
+        closed: false,
+        location: {
+          href: "about:blank",
+          replace: () => {
+            if (mode === "immediate") {
+              // COOP: same-origin severs the handle immediately on navigation.
+              popup.closed = true;
+            }
+          },
+        },
+      };
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
+        if (path === "/api/v1/connections") {
+          polls += 1;
+          if (mode === "after-about-blank" && polls === 2) {
+            // Delayed COOP response commits after tick 1 while still on about:blank.
+            popup.closed = true;
+          }
+          // Only complete after 5 polls (well past the old 3s / 2-poll abort).
+          return Response.json({ connections: polls >= 6 ? [created] : [] });
+        }
+        if (path.endsWith("/oauth/helper/start")) {
+          return Response.json({ authorizationUrl: "https://provider.example.test/coop-auth", state: `flow_coop_${mode}` });
+        }
+        throw new Error(`unexpected ${path}`);
+      }) as typeof fetch;
+
+      const result = await connectProviderWithPopup({
+        helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
+        signal: new AbortController().signal,
+        popup: popup as unknown as Window,
+      });
+      expect(result.id).toBe(created.id);
+      expect(polls).toBeGreaterThanOrEqual(6);
+    }
+  } finally {
+    resetAppOwnershipCache();
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realTimeout;
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (channelDescriptor) Object.defineProperty(globalThis, "BroadcastChannel", channelDescriptor);
+    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
+  }
+});
+
+test("OAuth popup detaches close watching when the visitor activates the fallback auth link", async () => {
+  const realFetch = globalThis.fetch;
+  const realTimeout = globalThis.setTimeout;
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const channelDescriptor = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+  class SilentChannel {
+    set onmessage(_listener: (event: { data: unknown }) => void) {}
+    close() {}
+  }
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://dashboard.example.test" } } });
+  Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: SilentChannel });
+  globalThis.setTimeout = ((callback: TimerHandler, _milliseconds?: number, ...args: unknown[]) => realTimeout(callback, 0, ...args)) as typeof setTimeout;
+  try {
+    resetAppOwnershipCache();
+    let polls = 0;
+    let detachPopupWatch: (() => void) | undefined;
+    const created = {
+      id: "conn_fallback_link_1",
+      scope: "personal",
+      status: "verified",
+      credentialRecipe: { id: "recipe", authMode: "oauth" },
+      createdAt: new Date().toISOString(),
+    };
+    const popup = {
+      opener: {},
+      closed: false,
+      location: {
+        get href(): string {
+          throw new DOMException("Blocked cross-origin access", "SecurityError");
+        },
+        replace: () => {},
+      },
+    };
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
+      if (path === "/api/v1/connections") {
+        polls += 1;
+        // Tick 1 observes popup open cross-origin (SecurityError). Then the user
+        // clicks the fallback link and closes the original popup.
+        if (polls === 2) {
+          detachPopupWatch?.();
+          popup.closed = true;
+        }
+        return Response.json({ connections: polls >= 6 ? [created] : [] });
+      }
+      if (path.endsWith("/oauth/helper/start")) {
+        return Response.json({ authorizationUrl: "https://provider.example.test/auth", state: "flow_fallback" });
+      }
+      throw new Error(`unexpected ${path}`);
+    }) as typeof fetch;
+
+    const result = await connectProviderWithPopup({
+      helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
+      signal: new AbortController().signal,
+      popup: popup as unknown as Window,
+      onAuthorizationUrl: (_url, controls) => {
+        detachPopupWatch = controls.detachPopupWatch;
+      },
+    });
+    expect(result.id).toBe(created.id);
+    expect(polls).toBeGreaterThanOrEqual(6);
+  } finally {
+    resetAppOwnershipCache();
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realTimeout;
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (channelDescriptor) Object.defineProperty(globalThis, "BroadcastChannel", channelDescriptor);
+    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
+  }
+});
+
+test("ProviderOAuthPopupError exposes typed codes for failed and timeout outcomes and maps to localized JA/EN copy", async () => {
+  const realFetch = globalThis.fetch;
+  const realTimeout = globalThis.setTimeout;
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const channelDescriptor = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+  let onMessage: ((event: { data: unknown }) => void) | undefined;
+  class Channel {
+    set onmessage(listener: (event: { data: unknown }) => void) { onMessage = listener; }
+    close() {}
+  }
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://dashboard.example.test" } } });
+  Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: Channel });
+  globalThis.setTimeout = ((callback: TimerHandler, _milliseconds?: number, ...args: unknown[]) => realTimeout(callback, 0, ...args)) as typeof setTimeout;
+  try {
+    // 1. BroadcastChannel error -> code: "failed"
+    resetAppOwnershipCache();
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
+      if (path === "/api/v1/connections") return Response.json({ connections: [] });
+      if (path.endsWith("/oauth/helper/start")) {
+        return Response.json({ authorizationUrl: "https://provider.example.test/auth", state: "flow_err" });
+      }
+      throw new Error(`unexpected ${path}`);
+    }) as typeof fetch;
+
+    const failedError = await connectProviderWithPopup({
+      helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
+      signal: new AbortController().signal,
+      popup: null,
+      onAuthorizationUrl: () => {
+        onMessage?.({ data: { kind: "connection-oauth", error: true } });
+      },
+    }).catch((error: unknown) => error);
+    expect(failedError).toBeInstanceOf(ProviderOAuthPopupError);
+    expect((failedError as ProviderOAuthPopupError).code).toBe("failed");
+
+    // 2. Expired deadline -> code: "timeout"
+    resetAppOwnershipCache();
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
+      if (path === "/api/v1/connections") return Response.json({ connections: [] });
+      if (path.endsWith("/oauth/helper/start")) {
+        return Response.json({
+          authorizationUrl: "https://provider.example.test/auth",
+          state: "flow_timeout",
+          expiresAt: new Date(Date.now() - 1000).toISOString(),
+        });
+      }
+      throw new Error(`unexpected ${path}`);
+    }) as typeof fetch;
+
+    const timeoutError = await connectProviderWithPopup({
+      helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
+      signal: new AbortController().signal,
+      popup: null,
+    }).catch((error: unknown) => error);
+    expect(timeoutError).toBeInstanceOf(ProviderOAuthPopupError);
+    expect((timeoutError as ProviderOAuthPopupError).code).toBe("timeout");
+
+    // 3. Localized mapping never leaks raw English strings into JA copy
+    for (const code of ["cancelled", "failed", "timeout"] as const) {
+      for (const context of ["create", "reconnect"] as const) {
+        const key = providerOAuthPopupErrorKey(code, context);
+        expect(en[key]).toBeTruthy();
+        expect(ja[key]).toBeTruthy();
+        expect(ja[key]).not.toContain("Provider authorization");
+      }
+    }
   } finally {
     resetAppOwnershipCache();
     globalThis.fetch = realFetch;

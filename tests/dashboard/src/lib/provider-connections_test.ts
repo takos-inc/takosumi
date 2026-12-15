@@ -5,6 +5,8 @@ import {
   providerConnectionAllowedByInstallPolicy,
   providerConnectionDisplayName,
 } from "../../../../dashboard/src/lib/provider-connections.ts";
+import { providerResolutionRows } from "../../../../dashboard/src/lib/run-provider-connections.ts";
+import type { Run } from "../../../../dashboard/src/lib/control-api.ts";
 
 const NOW = "2026-08-02T00:00:00.000Z";
 
@@ -130,6 +132,77 @@ describe("dashboard ProviderConnection candidates", () => {
       ),
     ).toBe("My cloud account");
     expect(providerConnectionDisplayName(connection())).toBe("connection_1");
+  });
+
+  test("uses the optional fallback instead of raw connection IDs when displayName is blank", () => {
+    expect(
+      providerConnectionDisplayName(
+        connection({ id: "conn_raw_1", displayName: "   " }),
+        "Cloudflare",
+      ),
+    ).toBe("Cloudflare");
+    expect(
+      providerConnectionDisplayName(
+        connection({ id: "conn_raw_2" }),
+        "Cloudflare",
+      ),
+    ).toBe("Cloudflare");
+    expect(
+      providerConnectionDisplayName(
+        connection({ id: "conn_raw_3", displayName: "  Production  " }),
+        "Cloudflare",
+      ),
+    ).toBe("Production");
+    expect(
+      providerConnectionDisplayName(connection({ id: "conn_raw_4" }), "  "),
+    ).toBe("conn_raw_4");
+    // Passing providerConnectionDisplayName directly to Array.prototype.map
+    // must ignore the numeric index passed as the second callback argument.
+    expect(
+      [
+        connection({ id: "conn_map_0" }),
+        connection({ id: "conn_map_1" }),
+      ].map(providerConnectionDisplayName),
+    ).toEqual(["conn_map_0", "conn_map_1"]);
+
+    const run = {
+      providerResolutions: [
+        {
+          requirement: {
+            providerSource: "registry.opentofu.org/cloudflare/cloudflare",
+            providerName: "cloudflare",
+            modulePath: ".",
+            discoveredFrom: "required_providers",
+            requiredForPhases: ["plan"],
+          },
+          status: "resolved_provider_connection",
+          connectionId: "conn_blank_name",
+          evidence: {
+            kind: "provider_connection",
+            provider: "registry.opentofu.org/cloudflare/cloudflare",
+            connectionId: "conn_blank_name",
+            materialization: "provider",
+            requiredEnvNames: [],
+          },
+        },
+      ],
+    } as unknown as Run;
+    const rows = providerResolutionRows(
+      run,
+      new Map([
+        [
+          "conn_blank_name",
+          connection({
+            id: "conn_blank_name",
+            provider: "registry.opentofu.org/cloudflare/cloudflare",
+            providerSource: "registry.opentofu.org/cloudflare/cloudflare",
+            displayName: "",
+          }),
+        ],
+      ]),
+    );
+    expect(rows[0]?.connectionName).toBe("Cloudflare");
+    expect(rows[0]?.connectionName).not.toContain("conn_blank_name");
   });
 
   test("honors optional connection ID allowlists and forbidden sets", () => {

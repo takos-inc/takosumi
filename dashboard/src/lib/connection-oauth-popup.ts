@@ -22,6 +22,49 @@ export function parseHttpsVerificationUrl(raw: string): string | undefined {
   }
 }
 
+export type ProviderOAuthPopupErrorCode = "cancelled" | "failed" | "timeout";
+
+const OAUTH_POPUP_ERROR_MESSAGES: Readonly<
+  Record<ProviderOAuthPopupErrorCode, string>
+> = {
+  cancelled: "Provider authorization was cancelled",
+  failed: "Provider authorization was not completed",
+  timeout: "Provider authorization timed out",
+};
+
+export class ProviderOAuthPopupError extends Error {
+  readonly code: ProviderOAuthPopupErrorCode;
+
+  constructor(code: ProviderOAuthPopupErrorCode, message?: string) {
+    super(message ?? OAUTH_POPUP_ERROR_MESSAGES[code]);
+    this.name = "ProviderOAuthPopupError";
+    this.code = code;
+  }
+}
+
+export function providerOAuthPopupErrorKey(
+  code: ProviderOAuthPopupErrorCode,
+  context: "create" | "reconnect",
+):
+  | "conn.oauth.cancelled"
+  | "conn.oauth.timeout"
+  | "conn.oauth.retryHint"
+  | "conn.oauth.failed" {
+  switch (code) {
+    case "cancelled":
+      return "conn.oauth.cancelled";
+    case "timeout":
+      return "conn.oauth.timeout";
+    case "failed":
+      return context === "create" ? "conn.oauth.retryHint" : "conn.oauth.failed";
+  }
+}
+
+export interface ConnectionOAuthAuthorizationControls {
+  /** Stop treating the original popup handle's `.closed` state as cancellation. */
+  readonly detachPopupWatch: () => void;
+}
+
 /** The install form stays mounted; credentials and draft values never enter storage. */
 export async function connectProviderWithPopup(input: {
   readonly helper: ConnectionOAuthSetup;
@@ -32,7 +75,10 @@ export async function connectProviderWithPopup(input: {
   readonly signal: AbortSignal;
   /** Optional popup window; when null/blocked, `onAuthorizationUrl` exposes a fallback link. */
   readonly popup?: Window | null;
-  readonly onAuthorizationUrl?: (url: string) => void;
+  readonly onAuthorizationUrl?: (
+    url: string,
+    controls: ConnectionOAuthAuthorizationControls,
+  ) => void;
 }): Promise<ProviderConnection> {
   const isReconnect = Boolean(input.reconnectConnectionId);
   const existingBefore = await listProviderConnections(input.workspaceId);
@@ -81,13 +127,23 @@ export async function connectProviderWithPopup(input: {
       }
     };
   }
-  const authorization = new URL(started.authorizationUrl);
+  let authorization: URL;
+  try {
+    authorization = new URL(started.authorizationUrl);
+  } catch {
+    channel?.close();
+    throw new ProviderOAuthPopupError("failed", "Invalid authorization URL");
+  }
   if (authorization.protocol !== "https:") {
     channel?.close();
-    throw new Error("Invalid authorization URL");
+    throw new ProviderOAuthPopupError("failed", "Invalid authorization URL");
   }
   const authorizationHref = authorization.toString();
-  input.onAuthorizationUrl?.(authorizationHref);
+  let popupWatchDetached = !input.popup;
+  const detachPopupWatch = () => {
+    popupWatchDetached = true;
+  };
+  input.onAuthorizationUrl?.(authorizationHref, { detachPopupWatch });
 
   // Do not grant the provider an opener navigation capability. Completion is
   // observed through authenticated reads, including when COOP severs the popup
@@ -100,12 +156,16 @@ export async function connectProviderWithPopup(input: {
       } catch {
         // Blocked or cross-origin popup: the fallback link from
         // `onAuthorizationUrl` remains available.
+        popupWatchDetached = true;
       }
+    } else {
+      popupWatchDetached = true;
     }
     const deadline = Math.min(
       Date.now() + 10 * 60_000,
       started.expiresAt ? Date.parse(started.expiresAt) : Infinity,
     );
+    let popupObservedOpenOnProvider = false;
     let popupClosedGraceUsed = false;
     while (Date.now() < deadline) {
       await new Promise<void>((resolve, reject) => {
@@ -121,9 +181,9 @@ export async function connectProviderWithPopup(input: {
         if (input.signal.aborted) abort();
       });
       input.signal.throwIfAborted();
-      if (failed) throw new Error("Provider authorization was not completed");
+      if (failed) throw new ProviderOAuthPopupError("failed");
       const popupClosed = Boolean(input.popup && input.popup.closed);
-      if (input.popup && !popupClosed) {
+      if (!popupWatchDetached && input.popup && !popupClosed) {
         try {
           const location = new URL(input.popup.location.href);
           if (
@@ -131,11 +191,20 @@ export async function connectProviderWithPopup(input: {
             location.pathname === "/connections" &&
             location.searchParams.has("connection_error")
           ) {
-            throw new Error("Provider authorization was not completed");
+            throw new ProviderOAuthPopupError("failed");
+          }
+          if (
+            location.origin !== window.location.origin &&
+            (location.protocol === "https:" || location.protocol === "http:")
+          ) {
+            popupObservedOpenOnProvider = true;
           }
         } catch (error) {
+          if (error instanceof ProviderOAuthPopupError) throw error;
           if (!(error instanceof DOMException)) throw error;
-          // Cross-origin location access is expected during provider consent.
+          // Cross-origin location access threw while the popup is still open:
+          // the provider navigated without COOP severing the window handle.
+          popupObservedOpenOnProvider = true;
         }
       }
       const connections = started.legacyWorkspaceId
@@ -200,16 +269,24 @@ export async function connectProviderWithPopup(input: {
           });
       if (matchedByPoll) return matchedByPoll;
 
-      // 3. Stop polling promptly once the popup is closed by the user (after 1
-      //    final grace re-check above/below) instead of spinning for 10 minutes.
-      if (popupClosed) {
-        if (popupClosedGraceUsed) {
-          throw new Error("Provider authorization was cancelled");
+      // 3. Only treat `popup.closed` as user cancellation when we observed the
+      //    popup open on the provider (no COOP severance) and the visitor has
+      //    not switched to the fallback authorization link. Under COOP
+      //    (`same-origin`), cross-origin navigation immediately severs the
+      //    opener handle and flips `popup.closed` to true while consent is
+      //    still in progress; keep polling + listening on BroadcastChannel until
+      //    completion, explicit Cancel, or timeout.
+      if (!popupWatchDetached && popupClosed) {
+        if (!popupObservedOpenOnProvider) {
+          popupWatchDetached = true;
+        } else if (popupClosedGraceUsed) {
+          throw new ProviderOAuthPopupError("cancelled");
+        } else {
+          popupClosedGraceUsed = true;
         }
-        popupClosedGraceUsed = true;
       }
     }
-    throw new Error("Provider authorization timed out");
+    throw new ProviderOAuthPopupError("timeout");
   } finally {
     channel?.close();
   }

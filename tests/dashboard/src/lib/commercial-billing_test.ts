@@ -9,6 +9,11 @@ import {
 import { en } from "../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../dashboard/src/i18n/ja.ts";
 import {
+  intlLocale,
+  locale,
+  setLocale,
+} from "../../../../dashboard/src/i18n/index.ts";
+import {
   commercialBillingDestination,
   CommercialBillingLoadError,
   CommercialBillingRequestError,
@@ -36,6 +41,10 @@ const commercialBillingTransactionsSource = readFileSync(
     import.meta.dir,
     "../../../../dashboard/src/components/billing/commercial-billing-transactions.ts",
   ),
+  "utf8",
+);
+const waveBCssSource = readFileSync(
+  resolve(import.meta.dir, "../../../../dashboard/src/styles/wave-b.css"),
   "utf8",
 );
 
@@ -593,4 +602,178 @@ test("commercial transaction client requests a bounded keyset page", async () =>
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("commercial transaction client forwards AbortSignal and records HTTP status fallback metadata", async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedSignal: AbortSignal | undefined;
+  globalThis.fetch = (async (_input, init) => {
+    capturedSignal = init?.signal ?? undefined;
+    return new Response("", { status: 503 });
+  }) as typeof fetch;
+  try {
+    const controller = new AbortController();
+    let caught: unknown;
+    try {
+      await loadCommercialBillingTransactions({
+        basePath: "/api/v1/billing",
+        workspaceId: "workspace_1",
+        signal: controller.signal,
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(capturedSignal).toBe(controller.signal);
+    expect(caught).toBeInstanceOf(CommercialBillingRequestError);
+    expect((caught as CommercialBillingRequestError).status).toBe(503);
+    expect((caught as CommercialBillingRequestError).isHttpStatusFallback).toBe(
+      true,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("CommercialBillingPanel formats sub-cent transaction amounts accurately, shows date+time, and stacks cells", () => {
+  const fnStart = commercialBillingPanelSource.indexOf(
+    "function formatTransactionAmount(",
+  );
+  const fnEnd = commercialBillingPanelSource.indexOf(
+    "\nfunction transactionStatusLabel(",
+    fnStart,
+  );
+  expect(fnStart).toBeGreaterThan(0);
+  expect(fnEnd).toBeGreaterThan(fnStart);
+  const transpiled = new Bun.Transpiler({
+    loader: "ts",
+    target: "bun",
+  }).transformSync(commercialBillingPanelSource.slice(fnStart, fnEnd));
+  const formatTransactionAmount = new Function(
+    "intlLocale",
+    `${transpiled}; return formatTransactionAmount;`,
+  )(intlLocale) as (tx: { amountUsdMicros: number; currency: string }) => string;
+
+  const previousLocale = locale();
+  try {
+    for (const lang of ["en", "ja"] as const) {
+      setLocale(lang);
+      const subCent = formatTransactionAmount({
+        amountUsdMicros: 250,
+        currency: "USD",
+      });
+      expect(subCent).toContain("USD");
+      expect(subCent).toContain("0.00025");
+      expect(subCent).not.toMatch(/0\.00$/u);
+
+      const negativeSubCent = formatTransactionAmount({
+        amountUsdMicros: -250,
+        currency: "USD",
+      });
+      expect(negativeSubCent).toContain("0.00025");
+      expect(negativeSubCent).toContain("-");
+
+      const oneMicro = formatTransactionAmount({
+        amountUsdMicros: 1,
+        currency: "USD",
+      });
+      expect(oneMicro).toContain("0.000001");
+
+      const zero = formatTransactionAmount({
+        amountUsdMicros: 0,
+        currency: "USD",
+      });
+      expect(zero).toMatch(/0\.00$/u);
+
+      const wholeCent = formatTransactionAmount({
+        amountUsdMicros: 1_250_000,
+        currency: "USD",
+      });
+      expect(wholeCent).toMatch(/1\.25$/u);
+
+      expect(
+        formatTransactionAmount({
+          amountUsdMicros: Number.NaN,
+          currency: "USD",
+        }),
+      ).toBe("-");
+    }
+  } finally {
+    setLocale(previousLocale);
+  }
+
+  // Transaction table shows full date+time and stacks resource/operation subtitles.
+  expect(commercialBillingPanelSource).toContain(
+    "formatDateTime(transaction.acceptedAt)",
+  );
+  expect(commercialBillingPanelSource).not.toContain(
+    "formatDate(transaction.acceptedAt)",
+  );
+  expect(commercialBillingPanelSource).toContain(
+    '<span class="wb-billing-cell-stack">',
+  );
+
+  // Refetch does not flash top skeleton over rendered cards, and snapshot Retry wires busy.
+  expect(commercialBillingPanelSource).toContain(
+    "<Show when={snapshot.loading && !snapshotValue()}>",
+  );
+  expect(
+    commercialBillingPanelSource.match(/busy=\{snapshot\.loading\}/gu)?.length,
+  ).toBe(3);
+
+  // Page-2+ loadMoreError renders inline below the table without replacing DataTable rows.
+  expect(commercialBillingPanelSource).toContain(
+    "<Show when={transactions.loadMoreError()}>",
+  );
+  expect(commercialBillingPanelSource).toContain(
+    "busy={transactions.loadingMore()}",
+  );
+  expect(commercialBillingPanelSource).toContain(
+    "friendlyError(loadMoreError(), t).message",
+  );
+});
+
+test("wave-b.css constrains billing grids, disclosure summaries, focus rings, and stacked cells", () => {
+  const section = (selector: string) => {
+    const start = waveBCssSource.indexOf(selector);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = waveBCssSource.indexOf("}", start);
+    expect(end).toBeGreaterThan(start);
+    return waveBCssSource.slice(start, end + 1);
+  };
+
+  expect(section(".wb-billing-native {")).toContain(
+    "grid-template-columns: minmax(0, 1fr);",
+  );
+  expect(
+    section(".wb-billing-history details,\n.wb-billing-auto details {"),
+  ).toContain("grid-template-columns: minmax(0, 1fr);");
+  expect(section(".wb-billing-history-body {")).toContain(
+    "grid-template-columns: minmax(0, 1fr);",
+  );
+  expect(
+    section(
+      ".wb-billing-history summary > span:first-child,\n.wb-billing-auto summary > span:first-child {",
+    ),
+  ).toContain("min-width: 0;");
+  expect(
+    section(
+      ".wb-billing-history summary > span:first-child,\n.wb-billing-auto summary > span:first-child {",
+    ),
+  ).toContain("overflow-wrap: anywhere;");
+  expect(
+    section(
+      ".wb-billing-history summary > span:last-child,\n.wb-billing-auto summary > span:last-child {",
+    ),
+  ).toContain("flex-shrink: 0;");
+  expect(
+    section(
+      ".wb-billing-history summary > span:last-child,\n.wb-billing-auto summary > span:last-child {",
+    ),
+  ).toContain("white-space: nowrap;");
+  expect(
+    section(
+      ".wb-billing-history summary:focus-visible,\n.wb-billing-auto summary:focus-visible {",
+    ),
+  ).toContain("outline-offset: -2px;");
+  expect(section(".wb-billing-cell-stack {")).toContain("display: grid;");
 });

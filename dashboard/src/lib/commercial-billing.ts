@@ -5,6 +5,7 @@
  */
 import {
   preflightSharedAuthSession,
+  SharedAuthSessionPreflightError,
   throwIfSharedAuthCallerAborted,
 } from "./shared-auth-session-preflight.ts";
 
@@ -149,7 +150,11 @@ export class CommercialBillingLoadError extends Error {
     this.phase = phase;
     this.cause = cause;
     this.status =
-      cause instanceof CommercialBillingRequestError ? cause.status : undefined;
+      cause instanceof CommercialBillingRequestError
+        ? cause.status
+        : cause instanceof SharedAuthSessionPreflightError
+          ? cause.status
+          : undefined;
   }
 }
 
@@ -157,12 +162,19 @@ export class CommercialBillingLoadError extends Error {
 export class CommercialBillingRequestError extends Error {
   readonly url: string;
   readonly status: number;
+  readonly isHttpStatusFallback: boolean;
 
-  constructor(url: string, status: number, message: string) {
+  constructor(
+    url: string,
+    status: number,
+    message: string,
+    isHttpStatusFallback = false,
+  ) {
     super(message);
     this.name = "CommercialBillingRequestError";
     this.url = url;
     this.status = status;
+    this.isHttpStatusFallback = isHttpStatusFallback;
   }
 }
 
@@ -186,6 +198,7 @@ interface CommercialBillingCheckoutRequest extends CommercialBillingRequest {
 interface CommercialBillingTransactionsRequest extends CommercialBillingRequest {
   readonly limit?: number;
   readonly cursor?: string;
+  readonly signal?: AbortSignal;
 }
 
 export async function loadCommercialBilling(
@@ -239,6 +252,7 @@ export async function loadCommercialBillingTransactions(
   return parseCommercialBillingTransactionPage(
     await requestJson(
       `${endpoint(input.basePath, "transactions")}?${query.toString()}`,
+      input.signal ? { signal: input.signal } : undefined,
     ),
   );
 }
@@ -658,11 +672,12 @@ async function requestJson(
   const value = await response.json().catch(() => undefined);
   if (!response.ok) {
     const error = objectValue(objectValue(value)?.error);
+    const serverMessage = stringValue(error?.message);
     throw new CommercialBillingRequestError(
       url,
       response.status,
-      stringValue(error?.message) ??
-        `billing request failed (${response.status})`,
+      serverMessage ?? `billing request failed (${response.status})`,
+      serverMessage === undefined,
     );
   }
   return value;

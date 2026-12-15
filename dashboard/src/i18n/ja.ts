@@ -913,6 +913,7 @@ export const ja = {
   "conn.operatorProvided": "運営者が用意した接続",
   "conn.apps.label": "使っているアプリ",
   "conn.list.error": "接続を読み込めませんでした。",
+  "conn.catalog.error": "接続できるクラウドを読み込めませんでした。もう一度お試しください。",
   "conn.apps.loading": "確認中…",
   "conn.apps.none": "まだどのアプリも使っていません",
   "conn.apps.unknown": "使っているアプリを確認できませんでした",
@@ -973,6 +974,8 @@ export const ja = {
   "conn.oauth.openPage": "認証ページを開く",
   "conn.oauth.popupBlockedHint": "別ウィンドウが開かなかった場合は、下のボタンから認証ページを開いてください。",
   "conn.oauth.retryHint": "接続が完了しませんでした。認可の画面が開けるか確認してもう一度試すか、下のキー入力を使ってください。",
+  "conn.oauth.cancelled": "認可がキャンセルされました。もう一度お試しください。",
+  "conn.oauth.timeout": "認可がタイムアウトしました。もう一度お試しください。",
   "conn.oauth.failed": "接続に失敗しました。もう一度お試しください。",
   "conn.oauth.error.missingCode":
     "認証の応答が不完全でした。もう一度お試しください。",

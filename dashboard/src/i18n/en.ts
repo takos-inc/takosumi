@@ -904,6 +904,7 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.operatorProvided": "Provided by the operator",
   "conn.apps.label": "Used by",
   "conn.list.error": "Couldn't load your connections.",
+  "conn.catalog.error": "Couldn't load available clouds. Please try again.",
   "conn.apps.loading": "Checking…",
   "conn.apps.none": "No app uses it yet",
   "conn.apps.unknown": "Couldn't check which apps use it",
@@ -967,6 +968,8 @@ export const en: Record<keyof typeof ja, string> = {
   "conn.oauth.popupBlockedHint": "If the authorization window did not open, use the button below to open it.",
   "conn.oauth.retryHint":
     "Connection was not completed. Check that the authorization window can open and try again, or enter a key below.",
+  "conn.oauth.cancelled": "Authorization was cancelled. Please try again.",
+  "conn.oauth.timeout": "Authorization timed out. Please try again.",
   "conn.oauth.failed": "Connection failed. Please try again.",
   "conn.oauth.error.missingCode":
     "The authorization response was incomplete. Please try again.",

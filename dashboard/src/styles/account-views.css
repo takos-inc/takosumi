@@ -705,6 +705,7 @@
 .conn-detail-body,
 .conn-row-feedback {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--tg-s-3);
   padding: var(--tg-s-3) var(--tg-s-4);
 }
@@ -727,13 +728,16 @@
 }
 .conn-summary-badges {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  justify-content: flex-end;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--tg-s-1);
+  min-width: 0;
 }
 .conn-usage-block {
   display: grid;
+  min-width: 0;
   gap: var(--tg-s-2);
   padding: var(--tg-s-2) var(--tg-s-3);
   border: 1px solid var(--tg-line);
@@ -741,6 +745,7 @@
   background: var(--tg-bg-subtle);
   font-size: var(--tg-fs-sm);
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .conn-usage-head {
   display: flex;
@@ -762,6 +767,10 @@
   font-size: var(--tg-fs-xs);
 }
 .conn-usage-meta a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  gap: var(--tg-s-1);
   color: var(--tg-accent-text);
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -780,6 +789,7 @@
   transition: width 160ms var(--tg-ease);
 }
 .conn-usage-inline-pill {
+  min-width: 0;
   font-size: var(--tg-fs-xs);
   color: var(--tg-fg-muted);
   font-variant-numeric: tabular-nums;
@@ -820,6 +830,13 @@
 }
 .conn-apps-list a:hover {
   border-color: var(--tg-line-strong);
+}
+@media (max-width: 720px) {
+  .conn-summary-badges > :is(.tg-badge, .conn-usage-inline-pill) {
+    white-space: normal;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
 }
 @media (max-width: 640px) {
   .acct-row,

@@ -2,6 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { en } from "../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../dashboard/src/i18n/ja.ts";
 import { ControlApiError } from "../../../../dashboard/src/lib/control-api.ts";
+import {
+  CommercialBillingLoadError,
+  CommercialBillingRequestError,
+} from "../../../../dashboard/src/lib/commercial-billing.ts";
+import { SharedAuthSessionPreflightError } from "../../../../dashboard/src/lib/shared-auth-session-preflight.ts";
 import { friendlyError } from "../../../../dashboard/src/lib/error-copy.ts";
 import { runFailureHint } from "../../../../dashboard/src/lib/run-errors.ts";
 
@@ -171,4 +176,138 @@ test("an operator pause of member and transfer writes is explained, not shown ra
   });
   expect(friendlyError(error, (name) => ja[name]).message).toBe(ja["controlError.appOwnershipMutationsFrozen"]);
   expect(friendlyError(error, (name) => en[name]).message).toBe(en["controlError.appOwnershipMutationsFrozen"]);
+});
+
+describe("friendlyError for commercial billing and shared-auth preflight errors", () => {
+  const jaT = (key: keyof typeof ja) => ja[key];
+  const enT = (key: keyof typeof en) => en[key];
+
+  test("CommercialBillingLoadError with 5xx cause never leaks raw English in JA or EN", () => {
+    const withServerDetail = new CommercialBillingLoadError(
+      "summary",
+      new CommercialBillingRequestError(
+        "/api/v1/billing/summary?workspaceId=ws_1",
+        503,
+        "billing ledger unavailable",
+      ),
+    );
+    expect(friendlyError(withServerDetail, jaT)).toEqual({
+      message: ja["error.generic"],
+      detail: "billing ledger unavailable",
+    });
+    expect(friendlyError(withServerDetail, enT)).toEqual({
+      message: en["error.generic"],
+      detail: "billing ledger unavailable",
+    });
+
+    const withStatusFallback = new CommercialBillingLoadError(
+      "configuration",
+      new CommercialBillingRequestError(
+        "/api/v1/billing/config",
+        503,
+        "billing request failed (503)",
+        true,
+      ),
+    );
+    expect(friendlyError(withStatusFallback, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+    expect(friendlyError(withStatusFallback, enT)).toEqual({
+      message: en["error.generic"],
+    });
+  });
+
+  test("CommercialBillingLoadError with parse, network, or preflight cause collapses to localized generic copy", () => {
+    const causes = [
+      new Error("billing credit balance is unavailable"),
+      new Error("Unexpected token < in JSON"),
+      new TypeError("Failed to fetch"),
+      new SharedAuthSessionPreflightError(
+        503,
+        "Service Unavailable",
+        new Headers(),
+        undefined,
+        "Hosted session probe failed (503).",
+      ),
+      undefined,
+    ];
+    for (const cause of causes) {
+      const loadError = new CommercialBillingLoadError("summary", cause);
+      expect(friendlyError(loadError, jaT).message).toBe(ja["error.generic"]);
+      expect(friendlyError(loadError, enT).message).toBe(en["error.generic"]);
+      expect(friendlyError(loadError, jaT).message).not.toContain(
+        "billing summary is unavailable",
+      );
+    }
+  });
+
+  test("CommercialBillingRequestError localizes 5xx and HTTP fallbacks while keeping actionable 4xx text", () => {
+    const status503 = new CommercialBillingRequestError(
+      "/api/v1/billing/transactions?workspaceId=ws_1",
+      503,
+      "billing request failed (503)",
+    );
+    expect(friendlyError(status503, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+
+    const status404Fallback = new CommercialBillingRequestError(
+      "/api/v1/billing/transactions?workspaceId=ws_1",
+      404,
+      "billing request failed (404)",
+      true,
+    );
+    expect(friendlyError(status404Fallback, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+
+    const status403Generic = new CommercialBillingRequestError(
+      "/api/v1/billing/checkout?workspaceId=ws_1",
+      403,
+      "Forbidden",
+    );
+    expect(friendlyError(status403Generic, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+
+    const actionable400 = new CommercialBillingRequestError(
+      "/api/v1/billing/checkout?workspaceId=ws_1",
+      400,
+      "Billing country is not supported.",
+    );
+    expect(friendlyError(actionable400, jaT)).toEqual({
+      message: "Billing country is not supported.",
+    });
+    expect(
+      friendlyError(
+        new CommercialBillingLoadError("summary", actionable400),
+        jaT,
+      ),
+    ).toEqual({
+      message: "Billing country is not supported.",
+    });
+  });
+
+  test("internal billing client parse errors and SharedAuthSessionPreflightError localize cleanly", () => {
+    const parseErr = new Error(
+      "billing service returned invalid usage transactions",
+    );
+    expect(friendlyError(parseErr, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+
+    const preflightErr = new SharedAuthSessionPreflightError(
+      503,
+      "Service Unavailable",
+      new Headers(),
+      undefined,
+      "Hosted session probe failed (503).",
+    );
+    expect(friendlyError(preflightErr, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+    expect(friendlyError(preflightErr, enT)).toEqual({
+      message: en["error.generic"],
+    });
+  });
 });
