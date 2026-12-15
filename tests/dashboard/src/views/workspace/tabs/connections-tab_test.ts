@@ -45,7 +45,7 @@ describe("ConnectionsTab per-connection test state", () => {
   test("runTest scopes every state write to its own connection", () => {
     expect(source).toContain("setTestBusy(id, true);");
     expect(source).toContain("setTestError(id, null);");
-    expect(source).toMatch(/finally \{\s*setTestBusy\(id, false\);\s*\}/);
+    expect(source).toMatch(/finally \{[^}]*setTestBusy\(id, false\);[^}]*\}/);
     // Errors render inside the owning connection's row, not one global toast.
     expect(source).toContain("<Show when={testError(id)}>");
     expect(source).toContain("busy={testBusy(id)}");
@@ -75,7 +75,7 @@ describe("ConnectionsTab per-connection test state", () => {
     expect(source).toContain("const [removingId, setRemovingId]");
     expect(source).toContain("const [preparingRemoveId, setPreparingRemoveId]");
     expect(source).toContain("setRemovingId(id);");
-    expect(source).toMatch(/finally \{\s*setRemovingId\(null\);\s*\}/);
+    expect(source).toMatch(/finally \{[^}]*setRemovingId\(null\);[^}]*\}/);
     expect(source).toContain(
       "busy={preparingRemoveId() === id || (remove.busy() && removingId() === id)}",
     );
@@ -382,5 +382,41 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(accountViewsCss).toMatch(/\.conn-summary-badges\s*\{[^}]*flex:\s*0 1 auto;[^}]*justify-content:\s*flex-end;[^}]*min-width:\s*0;/u);
     expect(accountViewsCss).toMatch(/@media \(max-width:\s*720px\)\s*\{[^}]*\.conn-summary-badges > :is\(\.tg-badge, \.conn-usage-inline-pill\)\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/u);
     expect(accountViewsCss).toMatch(/\.conn-usage-meta a\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*min-height:\s*44px;[^}]*gap:\s*var\(--tg-s-1\);/u);
+  });
+
+  test("Wave 6B: ConnectionsTab uses shared-auth probe reuse on initial loads, force-retries catalog, and wires session-fenced SWR return cache", () => {
+    expect(source).toContain("reuseRecentSharedAuthProbe: !refetching");
+    expect(source).toContain("force: Boolean(refetching)");
+    expect(source).toContain("reuseRecentSharedAuthProbe: !retryButton");
+    expect(source).toContain("readConnectionsReturn(");
+    expect(source).toContain("rememberConnectionsReturn(");
+    expect(source).toContain("forgetConnectionsReturn()");
+
+    const runTestBody = source.slice(
+      source.indexOf("const runTest = async"),
+      source.indexOf("const verifyCreatedConnection ="),
+    );
+    expect(runTestBody.indexOf("forgetConnectionsReturn();")).toBeLessThan(
+      runTestBody.indexOf("await testConnection("),
+    );
+    expect(runTestBody).toMatch(/finally \{[^}]*forgetConnectionsReturn\(\);[^}]*setTestBusy\(id, false\);/u);
+
+    const removeBody = source.slice(
+      source.indexOf("const remove = createAction"),
+      source.indexOf("const providerConnectionForConnectionId ="),
+    );
+    expect(removeBody.indexOf("forgetConnectionsReturn();")).toBeLessThan(
+      removeBody.indexOf("await revokeConnection("),
+    );
+    expect(removeBody).toMatch(/finally \{[^}]*forgetConnectionsReturn\(\);[^}]*setRemovingId\(null\);/u);
+
+    const runReconnectBody = source.slice(
+      source.indexOf("const runReconnect = async"),
+      source.indexOf("const usageLine ="),
+    );
+    expect(runReconnectBody.indexOf("forgetConnectionsReturn();")).toBeLessThan(
+      runReconnectBody.indexOf("try {"),
+    );
+    expect(runReconnectBody).toMatch(/finally \{\s*forgetConnectionsReturn\(\);/u);
   });
 });

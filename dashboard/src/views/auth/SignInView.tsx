@@ -17,7 +17,7 @@ import {
   Show,
 } from "solid-js";
 import { useNavigate, useSearchParams } from "@solidjs/router";
-import { LogIn, Monitor, Moon, Sun } from "lucide-solid";
+import { ArrowRight, KeyRound, LogIn, Monitor, Moon, Sun } from "lucide-solid";
 import type { TakosumiAccountsAuthProvider } from "@takosjp/takosumi-accounts-contract";
 import { installReturnContext } from "../../lib/install-return-context.ts";
 import { probeInitialSharedAuthSession } from "../../lib/shared-auth-session-preflight.ts";
@@ -334,11 +334,12 @@ export function SignInPanel() {
             disabled={passkeyPending() || passwordPending() || oauthPending()}
             onClick={() => void startPasskey()}
           >
-            <span class="sign-in-icon"><LogIn size={20} aria-hidden="true" /></span>
+            <span class="sign-in-icon"><KeyRound size={20} aria-hidden="true" /></span>
             <span class="sign-in-text">
               <span class="sign-in-label">{t(passkeyPending() ? "auth.processing" : "auth.passkeySignIn")}</span>
               <span class="sign-in-sub-text">{t("auth.passkeyExistingOnly")}</span>
             </span>
+            <ArrowRight class="sign-in-arrow" size={16} aria-hidden="true" />
           </button>
         </Show>
         {providers().map((p) => (

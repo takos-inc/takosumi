@@ -4,6 +4,7 @@
  * (`TAKOSUMI_OPERATOR_NAME`, `TAKOSUMI_SUPPORT_EMAIL`, `TAKOSUMI_SUPPORT_URL`)
  * or host `legal.*` extension contributions, never hardcoded in OSS Core.
  */
+import "../../styles/app-views.css";
 import { A, useParams } from "@solidjs/router";
 import { createEffect, For, Show } from "solid-js";
 import type { TakosumiOperatorLegalInfo } from "takosumi-contract";
@@ -14,6 +15,7 @@ import {
 import { locale, setDocumentTitle, t } from "../../i18n/index.ts";
 import NotFoundView from "../NotFoundView.tsx";
 import RuntimeDiscovery from "../../components/RuntimeDiscovery.tsx";
+import LogoMark from "../account/components/brand/LogoMark.tsx";
 
 type LegalPage =
   | "terms-of-service"
@@ -277,6 +279,9 @@ export default function LegalView(props: Props) {
         <section class="legal-card" aria-labelledby="legal-title">
           <header class="legal-header">
             <A class="legal-brand" href="/">
+              <span aria-hidden="true">
+                <LogoMark size={24} />
+              </span>
               {dashboardProductName()}
             </A>
             <A class="legal-sign-in" href="/sign-in">

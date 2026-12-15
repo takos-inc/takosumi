@@ -267,6 +267,7 @@ export const ja = {
   "installStore.problem.discarded": "クラウドには何も作っていません。もう一度インストールできます。",
   "installStore.problem.retry": "もう一度試す",
   "installStore.problem.restart": "最初からやり直す",
+  "installStore.problem.editSource": "バージョン・接続を変更",
   "installStore.problem.reinstall": "もう一度インストール",
   "installStore.problem.expired": "しばらく操作がなかったため、このインストールは期限切れになりました。最初からやり直してください。",
   "installStore.problem.workspaceChanged": "待っている間にアプリの管理状態が変わりました。最初からやり直してください。",

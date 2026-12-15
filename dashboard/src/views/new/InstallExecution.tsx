@@ -46,6 +46,7 @@ import { runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.t
 import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { defaultRetryPlanApi, retryPlanForRun } from "../../lib/run-retry.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
+import { appPageHref } from "../../lib/app-links.ts";
 import { runStatusLabel } from "../../lib/labels.ts";
 import {
   stateVersionReadinessAfterApply,
@@ -513,7 +514,8 @@ export default function InstallExecution(props: Props) {
   };
   const retryApi = defaultRetryPlanApi();
   const [error, setError] = createSignal<string | null>(null);
-  const [hasSeenApply, setHasSeenApply] = createSignal(false);
+  const [hasSeenApplyState, setHasSeenApply] = createSignal(Boolean(props.backgroundApplyId));
+  const hasSeenApply = () => hasSeenApplyState() || Boolean(props.backgroundApplyId);
   createEffect(on(() => run.error, (error) => {
     if (!isRunReadUnavailable(error)) return;
     // Also retire callbacks for the old evidence and any unsubmitted consent.
@@ -525,7 +527,7 @@ export default function InstallExecution(props: Props) {
     approvalConfirmation?.abort();
     recoveryController?.abort();
   }));
-  createEffect(() => { if (isApplyRun(runLatest()?.type)) setHasSeenApply(true); });
+  createEffect(() => { if (props.backgroundApplyId || isApplyRun(runLatest()?.type)) setHasSeenApply(true); });
   createEffect(() => {
     if (hasSeenApply() || applying() || applyUnconfirmed()) props.onApplyStarted?.();
   });
@@ -1467,6 +1469,11 @@ export default function InstallExecution(props: Props) {
                     >
                       {t(readinessPaused() ? "installStore.checkReadinessAgain" : "common.retry")}
                     </Button>
+                    <Show when={isInstall() && isApplyRun(current().type)}>
+                      <Button href={appPageHref(props.capsuleId)} variant="secondary">
+                        {t("installStore.manageApp")}
+                      </Button>
+                    </Show>
                     <Button
                       href={`/runs/${encodeURIComponent(current().id)}`}
                       variant="ghost"
@@ -1510,6 +1517,11 @@ export default function InstallExecution(props: Props) {
                       onClick={() => void restartWithLatestSource()}
                     >
                       {props.restartLabel ?? t("app.review.retry")}
+                    </Button>
+                  </Show>
+                  <Show when={isInstall() && isApplyRun(current().type)}>
+                    <Button href={appPageHref(props.capsuleId)} variant="secondary">
+                      {t("installStore.manageApp")}
                     </Button>
                   </Show>
                   <Button
@@ -1564,16 +1576,30 @@ export default function InstallExecution(props: Props) {
         {(message) => (
           placeStatus(<div class="iv-error" role="alert">
             <AlertCircle size={18} aria-hidden="true" />
-            <p>{message()}</p>
-            {/* An Apply whose outcome is unknown is held — never retried from
-                here — but the review can close; the run detail and the app's
-                history show what happened. */}
-            <Show when={applyUnconfirmed() || stalePlan()}>{closeButton()}</Show>
-            <Show when={applyUnconfirmed() && recoverableApply()}>
-              <Button type="button" variant="secondary" busy={checkingApply()} disabled={applying() || checkingApply()} onClick={() => void recheckApply()}>
-                {t("common.retry")}
-              </Button>
-            </Show>
+            <div>
+              <p>{message()}</p>
+              <Show when={applyUnconfirmed() || stalePlan() || readinessState() === "activation_failed"}>
+                <div class="iv-action-row">
+                  <Show when={readinessState() === "activation_failed" && isInstall() && isApplyRun(runLatest()?.type)}>
+                    <Button href={appPageHref(props.capsuleId)} variant="secondary">
+                      {t("installStore.manageApp")}
+                    </Button>
+                  </Show>
+                  <Show when={readinessState() === "activation_failed" ? runLatest()?.id : undefined}>
+                    {(id) => runDetailsButton(id())}
+                  </Show>
+                  {/* An Apply whose outcome is unknown is held — never retried from
+                      here — but the review can close; the run detail and the app's
+                      history show what happened. */}
+                  <Show when={applyUnconfirmed() || stalePlan()}>{closeButton()}</Show>
+                  <Show when={applyUnconfirmed() && recoverableApply()}>
+                    <Button type="button" variant="secondary" busy={checkingApply()} disabled={applying() || checkingApply()} onClick={() => void recheckApply()}>
+                      {t("common.retry")}
+                    </Button>
+                  </Show>
+                </div>
+              </Show>
+            </div>
           </div>)
         )}
       </Show>

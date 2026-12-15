@@ -298,15 +298,139 @@ describe("StoreBrowser install UI", () => {
     expect(storeHostSource).toContain("void attempt.start(");
     expect(storeHostSource).not.toContain("deriveInstallReadiness");
     // The selected Store's localized badge flows from the matching detail to
-    // plain text. Neither the discovery grid nor the install inputs take it.
+    // plain text (with cross-locale fallback). Neither the discovery grid nor the install inputs take it.
     expect(storeHostSource).toContain("detailBadge: sameModule ? listing.badge : undefined");
-    expect(storeHostSource).toContain("const value = detail.detailBadge?.[locale()];");
+    expect(storeHostSource).toContain("const text = localizedListingText(detail.detailBadge);");
     expect(storeHostSource).toContain('<Show when={listingBadge()}>{(text) => <p class="iv-app-badge">{text()}</p>}</Show>');
     expect(storeHostSource.match(/\bdetailBadge\b/gu)).toHaveLength(3);
     expect(storeHostSource.match(/\blistingBadge\b/gu)).toHaveLength(2);
     expect(storeBrowserSource).not.toContain("listingBadge");
     expect(storeBrowserSource).not.toContain("すぐに使える");
     expect(storeBrowserCss).not.toContain("tcs-ready-badge");
+  });
+
+  test("Wave 6 Store UX, preloading, hot-loop indexing, IME guard, lightbox, and craft rules stay intact", async () => {
+    const detailsSource = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/store/StoreListingDetails.tsx"),
+      "utf8",
+    );
+    const detailsCss = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/store/StoreListingDetails.css"),
+      "utf8",
+    );
+    const installCss = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/new/install-view.css"),
+      "utf8",
+    );
+
+    // E#1: intent preload only on user interaction, never on mount.
+    expect(storeBrowserSource).toContain("readonly onPreloadListing?: () => void;");
+    expect(storeBrowserSource).toContain("if (typeof navigator !== \"undefined\" && navigator.onLine === false) return;");
+    expect(storeBrowserSource).toContain("onPointerEnter={preloadListing}");
+    expect(storeBrowserSource).toContain("onTouchStart={preloadListing}");
+
+    // E#2: direct Install remembers listing (opaque UUID + in-memory browse only).
+    expect(storeBrowserSource).toMatch(/const configureListing = \(listing: TcsListing\) => \{\s*if \(props\.onSelectListing\) rememberListing\(listing\);/u);
+
+    // E#3: activity pill exposes data-stage, compact spinner, distinct warn/danger styling, and compact labels.
+    expect(storeBrowserSource).toContain("data-stage={activity.stage}");
+    expect(storeBrowserSource).toContain('class="tcs-activity-spinner"');
+    expect(storeBrowserSource).toContain('activityReview: { ja: "確認が必要", en: "Needs review" }');
+    expect(storeBrowserCss).toContain('.tcs-install-activity[data-stage="review"]');
+    expect(storeBrowserCss).toContain('.tcs-install-activity[data-stage="failed"]');
+    expect(storeBrowserCss).toContain(".tcs-activity-spinner");
+
+    // E#8 / G#8: deferred locale re-sort, IME composition guard, active sort chip.
+    expect(storeBrowserSource).toContain("{ defer: true }");
+    expect(storeBrowserSource).toContain("onCompositionStart={() => { searchComposing = true; }}");
+    expect(storeBrowserSource).toContain("if (!searchComposing && !e.isComposing) setSearchInput(e.currentTarget.value);");
+    expect(storeBrowserSource).toContain('data-testid="tcs-active-sort-chip"');
+    expect(storeBrowserSource).toContain('onSort("recommended")');
+    expect(storeBrowserSource).toContain("const hasDisplayFilter = () => Boolean(activeStore()) || sort() !== \"recommended\";");
+
+    // E#8: StoreGallery lightbox backdrop click, Prev/Next, keyboard arrows, counter, and safe target/modifier guards.
+    expect(detailsSource).toContain("if (event.target === dialog) dialog?.close();");
+    expect(detailsSource).toContain("event.altKey ||");
+    expect(detailsSource).toContain("event.target instanceof HTMLVideoElement ||");
+    expect(detailsSource).toContain('event.key === "ArrowLeft"');
+    expect(detailsSource).toContain('event.key === "ArrowRight"');
+    expect(detailsSource).toContain('data-testid="store-gallery-counter"');
+    expect(detailsSource).toContain("labels().previous");
+    expect(detailsSource).toContain("labels().next");
+
+    // F#5: Store & detail craft rules.
+    expect(installCss).toContain(".iv-app-summary { margin: var(--tg-s-5) 0; }");
+    expect(storeBrowserCss).toContain("align-self: flex-start;");
+    expect(storeBrowserCss).toContain("margin-top: 0.2em;");
+    expect(storeBrowserCss).toContain("var(--tg-line-control, var(--tg-line-strong))");
+    expect(storeBrowserCss).toContain(".tcs-btn:not(:disabled):not(.tcs-primary):hover");
+    expect(storeBrowserCss).toContain(".tcs-sort:hover");
+    expect(detailsCss).toContain(".tcs-product-reviews > summary:hover");
+  });
+
+  test("O(1) installedBySource index is 100% behaviorally equivalent to matchingInstalledApps", async () => {
+    const {
+      matchingInstalledApps,
+      normalizeInstallConfigSourcePath,
+      normalizeInstallConfigSourceUrl,
+    } = await import("takosumi-contract");
+    const helperSlice = storeBrowserSource.slice(
+      storeBrowserSource.indexOf("function installedSourceUrlKey("),
+      storeBrowserSource.indexOf("function repoUrl("),
+    );
+    const transpiled = new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(
+      `${helperSlice.replaceAll("export function ", "function ")}\nreturn { installedSourceCoordinateKey, indexInstalledAppsBySource };`,
+    );
+    const { installedSourceCoordinateKey, indexInstalledAppsBySource } = new Function(
+      "normalizeInstallConfigSourceUrl",
+      "normalizeInstallConfigSourcePath",
+      transpiled,
+    )(normalizeInstallConfigSourceUrl, normalizeInstallConfigSourcePath) as {
+      installedSourceCoordinateKey: (url: string, path: string) => string | undefined;
+      indexInstalledAppsBySource: (apps: readonly unknown[]) => ReadonlyMap<string, readonly unknown[]>;
+    };
+
+    const apps = [
+      { capsuleId: "cap_1", name: "a", state: "installed", installedFrom: { url: "https://GitHub.com/Org/Repo.git/", path: "." } },
+      { capsuleId: "cap_2", name: "b", state: "needs_attention", installedFrom: { url: "git@github.com:Org/Repo.git", path: "./" } },
+      { capsuleId: "cap_3", name: "c", state: "installed", installedFrom: { url: "ssh://git@github.com/org/repo", path: "deploy/cf/" } },
+      { capsuleId: "cap_4", name: "d", state: "installed", installedFrom: { url: "http://example.test/team/app.git", path: "." } },
+      { capsuleId: "cap_5", name: "e", state: "installed", installedFrom: { url: "https://user:pass@github.com/org/query.git?foo=1#main", path: "sub" } },
+      { capsuleId: "cap_6", name: "f", state: "uninstalled", installedFrom: { url: "https://github.com/org/repo.git", path: "." } },
+      { capsuleId: "cap_7", name: "g", state: "installing", installedFrom: { url: "https://github.com/org/repo.git", path: "." } },
+      { capsuleId: "cap_8", name: "h", state: "installed", installedFrom: { url: "https://github.com/org/repo.git", path: ".", matchable: false as const } },
+      { capsuleId: "cap_9", name: "i", state: "installed", installedFrom: { url: "https://github.com/org/escape.git", path: "../bad" } },
+      { capsuleId: "cap_10", name: "j", state: "installed", installedFrom: { url: "https://github.com/org/abs.git", path: "/abs" } },
+      { capsuleId: "cap_11", name: "k", state: "installed", installedFrom: { url: "ftp://example.test/org/repo.git", path: "." } },
+      { capsuleId: "cap_12", name: "l", state: "installed", installedFrom: { url: "ssh://git@example.com:2222/Org/Port.git", path: "." } },
+      { capsuleId: "cap_13", name: "m", state: "installed", installedFrom: { url: "git@git.example.test:Team/App.git?Variant=One", path: "." } },
+    ] as const;
+
+    const index = indexInstalledAppsBySource(apps);
+    const probes = [
+      { url: "https://github.com/org/repo", path: "." },
+      { url: "https://github.com/org/repo.git", path: "./deploy/cf" },
+      { url: "https://example.test/team/app", path: "." },
+      { url: "http://example.test/team/app", path: "." },
+      { url: "https://github.com/org/query?foo=1", path: "sub/" },
+      { url: "https://github.com/org/query", path: "sub" },
+      { url: "https://github.com/org/escape.git", path: "../bad" },
+      { url: "https://github.com/org/abs.git", path: "/abs" },
+      { url: "ftp://example.test/org/repo.git", path: "." },
+      { url: "https://example.com:2222/org/port", path: "." },
+      { url: "https://git.example.test/team/app?variant=one", path: "." },
+      { url: "https://git.example.test/team/app?Variant=One", path: "." },
+      { url: "git@git.example.test:Team/App.git?Variant=One", path: "." },
+      { url: "https://github.com/org/missing", path: "." },
+      { url: "", path: "." },
+    ];
+
+    for (const probe of probes) {
+      const expected = matchingInstalledApps(apps as never, probe).map((app) => app.capsuleId);
+      const key = installedSourceCoordinateKey(probe.url, probe.path);
+      const actual = ((key ? index.get(key) : undefined) ?? []).map((app) => (app as { capsuleId: string }).capsuleId);
+      expect({ probe, actual }).toEqual({ probe, actual: expected });
+    }
   });
 
   test("retains display-only Spotlight installed hint on Back, preserves focus on Spotlight/shelf moves, and clears stale focus on push nav", () => {

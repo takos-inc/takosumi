@@ -6,9 +6,18 @@
   align-items: center;
   gap: var(--tg-s-3);
   min-height: 44px;
+  margin-inline: calc(-1 * var(--tg-s-2));
+  padding-inline: var(--tg-s-2);
+  border-radius: var(--tg-r-md);
   list-style: none;
   cursor: pointer;
   font-weight: 600;
+  transition: background-color var(--tg-dur) var(--tg-ease), color var(--tg-dur) var(--tg-ease);
+}
+@media (hover: hover) {
+  .tcs-product-reviews > summary:hover {
+    background-color: var(--tg-bg-subtle);
+  }
 }
 .tcs-product-reviews > summary::-webkit-details-marker {
   display: none;
@@ -142,11 +151,29 @@
   width: max-content;
   max-width: min(calc(100% - 1rem), 65rem);
   max-height: calc(100dvh - 1rem);
-  padding: var(--tg-s-3);
+  padding: 0;
   border: 1px solid var(--tg-line-strong);
   border-radius: var(--tg-r-lg);
   background: var(--tg-bg-elev);
   color: var(--tg-fg);
+}
+
+.tcs-product-media-dialog-frame {
+  padding: var(--tg-s-3);
+}
+
+.tcs-product-media-dialog-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-2);
+}
+
+.tcs-product-media-counter {
+  margin-inline-end: var(--tg-s-1);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .tcs-product-media-dialog::backdrop {

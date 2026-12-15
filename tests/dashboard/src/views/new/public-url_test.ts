@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { GitInstallPlanVariablePresentation, GitInstallPlanUserAction } from "takosumi-contract";
-import { cloudflarePublicUrlDraft, connectionKey, continueVariables, isCloudflarePublicUrl } from "../../../../../dashboard/src/views/new/install-attempt.ts";
+import type { GitInstallPlanResponse, GitInstallPlanVariablePresentation, GitInstallPlanUserAction } from "takosumi-contract";
+import { cloudflarePublicUrlDraft, connectionKey, continueVariables, deriveInstallView, isCloudflarePublicUrl } from "../../../../../dashboard/src/views/new/install-attempt.ts";
 
 const row = { provider: "registry.opentofu.org/cloudflare/cloudflare", moduleLocalName: "cf", autoSelected: true,
   selectedConnectionId: "personal-a", candidates: [{ id: "personal-a", displayName: "Account A", scope: "personal", status: "verified" }] } as const;
@@ -63,4 +63,60 @@ test("manual URLs keep ordinary submission and generated values survive same-sta
   const manual = { value: "https://my-domain.example", touched: true };
   expect(continueVariables({ ...action, name: { ...action.name, current: "renamed" } }, { arbitrary_endpoint: manual }))
     .toEqual({ ok: true, variables: { arbitrary_endpoint: manual.value } });
+});
+
+test("deriveInstallView reports checking instead of settings while auto-resolving standard Cloudflare public URLs", () => {
+  const response = (userAction: typeof action): GitInstallPlanResponse => ({
+    installPlan: {
+      id: "gip_0000000000000001",
+      workspaceId: "ws_1",
+      createdBy: "sub_1",
+      operation: "install",
+      mode: "attempt",
+      requestDigest: "sha256:test",
+      source: { name: "app", url: "https://github.com/example/app.git", ref: "HEAD", path: "." },
+      capsule: { name: "app", environment: "production" },
+      options: {},
+      phase: "awaiting_input",
+      generation: 1,
+      createdAt: "2026-12-15T00:00:00.000Z",
+      updatedAt: "2026-12-15T00:00:00.000Z",
+    },
+    nextAction: "none",
+    userAction,
+    links: { self: "/api/v1/install-plans/gip_0000000000000001" },
+  });
+
+  // Auto-resolving standard Cloudflare URL only -> applyBlock is "checking".
+  expect(deriveInstallView(response(action), { resolvingPublicUrl: true })).toMatchObject({
+    stage: "provide_inputs",
+    readyToConfirm: false,
+    applyBlock: "checking",
+  });
+
+  // Once resolution stops without a suggested URL -> falls back to "settings".
+  expect(deriveInstallView(response(action), { resolvingPublicUrl: false })).toMatchObject({
+    stage: "provide_inputs",
+    readyToConfirm: false,
+    applyBlock: "settings",
+  });
+
+  // If another non-Cloudflare required setting is also missing -> "settings".
+  const withOther: typeof action = {
+    ...action,
+    variables: [variable, { name: "api_key", type: "string", required: true, sensitive: true }],
+  };
+  expect(deriveInstallView(response(withOther), { resolvingPublicUrl: true })).toMatchObject({
+    stage: "provide_inputs",
+    applyBlock: "settings",
+  });
+
+  // If the user explicitly switched to Custom URL and cleared it -> "settings".
+  expect(deriveInstallView(response(action), {
+    resolvingPublicUrl: true,
+    drafts: { arbitrary_endpoint: { value: "", touched: true } },
+  })).toMatchObject({
+    stage: "provide_inputs",
+    applyBlock: "settings",
+  });
 });

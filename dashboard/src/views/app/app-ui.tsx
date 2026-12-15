@@ -35,11 +35,16 @@ export function AppManagementRow(props: {
   readonly section: AppPageSection;
   readonly href: string;
   readonly onNavigate: (event: MouseEvent, section: AppPageSection) => void;
+  readonly onPreload?: () => void;
   readonly icon: JSX.Element;
   readonly label: string;
   readonly detail?: string;
   readonly danger?: boolean;
 }): JSX.Element {
+  const preload = () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    props.onPreload?.();
+  };
   return (
     <li>
       <a
@@ -47,6 +52,9 @@ export function AppManagementRow(props: {
         classList={{ "ap-menu-row-danger": props.danger }}
         href={props.href}
         onClick={(event) => props.onNavigate(event, props.section)}
+        onPointerEnter={preload}
+        onFocus={preload}
+        onTouchStart={preload}
         data-app-section-link={props.section}
       >
         <span class="ap-menu-icon" aria-hidden="true">{props.icon}</span>

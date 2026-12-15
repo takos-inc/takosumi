@@ -187,9 +187,9 @@ export function connectionTone(status: string | undefined): Tone {
     case "pending":
       return "warn";
     case "error":
+    case "expired":
       return "danger";
     case "revoked":
-    case "expired":
       return "muted";
     default:
       return "neutral";
@@ -206,9 +206,9 @@ export function providerConnectionTone(status: string | undefined): Tone {
       return "warn";
     case "error":
     case "blocked":
+    case "expired":
       return "danger";
     case "revoked":
-    case "expired":
       return "muted";
     default:
       return "neutral";

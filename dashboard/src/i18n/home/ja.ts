@@ -234,6 +234,7 @@ export const jaHome = {
   "apps.shared": "共有アプリ",
   "apps.search": "アプリを検索",
   "apps.checkingInstalls": "インストールを確認中",
+  "apps.installCompleted": "{name} をインストールしました",
   "apps.clearSearch": "検索をクリア",
   "apps.showAllApps": "すべてのアプリを表示",
   "apps.noMatches": "該当するアプリがありません。別の名前で検索してください。",

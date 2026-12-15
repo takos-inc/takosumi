@@ -319,4 +319,13 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(en["auth.passkeySessionFailed"].length).toBeGreaterThan(0);
     expect(ja["auth.passkeySessionFailed"].length).toBeGreaterThan(0);
   });
+
+  test("Passkey button matches the 3-column sign-in button layout with KeyRound and ArrowRight", () => {
+    const passkeyBlock = signInViewSource.slice(
+      signInViewSource.indexOf("<Show when={canUsePasskey()}>"),
+      signInViewSource.indexOf("{providers().map("),
+    );
+    expect(passkeyBlock).toContain('<KeyRound size={20} aria-hidden="true" />');
+    expect(passkeyBlock).toContain('<ArrowRight class="sign-in-arrow" size={16} aria-hidden="true" />');
+  });
 });

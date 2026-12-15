@@ -10,6 +10,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { appViewIncomplete } from "../../../../../dashboard/src/lib/app-page.ts";
+import { isAppRemovalRun } from "../../../../../dashboard/src/lib/app-access.ts";
+import { appUninstallFailure } from "../../../../../dashboard/src/lib/capsule-uninstall.ts";
+import type { CapsuleAppView } from "../../../../../dashboard/src/lib/control-api.ts";
+import { consolidateAttentionProblems } from "../../../../../dashboard/src/views/app/app-attention-problems.ts";
 
 const root = resolve(import.meta.dir, "../../../../../dashboard/src");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
@@ -450,5 +455,78 @@ describe("installed app page", () => {
     expect(settings).toContain("!props.changeWaits && props.accessKnown !== false");
     expect(settings).toContain("currentRead()?.bindings && dirty() && !conflicts()");
     expect(settings).toContain('{t("app.settings.review")}');
+  });
+
+  test("Wave 6B: attention and recovery sections are lazy-loaded only when needed, management rows intent-preload, and history initial load reuses recent shared auth probe", () => {
+    expect(page).not.toContain('import AppAttentionSection from "./AppAttentionSection.tsx"');
+    expect(page).not.toContain('import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx"');
+    expect(page).toContain('const AppAttentionSection = lazy(routeModule(() => import("./AppAttentionSection.tsx")));');
+    expect(page).toContain('const AppUninstallConnectionRecovery = lazy(routeModule(() => import("./AppUninstallConnectionRecovery.tsx")));');
+    expect(page).toContain("export function hasAttentionContent(");
+    expect(page).toContain("<Show when={showAttention()}>");
+    expect(page).toContain("AppAttentionSection.preload()");
+    expect(page).toContain("AppUninstallConnectionRecovery.preload()");
+    expect(page).toContain("onPreload={() => preloadAppPane(section)}");
+    expect(page).toContain("reuseRecentSharedAuthProbe: !refetching,");
+    expect(ui).toContain("readonly onPreload?: () => void;");
+    expect(ui).toContain("onPointerEnter={preload}");
+    expect(ui).toContain("onFocus={preload}");
+    expect(ui).toContain("onTouchStart={preload}");
+
+    // Behavioral check on the actual hasAttentionContent predicate: healthy apps stay false.
+    const fnStart = page.indexOf("export function hasAttentionContent(");
+    const fnEnd = page.indexOf("\n/** True only for a genuine", fnStart);
+    expect(fnStart).toBeGreaterThan(0);
+    expect(fnEnd).toBeGreaterThan(fnStart);
+    const transpiled = new Bun.Transpiler({
+      loader: "ts",
+      target: "bun",
+    }).transformSync(page.slice(fnStart, fnEnd).replace("export function", "function"));
+    const hasAttentionContent = new Function(
+      "appUninstallFailure",
+      "consolidateAttentionProblems",
+      "appViewIncomplete",
+      "isAppRemovalRun",
+      `${transpiled}; return hasAttentionContent;`,
+    )(
+      appUninstallFailure,
+      consolidateAttentionProblems,
+      appViewIncomplete,
+      isAppRemovalRun,
+    ) as (input: {
+      readonly app: CapsuleAppView;
+      readonly canUninstall?: boolean;
+      readonly reviewRunId?: string;
+      readonly error?: string;
+      readonly notice?: string;
+    }) => boolean;
+
+    const healthy: CapsuleAppView = {
+      kind: "takosumi.capsule-app@v1",
+      capsuleId: "cap_healthy",
+      workspaceId: "ws_1",
+      applied: true,
+      state: "installed",
+      primaryAction: "open",
+      problems: [],
+      screens: [],
+      version: {},
+      progress: {},
+      uninstall: { mode: "none", graceDays: 0, impact: { usedBy: [] } },
+    } as unknown as CapsuleAppView;
+
+    expect(hasAttentionContent({ app: healthy, canUninstall: true })).toBe(false);
+    expect(hasAttentionContent({ app: { ...healthy, state: "uninstalled", problems: [{ code: "capsule_error", severity: "error" }] }, error: "err" })).toBe(false);
+    expect(hasAttentionContent({ app: { ...healthy, problems: [{ code: "connection_unavailable", severity: "error" }] } })).toBe(true);
+    expect(hasAttentionContent({ app: { ...healthy, uninstall: { ...healthy.uninstall, scheduled: { id: "u1", phase: "scheduled", cancellable: true } as never } } })).toBe(true);
+    expect(hasAttentionContent({ app: { ...healthy, incomplete: ["screen_problems"] } })).toBe(true);
+    expect(hasAttentionContent({ app: { ...healthy, progress: { revisionPreparing: true } } })).toBe(true);
+    expect(hasAttentionContent({ app: { ...healthy, progress: { revisionPlanId: "rp_1" } } })).toBe(true);
+    expect(hasAttentionContent({ app: { ...healthy, progress: { installPlanAwaitingInput: "viewer" } } })).toBe(true);
+    expect(hasAttentionContent({ app: { ...healthy, progress: { review: { runId: "r1", runType: "plan" } } }, canUninstall: false })).toBe(true);
+    expect(hasAttentionContent({ app: { ...healthy, progress: { review: { runId: "r1", runType: "destroy_plan" } } }, canUninstall: false })).toBe(false);
+    expect(hasAttentionContent({ app: healthy, reviewRunId: "run_active" })).toBe(true);
+    expect(hasAttentionContent({ app: healthy, error: "something failed" })).toBe(true);
+    expect(hasAttentionContent({ app: healthy, notice: "saved" })).toBe(true);
   });
 });

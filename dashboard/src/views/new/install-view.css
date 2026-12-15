@@ -295,6 +295,13 @@
 .iv-complete-section {
   min-height: 0;
 }
+.iv-complete-reading {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-2);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+}
 
 /* One app page. The same action area holds preparation, cost and consent. */
 /* One Connect row already names the provider, status and next action.
@@ -322,7 +329,7 @@
 .iv-app-source { font-size: var(--tg-fs-sm); color: var(--tg-fg-muted); overflow-wrap: anywhere; }
 .iv-app-intro h1 { margin: 0; font-size: clamp(1.55rem, 3.2vw, 2.05rem); font-weight: 720; line-height: 1.15; letter-spacing: -0.028em; overflow-wrap: anywhere; }
 .iv-app-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); min-width: 0; }
-.iv-app-summary { margin: var(--tg-s-5) 0 0; }
+.iv-app-summary { margin: var(--tg-s-5) 0; }
 .iv-app-description { max-width: 62ch; margin: 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-base); line-height: 1.68; overflow-wrap: anywhere; }
 .iv-meta-strip {
   display: flex;

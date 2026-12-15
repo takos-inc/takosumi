@@ -42,7 +42,7 @@
   font-weight: 600;
 }
 .usage-billing-link:hover > span:first-child { text-decoration: underline; }
-.usage-billing-link:focus-visible { outline: 2px solid var(--tg-fg); outline-offset: 2px; }
+.usage-billing-link:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
 @container (max-width: 13rem) {
   .acct-usage-nav .acct-usage-action { min-height: 5.25em; }
 }
@@ -80,6 +80,7 @@
   font: inherit;
   font-size: var(--tg-fs-sm);
   cursor: pointer;
+  transition: color var(--tg-dur) var(--tg-ease);
 }
 .usage-headroom {
   display: flex;
@@ -264,6 +265,7 @@
   font-size: var(--tg-fs-sm);
   font-weight: 600;
   color: var(--tg-fg-muted);
+  transition: color var(--tg-dur) var(--tg-ease);
 }
 .usage-view button[aria-pressed="true"] {
   color: var(--tg-fg);
@@ -276,8 +278,8 @@
 .usage-end:focus-visible,
 .usage-view button:focus-visible,
 .usage-app:focus-visible {
-  outline: 2px solid var(--tg-fg);
-  outline-offset: 1px;
+  outline: 2px solid var(--tg-accent);
+  outline-offset: 2px;
 }
 .usage-note { margin: 0; }
 .usage-events,
@@ -300,6 +302,23 @@
   padding: var(--tg-s-3) 0;
   gap: var(--tg-s-1) var(--tg-s-3);
   overflow-wrap: anywhere;
+}
+.usage-app {
+  padding-inline: var(--tg-s-2);
+  margin-inline: calc(var(--tg-s-2) * -1);
+  width: calc(100% + var(--tg-s-4));
+  border-radius: var(--tg-r-sm);
+  transition: background var(--tg-dur) var(--tg-ease);
+}
+@media (hover: hover) {
+  .usage-explain:hover,
+  .usage-view button:not([aria-pressed="true"]):hover {
+    color: var(--tg-fg);
+  }
+  .usage-app:hover {
+    background: var(--tg-bg-subtle);
+    border-radius: var(--tg-r-sm);
+  }
 }
 .usage-event-summary,
 .usage-app-label {

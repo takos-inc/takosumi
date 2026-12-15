@@ -43,6 +43,7 @@ import { isImeComposing } from "../../lib/ime.ts";
 import { interfaceLabel } from "../../lib/interface-labels.ts";
 import { providerConnectionStatusLabel } from "../../lib/labels.ts";
 import { readableProviderSourceLabel } from "../../lib/provider-labels.ts";
+import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import DeferredSettings from "../../components/DeferredSettings.tsx";
 import { routeModule } from "../../lib/route-module.ts";
@@ -447,9 +448,42 @@ function PlanReview(props: {
         candidate.workspaceId !== app.workspaceId) {
         throw new Error(t("installStore.recoveryUnverified"));
       }
+      const receiptVerified = !app.progress.revisionPreparing && candidate.type === "apply" && candidate.planRunId === planRunId;
+      const retryRunId = latest?.id ?? app.progress.review?.runId;
+      if (
+        receiptId &&
+        receiptVerified &&
+        (candidate.status === "failed" || candidate.status === "cancelled" || candidate.status === "expired") &&
+        retryRunId &&
+        retryRunId !== receiptId &&
+        retryRunId !== planRunId
+      ) {
+        const retryCandidate = await getRun(retryRunId, { isCurrent: current });
+        if (!current() || retryCandidate.id !== retryRunId || retryCandidate.capsuleId !== capsuleId ||
+          retryCandidate.workspaceId !== app.workspaceId) {
+          throw new Error(t("installStore.recoveryUnverified"));
+        }
+        const retryAt = Date.parse(retryCandidate.createdAt);
+        const candidateAt = Date.parse(candidate.createdAt);
+        const retryNewer = Number.isFinite(retryAt) && Number.isFinite(candidateAt) && retryAt >= candidateAt;
+        const retryFollowable =
+          !isTerminalRunStatus(retryCandidate.status) ||
+          (retryCandidate.type === "plan" && retryCandidate.status === "succeeded");
+        if (
+          retryFollowable &&
+          (retryCandidate.type === "apply" || retryCandidate.type === "plan") &&
+          retryNewer
+        ) {
+          return {
+            app,
+            verified: true,
+            initialRunId: retryCandidate.id,
+          };
+        }
+      }
       return {
         app,
-        verified: !app.progress.revisionPreparing && candidate.type === "apply" && candidate.planRunId === planRunId,
+        verified: receiptVerified,
         initialRunId: candidate.id,
       };
     },
@@ -987,6 +1021,7 @@ export function InstallScreen(props: {
     const choose = (value: string) => attempt().setDraft(variable().name, value);
     const type = (value: string, composing?: boolean) => attempt().setDraft(variable().name, value, { typing: true, composing });
     const events = fieldEvents(type, () => attempt().commitDraft(variable().name));
+    let customUrlInput: HTMLInputElement | undefined;
     return (
       <FormField
         as={isCloudflarePublicUrl(variable()) ? "group" : "label"}
@@ -1013,7 +1048,7 @@ export function InstallScreen(props: {
           <Match when={isCloudflarePublicUrl(variable())}>
             <div class="iv-public-url" data-testid="install-public-url">
               <Show when={standardUrl()} fallback={
-                <Input type="url" aria-label={localizedText(variable().label, variable().name)} autocomplete="off" value={draftText(variable())} placeholder={variable().placeholder}
+                <Input ref={(el) => { customUrlInput = el; }} type="url" aria-label={localizedText(variable().label, variable().name)} autocomplete="off" value={draftText(variable())} placeholder={variable().placeholder}
                   spellcheck={false} disabled={fieldLocked()} data-variable-name={variable().name}
                   {...events} />
               }>
@@ -1025,13 +1060,19 @@ export function InstallScreen(props: {
                   </div>
                 }>{(url) => <output class="iv-public-url-value" data-variable-name={variable().name}>{url()}</output>}</Show>
               </Show>
-              <details class="iv-public-url-options" data-testid="install-public-url-options">
+              <details
+                class="iv-public-url-options"
+                data-testid="install-public-url-options"
+              >
                 <summary>{t("installStore.changePublicUrl")}<ChevronDown size={14} aria-hidden="true" /></summary>
                 <div class="iv-public-url-modes" role="group" aria-label={localizedText(variable().label, variable().name)}>
                   <Button size="sm" variant="secondary" aria-pressed={standardUrl()} disabled={fieldLocked() || resubmitting()}
                     onClick={() => attempt().useStandardPublicUrl(variable().name)}>{t("installStore.standardUrl")}</Button>
                   <Button size="sm" variant="secondary" aria-pressed={!standardUrl()} disabled={fieldLocked() || resubmitting()}
-                    onClick={() => { if (standardUrl()) type(suggestedUrl() ?? ""); }}>{t("installStore.customUrl")}</Button>
+                    onClick={() => {
+                      if (standardUrl()) type(suggestedUrl() ?? "");
+                      queueMicrotask(() => { customUrlInput?.focus(); });
+                    }}>{t("installStore.customUrl")}</Button>
                 </div>
               </details>
             </div>

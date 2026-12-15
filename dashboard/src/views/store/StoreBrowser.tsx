@@ -11,6 +11,7 @@ import {
   createUniqueId,
   For,
   Match,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -50,7 +51,11 @@ import AppFace from "../../components/AppFace.tsx";
 import { appMonogramTone } from "../../lib/app-face.ts";
 import { openRouteAnchor } from "../../lib/app-launch-link.ts";
 import type { OpenRoute } from "../../lib/open-routing.ts";
-import { matchingInstalledApps, type InstalledAppSummary } from "takosumi-contract";
+import {
+  normalizeInstallConfigSourcePath,
+  normalizeInstallConfigSourceUrl,
+  type InstalledAppSummary,
+} from "takosumi-contract";
 import { appPageHref } from "../../lib/app-links.ts";
 import { tcsCategoryLabel } from "./store-labels.ts";
 import { rankStoreListings, selectAlgorithmicSpotlight } from "./store-ranking.ts";
@@ -68,6 +73,7 @@ const STR = {
   clearSearch: { ja: "検索をクリア", en: "Clear search" },
   clearFilters: { ja: "絞り込みを解除", en: "Clear filters" },
   clearStoreFilterAria: { ja: "ストアの絞り込みを解除: {store}", en: "Remove store filter: {store}" },
+  clearSortFilterAria: { ja: "{sort}を解除", en: "Reset {sort}" },
   spotlight: { ja: "注目", en: "Recommended" },
   allApps: { ja: "すべてのアプリ", en: "All apps" },
   otherCategory: { ja: "その他", en: "More apps" },
@@ -101,7 +107,6 @@ const STR = {
   },
   retry: { ja: "再試行", en: "Retry" },
   sortLabel: { ja: "並び順", en: "Sort" },
-  filteredOptions: { ja: "絞り込み中", en: "Filtered" },
   displayOptions: { ja: "表示設定", en: "Display options" },
   servers: { ja: "ストア取得元", en: "Store sources" },
   serversAdvanced: { ja: "詳細", en: "Advanced" },
@@ -158,6 +163,12 @@ const STR = {
   manage: { ja: "管理", en: "Manage" },
   manageAria: { ja: "管理: {name}", en: "Manage {name}" },
   checking: { ja: "確認中…", en: "Checking…" },
+  activityChecking: { ja: "受付確認中", en: "Checking" },
+  activityPreparing: { ja: "準備中", en: "Preparing" },
+  activityReview: { ja: "確認が必要", en: "Needs review" },
+  activityInstalling: { ja: "インストール中", en: "Installing" },
+  activityRefreshing: { ja: "更新中", en: "Refreshing" },
+  activityFailed: { ja: "要確認", en: "Check status" },
   installAnother: { ja: "もう1つ入れる", en: "Install another" },
   installAnotherHint: {
     ja: "別のアプリとして新しくインストールします。データや設定は共有されません。",
@@ -171,6 +182,67 @@ function s(key: keyof typeof STR, locale: TcsLocale): string {
 function pick(t: { ja: string; en: string }, locale: TcsLocale): string {
   return (locale === "ja" ? t.ja : t.en) || t.en || t.ja;
 }
+function installedSourceUrlKey(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed || /[\\\r\n\0]/u.test(trimmed)) return "";
+  let matched = "";
+  if (!trimmed.includes("://")) {
+    const scp = /^(?:[^@/:]+@)?([^@/:?#\s]+):([^?#]+)(\?[^#]*)?(?:#.*)?$/u.exec(trimmed);
+    if (!scp) return "";
+    matched = `https://${scp[1]!.toLowerCase()}/${(scp[2]! + (scp[3] ?? "")).toLowerCase()}`;
+  } else {
+    try {
+      const url = new URL(trimmed);
+      if (!["https:", "http:", "ssh:"].includes(url.protocol) || !url.hostname) return "";
+      url.username = "";
+      url.password = "";
+      url.hash = "";
+      const transport = url.protocol === "http:" ? "http" : "https";
+      matched = `${transport}://${url.host}${url.pathname.toLowerCase()}${url.search}`;
+    } catch {
+      return "";
+    }
+  }
+  return normalizeInstallConfigSourceUrl(matched);
+}
+
+/** Canonical coordinate key matching `matchingInstalledApps` for O(1) lookup. */
+export function installedSourceCoordinateKey(url: string, path: string): string | undefined {
+  const trimmedPath = path.trim();
+  if (
+    !trimmedPath ||
+    trimmedPath.startsWith("/") ||
+    trimmedPath.includes("\0") ||
+    trimmedPath.split(/[\\/]+/u).some((part) => part === "..")
+  ) {
+    return undefined;
+  }
+  const normalizedUrl = installedSourceUrlKey(url);
+  if (!normalizedUrl) return undefined;
+  return `${normalizedUrl}\0${normalizeInstallConfigSourcePath(trimmedPath)}`;
+}
+
+export function indexInstalledAppsBySource(
+  apps: readonly InstalledAppSummary[],
+): ReadonlyMap<string, readonly InstalledAppSummary[]> {
+  const map = new Map<string, InstalledAppSummary[]>();
+  for (const app of apps) {
+    if (
+      app.state === "uninstalled" ||
+      app.state === "installing" ||
+      app.installedFrom.matchable === false
+    ) {
+      continue;
+    }
+    const key = installedSourceCoordinateKey(app.installedFrom.url, app.installedFrom.path);
+    if (!key) continue;
+    const bucket = map.get(key);
+    if (bucket) bucket.push(app);
+    else map.set(key, [app]);
+  }
+  return map;
+}
+
 function repoUrl(git: string): string | undefined {
   const stripped = git.replace(/\.git$/i, "").trim();
   try {
@@ -289,10 +361,12 @@ export interface StoreBrowserProps {
   readonly installedAppsComplete?: boolean;
   readonly onRetryInstalledApps?: () => void;
   readonly checkingRoutes?: boolean;
+  readonly checkingRoute?: (capsuleId: string) => boolean;
   /** Authorized direct launch routes keyed by installed app capsuleId. */
   readonly openRoutes?: ReadonlyMap<string, OpenRoute>;
   /** Hosts with their own persistent detail view can skip this component's drawer. */
   readonly onOpenActivity?: (activity: VerifiedInstallActivity, name: string, iconUrl?: string) => void;
+  readonly onPreloadListing?: () => void;
   readonly onSelectListing?: (listing: TcsListing) => void;
   readonly showSourceControls?: boolean;
   readonly showSortControl?: boolean;
@@ -414,15 +488,22 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     if (props.loadRemoteOnMount ?? true) void rebuild(true);
     setCatalogStarted(true);
   });
-  // Re-sort (cheap) on locale change without a refetch.
-  createEffect(() => {
-    const loc = props.locale;
-    setAgg((p) => ({
-      ...p,
-      locale: loc,
-      items: sortTcsItems(p.items, p.sort, loc),
-    }));
-  });
+  // Re-sort (cheap) only when locale actually changes after mount.
+  createEffect(
+    on(
+      () => props.locale,
+      (loc) => {
+        setAgg((p) => (p.locale === loc
+          ? p
+          : {
+            ...p,
+            locale: loc,
+            items: sortTcsItems(p.items, p.sort, loc),
+          }));
+      },
+      { defer: true },
+    ),
+  );
   createEffect(() => {
     const selected = activeStore();
     if (!selected) return;
@@ -432,16 +513,19 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   });
 
   let searchEl: HTMLInputElement | undefined;
+  let searchComposing = false;
   let pageRetry: HTMLButtonElement | undefined;
   let catalogRetry: HTMLButtonElement | undefined;
   let moreButton: HTMLButtonElement | undefined;
   const pageFailureId = createUniqueId();
   let optionsTriggerEl: HTMLButtonElement | undefined;
   const clearSearch = () => {
+    searchComposing = false;
     setSearchInput("");
     searchEl?.focus();
   };
   const clearFilters = () => {
+    searchComposing = false;
     setSearchInput("");
     setActiveStore("");
     searchEl?.focus();
@@ -451,6 +535,17 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     if (!base) return "";
     const status = agg().status.find((st) => st.base === base);
     return status?.isDefault ? s("defaultStore", props.locale) : base;
+  };
+  const activeSortLabel = () =>
+    sort() === "updated"
+      ? s("sortUpdated", props.locale)
+      : sort() === "created"
+        ? s("sortCreated", props.locale)
+        : s("sortRecommended", props.locale);
+  const hasDisplayFilter = () => Boolean(activeStore()) || sort() !== "recommended";
+  const preloadListing = () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    props.onPreloadListing?.();
   };
   const onSearch = (e: Event) => {
     e.preventDefault();
@@ -572,6 +667,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     recordTcsListingEvent(listing.primaryServer, parsed.scope, parsed.slug, event);
   };
   const configureListing = (listing: TcsListing) => {
+    if (props.onSelectListing) rememberListing(listing);
     sendListingEvent(listing, "install_start");
     props.onConfigure(listing);
   };
@@ -652,10 +748,11 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     return publisher.displayName?.trim() || `@${publisher.handle}`;
   };
 
-  const installedFor = (listing: TcsListing) => matchingInstalledApps(
-    props.installedApps ?? [],
-    { url: listing.source.url, path: listing.source.path ?? "." },
-  );
+  const installedBySource = createMemo(() => indexInstalledAppsBySource(props.installedApps ?? []));
+  const installedFor = (listing: TcsListing) => {
+    const key = installedSourceCoordinateKey(listing.source.url, listing.source.path ?? ".");
+    return key ? (installedBySource().get(key) ?? []) : [];
+  };
   const activitiesFor = (listing: TcsListing) => {
     const activities = props.installActivities?.filter((activity) =>
       installActivityMatchesSource(activity, { url: listing.source.url, path: listing.source.path ?? "." })
@@ -732,9 +829,30 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     return route && openRouteAnchor(route);
   };
 
+  const isActivityWorking = (stage: VerifiedInstallActivity["stage"]) =>
+    stage === "checking" || stage === "preparing" || stage === "installing" || stage === "refreshing";
+
+  const cardActivityLabel = (stage: VerifiedInstallActivity["stage"]) => {
+    switch (stage) {
+      case "checking":
+        return s("activityChecking", props.locale);
+      case "preparing":
+        return s("activityPreparing", props.locale);
+      case "review":
+        return s("activityReview", props.locale);
+      case "installing":
+        return s("activityInstalling", props.locale);
+      case "refreshing":
+        return s("activityRefreshing", props.locale);
+      case "failed":
+        return s("activityFailed", props.locale);
+    }
+  };
+
   const activityLink = (listing: TcsListing, activity: VerifiedInstallActivity, prominent: boolean) => (
     <a
       class={prominent ? "tcs-btn tcs-open-btn tcs-install-activity" : "tcs-btn tcs-install tcs-install-activity"}
+      data-stage={activity.stage}
       href={activity.href}
       aria-label={`${installActivityLabel(activity.stage, props.locale)}: ${pick(listing.name, props.locale)}`}
       onClick={(event) => {
@@ -745,7 +863,10 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         props.onOpenActivity(activity, pick(listing.name, props.locale), listing.iconUrl);
       }}
     >
-      {installActivityLabel(activity.stage, props.locale)}
+      <Show when={isActivityWorking(activity.stage)}>
+        <span class="tcs-activity-spinner" aria-hidden="true" />
+      </Show>
+      <span>{cardActivityLabel(activity.stage)}</span>
     </a>
   );
 
@@ -766,6 +887,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           type="button"
           class="tcs-btn tcs-open-btn"
           aria-label={s("chooseAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
+          onPointerEnter={preloadListing}
+          onFocus={preloadListing}
+          onTouchStart={preloadListing}
           onClick={() => selectListing(listing)}
         >
           {s("choose", props.locale)}
@@ -775,10 +899,14 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     if (activities.length) return activityLink(listing, activities[0]!, true);
     const app = matches[0];
     if (app) {
-      // Never put a management link under a pointer waiting to open an app.
-      // The title still opens the details during the launcher read.
-      if (props.checkingRoutes) return <span class="tcs-status-pill">{s("checking", props.locale)}</span>;
       const target = openAnchorFor(app);
+      // Never put a management link under a pointer waiting to open an app.
+      // Already-resolved launch targets stay Open during background additions;
+      // only newly arrived or unresolved apps wait on Checking….
+      const checkingThisRoute = props.checkingRoute
+        ? props.checkingRoute(app.capsuleId)
+        : Boolean(props.checkingRoutes && !target);
+      if (checkingThisRoute) return <span class="tcs-status-pill">{s("checking", props.locale)}</span>;
       return (
         <a
           class="tcs-btn tcs-open-btn"
@@ -802,6 +930,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           class="tcs-btn tcs-install"
           data-testid="store-check-install-status"
           aria-label={s("checkDetail", props.locale) + ": " + pick(listing.name, props.locale)}
+          onPointerEnter={preloadListing}
+          onFocus={preloadListing}
+          onTouchStart={preloadListing}
           onClick={() => selectListing(listing)}
         >
           {s("checkDetail", props.locale)}
@@ -813,6 +944,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         type="button"
         class="tcs-btn tcs-primary tcs-install"
         aria-label={s("installAria", props.locale).replace("{name}", pick(listing.name, props.locale))}
+        onPointerEnter={preloadListing}
+        onFocus={preloadListing}
+        onTouchStart={preloadListing}
         onClick={() => configureListing(listing)}
       >
         {s("install", props.locale)}
@@ -898,6 +1032,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
               "{name}",
               pick(listing.name, props.locale),
             )}
+            onPointerEnter={preloadListing}
+            onFocus={preloadListing}
+            onTouchStart={preloadListing}
             onClick={() => configureListing(listing)}
           >
             {s("install", props.locale)}
@@ -927,17 +1064,19 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     }));
   });
 
+  const spotlightInstalledBySource = createMemo(() => indexInstalledAppsBySource(spotlightInstalled()));
+
   const spotlight = createMemo<readonly AggregatedTcsListing[]>(() => {
     if (!isBrowsingRecommendedDiscovery()) return [];
-    const apps = spotlightInstalled();
+    const bySource = spotlightInstalledBySource();
     return selectAlgorithmicSpotlight(displayed(), {
       locale: props.locale,
       nowMs: rankingNow(),
       useServerOrder: true,
-      isInstalled: (listing) => matchingInstalledApps(
-        apps,
-        { url: listing.source.url, path: listing.source.path ?? "." },
-      ).length > 0,
+      isInstalled: (listing) => {
+        const key = installedSourceCoordinateKey(listing.source.url, listing.source.path ?? ".");
+        return Boolean(key && bySource.has(key));
+      },
       minReadyCount: 6,
       limit: 2,
     });
@@ -1052,8 +1191,11 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           title = button;
           listingButtons.set(key, button);
         }}
+        onPointerEnter={preloadListing}
+        onTouchStart={preloadListing}
         onFocus={() => {
           focusedOpenCard = { key, button: title };
+          preloadListing();
         }}
         onBlur={() => {
           if (focusedOpenCard?.button === title) focusedOpenCard = undefined;
@@ -1122,8 +1264,16 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             name="storeSearch"
             type="search"
             value={searchInput()}
-            onInput={(e) => setSearchInput(e.currentTarget.value)}
+            onCompositionStart={() => { searchComposing = true; }}
+            onCompositionEnd={(e) => {
+              searchComposing = false;
+              setSearchInput(e.currentTarget.value);
+            }}
+            onInput={(e) => {
+              if (!searchComposing && !e.isComposing) setSearchInput(e.currentTarget.value);
+            }}
             onKeyDown={(e) => {
+              if (searchComposing) return;
               if (e.key === "Escape" && !isImeComposing(e) && searchInput()) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -1149,9 +1299,10 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             ref={optionsTriggerEl}
             type="button"
             class="tcs-btn tcs-display-options"
-            aria-label={s(activeStore() ? "filteredOptions" : "displayOptions", props.locale)}
+            aria-label={s("displayOptions", props.locale)}
             aria-expanded={optionsOpen()}
             aria-controls={displayOptionsId}
+            data-active={hasDisplayFilter() ? "true" : undefined}
             onClick={() => setOptionsOpen((open) => !open)}
             onKeyDown={(e) => {
               if (e.key === "Escape" && !isImeComposing(e) && optionsOpen()) {
@@ -1162,7 +1313,10 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             }}
           >
             <SlidersHorizontal size={16} aria-hidden="true" />
-            <span>{s(activeStore() ? "filteredOptions" : "displayOptions", props.locale)}</span>
+            <span>{s("displayOptions", props.locale)}</span>
+            <Show when={hasDisplayFilter()}>
+              <span class="tcs-options-dot" aria-hidden="true" />
+            </Show>
           </button>
         </Show>
       </div>
@@ -1173,20 +1327,37 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         </div>
       </Show>
 
-      <Show when={activeStore()}>
+      <Show when={hasDisplayFilter()}>
         <div class="tcs-active-filters">
-          <button
-            type="button"
-            class="tcs-active-chip"
-            aria-label={s("clearStoreFilterAria", props.locale).replace("{store}", activeStoreLabel())}
-            onClick={() => {
-              setActiveStore("");
-              optionsTriggerEl?.focus();
-            }}
-          >
-            <span class="tcs-active-chip-label">{s("storeFilter", props.locale)}: {activeStoreLabel()}</span>
-            <X size={14} aria-hidden="true" />
-          </button>
+          <Show when={activeStore()}>
+            <button
+              type="button"
+              class="tcs-active-chip"
+              aria-label={s("clearStoreFilterAria", props.locale).replace("{store}", activeStoreLabel())}
+              onClick={() => {
+                setActiveStore("");
+                optionsTriggerEl?.focus();
+              }}
+            >
+              <span class="tcs-active-chip-label">{s("storeFilter", props.locale)}: {activeStoreLabel()}</span>
+              <X size={14} aria-hidden="true" />
+            </button>
+          </Show>
+          <Show when={sort() !== "recommended"}>
+            <button
+              type="button"
+              class="tcs-active-chip"
+              data-testid="tcs-active-sort-chip"
+              aria-label={s("clearSortFilterAria", props.locale).replace("{sort}", activeSortLabel())}
+              onClick={() => {
+                onSort("recommended");
+                optionsTriggerEl?.focus();
+              }}
+            >
+              <span class="tcs-active-chip-label">{s("sortLabel", props.locale)}: {activeSortLabel()}</span>
+              <X size={14} aria-hidden="true" />
+            </button>
+          </Show>
         </div>
       </Show>
 

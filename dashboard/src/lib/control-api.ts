@@ -34,6 +34,7 @@ import {
   type RecoverableControlReadScope,
   type RequestOpts,
 } from "./control-transport.ts";
+import { notifyConnectionMutated } from "./control-session-bridge.ts";
 import {
   isKnownSharedAuthRouteAbsent,
   SharedAuthSessionPreflightError,
@@ -3214,6 +3215,7 @@ export async function createConnection(input: {
   const personal = await appOwnershipAvailable();
   const legacyId = personal ? undefined : await legacyWorkspaceFor404(input.workspaceId);
   if (!personal && !legacyId) throw new ControlApiError(404, "feature_unavailable", "Personal connections are not available on this server.");
+  notifyConnectionMutated();
   const body = await controlFetch<{ connection: ProviderConnection }>(
     `${BASE}/connections`,
     {
@@ -3248,6 +3250,7 @@ export async function createSourceHttpsTokenConnection(input: {
   const personal = await appOwnershipAvailable();
   const legacyId = personal ? undefined : await legacyWorkspaceFor404(input.workspaceId);
   if (!personal && !legacyId) throw new ControlApiError(404, "feature_unavailable", "Personal connections are not available on this server.");
+  notifyConnectionMutated();
   const body = await controlFetch<{ connection: ProviderConnection }>(
     `${BASE}/connections`,
     {
@@ -3276,11 +3279,19 @@ export async function testConnection(
 ): Promise<{ readonly status: "verified" | "pending" | "expired" | "unconfirmed"; readonly detail?: string }> {
   let dispatched = false;
   let result: unknown;
+  notifyConnectionMutated();
   try {
     result = await submitBoundedControlWrite<unknown>(
       "Connection verification",
       `${BASE}/connections/${encodeURIComponent(connectionId)}/test`,
-      { ...scope, method: "POST", beforeDispatch: () => { dispatched = true; } },
+      {
+        ...scope,
+        method: "POST",
+        beforeDispatch: () => {
+          dispatched = true;
+          notifyConnectionMutated();
+        },
+      },
     );
   } catch (failure) {
     throwIfReadRetired(scope);
@@ -3348,13 +3359,17 @@ export async function getConnectionUsage(
 export async function revokeConnection(connectionId: string, scope: ControlReadScope): Promise<"acknowledged" | "unconfirmed"> {
   let dispatched = false;
   let responseStatus: number | undefined;
+  notifyConnectionMutated();
   try {
     await withControlDeadline("Connection removal", scope, (requestScope) => controlFetch<void>(
       `${BASE}/connections/${encodeURIComponent(connectionId)}/revoke`,
       {
         ...requestScope,
         method: "POST",
-        beforeDispatch: () => { dispatched = true; },
+        beforeDispatch: () => {
+          dispatched = true;
+          notifyConnectionMutated();
+        },
         onResponseStatus: (status) => { responseStatus = status; },
       },
     ));
@@ -3401,6 +3416,7 @@ export async function startConnectionOAuth(input: {
   throwIfAborted(input.signal);
   if (!personal && !legacyId) throw new ControlApiError(404, "feature_unavailable", "Personal connections are not available on this server.");
   const start = async (workspaceId?: string): Promise<ConnectionOAuthStart> => {
+    notifyConnectionMutated();
     const started = await controlFetch<ConnectionOAuthStart>(`${BASE}/connections/oauth/${encodeURIComponent(input.helperId)}/start`, {
       method: "POST",
       signal: input.signal,
@@ -3582,6 +3598,7 @@ export async function startTakoformV1DirectLogin(input: {
   readonly allowanceLimit?: string;
   readonly reconnectConnectionId?: string;
 }): Promise<TakoformV1DirectLoginStartResponse> {
+  notifyConnectionMutated();
   return await controlFetch<TakoformV1DirectLoginStartResponse>(
     `${BASE}/connections/takoform-v1/login/start`,
     {
@@ -3619,6 +3636,7 @@ export async function pollTakoformV1DirectLogin(
   state: string,
   signal?: AbortSignal,
 ): Promise<TakoformV1DirectLoginPollResponse> {
+  notifyConnectionMutated();
   return await controlFetch<TakoformV1DirectLoginPollResponse>(
     `${BASE}/connections/takoform-v1/login/poll`,
     {

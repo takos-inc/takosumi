@@ -1,5 +1,5 @@
 import { createEffect, createSignal, createUniqueId, For, on, onCleanup, Show } from "solid-js";
-import { ChevronDown, ExternalLink, Play, Star, X } from "lucide-solid";
+import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Play, Star, X } from "lucide-solid";
 import type { TcsLocale } from "../../lib/tcs-aggregate.ts";
 import {
   fetchTcsReviewsPage,
@@ -17,6 +17,8 @@ const copy = {
     screenshots: "スクリーンショット",
     video: "プレビュー動画",
     close: "閉じる",
+    previous: "前へ",
+    next: "次へ",
     whatsNew: "更新情報",
     reviews: "評価とレビュー",
     loading: "読み込み中…",
@@ -30,6 +32,8 @@ const copy = {
     screenshots: "Screenshots",
     video: "Preview video",
     close: "Close",
+    previous: "Previous",
+    next: "Next",
     whatsNew: "What’s new",
     reviews: "Ratings and reviews",
     loading: "Loading…",
@@ -72,25 +76,37 @@ export function StoreGallery(props: {
 }) {
   const titleId = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
-  const [selected, setSelected] = createSignal<TcsGalleryItem>();
+  const [selectedIndex, setSelectedIndex] = createSignal<number>();
+  const items = () => props.gallery ?? [];
+  const count = () => items().length;
+  const selected = () => {
+    const index = selectedIndex();
+    return index === undefined ? undefined : items()[index];
+  };
   const labels = () => copy[props.locale];
   const assetLabel = (item: TcsGalleryItem, index: number) =>
     display(item.alt, props.locale) ||
       (item.kind === "video"
         ? labels().video
         : `${props.appName} · ${labels().screenshots} ${index + 1}`);
-  const open = (item: TcsGalleryItem) => {
-    setSelected(item);
+  const open = (index: number) => {
+    setSelectedIndex(index);
     dialog?.showModal();
   };
+  const step = (delta: -1 | 1) => {
+    const total = count();
+    const current = selectedIndex();
+    if (total <= 1 || current === undefined) return;
+    setSelectedIndex((current + delta + total) % total);
+  };
   return (
-    <Show when={props.gallery && props.gallery.length > 0}>
+    <Show when={count() > 0}>
       <section class="tcs-product-section tcs-product-gallery" aria-label={labels().screenshots}>
         <ul class="tcs-product-media">
-          <For each={props.gallery}>
+          <For each={items()}>
             {(item, index) => (
               <li>
-                <button type="button" aria-label={assetLabel(item, index())} onClick={() => open(item)}>
+                <button type="button" aria-label={assetLabel(item, index())} onClick={() => open(index())}>
                   <Show when={item.kind === "image"} fallback={
                     <span class="tcs-product-video-tile"><Play size={24} aria-hidden="true" />{labels().video}</span>
                   }>
@@ -114,43 +130,82 @@ export function StoreGallery(props: {
           ref={dialog}
           class="tcs-product-media-dialog"
           aria-labelledby={titleId}
-          onClose={() => setSelected(undefined)}
+          onClose={() => setSelectedIndex(undefined)}
+          onClick={(event) => {
+            if (event.target === dialog) dialog?.close();
+          }}
           onKeyDown={(event) => {
-            if (event.key === "Escape") event.stopPropagation();
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              return;
+            }
+            if (
+              event.altKey ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.target instanceof HTMLVideoElement ||
+              event.target instanceof HTMLInputElement ||
+              event.target instanceof HTMLTextAreaElement ||
+              event.target instanceof HTMLSelectElement
+            ) {
+              return;
+            }
+            if (event.key === "ArrowLeft" && count() > 1) {
+              event.preventDefault();
+              step(-1);
+            } else if (event.key === "ArrowRight" && count() > 1) {
+              event.preventDefault();
+              step(1);
+            }
           }}
         >
-          <header>
-            <h3 id={titleId}>{selected()?.kind === "video" ? labels().video : labels().screenshots}</h3>
-            <button type="button" aria-label={labels().close} onClick={() => dialog?.close()}>
-              <X size={20} aria-hidden="true" />
-            </button>
-          </header>
-          <Show when={selected()} keyed>
-            {(item) => (
-              <Show when={item.kind === "image"} fallback={
-                <video
-                  src={item.url}
-                  width={item.width}
-                  height={item.height}
-                  controls
-                  playsinline
-                  preload="none"
-                  crossorigin="anonymous"
-                  aria-label={assetLabel(item, 0)}
-                />
-              }>
-                <img
-                  src={item.url}
-                  alt={assetLabel(item, props.gallery?.indexOf(item) ?? 0)}
-                  width={item.width}
-                  height={item.height}
-                  decoding="async"
-                  crossorigin="anonymous"
-                  referrerpolicy="no-referrer"
-                />
-              </Show>
-            )}
-          </Show>
+          <div class="tcs-product-media-dialog-frame">
+            <header>
+              <h3 id={titleId}>{selected()?.kind === "video" ? labels().video : labels().screenshots}</h3>
+              <div class="tcs-product-media-dialog-controls">
+                <Show when={count() > 1 && selectedIndex() !== undefined}>
+                  <span class="tcs-product-media-counter" data-testid="store-gallery-counter">
+                    {selectedIndex()! + 1} / {count()}
+                  </span>
+                  <button type="button" aria-label={labels().previous} onClick={() => step(-1)}>
+                    <ChevronLeft size={20} aria-hidden="true" />
+                  </button>
+                  <button type="button" aria-label={labels().next} onClick={() => step(1)}>
+                    <ChevronRight size={20} aria-hidden="true" />
+                  </button>
+                </Show>
+                <button type="button" aria-label={labels().close} onClick={() => dialog?.close()}>
+                  <X size={20} aria-hidden="true" />
+                </button>
+              </div>
+            </header>
+            <Show when={selected()} keyed>
+              {(item) => (
+                <Show when={item.kind === "image"} fallback={
+                  <video
+                    src={item.url}
+                    width={item.width}
+                    height={item.height}
+                    controls
+                    playsinline
+                    preload="none"
+                    crossorigin="anonymous"
+                    aria-label={assetLabel(item, selectedIndex() ?? 0)}
+                  />
+                }>
+                  <img
+                    src={item.url}
+                    alt={assetLabel(item, selectedIndex() ?? 0)}
+                    width={item.width}
+                    height={item.height}
+                    decoding="async"
+                    crossorigin="anonymous"
+                    referrerpolicy="no-referrer"
+                  />
+                </Show>
+              )}
+            </Show>
+          </div>
         </dialog>
       </section>
     </Show>

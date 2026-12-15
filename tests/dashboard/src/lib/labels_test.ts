@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { setLocale, t } from "../../../../dashboard/src/i18n/index.ts";
 import {
+  connectionTone,
   operationLabel,
   providerConnectionStatusLabel,
   providerConnectionTone,
@@ -35,6 +36,9 @@ describe("provider connection labels", () => {
       t("status.connection.error"),
     );
     expect(providerConnectionTone("error")).toBe("danger");
+    expect(providerConnectionTone("expired")).toBe("danger");
+    expect(connectionTone("expired")).toBe("danger");
+    expect(connectionTone("revoked")).toBe("muted");
   });
 
   test("keeps legacy readiness statuses for older provider records", () => {

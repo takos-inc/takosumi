@@ -55,6 +55,7 @@ import {
 } from "../../../lib/install-return-context.ts";
 import {
   type ConnectionOAuthSetup,
+  type ConnectionSetupCatalog,
   type ConnectionUsageSummary,
   type ProviderConnection,
   type TakoformV1DirectLoginStartResponse,
@@ -104,6 +105,12 @@ import { appPageHref, uninstallReturnHref } from "../../../lib/app-links.ts";
 import { isUninstallReplacementReady } from "../../../lib/capsule-uninstall.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
+import {
+  currentListReturnScope,
+  forgetConnectionsReturn,
+  readConnectionsReturn,
+  rememberConnectionsReturn,
+} from "../../../lib/list-return-cache.ts";
 import { isImeComposing } from "../../../lib/ime.ts";
 
 const ConnectionCreateForm = lazy(routeModule(() => import("../connections/ConnectionCreateForm.tsx")));
@@ -206,19 +213,56 @@ export default function ConnectionsTab(props: {
     requests.abort();
   });
 
+  const hasOAuthConnectedReturn = !props.embedded && typeof window !== "undefined" &&
+    Boolean(new URLSearchParams(window.location.search).get("connected"));
+  if (hasOAuthConnectedReturn) forgetConnectionsReturn();
+  const [returnedConnectionList, setReturnedConnectionList] = createSignal<ConnectionListSnapshot>();
+  let connectionListRequest = 0;
+
   const [providerConnections, { refetch: refetchProviderConnections }] =
     createResource<ConnectionListSnapshot, ConnectionListScope, () => boolean>(
       connectionListScope,
       async (scope, { refetching }) => {
+        const requestId = ++connectionListRequest;
         const sessionIsCurrent = currentSessionCheck();
-        const connections = await listProviderConnections(scope.workspaceId, typeof refetching === "function"
-          ? { cache: "no-store", signal: requests.signal, isCurrent: refetching }
-          : undefined);
-        return { scope, sessionIsCurrent, connections };
+        const returnScope = props.embedded ? undefined : currentListReturnScope(scope.workspaceId);
+        if (!refetching && !props.embedded && !hasOAuthConnectedReturn) {
+          const cached = returnScope ? readConnectionsReturn(returnScope) : undefined;
+          setReturnedConnectionList(
+            cached ? { scope, sessionIsCurrent, connections: cached } : undefined,
+          );
+        } else if (refetching) {
+          forgetConnectionsReturn();
+          setReturnedConnectionList(undefined);
+        }
+        try {
+          const connections = await listProviderConnections(scope.workspaceId, typeof refetching === "function"
+            ? { cache: "no-store", signal: requests.signal, isCurrent: refetching }
+            : { signal: requests.signal, reuseRecentSharedAuthProbe: !refetching });
+          if (!disposed && requestId === connectionListRequest && sessionIsCurrent() && connectionListScope() === scope) {
+            if (!props.embedded) {
+              const latestScope = currentListReturnScope(scope.workspaceId);
+              if (latestScope) rememberConnectionsReturn(latestScope, connections, sessionIsCurrent);
+              else forgetConnectionsReturn();
+            }
+            setReturnedConnectionList(undefined);
+          }
+          return { scope, sessionIsCurrent, connections };
+        } catch (error) {
+          forgetConnectionsReturn();
+          setReturnedConnectionList(undefined);
+          throw error;
+        }
       },
     );
   const [credentialRecipes, { refetch: refetchCredentialRecipes }] =
-    createResource(connectionSetupCatalog);
+    createResource<ConnectionSetupCatalog>((_, { refetching }) =>
+      connectionSetupCatalog({
+        signal: requests.signal,
+        force: Boolean(refetching),
+        reuseRecentSharedAuthProbe: !refetching,
+      }),
+    );
   // Personal ownership is authoritative. The selected legacy workspace is
   // only a fallback if the new /apps endpoint is missing.
   // Which owner apps use each connection. Not read inside the install review.
@@ -354,11 +398,18 @@ export default function ConnectionsTab(props: {
   };
   // Solid's .latest still suspends until the resource has resolved once.
   // Keep first-load feedback inside the page and preserve the rows on refetch.
-  const currentConnectionList = () => {
+  const liveConnectionList = () => {
     const state = providerConnections.state;
     if ((state !== "ready" && state !== "refreshing") || providerConnections.error) return;
     const latest = providerConnections.latest;
     if (latest?.scope === connectionListScope() && latest.sessionIsCurrent()) return latest;
+  };
+  const currentConnectionList = () => {
+    if (providerConnections.error) return;
+    const live = liveConnectionList();
+    if (live) return live;
+    const returned = returnedConnectionList();
+    if (returned?.scope === connectionListScope() && returned.sessionIsCurrent()) return returned;
   };
   const providerUsageRevision = (connection: ProviderConnection) =>
     JSON.stringify([connectionListWorkspaceId(), connection.updatedAt, connection.status]);
@@ -397,11 +448,11 @@ export default function ConnectionsTab(props: {
     });
     let attempted = false;
     createEffect(() => {
-      const snapshot = currentConnectionList();
+      const snapshot = liveConnectionList();
       if (!snapshot || attempted) return;
       attempted = true;
       const valid = () => !cancelled && listReturn.sessionIsCurrent() &&
-        listReturn.workspaceId === connectionListWorkspaceId() && currentConnectionList() === snapshot;
+        listReturn.workspaceId === connectionListWorkspaceId() && liveConnectionList() === snapshot;
       frame = requestAnimationFrame(() => {
         const row = [...settingsList.querySelectorAll<HTMLDetailsElement>(".conn-details")].find(
           node => node.dataset.connectionRow === listReturn.connectionId,
@@ -578,6 +629,7 @@ export default function ConnectionsTab(props: {
     void getConnectionUsage(connection.id, {
       signal: requests.signal,
       isCurrent,
+      reuseRecentSharedAuthProbe: !retryButton,
     })
       .then((summary) => {
         if (!isCurrent()) return;
@@ -664,6 +716,7 @@ export default function ConnectionsTab(props: {
   };
 
   const refreshConnections = async (isCurrent?: () => boolean) => {
+    forgetConnectionsReturn();
     await refetchProviderConnections(isCurrent);
     if (!disposed && (isCurrent?.() ?? true)) props.onChanged?.();
   };
@@ -671,6 +724,8 @@ export default function ConnectionsTab(props: {
     apps.map((app) => app.name).join(locale() === "ja" ? "、" : ", ");
 
   const afterConnectionCreated = async (connection: ProviderConnection) => {
+    connectionListRequest += 1;
+    forgetConnectionsReturn();
     const isCurrent = currentConnectionOwner();
     const workspace = await appOwnershipAvailable() ? undefined : workspaceId() ?? (currentWorkspaceId() || undefined);
     const matchesScope = workspace
@@ -707,6 +762,7 @@ export default function ConnectionsTab(props: {
       setTimeout(() => channel.close(), 200);
     }
     if (params.get("connected")) {
+      forgetConnectionsReturn();
       setOauthNotice({ kind: "ok" });
       const connectionId = params.get("connection_id");
       if (connectionId && !/[\r\n\0]/u.test(connectionId)) {
@@ -792,8 +848,11 @@ export default function ConnectionsTab(props: {
     });
     setTestBusy(id, true);
     setTestError(id, null);
+    connectionListRequest += 1;
+    forgetConnectionsReturn();
     try {
       const result = await testConnection(id, { signal: requests.signal, isCurrent });
+      forgetConnectionsReturn();
       if (!isCurrent()) return;
       if (result.status === "unconfirmed") {
         setTestError(id, { message: t("conn.test.unconfirmed") });
@@ -836,6 +895,7 @@ export default function ConnectionsTab(props: {
         detail: friendly.detail,
       });
     } finally {
+      forgetConnectionsReturn();
       setTestBusy(id, false);
     }
   };
@@ -891,8 +951,11 @@ export default function ConnectionsTab(props: {
     setRemovingId(id);
     setRemovalScope(() => isCurrent);
     setRemovalUnconfirmed(false);
+    connectionListRequest += 1;
+    forgetConnectionsReturn();
     try {
       const outcome = await revokeConnection(id, { signal: requests.signal, isCurrent });
+      forgetConnectionsReturn();
       if (!isCurrent()) return;
       setRemovalUnconfirmed(outcome === "unconfirmed");
       if (lastCreatedConnectionId() === id) {
@@ -912,6 +975,7 @@ export default function ConnectionsTab(props: {
     } catch (error) {
       if (isCurrent()) throw error;
     } finally {
+      forgetConnectionsReturn();
       setRemovingId(null);
     }
   });
@@ -1118,6 +1182,8 @@ export default function ConnectionsTab(props: {
     setReconnectDirectLogin(undefined);
     setReconnectOAuthFallback(undefined);
     setReconnectErrors((prev) => ({ ...prev, [connection.id]: undefined }));
+    connectionListRequest += 1;
+    forgetConnectionsReturn();
     const name = providerConnectionDisplayName(connection, providerLabel(connection));
     let openedPopup: Window | null = null;
     try {
@@ -1215,6 +1281,7 @@ export default function ConnectionsTab(props: {
         }
       }
       if (!isCurrent() || controller.signal.aborted) return;
+      forgetConnectionsReturn();
       setTestError(connection.id, null);
       fetchedUsageRevision.delete(connection.id);
       await refreshConnections(isCurrent);
@@ -1236,6 +1303,7 @@ export default function ConnectionsTab(props: {
         }));
       }
     } finally {
+      forgetConnectionsReturn();
       if (openedPopup && !openedPopup.closed) {
         try {
           openedPopup.close();

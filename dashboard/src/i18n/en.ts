@@ -256,6 +256,7 @@ export const en: Record<keyof typeof ja, string> = {
   "installStore.problem.discarded": "Nothing was created in your cloud. You can install it again.",
   "installStore.problem.retry": "Try again",
   "installStore.problem.restart": "Start over",
+  "installStore.problem.editSource": "Edit version or connection",
   "installStore.problem.reinstall": "Install again",
   "installStore.problem.expired": "This install expired after a while without activity. Start over to install.",
   "installStore.problem.workspaceChanged": "App management changed while you were waiting. Start again.",

@@ -42,14 +42,18 @@ import {
   parseInstallPrefill,
   parseInstallPrefillFromInput,
 } from "../../lib/install-link.ts";
-import { installReturnPathFromPrefill, PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
+import {
+  installReturnPathFromPrefill,
+  PROVIDER_CONNECTIONS_PATH,
+  providerConnectionsHrefForInstallReturn,
+} from "../../lib/install-return-context.ts";
 import { tcsListingIdentity, type TcsListing } from "../../lib/tcs-client.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { useOpenActivity } from "../../lib/install-activity-link.ts";
 import { useTabBrowse } from "../../lib/tab-browse.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
-import { createInstallActivityFeed } from "../../lib/install-activity-feed.ts";
+import { createInstallActivityFeed, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { activityReturn, installAttemptId, legacyCapsuleLocator, withoutInstallContext, hasGitInstallEntry } from "./install-attempt-url.ts";
 import { clearLegacyStoreInstallReceipts } from "./install-start-receipt.ts";
@@ -97,7 +101,12 @@ function PendingStoreApp(props: {
   readonly installing: boolean;
   readonly backToStore: (event: MouseEvent) => void;
 }) {
-  const name = () => props.listing.name[locale()]?.trim() || props.listing.suggestedName || t("app.pageTitle");
+  const name = () =>
+    props.listing.name[locale()]?.trim() ||
+    props.listing.name.en?.trim() ||
+    props.listing.name.ja?.trim() ||
+    props.listing.suggestedName ||
+    t("app.pageTitle");
   return (
     <div class="iv-page iv-configure-page" data-testid="pending-store-app">
       <a class="iv-back-link" href="/new" onClick={props.backToStore}>
@@ -156,8 +165,8 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
   // can pop back to it. The configuration and attempt can change in that
   // same entry via replace. A bookmark or reload keeps the normal /new link.
   let visit: { key: string; route: string; isCurrent: () => boolean } | undefined;
-  const openChild = (target: string, directInstall = false) => {
-    const key = !directInstall && catalogCache.historyEntryKey;
+  const openChild = (target: string) => {
+    const key = catalogCache.historyEntryKey;
     visit = undefined;
     if (!key) {
       navigate(target);
@@ -231,7 +240,10 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
             pendingStoreInstalledProjection = undefined;
             pendingStoreDirectInstall = undefined;
             const installing = selection.entryDirectInstall?.route === location.pathname + location.search;
-            if (installing || installAttemptId(location.search)) void InstallScreen.preload().catch(() => {});
+            if ((installing || installAttemptId(location.search)) &&
+              (typeof navigator === "undefined" || navigator.onLine !== false)) {
+              void InstallScreen.preload().catch(() => {});
+            }
             const detail = () => (
               <HomeLinkInInstallHeader.Provider value={() => activityReturn(location) === "/"}>
                 <AppInstallPage principalId={props.principalId} accountId={props.accountId} selection={selection} installActivity={installActivity} />
@@ -258,7 +270,7 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
 function StorePage(props: {
   readonly rejectedInstallLink: boolean;
   readonly catalogCache: StoreCatalogCache;
-  readonly openChild: (target: string, directInstall?: boolean) => void;
+  readonly openChild: (target: string) => void;
   readonly installActivity: ReturnType<typeof createInstallActivityFeed>;
   readonly principalId: string;
   readonly accountId: string;
@@ -303,6 +315,55 @@ function StorePage(props: {
   const openActivity = useOpenActivity("store");
   const installedAppsSource = useInstalledAppsSource(props);
   const [installedApps, { refetch: refreshInstalledApps }] = createResource(installedAppsSource, (scope) => scope.read());
+  // Retain the last complete inventory for the exact same (principal, account,
+  // workspace, session) while a background refresh runs so Store buttons never
+  // blink out when another install completes. Initial load, scope changes, and
+  // errors always clear it.
+  type InstalledAppsResult = Awaited<ReturnType<NonNullable<Exclude<ReturnType<typeof installedAppsSource>, false>>["read"]>>;
+  const retainedCompleteInstalled = createMemo<{
+    readonly principalId: string;
+    readonly accountId: string;
+    readonly workspaceId: string | undefined;
+    readonly sessionIsCurrent: () => boolean;
+    readonly result: InstalledAppsResult;
+  } | undefined>((previous) => {
+    const scope = installedAppsSource();
+    if (!scope || installedApps.error !== undefined) return undefined;
+    if (installedApps.state === "ready") {
+      const result = readyOrUndefined(installedApps);
+      if (result?.complete === true) {
+        return {
+          principalId: scope.principalId,
+          accountId: scope.accountId,
+          workspaceId: scope.workspaceId,
+          sessionIsCurrent: currentSessionCheck(),
+          result,
+        };
+      }
+      return undefined;
+    }
+    if (
+      installedApps.state === "refreshing" &&
+      previous &&
+      previous.principalId === scope.principalId &&
+      previous.accountId === scope.accountId &&
+      previous.workspaceId === scope.workspaceId &&
+      previous.sessionIsCurrent()
+    ) {
+      return previous;
+    }
+    return undefined;
+  });
+  const visibleInstalled = () =>
+    readyOrUndefined(installedApps) ?? retainedCompleteInstalled()?.result;
+  const retainingDuringRefresh = () =>
+    installedApps.state === "refreshing" && retainedCompleteInstalled() !== undefined;
+  const installedAppsComplete = () =>
+    (installedApps.state === "ready" && installedApps()?.complete === true) || retainingDuringRefresh();
+  const installedAppsLoading = () => installedApps.loading && !retainingDuringRefresh();
+  const installedCapsuleIds = createMemo(() =>
+    new Set((visibleInstalled()?.installedApps ?? []).map((app) => app.capsuleId)),
+  );
   createEffect(() => {
     const scope = installedAppsSource();
     const result = readyOrUndefined(installedApps);
@@ -329,15 +390,59 @@ function StorePage(props: {
         accountId === props.accountId,
     };
   });
-  createEffect(on(props.installActivity.inventoryChange, (change) => {
-    if (!change) return;
-    const visible = readyOrUndefined(installedApps)?.installedApps;
-    if (change.unresolved || change.capsuleIds.some((id) => !visible?.some((app) => app.capsuleId === id))) {
-      void refreshInstalledApps();
+  // Keep completing background install rows in `refreshing` until the refreshed
+  // inventory arrives (mirroring AppListView's handoff) so the card never flashes
+  // back to Install between receipt removal and inventory update.
+  const inventoryUpdate = props.installActivity.inventoryChange;
+  const [settledInventoryUpdate, setSettledInventoryUpdate] = createSignal<ReturnType<typeof inventoryUpdate>>();
+  const pendingCapsuleIds = new Set<string>();
+  let requestedInventoryUpdate: ReturnType<typeof inventoryUpdate>;
+  let unresolvedInventoryUpdate = false;
+  createEffect(on([inventoryUpdate, () => installedApps.loading] as const, ([update, loading], previous) => {
+    if (!update) {
+      pendingCapsuleIds.clear();
+      requestedInventoryUpdate = undefined;
+      unresolvedInventoryUpdate = false;
+      setSettledInventoryUpdate(undefined);
+      return;
     }
-  }, { defer: true }));
-  const { checkingRoutes, openRoutes } = useInstalledAppTargets(
-    () => readyOrUndefined(installedApps)?.installedApps,
+    if (update === settledInventoryUpdate()) return;
+    if (update !== previous?.[0]) {
+      for (const id of update.capsuleIds) pendingCapsuleIds.add(id);
+      unresolvedInventoryUpdate ||= !!update.unresolved;
+    }
+    if (loading) return;
+    const ids = installedCapsuleIds();
+    const needsRead = unresolvedInventoryUpdate || [...pendingCapsuleIds].some((id) => !ids.has(id));
+    unresolvedInventoryUpdate = false;
+    if (needsRead && requestedInventoryUpdate !== update && installedApps.error === undefined) {
+      requestedInventoryUpdate = update;
+      void refreshInstalledApps();
+    } else {
+      pendingCapsuleIds.clear();
+      setSettledInventoryUpdate(update);
+    }
+  }));
+  const storeInstallActivities = createMemo<readonly VerifiedInstallActivity[]>((previous) => {
+    const ids = installedCapsuleIds();
+    const rows = props.installActivity.activities().filter((item) => !item.capsuleId || !ids.has(item.capsuleId));
+    const update = inventoryUpdate();
+    if (update && update !== settledInventoryUpdate()) {
+      let slot = 0;
+      for (const item of previous) {
+        const present = rows.findIndex((row) => row.attemptId === item.attemptId);
+        if (present >= 0) {
+          slot = present + 1;
+        } else if (item.capsuleId && !ids.has(item.capsuleId) &&
+          (item.stage === "refreshing" || update.capsuleIds.includes(item.capsuleId))) {
+          rows.splice(slot++, 0, { ...item, stage: "refreshing" });
+        }
+      }
+    }
+    return rows;
+  }, []);
+  const { checkingRoutes, checkingRoute, openRoutes } = useInstalledAppTargets(
+    () => visibleInstalled()?.installedApps,
     () => props.principalId,
     () => props.accountId,
   );
@@ -384,15 +489,19 @@ function StorePage(props: {
       }
       : undefined;
     pickedListing = listing;
-    props.openChild(target, directInstall);
+    props.openChild(target);
+  };
+  const preloadListing = () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    void AppInstallPage.preload().catch(() => {});
   };
   // Selecting a listing card opens its read-only detail page.
   const choose = (listing: TcsListing) => openStoreListing(listing, false);
   // Clicking the card's primary Install button arms a 1-tap direct install.
   const checkingInstalls = (listing: TcsListing) =>
     props.installActivity.loading(listing.source.url) || props.installActivity.unavailable(listing.source.url) ||
-    relatedStoreInstalls(props.installActivity.activities(),
-      readyOrUndefined(installedApps)?.installedApps ?? [], listing.source).length > 0;
+    relatedStoreInstalls(storeInstallActivities(),
+      visibleInstalled()?.installedApps ?? [], listing.source).length > 0;
   const installFromStore = (listing: TcsListing) => openStoreListing(listing, !checkingInstalls(listing));
   return (
     <div class="iv-page iv-browse-page">
@@ -417,17 +526,19 @@ function StorePage(props: {
         <StoreBrowser
           locale={locale()}
           catalogCache={props.catalogCache}
-          installedApps={readyOrUndefined(installedApps)?.installedApps}
-          installActivities={props.installActivity.activities()}
+          installedApps={visibleInstalled()?.installedApps}
+          installActivities={storeInstallActivities()}
           checkingInstalls={checkingInstalls}
-          installedAppsLoading={installedApps.loading}
+          installedAppsLoading={installedAppsLoading()}
           installedAppsError={installedApps.error !== undefined}
-          installedAppsComplete={installedApps.state === "ready" && installedApps()?.complete === true}
+          installedAppsComplete={installedAppsComplete()}
           onRetryInstalledApps={() => void refreshInstalledApps()}
           checkingRoutes={checkingRoutes()}
+          checkingRoute={checkingRoute}
           openRoutes={openRoutes()}
           onConfigure={installFromStore}
           onOpenActivity={openActivity}
+          onPreloadListing={preloadListing}
           onSelectListing={choose}
           showSourceControls={true}
           showSortControl={true}
@@ -455,27 +566,40 @@ function GitInstallPage(props: {
     },
   );
   const [invalid, setInvalid] = createSignal(false);
+  let gitInput: HTMLInputElement | undefined;
   createEffect(() => {
     setDocumentTitle(t("installStore.fromGit"));
   });
+  const connectionsHref = () => {
+    const returnPath = installReturnPathFromPrefill(
+      parseInstallPrefillFromInput(gitUrl()) ?? { git: gitUrl() },
+    );
+    return returnPath
+      ? providerConnectionsHrefForInstallReturn(returnPath)
+      : PROVIDER_CONNECTIONS_PATH;
+  };
   return (
     <div class="iv-page iv-browse-page iv-git-entry">
       <a class="iv-back-link" href="/new" onClick={props.backToStore}>
         <ArrowLeft size={18} aria-hidden="true" />{t("installStore.back")}
       </a>
       <header class="iv-hero iv-page-heading"><h1>{t("installStore.fromGit")}</h1></header>
-      <form class="iv-form" onSubmit={(event) => {
+      <form class="iv-form" novalidate onSubmit={(event) => {
         event.preventDefault();
         const parsed = parseInstallPrefillFromInput(gitUrl());
         const path = installReturnPathFromPrefill(parsed ?? { git: gitUrl() });
         if (!path) {
           setInvalid(true);
+          gitInput?.focus();
           return;
         }
         navigate(path, { state: gitDraftOrigin(location) });
       }}>
         <FormField label={t("installStore.sourceUrl")} error={invalid() ? t("installStore.invalidSource") : undefined}>
           <Input
+            ref={(el) => { gitInput = el; }}
+            type="url"
+            inputmode="url"
             name="gitUrl"
             value={gitUrl()}
             onInput={(event) => { setGitUrl(event.currentTarget.value); setInvalid(false); }}
@@ -487,7 +611,7 @@ function GitInstallPage(props: {
         <Button type="submit" variant="primary">{t("installStore.continue")}</Button>
       </form>
       <p class="iv-muted iv-git-example">
-        <a href={PROVIDER_CONNECTIONS_PATH}>{t("installStore.connectFirst")}</a>
+        <a href={connectionsHref()}>{t("installStore.connectFirst")}</a>
       </p>
     </div>
   );

@@ -1,30 +1,9 @@
 import type { TcsLocale } from "../../lib/tcs-aggregate.ts";
 import { readableProviderSourceLabel } from "../../lib/provider-labels.ts";
-
-const CATEGORY_LABELS: Record<string, { ja: string; en: string }> = {
-  // The store is a サービス surface (see i18n/ja.ts vocabulary contract) —
-  // the generic category chip must not switch nouns mid-panel.
-  service: { ja: "サービス", en: "Services" },
-  app: { ja: "アプリ", en: "Apps" },
-  building_block: { ja: "基盤", en: "Building blocks" },
-  developer: { ja: "開発", en: "Developer" },
-  example: { ja: "サンプル", en: "Examples" },
-  personal: { ja: "パーソナル", en: "Personal" },
-  productivity: { ja: "仕事・文書", en: "Productivity" },
-  social: { ja: "コミュニティ", en: "Community" },
-  starter: { ja: "スターター", en: "Starter" },
-  templates: { ja: "テンプレート", en: "Templates" },
-  storage: { ja: "ストレージ", en: "Storage" },
-  tools: { ja: "ツール", en: "Tools" },
-  workspace: { ja: "ワークスペース", en: "Workspace" },
-};
-
-const BADGE_LABELS: Record<string, { ja: string; en: string }> = {
-  official: { ja: "公式", en: "Official" },
-};
+import { TCS_BADGE_LABELS, TCS_CATEGORY_LABELS } from "../../lib/tcs-labels.ts";
 
 function localized(
-  value: { ja: string; en: string } | undefined,
+  value: { readonly ja: string; readonly en: string } | undefined,
   locale: TcsLocale,
 ): string | undefined {
   if (!value) return undefined;
@@ -43,7 +22,12 @@ function readableToken(value: string): string {
 }
 
 export function tcsCategoryLabel(value: string, locale: TcsLocale): string {
-  return localized(CATEGORY_LABELS[value], locale) ?? readableToken(value);
+  return (
+    localized(
+      TCS_CATEGORY_LABELS[value] ?? TCS_CATEGORY_LABELS[value.trim().toLowerCase()],
+      locale,
+    ) ?? readableToken(value)
+  );
 }
 
 export function tcsProviderLabel(value: string): string {
@@ -52,6 +36,6 @@ export function tcsProviderLabel(value: string): string {
 
 export function tcsBadgeLabel(value: string, locale: TcsLocale): string {
   return (
-    localized(BADGE_LABELS[value.toLowerCase()], locale) ?? readableToken(value)
+    localized(TCS_BADGE_LABELS[value.trim().toLowerCase()], locale) ?? readableToken(value)
   );
 }

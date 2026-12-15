@@ -192,6 +192,7 @@ export default function AppInstallPage(props: {
     clearLegacyStoreInstallReceipts();
   });
   const candidateRoute = `${location.pathname}${location.search}`;
+  const candidateIdentity = installPageIdentity(location.pathname, location.search);
   const { pickedListing, entryProjection, entryDirectInstall } = props.selection;
   const handoffStore = storeHandoff(location.search);
   const transferredProjection = !installAttemptId(location.search) &&
@@ -436,23 +437,28 @@ export default function AppInstallPage(props: {
       url: gitUrl(), sourcePath: candidateSourcePath(), path: candidateModulePath(), ref: ref().trim(),
     }));
   });
-  let reuseProjectionOnce = Boolean(transferredProjection);
-  let needsFreshInstalledBeforeStart = false;
+  let reuseProjectionOnce = Boolean(transferredProjection) && !matchedDirectInstall;
+  const [needsFreshInstalledBeforeStart, setNeedsFreshInstalledBeforeStart] = createSignal(
+    Boolean(transferredProjection || matchedDirectInstall),
+  );
   const [verifyingInstalled, setVerifyingInstalled] = createSignal(false);
   // A saved attempt is already bound to its app. Only a new candidate needs
   // a duplicate-install check, including after the user cancels an attempt.
   const [installedApps, { refetch: refetchInstalledApps }] = createResource(
     useInstalledAppsSource(props, () => !attemptId()),
-    (scope) => {
+    async (scope) => {
       if (reuseProjectionOnce && transferredProjection?.sessionIsCurrent() &&
         scope.workspaceId === transferredProjection.workspaceId) {
         reuseProjectionOnce = false;
-        needsFreshInstalledBeforeStart = true;
+        setNeedsFreshInstalledBeforeStart(true);
         return transferredProjection.projection;
       }
       reuseProjectionOnce = false;
-      if (scope.workspaceId !== transferredProjection?.workspaceId) needsFreshInstalledBeforeStart = false;
-      return scope.read();
+      const handoffWorkspaceId = transferredProjection?.workspaceId ?? matchedDirectInstall?.workspaceId;
+      if (scope.workspaceId !== handoffWorkspaceId) setNeedsFreshInstalledBeforeStart(false);
+      const result = await scope.read();
+      if (result.complete) setNeedsFreshInstalledBeforeStart(false);
+      return result;
     },
   );
   createEffect(on(props.installActivity.inventoryChange, (change) => {
@@ -519,6 +525,12 @@ export default function AppInstallPage(props: {
     sessionIsCurrent: currentSessionCheck(),
   } : undefined);
   const [connectionsDisclosureOpened, setConnectionsDisclosureOpened] = createSignal(false);
+  const [openSourceFields, setOpenSourceFields] = createSignal(false);
+  const [openPrivateSource, setOpenPrivateSource] = createSignal(false);
+  createEffect(on(attemptId, () => {
+    setOpenSourceFields(false);
+    setOpenPrivateSource(false);
+  }, { defer: true }));
   type ConnectionOwner = NonNullable<ReturnType<typeof connectionOwner>>;
   const ownsConnections = (owner: ConnectionOwner) =>
     !disposed && connectionOwner() === owner && owner.sessionIsCurrent();
@@ -585,15 +597,17 @@ export default function AppInstallPage(props: {
 
   const visit = useActivityVisit(location);
   const presentation = createMemo(() => activityPresentation(visit(), attempt.response(), props.principalId));
+  const localizedListingText = (text: { readonly ja?: string; readonly en?: string } | undefined) =>
+    text?.[locale()]?.trim() || text?.en?.trim() || text?.ja?.trim();
   const title = () => {
     const selected = listed();
-    const text = selected?.name?.[locale()]?.trim() || selected?.suggestedName;
+    const text = localizedListingText(selected?.name) || selected?.suggestedName;
     return text || presentation()?.label || prefill()?.name || (gitUrl() ? capsuleNameFromUrl(gitUrl()) : "");
   };
   const displayTitle = () => title() || (fromStore() && !attemptId() && !listingUnavailable()
     ? splitTcsListingId(store()?.listingId ?? "")?.slug : undefined) || t("app.pageTitle");
   const description = () => {
-    const text = listed()?.description?.[locale()]?.trim();
+    const text = localizedListingText(listed()?.description);
     return text && text !== title() ? text : undefined;
   };
   const publisher = () => {
@@ -620,9 +634,7 @@ export default function AppInstallPage(props: {
     if (!isListingCandidate() || listing.loading || !listingMatchesCandidate()) return undefined;
     const detail = resolvedListing();
     if (!detail) return undefined;
-    const value = detail.detailBadge?.[locale()];
-    if (typeof value !== "string") return undefined;
-    const text = value.trim();
+    const text = localizedListingText(detail.detailBadge);
     return text && text !== title() && text !== description() ? text : undefined;
   };
   const version = () => {
@@ -667,30 +679,37 @@ export default function AppInstallPage(props: {
   const checkingActivity = () => props.installActivity.loading(gitUrl());
   const canStartInstall = () => !sourceMismatch() && Boolean(gitUrl()) &&
     !submitted() && !checkingActivity() && !props.installActivity.unavailable(gitUrl()) &&
-    installedApps.state === "ready" && !(needsFreshInstalledBeforeStart && partialInventory()) &&
+    installedApps.state === "ready" && !(needsFreshInstalledBeforeStart() && partialInventory()) &&
     !(store() !== undefined && listing.loading) &&
     !listingInDevelopment() &&
     (!choosingStoreConfiguration() || canChooseStoreConfiguration());
+
+  const preloadInstallScreen = () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    void InstallScreen.preload().catch(() => {});
+  };
 
   const install = (separateFrom = "") => {
     // A Store tap or an outstanding inventory refresh must not bypass a
     // newly discovered receipt. Only the separate-app action opts into this.
     if (separateFrom !== relatedIds()) return;
     if (!canStartInstall() || attempt.mutating() || verifyingInstalled()) return;
-    if (needsFreshInstalledBeforeStart) {
-      const owner = transferredProjection;
+    if (needsFreshInstalledBeforeStart()) {
+      const owner = transferredProjection ?? matchedDirectInstall;
+      const clickedRoute = `${location.pathname}${location.search}`;
       const source = JSON.stringify([gitUrl(), ref().trim(), candidateSourcePath(), candidateModulePath(),
-        selectedSourceAuth()?.id, choosingStoreConfiguration(), candidateRoute]);
+        selectedSourceAuth()?.id, choosingStoreConfiguration(), clickedRoute]);
       const matches = existingApps().map((app) => app.capsuleId).sort().join("\n");
       setVerifyingInstalled(true);
       void Promise.resolve(refetchInstalledApps()).then((fresh) => {
         if (disposed || !owner?.sessionIsCurrent() ||
           owner.workspaceId !== (currentWorkspaceId() || undefined) ||
-          `${location.pathname}${location.search}` !== candidateRoute ||
+          installPageIdentity(location.pathname, location.search) !== candidateIdentity ||
+          `${location.pathname}${location.search}` !== clickedRoute ||
           source !== JSON.stringify([gitUrl(), ref().trim(), candidateSourcePath(), candidateModulePath(),
-            selectedSourceAuth()?.id, choosingStoreConfiguration(), candidateRoute]) ||
+            selectedSourceAuth()?.id, choosingStoreConfiguration(), clickedRoute]) ||
           !fresh?.complete || installedApps.state !== "ready") return;
-        needsFreshInstalledBeforeStart = false;
+        setNeedsFreshInstalledBeforeStart(false);
         if (matches !== existingApps().map((app) => app.capsuleId).sort().join("\n")) return;
         setVerifyingInstalled(false);
         install(separateFrom);
@@ -699,6 +718,8 @@ export default function AppInstallPage(props: {
       }).finally(() => setVerifyingInstalled(false));
       return;
     }
+    setOpenSourceFields(false);
+    setOpenPrivateSource(false);
     const selected = selectedSourceAuth();
     const choosing = choosingStoreConfiguration();
     const storeSource = store();
@@ -1165,7 +1186,7 @@ export default function AppInstallPage(props: {
                         return name + " (" + (same.findIndex(item => item.attemptId === id) + 1) + ")";
                       };
                       return (
-                        <a class="iv-activity" href={location.pathname + withInstallAttempt(location.search, id)}>
+                        <A class="iv-activity" href={location.pathname + withInstallAttempt(location.search, id)} replace state={installHistoryState(location)}>
                           <Show when={submissions().length > 1 || existingApps().length}>
                             <strong>{label()}</strong>
                           </Show>
@@ -1173,7 +1194,7 @@ export default function AppInstallPage(props: {
                             {installActivityLabel(row().stage, locale())}
                             <ArrowRight size={16} aria-hidden="true" />
                           </span>
-                        </a>
+                        </A>
                       );
                     }}</For>
                   </div>
@@ -1219,12 +1240,15 @@ export default function AppInstallPage(props: {
                             size="lg"
                             busy={attempt.mutating() === "start" || listing.loading}
                             disabled={!canStartInstall() || verifyingInstalled()}
+                            onPointerEnter={preloadInstallScreen}
+                            onFocus={preloadInstallScreen}
+                            onTouchStart={preloadInstallScreen}
                           >
-                            {partialInventory() && !needsFreshInstalledBeforeStart
+                            {partialInventory() && !needsFreshInstalledBeforeStart()
                               ? t("installStore.installSeparate") : t("installStore.prepare")}
                           </Button>
                         </div>
-                        <Show when={partialInventory() && !needsFreshInstalledBeforeStart}>
+                        <Show when={partialInventory() && !needsFreshInstalledBeforeStart()}>
                           <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
                         </Show>
                       </div>
@@ -1238,6 +1262,9 @@ export default function AppInstallPage(props: {
                         size="sm"
                         busy={attempt.mutating() === "start"}
                         disabled={!canStartInstall() || verifyingInstalled()}
+                        onPointerEnter={preloadInstallScreen}
+                        onFocus={preloadInstallScreen}
+                        onTouchStart={preloadInstallScreen}
                         onClick={event => {
                           if (!related().length) return;
                           event.preventDefault();
@@ -1272,6 +1299,15 @@ export default function AppInstallPage(props: {
             <Match when={true}>
               <AttemptProblem
                 attempt={attempt}
+                onEditSource={async (problemCode) => {
+                  const openPrivate = !fromStore() && problemCode === "source_sync_failed";
+                  if (!(await attempt.discard()) || disposed) return;
+                  setOpenSourceFields(true);
+                  if (openPrivate) {
+                    setOpenPrivateSource(true);
+                    setConnectionsDisclosureOpened(true);
+                  }
+                }}
                 onReinstall={() => {
                   const current = plan();
                   navigate(
@@ -1302,7 +1338,19 @@ export default function AppInstallPage(props: {
                     <Show
                       when={handoff()}
                       fallback={
-                        <Show when={done().url} fallback={<Show when={done().screen === "reading"}><Spinner size={18} /></Show>}>
+                        <Show
+                          when={done().url}
+                          fallback={
+                            <Show when={done().screen === "reading"}>
+                              <span class="iv-complete-reading">
+                                <Spinner size={18} />
+                                <span class="iv-complete-reading-text" aria-hidden="true">
+                                  {t("installStore.progress.finalizingHuman")}
+                                </span>
+                              </span>
+                            </Show>
+                          }
+                        >
                           {(url) => (
                             <Button
                               href={url()}
@@ -1319,7 +1367,14 @@ export default function AppInstallPage(props: {
                       }
                     >
                       <Show when={createAppHandoffConnectHref(handoff(), done().url, { capsuleId: done().capsuleId })} fallback={
-                        <Show when={done().screen === "reading"}><Spinner size={18} /></Show>
+                        <Show when={done().screen === "reading"}>
+                          <span class="iv-complete-reading">
+                            <Spinner size={18} />
+                            <span class="iv-complete-reading-text" aria-hidden="true">
+                              {t("installStore.progress.finalizingHuman")}
+                            </span>
+                          </span>
+                        </Show>
                       }>
                         {(href) => (
                           <Button href={href()} variant="primary" size="lg" data-testid="install-complete-handoff-open">
@@ -1335,7 +1390,7 @@ export default function AppInstallPage(props: {
                     </Show>
                     <Button
                       href={appPageHref(done().capsuleId)}
-                      variant={done().url ? "ghost" : "primary"}
+                      variant={done().screen === "empty" || done().screen === "unavailable" ? "primary" : done().url ? "ghost" : "secondary"}
                     >
                       {t("installStore.manageApp")}
                     </Button>
@@ -1416,7 +1471,17 @@ export default function AppInstallPage(props: {
               </div>
             )}
           </Show>
-          <details class="iv-disclosure iv-choice iv-version-choice iv-start-version" data-testid="install-source-fields">
+          <details
+            class="iv-disclosure iv-choice iv-version-choice iv-start-version"
+            data-testid="install-source-fields"
+            ref={(element) => {
+              createEffect(() => {
+                if (!openSourceFields()) return;
+                element.open = true;
+                setOpenSourceFields(false);
+              });
+            }}
+          >
             <summary>
               <span>{t("installStore.detailsDisclosure")}</span>
               <strong>{versionSummary()}</strong>
@@ -1474,6 +1539,13 @@ export default function AppInstallPage(props: {
                 <details
                   class="iv-disclosure iv-sub-disclosure"
                   data-testid="install-private-source"
+                  ref={(element) => {
+                    createEffect(() => {
+                      if (!openPrivateSource()) return;
+                      element.open = true;
+                      setOpenPrivateSource(false);
+                    });
+                  }}
                   onToggle={(event) => {
                     if (event.currentTarget.open) setConnectionsDisclosureOpened(true);
                   }}
@@ -1526,8 +1598,22 @@ export default function AppInstallPage(props: {
   );
 }
 
+function isEditablePreInputProblem(code: string | undefined): boolean {
+  return Boolean(
+    code &&
+    (code === "source_sync_failed" ||
+      code === "required_output_not_declared" ||
+      code.startsWith("install_module_") ||
+      code.startsWith("repository_install_module_")),
+  );
+}
+
 /** A stopped attempt: why, and the one way forward. */
-function AttemptProblem(props: { readonly attempt: InstallAttempt; readonly onReinstall: () => void }) {
+function AttemptProblem(props: {
+  readonly attempt: InstallAttempt;
+  readonly onEditSource: (code: string | undefined) => Promise<void>;
+  readonly onReinstall: () => void;
+}) {
   const view = () => props.attempt.view();
   const diagnostic = () => props.attempt.response()?.installPlan.diagnostic;
   const code = () => view().invalidated ?? view().retryCode ?? diagnostic()?.code;
@@ -1589,6 +1675,17 @@ function AttemptProblem(props: { readonly attempt: InstallAttempt; readonly onRe
             </Button>
           </Match>
         </Switch>
+        <Show when={view().stage === "failed" && view().canDiscard && isEditablePreInputProblem(code())}>
+          <Button
+            type="button"
+            variant="secondary"
+            busy={props.attempt.mutating() === "discard"}
+            disabled={props.attempt.mutating() !== undefined}
+            onClick={() => void props.onEditSource(code())}
+          >
+            {t("installStore.problem.editSource")}
+          </Button>
+        </Show>
         <Show when={view().canDiscard}>
           <Button
             type="button"

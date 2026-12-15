@@ -118,5 +118,6 @@ describe("SignInMethodsCard UX, feedback placement, and focus management", () =>
     for (const token of usedTokens) {
       expect(tokensCss).toContain(`${token}:`);
     }
+    expect(cardSource).toMatch(/ref=\{addPasskeyRef\}[\s\S]{0,80}variant="secondary"\s+size="sm"/u);
   });
 });

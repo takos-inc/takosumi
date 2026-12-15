@@ -789,6 +789,8 @@ export interface InstallLocalState {
   readonly nameInvalid?: boolean;
   /** The page still holds the person's answers (the sheet they saw). */
   readonly answersKept?: boolean;
+  /** Standard Cloudflare public URL auto-resolution is still in flight. */
+  readonly resolvingPublicUrl?: boolean;
 }
 
 export interface InstallView {
@@ -973,7 +975,24 @@ export function deriveInstallView(
     case "provide_inputs": {
       if (view.missingConnections.length > 0) return { ...view, applyBlock: "connections" };
       if (view.missingInterfaces.length > 0 || (response?.userAction.kind === "provide_inputs" && !awaitingResubmission(response.userAction) && response.userAction.missing.includes("interfaces"))) return { ...view, applyBlock: "interfaces" };
-      if (view.missingVariables.length > 0) return { ...view, applyBlock: "settings" };
+      if (view.missingVariables.length > 0) {
+        const autoResolvingOnly =
+          local.resolvingPublicUrl === true &&
+          response?.userAction.kind === "provide_inputs" &&
+          !awaitingResubmission(response.userAction) &&
+          view.missingVariables.every((name) => {
+            const variable = response.userAction.kind === "provide_inputs"
+              ? response.userAction.variables.find((field) => field.name === name)
+              : undefined;
+            const draft = local.drafts?.[name];
+            return Boolean(
+              variable &&
+              isCloudflarePublicUrl(variable) &&
+              (!draft?.touched || draft.publicEndpoint !== undefined),
+            );
+          });
+        return { ...view, applyBlock: autoResolvingOnly ? "checking" : "settings" };
+      }
       if (view.invalidVariables.length > 0 || view.nameProblem) return { ...view, applyBlock: "invalid" };
       // A supported sheet needs a deliberate Install tap, not an automatic
       // preview. Keep the usable primary action in place while editing.

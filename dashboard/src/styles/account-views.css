@@ -55,7 +55,7 @@
   gap: var(--tg-s-2);
   min-height: var(--tg-control-height);
   padding-inline: var(--tg-s-3);
-  border: 1px solid var(--tg-line);
+  border: 1px solid var(--tg-line-control);
   border-radius: var(--tg-r-md);
   background: var(--tg-bg-subtle);
   color: var(--tg-fg-muted);
@@ -428,7 +428,7 @@
   width: auto;
   max-width: 65%;
   padding-inline-start: var(--tg-s-3);
-  border-color: var(--tg-line);
+  border-color: var(--tg-line-control);
   background-color: var(--tg-bg-elev);
   text-align: end;
   color: var(--tg-fg-muted);
@@ -554,6 +554,13 @@
   border-block: 1px solid var(--tg-line);
 }
 /* Personal destinations follow the same row pattern as app management. */
+.acct-account .tg-settings-link {
+  min-height: 48px;
+  padding-inline: var(--tg-s-2);
+  margin-inline: calc(var(--tg-s-2) * -1);
+  width: calc(100% + var(--tg-s-4));
+  border-radius: var(--tg-r-md);
+}
 .acct-account .acct-profile > nav {
   background: var(--tg-bg-elev);
   border: 1px solid var(--tg-line);
@@ -561,7 +568,10 @@
 }
 .acct-account .acct-profile > nav > a {
   padding-inline: var(--tg-s-4);
+  margin-inline: 0;
+  width: 100%;
   min-height: 3.25rem;
+  border-radius: 0;
 }
 .acct-account .acct-profile > nav > :first-child {
   border-start-start-radius: inherit;
@@ -571,10 +581,6 @@
   border-end-start-radius: inherit;
   border-end-end-radius: inherit;
 }
-.acct-account .tg-settings-link {
-  min-height: 48px;
-  padding-inline: var(--tg-s-2);
-}
 .acct-account .tg-settings-symbol {
   width: 24px;
   height: auto;
@@ -583,10 +589,13 @@
 }
 .acct-account .tg-settings-select.tg-select {
   width: 8rem;
-  border-color: var(--tg-line-strong);
+  border-color: var(--tg-line-control);
   border-radius: var(--tg-r-md);
   color: var(--tg-fg);
   text-align: start;
+}
+.acct-account .tg-settings-select.tg-select:hover:not(:focus) {
+  border-color: var(--tg-fg-subtle);
 }
 .acct-account .tg-settings-select.tg-select:focus {
   border-color: var(--tg-accent);
@@ -627,6 +636,9 @@
 .acct-account .acct-quota-compact {
   min-height: 64px;
   padding-inline: 0;
+  margin-inline: 0;
+  width: 100%;
+  border-radius: 0;
   border-top: 1px solid var(--tg-line);
 }
 .acct-quota-compact-metrics {
@@ -754,6 +766,9 @@
   justify-content: space-between;
   gap: var(--tg-s-1) var(--tg-s-3);
 }
+.conn-usage-head:not(:first-child) {
+  margin-top: var(--tg-s-2);
+}
 .conn-usage-primary {
   font-weight: 620;
   color: var(--tg-fg);
@@ -785,8 +800,11 @@
 .conn-usage-bar-fill {
   height: 100%;
   border-radius: var(--tg-r-full);
-  background: var(--tg-accent);
+  background: var(--tg-info);
   transition: width 160ms var(--tg-ease);
+}
+.usage-at-limit .conn-usage-bar-fill {
+  background: var(--tg-warn);
 }
 .conn-usage-inline-pill {
   min-width: 0;
@@ -847,6 +865,9 @@
   }
   .acct-row-amount {
     align-self: flex-start;
+  }
+  .acct-row-actions > .tg-btn-ghost {
+    margin-inline-start: calc(var(--tg-s-3) * -1);
   }
   .tg-settings-row {
     gap: var(--tg-s-2);

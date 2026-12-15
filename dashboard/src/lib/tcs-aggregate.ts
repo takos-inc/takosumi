@@ -12,6 +12,7 @@ import {
   type TcsPageQuery,
   type TcsSort,
 } from "./tcs-client.ts";
+import { TCS_BADGE_LABELS, TCS_CATEGORY_LABELS } from "./tcs-labels.ts";
 import type { TcsServer } from "./tcs-servers.ts";
 
 export type TcsLocale = "ja" | "en";
@@ -188,6 +189,40 @@ export function sortTcsItems(
   return copy;
 }
 
+const searchHaystackCache = new WeakMap<TcsListing, string>();
+
+function searchHaystack(listing: TcsListing): string {
+  const cached = searchHaystackCache.get(listing);
+  if (cached !== undefined) return cached;
+  const categoryKey = listing.category?.trim().toLowerCase();
+  const categoryLabels = categoryKey ? TCS_CATEGORY_LABELS[categoryKey] : undefined;
+  const badgeTokens = (listing.badges ?? []).flatMap((badge) => {
+    const labels = TCS_BADGE_LABELS[badge.trim().toLowerCase()];
+    return labels ? [badge, labels.ja, labels.en] : [badge];
+  });
+  const text = [
+    listing.id,
+    listing.name.ja,
+    listing.name.en,
+    listing.description.ja,
+    listing.description.en,
+    listing.suggestedName,
+    listing.publisher?.handle,
+    listing.publisher?.displayName,
+    listing.category,
+    categoryLabels?.ja,
+    categoryLabels?.en,
+    ...badgeTokens,
+    listing.source.url,
+  ]
+    .filter((value): value is string => typeof value === "string")
+    .join(" ")
+    .normalize("NFKC")
+    .toLowerCase();
+  searchHaystackCache.set(listing, text);
+  return text;
+}
+
 /**
  * Search is a dashboard presentation operation over listings already obtained
  * through the canonical paginated discovery route. TCS 2.0 deliberately does
@@ -207,23 +242,7 @@ export function filterTcsItems<T extends TcsListing>(
   if (terms.length === 0) return [...items];
 
   return items.filter((listing) => {
-    const text = [
-      listing.id,
-      listing.name.ja,
-      listing.name.en,
-      listing.description.ja,
-      listing.description.en,
-      listing.suggestedName,
-      listing.publisher?.handle,
-      listing.publisher?.displayName,
-      listing.category,
-      ...(listing.badges ?? []),
-      listing.source.url,
-    ]
-      .filter((value): value is string => typeof value === "string")
-      .join(" ")
-      .normalize("NFKC")
-      .toLowerCase();
+    const text = searchHaystack(listing);
     return terms.every((term) => text.includes(term));
   });
 }

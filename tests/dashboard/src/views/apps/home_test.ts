@@ -58,4 +58,22 @@ describe("Home", () => {
     expect(toggleBlock).toContain("disabled={!managing() && !apps().length}");
     expect(toggleBlock).not.toContain("disabled={!apps().length}");
   });
+
+  test("HomeInstallTile uses alert state for failed installs, warn for review, and renders static attention badge when not spinning", () => {
+    const installTile = readFileSync(resolve(root, "views/apps/HomeInstallTile.tsx"), "utf8");
+    expect(installTile).toContain('"av-tile-state-warn": isReview()');
+    expect(installTile).toContain('"av-tile-state-alert": isFailed()');
+    expect(installTile).toContain('class="av-install-attention" data-stage={stage()} aria-hidden="true"');
+    expect(installTile).toContain("<AlertTriangle size={12} />");
+    expect(installTile).toContain("<AlertCircle size={12} />");
+  });
+
+  test("Home completion toast only allows off-page fallback for verified completions and preserves uninstall toast and route transition", () => {
+    expect(appList).not.toContain("list-return-cache");
+    expect(appList).toContain('data-testid="home-uninstall-toast"');
+    expect(appList).toContain("update.verifiedCompleted === true");
+    expect(appList).toContain("entry.verified === true && Boolean(entry.fallbackName)");
+    expect(router).not.toContain("prefetchDefaultStoreCatalog");
+    expect(router).toContain("void InstallView.preload().catch(() => {});");
+  });
 });
