@@ -15,8 +15,9 @@ import type { VerifiedInstallActivity } from "../../lib/install-activity-feed.ts
 import { pendingInstallChoices } from "../../lib/install-activity-link.ts";
 import { matchingActivityVisit, useTabBrowse, type ActivityVisit } from "../../lib/tab-browse.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
-import { type AccessibleApp, listAccessibleApps, listHomeAppsPage, listInstalledApps } from "../../lib/control-api.ts";
-import { openableScreens } from "../../lib/app-page.ts";
+import { type AccessibleApp, listAccessibleApps, listHomeAppsPage } from "../../lib/control-api-core.ts";
+import { listInstalledApps } from "../../lib/control-api-apps.ts";
+import { openableScreens } from "../../lib/app-screens.ts";
 import type { OpenRoute } from "../../lib/open-routing.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";

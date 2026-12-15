@@ -9,12 +9,15 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  ErrorBoundary,
   For,
+  lazy,
   Match,
   on,
   onCleanup,
   onMount,
   Show,
+  Suspense,
   Switch,
   type Component,
 } from "solid-js";
@@ -38,15 +41,11 @@ import {
   type TcsListingEvent,
   type TcsSort,
 } from "../../lib/tcs-client.ts";
-import {
-  addTcsServer,
-  getTcsServers,
-  removeTcsServer,
-} from "../../lib/tcs-servers.ts";
+import { getTcsServers } from "../../lib/tcs-servers.ts";
 import { ChevronRight, Search, SlidersHorizontal, X } from "lucide-solid";
-import { openModalDialog } from "../../lib/modal-dialog.ts";
 import { listViewport, onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import { isImeComposing } from "../../lib/ime.ts";
+import { routeModule } from "../../lib/route-module.ts";
 import AppFace from "../../components/AppFace.tsx";
 import { appMonogramTone } from "../../lib/app-face.ts";
 import { openRouteAnchor } from "../../lib/app-launch-link.ts";
@@ -56,13 +55,20 @@ import {
   normalizeInstallConfigSourceUrl,
   type InstalledAppSummary,
 } from "takosumi-contract";
-import { appPageHref } from "../../lib/app-links.ts";
+import { appPageHref } from "../../lib/app-url.ts";
 import { tcsCategoryLabel } from "./store-labels.ts";
 import { rankStoreListings, selectAlgorithmicSpotlight } from "./store-ranking.ts";
 import { pendingInstallChoices } from "../../lib/install-activity-link.ts";
 import { installActivityLabel, installActivityMatchesSource, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import "./StoreBrowser.css";
+
+const StoreDisplayOptionsPanel = lazy(
+  routeModule(() => import("./StoreDisplayOptionsPanel.tsx")),
+);
+const StoreFallbackDrawer = lazy(
+  routeModule(() => import("./StoreFallbackDrawer.tsx")),
+);
 
 const STR = {
   tagline: {
@@ -106,6 +112,14 @@ const STR = {
     en: "Enter a URL that starts with http(s)://.",
   },
   retry: { ja: "再試行", en: "Retry" },
+  displayOptionsLoadFailed: {
+    ja: "表示設定を読み込めませんでした。",
+    en: "Couldn’t load display options.",
+  },
+  detailsLoadFailed: {
+    ja: "詳細を読み込めませんでした。",
+    en: "Couldn’t load details.",
+  },
   sortLabel: { ja: "並び順", en: "Sort" },
   displayOptions: { ja: "表示設定", en: "Display options" },
   servers: { ja: "ストア取得元", en: "Store sources" },
@@ -243,17 +257,6 @@ export function indexInstalledAppsBySource(
   return map;
 }
 
-function repoUrl(git: string): string | undefined {
-  const stripped = git.replace(/\.git$/i, "").trim();
-  try {
-    const url = new URL(stripped);
-    return url.protocol === "https:" || url.protocol === "http:"
-      ? url.toString()
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
 /** The store's frame around the shared face (icon → monogram). The monogram
  * rule and the broken-icon fallback live in components/AppFace.tsx so the same
  * app wears the same face here, on the launcher, and in the add flow. */
@@ -387,10 +390,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     null,
   );
   const [optionsOpen, setOptionsOpen] = createSignal(false);
-  const [serverDraft, setServerDraft] = createSignal("");
-  const [serverError, setServerError] = createSignal(false);
-  // Associates the invalid-server alert text with the URL input for AT.
-  const serverErrorId = createUniqueId();
   const displayOptionsId = createUniqueId();
   const showSourceControls = () => props.showSourceControls ?? true;
   const showSortControl = () => props.showSortControl ?? true;
@@ -543,9 +542,17 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         ? s("sortCreated", props.locale)
         : s("sortRecommended", props.locale);
   const hasDisplayFilter = () => Boolean(activeStore()) || sort() !== "recommended";
+  const optionsLoaded = createMemo<boolean>(
+    (loaded) => loaded || optionsOpen() || hasDisplayFilter(),
+    false,
+  );
   const preloadListing = () => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     props.onPreloadListing?.();
+  };
+  const preloadDisplayOptions = () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    void StoreDisplayOptionsPanel.preload().catch(() => {});
   };
   const onSearch = (e: Event) => {
     e.preventDefault();
@@ -587,23 +594,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       restoreListFocus(searchEl);
     }
   };
-  const onAddServer = (e: Event) => {
-    e.preventDefault();
-    if (addTcsServer(serverDraft())) {
-      setServerDraft("");
-      setServerError(false);
-      void rebuild();
-    } else {
-      // Rejected input previously did nothing at all (type="url" misses
-      // e.g. ftp://) — say why the server was not added.
-      setServerError(true);
-    }
-  };
-  const onRemoveServer = (base: string) => {
-    removeTcsServer(base);
-    void rebuild();
-  };
-
   // Store nodes are the single source of installable listings; the dashboard
   // no longer hardcodes a built-in template list.
   // Loading and error flags do not change the records being ranked.
@@ -1221,7 +1211,12 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     const showMultiStoreMeta = () =>
       (storeChoices().length > 1 || listing.seenOn.length > 1) && Boolean(publisherLabel(listing));
     return (
-      <div class="tcs-card" data-tcs-listing-id={listing.id}>
+      <div
+        class="tcs-card"
+        data-tcs-listing-id={listing.id}
+        onPointerEnter={preloadListing}
+        onFocusIn={preloadListing}
+      >
         <div class="tcs-card-top">
           {listingIcon(listing, props.locale)}
           <div class="tcs-card-main">
@@ -1303,6 +1298,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             aria-expanded={optionsOpen()}
             aria-controls={displayOptionsId}
             data-active={hasDisplayFilter() ? "true" : undefined}
+            onPointerEnter={preloadDisplayOptions}
+            onFocus={preloadDisplayOptions}
+            onTouchStart={preloadDisplayOptions}
             onClick={() => setOptionsOpen((open) => !open)}
             onKeyDown={(e) => {
               if (e.key === "Escape" && !isImeComposing(e) && optionsOpen()) {
@@ -1390,107 +1388,72 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           }
         }}
       >
-        <div class="tcs-options-row">
-          <Show when={showSortControl()}>
-            <label class="tcs-select-label">
-              <span>{s("sortLabel", props.locale)}</span>
-              <select
-                name="storeSort"
-                class="tcs-sort"
-                value={sort()}
-                onChange={(e) => onSort(e.currentTarget.value as TcsSort)}
-              >
-                <option value="recommended">{s("sortRecommended", props.locale)}</option>
-                <option value="updated">{s("sortUpdated", props.locale)}</option>
-                <option value="created">{s("sortCreated", props.locale)}</option>
-              </select>
-            </label>
-          </Show>
-          <Show when={storeChoices().length > 1}>
-            <label class="tcs-select-label">
-              <span>{s("storeFilter", props.locale)}</span>
-              <select
-                name="storeSource"
-                class="tcs-sort"
-                value={activeStore()}
-                onChange={(e) => setActiveStore(e.currentTarget.value)}
-              >
-                <option value="">{s("allStores", props.locale)}</option>
-                {/* Mask the default store as 既定のストア, exactly like the
-                    Store sources list — not its raw base URL. */}
-                <For each={agg().status}>
-                  {(st) => (
-                    <option value={st.base}>
-                      {st.isDefault ? s("defaultStore", props.locale) : st.base}
-                    </option>
-                  )}
-                </For>
-              </select>
-            </label>
-          </Show>
-        </div>
-        <Show when={showSourceControls()}>
-          <div class="tcs-servers">
-            <strong>{s("servers", props.locale)}</strong>
-            <ul>
-              <For each={agg().status}>
-                {(st) => (
-                  <li>
-                    <span
-                      class="tcs-dot"
-                      classList={{ ok: st.ok, bad: !st.ok }}
-                      aria-hidden="true"
-                    />
-                    {/* The green dot is color-only; mirror the ok state as
-                        text (the bad state already shows "unreachable"). */}
-                    <Show when={st.ok}>
-                      <span class="sr-only">{s("reachable", props.locale)}</span>
-                    </Show>
-                    <span class="tcs-mono">
-                      {st.isDefault ? s("defaultStore", props.locale) : st.base}
-                    </span>
-                    <Show when={!st.ok}>
-                      <span class="tcs-muted">
-                        {s("unreachable", props.locale)}
-                      </span>
-                    </Show>
-                    <Show when={!st.isDefault}>
-                      <button
-                        type="button"
-                        class="tcs-btn tcs-sm"
-                        onClick={() => onRemoveServer(st.base)}
-                      >
-                        {s("remove", props.locale)}
-                      </button>
-                    </Show>
-                  </li>
-                )}
-              </For>
-            </ul>
-            <form class="tcs-add" onSubmit={onAddServer}>
-              <input
-                name="storeServerUrl"
-                type="url"
-                value={serverDraft()}
-                onInput={(e) => {
-                  setServerDraft(e.currentTarget.value);
-                  setServerError(false);
+        <Show when={optionsLoaded()}>
+          <ErrorBoundary
+            fallback={(_error, retry) => {
+              createEffect(
+                on(
+                  optionsOpen,
+                  (open) => {
+                    if (open) retry();
+                  },
+                  { defer: true },
+                ),
+              );
+              return (
+                <Show when={optionsOpen()}>
+                  <div class="tcs-options-row" data-testid="store-options-error">
+                    <p class="tcs-err tcs-compact" role="alert">
+                      {s("displayOptionsLoadFailed", props.locale)}
+                    </p>
+                    <button type="button" class="tcs-btn tcs-sm" onClick={retry}>
+                      {s("retry", props.locale)}
+                    </button>
+                    <button
+                      type="button"
+                      class="tcs-btn tcs-sm tcs-quiet"
+                      onClick={() => {
+                        setOptionsOpen(false);
+                        optionsTriggerEl?.focus();
+                      }}
+                    >
+                      {s("close", props.locale)}
+                    </button>
+                  </div>
+                </Show>
+              );
+            }}
+          >
+            <Suspense>
+              <StoreDisplayOptionsPanel
+                showSortControl={showSortControl()}
+                showSourceControls={showSourceControls()}
+                storeChoicesCount={storeChoices().length}
+                sort={sort()}
+                activeStore={activeStore()}
+                statuses={agg().status}
+                onSort={onSort}
+                onActiveStoreChange={setActiveStore}
+                onServersChanged={() => void rebuild()}
+                labels={{
+                  sortLabel: s("sortLabel", props.locale),
+                  sortRecommended: s("sortRecommended", props.locale),
+                  sortUpdated: s("sortUpdated", props.locale),
+                  sortCreated: s("sortCreated", props.locale),
+                  storeFilter: s("storeFilter", props.locale),
+                  allStores: s("allStores", props.locale),
+                  defaultStore: s("defaultStore", props.locale),
+                  servers: s("servers", props.locale),
+                  reachable: s("reachable", props.locale),
+                  unreachable: s("unreachable", props.locale),
+                  remove: s("remove", props.locale),
+                  serverPlaceholder: s("serverPlaceholder", props.locale),
+                  addServer: s("addServer", props.locale),
+                  invalidServer: s("invalidServer", props.locale),
                 }}
-                placeholder={s("serverPlaceholder", props.locale)}
-                aria-label={s("serverPlaceholder", props.locale)}
-                aria-invalid={serverError() ? "true" : undefined}
-                aria-describedby={serverError() ? serverErrorId : undefined}
               />
-              <button type="submit" class="tcs-btn tcs-sm">
-                {s("addServer", props.locale)}
-              </button>
-            </form>
-            <Show when={serverError()}>
-              <p class="tcs-err" role="alert" id={serverErrorId}>
-                {s("invalidServer", props.locale)}
-              </p>
-            </Show>
-          </div>
+            </Suspense>
+          </ErrorBoundary>
         </Show>
       </div>
 
@@ -1726,98 +1689,76 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       </Show>
 
       <Show when={selected()}>
-        {(listing) => {
-          // Dialog semantics come from lib/modal-dialog.ts — the same contract
-          // the confirm dialog runs, rather than a second copy of it here.
-          let overlayRef: HTMLDivElement | undefined;
-          let drawerRef: HTMLElement | undefined;
-          onMount(() =>
-            onCleanup(
-              openModalDialog({
-                overlay: () => overlayRef,
-                surface: () => drawerRef,
-                onDismiss: () => setSelected(null),
-              }),
-            ),
-          );
-          return (
-            <div
-              class="tcs-overlay"
-              ref={overlayRef}
-              onClick={() => setSelected(null)}
-            >
-              <aside
-                class="tcs-detail"
-                role="dialog"
-                aria-modal="true"
-                aria-label={pick(listing().name, props.locale)}
-                tabindex="-1"
-                ref={drawerRef}
-                onClick={(e) => e.stopPropagation()}
+        {(listing) => (
+          <ErrorBoundary
+            fallback={(_error, retry) => (
+              <div
+                class="tcs-overlay"
+                onClick={() => setSelected(null)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !isImeComposing(event)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSelected(null);
+                  }
+                }}
               >
-                <header>
-                  <div class="tcs-detail-title">
-                    {listingIcon(listing(), props.locale)}
-                    <div>
-                      <h2>{pick(listing().name, props.locale)}</h2>
-                      <Show when={isInDevelopment(listing())}>
-                        <span class="tcs-status-pill" data-testid="tcs-in-development">
-                          {s("inDevelopment", props.locale)}
-                        </span>
-                      </Show>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    class="tcs-btn tcs-sm"
-                    onClick={() => setSelected(null)}
-                  >
-                    {s("close", props.locale)}
-                  </button>
-                </header>
-                <p class="tcs-muted">
-                  {pick(listing().description, props.locale)}
-                </p>
-                <div class="tcs-detail-actions">
-                  {installButton(listing(), true)}
-                </div>
-                <details class="tcs-advanced">
-                  <summary>{s("technicalDetails", props.locale)}</summary>
-                  <section>
-                    <h3>{s("source", props.locale)}</h3>
-                    <dl class="tcs-detail-list">
-                      <div>
-                        <dt>{s("sourceLocation", props.locale)}</dt>
-                        <dd class="tcs-mono tcs-break">
-                          {listing().source.url}
-                        </dd>
-                      </div>
-                    </dl>
-                    <Show
-                      when={repoUrl(listing().source.url)}
-                      fallback={
-                        <span class="tcs-mono tcs-break">
-                          {listing().source.url}
-                        </span>
-                      }
+                <aside
+                  class="tcs-detail"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={pick(listing().name, props.locale)}
+                  tabindex="-1"
+                  ref={(el) => {
+                    queueMicrotask(() => {
+                      if (el.isConnected) el.focus({ preventScroll: true });
+                    });
+                  }}
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <header>
+                    <h2>{pick(listing().name, props.locale)}</h2>
+                    <button
+                      type="button"
+                      class="tcs-btn tcs-sm"
+                      onClick={() => setSelected(null)}
                     >
-                      {(href) => (
-                        <a
-                          class="tcs-link"
-                          href={href()}
-                          target="_blank"
-                          rel="noreferrer noopener"
-                        >
-                          {s("openRepo", props.locale)} ↗
-                        </a>
-                      )}
-                    </Show>
-                  </section>
-                </details>
-              </aside>
-            </div>
-          );
-        }}
+                      {s("close", props.locale)}
+                    </button>
+                  </header>
+                  <p class="tcs-err" role="alert">
+                    {s("detailsLoadFailed", props.locale)}
+                  </p>
+                  <div class="tcs-detail-actions">
+                    <button type="button" class="tcs-btn tcs-sm" onClick={retry}>
+                      {s("retry", props.locale)}
+                    </button>
+                  </div>
+                </aside>
+              </div>
+            )}
+          >
+            <Suspense>
+              <StoreFallbackDrawer
+                name={pick(listing().name, props.locale)}
+                description={pick(listing().description, props.locale)}
+                sourceUrl={listing().source.url}
+                inDevelopment={isInDevelopment(listing())}
+                icon={listingIcon(listing(), props.locale)}
+                actions={installButton(listing(), true)}
+                labels={{
+                  inDevelopment: s("inDevelopment", props.locale),
+                  close: s("close", props.locale),
+                  technicalDetails: s("technicalDetails", props.locale),
+                  source: s("source", props.locale),
+                  sourceLocation: s("sourceLocation", props.locale),
+                  openRepo: s("openRepo", props.locale),
+                }}
+                onClose={() => setSelected(null)}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        )}
       </Show>
     </div>
   );

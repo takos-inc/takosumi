@@ -16,9 +16,6 @@ import { AppManagePage } from "./views/app/lazy-management.ts";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
 import { initializeTakosumiRuntimeCapabilities } from "./lib/runtime-capabilities.ts";
 import { ensurePageMessages, initializeI18n } from "./i18n/index.ts";
-import { installHandoffTarget } from "./lib/app-handoff.ts";
-import { parseInstallPrefill } from "./lib/install-link.ts";
-import { resolveLegacyAppUrl } from "./lib/app-links.ts";
 import ErrorBoundary from "./components/ErrorBoundary.tsx";
 import { retainBootStatus, StartupFailure } from "./components/StartupStatus.tsx";
 import RuntimeDiscovery from "./components/RuntimeDiscovery.tsx";
@@ -127,40 +124,47 @@ function RedirectWithQuery(props: { readonly to: string }) {
   return <Navigate href={`${props.to}${loc.search}`} />;
 }
 
-function InstallEntryRoute() {
-  const location = useLocation();
-  const params = new URLSearchParams(location.search);
-  const handoff = params.get("handoff");
-  if (handoff !== null) {
-    // Protocol-handler path (`web+takosumi:install?…` → `/install?handoff=<…>`).
-    // Build a fresh query from the decoded, whitelisted scheme fields so outer
-    // parameters cannot turn a handoff into an automatic install.
-    return <Navigate href={installHandoffTarget(handoff)} />;
-  }
-  // A standalone Store can identify its listing without changing how this
-  // external Git link chooses a version or a source credential.
-  const catalog = new URLSearchParams(location.hash.slice(1));
-  const bases = catalog.getAll("tcsBase");
-  const listings = catalog.getAll("tcsListing");
-  if (bases.length === 1 && listings.length === 1 && catalog.size === 2 &&
-    params.has("git") && parseInstallPrefill(location.search)) {
-    params.set("entry", "git");
-    params.set("tcsBase", bases[0]!);
-    params.set("tcsListing", listings[0]!);
-    return <Navigate href={`/new?${params}`} />;
-  }
-  return <Navigate href={`/new${location.search}`} />;
-}
+const InstallEntryRoute = lazy(
+  routeModule(async () => {
+    const { resolveInstallEntryTarget } = await import("./lib/install-route.ts");
+    return {
+      default: function InstallEntryRouteInner() {
+        const location = useLocation();
+        return <Navigate href={resolveInstallEntryTarget(location)} />;
+      },
+    };
+  }),
+);
 
 /**
  * Older app-page paths (`/workloads/:id[/:tab]`, `/services/…`,
  * `/capsules/…`, `/apps/:id/:tab`) -> the canonical `/apps/:id`, with the old
  * tab as the section fragment the page scrolls to.
  */
-function RedirectLegacyAppPage() {
-  const location = useLocation();
-  return <Navigate href={resolveLegacyAppUrl(location.pathname) ?? "/"} />;
-}
+const RedirectLegacyAppPage = lazy(
+  routeModule(async () => {
+    const { resolveLegacyAppUrl } = await import("./lib/app-url.ts");
+    return {
+      default: function RedirectLegacyAppPageInner() {
+        const location = useLocation();
+        return <Navigate href={resolveLegacyAppUrl(location.pathname) ?? "/"} />;
+      },
+    };
+  }),
+);
+
+const LegacyNewRoute = lazy(
+  routeModule(async () => {
+    const { resolveLegacyAppUrl } = await import("./lib/app-url.ts");
+    return {
+      default: function LegacyNewRouteInner() {
+        const location = useLocation();
+        const appPage = resolveLegacyAppUrl("/new", untrack(() => location.search));
+        return appPage ? <Navigate href={appPage} /> : <InstallView />;
+      },
+    };
+  }),
+);
 
 /**
  * The store and install page. An old `/new?capsule=<id>` link — that locator
@@ -169,8 +173,8 @@ function RedirectLegacyAppPage() {
  */
 function NewRoute() {
   const location = useLocation();
-  const appPage = resolveLegacyAppUrl("/new", untrack(() => location.search));
-  return appPage ? <Navigate href={appPage} /> : <InstallView />;
+  const hasLegacyCapsule = untrack(() => new URLSearchParams(location.search).has("capsule"));
+  return hasLegacyCapsule ? <LegacyNewRoute /> : <InstallView />;
 }
 Object.assign(NewRoute, {
   preload: () => {

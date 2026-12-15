@@ -171,7 +171,16 @@ const READINESS_UNAVAILABLE_MAX_RETRIES = Math.floor(
 const AppPhoneSection = lazy(routeModule(() => import("../app/AppPhoneSection.tsx")));
 
 export default function RunView() {
-  return <Page>{(session) => <Inner session={session()} />}</Page>;
+  const params = useParams();
+  return (
+    <Page>
+      {(session) => (
+        <Show when={params.id ?? ""} keyed>
+          {(_runId) => <Inner session={session()} />}
+        </Show>
+      )}
+    </Page>
+  );
 }
 
 function isSucceededApplyRun(run: Run | undefined): boolean {
@@ -193,9 +202,14 @@ function isRunReadUnavailable(error: unknown): boolean {
 }
 
 function diagnosticDisplayText(value: string | undefined): string | undefined {
-  if (!value) return undefined;
+  if (!value || value.trim().length === 0) return undefined;
   const redacted = redactString(value);
   return redacted.length > 4_000 ? `${redacted.slice(0, 4_000)}...` : redacted;
+}
+
+function diagnosticSummaryText(diagnostic: RunDiagnostic): string | undefined {
+  const summary = (diagnostic as RunDiagnostic & { readonly summary?: unknown }).summary;
+  return typeof summary === "string" ? summary : undefined;
 }
 
 const CORE_PLAN_TIMING_FIELDS = [
@@ -389,6 +403,7 @@ function DiagnosticRow(props: { diagnostic: RunDiagnostic }) {
     accessIssue()
       ? accessIssueDiagnostic(accessIssue()!).short
       : (diagnosticDisplayText(props.diagnostic.message) ??
+        diagnosticDisplayText(diagnosticSummaryText(props.diagnostic)) ??
         t("run.diagnostics.logs"));
   const detail = () =>
     accessIssue()
@@ -780,6 +795,19 @@ function Inner(props: { readonly session: SessionRecord }) {
         currentCapsule.sourceId,
     );
   });
+  const failedPlanNeedsCapsuleRetry = createMemo(() => {
+    const r = runLatest();
+    return Boolean(
+      r &&
+        r.capsuleId &&
+        r.type === "plan" &&
+        isTerminalRunStatus(r.status) &&
+        r.status !== "succeeded" &&
+        !runApplyRequiresRecovery(r) &&
+        Boolean(capsule.error) &&
+        capsuleLatest()?.id !== r.capsuleId,
+    );
+  });
   const ordinaryRetryAllowed = createMemo(() => {
     const r = runLatest();
     if (runApplyRequiresRecovery(r)) return false;
@@ -1086,7 +1114,7 @@ function Inner(props: { readonly session: SessionRecord }) {
       new Map(
         (providerConnectionsForRun.error
           ? []
-          : (providerConnectionsForRun() ?? [])
+          : (readyOrUndefined(providerConnectionsForRun) ?? [])
         ).map((connection) => [connection.id, connection]),
       ),
   );
@@ -1322,11 +1350,22 @@ function Inner(props: { readonly session: SessionRecord }) {
     readonly controller: AbortController;
     readonly isCurrent: () => boolean;
   }>();
+  const [decisionConfirmation, setDecisionConfirmation] = createSignal<{
+    readonly controller: AbortController;
+    readonly isCurrent: () => boolean;
+  }>();
   createEffect(() => {
     const pending = restartConfirmation();
     if (pending && !pending.isCurrent()) pending.controller.abort();
   });
-  onCleanup(() => restartConfirmation()?.controller.abort());
+  createEffect(() => {
+    const pending = decisionConfirmation();
+    if (pending && !pending.isCurrent()) pending.controller.abort();
+  });
+  onCleanup(() => {
+    restartConfirmation()?.controller.abort();
+    decisionConfirmation()?.controller.abort();
+  });
   let pendingRestart: {
     readonly path: string;
     readonly sourceId: string;
@@ -1472,12 +1511,16 @@ function Inner(props: { readonly session: SessionRecord }) {
     revisionRetryAttempts.clear();
     rollbackAttemptKeys.clear();
     applyRecovery.reset();
-    deploy.clearError();
-    recheckApply.clearError();
-    retryPlan.clearError();
-    restartFailedInitialPlan.clearError();
-    approve.clearError();
-    cancel.clearError();
+    restartConfirmation()?.controller.abort();
+    setRestartConfirmation(undefined);
+    decisionConfirmation()?.controller.abort();
+    setDecisionConfirmation(undefined);
+    deploy.reset();
+    recheckApply.reset();
+    retryPlan.reset();
+    restartFailedInitialPlan.reset();
+    approve.reset();
+    cancel.reset();
     setApplied(false);
     setNeedsConfirm(false);
     setStalePlanId(undefined);
@@ -1493,6 +1536,15 @@ function Inner(props: { readonly session: SessionRecord }) {
       return;
     }
     const name = appName();
+    const pending = {
+      controller: new AbortController(),
+      isCurrent: () =>
+        !isRouting() &&
+        ownsApply(attempt) &&
+        canApproveCurrentRun(runLatest()) &&
+        !heldUninstallApp(r),
+    };
+    setDecisionConfirmation(pending);
     const ok = await confirm({
       title: t("run.approveConfirm.destroyTitle"),
       message: name
@@ -1501,7 +1553,9 @@ function Inner(props: { readonly session: SessionRecord }) {
       confirmText: t("run.approve"),
       cancelText: t("common.cancel"),
       danger: true,
+      signal: pending.controller.signal,
     });
+    if (decisionConfirmation() === pending) setDecisionConfirmation(undefined);
     if (!ok || !ownsApply(attempt) || !canApproveCurrentRun(runLatest()) || approve.busy() || heldUninstallApp(r)) return;
     await approve.run(attempt);
   };
@@ -1512,6 +1566,14 @@ function Inner(props: { readonly session: SessionRecord }) {
     if (!ownsApply(attempt)) return;
     const operation = operationLabel(r?.type);
     const name = appName();
+    const pending = {
+      controller: new AbortController(),
+      isCurrent: () => {
+        const current = runLatest();
+        return !isRouting() && ownsApply(attempt) && current !== undefined && canCancelRun(current);
+      },
+    };
+    setDecisionConfirmation(pending);
     const ok = await confirm({
       title: t("run.cancelConfirm.title"),
       message: name
@@ -1520,7 +1582,9 @@ function Inner(props: { readonly session: SessionRecord }) {
       confirmText: t("run.cancelConfirm.cta"),
       cancelText: t("run.cancelConfirm.keep"),
       danger: true,
+      signal: pending.controller.signal,
     });
+    if (decisionConfirmation() === pending) setDecisionConfirmation(undefined);
     const current = runLatest();
     if (!ok || !ownsApply(attempt) || !current || !canCancelRun(current) || cancel.busy()) return;
     await cancel.run(attempt);
@@ -2281,6 +2345,24 @@ function Inner(props: { readonly session: SessionRecord }) {
                     </div>
                   </Show>
 
+                  <Show when={failedPlanNeedsCapsuleRetry()}>
+                    <div class="wa-stack" data-testid="run-capsule-retry">
+                      <p class="wa-error" role="alert">
+                        {fetchFailedMessage(capsule.error, t)}
+                      </p>
+                      <div class="wa-form-actions">
+                        <Button
+                          variant="secondary"
+                          type="button"
+                          busy={capsule.loading}
+                          onClick={() => void refetchCapsule()}
+                        >
+                          {t("common.retry")}
+                        </Button>
+                      </div>
+                    </div>
+                  </Show>
+
                   <Show when={approve.error()}>
                     {(m) => (
                       <p class="wa-error" role="alert">
@@ -2515,9 +2597,20 @@ function Inner(props: { readonly session: SessionRecord }) {
                         </details>
                       </Match>
                       <Match when={logs.error && !logData()}>
-                        <p class="wa-error">
+                        <p class="wa-error" role="alert">
                           {fetchFailedMessage(logs.error, t)}
                         </p>
+                        <div class="wa-form-actions">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            type="button"
+                            busy={logs.loading}
+                            onClick={() => void refetchLogs()}
+                          >
+                            {t("common.retry")}
+                          </Button>
+                        </div>
                       </Match>
                     </Switch>
                   </Card>

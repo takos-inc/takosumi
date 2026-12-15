@@ -36,7 +36,11 @@ export default function AppCreatedSection(props: {
   readonly usage?: CapsuleUsageSummary;
   readonly usageLoading: boolean;
   readonly usageFailed: boolean;
+  readonly onRetryUsage?: () => void;
   readonly hosted: readonly AppHostedResource[];
+  readonly hostedLoading?: boolean;
+  readonly hostedFailed?: boolean;
+  readonly onRetryHosted?: () => void;
 }): JSX.Element {
   const groups = createMemo(() =>
     groupInventoryResources(recordedInventoryResources(props.inventory) ?? []),
@@ -142,6 +146,28 @@ export default function AppCreatedSection(props: {
         </div>
       </Show>
 
+      <Show when={props.hostedFailed && props.hosted.length === 0}>
+        <div class="ap-subsection" data-testid="app-hosted-error">
+          <h3>{t("app.created.hostedTitle")}</h3>
+          <div class="ap-row-actions">
+            <p class="wa-error" role="alert">{t("app.created.loadFailed")}</p>
+            <Show when={props.onRetryHosted}>
+              {(retry) => (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  busy={props.hostedLoading}
+                  onClick={() => retry()()}
+                >
+                  {t("common.retry")}
+                </Button>
+              )}
+            </Show>
+          </div>
+        </div>
+      </Show>
+
       <div class="ap-subsection" data-testid="app-cost">
         <h3>{t("app.created.costTitle")}</h3>
         <Switch>
@@ -149,7 +175,22 @@ export default function AppCreatedSection(props: {
             <Skeleton variant="row" count={1} />
           </Match>
           <Match when={cost().kind === "unavailable"}>
-            <p>{t("app.created.costUnavailable")}</p>
+            <div class="ap-row-actions" data-testid="app-cost-load-error">
+              <p role={props.usageFailed ? "alert" : undefined}>{t("app.created.costUnavailable")}</p>
+              <Show when={props.usageFailed && props.onRetryUsage}>
+                {(retry) => (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    busy={props.usageLoading}
+                    onClick={() => retry()()}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                )}
+              </Show>
+            </div>
           </Match>
           <Match when={cost().kind === "not_recorded"}>
             <p>{t("app.created.costNotRecorded")}</p>

@@ -19,7 +19,14 @@
  *
  * Ported from takosumi dashboard-ui/src/lib/action.tsx.
  */
-import { type Accessor, createSignal, type JSX, Show } from "solid-js";
+import {
+  type Accessor,
+  createSignal,
+  getOwner,
+  type JSX,
+  onCleanup,
+  Show,
+} from "solid-js";
 import { friendlyError } from "../../../lib/error-copy.ts";
 import { t } from "../../../i18n/index.ts";
 
@@ -55,6 +62,8 @@ export interface Action<Args extends unknown[], Result> {
   readonly clearError: () => void;
   /** Imperatively reset the stored result. */
   readonly clearResult: () => void;
+  /** Reset busy, error, errorDetail, and result, and invalidate any in-flight invocation. */
+  readonly reset: () => void;
 }
 
 export function createAction<Args extends unknown[], Result>(
@@ -64,22 +73,40 @@ export function createAction<Args extends unknown[], Result>(
   const [error, setError] = createSignal<string | null>(null);
   const [errorDetail, setErrorDetail] = createSignal<string | null>(null);
   const [result, setResult] = createSignal<Result | undefined>(undefined);
+  let activeToken = 0;
+
+  if (getOwner()) {
+    onCleanup(() => {
+      activeToken += 1;
+    });
+  }
+
+  const reset = () => {
+    activeToken += 1;
+    setBusy(false);
+    setError(null);
+    setErrorDetail(null);
+    setResult(() => undefined);
+  };
 
   const run = async (...args: Args): Promise<Result | undefined> => {
+    const token = ++activeToken;
     setBusy(true);
     setError(null);
     setErrorDetail(null);
     try {
       const r = await fn(...args);
+      if (token !== activeToken) return undefined;
       setResult(() => r);
       return r;
     } catch (e) {
+      if (token !== activeToken) return undefined;
       const friendly = friendlyError(e, t);
       setError(friendly.message);
       setErrorDetail(friendly.detail ?? null);
       return undefined;
     } finally {
-      setBusy(false);
+      if (token === activeToken) setBusy(false);
     }
   };
 
@@ -100,6 +127,7 @@ export function createAction<Args extends unknown[], Result>(
       setErrorDetail(null);
     },
     clearResult: () => setResult(() => undefined),
+    reset,
   };
 }
 

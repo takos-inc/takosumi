@@ -29,6 +29,7 @@ import {
   type RunGroupWithRuns,
 } from "../../lib/control-api.ts";
 import { listCapsulesCached } from "../../lib/capsule-list.ts";
+import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { isReviewRun, runCapsuleId } from "../../lib/run-approval.ts";
 import { runGroupMemberHref } from "../../lib/run-group-links.ts";
 import { runGroupFailures } from "../../lib/run-group-failures.ts";
@@ -162,7 +163,7 @@ function Inner() {
   );
   const capsuleNames = createMemo(() => {
     const map = new Map<string, string>();
-    for (const capsule of capsules.error ? [] : (capsules.latest ?? [])) {
+    for (const capsule of capsules.error ? [] : (readyOrUndefined(capsules) ?? [])) {
       map.set(capsule.id, capsule.name);
     }
     return map;

@@ -1,3 +1,4 @@
+import "../../styles/wave-a.css";
 import { batch, createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import type { DestroyProviderConnectionReplacement, ProviderConnection } from "takosumi-contract";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";

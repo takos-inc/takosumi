@@ -184,6 +184,21 @@ export default function AppLinkedSection(props: {
     list.map((item) => ({ ...item, key: rowKey(item) }));
   const usesLinks = () => (props.app.links ? props.app.links.uses : []);
   const usedByLinks = () => (props.app.links ? props.app.links.usedBy : []);
+  const [retryingLinks, setRetryingLinks] = createSignal(false);
+  const retryLinks = async () => {
+    if (retryingLinks() || busy()) return;
+    const { app, visible } = requestScopes();
+    if (!visible.isCurrent()) return;
+    setRetryingLinks(true);
+    setError(undefined);
+    try {
+      await props.onChanged(app);
+    } catch (cause) {
+      if (visible.isCurrent()) setError(friendlyError(cause, t).message);
+    } finally {
+      if (!owner.signal.aborted) setRetryingLinks(false);
+    }
+  };
   const LinkRows = (rowProps: {
     readonly values: () => readonly CapsuleAppLink[];
     readonly incoming: boolean;
@@ -263,7 +278,23 @@ export default function AppLinkedSection(props: {
   };
   return (
     <AppSection id="links" title={t("app.links.title")} testId="app-linked">
-      <Show when={!props.app.incomplete?.includes("links")} fallback={<p class="wa-error" role="status">{t("app.links.unreadable")}</p>}>
+      <Show
+        when={!props.app.incomplete?.includes("links")}
+        fallback={
+          <div class="ap-row-actions" data-testid="app-links-load-error">
+            <p class="wa-error" role="alert">{t("app.links.unreadable")}</p>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              busy={retryingLinks()}
+              onClick={() => void retryLinks()}
+            >
+              {t("common.retry")}
+            </Button>
+          </div>
+        }
+      >
         <Show when={usesLinks().length + usedByLinks().length > 0} fallback={<p class="ap-detail">{t("app.links.empty")}</p>}>
           <Show when={usesLinks().length > 0}><h3>{t("app.links.uses")}</h3><LinkRows values={usesLinks} incoming={false} /></Show>
           <Show when={usedByLinks().length > 0}><h3>{t("app.links.usedBy")}</h3><LinkRows values={usedByLinks} incoming={true} /></Show>

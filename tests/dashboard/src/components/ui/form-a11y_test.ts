@@ -73,8 +73,9 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
 
   test("Wave 3: skip link contrast, IME-safe Enter/Escape, sign-in targets, callback failure, page-level empty states, touch targets", () => {
     const shellCss = read("styles/shell.css");
+    const signInCss = read("styles/sign-in.css");
+    const legalCss = read("styles/legal.css");
     const baseCss = read("styles/base.css");
-    const appViewsCss = read("styles/app-views.css");
     const accountViewsCss = read("styles/account-views.css");
     const storeBrowserCss = read("views/store/StoreBrowser.css");
     const installSheetSource = read("views/new/InstallSheet.tsx");
@@ -106,8 +107,8 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
 
     // First-run sign-in controls reach 44px on touch, decorative arrows are
     // hidden from AT, and long JA titles wrap cleanly.
-    expect(shellCss).toMatch(/@media \(pointer: coarse\)\s*\{[^@]*\.auth-theme-btn\s*\{\s*width:\s*44px;\s*height:\s*44px;/u);
-    expect(shellCss).toMatch(/@media \(pointer: coarse\)\s*\{[^@]*\.sign-in-retry\s*\{\s*min-height:\s*var\(--tg-control-height\);/u);
+    expect(signInCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.auth-theme-btn\s*\{\s*width:\s*44px;\s*height:\s*44px;/u);
+    expect(signInCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.sign-in-retry\s*\{\s*min-height:\s*var\(--tg-control-height\);/u);
     expect(shellCss).toMatch(/\.sign-in-title\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
     expect(signInSource.match(/class="sign-in-arrow"[\s\S]*?aria-hidden="true"/gu)?.length).toBe(3);
 
@@ -129,11 +130,11 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     // Legal navigation announces the current page and mobile touch targets
     // meet 44px across Legal, Store, Account tips, checkboxes, and toasts.
     expect(legalViewSource).toContain('aria-current={page() === key ? "page" : undefined}');
-    expect(appViewsCss).toMatch(/@media \(pointer: coarse\)\s*\{[^}]*\.legal-brand,/u);
-    expect(storeBrowserCss).toMatch(/@media \(pointer: coarse\)\s*\{[^}]*\.tcs-btn,[\s\S]*?min-height:\s*44px;/u);
+    expect(legalCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.legal-brand,/u);
+    expect(storeBrowserCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.tcs-btn,[\s\S]*?min-height:\s*44px;/u);
     expect(accountViewsCss).toMatch(/\.tg-settings-tip > summary\s*\{[^}]*min-width:\s*var\(--tg-control-height\);/u);
-    expect(componentsCss).toMatch(/@media \(pointer: coarse\)\s*\{[^@]*\.tg-checkbox\s*\{\s*min-height:\s*var\(--tg-control-height\);/u);
-    expect(componentsCss).toMatch(/@media \(pointer: coarse\)\s*\{[^@]*\.tg-toast-dismiss\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
+    expect(componentsCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.tg-checkbox\s*\{\s*min-height:\s*var\(--tg-control-height\);/u);
+    expect(componentsCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.tg-toast-dismiss\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
   });
 
   test("Wave 4: inline confirm focus/labels, empty-state cancel, nested main guard, reactive notifications ack, shared IME helper, touch targets, and CSS tokens", () => {
@@ -185,8 +186,8 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
 
     // Disclosure summaries and skip link reach 44px on touch; undefined tokens are fixed.
     expect(baseCss).toMatch(/\.skip-link\s*\{[^}]*min-height:\s*var\(--tg-control-height\);/u);
-    expect(waveBCss).toMatch(/@media \(pointer: coarse\)\s*\{[^}]*\.wb-disclosure > summary,\s*\.wb-inline-details > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
-    expect(waveCCss).toMatch(/@media \(pointer: coarse\)\s*\{[^}]*\.wc-inline-details > summary,\s*\.wc-conn-test-detail > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
+    expect(waveBCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.wb-disclosure > summary,\s*\.wb-inline-details > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
+    expect(waveCCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.wc-inline-details > summary,\s*\.wc-conn-test-detail > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
     expect(waveBCss).not.toContain("var(--tg-bg-elevated)");
     expect(waveBCss).toContain(".wb-billing-amount.tg-btn-primary span");
     expect(appViewsCss).not.toContain("var(--tg-fs-md)");
@@ -230,7 +231,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
       /\.wc-notif-title a\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*overflow-wrap:\s*anywhere;/u,
     );
     expect(waveCCss).toMatch(
-      /@media \(pointer: coarse\)\s*\{\s*\.wc-notif-title a\s*\{\s*display:\s*inline-flex;\s*align-items:\s*center;\s*min-height:\s*44px;/u,
+      /@media \(pointer: coarse\), \(max-width: 640px\)\s*\{\s*\.wc-notif-title a\s*\{\s*display:\s*inline-flex;\s*align-items:\s*center;\s*min-height:\s*44px;/u,
     );
 
     // Home tools wrap transfer notice without crushing search on 320px/200% zoom,

@@ -539,7 +539,6 @@ export const ja = {
   "app.history.failedBadge": "失敗",
   "app.history.runningBadge": "実行中",
   "app.history.details": "詳細",
-  "app.history.detailsAria": "{event} の詳細",
   "app.history.more": "もっと見る",
   "app.review.updateTitle": "更新の内容",
   "app.review.updateHint": "内容を確かめたら「許可して更新」で適用します。それまで何も変わりません。",

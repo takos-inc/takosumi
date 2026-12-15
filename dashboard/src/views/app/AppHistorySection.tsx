@@ -5,7 +5,7 @@
  * page ("Show more"). Each event opens the run detail page for the deep dive
  * (failure reason, logs); a policy event names its reasons in place.
  */
-import { createMemo, createUniqueId, For, type JSX, Show } from "solid-js";
+import { createMemo, For, type JSX, Show } from "solid-js";
 import { ChevronRight } from "lucide-solid";
 import { Badge, Button, Skeleton } from "../../components/ui/index.ts";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
@@ -76,7 +76,6 @@ export default function AppHistorySection(props: {
             <ol class="ap-history" data-testid="app-history-list">
               <For each={props.events}>
                 {(event) => {
-                  const dateId = createUniqueId();
                   const timestamp = Date.parse(event.at);
                   return (
                     <li class="ap-history-row" data-history-kind={event.kind}>
@@ -85,8 +84,6 @@ export default function AppHistorySection(props: {
                         href={`/runs/${encodeURIComponent(event.runId)}?from=app-history`}
                         data-app-history-run={event.runId}
                         onClick={(click) => props.onOpenRun(event.runId, click)}
-                        aria-describedby={dateId}
-                        aria-label={t("app.history.detailsAria", { event: t(KIND_LABEL[event.kind]) })}
                       >
                         <div class="ap-list-main">
                           <strong>
@@ -100,7 +97,7 @@ export default function AppHistorySection(props: {
                               )}
                             </Show>
                           </strong>
-                          <span id={dateId} class="ap-muted ap-history-time">
+                          <span class="ap-muted ap-history-time">
                             <RelativeTime iso={event.at} />
                             <Show when={Number.isFinite(timestamp)}>
                               {" · "}{clock().format(timestamp)}
@@ -119,7 +116,7 @@ export default function AppHistorySection(props: {
                         <Show when={event.kind === "approval_waiting"}>
                           <Badge tone="warn">{t("app.history.waitingBadge")}</Badge>
                         </Show>
-                        <span class="ap-history-link" aria-hidden="true">
+                        <span class="ap-history-link">
                           {t("app.history.details")}
                           <ChevronRight size={14} aria-hidden="true" />
                         </span>

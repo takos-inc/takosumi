@@ -346,7 +346,7 @@ describe("installed app page", () => {
     expect(ui).toContain("relativeTime(props.iso)");
     expect(history).toContain("<RelativeTime iso={event.at} />");
     expect(history).toContain("clock().format(timestamp)");
-    expect(history).toContain('aria-describedby={dateId}');
+    expect(history).not.toContain("aria-describedby");
     expect(history).toContain('class="ap-history-event"');
     expect(history).toContain("href={`/runs/${encodeURIComponent(event.runId)}?from=app-history`}");
   });

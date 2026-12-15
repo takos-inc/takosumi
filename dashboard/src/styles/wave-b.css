@@ -99,7 +99,7 @@
   color: var(--tg-fg-muted);
   padding: var(--tg-s-2) 0;
 }
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 640px) {
   .wb-disclosure > summary,
   .wb-inline-details > summary {
     min-width: var(--tg-control-height);
@@ -738,4 +738,32 @@
     align-items: stretch;
     flex-direction: column;
   }
+}
+
+/* Platform contribution frames (BillingTab). */
+.platform-contribution-inline {
+  display: grid;
+  gap: var(--tg-s-3);
+}
+.platform-contribution-heading {
+  display: grid;
+  gap: var(--tg-s-1);
+}
+.platform-contribution-heading h2,
+.platform-contribution-heading p {
+  margin: 0;
+}
+.platform-contribution-heading h2 {
+  font-size: var(--tg-fs-lg);
+}
+.platform-contribution-heading p {
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+}
+.platform-contribution-frame {
+  display: block;
+  width: 100%;
+  min-height: 320px;
+  border: 0;
+  background: transparent;
 }

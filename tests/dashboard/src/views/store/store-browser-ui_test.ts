@@ -10,6 +10,14 @@ const storeBrowserSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/store/StoreBrowser.tsx"),
   "utf8",
 );
+const storeDisplayOptionsSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/store/StoreDisplayOptionsPanel.tsx"),
+  "utf8",
+);
+const storeFallbackDrawerSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/store/StoreFallbackDrawer.tsx"),
+  "utf8",
+);
 const storeBrowserCss = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/store/StoreBrowser.css"),
   "utf8",
@@ -77,7 +85,7 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('class="tcs-app-icon"');
     expect(storeBrowserSource).toContain('class="tcs-card-top"');
     expect(storeBrowserSource).toContain('class="tcs-card-main"');
-    expect(storeBrowserSource).toContain('class="tcs-detail-title"');
+    expect(storeFallbackDrawerSource).toContain('class="tcs-detail-title"');
     // Card titles wrap the open <button> in an <h2> (or <h3> beneath an <h2>
     // shelf heading) so headings never vanish inside the button's presentational
     // subtree and the document outline never skips a level.
@@ -163,7 +171,7 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('class="tcs-card-cat"');
     expect(storeBrowserCss).toContain(".tcs-card-by");
     expect(storeBrowserCss).toContain(".tcs-card-cat");
-    expect(storeBrowserSource).toContain('name="storeSource"');
+    expect(storeDisplayOptionsSource).toContain('name="storeSource"');
     expect(storeBrowserSource).toContain("tcsListingForStore(listing, base)");
     expect(storeBrowserSource).toContain("filterTcsItems(storeScopedItems(), searchInput())");
     expect(storeBrowserSource).toContain("data-tcs-listing-id={listing.id}");
@@ -233,9 +241,10 @@ describe("StoreBrowser install UI", () => {
   });
 
   test("offers only TCS v2 sort choices", () => {
-    expect(storeBrowserSource).toContain('option value="recommended"');
-    expect(storeBrowserSource).toContain('option value="updated"');
-    expect(storeBrowserSource).toContain('option value="created"');
+    expect(storeDisplayOptionsSource).toContain('option value="recommended"');
+    expect(storeDisplayOptionsSource).toContain('option value="updated"');
+    expect(storeDisplayOptionsSource).toContain('option value="created"');
+    expect(storeDisplayOptionsSource).not.toContain('option value="name"');
     expect(storeBrowserSource).not.toContain('option value="name"');
     expect(storeBrowserSource).not.toContain("sortName");
   });
@@ -280,13 +289,13 @@ describe("StoreBrowser install UI", () => {
   });
 
   test("the invalid-server alert is associated with the URL input", () => {
-    expect(storeBrowserSource).toContain(
+    expect(storeDisplayOptionsSource).toContain(
       "const serverErrorId = createUniqueId()",
     );
-    expect(storeBrowserSource).toContain(
+    expect(storeDisplayOptionsSource).toContain(
       "aria-describedby={serverError() ? serverErrorId : undefined}",
     );
-    expect(storeBrowserSource).toContain(
+    expect(storeDisplayOptionsSource).toContain(
       '<p class="tcs-err" role="alert" id={serverErrorId}>',
     );
   });
@@ -376,7 +385,7 @@ describe("StoreBrowser install UI", () => {
     } = await import("takosumi-contract");
     const helperSlice = storeBrowserSource.slice(
       storeBrowserSource.indexOf("function installedSourceUrlKey("),
-      storeBrowserSource.indexOf("function repoUrl("),
+      storeBrowserSource.indexOf("function listingIcon("),
     );
     const transpiled = new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(
       `${helperSlice.replaceAll("export function ", "function ")}\nreturn { installedSourceCoordinateKey, indexInstalledAppsBySource };`,
@@ -492,5 +501,20 @@ describe("StoreBrowser install UI", () => {
     expect(storePageBlock).toContain("if (result.complete !== true) {");
     expect(storePageBlock).toContain("props.catalogCache.spotlightInstalledHint = {");
     expect(appInstallSource).toContain("takosumiStoreActivityReturn: visit()!.key");
+  });
+
+  test("Wave 7C lazy-loads folded display options and fallback drawer with local ErrorBoundaries and JS-only card preload", () => {
+    expect(storeBrowserSource).toContain('import("./StoreDisplayOptionsPanel.tsx")');
+    expect(storeBrowserSource).toContain('import("./StoreFallbackDrawer.tsx")');
+    expect(storeBrowserSource).not.toContain("openModalDialog");
+    expect(storeBrowserSource).not.toContain("addTcsServer");
+    expect(storeBrowserSource).not.toContain("removeTcsServer");
+    expect(storeBrowserSource).not.toContain("prefetchTcsListing");
+    expect(storeBrowserSource).not.toContain("preloadListingDetail");
+    expect(storeBrowserSource).toContain("onPointerEnter={preloadListing}");
+    expect(storeBrowserSource).toContain("onFocusIn={preloadListing}");
+    expect(storeBrowserSource).toContain("loaded || optionsOpen() || hasDisplayFilter()");
+    expect(storeBrowserSource.match(/<ErrorBoundary/gu)?.length).toBe(2);
+    expect(storeBrowserSource).toContain('class="tcs-options-dot"');
   });
 });

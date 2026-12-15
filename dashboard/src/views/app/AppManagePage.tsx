@@ -19,8 +19,6 @@
  * opened.
  */
 import "./app-page.css";
-import "../../styles/wave-a.css";
-import "../../styles/wave-b.css";
 import {
   batch,
   createEffect,
@@ -186,6 +184,19 @@ const paneTitles: Partial<Record<AppPageSection, MessageKey>> = {
   links: "app.links.title",
   phone: "app.phone.title",
   created: "app.created.title",
+};
+
+const sectionTitles: Readonly<Record<AppPageSection, MessageKey>> = {
+  attention: "app.problem.title",
+  phone: "app.phone.title",
+  version: "app.version.title",
+  settings: "app.settings.title",
+  connections: "app.manage.connections",
+  links: "app.links.title",
+  created: "app.created.title",
+  history: "app.history.title",
+  sharing: "app.sharing.title",
+  danger: "app.uninstall.title",
 };
 
 /** Runs read per history page (the server accepts at most 100). */
@@ -674,6 +685,10 @@ function AppManageContent({ page: props, reads, homeLink }: {
     () => (managed() && resourcesVisited() ? capsuleId() : null),
     getCapsuleUsageSummary,
   );
+  const retryUsage = () => {
+    if (!ownsPage() || activeSection() !== "created" || usage.loading) return;
+    void Promise.resolve(refetchUsage()).catch(() => undefined);
+  };
   const [hosted, { refetch: refetchHosted }] = createResource(
     () => {
       const inst = capsule();
@@ -686,6 +701,10 @@ function AppManageContent({ page: props, reads, homeLink }: {
       return listAppHostedResources(workspace, id);
     },
   );
+  const retryHosted = () => {
+    if (!ownsPage() || activeSection() !== "created" || hosted.loading) return;
+    void Promise.resolve(refetchHosted()).catch(() => undefined);
+  };
 
   // --- history: the app's own Runs, page by page --------------------------------
   type FirstHistoryPage = {
@@ -1318,6 +1337,13 @@ function AppManageContent({ page: props, reads, homeLink }: {
             ...(isOrdinaryUninstall && responseUncertain ? { uninstallPlanUnconfirmed: true } : {}),
           });
         }
+        // A concurrent change or active configuration plan can advance the
+        // authority guard before submit; refresh context/bindings so the
+        // settings draft conflict reload prompt surfaces instead of looping 409.
+        const configurationAuthorityConflict = isConfigurationChange && cause instanceof ControlApiError &&
+          cause.status === 409 && cause.code === "failed_precondition" &&
+          (cause.reason === "capsule_install_config_rebind_conflict" ||
+            cause.reason === "capsule_install_config_rebind_busy");
         // A selected Connection can be removed between the inventory read and Plan admission.
         const replacementRefused = hold && cause instanceof ControlApiError && (
           (cause.status === 404 && cause.code === "not_found" && cause.reason === "provider_connection_setup_required") ||
@@ -1340,13 +1366,16 @@ function AppManageContent({ page: props, reads, homeLink }: {
           // The Plan may already be saved. Retry only the app read and let the
           // normal pending-review action open it.
           void Promise.resolve(refetchApp({ isCurrent, workspaceId: readbackWorkspace, retryTransient: true })).catch(() => {});
-        } else if (uninstallConnectionRefused || replacementRefused || responseUncertain) {
+        } else if (uninstallConnectionRefused || replacementRefused || responseUncertain || configurationAuthorityConflict) {
           if (replacementRefused) hold.release();
           // The app view can report unavailable connections or work accepted
           // before a lost response; this fetch never repeats the mutation.
           try {
             void Promise.resolve(refetchApp({ isCurrent })).catch(() => {});
-            if (isConfigurationChange) void Promise.resolve(refetchContext({ isCurrent })).catch(() => {});
+            if (isConfigurationChange) {
+              void Promise.resolve(refetchContext({ isCurrent })).catch(() => {});
+              void Promise.resolve(refetchBindings()).catch(() => {});
+            }
           } catch {
             // Keep the original error when the readback also fails.
           }
@@ -1585,8 +1614,17 @@ function AppManageContent({ page: props, reads, homeLink }: {
                       uninstallReviewRecovery(active(), runId, stage, disabled),
                   } : {})}
                   // An install review has nothing to cancel on this page: the app
-                  // stays installable, and Uninstall removes it.
-                  {...(active().purpose === "install" ? {} : { onDiscard: async () => closeReview(active()) })}
+                  // stays installable, and Uninstall removes it. Day-2 reviews
+                  // may have rebound configuration authority or created a Plan,
+                  // so cancelling refreshes app/context/bindings just like onClose.
+                  {...(active().purpose === "install"
+                    ? {}
+                    : {
+                        onDiscard: async () => {
+                          closeReview(active());
+                          refreshAfterReview();
+                        },
+                      })}
                   // Closing after an unknown or failed outcome re-reads the app so
                   // its state, problems and history show what actually happened.
                   onClose={() => {
@@ -2705,6 +2743,32 @@ function AppManageContent({ page: props, reads, homeLink }: {
               (run?.type === "destroy_apply" || (run?.type === "destroy_plan" && !current.uninstall.scheduled))
               ? run.id : undefined;
           };
+          const paneAvailable = (section: AppPageSection): boolean => {
+            switch (section) {
+              case "attention":
+                return showAttention();
+              case "version":
+              case "settings":
+              case "connections":
+              case "links":
+              case "created":
+                return managed();
+              case "phone":
+                return (view().primaryAction === "open" || secondaryScreens(view())) && Boolean(chooserScreen());
+              case "history":
+                return true;
+              case "sharing":
+                return !destroyed();
+              case "danger":
+                return canShowUninstallAction() || showAttention();
+            }
+          };
+          const unavailableSection = (): AppPageSection | undefined => {
+            const section = activeSection();
+            if (!section || destroyed()) return undefined;
+            if (section === "danger" && appRole() === undefined && role.loading) return undefined;
+            return paneAvailable(section) ? undefined : section;
+          };
           return (
             <AppSectionVisibility.Provider value={sectionVisible}>
             <div
@@ -3068,7 +3132,16 @@ function AppManageContent({ page: props, reads, homeLink }: {
                 </div>
               </Show>
               {reservedRemovalControl(submittedRemovalReceipt)}
-              <Show when={waitingForCode()} keyed>
+              <Show
+                when={
+                  waitingForCode() &&
+                  !unavailableSection() &&
+                  (!destroyed() || waitingForCode() === "history")
+                    ? waitingForCode()
+                    : undefined
+                }
+                keyed
+              >
                 {(section) => (
                   <Show when={paneTitles[section]}>
                     {(title) => (
@@ -3160,9 +3233,15 @@ function AppManageContent({ page: props, reads, homeLink }: {
                         if (context.error) void refetchContext();
                         if (!installConfigValue()) void refetchInstallConfig();
                         if (bindingSet.error) void refetchBindings();
+                        if (isOwner() && connections.error && !connections.loading) void refetchConnections();
                       }}
-                      connections={settledValue(connections) ?? []}
+                      connections={!connections.error && isSettled(connections) ? (settledValue(connections) ?? []) : []}
+                      connectionsLoading={isOwner() && (connections.loading || (!connections.error && !isSettled(connections)))}
+                      connectionsFailed={isOwner() && Boolean(connections.error)}
                       onConnectionsChanged={() => void refetchConnections()}
+                      onReloadDraft={() => {
+                        if (sectionError()?.section === "settings") setSectionError(undefined);
+                      }}
                       // A settings change beside a running or pending version
                       // change would make that change fail when it is applied.
                       reviewBusy={reviewBusy() || versionChangeBusy(view())}
@@ -3200,7 +3279,11 @@ function AppManageContent({ page: props, reads, homeLink }: {
                   usage={settledValue(usage)}
                   usageLoading={usage.loading}
                   usageFailed={Boolean(usage.error)}
+                  onRetryUsage={retryUsage}
                   hosted={settledValue(hosted) ?? []}
+                  hostedLoading={hosted.loading}
+                  hostedFailed={Boolean(hosted.error)}
+                  onRetryHosted={retryHosted}
                 />
                 </Suspense>
               </Show>
@@ -3346,6 +3429,27 @@ function AppManageContent({ page: props, reads, homeLink }: {
                     </details>
                   </Show>
                 </AppSection>
+              </Show>
+              <Show when={unavailableSection()} keyed>
+                {(section) => (
+                  <AppSection
+                    id={section}
+                    title={t(sectionTitles[section])}
+                    testId="app-section-unavailable"
+                  >
+                    <p class="ap-muted">{t("app.manage.sectionUnavailable")}</p>
+                    <div class="ap-row-actions">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        href={appPaneHref()}
+                        onClick={backToOverview}
+                      >
+                        {t("app.backToOverview")}
+                      </Button>
+                    </div>
+                  </AppSection>
+                )}
               </Show>
             </div>
             </AppSectionVisibility.Provider>

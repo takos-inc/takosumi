@@ -202,166 +202,7 @@
 }
 .topbar-actions { margin-inline-start: auto; gap: var(--tg-s-2); }
 .topbar-actions > select { max-width: min(26vw, 14rem); min-width: 0; text-overflow: ellipsis; }
-/* ===== Workspace switcher (only with two or more workspaces) ===== */
-.topbar-mobile-workspace {
-  display: none;
-}
-.workspace-switcher {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--tg-s-2);
-  min-width: 0;
-}
-.workspace-switcher-picker {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-}
-/* Current-workspace chip: avatar + name + caret, a single tap opens the menu. */
-.workspace-switcher-current {
-  width: 100%;
-  min-height: var(--tg-control-height);
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-  min-width: 0;
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-full);
-  padding: var(--tg-s-1) var(--tg-s-3) var(--tg-s-1) var(--tg-s-1);
-  background: var(--tg-bg-elev);
-  color: var(--tg-fg);
-  font-family: var(--tg-font-body);
-  font-size: var(--tg-fs-sm);
-  font-weight: 650;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background 120ms ease,
-    border-color 120ms ease;
-}
-.workspace-switcher-current:hover {
-  border-color: var(--tg-line-strong);
-  background: var(--tg-bg-subtle);
-}
-.workspace-switcher-avatar {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 9px;
-  background: var(--tg-bg-subtle);
-  box-shadow: inset 0 0 0 1px var(--tg-line-strong);
-  color: var(--tg-fg-muted);
-  font-family: var(--tg-font-display);
-  font-weight: 700;
-  font-size: 0.82rem;
-}
-.workspace-switcher-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.workspace-switcher-item-hint {
-  flex: none;
-  min-width: 0;
-  max-width: 14ch;
-  overflow: hidden;
-  color: var(--tg-fg-subtle);
-  font-size: var(--tg-fs-xs);
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.workspace-switcher-caret {
-  flex: none;
-  color: var(--tg-fg-subtle);
-}
-/* Popover menu of workspaces. */
-.workspace-switcher-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: var(--tg-z-popover);
-  min-width: 240px;
-  max-width: 300px;
-  padding: var(--tg-s-1);
-  border: 1px solid var(--tg-line-strong);
-  border-radius: var(--tg-r-lg);
-  background: var(--tg-bg-elev);
-  box-shadow: var(--tg-shadow-lg);
-}
-.workspace-switcher.compact .workspace-switcher-menu {
-  left: auto;
-  right: 0;
-}
-.workspace-switcher-menu-head {
-  padding: var(--tg-s-2) var(--tg-s-2) var(--tg-s-1);
-  color: var(--tg-fg-subtle);
-  font-family: var(--tg-font-mono);
-  font-size: 0.66rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-.workspace-switcher-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  max-height: 320px;
-  overflow-y: auto;
-}
-.workspace-switcher-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-  padding: var(--tg-s-2);
-  border: 0;
-  border-radius: var(--tg-r-md);
-  background: transparent;
-  color: var(--tg-fg);
-  font-family: var(--tg-font-body);
-  font-size: var(--tg-fs-sm);
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-}
-.workspace-switcher-item:hover {
-  background: var(--tg-bg-subtle);
-}
-.workspace-switcher-item.current {
-  background: var(--tg-accent-soft);
-  color: var(--tg-accent-text);
-}
-.workspace-switcher-item.current .workspace-switcher-avatar {
-  color: var(--tg-accent-text);
-  box-shadow: inset 0 0 0 1px
-    color-mix(in srgb, var(--tg-accent) 40%, var(--tg-line));
-}
-.workspace-switcher-item-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.workspace-switcher-check {
-  flex: none;
-  color: var(--tg-accent-text);
-}
-.workspace-switcher-error {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-  flex-wrap: wrap;
-  color: var(--tg-danger-text);
-  font-size: var(--tg-fs-xs);
-  margin: 0;
-}
+/* ===== Workspace switcher retry (only on legacy hosts) ===== */
 .workspace-switcher-retry {
   flex: none;
   background: none;
@@ -376,66 +217,6 @@
 .workspace-switcher-retry:hover {
   background: var(--tg-bg-subtle);
   border-color: var(--tg-line-strong);
-}
-/* Shared by the workspace-settings <a> and the create-by-purpose <button>s. The
- * buttons need their native chrome reset, or the UA paints a grey fill and an
- * outset bevel border over the flat popover. */
-.workspace-switcher-action {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-  margin-top: var(--tg-s-1);
-  padding: var(--tg-s-2);
-  border: 0;
-  border-top: 1px solid var(--tg-line);
-  border-radius: 0 0 var(--tg-r-md) var(--tg-r-md);
-  background: transparent;
-  color: var(--tg-fg-muted);
-  font-family: var(--tg-font-body);
-  font-size: var(--tg-fs-sm);
-  font-weight: 600;
-  text-align: left;
-  text-decoration: none;
-  cursor: pointer;
-  transition:
-    color 120ms ease,
-    background 120ms ease;
-}
-.workspace-switcher-action:hover {
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg);
-}
-.workspace-switcher-action + .workspace-switcher-action {
-  margin-top: 0;
-  border-top: 0;
-  border-radius: var(--tg-r-md);
-}
-/* Create-a-workspace form (switcher popover and アカウント > スペース). */
-.workspace-create-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-2);
-}
-.workspace-switcher-create {
-  padding: var(--tg-s-2);
-}
-.workspace-create-actions {
-  display: flex;
-  gap: var(--tg-s-2);
-}
-.workspace-create-error {
-  margin: 0;
-  color: var(--tg-danger-text);
-  font-size: var(--tg-fs-xs);
-}
-.workspace-create-hint {
-  margin: -2px 0 0;
-  color: var(--tg-fg-subtle);
-  font-size: var(--tg-fs-xs);
-  line-height: 1.4;
 }
 .topbar-user {
   display: inline-flex;
@@ -574,6 +355,15 @@
   /* Short CJK labels (ライト / ダーク) must not wrap into vertical strips. */
   flex: none;
   white-space: nowrap;
+  transition:
+    background var(--tg-dur) var(--tg-ease),
+    border-color var(--tg-dur) var(--tg-ease),
+    color var(--tg-dur) var(--tg-ease);
+}
+.user-menu-lang-btn:not(.active):hover {
+  color: var(--tg-fg);
+  border-color: var(--tg-line-strong);
+  background: var(--tg-bg-subtle);
 }
 .user-menu-lang-btn.active {
   color: var(--tg-fg);
@@ -581,10 +371,45 @@
   background: color-mix(in srgb, var(--tg-accent) 18%, transparent);
 }
 
+.app-shell-footer {
+  padding: var(--tg-s-4) var(--tg-content-pad) var(--tg-s-6);
+  display: flex;
+  justify-content: center;
+}
+/* During a direct visit, the footer would appear in the first viewport
+   and jump below the fold as the requested screen replaces its placeholder.
+   The first history rows also replace a short placeholder. Keep a focused
+   footer link reachable throughout, including during a delayed response. */
+.app-shell-content:has(
+  [data-route-pending], [data-app-initial-load], [data-app-loading="history"]:not([hidden]),
+  #history[aria-busy="true"]:not([hidden])
+) + .app-shell-footer:not(:focus-within) {
+  visibility: hidden;
+}
+.app-shell-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--tg-s-2) var(--tg-s-4);
+  font-size: var(--tg-fs-xs);
+  color: var(--tg-fg-subtle);
+}
+.app-shell-footer-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  color: inherit;
+  text-decoration: none;
+}
+.app-shell-footer-links a:hover {
+  color: var(--tg-fg-muted);
+  text-decoration: underline;
+}
+
 /* ===== Touch targets (WCAG 2.5.8 / M37) =====
- * Coarse-pointer only: enlarge the chrome's compact controls to a
+ * Touch / narrow mobile: enlarge the chrome's compact controls to a
  * comfortable tap size. Desktop (fine pointer) keeps the dense sizing. */
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 640px) {
   .topbar-user {
     min-width: 44px;
     min-height: 44px;
@@ -595,6 +420,9 @@
   }
   .workspace-switcher-retry {
     min-height: var(--tg-control-height);
+  }
+  .app-shell-footer-links a {
+    min-height: 44px;
   }
 }
 /* ===== Mobile bottom tabs ===== */
@@ -620,42 +448,6 @@
   .topbar-inner { padding-inline: var(--tg-content-pad); gap: var(--tg-s-1); }
   .sidebar { min-width: var(--tg-control-height); gap: var(--tg-s-1); }
   .sidebar:has(.sidebar-link-back) { min-width: calc(2 * var(--tg-control-height) + var(--tg-s-1)); }
-  .topbar-mobile-workspace {
-    display: block;
-    flex: 1 1 auto;
-    margin-left: auto;
-    min-width: 0;
-  }
-  /* Keep the current workspace name in the compact chip. The flex minimum and
-     ellipsis make long purpose names fit without reducing the control to an
-     ambiguous initial. */
-  .workspace-switcher.compact .workspace-switcher-current {
-    min-height: var(--tg-control-height);
-    padding: 3px var(--tg-s-2) 3px 3px;
-    gap: var(--tg-s-1);
-  }
-  .workspace-switcher.compact .workspace-switcher-name {
-    display: block;
-  }
-  .workspace-switcher.compact {
-    width: 100%;
-    max-width: min(100%, 260px);
-  }
-  /* The compact picker is part of the topbar flow, but its open menu must be
-     contained by the viewport rather than by the narrow workspace chip. */
-  .workspace-switcher.compact,
-  .workspace-switcher.compact .workspace-switcher-picker {
-    position: static;
-  }
-  .workspace-switcher.compact .workspace-switcher-menu {
-    left: auto;
-    right: auto;
-    inset-inline-start: auto;
-    inset-inline-end: var(--tg-s-3);
-    width: min(300px, calc(100vw - var(--tg-s-3) - var(--tg-s-3)));
-    min-width: 0;
-    max-width: calc(100vw - var(--tg-s-3) - var(--tg-s-3));
-  }
   .topbar-actions > select { max-width: min(56vw, 14rem); }
   .topbar-actions {
     gap: var(--tg-s-1);
@@ -825,86 +617,6 @@
   gap: var(--tg-s-4);
   transform: translateY(clamp(10px, 4svh, 36px));
 }
-.auth-theme-switcher {
-  position: static;
-  display: inline-flex;
-  align-self: center;
-  gap: 2px;
-  padding: 3px;
-  background: var(--tg-bg-elev);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  box-shadow: var(--tg-shadow-sm);
-}
-.auth-theme-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: 0;
-  border-radius: var(--tg-r-sm);
-  background: transparent;
-  color: var(--tg-fg-muted);
-  cursor: pointer;
-}
-.auth-theme-btn:hover {
-  color: var(--tg-fg);
-  background: var(--tg-bg-subtle);
-}
-.auth-theme-btn.active {
-  color: var(--tg-accent-text);
-  background: var(--tg-accent-soft);
-}
-.auth-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--tg-s-4);
-  align-self: center;
-  margin-bottom: var(--tg-s-1);
-  color: var(--tg-fg);
-  text-decoration: none;
-}
-.auth-brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 48px;
-  height: 48px;
-  padding: 0;
-  border: none;
-  border-radius: var(--tg-r-md);
-  background: transparent;
-  box-shadow: none;
-  overflow: hidden;
-}
-.auth-brand-mark img {
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  object-fit: cover;
-  filter: none !important;
-}
-.auth-brand-text {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  font-family: var(--tg-font-display);
-  font-size: var(--tg-fs-lg);
-  letter-spacing: 0;
-  font-weight: 700;
-}
-.auth-brand-sub {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-xs);
-  font-weight: 500;
-  letter-spacing: 0;
-  text-transform: uppercase;
-}
-.auth-spinner {
-  color: var(--tg-fg-muted);
-  margin-top: var(--tg-s-8);
-}
 /* First-load auth probe: a quiet centered spinner (no full sign-in chrome). */
 .auth-loading {
   min-height: 100svh;
@@ -965,37 +677,6 @@
   overflow-wrap: anywhere;
   word-break: auto-phrase;
 }
-.sign-in-return-context {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-1);
-  margin: calc(var(--tg-s-5) * -0.25) 0 var(--tg-s-5);
-  padding: var(--tg-s-3) var(--tg-s-4);
-  background: var(--tg-bg);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  overflow-wrap: anywhere;
-}
-.sign-in-return-kicker {
-  color: var(--tg-fg-subtle);
-  font-size: var(--tg-fs-xs);
-  font-weight: 700;
-  text-transform: uppercase;
-}
-.sign-in-return-title {
-  color: var(--tg-fg);
-  font-size: var(--tg-fs-sm);
-  font-weight: 700;
-}
-.sign-in-return-detail {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-xs);
-}
-.sign-in-buttons {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-3);
-}
 .sign-in-btn {
   display: grid;
   grid-template-columns: 34px 1fr 16px;
@@ -1020,32 +701,6 @@
   cursor: not-allowed;
   opacity: 0.72;
 }
-.sign-in-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--tg-r-sm);
-  background: var(--tg-fixed-light-bg);
-  border: 1px solid var(--tg-line);
-  color: var(--tg-fixed-light-fg);
-}
-.sign-in-text {
-  display: flex;
-  flex-direction: column;
-}
-.sign-in-label {
-  font-weight: 600;
-  font-size: var(--tg-fs-base);
-}
-.sign-in-sub-text {
-  font-size: var(--tg-fs-xs);
-  color: var(--tg-fg-muted);
-}
-.sign-in-arrow {
-  color: var(--tg-fg-subtle);
-}
 .sign-in-error {
   margin: var(--tg-s-4) 0 0;
   padding: var(--tg-s-3) var(--tg-s-4);
@@ -1055,100 +710,6 @@
   color: var(--tg-fg);
   font-size: var(--tg-fs-sm);
 }
-.sign-in-notice {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-1);
-  margin: var(--tg-s-4) 0 0;
-  padding: var(--tg-s-3) var(--tg-s-4);
-  background: var(--tg-bg-elev);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  color: var(--tg-fg);
-  font-size: var(--tg-fs-sm);
-}
-.sign-in-notice span {
-  color: var(--tg-fg-muted);
-}
-.sign-in-notice-warn {
-  background: color-mix(in srgb, var(--tg-warn) 12%, var(--tg-bg-elev));
-  border-color: color-mix(in srgb, var(--tg-warn) 38%, var(--tg-line));
-}
-.sign-in-notice-warn strong {
-  color: var(--tg-fg);
-}
-.sign-in-retry {
-  align-self: flex-start;
-  margin-top: var(--tg-s-2);
-  padding: var(--tg-s-2) var(--tg-s-3);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-sm);
-  background: var(--tg-bg-elev);
-  color: var(--tg-fg);
-  font: inherit;
-  font-size: var(--tg-fs-sm);
-  font-weight: 700;
-  cursor: pointer;
-}
-.sign-in-retry:hover {
-  border-color: var(--tg-line-strong);
-  background: var(--tg-bg-subtle);
-}
-/* Touch: first-run sign-in has only the providers, the theme switcher and the
-   provider re-check; the last two were 32px and 40px. Declared after their
-   base rules so the coarse-pointer size wins. */
-@media (pointer: coarse) {
-  .auth-theme-btn {
-    width: 44px;
-    height: 44px;
-  }
-  .sign-in-retry {
-    min-height: var(--tg-control-height);
-  }
-}
-.sign-in-terms {
-  margin-top: var(--tg-s-5);
-  font-size: var(--tg-fs-xs);
-  color: var(--tg-fg-subtle);
-  text-align: center;
-}
-.sign-in-support {
-  margin-top: var(--tg-s-2);
-  font-size: var(--tg-fs-xs);
-  color: var(--tg-fg-subtle);
-  text-align: center;
-}
-.app-shell-footer {
-  padding: var(--tg-s-4) var(--tg-content-pad) var(--tg-s-6);
-  display: flex;
-  justify-content: center;
-}
-/* During a direct visit, the footer would appear in the first viewport
-   and jump below the fold as the requested screen replaces its placeholder.
-   The first history rows also replace a short placeholder. Keep a focused
-   footer link reachable throughout, including during a delayed response. */
-.app-shell-content:has(
-  [data-route-pending], [data-app-initial-load], [data-app-loading="history"]:not([hidden]),
-  #history[aria-busy="true"]:not([hidden])
-) + .app-shell-footer:not(:focus-within) {
-  visibility: hidden;
-}
-.app-shell-footer-links {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--tg-s-2) var(--tg-s-4);
-  font-size: var(--tg-fs-xs);
-  color: var(--tg-fg-subtle);
-}
-.app-shell-footer-links a {
-  color: inherit;
-  text-decoration: none;
-}
-.app-shell-footer-links a:hover {
-  color: var(--tg-fg-muted);
-  text-decoration: underline;
-}
 
 @media (max-width: 520px) {
   .auth-page {
@@ -1156,10 +717,6 @@
     justify-content: center;
     padding: max(var(--tg-s-6), env(safe-area-inset-top, 0px)) var(--tg-s-4)
       max(var(--tg-s-6), env(safe-area-inset-bottom, 0px));
-  }
-
-  .auth-brand {
-    margin-bottom: 0;
   }
 
   .auth-flow {

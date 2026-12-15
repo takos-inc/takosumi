@@ -115,6 +115,14 @@ export default defineConfig(({ isSsrBuild }) => ({
     // independently lazy. The embedded and SSR builds own their own graph.
     ...(!isSsrBuild && {
       rolldownOptions: {
+        // The backward-compatible `control-api.ts` barrel and its domain
+        // siblings (other than `control-api-core.ts`, which registers the
+        // session reset callback) have no module-evaluation side effects, so
+        // routes that only import core/connections/runs never pull other domains.
+        treeshake: {
+          moduleSideEffects: (id) =>
+            !/\/dashboard\/src\/lib\/control-api(?:-(?:apps|connections|runs|install))?\.ts$/u.test(id),
+        },
         output: {
           codeSplitting: {
             includeDependenciesRecursively: false,
@@ -132,6 +140,29 @@ export default defineConfig(({ isSsrBuild }) => ({
                 name: "session",
                 test: /\/dashboard\/src\/views\/account\/lib\/session\.ts$/,
                 includeDependenciesRecursively: true,
+              },
+              {
+                // Split control-plane API clients by domain so Shell, Account,
+                // Notifications, Connections, Home, and Runs load only what
+                // their screens call.
+                name: "control-api-core",
+                test: /\/dashboard\/src\/lib\/control-api-core\.ts$/,
+              },
+              {
+                name: "control-api-apps",
+                test: /\/dashboard\/src\/lib\/control-api-apps\.ts$/,
+              },
+              {
+                name: "control-api-connections",
+                test: /\/dashboard\/src\/lib\/control-api-connections\.ts$/,
+              },
+              {
+                name: "control-api-runs",
+                test: /\/dashboard\/src\/lib\/control-api-runs\.ts$/,
+              },
+              {
+                name: "control-api-install",
+                test: /\/dashboard\/src\/lib\/control-api-install\.ts$/,
               },
               {
                 // The shell and lists share these small navigation assets.
@@ -157,8 +188,7 @@ export default defineConfig(({ isSsrBuild }) => ({
               {
                 // Home, Store and management choose and render app links together.
                 name: "open-routing",
-                test: /\/dashboard\/src\/lib\/app-launch-link\.ts$/,
-                includeDependenciesRecursively: true,
+                test: /\/dashboard\/src\/lib\/(?:app-launch-link|open-routing|phone-platform)\.ts$/,
               },
               {
                 name: "app-identity",

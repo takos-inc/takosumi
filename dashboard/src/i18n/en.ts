@@ -528,7 +528,6 @@ export const en: Record<keyof typeof ja, string> = {
   "app.history.failedBadge": "Failed",
   "app.history.runningBadge": "Running",
   "app.history.details": "Details",
-  "app.history.detailsAria": "Details of {event}",
   "app.history.more": "Show more",
   "app.review.updateTitle": "What the update changes",
   "app.review.updateHint": "When it looks right, apply it with Allow and update. Nothing changes before that.",

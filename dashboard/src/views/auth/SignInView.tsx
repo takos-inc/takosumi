@@ -49,6 +49,7 @@ import { Spinner } from "../../components/ui/index.ts";
 import PasswordSignIn from "./PasswordSignIn.tsx";
 import type { PasswordCapability } from "../account/lib/password-auth.ts";
 import { safeOAuthReturnTo } from "../account/lib/auth.ts";
+import "../../styles/sign-in.css";
 import "../../styles/password-auth.css";
 import {
   PasskeyCancelledError,

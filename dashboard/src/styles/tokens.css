@@ -62,6 +62,10 @@
      (≥7.6:1 on every dark surface). */
   --tg-success-text: #54d16a;
   --tg-warn: #e0a53a;
+  /* Warning text (banner/caption/diagnostics): crisp legible amber clearing
+     WCAG AA comfortably on every dark surface (>= 9.46:1 on --tg-warn-soft,
+     11.85:1 on --tg-bg). */
+  --tg-warn-text: #fbbf24;
   --tg-danger: #f85149;
   --tg-danger-fg: #ffffff;
   /* Danger text on danger-tinted strips (notif summary, delete-row hover).
@@ -234,6 +238,10 @@
      4.81:1 on --tg-bg-subtle. */
   --tg-success-text: #177a35;
   --tg-warn: #b26a09;
+  /* Warning text: raw #b26a09 measured 3.96:1 on --tg-bg and 3.81:1 on
+     --tg-warn-soft (below AA); this deeper amber clears 5.51:1 on --tg-bg,
+     5.90:1 on white, 5.23:1 on --tg-bg-subtle, and 5.30:1 on --tg-warn-soft. */
+  --tg-warn-text: #945506;
   --tg-danger: #d22c22;
   --tg-danger-fg: #ffffff;
   /* Danger text on danger-tinted strips (notif summary, delete-row hover):
