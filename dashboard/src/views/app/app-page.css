@@ -209,7 +209,7 @@
 .ap-problem .ap-detail { font-size: var(--tg-fs-xs); }
 
 /* Facts (current version, source, applied). */
-.ap-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: var(--tg-s-3); margin: 0; }
+.ap-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--tg-s-3); margin: 0; }
 .ap-facts dt { color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
 .ap-facts dd { margin: var(--tg-s-1) 0 0; min-width: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .ap-callout { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--tg-s-3); padding: var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-lg); background: var(--tg-bg-elev); }
@@ -345,7 +345,8 @@
   .ap-actions > .tg-btn, .ap-actions > .ap-open { flex: 1 1 100%; }
   .ap-open > .tg-btn:first-child { flex: 1 1 auto; justify-content: center; }
   .ap-row-actions { align-items: stretch; flex-direction: column; }
-  .ap-row-actions .tg-btn { width: 100%; justify-content: center; }
+  .ap-row-actions .tg-btn { width: 100%; justify-content: center; white-space: normal; }
+  .ap-menu-detail { white-space: normal; overflow-wrap: anywhere; }
   .ap-callout .tg-btn { width: 100%; justify-content: center; }
   .ap-list-row .tg-btn { width: 100%; justify-content: center; }
   .ap-variable-row { grid-template-columns: minmax(0, 1fr); }

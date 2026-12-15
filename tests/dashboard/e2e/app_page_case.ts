@@ -7385,5 +7385,198 @@ function registerPhoneOpenCases() {
       await expect(page.getByTestId("home-apps")).toContainText("Pick an app from the Store to get started on your own cloud in minutes.");
       expect(errors).toEqual([]);
     });
+
+    test("app Run history restores with detail viewerRole and refuses when viewerRole is null", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 390, height: 844 });
+      const errors = pageErrors(page);
+      const listReads: string[] = [];
+      let viewerRole: "owner" | "member" | null = "owner";
+      const runsPath = `/api/v1/capsules/${CAPSULE_ID}/runs`;
+      const recent = Array.from({ length: 14 }, (_, index) => lifecycleRun(`run_vr_recent_${index}`, "apply", "succeeded",
+        new Date(Date.UTC(2026, 10, 23, 0, 0, 20 - index)).toISOString()));
+      const older = lifecycleRun("run_vr_return_older", "apply", "succeeded", "2026-11-22T00:00:00Z");
+      const olderRunPath = `/api/v1/runs/${older.id}`;
+      const cursors: (string | null)[] = [];
+      await page.route("**/api/v1/**", (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === `/api/v1/capsules/${CAPSULE_ID}/app`) {
+          return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, { viewerRole }) } });
+        }
+        if (url.pathname === "/api/v1/apps") {
+          listReads.push(url.search);
+          return route.fulfill(url.search === "?projection=home&limit=1"
+            ? { json: { projection: "home", apps: [], nextCursor: "unrelated-apps" } }
+            : { status: 503, json: { error: { code: "service_unavailable" } } });
+        }
+        if (url.pathname === olderRunPath) return route.fulfill({ json: { run: older } });
+        if (url.pathname === `${olderRunPath}/logs`) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+        if (url.pathname === `/api/v1/capsules/${CAPSULE_ID}/state-versions`) {
+          return route.fulfill({ json: { stateVersions: [] } });
+        }
+        if (url.pathname === runsPath && url.searchParams.has("limit")) {
+          const cursor = url.searchParams.get("cursor");
+          cursors.push(cursor);
+          if (cursor === null) return route.fulfill({ json: { runs: recent, nextCursor: "older-cursor-1" } });
+          return route.fulfill({ json: { runs: [older] } });
+        }
+        return route.fallback();
+      });
+
+      await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
+      await openAppPane(page, "history");
+      const section = page.getByTestId("app-history");
+      const rows = section.getByTestId("app-history-list").getByRole("listitem");
+      await expect(rows).toHaveCount(recent.length);
+      await section.getByRole("button", { name: "Show more", exact: true }).click();
+      const oldLink = section.locator(`a[href="/runs/${older.id}?from=app-history"]`);
+      await expect(rows).toHaveCount(recent.length + 1);
+      await oldLink.scrollIntoViewIfNeeded();
+      const oldPosition = await oldLink.evaluate((link) => link.getBoundingClientRect().top);
+      await oldLink.click();
+
+      const backLink = page.getByRole("link", { name: "Back to app history", exact: true });
+      await expect(backLink).toBeVisible();
+      await backLink.click();
+      await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#history$`, "u"));
+      await expect(rows).toHaveCount(recent.length + 1);
+      await expect(oldLink).toBeFocused();
+      await expect.poll(() => oldLink.evaluate((link, before) => Math.abs(link.getBoundingClientRect().top - before), oldPosition))
+        .toBeLessThanOrEqual(2);
+
+      // When viewerRole becomes null on return, restoration is refused.
+      await oldLink.click();
+      await expect(backLink).toBeVisible();
+      viewerRole = null;
+      await backLink.click();
+      await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#history$`, "u"));
+      await expect(rows).toHaveCount(recent.length);
+      await expect(oldLink).toHaveCount(0);
+
+      expect(cursors).toEqual([null, "older-cursor-1", null, null]);
+      expect(listReads.every((search) => search === "?projection=home&limit=1")).toBe(true);
+      expect(errors).toEqual([]);
+    });
+
+    test("hidden version review surfaces inline jump-back strip without duplicate run reads or pane-switch connection storms", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      let connectionReads = 0;
+      let planRunReads = 0;
+      const updatePlan = {
+        ...lifecycleRun(UPDATE_PLAN, "plan", "succeeded", "2026-10-20T00:00:00.000Z"),
+        policyStatus: "pass",
+        summary: { add: 0, change: 1, destroy: 0 },
+        planResources: [{ address: "cloudflare_workers_script.app", type: "cloudflare_workers_script", actions: ["update"] }],
+        policyReasons: [],
+      };
+      await page.route("**/api/v1/**", (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const path = url.pathname;
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/app`) {
+          return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+            viewerRole: "owner",
+            version: {
+              current: { ref: "main", commit: PORTABLE_SOURCE_COMMIT },
+              latest: { ref: "main", commit: NEW_COMMIT },
+              updateAvailable: true,
+              stale: false,
+              autoUpdate: false,
+            },
+          }) } });
+        }
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/state-versions`) {
+          return route.fulfill({ json: { stateVersions: [] } });
+        }
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/current-resource-inventory`) {
+          return route.fulfill({ json: { inventory: {
+            kind: "takosumi.capsule-current-resource-inventory@v1",
+            capsuleId: CAPSULE_ID,
+            workspaceId: "ws_alpha",
+            environment: "production",
+            stateVersionId: "sv_1",
+            generation: 1,
+            applyRunId: "run_apply_1",
+            planRunId: "run_plan_1",
+            recordedAt: "2026-10-10T00:00:00.000Z",
+            availability: "recorded",
+            resources: [{ address: "cloudflare_workers_script.app", type: "cloudflare_workers_script", providerSource: CLOUDFLARE }],
+          } } });
+        }
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/usage-summary`) {
+          return route.fulfill({ json: { summary: { capsuleId: CAPSULE_ID, usdMicros: 0, eventCount: 0, ratedEventCount: 0, unratedEventCount: 0 } } });
+        }
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/provider-bindings`) {
+          return route.fulfill({ json: { providerBindingSet: {
+            id: "pbs_wave2",
+            workspaceId: "ws_alpha",
+            capsuleId: CAPSULE_ID,
+            environment: "production",
+            bindings: [{ provider: CLOUDFLARE, moduleLocalName: "cloudflare", connectionId: "pc_cloudflare_direct" }],
+            createdAt: "2026-10-01T00:00:00.000Z",
+            updatedAt: "2026-10-01T00:00:00.000Z",
+          } } });
+        }
+        if (path === "/api/v1/connections") {
+          connectionReads += 1;
+          return route.fulfill({ json: { connections: PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS } });
+        }
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/revision-plans` && request.method() === "POST") {
+          return route.fulfill({ status: 201, json: {
+            revisionPlan: { id: "grp_wave2_update", operation: "revision", phase: "review_ready", generation: 1, capsuleId: CAPSULE_ID, planRunId: UPDATE_PLAN },
+            nextAction: "review_run",
+            links: { self: "/api/v1/revision-plans/grp_wave2_update", run: `/api/v1/runs/${UPDATE_PLAN}` },
+          } });
+        }
+        if (path === `/api/v1/runs/${UPDATE_PLAN}`) {
+          planRunReads += 1;
+          return route.fulfill({ json: { run: updatePlan } });
+        }
+        if (path === `/api/v1/runs/${UPDATE_PLAN}/cost`) {
+          return route.fulfill({ json: { cost: { runId: UPDATE_PLAN, billingMode: "disabled", estimatedUsdMicros: 0, ratingStatus: "not_applicable", blocked: false, reasons: [] } } });
+        }
+        if (path === `/api/v1/runs/${UPDATE_PLAN}/stream`) {
+          return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+        }
+        return route.fallback();
+      });
+
+      await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
+      await openAppPane(page, "created");
+      await expect(page.getByTestId("app-created")).toBeVisible();
+      await expect.poll(() => connectionReads).toBe(1);
+      await showAppOverview(page);
+      await openAppPane(page, "history");
+      await expect(page.getByTestId("app-history")).toBeVisible();
+      await showAppOverview(page);
+      await openAppPane(page, "created");
+      await expect(page.getByTestId("app-created")).toBeVisible();
+      expect(connectionReads).toBe(1);
+
+      await showAppOverview(page);
+      await openAppPane(page, "version");
+      await page.getByTestId("app-update").getByRole("button", { name: "Review changes", exact: true }).click();
+      await expect(page.getByTestId("app-review").getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
+      expect(planRunReads).toBe(1);
+      await expect(page.getByTestId("app-hidden-review")).toHaveCount(0);
+
+      // Navigating away surfaces the calm status strip and marks the overview menu row.
+      await showAppOverview(page);
+      const hiddenStrip = page.getByTestId("app-hidden-review");
+      await expect(hiddenStrip).toBeVisible();
+      await expect(hiddenStrip).toContainText("A change review is open in Version");
+      await expect(appOverviewRow(page, "version")).toContainText("Review open");
+      await expect(page.getByTestId("app-overview-uninstall")).toBeDisabled();
+
+      // The strip stays visible on #danger and jumps directly back to the open review.
+      await openAppPane(page, "danger");
+      await expect(hiddenStrip).toBeVisible();
+      await hiddenStrip.getByRole("button", { name: "Return to review", exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#version$`, "u"));
+      await expect(hiddenStrip).toHaveCount(0);
+      await expect(page.getByTestId("app-review")).toBeVisible();
+      expect(errors).toEqual([]);
+    });
   });
 }

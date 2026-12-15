@@ -153,7 +153,6 @@ import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx
 import { appPrimaryAllowed, isAppRemovalRun, resolveAppRole } from "../../lib/app-access.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
-import RunPolicyReasons from "./RunPolicyReasons.tsx";
 import { nativeHomeShortcutHref } from "../../lib/app-launch.ts";
 
 const AppSettingsSection = lazy(routeModule(() => import("./AppSettingsSection.tsx")));
@@ -423,10 +422,19 @@ function AppManageContent({ page: props, reads, homeLink }: {
     readonly capsuleId: string;
     readonly sections: ReadonlySet<AppPageSection>;
   }>({ capsuleId: capsuleId(), sections: new Set() });
-  const sectionVisited = (...sections: readonly AppPageSection[]) => sections.some((section) =>
-    requestedSection() === section ||
-    (visited().capsuleId === capsuleId() && visited().sections.has(section))
-  );
+  // Memoize per-section visited flags and check the recorded set before the
+  // current fragment so already-visited sections do not re-notify on pane switches.
+  const visitedSectionMemos = Object.fromEntries(
+    (Object.keys(APP_PAGE_SECTIONS) as AppPageSection[]).map((section) => [
+      section,
+      createMemo(() =>
+        (visited().capsuleId === capsuleId() && visited().sections.has(section)) ||
+        requestedSection() === section
+      ),
+    ]),
+  ) as Record<AppPageSection, () => boolean>;
+  const sectionVisited = (...sections: readonly AppPageSection[]) =>
+    sections.some((section) => visitedSectionMemos[section]());
   createEffect(on([capsuleId, requestedSection], ([id, section]) => {
     setVisited((previous) => {
       const seen = previous.capsuleId === id ? previous.sections : new Set<AppPageSection>();
@@ -434,7 +442,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
       return { capsuleId: id, sections: new Set([...seen, section]) };
     });
   }));
-  const settingsVisited = () => sectionVisited("settings", "connections");
+  const settingsVisited = createMemo(() => sectionVisited("settings", "connections"));
   const settingsPane = () => activeSection() === "connections" ? "connections" : "settings";
   const resourcesVisited = () => sectionVisited("created");
   const sectionLoading = (section?: AppPageSection) => (
@@ -449,7 +457,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
   );
   const [previousVersionsVisited, setPreviousVersionsVisited] = createSignal(false);
   const [shownVersionIds, setShownVersionIds] = createSignal<readonly string[]>([]);
-  const versionHistoryNeeded = () => sectionVisited("history") || previousVersionsVisited();
+  const versionHistoryNeeded = createMemo(() => sectionVisited("history") || previousVersionsVisited());
   const onPreviousVersionsOpen = (open: boolean) => {
     if (open) setPreviousVersionsVisited(true);
   };
@@ -566,9 +574,10 @@ function AppManageContent({ page: props, reads, homeLink }: {
     (id) => getCapsuleProviderBindingSet(id, { reuseRecentSharedAuthProbe: true }),
   );
   const [connections, { refetch: refetchConnections }] = createResource(
-    () => (managed() && isOwner() && (settingsVisited() || resourcesVisited() || sectionVisited("sharing"))
-      ? { workspaceId: workspaceId() } : null),
-    (key) => listProviderConnections(key.workspaceId, { reuseRecentSharedAuthProbe: true }),
+    () => (isOwner() && ((!destroyed() && sectionVisited("sharing")) || (managed() && (settingsVisited() || resourcesVisited())))
+      ? (workspaceId() ?? "")
+      : null),
+    (key) => listProviderConnections(key || undefined, { reuseRecentSharedAuthProbe: true }),
   );
   let inventoryRequest: symbol | undefined;
   const [inventory, { refetch: refetchInventory }] = createResource<
@@ -602,14 +611,17 @@ function AppManageContent({ page: props, reads, homeLink }: {
     () => (managed() && resourcesVisited() ? capsuleId() : null),
     getCapsuleUsageSummary,
   );
-  const [hosted] = createResource(
+  const [hosted, { refetch: refetchHosted }] = createResource(
     () => {
       const inst = capsule();
       return inst && managed() && inst.workspaceId && resourcesVisited()
-        ? { workspaceId: inst.workspaceId, capsuleId: inst.id }
+        ? JSON.stringify([inst.workspaceId, inst.id])
         : null;
     },
-    (key) => listAppHostedResources(key.workspaceId, key.capsuleId),
+    (key) => {
+      const [workspace, id] = JSON.parse(key) as [string, string];
+      return listAppHostedResources(workspace, id);
+    },
   );
 
   // --- history: the app's own Runs, page by page --------------------------------
@@ -698,7 +710,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
   const historyRuns = () => historyPages().runs;
   const historyCursor = () => historyPages().nextCursor;
   const historyOwner = () => {
-    const currentRole = readyOrUndefined(role);
+    const currentRole = appRole();
     const workspace = workspaceId();
     return props.principalId && workspace && currentRole
       ? JSON.stringify([props.principalId, props.accountId, workspace, currentRole])
@@ -999,11 +1011,20 @@ function AppManageContent({ page: props, reads, homeLink }: {
     clearCapsuleListCache(workspace);
   };
 
+  let activeRefreshAll = 0;
   const refreshAll = async () => {
     resetAppOwnershipCache();
     clearCaches();
+    const appRefresh = (async () => {
+      activeRefreshAll += 1;
+      try {
+        return await refetchApp();
+      } finally {
+        activeRefreshAll -= 1;
+      }
+    })();
     await Promise.allSettled([
-      refetchApp(),
+      appRefresh,
       refetchRole(),
       refetchMemberChoices(),
       refetchContext(),
@@ -1013,6 +1034,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
       refetchConnections(),
       refetchInventory(),
       refetchUsage(),
+      refetchHosted(),
     ]);
   };
 
@@ -1037,7 +1059,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
         return view ? IN_PROGRESS_STATES.has(view.state) : undefined;
       },
       (working, wasWorking) => {
-        if (wasWorking === true && working === false) void refreshAll();
+        if (wasWorking === true && working === false && activeRefreshAll === 0) void refreshAll();
       },
       { defer: true },
     ),
@@ -1082,6 +1104,16 @@ function AppManageContent({ page: props, reads, homeLink }: {
   const reviewBusy = () =>
     starting() !== undefined ||
     (review() !== undefined && (review()!.auto !== true || app()?.state !== "installing"));
+  const hiddenReview = createMemo(() => {
+    if (!managed()) return undefined;
+    const active = review();
+    if (!active || active.section === "attention") return undefined;
+    const current = activeSection();
+    if (active.section === "settings") {
+      return current === "settings" || current === "connections" ? undefined : active;
+    }
+    return current === active.section ? undefined : active;
+  });
   // Bumped when a settings review closes unapplied, so the form shows what
   // the app actually runs rather than edits that were never applied.
   const [settingsSeed, setSettingsSeed] = createSignal(0);
@@ -1455,74 +1487,69 @@ function AppManageContent({ page: props, reads, homeLink }: {
           <Show
             when={active().purpose === "uninstall" && active().seamless}
             fallback={
-              <>
-                {/* A blocked plan's problem card already names its reasons. */}
-                <Show when={!policyReasonsOnCard(active().planRunId)}>
-                  <RunPolicyReasons runId={active().planRunId} capsuleId={capsuleId()} />
-                </Show>
-                <Suspense fallback={<p class="ap-muted" role="status">{t("app.review.loading")}</p>}>
-                  <InstallExecution
-                    purpose={active().purpose}
-                    planRunId={active().planRunId}
-                    {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
-                    capsuleId={capsuleId()}
-                    isAppCurrent={ownsPage}
-                    reviewContext={(run) => (
-                      <Show when={run.origin?.kind === "rollback" && run.capsuleId === capsuleId() &&
-                        run.workspaceId === workspaceId() ? run.origin.stateVersionId : undefined} keyed>
-                        {(targetId) => <RollbackReviewVersions
-                          current={versionLabel(app()?.version.current?.ref, app()?.version.current?.commit)}
-                          targetId={targetId}
-                          snapshotId={run.sourceSnapshotId}
-                          sourceId={capsule()?.sourceId}
-                          capsuleId={capsuleId()}
-                          workspaceId={workspaceId()}
-                          label={versionLabels().get(targetId)}
-                          knownTarget={stateVersionList().find((version) => version.id === targetId)}
-                          readScope={() => reads.readOptions(capsuleId())}
-                        />}
-                      </Show>
-                    )}
-                    onDone={() => finishReview(active())}
-                    blockedReason={uninstallReviewBlockedReason()}
-                    // Details can change during submission without remounting the connection recovery.
-                    onOpenHeldRemovalDetails={active().purpose === "uninstall" ? heldRemovalDetails(active()) : undefined}
-                    {...(active().purpose === "uninstall" ? {
-                      uninstallConnectionScope: uninstallScope(),
-                      uninstallConnectionRecovery: (runId: string, stage: UninstallConnectionReviewStage, disabled?: () => boolean) =>
-                        uninstallReviewRecovery(active(), runId, stage, disabled),
-                    } : {})}
-                    // An install review has nothing to cancel on this page: the app
-                    // stays installable, and Uninstall removes it.
-                    {...(active().purpose === "install" ? {} : { onDiscard: async () => closeReview(active()) })}
-                    // Closing after an unknown or failed outcome re-reads the app so
-                    // its state, problems and history show what actually happened.
-                    onClose={() => {
-                      closeReview(active());
-                      refreshAfterReview();
-                    }}
-                    {...(active().restart
-                      ? {
-                          onRestart: async () => {
-                            const forCapsule = capsuleId();
-                            const current = active();
-                            const restarted = await current.restart!();
-                            if (restarted && capsuleId() === forCapsule && review() === current) {
-                              // A restarted review follows its new Plan from the start.
-                              setReview({
-                                section: current.section,
-                                purpose: current.purpose,
-                                planRunId: restarted,
-                                ...(current.restart ? { restart: current.restart } : {}),
-                              });
-                            }
-                          },
-                          restartLabel: t("app.review.retry"),
-                        }
-                      : {})}
-                  />
-                </Suspense>
-              </>
+              <Suspense fallback={<p class="ap-muted" role="status">{t("app.review.loading")}</p>}>
+                <InstallExecution
+                  purpose={active().purpose}
+                  planRunId={active().planRunId}
+                  {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
+                  capsuleId={capsuleId()}
+                  isAppCurrent={ownsPage}
+                  showPolicyReasons={!policyReasonsOnCard(active().planRunId)}
+                  reviewContext={(run) => (
+                    <Show when={run.origin?.kind === "rollback" && run.capsuleId === capsuleId() &&
+                      run.workspaceId === workspaceId() ? run.origin.stateVersionId : undefined} keyed>
+                      {(targetId) => <RollbackReviewVersions
+                        current={versionLabel(app()?.version.current?.ref, app()?.version.current?.commit)}
+                        targetId={targetId}
+                        snapshotId={run.sourceSnapshotId}
+                        sourceId={capsule()?.sourceId}
+                        capsuleId={capsuleId()}
+                        workspaceId={workspaceId()}
+                        label={versionLabels().get(targetId)}
+                        knownTarget={stateVersionList().find((version) => version.id === targetId)}
+                        readScope={() => reads.readOptions(capsuleId())}
+                      />}
+                    </Show>
+                  )}
+                  onDone={() => finishReview(active())}
+                  blockedReason={uninstallReviewBlockedReason()}
+                  // Details can change during submission without remounting the connection recovery.
+                  onOpenHeldRemovalDetails={active().purpose === "uninstall" ? heldRemovalDetails(active()) : undefined}
+                  {...(active().purpose === "uninstall" ? {
+                    uninstallConnectionScope: uninstallScope(),
+                    uninstallConnectionRecovery: (runId: string, stage: UninstallConnectionReviewStage, disabled?: () => boolean) =>
+                      uninstallReviewRecovery(active(), runId, stage, disabled),
+                  } : {})}
+                  // An install review has nothing to cancel on this page: the app
+                  // stays installable, and Uninstall removes it.
+                  {...(active().purpose === "install" ? {} : { onDiscard: async () => closeReview(active()) })}
+                  // Closing after an unknown or failed outcome re-reads the app so
+                  // its state, problems and history show what actually happened.
+                  onClose={() => {
+                    closeReview(active());
+                    refreshAfterReview();
+                  }}
+                  {...(active().restart
+                    ? {
+                        onRestart: async () => {
+                          const forCapsule = capsuleId();
+                          const current = active();
+                          const restarted = await current.restart!();
+                          if (restarted && capsuleId() === forCapsule && review() === current) {
+                            // A restarted review follows its new Plan from the start.
+                            setReview({
+                              section: current.section,
+                              purpose: current.purpose,
+                              planRunId: restarted,
+                              ...(current.restart ? { restart: current.restart } : {}),
+                            });
+                          }
+                        },
+                        restartLabel: t("app.review.retry"),
+                      }
+                    : {})}
+                />
+              </Suspense>
             }
           >
             <Suspense fallback={sectionLoading()}>
@@ -1677,10 +1704,24 @@ function AppManageContent({ page: props, reads, homeLink }: {
       const problem = view && primaryProblem(view);
       const inst = capsule();
       return view?.applied && view.primaryAction === "retry" && problem?.runId && inst
-        ? { runId: problem.runId, inst }
+        ? JSON.stringify([
+            problem.runId,
+            inst.id,
+            inst.workspaceId,
+            inst.environment,
+            inst.currentStateVersionId ?? null,
+            inst.currentStateGeneration,
+            inst.status,
+            inst.compatibilityReportId ?? null,
+          ])
         : null;
     },
-    async ({ runId, inst }) => previewRetryChange(await getRun(runId), inst),
+    async (key) => {
+      const [runId] = JSON.parse(key) as [string];
+      const inst = capsule();
+      if (!inst) return undefined;
+      return previewRetryChange(await getRun(runId), inst);
+    },
   );
   const retryLabel = (view: CapsuleAppView): MessageKey => {
     if (view.primaryAction !== "retry" || !view.applied) return "app.problem.retry";
@@ -2764,6 +2805,27 @@ function AppManageContent({ page: props, reads, homeLink }: {
                 )}
               </Show>
 
+              <Show when={hiddenReview()}>
+                {(pending) => {
+                  const sectionTitle = () => t(pending().section === "version" ? "app.version.title" : "app.settings.title");
+                  return (
+                    <div class="ap-callout ap-callout-info" role="status" data-testid="app-hidden-review">
+                      <div>
+                        <strong>{t("app.review.openInSectionTitle", { section: sectionTitle() })}</strong>
+                        <p>{t("app.review.openInSectionBody")}</p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => openSection(pending().section)}
+                      >
+                        {t("app.review.openInSectionCta")}
+                      </Button>
+                    </div>
+                  );
+                }}
+              </Show>
+
               <Show when={props.justInstalled && managed() && !activeSection() && view().primaryAction !== "open"}>
                 <p class="ap-notice" role="status">{t("app.installedNotice")}</p>
               </Show>
@@ -2813,9 +2875,15 @@ function AppManageContent({ page: props, reads, homeLink }: {
                       <ul class="ap-menu-group">
                         <Show when={managed()}>
                           {managementRow("version", "app.version.title", <RefreshCw size={18} />, {
-                            detail: currentVersionSummary(view()),
+                            detail: review()?.section === "version"
+                              ? t("app.review.openBadge")
+                              : currentVersionSummary(view()),
                           })}
-                          {managementRow("settings", "app.settings.title", <Settings2 size={19} />)}
+                          {managementRow("settings", "app.settings.title", <Settings2 size={19} />, {
+                            detail: review()?.section === "settings"
+                              ? t("app.review.openBadge")
+                              : undefined,
+                          })}
                         </Show>
                         <Show when={!destroyed() && appRole() !== undefined && sharingAvailable() !== false}>
                           {managementRow("sharing", "app.sharing.title", <Users size={19} />)}
@@ -3079,7 +3147,14 @@ function AppManageContent({ page: props, reads, homeLink }: {
                 routeIsCurrent={props.routeIsCurrent}
                 role={appRole()}
                 accountId={props.accountId ?? props.principalId}
-                connectionNames={isSettled(connections) ? (settledValue(connections) ?? []).filter((connection) => connection.scope !== "operator").map((connection) => connection.displayName || connection.id) : undefined}
+                connectionNames={!connections.error && isSettled(connections)
+                  ? (settledValue(connections) ?? []).filter((connection) => connection.scope !== "operator").map((connection) => connection.displayName || connection.id)
+                  : undefined}
+                connectionsLoading={connections.loading}
+                connectionsFailed={Boolean(connections.error)}
+                onRetryConnections={() => {
+                  if (!connections.loading) void Promise.resolve(refetchConnections()).catch(() => undefined);
+                }}
                 onChanged={refreshAll}
                 onAvailability={setSharingAvailable}
               />
