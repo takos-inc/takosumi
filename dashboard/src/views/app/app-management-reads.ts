@@ -69,6 +69,7 @@ export function createAppManagementReads(props: {
     async ({ id }, { refetching }) => {
       const options = readOptions(id, refetching);
       const { isCurrent } = readOptions(id, false);
+      if (!refetching) Object.assign(options, { reuseRecentSharedAuthProbe: true });
       return { value: await getCapsuleApp(id, options), isCurrent };
     },
   );

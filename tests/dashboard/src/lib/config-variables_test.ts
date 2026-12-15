@@ -316,4 +316,20 @@ describe("buildConfigVariablePatch — dirty-only writes", () => {
     const patch = buildConfigVariablePatch(rows);
     expect("error" in patch).toBe(true);
   });
+
+  test("clearing a numeric row to empty or whitespace errors instead of silently saving 0", () => {
+    for (const value of ["", "   "]) {
+      let rows = seed();
+      const num = rows.find((row) => row.name === "replica_count")!;
+      rows = edit(rows, num.id, { value });
+      const patch = buildConfigVariablePatch(rows);
+      expect("error" in patch).toBe(true);
+    }
+
+    let rows = seed();
+    const num = rows.find((row) => row.name === "replica_count")!;
+    rows = edit(rows, num.id, { value: "0" });
+    const patch = patchOf(rows);
+    expect(patch.variableMapping).toEqual({ replica_count: 0 });
+  });
 });

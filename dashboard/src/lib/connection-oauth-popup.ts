@@ -1,4 +1,5 @@
 import {
+  ControlReadTransportError,
   listProviderConnections,
   listLegacyProviderConnectionsWithSignal,
   startConnectionOAuth,
@@ -65,6 +66,37 @@ export interface ConnectionOAuthAuthorizationControls {
   readonly detachPopupWatch: () => void;
 }
 
+function isTransientPollError(error: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return false;
+  if (
+    (error instanceof DOMException || error instanceof Error) &&
+    error.name === "AbortError"
+  ) {
+    return false;
+  }
+  const status =
+    typeof error === "object" &&
+    error !== null &&
+    "status" in error &&
+    typeof (error as { status?: unknown }).status === "number" &&
+    Number.isFinite((error as { status: number }).status)
+      ? (error as { status: number }).status
+      : undefined;
+  if (status !== undefined) {
+    if (status === 401 || status === 403 || status === 404) return false;
+    return status === 0 || status >= 500;
+  }
+  if (error instanceof TypeError) return true;
+  if (error instanceof ControlReadTransportError) return true;
+  if (error instanceof Error && error.name === "ControlReadTransportError") {
+    return true;
+  }
+  if (error instanceof DOMException && error.name === "TimeoutError") {
+    return true;
+  }
+  return false;
+}
+
 /** The install form stays mounted; credentials and draft values never enter storage. */
 export async function connectProviderWithPopup(input: {
   readonly helper: ConnectionOAuthSetup;
@@ -81,7 +113,9 @@ export async function connectProviderWithPopup(input: {
   ) => void;
 }): Promise<ProviderConnection> {
   const isReconnect = Boolean(input.reconnectConnectionId);
-  const existingBefore = await listProviderConnections(input.workspaceId);
+  const existingBefore = await listProviderConnections(input.workspaceId, {
+    signal: input.signal,
+  });
   const beforeIds = new Set(existingBefore.map((row) => row.id));
   const beforeReconnect = isReconnect
     ? existingBefore.find((row) => row.id === input.reconnectConnectionId)
@@ -96,6 +130,7 @@ export async function connectProviderWithPopup(input: {
     ...(input.reconnectConnectionId
       ? { reconnectConnectionId: input.reconnectConnectionId }
       : {}),
+    signal: input.signal,
   });
   input.signal.throwIfAborted();
   const digest = new Uint8Array(
@@ -161,9 +196,12 @@ export async function connectProviderWithPopup(input: {
     } else {
       popupWatchDetached = true;
     }
+    const parsedExpiry = started.expiresAt
+      ? Date.parse(started.expiresAt)
+      : Number.NaN;
     const deadline = Math.min(
       Date.now() + 10 * 60_000,
-      started.expiresAt ? Date.parse(started.expiresAt) : Infinity,
+      Number.isFinite(parsedExpiry) ? parsedExpiry : Infinity,
     );
     let popupObservedOpenOnProvider = false;
     let popupClosedGraceUsed = false;
@@ -207,12 +245,23 @@ export async function connectProviderWithPopup(input: {
           popupObservedOpenOnProvider = true;
         }
       }
-      const connections = started.legacyWorkspaceId
-        ? await listLegacyProviderConnectionsWithSignal(
-            started.legacyWorkspaceId,
-            input.signal,
-          )
-        : await listProviderConnections(isReconnect ? input.workspaceId : undefined);
+      let connections: readonly ProviderConnection[];
+      try {
+        connections = started.legacyWorkspaceId
+          ? await listLegacyProviderConnectionsWithSignal(
+              started.legacyWorkspaceId,
+              input.signal,
+            )
+          : await listProviderConnections(
+              isReconnect ? input.workspaceId : undefined,
+              { signal: input.signal },
+            );
+      } catch (error) {
+        if (isTransientPollError(error, input.signal)) {
+          continue;
+        }
+        throw error;
+      }
       input.signal.throwIfAborted();
 
       const matchesScopeAndRecipe = (row: ProviderConnection): boolean =>

@@ -22,7 +22,11 @@ import type { Run, RunLogs, RunType, SourceSnapshot } from "./run-source-read-mo
 import { ControlApiError } from "./control-api-error.ts";
 import { createSourceSnapshotWait, sameGitRef, sourceRevisionMismatch } from "./source-snapshot-wait.ts";
 import {
-  createControlTransport,
+  beginControlSessionVerification,
+  clearControlSessionProjections,
+  controlFetch,
+  getControlSessionEpoch,
+  registerControlSessionReset,
   throwIfAborted,
   throwIfReadRetired,
   withControlDeadline,
@@ -174,12 +178,6 @@ export class ControlApiIndeterminateError extends ControlApiError {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
-
-const {
-  beginControlSessionVerification,
-  clearControlSessionProjections,
-  controlFetch,
-} = createControlTransport(resetAppOwnershipCache);
 
 export { beginControlSessionVerification, clearControlSessionProjections, controlFetch };
 export { ControlReadTransportError } from "./control-transport.ts";
@@ -1973,6 +1971,7 @@ const CAPSULE_APP_VIEW_KIND = "takosumi.capsule-app@v1";
 export type CapsuleAppReadOptions = ControlReadScope & {
   readonly workspaceId?: string;
   readonly retryTransient?: true;
+  readonly reuseRecentSharedAuthProbe?: boolean;
 };
 
 /** Reads the server-computed view of one installed app. */
@@ -1982,9 +1981,10 @@ export async function getCapsuleApp(
 ): Promise<CapsuleAppView> {
   let responseStatus: number | undefined;
   const path = `${BASE}/capsules/${encodeURIComponent(capsuleId)}/app`;
-  const read = async (scope: ControlReadScope) => {
+  const read = async (scope: ControlReadScope, reuseRecentSharedAuthProbe?: boolean) => {
     const body = await controlFetch<{ app?: CapsuleAppView }>(path, {
       ...scope,
+      ...(reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
       onResponseStatus: (status) => {
         if (status === 403 || status === 404) responseStatus = status;
       },
@@ -1992,10 +1992,15 @@ export async function getCapsuleApp(
     if (!body) throw new ControlApiError(502, "invalid_capsule_app_response", "App read returned an invalid response.");
     return body;
   };
-  const body = await withControlDeadline("App read", { signal: undefined, ...options }, (scope) =>
+  const baseScope: ControlReadScope = {
+    signal: options.signal,
+    cache: options.cache,
+    isCurrent: options.isCurrent,
+  };
+  const body = await withControlDeadline("App read", baseScope, (scope) =>
     options.retryTransient
       ? retryTransientControlRead(scope, () => read({ ...scope, cache: "no-store" }), resolveGitPlanPollCadence(undefined))
-      : read(scope),
+      : read(scope, options.reuseRecentSharedAuthProbe),
   ).catch((failure: unknown) => {
     throwIfReadRetired({ signal: undefined, ...options });
     throw clientRejectionOnDeadline(responseStatus, failure) ?? failure;
@@ -2158,6 +2163,7 @@ export async function listCapsuleRuns(
     readonly signal?: AbortSignal;
     readonly cache?: "no-store";
     readonly isCurrent?: () => boolean;
+    readonly reuseRecentSharedAuthProbe?: boolean;
     readonly identifyReadTransportFailure?: boolean;
     readonly withDeadline?: boolean;
     /** A current 403/404 was received on a bounded read. */
@@ -2175,7 +2181,10 @@ export async function listCapsuleRuns(
   const path = `${BASE}/capsules/${encodeURIComponent(capsuleId)}/runs${search ? `?${search}` : ""}`;
   const request = (scope: ControlReadScope, onResponseStatus?: (status: number) => void) =>
     controlFetch<{ runs?: unknown; nextCursor?: unknown }>(path, {
-      ...scope, onResponseStatus, identifyReadTransportFailure: options.identifyReadTransportFailure,
+      ...scope,
+      ...(options.reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
+      onResponseStatus,
+      identifyReadTransportFailure: options.identifyReadTransportFailure,
     });
   const scope = { signal: options.signal, cache: options.cache, isCurrent: options.isCurrent };
   let refusalStatus: number | undefined;
@@ -3050,16 +3059,49 @@ export async function listConnections(
     listConnectionsWithSignal(workspaceId, scope.signal, scope));
 }
 
+async function resolveConnectionAppOwnership(
+  scope: Pick<RequestOpts, "signal" | "cache" | "isCurrent">,
+): Promise<boolean> {
+  throwIfAborted(scope.signal);
+  throwIfReadRetired(scope);
+  if (scope.cache !== "no-store") {
+    if (appOwnershipResolved !== undefined) return appOwnershipResolved;
+    if (appOwnershipCache) {
+      return await withAppReadScope(appOwnershipCache, scope);
+    }
+  }
+  if (!scope.isCurrent && scope.cache !== "no-store") {
+    return await appOwnershipAvailable(scope.signal);
+  }
+  const epoch = appOwnershipEpoch;
+  const transportEpoch = getControlSessionEpoch();
+  const page = await listAccessibleAppsPage(
+    undefined,
+    scope.signal,
+    "",
+    { cache: scope.cache, isCurrent: scope.isCurrent, limit: 1 },
+    "home",
+  );
+  const available = page !== undefined;
+  if (
+    epoch === appOwnershipEpoch &&
+    transportEpoch === getControlSessionEpoch() &&
+    !scope.signal?.aborted &&
+    (scope.isCurrent?.() ?? true)
+  ) {
+    appOwnershipResolved = available;
+    appOwnershipCache = Promise.resolve(available);
+  }
+  return available;
+}
+
 export async function listConnectionsWithSignal(
   workspaceId?: string,
   signal?: AbortSignal,
   options: Pick<RequestOpts, "cache" | "isCurrent"> = {},
 ): Promise<readonly ProviderConnection[]> {
   const scope = { signal, ...options };
-  // A retired or retried candidate must not rejoin an older pending capability read.
-  const accountOwned = options.isCurrent
-    ? (await listAccessibleAppsPage(undefined, signal, "", options)) !== undefined
-    : await appOwnershipAvailable(signal);
+  const accountOwned = await resolveConnectionAppOwnership(scope);
   throwIfReadRetired(scope);
   return await readConnectionsForOwnership(workspaceId, scope, accountOwned);
 }
@@ -3105,14 +3147,7 @@ export async function listProviderConnectionsWithSignal(
   options: Pick<RequestOpts, "cache" | "isCurrent" | "reuseRecentSharedAuthProbe"> = {},
 ): Promise<readonly ProviderConnection[]> {
   const scope = { signal, ...options };
-  // A caller-owned preflight must be able to retire its entire read and
-  // retry even if a shared account capability request is still pending.
-  // This scoped read only checks whether the account route exists. Keep
-  // caller cancellation and fresh authorization, but don't fetch details
-  // for a full page of apps a second time just to discard them.
-  const accountOwned = options.isCurrent
-    ? (await listAccessibleAppsPage(undefined, signal, "", { ...options, limit: 1 }, "home")) !== undefined
-    : await appOwnershipAvailable(signal);
+  const accountOwned = await resolveConnectionAppOwnership(scope);
   throwIfReadRetired(scope);
   if (accountOwned) return await readConnectionsForOwnership(workspaceId, scope, true);
   const normalized = await legacyWorkspaceFor404(workspaceId, scope);
@@ -3267,13 +3302,21 @@ export async function testConnection(
  */
 export async function getConnectionUsage(
   connectionId: string,
-  options: ControlReadScope = {},
+  options: ControlReadScope & Pick<RequestOpts, "reuseRecentSharedAuthProbe"> = {},
 ): Promise<ConnectionUsageSummary> {
   try {
-    const body = await withControlDeadline("Connection usage", options, (scope) =>
+    const baseScope: ControlReadScope = {
+      signal: options.signal,
+      cache: options.cache,
+      isCurrent: options.isCurrent,
+    };
+    const body = await withControlDeadline("Connection usage", baseScope, (scope) =>
       controlFetch<ConnectionUsageResponse>(
         `${BASE}/connections/${encodeURIComponent(connectionId)}/usage`,
-        scope,
+        {
+          ...scope,
+          ...(options.reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
+        },
       ),
     );
     if (
@@ -3347,13 +3390,21 @@ export async function startConnectionOAuth(input: {
   readonly displayName?: string;
   readonly scopeHints?: ConnectionScopeHints;
   readonly reconnectConnectionId?: string;
+  readonly signal?: AbortSignal;
 }): Promise<ConnectionOAuthStart> {
-  const personal = await appOwnershipAvailable();
-  const legacyId = personal ? undefined : await legacyWorkspaceFor404(input.workspaceId);
+  throwIfAborted(input.signal);
+  const personal = await appOwnershipAvailable(input.signal);
+  throwIfAborted(input.signal);
+  const legacyId = personal
+    ? undefined
+    : await legacyWorkspaceFor404(input.workspaceId, { signal: input.signal });
+  throwIfAborted(input.signal);
   if (!personal && !legacyId) throw new ControlApiError(404, "feature_unavailable", "Personal connections are not available on this server.");
   const start = async (workspaceId?: string): Promise<ConnectionOAuthStart> => {
     const started = await controlFetch<ConnectionOAuthStart>(`${BASE}/connections/oauth/${encodeURIComponent(input.helperId)}/start`, {
-      method: "POST", body: {
+      method: "POST",
+      signal: input.signal,
+      body: {
         ...(workspaceId ? { workspaceId } : {}),
         ...(input.scopeHints ? { scopeHints: input.scopeHints } : {}),
         ...(input.displayName ? { displayName: input.displayName } : {}),
@@ -3365,8 +3416,10 @@ export async function startConnectionOAuth(input: {
   try {
     return await start(legacyId);
   } catch (error) {
+    throwIfAborted(input.signal);
     if (!personal || !isMissingControlRoute(error)) throw error;
-    const fallbackId = await legacyWorkspaceFor404(input.workspaceId);
+    const fallbackId = await legacyWorkspaceFor404(input.workspaceId, { signal: input.signal });
+    throwIfAborted(input.signal);
     if (fallbackId) return await start(fallbackId);
     throw new ControlApiError(404, "feature_unavailable", "Provider authorization is unavailable on this server.");
   }
@@ -3431,28 +3484,93 @@ export type TakoformV1DirectLoginPollResponse =
       readonly allowanceId?: string;
     };
 
-export async function connectionSetupCatalog(): Promise<{
+export interface ConnectionSetupCatalog {
   readonly recipes: readonly CredentialRecipe[];
   readonly oauthHelpers: readonly ConnectionOAuthSetup[];
   readonly takoformV1DirectLogin?: TakoformV1DirectLoginCatalog;
   readonly allowedProviders?: readonly string[];
-}> {
-  const body = await controlFetch<{
+}
+
+export interface ConnectionSetupCatalogOptions {
+  readonly force?: boolean;
+  readonly signal?: AbortSignal;
+  readonly reuseRecentSharedAuthProbe?: boolean;
+}
+
+const CONNECTION_SETUP_CATALOG_TTL_MS = 30_000;
+let connectionSetupCatalogCache:
+  | { readonly value: ConnectionSetupCatalog; readonly cachedAt: number }
+  | undefined;
+let connectionSetupCatalogInflight: Promise<ConnectionSetupCatalog> | undefined;
+let connectionSetupCatalogSeq = 0;
+
+export function connectionSetupCatalog(
+  options?: ConnectionSetupCatalogOptions,
+): Promise<ConnectionSetupCatalog>;
+export function connectionSetupCatalog(
+  source: unknown,
+  info?: ResourceFetcherInfoCompatibility,
+): Promise<ConnectionSetupCatalog>;
+export async function connectionSetupCatalog(
+  optionsOrSource?: ConnectionSetupCatalogOptions | unknown,
+  info?: ResourceFetcherInfoCompatibility,
+): Promise<ConnectionSetupCatalog> {
+  const opts: ConnectionSetupCatalogOptions =
+    isRecord(optionsOrSource) && !("refetching" in optionsOrSource)
+      ? (optionsOrSource as ConnectionSetupCatalogOptions)
+      : {};
+  const force =
+    opts.force === true || Boolean(info && isRecord(info) && info.refetching);
+  const signal = opts.signal;
+  throwIfAborted(signal);
+  if (
+    !force &&
+    connectionSetupCatalogCache &&
+    Date.now() - connectionSetupCatalogCache.cachedAt < CONNECTION_SETUP_CATALOG_TTL_MS
+  ) {
+    return connectionSetupCatalogCache.value;
+  }
+  if (!force && connectionSetupCatalogInflight) {
+    return await withAppReadSignal(connectionSetupCatalogInflight, signal);
+  }
+  const epoch = appOwnershipEpoch;
+  const transportEpoch = getControlSessionEpoch();
+  const requestSeq = ++connectionSetupCatalogSeq;
+  const request = controlFetch<{
     recipes?: readonly CredentialRecipe[];
     oauthHelpers?: readonly ConnectionOAuthSetup[];
     takoformV1DirectLogin?: TakoformV1DirectLoginCatalog;
     allowedProviders?: readonly string[];
-  }>(`${BASE}/credential-recipes`);
-  return {
-    recipes: body.recipes ?? [],
-    oauthHelpers: body.oauthHelpers ?? [],
-    ...(body.takoformV1DirectLogin
-      ? { takoformV1DirectLogin: body.takoformV1DirectLogin }
-      : {}),
-    ...(Array.isArray(body.allowedProviders)
-      ? { allowedProviders: body.allowedProviders }
-      : {}),
-  };
+  }>(`${BASE}/credential-recipes`, {
+    ...(!force && opts.reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
+  })
+    .then((body): ConnectionSetupCatalog => {
+      const catalog: ConnectionSetupCatalog = {
+        recipes: body.recipes ?? [],
+        oauthHelpers: body.oauthHelpers ?? [],
+        ...(body.takoformV1DirectLogin
+          ? { takoformV1DirectLogin: body.takoformV1DirectLogin }
+          : {}),
+        ...(Array.isArray(body.allowedProviders)
+          ? { allowedProviders: body.allowedProviders }
+          : {}),
+      };
+      if (
+        epoch === appOwnershipEpoch &&
+        transportEpoch === getControlSessionEpoch() &&
+        requestSeq === connectionSetupCatalogSeq
+      ) {
+        connectionSetupCatalogCache = { value: catalog, cachedAt: Date.now() };
+      }
+      return catalog;
+    })
+    .finally(() => {
+      if (connectionSetupCatalogInflight === request) {
+        connectionSetupCatalogInflight = undefined;
+      }
+    });
+  connectionSetupCatalogInflight = request;
+  return await withAppReadSignal(request, signal);
 }
 
 export async function startTakoformV1DirectLogin(input: {
@@ -3574,7 +3692,15 @@ export interface AccessibleApp {
   readonly incomplete?: CapsuleAppView["incomplete"];
 }
 let appOwnershipCache: Promise<boolean> | undefined;
+let appOwnershipResolved: boolean | undefined;
+let appOwnershipEpoch = 0;
 const ACCESSIBLE_APPS_CACHE_MS = 10_000;
+const INCOMING_TRANSFERS_CACHE_MS = 10_000;
+let incomingTransfersCache:
+  | { readonly value: readonly AppOwnershipTransfer[] | undefined; readonly cachedAt: number }
+  | undefined;
+let incomingTransfersInflight: Promise<readonly AppOwnershipTransfer[] | undefined> | undefined;
+let incomingTransfersSeq = 0;
 type AppsPageBody = { nextCursor?: string } & Record<string, unknown>;
 interface AppsReadCache {
   readonly pages: Map<string, Promise<AppsPageBody>>;
@@ -3653,9 +3779,17 @@ function readCachedAppsPage(cache: AppsReadCache, path: string): Promise<AppsPag
 
 /** Reset after signing out, changing accounts, or changing app access. */
 export function resetAppOwnershipCache(): void {
+  appOwnershipEpoch += 1;
   appOwnershipCache = undefined;
+  appOwnershipResolved = undefined;
   appsReadCaches.clear();
   legacyInstallWorkspace = undefined;
+  connectionSetupCatalogCache = undefined;
+  connectionSetupCatalogInflight = undefined;
+  connectionSetupCatalogSeq += 1;
+  incomingTransfersCache = undefined;
+  incomingTransfersInflight = undefined;
+  incomingTransfersSeq += 1;
 }
 
 /** Read one page of account summaries. Only a missing first-page route means legacy. */
@@ -3774,18 +3908,49 @@ async function withAppReadSignal<T>(request: Promise<T>, signal?: AbortSignal): 
   });
 }
 
+async function withAppReadScope<T>(
+  request: Promise<T>,
+  scope: Pick<RequestOpts, "signal" | "isCurrent">,
+): Promise<T> {
+  throwIfAborted(scope.signal);
+  throwIfReadRetired(scope);
+  try {
+    const result = await withAppReadSignal(request, scope.signal);
+    throwIfAborted(scope.signal);
+    throwIfReadRetired(scope);
+    return result;
+  } catch (error) {
+    throwIfAborted(scope.signal);
+    throwIfReadRetired(scope);
+    throw error;
+  }
+}
+
 export async function appOwnershipAvailable(
   signal?: AbortSignal,
   options: { readonly probeOnly?: boolean } = {},
 ): Promise<boolean> {
   throwIfAborted(signal);
+  if (appOwnershipResolved !== undefined) return appOwnershipResolved;
   if (!appOwnershipCache) {
+    const epoch = appOwnershipEpoch;
+    const transportEpoch = getControlSessionEpoch();
     // Home and Store use the first launcher page. Elsewhere the shell only
     // needs to know which routes exist, even for accounts with many apps.
     const firstPage = options.probeOnly && !appsReadCache("home").pages.has(`${BASE}/apps?projection=home`)
       ? listAccessibleAppsPage(undefined, undefined, "", { limit: 1 }, "home")
       : listHomeAppsPage();
-    const request = firstPage.then((page) => page !== undefined).catch((error: unknown) => {
+    const request = firstPage.then((page) => {
+      const available = page !== undefined;
+      if (
+        appOwnershipCache === request &&
+        epoch === appOwnershipEpoch &&
+        transportEpoch === getControlSessionEpoch()
+      ) {
+        appOwnershipResolved = available;
+      }
+      return available;
+    }).catch((error: unknown) => {
       if (appOwnershipCache === request) appOwnershipCache = undefined;
       throw error;
     });
@@ -3932,11 +4097,58 @@ export async function listAppOwnershipTransfers(
 }
 
 export async function listIncomingOwnershipTransfers(
-  owner: Pick<RequestOpts, "signal" | "isCurrent"> = {},
+  owner: Pick<RequestOpts, "signal" | "isCurrent" | "cache"> = {},
 ): Promise<readonly AppOwnershipTransfer[] | undefined> {
-  return await listOwnershipTransfers(`${BASE}/ownership-transfers?state=pending`, {
-    ...owner, reuseRecentSharedAuthProbe: true,
-  });
+  throwIfAborted(owner.signal);
+  throwIfReadRetired(owner);
+  const bypass = owner.cache === "no-store";
+  if (
+    !bypass &&
+    incomingTransfersCache &&
+    Date.now() - incomingTransfersCache.cachedAt < INCOMING_TRANSFERS_CACHE_MS
+  ) {
+    return incomingTransfersCache.value;
+  }
+  if (!bypass && incomingTransfersInflight) {
+    return await withAppReadScope(incomingTransfersInflight, owner);
+  }
+  const epoch = appOwnershipEpoch;
+  const transportEpoch = getControlSessionEpoch();
+  const requestSeq = ++incomingTransfersSeq;
+  const path = `${BASE}/ownership-transfers?state=pending`;
+  if (bypass) {
+    const transfers = await listOwnershipTransfers(path, owner);
+    if (
+      epoch === appOwnershipEpoch &&
+      transportEpoch === getControlSessionEpoch() &&
+      requestSeq === incomingTransfersSeq &&
+      !owner.signal?.aborted &&
+      (owner.isCurrent?.() ?? true)
+    ) {
+      incomingTransfersCache = { value: transfers, cachedAt: Date.now() };
+    }
+    return transfers;
+  }
+  const request = listOwnershipTransfers(path, {
+    reuseRecentSharedAuthProbe: true,
+  })
+    .then((transfers) => {
+      if (
+        epoch === appOwnershipEpoch &&
+        transportEpoch === getControlSessionEpoch() &&
+        requestSeq === incomingTransfersSeq
+      ) {
+        incomingTransfersCache = { value: transfers, cachedAt: Date.now() };
+      }
+      return transfers;
+    })
+    .finally(() => {
+      if (incomingTransfersInflight === request) {
+        incomingTransfersInflight = undefined;
+      }
+    });
+  incomingTransfersInflight = request;
+  return await withAppReadScope(request, owner);
 }
 
 export async function listPersonalUsagePage(workspaceId?: string, options: {
@@ -3944,12 +4156,17 @@ export async function listPersonalUsagePage(workspaceId?: string, options: {
   readonly limit?: number;
   readonly order?: "created_desc";
   readonly signal?: AbortSignal;
+  readonly reuseRecentSharedAuthProbe?: boolean;
 } = {}): Promise<UsageEventsPage> {
   // Kept as a positional compatibility argument for existing views only.
   void workspaceId;
   const body = await controlFetch<UsageEventsPage>(
     `${BASE}/usage${query({ cursor: options.cursor, limit: options.limit, order: options.order })}`,
-    { signal: options.signal, identifyReadTransportFailure: !!options.cursor },
+    {
+      signal: options.signal,
+      identifyReadTransportFailure: !!options.cursor,
+      ...(options.reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
+    },
   );
   return {
     usageEvents: body.usageEvents ?? [],
@@ -3994,3 +4211,5 @@ export async function getAppConnectionChoices(capsuleId: string): Promise<readon
 }
 
 export const getAppConnectionLabels = getAppConnectionChoices;
+
+registerControlSessionReset(resetAppOwnershipCache);

@@ -1,13 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { en } from "../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../dashboard/src/i18n/ja.ts";
-import { ControlApiError } from "../../../../dashboard/src/lib/control-api.ts";
+import {
+  ControlApiError,
+  ControlReadTransportError,
+} from "../../../../dashboard/src/lib/control-api.ts";
 import {
   CommercialBillingLoadError,
   CommercialBillingRequestError,
 } from "../../../../dashboard/src/lib/commercial-billing.ts";
 import { SharedAuthSessionPreflightError } from "../../../../dashboard/src/lib/shared-auth-session-preflight.ts";
-import { friendlyError } from "../../../../dashboard/src/lib/error-copy.ts";
+import {
+  fetchFailedMessage,
+  friendlyError,
+} from "../../../../dashboard/src/lib/error-copy.ts";
 import { runFailureHint } from "../../../../dashboard/src/lib/run-errors.ts";
 
 test("both stale state guards explain that another change was applied first", () => {
@@ -308,6 +314,76 @@ describe("friendlyError for commercial billing and shared-auth preflight errors"
     });
     expect(friendlyError(preflightErr, enT)).toEqual({
       message: en["error.generic"],
+    });
+  });
+});
+
+describe("friendlyError for cross-browser network errors and ControlReadTransportError", () => {
+  const jaT = (key: keyof typeof ja) => ja[key];
+  const enT = (key: keyof typeof en) => en[key];
+
+  test("Safari, Firefox, Chrome, WebKit, and Node/Bun fetch TypeErrors localize cleanly without leaking raw English", () => {
+    const errors = [
+      new TypeError("Load failed"),
+      new TypeError("Load failed."),
+      new TypeError("NetworkError when attempting to fetch resource."),
+      new TypeError("Failed to fetch"),
+      new TypeError("The Internet connection appears to be offline."),
+      new TypeError("fetch failed"),
+      new TypeError("Network request failed"),
+    ];
+    for (const err of errors) {
+      expect(friendlyError(err, jaT)).toEqual({ message: ja["error.generic"] });
+      expect(friendlyError(err, enT)).toEqual({ message: en["error.generic"] });
+      expect(fetchFailedMessage(err, jaT)).toBe(ja["common.fetchFailedGeneric"]);
+      expect(fetchFailedMessage(err, enT)).toBe(en["common.fetchFailedGeneric"]);
+    }
+  });
+
+  test("DOMException TimeoutError and AbortError localize to generic copy", () => {
+    for (const err of [
+      new DOMException("The operation timed out.", "TimeoutError"),
+      new DOMException("The operation was aborted.", "AbortError"),
+    ]) {
+      expect(friendlyError(err, jaT)).toEqual({ message: ja["error.generic"] });
+      expect(friendlyError(err, enT)).toEqual({ message: en["error.generic"] });
+    }
+  });
+
+  test("ControlReadTransportError localizes via name detection and actual class without leaking English", () => {
+    const namedTransportError = Object.assign(
+      new Error("Control read could not reach the server."),
+      { name: "ControlReadTransportError" },
+    );
+    expect(friendlyError(namedTransportError, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+    expect(friendlyError(namedTransportError, enT)).toEqual({
+      message: en["error.generic"],
+    });
+
+    const classTransportError = new ControlReadTransportError(
+      "Control read could not reach the server.",
+    );
+    expect(friendlyError(classTransportError, jaT)).toEqual({
+      message: ja["error.generic"],
+    });
+    expect(friendlyError(classTransportError, enT)).toEqual({
+      message: en["error.generic"],
+    });
+  });
+
+  test("structured 4xx validation messages continue to pass through alongside mapped errors", () => {
+    const actionable = new ControlApiError(
+      400,
+      "invalid_input",
+      "Subdomain is already taken.",
+    );
+    expect(friendlyError(actionable, jaT)).toEqual({
+      message: "Subdomain is already taken.",
+    });
+    expect(friendlyError(actionable, enT)).toEqual({
+      message: "Subdomain is already taken.",
     });
   });
 });

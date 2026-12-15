@@ -88,6 +88,8 @@ export function createServiceNames(
     for (const id of ids) if (id) wanted.add(id);
     if (wanted.size !== size) publish();
     if (loading() || phase() === "done" || (retryable() && !retry) || !missing()) return;
+    const previousPhase = phase();
+    let settled = false;
     setPhase(retry ? "retrying" : "loading");
     try {
       while (current() && missing()) {
@@ -102,6 +104,7 @@ export function createServiceNames(
             : [];
           if (!current()) return;
           for (const { id, name, displayName } of legacy) indexed.set(id, { id, name, displayName });
+          settled = true;
           batch(() => { publish(); setPhase("done"); });
           return;
         }
@@ -110,19 +113,29 @@ export function createServiceNames(
         cursor = page.nextCursor;
         publish();
         if (!cursor || cursors.has(cursor) || cursors.size + 1 >= MAX_NAME_PAGES) {
+          settled = true;
           setPhase("done");
           return;
         }
         cursors.add(cursor);
       }
-      if (current()) setPhase("idle");
+      if (current()) {
+        settled = true;
+        setPhase("idle");
+      }
     } catch (error) {
       if (!current()) return;
       if (scope.temporary(error)) {
         // Leave known rows visible. Retry resumes the same unread cursor.
+        settled = true;
         setPhase("failed");
       } else {
+        settled = true;
         batch(() => { clear(); setPhase("done"); });
+      }
+    } finally {
+      if (!settled && generation === readGeneration) {
+        setPhase(previousPhase === "failed" ? "failed" : "idle");
       }
     }
   }

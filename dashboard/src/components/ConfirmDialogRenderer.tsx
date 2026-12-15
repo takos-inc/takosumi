@@ -81,7 +81,7 @@ export function ConfirmDialogRenderer() {
           if (e.target === e.currentTarget) handleCancel();
         }}
       >
-        <div class="tg-confirm-card" ref={cardRef}>
+        <div class="tg-confirm-card" tabindex="-1" ref={cardRef}>
           <div
             class="tg-confirm-icon"
             classList={{ danger: Boolean(state().danger) }}

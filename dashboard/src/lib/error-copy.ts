@@ -80,6 +80,18 @@ function extract(err: unknown, depth = 0): RawError {
       httpStatusFallback: err.isHttpStatusFallback === true,
     };
   }
+  if (
+    typeof DOMException !== "undefined" &&
+    err instanceof DOMException &&
+    (err.name === "AbortError" || err.name === "TimeoutError")
+  ) {
+    return {
+      status: 0,
+      message: normalize(err.message),
+      httpStatusFallback: true,
+      opaque: true,
+    };
+  }
   if (err instanceof Error) {
     const withMeta = err as Error & {
       readonly status?: unknown;
@@ -132,6 +144,18 @@ function extract(err: unknown, depth = 0): RawError {
         opaque: true,
       };
     }
+    if (
+      err.name === "ControlReadTransportError" ||
+      err.name === "AbortError" ||
+      err.name === "TimeoutError"
+    ) {
+      return {
+        status: 0,
+        message: normalize(err.message),
+        httpStatusFallback: true,
+        opaque: true,
+      };
+    }
     const message = normalize(err.message);
     return {
       status,
@@ -150,10 +174,25 @@ function isBareHttpStatusLine(message: string): boolean {
   return /^[1-5]\d{2}\s+[A-Za-z][A-Za-z ]*$/u.test(message);
 }
 
+/** Cross-browser fetch/network TypeError phrases (Chrome, Safari/WebKit, Firefox, Node/Bun). */
+function isBrowserNetworkErrorMessage(message: string): boolean {
+  return (
+    /^failed to fetch\.?$/iu.test(message) ||
+    /^load failed\.?$/iu.test(message) ||
+    /^networkerror when attempting to fetch resource\.?$/iu.test(message) ||
+    /^the internet connection appears to be offline\.?$/iu.test(message) ||
+    /^fetch failed\.?$/iu.test(message) ||
+    /^network request failed\.?$/iu.test(message)
+  );
+}
+
 /** Generic API bucket phrases that explain nothing to a user on their own. */
 function isGenericBucketPhrase(message: string): boolean {
-  return /^(?:internal(?: server)? error|invalid request|bad request|bad gateway|service unavailable|gateway timeout|request timed out|request failed|failed to fetch|network error|unknown error|not found|session expired|unauthorized|forbidden)\.?$/iu.test(
-    message,
+  return (
+    isBrowserNetworkErrorMessage(message) ||
+    /^(?:internal(?: server)? error|invalid request|bad request|bad gateway|service unavailable|gateway timeout|request timed out|request failed|network error|unknown error|not found|session expired|unauthorized|forbidden)\.?$/iu.test(
+      message,
+    )
   );
 }
 

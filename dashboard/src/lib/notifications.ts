@@ -15,6 +15,10 @@ import {
   type ActivityEvent,
   listActivity,
 } from "./control-api.ts";
+import {
+  registerControlSessionReset,
+  registerNotificationSubjectConsumer,
+} from "./control-session-bridge.ts";
 import { clearDashboardBootstrapCache, fetchDashboardBootstrap } from "./dashboard-bootstrap.ts";
 
 /** Max events fetched per Workspace and rendered in the merged feed. */
@@ -238,13 +242,20 @@ export function attentionEvents(
 /** Throttle repeated reads while opening the menu and visiting notifications. */
 const NOTIF_FEED_TTL_MS = 30_000;
 
+interface InflightFeedRequest {
+  readonly request: Promise<readonly FeedEntry[]>;
+  readonly forced: boolean;
+}
+
 const [sharedFeed, setSharedFeed] = createSignal<
   readonly FeedEntry[] | undefined
 >(undefined);
 let sharedFeedFetchedAt = 0;
 let sharedFeedScope = "";
 let requestedSharedFeedScope = "";
-const sharedFeedInflight = new Map<string, Promise<readonly FeedEntry[]>>();
+let nextFeedSeq = 0;
+const sharedFeedLatestSeq = new Map<string, number>();
+const sharedFeedInflight = new Map<string, InflightFeedRequest>();
 
 interface WorkspaceFeedSnapshot {
   readonly workspaceId: string;
@@ -255,7 +266,8 @@ interface WorkspaceFeedSnapshot {
 const [workspaceFeedSnapshot, setWorkspaceFeedSnapshot] = createSignal<
   WorkspaceFeedSnapshot | undefined
 >(undefined);
-const workspaceFeedInflight = new Map<string, Promise<readonly FeedEntry[]>>();
+const workspaceFeedLatestSeq = new Map<string, number>();
+const workspaceFeedInflight = new Map<string, InflightFeedRequest>();
 let requestedWorkspaceId = "";
 let notificationEpoch = 0;
 
@@ -297,9 +309,11 @@ export function clearNotificationFeeds(): void {
   sharedFeedFetchedAt = 0;
   sharedFeedScope = "";
   requestedSharedFeedScope = "";
+  sharedFeedLatestSeq.clear();
   sharedFeedInflight.clear();
   setWorkspaceFeedSnapshot(undefined);
   requestedWorkspaceId = "";
+  workspaceFeedLatestSeq.clear();
   workspaceFeedInflight.clear();
   notifyAcknowledged();
 }
@@ -453,9 +467,17 @@ export function acknowledgeNotifications(
   }
   notifyAcknowledged();
   if (currentNotificationSubject && typeof fetch === "function") {
+    const epoch = notificationEpoch;
+    const subject = currentNotificationSubject;
     void acknowledgeNotificationsOnServer(iso)
       .then((saved) => {
-        if (saved?.acknowledgedAt) syncServerNotificationAcknowledgedAt(saved.acknowledgedAt);
+        if (
+          saved?.acknowledgedAt &&
+          notificationEpoch === epoch &&
+          currentNotificationSubject === subject
+        ) {
+          syncServerNotificationAcknowledgedAt(saved.acknowledgedAt);
+        }
       })
       .catch(() => undefined);
   }
@@ -478,6 +500,7 @@ export async function refreshNotificationFeed(
   } = {},
 ): Promise<readonly FeedEntry[]> {
   const scope = options.selectedWorkspaceId?.trim() ?? "";
+  requestedSharedFeedScope = scope;
   // Cache invalidation must not subscribe a caller and restart a read during
   // session teardown.
   const current = untrack(sharedFeed);
@@ -489,20 +512,29 @@ export async function refreshNotificationFeed(
   ) {
     return current;
   }
-  requestedSharedFeedScope = scope;
   const currentInflight = sharedFeedInflight.get(scope);
-  if (currentInflight) return currentInflight;
+  if (currentInflight && (!options.force || currentInflight.forced)) {
+    return currentInflight.request;
+  }
   const epoch = notificationEpoch;
+  const seq = ++nextFeedSeq;
+  const forced = options.force === true;
+  sharedFeedLatestSeq.set(scope, seq);
   const request = (async () => {
     const bootstrap = await fetchDashboardBootstrap({
       includeNotifications: true,
       selectedWorkspaceId: scope || undefined,
+      force: options.force,
     });
     if (!Array.isArray(bootstrap?.notifications)) {
       throw new Error("Dashboard notification projection is unavailable");
     }
     const entries = bootstrap.notifications.slice(0, NOTIF_FEED_LIMIT);
-    if (notificationEpoch === epoch && requestedSharedFeedScope === scope) {
+    if (
+      notificationEpoch === epoch &&
+      requestedSharedFeedScope === scope &&
+      sharedFeedLatestSeq.get(scope) === seq
+    ) {
       sharedFeedFetchedAt = Date.now();
       sharedFeedScope = scope;
       setSharedFeed(entries);
@@ -518,11 +550,11 @@ export async function refreshNotificationFeed(
     }
     return entries;
   })().finally(() => {
-    if (sharedFeedInflight.get(scope) === request) {
+    if (sharedFeedInflight.get(scope)?.request === request) {
       sharedFeedInflight.delete(scope);
     }
   });
-  sharedFeedInflight.set(scope, request);
+  sharedFeedInflight.set(scope, { request, forced });
   return request;
 }
 
@@ -552,8 +584,13 @@ export async function refreshWorkspaceNotificationFeed(
   }
 
   const currentInflight = workspaceFeedInflight.get(normalizedWorkspaceId);
-  if (currentInflight) return currentInflight;
+  if (currentInflight && (!options.force || currentInflight.forced)) {
+    return currentInflight.request;
+  }
   const epoch = notificationEpoch;
+  const seq = ++nextFeedSeq;
+  const forced = options.force === true;
+  workspaceFeedLatestSeq.set(normalizedWorkspaceId, seq);
 
   const request = listActivity(normalizedWorkspaceId, NOTIF_PER_WORKSPACE_LIMIT)
     .then((events): readonly FeedEntry[] =>
@@ -565,7 +602,11 @@ export async function refreshWorkspaceNotificationFeed(
       })),
     )
     .then((entries) => {
-      if (notificationEpoch === epoch && requestedWorkspaceId === normalizedWorkspaceId) {
+      if (
+        notificationEpoch === epoch &&
+        requestedWorkspaceId === normalizedWorkspaceId &&
+        workspaceFeedLatestSeq.get(normalizedWorkspaceId) === seq
+      ) {
         setWorkspaceFeedSnapshot({
           workspaceId: normalizedWorkspaceId,
           entries,
@@ -575,10 +616,13 @@ export async function refreshWorkspaceNotificationFeed(
       return entries;
     })
     .finally(() => {
-      if (workspaceFeedInflight.get(normalizedWorkspaceId) === request) {
+      if (workspaceFeedInflight.get(normalizedWorkspaceId)?.request === request) {
         workspaceFeedInflight.delete(normalizedWorkspaceId);
       }
     });
-  workspaceFeedInflight.set(normalizedWorkspaceId, request);
+  workspaceFeedInflight.set(normalizedWorkspaceId, { request, forced });
   return request;
 }
+
+registerControlSessionReset(clearNotificationFeeds);
+registerNotificationSubjectConsumer(setNotificationSubject);

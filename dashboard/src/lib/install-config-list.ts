@@ -4,6 +4,7 @@ import {
   type InstallConfig,
   type InstallConfigView,
 } from "./control-api.ts";
+import { registerControlSessionReset } from "./control-session-bridge.ts";
 
 export { STORE_VIEW };
 
@@ -16,7 +17,9 @@ type CacheEntry = {
 
 const cache = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<readonly InstallConfig[]>>();
+const latestRequestSeq = new Map<string, number>();
 let cacheGeneration = 0;
+let nextRequestSeq = 0;
 
 function cacheKey(
   workspaceId: string | undefined,
@@ -37,6 +40,7 @@ export function clearInstallConfigListCache(workspaceId?: string): void {
   if (!workspaceId) {
     cache.clear();
     inflight.clear();
+    latestRequestSeq.clear();
     return;
   }
   for (const key of [...cache.keys()]) {
@@ -44,6 +48,9 @@ export function clearInstallConfigListCache(workspaceId?: string): void {
   }
   for (const key of [...inflight.keys()]) {
     if (key.startsWith(`${workspaceId}:`)) inflight.delete(key);
+  }
+  for (const key of [...latestRequestSeq.keys()]) {
+    if (key.startsWith(`${workspaceId}:`)) latestRequestSeq.delete(key);
   }
 }
 
@@ -72,9 +79,11 @@ export async function listInstallConfigsCached(
   if (!options.force && currentInflight) return currentInflight;
 
   const generation = cacheGeneration;
+  const seq = ++nextRequestSeq;
+  latestRequestSeq.set(key, seq);
   const request = listInstallConfigs(workspaceId, { view: options.view })
     .then((installConfigs) => {
-      if (generation === cacheGeneration) {
+      if (generation === cacheGeneration && latestRequestSeq.get(key) === seq) {
         cache.set(key, { installConfigs, cachedAt: Date.now() });
       }
       return installConfigs;
@@ -85,3 +94,5 @@ export async function listInstallConfigsCached(
   inflight.set(key, request);
   return request;
 }
+
+registerControlSessionReset(() => clearInstallConfigListCache());

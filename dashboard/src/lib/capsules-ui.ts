@@ -477,6 +477,9 @@ function parseConfigVariableValue(
   const raw = row.value.trim();
   if (row.type === "boolean") return { value: raw === "true" };
   if (row.type === "number") {
+    if (!raw) {
+      return { error: t("app.config.errorNumber", { name: row.name }) };
+    }
     const value = Number(raw);
     if (!Number.isFinite(value)) {
       return { error: t("app.config.errorNumber", { name: row.name }) };

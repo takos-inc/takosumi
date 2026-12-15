@@ -20,10 +20,7 @@
  * server-side revocation within a reasonable window.
  */
 import {
-  clearWorkspaceListCache,
-  primeWorkspaceListCache,
-} from "../../../lib/workspace-list.ts";
-import {
+  clearDashboardBootstrapCache,
   fetchDashboardBootstrap,
   fetchDashboardWorkspaceBootstrap,
   fetchInitialSharedDashboardBootstrap,
@@ -37,14 +34,16 @@ import {
   isSharedAuthSessionExplicitlyAbsent,
 } from "../../../lib/runtime-capabilities.ts";
 import { SESSION_ME } from "./paths.ts";
-import { beginControlSessionVerification, clearControlSessionProjections, type Workspace } from "../../../lib/control-api.ts";
+import type { Workspace } from "../../../lib/control-api.ts";
 import {
-  clearNotificationFeeds,
-  setNotificationSubject,
-} from "../../../lib/notifications.ts";
-import { clearCapsuleListCache } from "../../../lib/capsule-list.ts";
+  beginControlSessionVerification,
+  clearControlSessionProjections,
+} from "../../../lib/control-transport.ts";
+import {
+  primeWorkspaceListCacheFromSession,
+  setNotificationSubjectFromSession,
+} from "../../../lib/control-session-bridge.ts";
 import { cancelConfirmDialog } from "../../../lib/confirm-dialog.ts";
-import { clearInstallConfigListCache } from "../../../lib/install-config-list.ts";
 import {
   clearSharedAuthSessionPreflight,
   isKnownSharedAuthRoutePresent,
@@ -194,11 +193,8 @@ interface SessionProbeResult {
 
 function clearSessionProjections(): void {
   cancelConfirmDialog();
+  clearDashboardBootstrapCache();
   clearControlSessionProjections();
-  clearNotificationFeeds();
-  clearWorkspaceListCache();
-  clearCapsuleListCache();
-  clearInstallConfigListCache();
 }
 
 async function fetchSessionMe(
@@ -445,10 +441,10 @@ function startSessionRefresh(
       cachedError = null;
       cachedAt = Date.now();
       initialized = true;
-      setNotificationSubject(s?.subject);
+      setNotificationSubjectFromSession(s?.subject);
       // Prime only the new authenticated identity's projection, after clearing
       // the previous identity. Preserve the legacy combined bootstrap sharing.
-      if (s && workspaces) primeWorkspaceListCache(workspaces);
+      if (s && workspaces) primeWorkspaceListCacheFromSession(workspaces);
       notify(s);
       notifyState(
         s ? { kind: "authenticated", session: s } : { kind: "unauthenticated", preserveReturn },

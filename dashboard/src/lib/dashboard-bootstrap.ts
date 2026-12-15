@@ -3,6 +3,7 @@ import {
   TAKOSUMI_SHARED_DASHBOARD_SESSION_PATH,
   TAKOSUMI_SHARED_DASHBOARD_SESSION_PROOF_HEADER,
 } from "takosumi-contract";
+import { registerControlSessionReset } from "./control-session-bridge.ts";
 import {
   canReuseRecentSharedAuthProbe,
   invalidateRecentSharedAuthProbe,
@@ -146,6 +147,7 @@ export function fetchDashboardBootstrap(options: {
   readonly selectedWorkspaceId?: string;
   readonly initialHealthTicket?: InitialSharedAuthHealthTicket;
   readonly freshSignal?: AbortSignal;
+  readonly force?: boolean;
 }): Promise<DashboardBootstrapResponse | undefined>;
 export function fetchDashboardBootstrap(
   options: {
@@ -154,6 +156,7 @@ export function fetchDashboardBootstrap(
     readonly selectedWorkspaceId?: string;
     readonly initialHealthTicket?: InitialSharedAuthHealthTicket;
     readonly freshSignal?: AbortSignal;
+    readonly force?: boolean;
   } = {},
 ): Promise<DashboardBootstrapResponse | undefined> {
   const path =
@@ -163,12 +166,12 @@ export function fetchDashboardBootstrap(
           options.includeNotifications === true,
         )
       : dashboardSessionBootstrapPath(options);
-  const { freshSignal } = options;
-  const current = freshSignal ? undefined : inflight.get(path);
+  const { freshSignal, force } = options;
+  const current = freshSignal || force ? undefined : inflight.get(path);
   if (current) return current;
   if (typeof fetch === "undefined") return Promise.resolve(undefined);
 
-  const reusedProbe = !options.initialHealthTicket &&
+  const reusedProbe = !force && !options.initialHealthTicket &&
     options.includeWorkspaces !== true && canReuseRecentSharedAuthProbe();
   const guarded = reusedProbe || (freshSignal !== undefined && isKnownSharedAuthRoutePresent());
   let preflight: Promise<void> | undefined;
@@ -188,7 +191,7 @@ export function fetchDashboardBootstrap(
         ...(guarded ? { [SHARED_AUTH_READ_HEADER]: "1" } : {}),
       },
       credentials: "include",
-      ...(reusedProbe || freshSignal ? { cache: "no-store" } : {}),
+      ...(reusedProbe || freshSignal || force ? { cache: "no-store" } : {}),
       ...(freshSignal ? { signal: freshSignal, redirect: "error" } : {}),
     });
   };
@@ -313,12 +316,14 @@ export function fetchDashboardWorkspaceBootstrap(options: {
   readonly selectedWorkspaceId?: string;
   readonly includeNotifications?: boolean;
   readonly initialHealthTicket?: InitialSharedAuthHealthTicket;
+  readonly force?: boolean;
 }): Promise<DashboardBootstrapResponse | undefined>;
 export function fetchDashboardWorkspaceBootstrap(
   options: {
     readonly selectedWorkspaceId?: string;
     readonly includeNotifications?: boolean;
     readonly initialHealthTicket?: InitialSharedAuthHealthTicket;
+    readonly force?: boolean;
   } = {},
 ): Promise<DashboardBootstrapResponse | undefined> {
   return fetchDashboardBootstrap({
@@ -326,5 +331,8 @@ export function fetchDashboardWorkspaceBootstrap(
     includeNotifications: options.includeNotifications,
     selectedWorkspaceId: options.selectedWorkspaceId,
     initialHealthTicket: options.initialHealthTicket,
+    force: options.force,
   });
 }
+
+registerControlSessionReset(clearDashboardBootstrapCache);

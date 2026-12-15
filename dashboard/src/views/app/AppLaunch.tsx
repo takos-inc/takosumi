@@ -66,7 +66,7 @@ function AppLaunch(props: Props) {
     requestController?.abort();
   });
 
-  const resolve = async () => {
+  const resolve = async (initial = false) => {
     if (retrying()) return;
     const { pathname, search, hash, request } = props;
     const routeIsCurrent = () => matchesAppPagePath(pathname, capsuleId) &&
@@ -92,6 +92,7 @@ function AppLaunch(props: Props) {
         cache: "no-store",
         signal: controller.signal,
         isCurrent,
+        ...(initial ? { reuseRecentSharedAuthProbe: true } : {}),
       });
       if (!isCurrent()) return;
       if (app.capsuleId !== capsuleId || !app.workspaceId || app.status === "destroyed") {
@@ -116,7 +117,7 @@ function AppLaunch(props: Props) {
     }
   };
 
-  onMount(() => { void resolve(); });
+  onMount(() => { void resolve(true); });
 
   return (
     <section class="route-loading" data-testid="app-launch" data-launch-state={state()} aria-labelledby="app-launch-title">

@@ -4,7 +4,11 @@ import {
   ProviderOAuthPopupError,
   providerOAuthPopupErrorKey,
 } from "../../../../dashboard/src/lib/connection-oauth-popup.ts";
-import { resetAppOwnershipCache } from "../../../../dashboard/src/lib/control-api.ts";
+import {
+  ControlApiError,
+  ControlReadTransportError,
+  resetAppOwnershipCache,
+} from "../../../../dashboard/src/lib/control-api.ts";
 import { en } from "../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../dashboard/src/i18n/ja.ts";
 
@@ -485,6 +489,282 @@ test("[P0-11] OAuth flow supports blocked popups (null window) and server-poll c
     });
     expect(capturedAuthUrl).toBe("https://provider.example.test/mobile-auth");
     expect(result.id).toBe(created.id);
+  } finally {
+    resetAppOwnershipCache();
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realTimeout;
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (channelDescriptor) Object.defineProperty(globalThis, "BroadcastChannel", channelDescriptor);
+    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
+  }
+});
+
+test("OAuth popup polling survives transient network, transport, and 503 errors before resolving", async () => {
+  const realFetch = globalThis.fetch;
+  const realTimeout = globalThis.setTimeout;
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const channelDescriptor = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+  class SilentChannel {
+    set onmessage(_listener: (event: { data: unknown }) => void) {}
+    close() {}
+  }
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://dashboard.example.test" } } });
+  Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: SilentChannel });
+  globalThis.setTimeout = ((callback: TimerHandler, _milliseconds?: number, ...args: unknown[]) => realTimeout(callback, 0, ...args)) as typeof setTimeout;
+  try {
+    resetAppOwnershipCache();
+    let reads = 0;
+    const created = {
+      id: "conn_transient_recovery_1",
+      scope: "personal",
+      status: "verified",
+      credentialRecipe: { id: "recipe", authMode: "oauth" },
+      createdAt: new Date().toISOString(),
+    };
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
+      if (path === "/api/v1/connections") {
+        reads += 1;
+        if (reads === 1) return Response.json({ connections: [] });
+        if (reads === 2) throw new TypeError("Load failed");
+        if (reads === 3) {
+          return Response.json(
+            { error: { code: "service_unavailable", message: "Service Unavailable" } },
+            { status: 503 },
+          );
+        }
+        if (reads === 4) {
+          throw new ControlReadTransportError("Control read could not reach the server.");
+        }
+        return Response.json({ connections: [created] });
+      }
+      if (path.endsWith("/oauth/helper/start")) {
+        return Response.json({ authorizationUrl: "https://provider.example.test/auth", state: "flow_transient" });
+      }
+      throw new Error(`unexpected ${path}`);
+    }) as typeof fetch;
+
+    const result = await connectProviderWithPopup({
+      helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
+      signal: new AbortController().signal,
+      popup: null,
+    });
+    expect(result.id).toBe(created.id);
+    expect(reads).toBe(5);
+  } finally {
+    resetAppOwnershipCache();
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realTimeout;
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (channelDescriptor) Object.defineProperty(globalThis, "BroadcastChannel", channelDescriptor);
+    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
+  }
+});
+
+test("OAuth popup polling immediately rejects on 401 and 403 instead of hanging until timeout", async () => {
+  const realFetch = globalThis.fetch;
+  const realTimeout = globalThis.setTimeout;
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const channelDescriptor = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+  let channelClosed = false;
+  class SilentChannel {
+    set onmessage(_listener: (event: { data: unknown }) => void) {}
+    close() { channelClosed = true; }
+  }
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://dashboard.example.test" } } });
+  Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: SilentChannel });
+  globalThis.setTimeout = ((callback: TimerHandler, _milliseconds?: number, ...args: unknown[]) => realTimeout(callback, 0, ...args)) as typeof setTimeout;
+  try {
+    for (const status of [401, 403] as const) {
+      resetAppOwnershipCache();
+      channelClosed = false;
+      let reads = 0;
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
+        if (path === "/api/v1/connections") {
+          reads += 1;
+          if (reads === 1) return Response.json({ connections: [] });
+          return Response.json(
+            { error: { code: status === 401 ? "unauthorized" : "forbidden", message: "revoked" } },
+            { status },
+          );
+        }
+        if (path.endsWith("/oauth/helper/start")) {
+          return Response.json({ authorizationUrl: "https://provider.example.test/auth", state: `flow_${status}` });
+        }
+        throw new Error(`unexpected ${path}`);
+      }) as typeof fetch;
+
+      const caught = await connectProviderWithPopup({
+        helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
+        signal: new AbortController().signal,
+        popup: null,
+      }).catch((error: unknown) => error);
+      expect(caught).toBeInstanceOf(ControlApiError);
+      expect((caught as ControlApiError).status).toBe(status);
+      // 1 initial snapshot + 1 failing poll tick (no retry loop).
+      expect(reads).toBe(2);
+      expect(channelClosed).toBe(true);
+    }
+  } finally {
+    resetAppOwnershipCache();
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realTimeout;
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (channelDescriptor) Object.defineProperty(globalThis, "BroadcastChannel", channelDescriptor);
+    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
+  }
+});
+
+test("OAuth popup falls back to the 10-minute window when expiresAt is malformed", async () => {
+  const realFetch = globalThis.fetch;
+  const realTimeout = globalThis.setTimeout;
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const channelDescriptor = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+  class SilentChannel {
+    set onmessage(_listener: (event: { data: unknown }) => void) {}
+    close() {}
+  }
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://dashboard.example.test" } } });
+  Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: SilentChannel });
+  globalThis.setTimeout = ((callback: TimerHandler, _milliseconds?: number, ...args: unknown[]) => realTimeout(callback, 0, ...args)) as typeof setTimeout;
+  try {
+    resetAppOwnershipCache();
+    let reads = 0;
+    const created = {
+      id: "conn_malformed_expiry_1",
+      scope: "personal",
+      status: "verified",
+      credentialRecipe: { id: "recipe", authMode: "oauth" },
+      createdAt: new Date().toISOString(),
+    };
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
+      if (path === "/api/v1/connections") {
+        reads += 1;
+        return Response.json({ connections: reads >= 2 ? [created] : [] });
+      }
+      if (path.endsWith("/oauth/helper/start")) {
+        return Response.json({
+          authorizationUrl: "https://provider.example.test/auth",
+          state: "flow_bad_expiry",
+          expiresAt: "not-a-date",
+        });
+      }
+      throw new Error(`unexpected ${path}`);
+    }) as typeof fetch;
+
+    const result = await connectProviderWithPopup({
+      helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
+      signal: new AbortController().signal,
+      popup: null,
+    });
+    expect(result.id).toBe(created.id);
+    expect(reads).toBe(2);
+  } finally {
+    resetAppOwnershipCache();
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realTimeout;
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (channelDescriptor) Object.defineProperty(globalThis, "BroadcastChannel", channelDescriptor);
+    else Reflect.deleteProperty(globalThis, "BroadcastChannel");
+  }
+});
+
+test("OAuth popup propagates input.signal to personal listProviderConnections and startConnectionOAuth", async () => {
+  const realFetch = globalThis.fetch;
+  const realTimeout = globalThis.setTimeout;
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const channelDescriptor = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+  class SilentChannel {
+    set onmessage(_listener: (event: { data: unknown }) => void) {}
+    close() {}
+  }
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://dashboard.example.test" } } });
+  Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: SilentChannel });
+  globalThis.setTimeout = ((callback: TimerHandler, _milliseconds?: number, ...args: unknown[]) => realTimeout(callback, 0, ...args)) as typeof setTimeout;
+  try {
+    // 1. Signal propagates to initial snapshot, startConnectionOAuth, and polling reads;
+    //    aborting during the polling read cancels the in-flight request immediately.
+    resetAppOwnershipCache();
+    const pollController = new AbortController();
+    const observedSignals: { readonly path: string; readonly signal: AbortSignal | null | undefined }[] = [];
+    let connectionReads = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      observedSignals.push({ path, signal: init?.signal });
+      if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
+      if (path === "/api/v1/connections") {
+        connectionReads += 1;
+        if (connectionReads === 1) return Response.json({ connections: [] });
+        return await new Promise<Response>((_resolve, reject) => {
+          const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+          if (init?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          init?.signal?.addEventListener("abort", onAbort, { once: true });
+          pollController.abort(new DOMException("User cancelled", "AbortError"));
+        });
+      }
+      if (path.endsWith("/oauth/helper/start")) {
+        return Response.json({ authorizationUrl: "https://provider.example.test/auth", state: "flow_abort_poll" });
+      }
+      throw new Error(`unexpected ${path}`);
+    }) as typeof fetch;
+
+    const pollAborted = await connectProviderWithPopup({
+      helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
+      signal: pollController.signal,
+      popup: null,
+    }).catch((error: unknown) => error);
+    expect(pollAborted).toBeInstanceOf(DOMException);
+    expect((pollAborted as DOMException).name).toBe("AbortError");
+    const connectionSignals = observedSignals.filter((entry) => entry.path === "/api/v1/connections");
+    expect(connectionSignals).toHaveLength(2);
+    expect(connectionSignals[0]!.signal).toBe(pollController.signal);
+    expect(connectionSignals[1]!.signal).toBe(pollController.signal);
+    const startCall = observedSignals.find((entry) => entry.path.endsWith("/oauth/helper/start"));
+    expect(startCall?.signal).toBe(pollController.signal);
+
+    // 2. Aborting during startConnectionOAuth cancels the POST immediately.
+    resetAppOwnershipCache();
+    const startController = new AbortController();
+    let startSignalSeen: AbortSignal | null | undefined;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/v1/apps?projection=home") return Response.json({ projection: "home", apps: [] });
+      if (path === "/api/v1/connections") return Response.json({ connections: [] });
+      if (path.endsWith("/oauth/helper/start")) {
+        startSignalSeen = init?.signal;
+        return await new Promise<Response>((_resolve, reject) => {
+          const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+          if (init?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          init?.signal?.addEventListener("abort", onAbort, { once: true });
+          startController.abort(new DOMException("Cancelled before popup", "AbortError"));
+        });
+      }
+      throw new Error(`unexpected ${path}`);
+    }) as typeof fetch;
+
+    const startAborted = await connectProviderWithPopup({
+      helper: { id: "helper", providerSource: "p", credentialRecipe: { id: "recipe", authMode: "oauth" } },
+      signal: startController.signal,
+      popup: null,
+    }).catch((error: unknown) => error);
+    expect(startSignalSeen).toBe(startController.signal);
+    expect(startAborted).toBeInstanceOf(DOMException);
+    expect((startAborted as DOMException).name).toBe("AbortError");
   } finally {
     resetAppOwnershipCache();
     globalThis.fetch = realFetch;
