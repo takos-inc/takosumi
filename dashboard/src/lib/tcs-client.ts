@@ -393,6 +393,7 @@ function sanitizeTcsListing(listing: unknown, base: string): TcsListing {
     primaryServer: _primaryServer,
     primaryDefault: _primaryDefault,
     seenOn: _seenOn,
+    alternateListings: _alternateListings,
     serverRank: _serverRank,
     serverRecommended: _serverRecommended,
     iconUrl: unsafeIconUrl,

@@ -52,7 +52,7 @@ describe("workspace and account surfaces", () => {
     expect(accountViewSource).not.toContain("WorkspaceCreateForm");
     expect(sidebarSource).not.toContain("WorkspaceSwitcher");
     expect(topBarSource).toContain("WorkspaceSwitcher");
-    expect(read("account/components/shell/WorkspaceSwitcher.tsx")).toContain("!await appOwnershipAvailable()");
+    expect(read("account/components/shell/WorkspaceSwitcher.tsx")).toContain("!await appOwnershipAvailable(undefined, { probeOnly: !browsesApps })");
   });
 
   test("connections never render raw ids, sources, or env names", () => {
@@ -71,10 +71,10 @@ describe("workspace and account surfaces", () => {
   });
 
   test("connection creation opens on an explicit action", () => {
-    expect(connectionsTabSource).toContain(
-      "const shouldShowCreateForm = () => createFormOpen();",
-    );
-    expect(connectionsTabSource).toContain("open={shouldShowCreateForm()}");
+    expect(connectionsTabSource).toContain("started => started || createFormOpen()");
+    expect(connectionsTabSource).toContain("<Show when={formRequested()}>");
+    expect(connectionsTabSource).toContain("open={createFormOpen()}");
+    expect(connectionsTabSource).not.toContain("credentialRecipes.latest");
     expect(connectionsTabSource).toContain(
       "!props.embedded || hasProviderConnections()",
     );

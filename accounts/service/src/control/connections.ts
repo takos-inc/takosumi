@@ -2017,10 +2017,6 @@ async function redirectToConnections(
 // that cold-start budget while staying well within the 30s control deadline and
 // 30s durable claim TTL.
 export const FEDERATED_AUTO_CONNECT_TIMEOUT_MS = 12_000;
-// Dashboard bootstrap enforces a 10s browser session-read deadline; cap its
-// opportunistic auto-connect wait so a stalled remote Host cannot time out the
-// initial shell read.
-export const FEDERATED_AUTO_CONNECT_BOOTSTRAP_TIMEOUT_MS = 7_000;
 const FEDERATED_AUTO_CONNECT_MAX_RESPONSE_BYTES = 256 * 1024;
 const FEDERATED_AUTO_CONNECT_ASSERTION_TTL_SECONDS = 60;
 const FEDERATED_AUTO_CONNECT_OWNED_PAGE_LIMIT = 20;

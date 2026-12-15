@@ -61,6 +61,7 @@ import {
 import {
   runQuotaConfigFromEnv,
   type OperatorRunQuotaConfig,
+  type RunQuotaStatusScope,
   type RunQuotaUsageSummary,
 } from "./domains/deploy-control/run_quota.ts";
 import type {
@@ -165,6 +166,7 @@ import type { CompatibilityCheckManagementContext, EnsureOwnedSourceRequest } fr
 import type { ProviderBindings } from "takosumi-contract/connections";
 import type { CreateRestoreRequest } from "takosumi-contract/backups";
 import type {
+  InitialInstallContinuation,
   ApplyRunResponse,
   ProviderConnection,
   ConnectionOAuthStartResponse,
@@ -805,10 +807,7 @@ export interface TakosumiOperations {
     readonly usageEvents: readonly UsageEvent[];
     readonly nextCursor?: string;
   }>;
-  getRunQuotaStatus(scope: {
-    readonly workspaceId?: string;
-    readonly accountId?: string;
-  }): Promise<RunQuotaUsageSummary | undefined>;
+  getRunQuotaStatus(scope: RunQuotaStatusScope): Promise<RunQuotaUsageSummary | undefined>;
   /** True when operator policy disables automatic source polling (`TAKOSUMI_FREE_DISABLE_AUTO_SYNC`). */
   readonly autoSyncDisabled: boolean;
   /** True when operator policy disables `sourceBuild` execution (`TAKOSUMI_DISABLE_SOURCE_BUILD`). */
@@ -855,6 +854,8 @@ export interface TakosumiOperations {
     options?: {
       readonly compatibilityReportId?: string;
       readonly requireInitialState?: true;
+      /** Validated only on an explicitly requested, owner-bound initial install. */
+      readonly initialInstall?: InitialInstallContinuation;
       readonly runnerProfileId?: string;
       readonly sourceSnapshotId?: string;
       readonly planRunId?: string;
@@ -2038,6 +2039,7 @@ export async function createTakosumiService(
           : {},
         options?.compatibilityReportId ||
         options?.requireInitialState ||
+        options?.initialInstall ||
         options?.runnerProfileId ||
         options?.sourceSnapshotId ||
         options?.planRunId ||
@@ -2049,6 +2051,7 @@ export async function createTakosumiService(
                 ? { compatibilityReportId: options.compatibilityReportId }
                 : {}),
               ...(options?.requireInitialState ? { requireInitialState: true as const } : {}),
+              ...(options?.initialInstall ? { initialInstall: options.initialInstall } : {}),
               ...(options?.runnerProfileId
                 ? { runnerProfileId: options.runnerProfileId }
                 : {}),

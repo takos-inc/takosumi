@@ -25,7 +25,16 @@
 }
 .tcs-page-list .tcs-controls {
   gap: var(--tg-s-3, 12px);
-  margin-bottom: var(--tg-s-5, 24px);
+  margin-bottom: 0;
+}
+/* Reuse the existing space below Search for a single slow inventory read. */
+.tcs-inventory-progress {
+  display: flex;
+  align-items: center;
+  min-height: max(var(--tg-s-5, 24px), 1.5rem);
+  color: var(--c-muted);
+  font-size: var(--tg-fs-xs, 0.78rem);
+  overflow-wrap: anywhere;
 }
 .tcs-search {
   flex: 1;
@@ -354,10 +363,13 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-fg) 10%, transparent);
   pointer-events: none;
 }
+/* These are initials in a fixed-size icon. The name beside it can wrap. */
 .tcs-app-mono {
+  line-height: 1;
+  white-space: nowrap;
   font-family: var(--tg-font-display, inherit);
   font-weight: 700;
-  font-size: var(--tg-fs-xl, 1.31rem);
+  font-size: min(var(--tg-fs-xl, 1.31rem), 24px);
   letter-spacing: -0.02em;
 }
 .tcs-app-icon img {
@@ -402,6 +414,14 @@
   cursor: pointer;
   min-width: 0;
 }
+.tcs-card-open-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tcs-card-detail-cue {
+  flex: none;
+  color: var(--c-muted);
+}
 .tcs-card-desc {
   margin: 0;
   max-width: 64ch;
@@ -430,17 +450,32 @@
   margin-top: auto;
 }
 .tcs-page-list .tcs-card-actions {
+  display: grid;
   position: relative;
   z-index: 1;
   align-self: center;
   margin-top: 0;
   flex: none;
 }
+/* Reserve the localized Install width while checking existing apps. Otherwise
+   the category can jump to a new line on every card and displace Back focus. */
+.tcs-page-list .tcs-card-actions:empty { pointer-events: none; }
+.tcs-page-list .tcs-card-actions::before {
+  content: attr(data-action-label);
+  visibility: hidden;
+  border: 1px solid transparent;
+}
+.tcs-page-list .tcs-card-actions::before,
+.tcs-page-list .tcs-card-actions > * {
+  grid-area: 1 / 1;
+  justify-content: center;
+}
+.tcs-page-list .tcs-card-actions::before,
 .tcs-page-list .tcs-card-actions .tcs-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 34px;
+  min-height: 44px;
   min-width: 84px;
   padding: 0 15px;
   font-size: 0.82rem;
@@ -589,6 +624,25 @@
   color: var(--c-fg);
   font-size: var(--tg-fs-sm, 0.88rem);
 }
+.tcs-inventory { justify-content: space-between; }
+.tcs-inventory span { min-width: 0; overflow-wrap: anywhere; }
+.tcs-inventory .tcs-btn { flex: none; min-width: 44px; min-height: 44px; white-space: nowrap; }
+.tcs-inventory .tcs-btn[aria-disabled="true"] { cursor: wait; color: var(--c-muted); }
+.tcs-page-retry {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2, 8px) var(--tg-s-4, 16px);
+  margin-top: var(--tg-s-4, 16px);
+  color: var(--c-muted);
+  font-size: var(--tg-fs-sm, 0.88rem);
+  overflow-wrap: anywhere;
+}
+.tcs-page-retry .tcs-btn,
+.tcs-loadmore .tcs-btn { min-height: 44px; }
+.tcs-page-retry .tcs-btn[aria-disabled="true"],
+.tcs-loadmore .tcs-btn[aria-disabled="true"] { cursor: wait; }
 .tcs-loadmore {
   display: flex;
   justify-content: center;
@@ -864,7 +918,7 @@
 }
 
 .tcs-page-list .tcs-app-mono {
-  font-size: 1.12rem;
+  font-size: min(1.12rem, 21px);
 }
 
 .tcs-page-list .tcs-card-main {
@@ -890,6 +944,9 @@
 }
 
 .tcs-page-list .tcs-card-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-1, 4px);
   width: auto;
   max-width: 100%;
 }
@@ -907,6 +964,7 @@
 .tcs-page-list .tcs-card-desc {
   font-size: 0.82rem;
   line-height: 1.45;
+  text-wrap: pretty;
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
@@ -941,16 +999,31 @@
 }
 
 @media (max-width: 720px) {
+  /* Only the first three loading rows need to occupy the phone viewport. */
+  .tcs-page-list .tcs-card-skeleton:nth-child(n + 4) { display: none; }
+  /* Single-column shelves share one edge. Give the title the space a
+     separate card frame would take, keeping Install as a separate target. */
   .tcs-page-list .tcs-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
+    gap: 0;
   }
+  .tcs-page-list .tcs-shelf-heading { margin-bottom: var(--tg-s-1, 4px); }
+  .tcs-page-list .tcs-card:not(.tcs-card-skeleton) {
+    padding: var(--tg-s-3, 12px) 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .tcs-page-list .tcs-card:not(.tcs-card-skeleton) + .tcs-card {
+    border-top: 1px solid var(--c-border);
+  }
+  .tcs-page-list .tcs-card-open::after {
+    border-radius: var(--tg-r-sm, 8px);
+  }
+  .tcs-page-list .tcs-card-open:active::after { background: color-mix(in srgb, var(--c-fg) 6%, transparent); }
 }
 
 @media (max-width: 520px) {
-  .tcs-page-list .tcs-card {
-    padding: 12px 14px;
-  }
   .tcs-page-list .tcs-card-top {
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 12px;
@@ -961,15 +1034,11 @@
     height: 48px;
     border-radius: 12px;
   }
-  .tcs-page-list .tcs-card-desc {
-    -webkit-line-clamp: 1;
-    line-clamp: 1;
-  }
+  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     width: auto;
     min-width: 78px;
-    padding-inline: 13px;
-    min-height: 36px;
+    padding-inline: 12px;
   }
 }
 
@@ -991,10 +1060,18 @@
   }
 }
 
-@media (max-width: 359px) {
-  .tcs-page-list .tcs-card {
-    padding: 11px 12px;
+/* Keep narrow search and filter targets on one row, including English
+   and large text. The active source is named by the chip underneath. */
+@container dashboard-shell (width < 21rem) {
+  .tcs-page-list .tcs-controls .tcs-display-options {
+    min-width: 44px;
+    padding-inline: 0;
+    justify-content: center;
   }
+  .tcs-page-list .tcs-display-options span { display: none; }
+  .tcs-page-list .tcs-search { min-width: min(60%, 10rem); }
+}
+@media (max-width: 359px) {
   .tcs-page-list .tcs-card-top {
     gap: 10px;
   }
@@ -1004,12 +1081,26 @@
     border-radius: 11px;
   }
   .tcs-page-list .tcs-app-mono {
-    font-size: 1rem;
+    font-size: min(1rem, 18px);
   }
+  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     min-width: 72px;
     padding-inline: 11px;
     font-size: 0.78rem;
+  }
+}
+
+/* Let the title use the row before reserving space for the action. */
+@container dashboard-shell (width < 18rem) {
+  .tcs-page-list .tcs-card-top { grid-template-columns: auto minmax(0, 1fr); }
+  .tcs-page-list .tcs-card-actions { grid-column: 1 / -1; justify-self: start; min-width: 0; }
+  .tcs-page-list .tcs-card-actions::before,
+  .tcs-page-list .tcs-card-actions .tcs-btn {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 
@@ -1021,6 +1112,7 @@
   .tcs-btn.tcs-sm,
   .tcs-active-chip,
   .tcs-select-label .tcs-sort,
+  .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     min-height: 44px;
   }

@@ -1,17 +1,20 @@
 import {
   createMemo,
+  createSelector,
   createEffect,
   createSignal,
   createUniqueId,
   type JSX,
   Match,
+  on,
   onCleanup,
   Show,
   Switch,
 } from "solid-js";
-import { useIsRouting, useLocation, useSearchParams } from "@solidjs/router";
-import { ExternalLink, Inbox, MoreVertical, Plus, Search, Settings2, Trash2, X } from "lucide-solid";
+import { useBeforeLeave, useIsRouting, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
+import { ExternalLink, Inbox, MoreVertical, Plus, Search, Settings2, Trash2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
+import { createInstallTiles } from "./HomeInstallTile.tsx";
 import HomeLauncherSkeleton from "./HomeLauncherSkeleton.tsx";
 import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
 import Page from "../account/components/auth/Page.tsx";
@@ -21,45 +24,34 @@ import { resolveAppIcon } from "../../lib/app-face.ts";
 import { type AppState } from "../../lib/app-page.ts";
 import { homeAppOpens, homeAppWaiting } from "../../lib/home-launcher.ts";
 import { type MessageKey, t } from "../../i18n/index.ts";
-import { Button, Input, Toast } from "../../components/ui/index.ts";
+import { Button, Input, Spinner, Toast } from "../../components/ui/index.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
 import { PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
+import { listViewport, onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
+import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
+import { randomUuid } from "../../lib/random-uuid.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { syncLiveNeedsAttentionAppsCount } from "../../lib/notifications.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
+import { createInstallActivityFeed, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 
 type MarkKind = "alert" | "info" | "warn" | "quiet";
 type HomeFocus = {
-  readonly capsuleId: string;
+  readonly capsuleId?: string;
+  readonly receiptHref?: string;
   readonly query: string;
+  readonly top: number;
+  readonly pages: number;
 };
-const HOME_RETURN_FOCUS = "takosumiHomeReturnFocus";
 const HOME_TOAST_KEY = "takosumiHomeToast";
-let homeNavigation = 0;
-let savedHomeFocus: (HomeFocus & { key: number; isCurrent: () => boolean }) | undefined;
 
 function readHomeToast(state: unknown): string | undefined {
   if (!state || typeof state !== "object" || !(HOME_TOAST_KEY in state)) return;
   const value = (state as Record<string, unknown>)[HOME_TOAST_KEY];
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
-}
-
-function homeFocus(state: unknown): HomeFocus | undefined {
-  if (!state || typeof state !== "object" || !(HOME_RETURN_FOCUS in state)) return;
-  const saved = savedHomeFocus;
-  return saved && state[HOME_RETURN_FOCUS] === saved.key && saved.isCurrent() ? saved : undefined;
-}
-
-function rememberHomeFocus(event: MouseEvent, focus: HomeFocus) {
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const key = ++homeNavigation;
-  const sameSession = currentSessionCheck();
-  const workspaceId = currentWorkspaceId();
-  savedHomeFocus = { ...focus, key, isCurrent: () => sameSession() && workspaceId === currentWorkspaceId() };
-  window.history.replaceState({ ...window.history.state, [HOME_RETURN_FOCUS]: key }, "");
 }
 
 const STATE_MARK: Readonly<Partial<Record<AppState, { readonly label: MessageKey; readonly kind: MarkKind }>>> = {
@@ -71,16 +63,127 @@ const STATE_MARK: Readonly<Partial<Record<AppState, { readonly label: MessageKey
 };
 
 export default function AppListView() {
-  return <Page title={t("apps.title")}>{() => <Inner />}</Page>;
+  return <Page title={t("apps.title")}>{(session) => <Inner
+    principalId={session().subject}
+    accountId={session().primaryAccountId ?? session().subject}
+  />}</Page>;
 }
 
-function Inner() {
+function Inner(props: { readonly principalId: string; readonly accountId: string }) {
   const location = useLocation();
-  const { home, firstPage, cursor, apps, names, query, setQuery, term, matches,
+  const browse = useTabBrowse(location.state);
+  const navigate = useNavigate();
+  const homeFocus = (state: unknown): HomeFocus | undefined => matchingHomeApp(browse?.memory.homeApp, state);
+  // Browser Back revisits the original Home entry. The app's Home link
+  // restores the same selection in launch mode, even after opening a section.
+  // History carries only an opaque key, never the search term or app data.
+  function rememberHomeFocus(event: MouseEvent, capsuleId: string) {
+    if (!browse || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+      event.shiftKey || event.altKey) return;
+    const link = event.currentTarget;
+    if (!(link instanceof HTMLAnchorElement) || link.target || link.origin !== window.location.origin ||
+      link.pathname !== appPageHref(capsuleId)) return;
+    const sameSession = currentSessionCheck();
+    const workspaceId = currentWorkspaceId();
+    const tile = link.closest("[data-capsule-id]")?.querySelector(".av-tile");
+    const key = randomUuid();
+    const state = { [HOME_RETURN_FOCUS]: key };
+    try {
+      window.history.replaceState({ ...window.history.state, ...state }, "");
+    } catch {
+      // Keep the original anchor usable if the browser declines this entry.
+      return;
+    }
+    browse.memory.homeApp = {
+      capsuleId, query: query(), pages: pageCount(), top: tile?.getBoundingClientRect().top ?? 0, key,
+      isCurrent: () => sameSession() && workspaceId === currentWorkspaceId(),
+    };
+    event.preventDefault();
+    navigate(link.pathname + link.search + link.hash, { state });
+  }
+  const returned = browse?.homeReturn;
+  const entry = location.state;
+  const activityFocus: HomeFocus | undefined = returned?.homeTop === undefined ? undefined : {
+    capsuleId: returned.activity.capsuleId, receiptHref: returned.activity.href,
+    query: browse?.memory.homeQuery ?? "", top: returned.homeTop, pages: 1,
+  };
+  const initialQuery = activityFocus?.query ?? homeFocus(entry)?.query ??
+    (browse?.returning && !location.search && !readHomeToast(entry) ? browse.memory.homeQuery : undefined);
+  const { home, firstPage, cursor, pageCount, apps, names, installFace, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
-    searching, searchComplete } = createHomeLibrary(homeFocus(location.state)?.query);
+    searching, searchComplete } = createHomeLibrary(initialQuery);
+  if (browse) createEffect(() => { browse.memory.homeQuery = query(); });
+  const installActivity = createInstallActivityFeed(() => ({
+    principalId: props.principalId,
+    accountId: props.accountId,
+    workspaceId: currentWorkspaceId() || undefined,
+  }), currentSessionCheck);
+  // Several installs can finish while a single inventory read is pending.
+  // Share that read, keeping every affected id until the response arrives.
+  // A second notification may describe the first row returned, not the last.
+  const inventoryUpdate = installActivity.inventoryChange;
+  const [settled, setSettled] = createSignal<ReturnType<typeof inventoryUpdate>>();
+  const pending = new Set<string>();
+  let requested: ReturnType<typeof inventoryUpdate>;
+  let unresolved = false;
+  createEffect(on([inventoryUpdate, () => home.loading] as const, ([update, loading], previous) => {
+    if (!update) {
+      pending.clear();
+      requested = undefined;
+      unresolved = false;
+      setSettled(undefined);
+      return;
+    }
+    if (update === settled()) return;
+    if (update !== previous?.[0]) {
+      for (const id of update.capsuleIds) pending.add(id);
+      unresolved ||= !!update.unresolved;
+    }
+    if (loading) return;
+    const needsRead = unresolved || [...pending].some((id) => !names().has(id));
+    unresolved = false;
+    // One read per notification at most, even if an app is inaccessible
+    // or outside the current page. Never turn missing rows into a retry loop.
+    if (needsRead && requested !== update && !home.error) {
+      requested = update;
+      void refresh();
+    } else {
+      pending.clear();
+      setSettled(update);
+    }
+  }));
   const [searchParams, setSearchParams] = useSearchParams<{ manage?: string }>();
   const routing = useIsRouting();
+  // During a slow in-app transition the launcher stays interactive. Mark
+  // only the selected tile, never a hover, a new tab or an external app.
+  const [opening, setOpening] = createSignal<string>();
+  const openingTile = createSelector(opening);
+  const openingName = () => {
+    const id = opening();
+    return id && names().get(id);
+  };
+  let feedback: ReturnType<typeof setTimeout> | undefined;
+  let requestedApp: string | undefined;
+  const clearOpening = () => {
+    clearTimeout(feedback);
+    requestedApp = undefined;
+    setOpening(undefined);
+  };
+  useBeforeLeave(event => {
+    const target = matchingHomeApp(browse?.memory.homeApp, event.options?.state);
+    if (!target || typeof event.to !== "string" || event.to.split(/[?#]/u, 1)[0] !== appPageHref(target.capsuleId)) {
+      clearOpening();
+      return;
+    }
+    if (requestedApp === target.capsuleId && routing()) return;
+    clearOpening();
+    requestedApp = target.capsuleId;
+    feedback = setTimeout(() => {
+      if (!event.defaultPrevented && routing() && target.isCurrent()) setOpening(target.capsuleId);
+    }, 180);
+  });
+  createEffect(on(routing, active => { if (!active) clearOpening(); }, { defer: true }));
+  onCleanup(clearOpening);
   const [homeToast, setHomeToast] = createSignal<string | undefined>(readHomeToast(location.state));
   createEffect(() => {
     const incoming = readHomeToast(location.state);
@@ -93,25 +196,45 @@ function Inner() {
     }
   });
   const [handledRestore, setHandledRestore] = createSignal<unknown>();
+  const restoreKey = () => activityFocus && location.state === entry ? activityFocus : location.state;
   const restoreFocus = createMemo(() => {
-    const state = location.state;
-    return !routing() && location.pathname === "/" && state !== handledRestore()
-      ? homeFocus(state)
-      : undefined;
+    const state = restoreKey();
+    if (routing() || location.pathname !== "/" || state === handledRestore()) return;
+    return state === activityFocus && returned?.isCurrent() ? activityFocus : homeFocus(state);
   });
   let library: HTMLDivElement | undefined;
   createEffect(() => {
+    if (!restoreFocus()) return;
+    // Explicit input takes priority even if the library is still loading.
+    const state = restoreKey();
+    onCleanup(onListInteraction(() => setHandledRestore(state)));
+  });
+  createEffect(() => {
     const target = restoreFocus();
-    if (!target || !matches().some((app) => app.id === target.capsuleId)) return;
-    const state = location.state;
-    // Wait for the router's main-area focus and the virtual grid to settle.
+    if (!target || home.loading || loadingMore()) return;
+    const state = restoreKey();
+    if (home.error || moreFailed() || query() !== target.query) {
+      setHandledRestore(state);
+      return;
+    }
+    const receipt = target.receiptHref && installations().find((item) =>
+      item.href === target.receiptHref && (!target.capsuleId || item.capsuleId === target.capsuleId));
+    if (!receipt && !matches().some((app) => app.id === target.capsuleId)) {
+      if (target.receiptHref && installActivity.loading()) return;
+      // Follow only the current response's cursors and at most as far as
+      // we already browsed. Never use a prior session's tile as data.
+      if (cursor() && pageCount() < target.pages) void loadNext();
+      else setHandledRestore(state);
+      return;
+    }
+    // Wait for the router's main-area focus and measured grid positions.
     const frame = requestAnimationFrame(() => {
-      const selector = `[data-capsule-id="${CSS.escape(target.capsuleId)}"]`;
-      const tile = library?.querySelector(selector);
+      const tile = library?.querySelector<HTMLElement>(receipt
+        ? `a.av-install-tile[href="${CSS.escape(receipt.href)}"]`
+        : `[data-capsule-id="${CSS.escape(target.capsuleId!)}"] .av-tile`);
       const active = document.activeElement;
-      if (active === document.body || active === library?.closest("main")) {
-        tile?.querySelector<HTMLElement>(".av-tile")
-          ?.focus({ preventScroll: true });
+      if (tile && (active === document.body || active === library?.closest("main"))) {
+        restoreListFocus(tile, target.top);
       }
       setHandledRestore(state);
     });
@@ -133,12 +256,72 @@ function Inner() {
     const count = apps().filter((app) => app.state === "needs_attention").length;
     syncLiveNeedsAttentionAppsCount(count);
   });
-  const showSearch = createMemo((wasShown) => {
-    if (term()) return true;
+  // Keep uncommitted attempts separate from installed apps. In particular,
+  // they are neither launcher targets nor candidates for management actions.
+  const trackedInstalls = createMemo<readonly VerifiedInstallActivity[]>((previous) => {
+    if (managing()) return [];
+    const rows = installActivity.activities().filter((item) => !item.capsuleId || !names().has(item.capsuleId));
+    const update = inventoryUpdate();
+    if (update && update !== settled()) {
+      // Keep the relative order of surviving links. Using an old absolute
+      // index after an earlier icon has moved to the launcher would move a
+      // focused neighbour through the DOM and drop keyboard focus.
+      let slot = 0;
+      for (const item of previous) {
+        const present = rows.findIndex((row) => row.attemptId === item.attemptId);
+        if (present >= 0) {
+          slot = present + 1;
+        } else if (item.capsuleId && !names().has(item.capsuleId) &&
+          (item.stage === "refreshing" || update.capsuleIds.includes(item.capsuleId))) {
+          rows.splice(slot++, 0, { ...item, stage: "refreshing" });
+        }
+      }
+    }
+    return rows;
+  }, []);
+  const installTiles = createInstallTiles(trackedInstalls, installFace);
+  const installations = createMemo(() => {
+    const search = term();
+    return search ? installTiles().filter((item) => item.label.toLowerCase().includes(search)) : installTiles();
+  });
+  // Home is already signed in. Keep search and the Store usable while the
+  // first list is in flight. A late empty response must not remove an input
+  // the person is composing in or a link they just pressed.
+  // A slow receipt read must not turn a completed, empty inventory into
+  // another grid of placeholders. Keep the toolbar and the Store reachable.
+  const checkingInstalls = createMemo(() => {
+    if (managing() || installActivity.unavailable() || !firstPage()) return false;
+    if (installActivity.loading() && !home.loading) return true;
+    // When the first read already says complete there is no earlier tile
+    // to retain. Carry this same hint through the inventory handoff.
+    const change = inventoryUpdate();
+    return !!change && change !== settled() && !installations().length && !term();
+  });
+  const [slowCheck, setSlowCheck] = createSignal(false);
+  createEffect(() => {
+    if (!checkingInstalls()) {
+      setSlowCheck(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowCheck(true), 350);
+    onCleanup(() => clearTimeout(timer));
+  });
+  const showInstallCheck = createMemo(() =>
+    checkingInstalls() && (slowCheck() || (!matches().length && !installations().length)));
+  const hasLibraryContent = () =>
+    !!(apps().length || cursor() || term() || installations().length || checkingInstalls());
+  const [usingTools, setUsingTools] = createSignal(false);
+  const firstPagePending = () => home.loading && !firstPage();
+  const holdTools = () => {
+    if (!firstPage() || checkingInstalls()) setUsingTools(true);
+  };
+  const showSearch = createMemo<boolean>((wasShown) => {
+    if (managing() || usingTools() || term() || installations().length || firstPagePending() || checkingInstalls()) return true;
     if (home.loading || home.error) return wasShown;
     return Boolean(firstPage() && (apps().length > 0 || cursor()));
   }, false);
   let searchInput: HTMLInputElement | undefined;
+  let composing = false;
   function clearSearch() { setQuery(""); searchInput?.focus(); }
 
   return (
@@ -153,76 +336,96 @@ function Inner() {
             </div>
           )}
         </Show>
-        <Show when={showSearch() || (home.loading && !firstPage()) || home.error}>
+        <Show when={showSearch() || home.error}>
           <div class="av-section-head">
-            <h1 id={titleId}>{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>
+            <h1 id={titleId} tabindex="-1">{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>
             <Show when={showSearch()}>
               <div class="av-home-toolbar">
-                <Show when={apps().length > 0}>
-                  <button
-                    type="button"
-                    class="av-home-manage-toggle"
-                    data-testid="home-manage-toggle"
-                    aria-pressed={managing()}
-                    onClick={() => setSearchParams({ manage: managing() ? undefined : "1" }, { replace: true, scroll: false })}
-                  >
-                    {t(managing() ? "apps.doneManaging" : "apps.manageApps")}
-                  </button>
-                </Show>
-                <Show when={pendingTransfer()} fallback={
-                  <a class="av-home-browse" href="/new">
-                    <Plus size={18} aria-hidden="true" />
-                    {t("apps.browse")}
-                  </a>
-                }>
-                  <a
-                    class="av-home-browse"
-                    href={`#${transferSectionId}`}
-                    onClick={(event) => {
-                      const section = document.getElementById(transferSectionId);
-                      if (!section) return;
-                      event.preventDefault();
-                      section.focus({ preventScroll: true });
-                      section.scrollIntoView({ block: "start" });
-                    }}
-                  >
-                    <Inbox size={18} aria-hidden="true" />
-                    {t("apps.incomingTransfer")}
-                  </a>
-                </Show>
+                <button
+                  disabled={!managing() && !apps().length}
+                  type="button"
+                  class="av-home-manage-toggle"
+                  data-testid="home-manage-toggle"
+                  aria-pressed={managing()}
+                  onClick={() => setSearchParams({ manage: managing() ? undefined : "1" }, { replace: true, scroll: false })}
+                >
+                  {t(managing() ? "apps.doneManaging" : "apps.manageApps")}
+                </button>
+                <a
+                  class="av-home-browse av-home-add"
+                  href="/new"
+                  aria-label={t("apps.browse")}
+                  onPointerDown={holdTools}
+                  onFocus={holdTools}
+                >
+                  <Plus size={22} aria-hidden="true" />
+                  <span>{t("apps.browse")}</span>
+                </a>
               </div>
             </Show>
           </div>
         </Show>
         <Show when={showSearch()}>
-          <div class="av-home-search" role="search" aria-label={t("apps.search")}>
-            <Search size={18} aria-hidden="true" />
-            <Input
-              ref={searchInput}
-              name="homeSearch"
-              type="search"
-              maxLength={200}
-              aria-label={t("apps.search")}
-              placeholder={t("apps.search")}
-              value={query()}
-              onInput={(event) => setQuery(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && !isImeComposing(event) && query()) {
+          <div class="av-home-tools">
+            <div class="av-home-search" role="search" aria-label={t("apps.search")}>
+              <Search size={18} aria-hidden="true" />
+              <Input
+                ref={searchInput}
+                name="homeSearch"
+                onPointerDown={holdTools}
+                onFocus={holdTools}
+                type="search"
+                maxLength={200}
+                aria-label={t("apps.search")}
+                placeholder={t("apps.search")}
+                value={query()}
+                onCompositionStart={() => { composing = true; }}
+                onCompositionEnd={(event) => {
+                  composing = false;
+                  setQuery(event.currentTarget.value);
+                }}
+                onInput={(event) => {
+                  if (!composing && !event.isComposing) setQuery(event.currentTarget.value);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !composing && !isImeComposing(event) && query()) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    clearSearch();
+                  }
+                }}
+              />
+              <Show when={query() && !home.error}>
+                <button type="button" aria-label={t("apps.clearSearch")} onClick={clearSearch}>
+                  <X size={18} aria-hidden="true" />
+                </button>
+              </Show>
+            </div>
+            <Show when={pendingTransfer()}>
+              <a
+                class="av-home-transfer"
+                href={`#${transferSectionId}`}
+                onClick={(event) => {
+                  const section = document.getElementById(transferSectionId);
+                  if (!section) return;
                   event.preventDefault();
-                  event.stopPropagation();
-                  clearSearch();
-                }
-              }}
-            />
-            <Show when={query() && !home.error}>
-              <button type="button" aria-label={t("apps.clearSearch")} onClick={clearSearch}>
-                <X size={18} aria-hidden="true" />
-              </button>
+                  section.focus({ preventScroll: true });
+                  section.scrollIntoView({ block: "start" });
+                }}
+              >
+                <Inbox size={18} aria-hidden="true" />
+                {t("apps.incomingTransfer")}
+              </a>
+            </Show>
+          </div>
+          <div class="av-home-check" aria-live="polite" aria-atomic="true" role={showInstallCheck() ? "status" : undefined}>
+            <Show when={showInstallCheck()}>
+              <span><Spinner decorative size={13} />{t("apps.checkingInstalls")}</span>
             </Show>
           </div>
         </Show>
         <Switch>
-          <Match when={loadingFirstPage()}><HomeLauncherSkeleton /></Match>
+          <Match when={loadingFirstPage() || (searching() && !firstPage())}><HomeLauncherSkeleton /></Match>
           <Match when={home.error}>
             <Toast tone="error">
               {t("common.fetchFailedGeneric")}
@@ -233,7 +436,17 @@ function Inner() {
             </Toast>
           </Match>
           <Match when={firstPage()}>
-            <Show when={apps().length > 0 || cursor() || term()} fallback={<AppStartPanel />}>
+            <Show when={hasLibraryContent()} fallback={
+              <Show when={home.loading} fallback={
+                <AppStartPanel hasToolbar={showSearch()} progress={installActivity} />
+              }><HomeLauncherSkeleton /></Show>
+            }>
+              <Show when={installActivity.unavailable()}>
+                <div class="install-status-notice">
+                  <p role="alert">{t("installStore.activityUnavailable")}</p>
+                  <RetryInstallStatus progress={installActivity} />
+                </div>
+              </Show>
               <Show when={firstPage()?.surfacesFailed || failedScreens()}>
                 <Toast tone="error">
                   {t("apps.listIncomplete")}
@@ -246,7 +459,8 @@ function Inner() {
                   <Button variant="secondary" size="sm" type="button" onClick={() => void loadNext()}>{t("common.retry")}</Button>
                 </Toast>
               </Show>
-              <Show when={term() && !matches().length && searchComplete()}>
+              <Show when={term() && !matches().length && !installations().length && searchComplete() &&
+                !installActivity.loading() && !installActivity.unavailable()}>
                 <div class="av-search-empty-wrap">
                   <p class="av-search-empty" role="status">{t("apps.noMatches")}</p>
                   <Button variant="secondary" size="sm" type="button" onClick={clearSearch}>
@@ -254,14 +468,19 @@ function Inner() {
                   </Button>
                 </div>
               </Show>
+              {/* Keep this live region above the grid. A hidden element after
+                  the last tile can anchor scrolling to the bottom on append. */}
+              <span class="sr-only" aria-live="polite" aria-atomic="true" role={openingName() ? "status" : undefined}>
+                <Show when={openingName()}>{(name) => t("apps.openingManagement", { name: name() })}</Show>
+              </span>
               <HomeAppGrid
-                apps={matches()} labelId={titleId}
+                apps={matches()} installations={installations()} labelId={titleId}
                 restoreId={restoreFocus()?.capsuleId}
                 onVisible={setVisible}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
-                render={(app, position) => <HomeAppTile managing={managing} position={position} name={names().get(app.id) ?? app.name}
-                  app={{ ...app, ...screens().get(app.id)?.detail }}
-                  onNavigate={(event) => rememberHomeFocus(event, { capsuleId: app.id, query: query() })} />}
+                render={(app, position) => <HomeAppTile managing={managing} opening={openingTile(app().id)} position={position} name={names().get(app().id) ?? app().name}
+                  app={{ ...app(), ...screens().get(app().id)?.detail }}
+                  onNavigate={(event) => rememberHomeFocus(event, app().id)} />}
               />
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
             </Show>
@@ -284,10 +503,58 @@ function kindClass(kind: string | undefined): string {
     : "av-tile-k-default";
 }
 
+export function computeTileContextMenuPosition(input: {
+  readonly anchorRect: {
+    readonly left: number;
+    readonly right: number;
+    readonly top: number;
+    readonly bottom: number;
+    readonly width: number;
+  };
+  readonly menuSize: { readonly width: number; readonly height: number };
+  readonly viewport: {
+    readonly width: number;
+    readonly height: number;
+    readonly top: number;
+    readonly bottom: number;
+  };
+  readonly trigger: "tile" | "button";
+  readonly pointer?: { readonly x: number; readonly y: number };
+}): { readonly left: number; readonly top: number; readonly maxHeight: number } {
+  const margin = 8;
+  const gap = 6;
+  const right = input.viewport.width - margin;
+  const minTop = Math.max(0, input.viewport.top) + margin;
+  const bottom = Math.min(input.viewport.height, input.viewport.bottom) - margin;
+  const maxHeight = Math.max(44, Math.floor(bottom - minTop));
+  const { anchorRect, menuSize: { width, height }, trigger, pointer } = input;
+  const preferredLeft = pointer
+    ? pointer.x + gap
+    : trigger === "button"
+      ? anchorRect.right - width
+      : anchorRect.left + (anchorRect.width - width) / 2;
+  const left = pointer && preferredLeft + width > right ? pointer.x - width - gap : preferredLeft;
+  const below = (pointer?.y ?? anchorRect.bottom) + gap;
+  const above = (pointer?.y ?? anchorRect.top) - height - gap;
+  const top = below + height <= bottom
+    ? below
+    : above >= minTop
+      ? above
+      : bottom - below >= (pointer?.y ?? anchorRect.top) - minTop
+        ? below
+        : above;
+  return {
+    left: Math.max(margin, Math.min(left, right - width)),
+    top: Math.max(minTop, Math.min(top, bottom - height)),
+    maxHeight,
+  };
+}
+
 function HomeAppTile(props: {
   readonly name: string;
   readonly app: HomeApp;
   readonly managing: () => boolean;
+  readonly opening: boolean;
   readonly position: () => JSX.CSSProperties;
   readonly onNavigate: (event: MouseEvent) => void;
 }) {
@@ -303,6 +570,8 @@ function HomeAppTile(props: {
     return STATE_MARK[props.app.state];
   };
   const shared = () => props.app.role === "member";
+  const owner = () => props.app.ownerDisplayName?.trim();
+  const sharedLabel = () => owner() ? t("app.sharing.sharedBy", { name: owner()! }) : t("apps.shared");
   const canUninstallFromMenu = () =>
     props.app.role === "owner" && props.app.state !== "uninstalling";
   const captionId = createUniqueId();
@@ -319,13 +588,26 @@ function HomeAppTile(props: {
   const anchor = createMemo(() => { const open = route(); return open && openRouteAnchor(open); });
   const manageMode = () => props.managing();
   const [contextMenuOpen, setContextMenuOpen] = createSignal(false);
-  const [contextMenuPosition, setContextMenuPosition] = createSignal<{ left: number; top: number }>();
+  const [contextMenuPosition, setContextMenuPosition] = createSignal<{ left: number; top: number; maxHeight: number }>();
   const contextMenuId = createUniqueId();
   let tileWrap: HTMLSpanElement | undefined;
   let tileLink: HTMLAnchorElement | undefined;
   let menuButton: HTMLButtonElement | undefined;
   let tileFace: HTMLSpanElement | undefined;
   let contextMenu: HTMLDivElement | undefined;
+  let manageAction: HTMLAnchorElement | undefined;
+  // A refresh can withdraw Open or Uninstall while the menu has focus.
+  // Restore the remaining action only when the menu itself is still open.
+  const optionalMenuAction = (item: HTMLAnchorElement) => {
+    onCleanup(() => {
+      if (item !== document.activeElement) return;
+      const menu = contextMenu;
+      queueMicrotask(() => {
+        if (menu?.isConnected && menu === contextMenu && document.activeElement === document.body)
+          manageAction?.focus({ preventScroll: true });
+      });
+    });
+  };
   let menuTrigger: "tile" | "button" = "tile";
   let longPressTimer: ReturnType<typeof setTimeout> | undefined;
   let pressOrigin: { readonly pointerId: number; readonly x: number; readonly y: number } | undefined;
@@ -352,26 +634,27 @@ function HomeAppTile(props: {
         ? menuButton.getBoundingClientRect()
         : tileFace.getBoundingClientRect();
       const { width, height } = contextMenu.getBoundingClientRect();
-      const margin = 8;
-      const gap = 6;
-      const right = window.innerWidth - margin;
+      const viewport = listViewport(tileFace);
+      const topbar = document.querySelector<HTMLElement>(".topbar");
+      const topbarBottom = topbar && getComputedStyle(topbar).display !== "none"
+        ? Math.max(0, topbar.getBoundingClientRect().bottom)
+        : 0;
       const bottomTabs = document.querySelector<HTMLElement>(".mobile-tabs");
       const tabsTop = bottomTabs && getComputedStyle(bottomTabs).display !== "none"
         ? bottomTabs.getBoundingClientRect().top
         : window.innerHeight;
-      const bottom = Math.min(window.innerHeight, tabsTop) - margin;
-      const preferredLeft = pointer
-        ? pointer.x + gap
-        : menuTrigger === "button"
-          ? anchorRect.right - width
-          : anchorRect.left + (anchorRect.width - width) / 2;
-      const left = pointer && preferredLeft + width > right ? pointer.x - width - gap : preferredLeft;
-      const below = (pointer?.y ?? anchorRect.bottom) + gap;
-      const top = below + height <= bottom ? below : (pointer?.y ?? anchorRect.top) - height - gap;
-      setContextMenuPosition({
-        left: Math.max(margin, Math.min(left, right - width)),
-        top: Math.max(margin, Math.min(top, bottom - height)),
-      });
+      setContextMenuPosition(computeTileContextMenuPosition({
+        anchorRect,
+        menuSize: { width, height },
+        viewport: {
+          width: window.innerWidth,
+          height: window.innerHeight,
+          top: Math.max(viewport.top, topbarBottom),
+          bottom: Math.min(viewport.bottom, tabsTop),
+        },
+        trigger: menuTrigger,
+        pointer,
+      }));
       contextMenu.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
     });
   };
@@ -402,7 +685,10 @@ function HomeAppTile(props: {
     const closeOutside = (event: Event) => {
       if (!tileWrap?.contains(event.target as Node)) closeContextMenu();
     };
-    const closeOnLayoutChange = () => closeContextMenu(true);
+    const closeOnLayoutChange = (event: Event) => {
+      if (event.type === "scroll" && event.target instanceof Node && contextMenu?.contains(event.target)) return;
+      closeContextMenu(true);
+    };
     document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("focusin", closeOutside);
     window.addEventListener("scroll", closeOnLayoutChange, true);
@@ -462,6 +748,7 @@ function HomeAppTile(props: {
           rel={manageMode() ? undefined : anchor()?.rel}
           data-open-route={manageMode() ? undefined : route()?.kind}
           aria-label={manageMode() ? t("apps.manageAria", { name: name() }) : route() ? openRouteAria(route()!, name()) : name()}
+          aria-busy={props.opening ? "true" : undefined}
           aria-describedby={describedBy()}
           aria-haspopup={manageMode() ? undefined : "menu"}
           aria-controls={contextMenuOpen() && !manageMode() ? contextMenuId : undefined}
@@ -516,9 +803,11 @@ function HomeAppTile(props: {
               iconUrl={props.app.iconUrl ?? icon().imageSrc}
               emoji={icon().emoji}
             />
-            <Show when={manageMode()}>
+            <Show when={manageMode() || props.opening}>
               <span class="av-tile-manage-badge" aria-hidden="true">
-                <Settings2 size={12} />
+                <Show when={props.opening} fallback={<Settings2 size={12} />}>
+                  <Spinner decorative size={14} />
+                </Show>
               </span>
             </Show>
           </span>
@@ -530,7 +819,11 @@ function HomeAppTile(props: {
                   {(state) => <span class={`av-tile-state av-tile-state-${state().kind}`}>{t(state().label)}</span>}
                 </Show>
                 <Show when={shared()}>
-                  <span class="av-tile-state">{props.app.ownerDisplayName ? t("app.sharing.sharedBy", { name: props.app.ownerDisplayName }) : t("apps.shared")}</span>
+                  <span class="av-tile-state av-tile-owner" title={sharedLabel()}>
+                    <Users size={13} aria-hidden="true" />
+                    <span aria-hidden="true">{owner() || t("apps.shared")}</span>
+                    <span class="sr-only">{sharedLabel()}</span>
+                  </span>
                 </Show>
               </span>
             </Show>
@@ -577,12 +870,14 @@ function HomeAppTile(props: {
             style={{
               left: `${contextMenuPosition()?.left ?? 0}px`,
               top: `${contextMenuPosition()?.top ?? 0}px`,
+              "max-height": contextMenuPosition() ? `${contextMenuPosition()!.maxHeight}px` : undefined,
               visibility: contextMenuPosition() ? undefined : "hidden",
             }}
           >
             <Show when={anchor()}>
               {(openAnchor) => (
                 <a
+                  ref={optionalMenuAction}
                   role="menuitem"
                   class="av-tile-context-action"
                   {...openAnchor()}
@@ -594,6 +889,7 @@ function HomeAppTile(props: {
               )}
             </Show>
             <a
+              ref={manageAction}
               role="menuitem"
               class="av-tile-context-action"
               href={pageHref()}
@@ -607,6 +903,7 @@ function HomeAppTile(props: {
             </a>
             <Show when={canUninstallFromMenu()}>
               <a
+                ref={optionalMenuAction}
                 role="menuitem"
                 class="av-tile-context-action av-tile-context-action-danger"
                 href={uninstallHref()}
@@ -626,16 +923,62 @@ function HomeAppTile(props: {
   );
 }
 
-function AppStartPanel() {
+type ProgressReader = ReturnType<typeof createInstallActivityFeed>;
+
+function RetryInstallStatus(props: { readonly progress: ProgressReader; readonly primary?: boolean }) {
+  let button!: HTMLButtonElement;
+  let previous: Set<string> | undefined;
+  onCleanup(() => {
+    if (!previous || document.activeElement !== button) return;
+    const home = button.closest("main");
+    // Focus a single newly recovered tile, never an unrelated app. If
+    // the search or someone else's action moved focus, leave it alone.
+    queueMicrotask(() => {
+      if (!home?.isConnected || document.hidden || document.activeElement !== document.body) return;
+      const links = [...home.querySelectorAll<HTMLAnchorElement>("a.av-install-tile")]
+        .filter(link => !previous?.has(link.getAttribute("href") ?? ""));
+      const target = links.length === 1 ? links[0] : home.querySelector<HTMLElement>("h1");
+      if (target) restoreListFocus(target);
+    });
+  });
   return (
-    <section class="av-start" aria-label={t("apps.start.aria")}>
+    <button
+      ref={button}
+      type="button"
+      class={props.primary ? "av-start-action" : "tg-btn tg-btn-secondary tg-btn-sm"}
+      aria-label={t("common.retry")}
+      aria-busy={props.progress.loading()}
+      aria-disabled={props.progress.loading()}
+      onFocus={() => { previous = new Set(props.progress.activities().map(row => row.href)); }}
+      onClick={() => props.progress.retry()}
+    >
+      {t(props.progress.loading() ? "common.loading" : "common.retry")}
+    </button>
+  );
+}
+
+function AppStartPanel(props: { readonly hasToolbar: boolean; readonly progress: ProgressReader }) {
+  const title = () => t(props.progress.unavailable() ? "apps.sectionYours" : "apps.start.titleEmpty");
+  return (
+    <section class="av-start" aria-label={props.progress.unavailable() ? title() : t("apps.start.aria")}>
       <div class="av-start-copy">
-        <h1 class="av-start-title">{t("apps.start.titleEmpty")}</h1>
-        <p class="av-start-sub">{t("apps.start.subtitleEmpty")}</p>
+        <Show when={props.hasToolbar} fallback={<h1 class="av-start-title" tabindex="-1">{title()}</h1>}>
+          <Show when={!props.progress.unavailable()}><h2 class="av-start-title">{title()}</h2></Show>
+        </Show>
+        <Show when={props.progress.unavailable()} fallback={<p class="av-start-sub">{t("apps.start.subtitleEmpty")}</p>}>
+          <p class="av-start-sub" role="alert">{t("installStore.activityUnavailable")}</p>
+        </Show>
       </div>
       <div class="av-start-actions">
-        <a href="/new" class="av-start-action"><span>{t("apps.start.optionStore")}</span></a>
-        <a href={PROVIDER_CONNECTIONS_PATH} class="av-start-secondary">{t("apps.start.optionConnect")}</a>
+        <Show when={props.progress.unavailable()}><RetryInstallStatus progress={props.progress} primary /></Show>
+        <Show when={!props.hasToolbar}>
+          <a href="/new" class={props.progress.unavailable() ? "av-start-secondary" : "av-start-action"}>
+            <span>{t("apps.start.optionStore")}</span>
+          </a>
+        </Show>
+        <Show when={!props.progress.unavailable()}>
+          <a href={PROVIDER_CONNECTIONS_PATH} class="av-start-secondary">{t("apps.start.optionConnect")}</a>
+        </Show>
       </div>
     </section>
   );

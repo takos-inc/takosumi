@@ -91,6 +91,17 @@ export function providerConnectionAllowedByInstallPolicy(
  */
 export function providerConnectionDisplayName(
   connection: ProviderConnection,
+): string;
+export function providerConnectionDisplayName(
+  connection: ProviderConnection,
+  fallback: string | undefined,
+): string;
+export function providerConnectionDisplayName(
+  connection: ProviderConnection,
+  fallback?: string,
 ): string {
-  return connection.displayName || connection.id;
+  const displayName = connection.displayName?.trim();
+  if (displayName) return displayName;
+  const fallbackLabel = typeof fallback === "string" ? fallback.trim() : "";
+  return fallbackLabel || connection.id;
 }

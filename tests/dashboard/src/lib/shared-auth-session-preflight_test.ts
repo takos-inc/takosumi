@@ -1,17 +1,23 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import {
+  connectionSetupCatalog,
   controlFetch,
   createApplyRun,
+  getCapsuleApp,
   getCapsuleConfigurationContext,
   getCapsuleProviderBindingSet,
+  getConnectionUsage,
   getInstallConfig,
   getRun,
   getRunCostInfo,
   getRunLogs,
   getRunWithOptions,
   listAccessibleAppsPage,
+  listCapsuleRuns,
   listIncomingOwnershipTransfers,
+  listPersonalUsagePage,
   listProviderConnectionsWithSignal,
+  resetAppOwnershipCache,
 } from "../../../../dashboard/src/lib/control-api.ts";
 import { apiFetch } from "../../../../dashboard/src/views/account/lib/http.ts";
 import { loadCommercialBillingTransactions } from "../../../../dashboard/src/lib/commercial-billing.ts";
@@ -42,6 +48,7 @@ const absence = {
 };
 
 afterEach(() => {
+  resetAppOwnershipCache();
   clearSharedAuthSessionPreflight();
   clearDashboardBootstrapCache();
   clearWorkspaceListCache();
@@ -615,7 +622,7 @@ test("settings, Run detail and transfers use one availability read and each prot
     ["/api/v1/capsules/cap_test", { capsule, installConfigReAdoption: { authorityGuard: "guard_test" } }],
     ["/api/v1/capsules/cap_test/provider-bindings", { providerBindingSet: null }],
     ["/api/v1/capsule-configs/conf_test", { installConfig: { id: "conf_test" } }],
-    ["/api/v1/apps", { apps: [] }],
+    ["/api/v1/apps?projection=home&limit=1", { apps: [], projection: "home" }],
     ["/api/v1/connections", { connections: [] }],
     ["/api/v1/runs/run_test", { run }],
     ["/api/v1/runs/run_test/logs", { lines: [] }],
@@ -720,4 +727,157 @@ test("capability-declared shared-auth absence avoids 404 /auth/oidc/session nois
   expect((await probeInitialSharedAuthSession()).route).toBe("present");
   expect((await probeInitialSharedAuthSession(undefined, { capabilityDeclaredAbsent: true })).route).toBe("present");
   expect(calls).toEqual([healthPath, healthPath]);
+});
+
+test("newly allowlisted read clients reuse recent shared-auth probes only on opt-in and fail closed when unmarked", async () => {
+  const validApp = {
+    kind: "takosumi.capsule-app@v1",
+    capsuleId: "cap_test",
+    workspaceId: "ws_test",
+    state: "installed",
+    primaryAction: "open",
+    problems: [],
+    screens: [],
+    version: {},
+    progress: {},
+    uninstall: {},
+  };
+  const fixtures = new Map<string, object>([
+    ["/api/v1/capsules/cap_test/app", { app: validApp }],
+    ["/api/v1/capsules/cap_test/runs?limit=10", { runs: [] }],
+    ["/api/v1/usage?limit=5", { usageEvents: [] }],
+    ["/api/v1/credential-recipes", { recipes: [], oauthHelpers: [] }],
+    ["/api/v1/connections/conn_test/usage", { usage: { status: "available", items: [] } }],
+  ]);
+
+  const time = jest.spyOn(Date, "now").mockReturnValue(30_000);
+  try {
+    // 1. Opt-in reuse sends the shared-auth header with 0 extra /auth/oidc/session probes.
+    const calls: Array<{ path: string; marked: boolean; cache?: RequestCache }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      const marked = new Headers(init?.headers).get("x-takosumi-shared-auth-read") === "1";
+      calls.push({ path, marked, cache: init?.cache });
+      if (path === healthPath) return Response.json({ authenticated: true });
+      const body = fixtures.get(path);
+      if (!body) throw new Error(`Unexpected read ${path}`);
+      return Response.json(body, {
+        headers: marked ? { "x-takosumi-shared-auth-read": "1" } : undefined,
+      });
+    }) as typeof fetch;
+
+    await probeInitialSharedAuthSession();
+    expect((await getCapsuleApp("cap_test", { reuseRecentSharedAuthProbe: true })).capsuleId).toBe("cap_test");
+    expect((await listCapsuleRuns("cap_test", { limit: 10, reuseRecentSharedAuthProbe: true })).runs).toEqual([]);
+    expect((await listPersonalUsagePage(undefined, { limit: 5, reuseRecentSharedAuthProbe: true })).usageEvents).toEqual([]);
+    expect((await connectionSetupCatalog({ reuseRecentSharedAuthProbe: true })).recipes).toEqual([]);
+    expect((await getConnectionUsage("conn_test", { reuseRecentSharedAuthProbe: true })).status).toBe("available");
+    expect(calls).toEqual([
+      { path: healthPath, marked: false, cache: "no-store" },
+      ...[...fixtures.keys()].map((path) => ({ path, marked: true, cache: "no-store" as const })),
+    ]);
+
+    // 2. Default calls (without opt-in) and retryTransient recovery reads do NOT reuse the probe.
+    resetAppOwnershipCache();
+    calls.length = 0;
+    await getCapsuleApp("cap_test");
+    await getCapsuleApp("cap_test", { retryTransient: true, reuseRecentSharedAuthProbe: true });
+    await listCapsuleRuns("cap_test", { limit: 10 });
+    await listPersonalUsagePage(undefined, { limit: 5 });
+    await connectionSetupCatalog();
+    await getConnectionUsage("conn_test");
+    expect(calls.filter((call) => call.path !== healthPath).every((call) => !call.marked)).toBe(true);
+    expect(calls.filter((call) => call.path === healthPath)).toHaveLength(6);
+
+    // 3. Unmarked 200 responses fail closed with 503 for every allowlisted read.
+    for (const run of [
+      () => getCapsuleApp("cap_test", { reuseRecentSharedAuthProbe: true }),
+      () => listCapsuleRuns("cap_test", { limit: 10, reuseRecentSharedAuthProbe: true }),
+      () => listPersonalUsagePage(undefined, { limit: 5, reuseRecentSharedAuthProbe: true }),
+      () => connectionSetupCatalog({ reuseRecentSharedAuthProbe: true }),
+      () => getConnectionUsage("conn_test", { reuseRecentSharedAuthProbe: true }),
+    ]) {
+      resetAppOwnershipCache();
+      clearSharedAuthSessionPreflight();
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path === healthPath) return Response.json({ authenticated: true });
+        expect(new Headers(init?.headers).get("x-takosumi-shared-auth-read")).toBe("1");
+        const body = fixtures.get(path);
+        return Response.json(body ?? {});
+      }) as typeof fetch;
+      await probeInitialSharedAuthSession();
+      await expect(run()).rejects.toMatchObject({ status: 503 });
+    }
+  } finally {
+    time.mockRestore();
+  }
+});
+
+test("sibling non-reusing health probe preserves fresh reuse window while pending and invalidates it on failure or absence", async () => {
+  const time = jest.spyOn(Date, "now").mockReturnValue(40_000);
+  try {
+    for (const outcome of [
+      Response.json({ error: "authentication_unavailable" }, { status: 503 }),
+      Response.json({ error: "not_found" }, { status: 404, headers: absence }),
+    ]) {
+      clearSharedAuthSessionPreflight();
+      const calls: Array<{ path: string; marked: boolean }> = [];
+      let healthReads = 0;
+      const pendingHealth = Promise.withResolvers<Response>();
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        const marked =
+          new Headers(init?.headers).get("x-takosumi-shared-auth-read") === "1";
+        calls.push({ path, marked });
+        if (path === healthPath) {
+          healthReads += 1;
+          return healthReads === 1
+            ? Response.json({ authenticated: true })
+            : pendingHealth.promise;
+        }
+        if (path === "/api/v1/connections") {
+          return Response.json(
+            { connections: [] },
+            { headers: marked ? { "x-takosumi-shared-auth-read": "1" } : undefined },
+          );
+        }
+        throw new Error(`unexpected request: ${path}`);
+      }) as typeof fetch;
+
+      await probeInitialSharedAuthSession();
+      expect(canReuseRecentSharedAuthProbe()).toBe(true);
+
+      // (a) While a non-reusing GET starts a pending /auth/oidc/session probe,
+      // canReuseRecentSharedAuthProbe() stays true and a concurrent opted-in GET
+      // dispatches immediately with x-takosumi-shared-auth-read: 1.
+      const nonReusing = controlFetch("/api/v1/usage");
+      expect(calls).toEqual([
+        { path: healthPath, marked: false },
+        { path: healthPath, marked: false },
+      ]);
+      expect(canReuseRecentSharedAuthProbe()).toBe(true);
+
+      const reused = await controlFetch<{ connections: unknown[] }>(
+        "/api/v1/connections",
+        { reuseRecentSharedAuthProbe: true },
+      );
+      expect(reused).toEqual({ connections: [] });
+      expect(calls).toEqual([
+        { path: healthPath, marked: false },
+        { path: healthPath, marked: false },
+        { path: "/api/v1/connections", marked: true },
+      ]);
+
+      // (b) If that pending /auth/oidc/session fails (503) or returns absent,
+      // canReuseRecentSharedAuthProbe() immediately becomes false.
+      pendingHealth.resolve(outcome);
+      await expect(nonReusing).rejects.toBeInstanceOf(
+        SharedAuthSessionPreflightError,
+      );
+      expect(canReuseRecentSharedAuthProbe()).toBe(false);
+    }
+  } finally {
+    time.mockRestore();
+  }
 });

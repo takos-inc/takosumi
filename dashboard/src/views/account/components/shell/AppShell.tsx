@@ -1,8 +1,10 @@
 import { createEffect, type JSX, on, Show, Suspense } from "solid-js";
 import { A, useIsRouting, useLocation } from "@solidjs/router";
+import { createTabBrowse, TabBrowseContext } from "../../../../lib/tab-browse.ts";
 import TopBar from "./TopBar.tsx";
 import MobileTabs from "./MobileTabs.tsx";
 import { ConfirmDialogRenderer } from "../../../../components/ConfirmDialogRenderer.tsx";
+import { StartupStatus } from "../../../../components/StartupStatus.tsx";
 import RouteErrorBoundary from "../../../../components/RouteErrorBoundary.tsx";
 import { Spinner } from "../../../../components/ui/index.ts";
 import { t, type MessageKey } from "../../../../i18n/index.ts";
@@ -31,11 +33,28 @@ const loadingPageTitles = new Map<string, MessageKey>([
   ["notifications", "nav.notifications"],
 ]);
 
+const INSTALL_ATTEMPT_PARAM = "installPlan";
+const CHOOSE_STORE_CONFIGURATION_PARAM = "chooseConfiguration";
+
+/**
+ * Mirrors `installPageIdentity` in `views/new/install-route.ts` locally
+ * without importing `/new` URL helpers so `ShellLayout` keeps install-attempt
+ * chunks out of startup loads.
+ */
+function installPageIdentity(pathname: string, search: string): string {
+  const params = new URLSearchParams(search);
+  params.delete(CHOOSE_STORE_CONFIGURATION_PARAM);
+  params.delete(INSTALL_ATTEMPT_PARAM);
+  const query = params.toString();
+  return query ? `${pathname}?${query}` : pathname;
+}
+
 /**
  * Desktop destinations and account controls share the header. Phones use bottom tabs.
  */
 export default function AppShell(props: Props) {
   const location = useLocation();
+  const browse = createTabBrowse();
   const loadingPageTitle = () =>
     location.pathname + location.search === GIT_INSTALL_ENTRY
       ? "installStore.fromGit"
@@ -61,6 +80,7 @@ export default function AppShell(props: Props) {
   const pageKey = () => {
     const segments = location.pathname.split("/").filter(Boolean);
     if (segments[0] === "account") return "account";
+    if (segments[0] === "new") return installPageIdentity(location.pathname, location.search);
     return location.pathname;
   };
   let lastSettledPage = pageKey();
@@ -70,7 +90,9 @@ export default function AppShell(props: Props) {
       ([key, routing]) => {
         if (routing || key === lastSettledPage) return;
         lastSettledPage = key;
-        mainRef?.focus();
+        // The router already positions the new page. Focusing a tall main
+        // can otherwise scroll its heading behind the sticky header.
+        mainRef?.focus({ preventScroll: true });
       },
       { defer: true },
     ),
@@ -121,11 +143,15 @@ export default function AppShell(props: Props) {
               fallback={
                 <div class="route-loading" data-route-pending>
                   <Show when={loadingPageTitle()}>{(key) => <h1 class="tg-page-title">{t(key())}</h1>}</Show>
-                  <p role="status"><Spinner decorative size={18} />{t("common.loading")}</p>
+                  <StartupStatus>
+                    <p role="status"><Spinner decorative size={18} />{t("common.loading")}</p>
+                  </StartupStatus>
                 </div>
               }
             >
-              {props.children}
+              <TabBrowseContext.Provider value={browse}>
+                {props.children}
+              </TabBrowseContext.Provider>
             </Suspense>
           </RouteErrorBoundary>
         </main>

@@ -313,6 +313,8 @@ export interface PlanRun {
    * drift-check runs.
    */
   readonly autoApplyRequested?: boolean;
+  /** Private authorization captured for one explicitly confirmed first install. */
+  readonly initialInstall?: InitialInstallContinuation;
   /** Private Apply identity reserved when a clean automatic Plan succeeds. */
   readonly pendingAutoApplyRunId?: string;
   /**
@@ -440,6 +442,14 @@ export interface PlanRun {
   readonly origin?: RunPlanOrigin;
 }
 
+/** Server-only owner and epoch proof for one explicitly confirmed first install. */
+export interface InitialInstallContinuation {
+  readonly attemptId: string;
+  readonly ownerAccountId: string;
+  readonly ownershipEpoch: number;
+  readonly managementEpoch: number;
+}
+
 /**
  * Capsule context recorded on a PlanRun. Locates the run's Capsule +
  * environment within its Workspace so the RunOwner can build the
@@ -455,7 +465,7 @@ export interface PlanRunCapsuleContext {
 
 export type PublicPlanRun = Omit<
   PlanRun,
-  "executionInputsDigest" | "providerLockArtifact" | "pendingAutoApplyRunId" | "rollbackInstallConfig"
+  "executionInputsDigest" | "providerLockArtifact" | "pendingAutoApplyRunId" | "rollbackInstallConfig" | "initialInstall"
 >;
 
 export interface PlanRunSummary {

@@ -16,15 +16,20 @@
 import "../../styles/wave-a.css";
 import "../../styles/wave-b.css";
 import {
+  batch,
   createEffect,
   createMemo,
   createResource,
   createSignal,
+  ErrorBoundary,
   For,
+  lazy,
   Match,
   onCleanup,
   Show,
+  Suspense,
   Switch,
+  untrack,
 } from "solid-js";
 import { useIsRouting, useLocation, useNavigate, useParams } from "@solidjs/router";
 import { Activity, Check, Copy, ExternalLink } from "lucide-solid";
@@ -45,7 +50,6 @@ import {
   getRunLogs,
   getSource,
   listCapsuleActivity,
-  listStateVersions,
   listProviderConnectionsWithSignal,
   listReleaseOwnedProviderConnectionsWithSignal,
   listPlanApplyRunsWithDeadline,
@@ -58,6 +62,7 @@ import {
   type RunLogs,
 } from "../../lib/control-api.ts";
 import { readRunCost, runCostDisplayState } from "../../lib/run-cost.ts";
+import { committedStateVersionIdForApply, readAppliedRunStateVersion } from "../../lib/applied-run-state-version.ts";
 import { isActionablePlanResource } from "../../lib/run-plan-resources.ts";
 import { readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import {
@@ -142,21 +147,27 @@ import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
 import { appPageHref } from "../../lib/app-links.ts";
 import { forgetAppHistoryReturn, historyReturnKey, readAppHistoryReturn } from "../app/app-history-return.ts";
 import { runGroupReturnHref } from "../../lib/run-group-links.ts";
-import AppPhoneSection from "../app/AppPhoneSection.tsx";
+import { routeModule } from "../../lib/route-module.ts";
 import { fetchFailedMessage } from "../../lib/error-copy.ts";
 import { observeRun } from "./run-observation.ts";
 import { createRunApplyRecovery, type ApplyAttempt } from "./run-apply-recovery.ts";
 import {
   createLastGoodValue,
+  latestOrUndefined,
   readyOrUndefined,
 } from "../../lib/resource-read.ts";
 
 const APPLY_REQUEST_TIMEOUT_MS = 45_000;
 const REVIEW_STATE_READ_TIMEOUT_MS = 5_000;
 const RELEASE_ACTIVATION_POLL_MS = 3_000;
-/** Newest-slice size of the Workspace Run ledger fetched to decide whether a
- * succeeded review run's deploy approval was already consumed by a later
- * apply (matches the run history's first page). */
+const READINESS_UNAVAILABLE_WAIT_MS = 30_000;
+const READINESS_UNAVAILABLE_MAX_RETRIES = Math.floor(
+  READINESS_UNAVAILABLE_WAIT_MS / RELEASE_ACTIVATION_POLL_MS,
+);
+
+// Most runs have no launcher. Fetch phone and QR support only for the
+// confirmed launch URL, independently of the Run summary and logs.
+const AppPhoneSection = lazy(routeModule(() => import("../app/AppPhoneSection.tsx")));
 
 export default function RunView() {
   return <Page>{(session) => <Inner session={session()} />}</Page>;
@@ -376,7 +387,8 @@ function DiagnosticRow(props: { diagnostic: RunDiagnostic }) {
   const message = () =>
     accessIssue()
       ? accessIssueDiagnostic(accessIssue()!).short
-      : (diagnosticDisplayText(props.diagnostic.message) ?? "diagnostic");
+      : (diagnosticDisplayText(props.diagnostic.message) ??
+        t("run.diagnostics.logs"));
   const detail = () =>
     accessIssue()
       ? accessIssueDiagnostic(accessIssue()!).detail
@@ -555,9 +567,7 @@ function Inner(props: { readonly session: SessionRecord }) {
     disposed = true;
     applyRecovery.abort();
   });
-  const appHandoff = appHandoffFromSearch(
-    typeof location === "undefined" ? "" : location.search,
-  );
+  const appHandoff = createMemo(() => appHandoffFromSearch(routeLocation.search));
   // App history passes one local, literal origin hint. The return target is
   // always derived from this authorized Run's Capsule ID, never from query data.
   const fromAppHistory = () => {
@@ -593,18 +603,31 @@ function Inner(props: { readonly session: SessionRecord }) {
   createEffect(() => {
     if (isRunReadUnavailable(run.error)) forgetAppHistoryReturn(routeLocation.state, runId());
   });
-  const returnToHistory = (event: MouseEvent, appId: string) => {
-    if (!fromAppHistory() || event.defaultPrevented || event.button !== 0 || event.ctrlKey ||
-      event.metaKey || event.altKey || event.shiftKey) return;
+  const verifiedAppHistoryReturnKey = (appId: string): string | undefined => {
+    if (!fromAppHistory()) return undefined;
     const state = routeLocation.state;
     const key = historyReturnKey(state);
     const origin = readAppHistoryReturn(state);
     if (!key || !origin || origin.runId !== runLatest()?.id ||
-      origin.appId !== appId || runLatest()?.capsuleId !== appId) return;
+      origin.appId !== appId || runLatest()?.capsuleId !== appId) return undefined;
+    return key;
+  };
+  const returnToHistory = (event: MouseEvent, appId: string) => {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey ||
+      event.metaKey || event.altKey || event.shiftKey) return;
+    const key = verifiedAppHistoryReturnKey(appId);
+    if (!key) return;
     event.preventDefault();
     navigate(appReturnHref(appId), { state: { takosumiAppHistory: key }, scroll: false });
   };
   const groupReturnPath = () => runGroupReturnHref(runLatest(), routeLocation.search);
+  const withRunGroupOrigin = (path: string) => {
+    const groupId = groupReturnPath() ? runLatest()?.runGroupId : undefined;
+    if (!groupId) return path;
+    const query = new URLSearchParams({ from: "run-group", group: groupId });
+    const separator = path.includes("?") ? "&" : "?";
+    return `${path}${separator}${query}`;
+  };
   const [logs, { refetch: refetchLogs }] = createResource<
     { scope: ReturnType<typeof readScope>; logs: RunLogs },
     ReturnType<typeof readScope>
@@ -698,21 +721,6 @@ function Inner(props: { readonly session: SessionRecord }) {
         );
       },
     );
-  // Activity feeds post-apply readiness, so fetch it only for a succeeded
-  // apply/destroy-apply run, then poll only while release activation remains
-  // unsettled. Runtime launch URLs are read separately from Interface.
-  const [activity, { refetch: refetchActivity }] = createResource<
-    Awaited<ReturnType<typeof listCapsuleActivity>>, string
-  >(
-    () => {
-      const r = runLatest();
-      if (!r?.capsuleId) return null;
-      return isSucceededApplyRun(r) ? r.capsuleId : null;
-    },
-    (id, { refetching }) => listCapsuleActivity(id, 100, {
-      ...readOptions(), reuseRecentSharedAuthProbe: !refetching,
-    }),
-  );
   // The owning app, for the plain-language summary sentence + back link.
   const capsuleId = createMemo(() => runLatest()?.capsuleId ?? null);
   const completedAppActionId = () => isSucceededApplyRun(runLatest()) ? capsuleId() : undefined;
@@ -732,7 +740,11 @@ function Inner(props: { readonly session: SessionRecord }) {
     }),
   );
   const capsuleLatest = () => {
-    const current = readyOrUndefined(capsule);
+    const state = capsule.state;
+    const current =
+      state === "ready" || (state === "refreshing" && !capsule.error)
+        ? untrack(() => latestOrUndefined(capsule))
+        : undefined;
     return current?.scope === readScope() && current.value.id === capsuleId() ? current.value : undefined;
   };
   const reviewState = (r: Run): "ready" | "checking" | "unavailable" | "changed" => {
@@ -795,15 +807,19 @@ function Inner(props: { readonly session: SessionRecord }) {
     if (!id || !r || r.type !== "apply" || r.status !== "succeeded") {
       return undefined;
     }
-    return `${id}:${r.id}`;
+    return JSON.stringify([id, r.id, r.workspaceId, r.environment, committedStateVersionIdForApply(r)]);
   });
   const [stateVersions, { refetch: refetchStateVersions }] = createResource<
-    Awaited<ReturnType<typeof listStateVersions>>, string
+    Awaited<ReturnType<typeof readAppliedRunStateVersion>>, string
   >(
     appliedRunStateVersionKey,
     async (key, { refetching }) => {
-      const [id] = key.split(":");
-      return await listStateVersions(id, { ...readOptions(), reuseRecentSharedAuthProbe: !refetching });
+      const [capsuleId, runId, workspaceId, environment, stateVersionId] = JSON.parse(key) as
+        [string, string, string, string | null, string | null];
+      return await readAppliedRunStateVersion({
+        capsuleId, runId, workspaceId, environment: environment ?? undefined,
+        stateVersionId: stateVersionId ?? undefined,
+      }, undefined, { ...readOptions(), reuseRecentSharedAuthProbe: !refetching });
     },
   );
   const completedRunStateVersion = createMemo(() => {
@@ -812,40 +828,91 @@ function Inner(props: { readonly session: SessionRecord }) {
       return undefined;
     }
     // Use a settled read; Solid can retain the previous value while reloading.
-    return readyOrUndefined(stateVersions)?.find((row) =>
-      row.createdByRunId === r.id && row.capsuleId === r.capsuleId && row.workspaceId === r.workspaceId,
-    );
+    const version = readyOrUndefined(stateVersions);
+    return version?.createdByRunId === r.id && version.capsuleId === r.capsuleId &&
+      version.workspaceId === r.workspaceId &&
+      (r.environment === undefined || version.environment === r.environment) &&
+      (committedStateVersionIdForApply(r) === undefined ||
+        version.id === committedStateVersionIdForApply(r)) ? version : undefined;
   });
-  const completedRunReadiness = createMemo((): StateVersionReadiness | "historical" => {
+  // Activity is useful only after this Run's StateVersion is visible. Starting
+  // it then also prevents an older Activity read from authorizing a late version.
+  const [activity, { refetch: refetchActivity }] = createResource<
+    Awaited<ReturnType<typeof listCapsuleActivity>>, string
+  >(
+    () => {
+      const r = runLatest();
+      const version = completedRunStateVersion();
+      return version && r?.type === "apply" && r.status === "succeeded" &&
+        r.capsuleId === version.capsuleId
+        ? JSON.stringify([r.capsuleId, r.id, version.id]) : null;
+    },
+    (key, { refetching }) => {
+      const [id] = JSON.parse(key) as [string, string, string];
+      return listCapsuleActivity(id, 100, {
+        ...readOptions(), reuseRecentSharedAuthProbe: !refetching,
+      });
+    },
+  );
+  const [readinessRetryEpoch, setReadinessRetryEpoch] = createSignal(0);
+  let unavailablePollStartedAt: number | undefined;
+  let unavailablePollAttempts = 0;
+  // Distinguish initial readiness load from background poll refetches so
+  // already-resolved states (such as `"activation_pending"` or `"unavailable"`)
+  // do not flip back to `"settling"` and spam `aria-live` every 3 seconds.
+  const completedRunReadinessState = createMemo<{
+    readonly runId: string;
+    readonly retryEpoch: number;
+    readonly settled: boolean;
+    readonly value: StateVersionReadiness | "historical";
+  }>((previous) => {
     const r = runLatest();
+    const retryEpoch = readinessRetryEpoch();
     if (!r || r.type !== "apply" || r.status !== "succeeded") {
-      return "settling";
+      return { runId: r?.id ?? "", retryEpoch, settled: false, value: "settling" };
     }
-    if (capsule.loading) return "settling";
+    const hasSettled =
+      previous !== undefined &&
+      previous.settled &&
+      previous.runId === r.id &&
+      previous.retryEpoch === retryEpoch;
+    if (capsule.loading) {
+      return hasSettled
+        ? previous
+        : { runId: r.id, retryEpoch, settled: false, value: "settling" };
+    }
     const app = capsuleLatest();
-    if (!app || app.workspaceId !== r.workspaceId) return "unavailable";
+    if (!app || app.workspaceId !== r.workspaceId) {
+      return { runId: r.id, retryEpoch, settled: true, value: "unavailable" };
+    }
     const version = completedRunStateVersion();
     if (app.status === "destroyed" || (version && app.currentStateGeneration > version.generation)) {
-      return "historical";
+      return { runId: r.id, retryEpoch, settled: true, value: "historical" };
     }
     if (stateVersions.loading || activity.loading) {
-      return "settling";
+      return hasSettled
+        ? previous
+        : { runId: r.id, retryEpoch, settled: false, value: "settling" };
     }
     if (stateVersions.error || activity.error) {
-      return "unavailable";
+      return { runId: r.id, retryEpoch, settled: true, value: "unavailable" };
     }
     // Older Capsule projections can omit the StateVersion id. In either
     // case the current generation must match the one committed by this Run.
     if (version && (app.currentStateGeneration !== version.generation ||
       (app.currentStateVersionId !== undefined && app.currentStateVersionId !== version.id))) {
-      return "unavailable";
+      return { runId: r.id, retryEpoch, settled: true, value: "unavailable" };
     }
-    return stateVersionReadinessAfterApply(
+    const value = stateVersionReadinessAfterApply(
       version,
       activity.latest ?? [],
       capsuleId() ?? undefined,
     );
+    return { runId: r.id, retryEpoch, settled: value !== "settling", value };
   });
+  const completedRunReadiness = createMemo((): StateVersionReadiness | "historical" =>
+    completedRunReadinessState().value
+  );
   const {
     url: completedRunLaunchUrl,
     name: completedRunLaunchName,
@@ -913,22 +980,62 @@ function Inner(props: { readonly session: SessionRecord }) {
     onCleanup(() => clearInterval(timer));
   });
 
+  const readinessReadRefused = () =>
+    isRunReadUnavailable(capsule.error) ||
+    isRunReadUnavailable(stateVersions.error) ||
+    isRunReadUnavailable(activity.error);
+
+  const refetchCompletedRunReadiness = () =>
+    Promise.all([
+      capsule.loading ? undefined : refetchCapsule(),
+      stateVersions.loading || completedRunStateVersion() ? undefined : refetchStateVersions(),
+      activity.loading || !completedRunStateVersion() ? undefined : refetchActivity(),
+    ]);
+
+  const retryCompletedRunReadiness = () => {
+    unavailablePollStartedAt = undefined;
+    unavailablePollAttempts = 0;
+    batch(() => {
+      setReadinessRetryEpoch((epoch) => epoch + 1);
+      void refetchCompletedRunReadiness();
+    });
+  };
+
   createEffect(() => {
     const current = runLatest();
     if (
       !current ||
       current.type !== "apply" ||
       current.status !== "succeeded" ||
+      !capsuleId() ||
       !pageVisible()
     ) {
       return;
     }
+    readinessRetryEpoch();
     const readiness = completedRunReadiness();
+    if (readiness !== "unavailable") {
+      unavailablePollStartedAt = undefined;
+      unavailablePollAttempts = 0;
+    }
     if (readiness === "ready" || readiness === "activation_failed" || readiness === "historical") return;
+    // Wait for in-flight reads to settle before arming the next tick; tracking
+    // `.loading` also re-arms polling while readiness stays stably resolved.
+    if (capsule.loading || stateVersions.loading || activity.loading) return;
+    if (readiness === "unavailable") {
+      if (readinessReadRefused()) return;
+      const now = Date.now();
+      if (unavailablePollStartedAt === undefined) unavailablePollStartedAt = now;
+      if (
+        unavailablePollAttempts >= READINESS_UNAVAILABLE_MAX_RETRIES ||
+        now - unavailablePollStartedAt >= READINESS_UNAVAILABLE_WAIT_MS
+      ) {
+        return;
+      }
+    }
     const timer = setTimeout(() => {
-      void Promise.all([
-        capsule.loading ? undefined : refetchCapsule(), refetchStateVersions(), refetchActivity(),
-      ]);
+      if (readiness === "unavailable") unavailablePollAttempts += 1;
+      void refetchCompletedRunReadiness();
     }, RELEASE_ACTIVATION_POLL_MS);
     onCleanup(() => clearTimeout(timer));
   });
@@ -1102,7 +1209,8 @@ function Inner(props: { readonly session: SessionRecord }) {
   };
   const applyRunHref = (id: string): string => {
     const path = `/runs/${encodeURIComponent(id)}`;
-    return withAppHistoryOrigin(appendAppHandoff(path, appHandoff) ?? path);
+    const withHandoff = appendAppHandoff(path, appHandoff()) ?? path;
+    return withRunGroupOrigin(withAppHistoryOrigin(withHandoff));
   };
   const linkedApplyHref = (plan: Run): string | undefined => {
     if (!deployApprovalConsumed(plan) || unconfirmedApply()) return;
@@ -1318,7 +1426,7 @@ function Inner(props: { readonly session: SessionRecord }) {
       clearWorkspaceProjectionCaches(currentCapsule.workspaceId);
       if (isRouting()) return;
       pendingRestart = undefined;
-      navigate(withAppHistoryOrigin(appendAppHandoff(restartPath, appHandoff) ?? restartPath));
+      navigate(withAppHistoryOrigin(appendAppHandoff(restartPath, appHandoff()) ?? restartPath));
     } catch (cause) {
       if (cause !== leavingReview && isCurrent()) throw cause;
     }
@@ -1340,7 +1448,7 @@ function Inner(props: { readonly session: SessionRecord }) {
       const newRunId = await retryPlanForRun(currentRun, capsule, retryApi, isCurrent);
       if (newRunId && isCurrent()) {
         navigate(
-          withAppHistoryOrigin(appendAppHandoff(`/runs/${newRunId}`, appHandoff) ??
+          withAppHistoryOrigin(appendAppHandoff(`/runs/${newRunId}`, appHandoff()) ??
             `/runs/${newRunId}`),
         );
       }
@@ -1356,6 +1464,9 @@ function Inner(props: { readonly session: SessionRecord }) {
     if (id === lastRunId) return;
     lastRunId = id;
     runEpoch += 1;
+    unavailablePollStartedAt = undefined;
+    unavailablePollAttempts = 0;
+    setReadinessRetryEpoch(0);
     pendingRestart = undefined;
     revisionRetryAttempts.clear();
     rollbackAttemptKeys.clear();
@@ -1423,7 +1534,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   };
 
   const appConnectHref = () =>
-    createAppHandoffConnectHref(appHandoff, completedRunLaunchUrl(), {
+    createAppHandoffConnectHref(appHandoff(), completedRunLaunchUrl(), {
       runId: runLatest()?.id,
       capsuleId: runLatest()?.capsuleId,
     });
@@ -1438,7 +1549,8 @@ function Inner(props: { readonly session: SessionRecord }) {
     readonly retry?: () => unknown;
   }
 
-  const summary = createMemo((): Summary | null => {
+  const summary = createMemo(
+    (): Summary | null => {
     const r = runLatest();
     if (!r) return null;
     if (r.type === "restore" && r.status === "waiting_approval") {
@@ -1500,6 +1612,7 @@ function Inner(props: { readonly session: SessionRecord }) {
               kind: "error",
               text: t("run.summary.readinessUnavailable"),
               sub: t("run.summary.readinessUnavailableHint"),
+              retry: retryCompletedRunReadiness,
             };
           }
         }
@@ -1679,6 +1792,17 @@ function Inner(props: { readonly session: SessionRecord }) {
       kind: isTerminalRunStatus(r.status) ? "error" : "progress",
       text: t("run.summary.fallback", { status: runStatusLabel(r.status) }),
     };
+  }, undefined, {
+    equals: (prev, next) =>
+      prev === next ||
+      (prev !== null &&
+        next !== null &&
+        prev !== undefined &&
+        next !== undefined &&
+        prev.kind === next.kind &&
+        prev.text === next.text &&
+        prev.sub === next.sub &&
+        prev.retry === next.retry),
   });
 
   const supportDetailItems = (r: Run): readonly KVItem[] => {
@@ -2084,7 +2208,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                               <Button variant="secondary" href={href()}>
                                 {t("run.appHandoff.open", {
                                   app: appHandoffProductLabel(
-                                    appHandoff!.product,
+                                    appHandoff()!.product,
                                   ),
                                 })}
                               </Button>
@@ -2124,9 +2248,18 @@ function Inner(props: { readonly session: SessionRecord }) {
                         disabled={deploy.busy()}
                         onClick={() => {
                           setNeedsConfirm(false);
+                          const groupPath = groupReturnPath();
+                          if (groupPath) {
+                            navigate(groupPath);
+                            return;
+                          }
                           const id = capsuleId();
-                          if (id)
-                            navigate(appPageHref(id));
+                          if (!id) return;
+                          const key = verifiedAppHistoryReturnKey(id);
+                          navigate(
+                            appReturnHref(id),
+                            key ? { state: { takosumiAppHistory: key }, scroll: false } : undefined,
+                          );
                         }}
                       >
                         {t("run.stopGoBack")}
@@ -2195,17 +2328,6 @@ function Inner(props: { readonly session: SessionRecord }) {
                     )}
                   </Show>
                 </Card>
-
-                {/* Its own card beside the summary, not nested in it. Not
-                    while an app that sent the person here takes them back. */}
-                <Show when={!appHandoff && r().status === "succeeded" && r().type === "apply" && completedRunLaunchUrl()}>
-                  {(url) => (
-                    <AppPhoneSection
-                      url={url()}
-                      appName={completedRunLaunchName() ?? appName() ?? ""}
-                    />
-                  )}
-                </Show>
 
                 {/* ===== changes (recorded counts, lists folded). Read-only
                     preparation runs (確認 / 取得) never change resources —
@@ -2462,6 +2584,28 @@ function Inner(props: { readonly session: SessionRecord }) {
                     </details>
                   </div>
                 </details>
+
+                {/* A late QR card must not move the recorded changes or the
+                    reference disclosure while the person is reading them. */}
+                <Show when={!appHandoff() && r().status === "succeeded" && r().type === "apply" && completedRunLaunchUrl()}>
+                  {(url) => (
+                    <ErrorBoundary fallback={() => {
+                      const id = capsuleId();
+                      return id ? (
+                        <a class="tg-btn tg-btn-secondary" href={appPageHref(id, "phone")} rel="external">
+                          {t("app.phone.title")}
+                        </a>
+                      ) : null;
+                    }}>
+                      <Suspense>
+                        <AppPhoneSection
+                          url={url()}
+                          appName={completedRunLaunchName() ?? appName() ?? ""}
+                        />
+                      </Suspense>
+                    </ErrorBoundary>
+                  )}
+                </Show>
               </div>
             )}
           </Match>

@@ -252,4 +252,76 @@ describe("RunView", () => {
       't("run.resources.more", { n: hiddenCount() })',
     );
   });
+
+  test("appHandoff is reactive across SPA run transitions", () => {
+    expect(source).toContain(
+      "const appHandoff = createMemo(() => appHandoffFromSearch(routeLocation.search));",
+    );
+    expect(source).not.toContain("typeof location === \"undefined\" ? \"\" : location.search");
+    expect(source).toContain("appendAppHandoff(path, appHandoff())");
+    expect(source).toContain("appendAppHandoff(restartPath, appHandoff())");
+    expect(source).toContain("appendAppHandoff(`/runs/${newRunId}`, appHandoff())");
+    expect(source).toContain("createAppHandoffConnectHref(appHandoff(), completedRunLaunchUrl(),");
+    expect(source).toContain("appHandoff()!.product");
+    expect(source).toContain("<Show when={!appHandoff() &&");
+  });
+
+  test("applyRunHref preserves verified RunGroup return params and stopGoBack restores group or app history return context", () => {
+    const applyHrefBlock = source.slice(
+      source.indexOf("const applyRunHref ="),
+      source.indexOf("const linkedApplyHref ="),
+    );
+    expect(source).toContain("const withRunGroupOrigin = (path: string) => {");
+    expect(source).toContain("const groupId = groupReturnPath() ? runLatest()?.runGroupId : undefined;");
+    expect(applyHrefBlock).toContain("withRunGroupOrigin(withAppHistoryOrigin(withHandoff))");
+
+    const stopGoBackIndex = source.indexOf('t("run.stopGoBack")');
+    expect(stopGoBackIndex).toBeGreaterThan(0);
+    const stopGoBackBlock = source.slice(stopGoBackIndex - 700, stopGoBackIndex);
+    expect(stopGoBackBlock).toContain("const groupPath = groupReturnPath();");
+    expect(stopGoBackBlock).toContain("if (groupPath) {\n                            navigate(groupPath);");
+    expect(stopGoBackBlock).toContain("const key = verifiedAppHistoryReturnKey(id);");
+    expect(stopGoBackBlock).toContain("appReturnHref(id),");
+    expect(stopGoBackBlock).toContain("key ? { state: { takosumiAppHistory: key }, scroll: false } : undefined");
+  });
+
+  test("post-apply readiness avoids polling flicker, bounds unavailable retries, and exposes manual retry", () => {
+    expect(source).toContain("const READINESS_UNAVAILABLE_WAIT_MS = 30_000;");
+    expect(source).toContain("const completedRunReadinessState = createMemo");
+    expect(source).toContain("const readinessReadRefused = () =>");
+    expect(source).toContain("if (readinessReadRefused()) return;");
+    expect(source).toContain("unavailablePollAttempts >= READINESS_UNAVAILABLE_MAX_RETRIES");
+    expect(source).toContain("now - unavailablePollStartedAt >= READINESS_UNAVAILABLE_WAIT_MS");
+    expect(source).toContain("retry: retryCompletedRunReadiness");
+    expect(source).toContain("const retryCompletedRunReadiness = () => {");
+  });
+
+  test("missing diagnostic message falls back to localized copy instead of hardcoded English", () => {
+    const diagnosticRow = source.slice(
+      source.indexOf("function DiagnosticRow("),
+      source.indexOf("function AuditEventRow("),
+    );
+    expect(diagnosticRow).not.toContain('?? "diagnostic"');
+    expect(diagnosticRow).toContain(
+      "diagnosticDisplayText(props.diagnostic.message) ??",
+    );
+    expect(diagnosticRow).toContain('t("run.diagnostics.logs")');
+    expect(ja["run.diagnostics.logs"]).toBe("診断ログ");
+    expect(ja["run.diagnostics.logs"]).not.toMatch(/diagnostic/iu);
+    expect(en["run.diagnostics.logs"]).toBe("Diagnostic logs");
+  });
+
+  test("PlanResourceList suppresses its top divider when mounted as the first child of a Card", () => {
+    const waveACss = readFileSync(
+      resolve(import.meta.dir, "../../../../../dashboard/src/styles/wave-a.css"),
+      "utf8",
+    );
+    const firstChildRule = waveACss.match(
+      /\.wa-plan-resources:first-child\s*\{[^}]*\}/u,
+    )?.[0];
+    expect(firstChildRule).toBeDefined();
+    expect(firstChildRule).toContain("margin-top: 0;");
+    expect(firstChildRule).toContain("padding-top: 0;");
+    expect(firstChildRule).toContain("border-top: 0;");
+  });
 });

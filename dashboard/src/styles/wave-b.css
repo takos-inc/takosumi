@@ -453,6 +453,7 @@
 /* ===== Billing: platform data, Takosumi-native presentation ===== */
 .wb-billing-native {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--tg-s-4);
 }
 .wb-billing-loading {
@@ -588,9 +589,11 @@
 }
 .wb-billing-auto-disclosure {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 .wb-billing-auto-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--tg-s-3);
   padding-block: var(--tg-s-4);
   border-top: 1px solid var(--tg-line);
@@ -618,6 +621,7 @@
 .wb-billing-history details,
 .wb-billing-auto details {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 .wb-billing-history summary,
 .wb-billing-auto summary {
@@ -629,6 +633,10 @@
   cursor: pointer;
   list-style: none;
 }
+.wb-billing-history summary:focus-visible,
+.wb-billing-auto summary:focus-visible {
+  outline-offset: -2px;
+}
 .wb-billing-history summary::-webkit-details-marker,
 .wb-billing-auto summary::-webkit-details-marker {
   display: none;
@@ -638,11 +646,23 @@
   display: flex;
   align-items: center;
   gap: var(--tg-s-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wb-billing-history summary > span:first-child > svg,
+.wb-billing-auto summary > span:first-child > svg {
+  flex-shrink: 0;
 }
 .wb-billing-history summary > span:first-child > span,
 .wb-billing-auto summary > span:first-child > span {
   display: grid;
   gap: var(--tg-s-1);
+  min-width: 0;
+}
+.wb-billing-history summary > span:last-child,
+.wb-billing-auto summary > span:last-child {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .wb-billing-history summary small,
 .wb-billing-history summary > span:last-child,
@@ -657,12 +677,22 @@
 }
 .wb-billing-history-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--tg-s-3);
   padding-bottom: var(--tg-s-4);
   border-top: 1px solid var(--tg-line);
 }
 .wb-billing-history-body > p {
   margin: var(--tg-s-4) 0 0;
+}
+.wb-billing-cell-stack {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.wb-billing-cell-stack small {
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
 }
 .wb-billing-empty {
   margin: 0;

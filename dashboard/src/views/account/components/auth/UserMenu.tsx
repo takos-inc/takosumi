@@ -1,18 +1,26 @@
 /**
- * Avatar pill in TopBar: signed-in identity, the アカウント destination (the
- * same one the primary nav carries), docs, language and theme, and sign-out
- * as the last, plain item.
+ * Quiet TopBar menu: notifications, account, docs, language, theme and
+ * sign-out. The notification feed is read only while this menu is open.
  */
-import { createSignal, createUniqueId, onCleanup, onMount, Show } from "solid-js";
-import { useNavigate } from "@solidjs/router";
-import { HelpCircle, LogOut, UserCircle2 } from "lucide-solid";
+import {
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
+import { useLocation, useNavigate } from "@solidjs/router";
+import { Bell, HelpCircle, LogOut, Menu, UserCircle2 } from "lucide-solid";
 import {
   onSessionChange,
   readSession,
   signOutSession,
   type SessionRecord,
 } from "../../lib/session.ts";
-import { locale, setLocale, t } from "../../../../i18n/index.ts";
+import { locale, localeLoadState, setLocale, t } from "../../../../i18n/index.ts";
 import type { MessageKey } from "../../../../i18n/index.ts";
 import {
   setThemePreference,
@@ -21,6 +29,16 @@ import {
 } from "../../../../lib/theme.ts";
 import { isImeComposing } from "../../../../lib/ime.ts";
 import { dashboardDocsHref } from "../../../../lib/runtime-capabilities.ts";
+import { appOwnershipAvailable } from "../../../../lib/control-api.ts";
+import { currentWorkspaceId } from "../../../../lib/workspace-state.ts";
+import {
+  attentionCount,
+  liveAttentionBadgeCount,
+  notificationFeed,
+  refreshNotificationFeed,
+  refreshWorkspaceNotificationFeed,
+  workspaceNotificationFeed,
+} from "../../../../lib/notifications.ts";
 
 // The Takos embedded shell keeps its external docs site; the standalone
 // dashboard links same-origin `/docs/` (the platform worker serves docs on the
@@ -38,9 +56,40 @@ export default function UserMenu() {
   const [signingOut, setSigningOut] = createSignal(false);
   const [signOutUnavailable, setSignOutUnavailable] = createSignal(false);
   const nav = useNavigate();
+  const location = useLocation();
   const menuId = createUniqueId();
   let containerRef: HTMLDivElement | undefined;
   let triggerRef: HTMLButtonElement | undefined;
+
+  // Ownership detection and feed refresh begin only after the person opens
+  // the menu. Ordinary page navigation does not pay for a notification read.
+  const [personalApps] = createResource(
+    () => (open() ? true : null),
+    () => appOwnershipAvailable(),
+  );
+  const appNotifications = () => !personalApps.error && personalApps() === true;
+  const legacyNotifications = () => !personalApps.error && personalApps() === false;
+  createEffect(() => {
+    if (!open()) return;
+    if (appNotifications()) {
+      void refreshNotificationFeed().catch(() => {});
+      return;
+    }
+    const workspaceId = legacyNotifications() ? currentWorkspaceId() : "";
+    if (workspaceId) {
+      void refreshWorkspaceNotificationFeed(workspaceId).catch(() => {});
+    }
+  });
+  const badge = createMemo(() => {
+    if (appNotifications()) {
+      const live = liveAttentionBadgeCount();
+      return live !== undefined ? live : attentionCount(notificationFeed());
+    }
+    const workspaceId = legacyNotifications() ? currentWorkspaceId() : "";
+    return workspaceId
+      ? attentionCount(workspaceNotificationFeed(workspaceId), workspaceId)
+      : 0;
+  });
 
   onMount(() => {
     // The first readSession() often returns null while /session/me is still
@@ -72,13 +121,6 @@ export default function UserMenu() {
     });
   });
 
-  const initial = () => {
-    const s = session();
-    if (!s) return "?";
-    return (s.displayName ?? s.email ?? t("nav.account"))
-      .charAt(0)
-      .toUpperCase();
-  };
   const label = () => {
     const s = session();
     if (!s) return "-";
@@ -127,7 +169,8 @@ export default function UserMenu() {
         ref={triggerRef}
         onClick={() => setOpen(!open())}
       >
-        <span class="topbar-avatar">{initial()}</span>
+        <span class="topbar-user-label">{t("shell.menu")}</span>
+        <Menu class="topbar-user-icon" size={20} aria-hidden="true" />
       </button>
       <Show when={open()}>
         <div
@@ -142,6 +185,25 @@ export default function UserMenu() {
               {(email) => <div class="user-menu-sub">{email()}</div>}
             </Show>
           </div>
+          <a
+            class="user-menu-item"
+            href="/notifications"
+            aria-current={location.pathname === "/notifications" ? "page" : undefined}
+            aria-label={
+              badge() > 0
+                ? t("shell.notificationsAria", { n: badge() })
+                : t("nav.notifications")
+            }
+            onClick={() => setOpen(false)}
+          >
+            <Bell size={16} aria-hidden="true" />
+            {t("nav.notifications")}
+            <Show when={badge() > 0}>
+              <span class="user-menu-count" aria-hidden="true">
+                {badge() > 9 ? "9+" : badge()}
+              </span>
+            </Show>
+          </a>
           <a
             class="user-menu-item"
             href="/account"
@@ -162,12 +224,14 @@ export default function UserMenu() {
             class="user-menu-lang"
             role="group"
             aria-label={t("shell.language")}
+            aria-busy={localeLoadState() === "loading"}
           >
             <span class="user-menu-lang-label">{t("shell.language")}</span>
             <button
               type="button"
               class="user-menu-lang-btn"
               classList={{ active: locale() === "ja" }}
+              lang="ja"
               aria-pressed={locale() === "ja"}
               onClick={() => void setLocale("ja")}
             >
@@ -177,12 +241,16 @@ export default function UserMenu() {
               type="button"
               class="user-menu-lang-btn"
               classList={{ active: locale() === "en" }}
+              lang="en"
               aria-pressed={locale() === "en"}
               onClick={() => void setLocale("en")}
             >
               English
             </button>
           </div>
+          <Show when={localeLoadState() === "failed"}>
+            <p class="user-menu-notice" role="alert">{t("shell.languageUnavailable")}</p>
+          </Show>
           <div
             class="user-menu-lang"
             role="group"

@@ -1,10 +1,15 @@
 /** Profile, browser preferences, and the current device's sign-out. */
-import { createResource, createSignal, For, Show, Suspense, type JSX } from "solid-js";
-import { A, useNavigate } from "@solidjs/router";
-import { ExternalLink } from "lucide-solid";
-import { readSharedAccountProfile, signOutSession, type SessionRecord } from "../lib/session.ts";
-import SignInMethodsCard from "../components/SignInMethodsCard.tsx";
-import { intlLocale, locale, setLocale, t } from "../../../i18n/index.ts";
+import { createEffect, createMemo, createResource, createSignal, For, lazy, onCleanup, Show, type JSX } from "solid-js";
+import { A, useIsRouting, useNavigate } from "@solidjs/router";
+import { ChevronRight, ExternalLink } from "lucide-solid";
+import { currentSessionCheck, readSharedAccountProfile, signOutSession, type SessionRecord } from "../lib/session.ts";
+import {
+  accountProfileReturnKey,
+  readAccountProfileReturn,
+  refreshAccountProfileReturn,
+  type AccountProfileReturnScope,
+} from "../lib/profile-return-cache.ts";
+import { intlLocale, locale, localeLoadState, setLocale, t } from "../../../i18n/index.ts";
 import type { MessageKey } from "../../../i18n/index.ts";
 import {
   setThemePreference,
@@ -26,11 +31,18 @@ import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { listPersonalUsagePage } from "../../../lib/control-api.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
+import DeferredSettings from "../../../components/DeferredSettings.tsx";
+import { routeModule } from "../../../lib/route-module.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
 import {
+  compactRunQuotaDisplayRows,
   runQuotaDisplayRows,
-  runQuotaMaxDurationMinutes,
+  runQuotaDurationLabel,
 } from "../lib/run-quota.ts";
+
+// A shared issuer owns sign-in settings. Keep local password and passkey
+// controls out of the shared account page and off unrelated subroutes.
+const SignInMethodsCard = lazy(routeModule(() => import("../components/SignInMethodsCard.tsx")));
 
 const THEME_LABEL_KEY: Record<ThemePreference, MessageKey> = {
   system: "theme.system",
@@ -61,33 +73,77 @@ export default function ProfileSection(props: {
     installHandlerRegistered(),
   );
   const [handlerJustRegistered, setHandlerJustRegistered] = createSignal(false);
-  const [contributions] = createResource(loadPlatformContributions);
   const sharedAccount = isKnownSharedAuthRoutePresent();
-  const [sharedProfile] = createResource(
-    () => sharedAccount && props.session.subject,
-    readSharedAccountProfile,
-  );
-  const [accountQuota] = createResource(
-    () => props.session.subject,
-    async () => {
-      try {
-        const page = await listPersonalUsagePage(undefined, { limit: 1 });
-        return page.runQuota;
-      } catch {
-        // Usage/quota is optional on self-host deployments without free-tier limits.
-        return undefined;
-      }
+  const profileScope = createMemo<AccountProfileReturnScope>(() => ({
+    subject: props.session.subject,
+    accountId: props.session.primaryAccountId ?? props.session.subject,
+    workspaceId: currentWorkspaceId() || undefined,
+  }));
+  const profileScopeKey = createMemo(() => accountProfileReturnKey(profileScope()));
+  const [returnedProfile, setReturnedProfile] = createSignal<{
+    readonly key: string;
+    readonly value: NonNullable<ReturnType<typeof readAccountProfileReturn>>;
+  }>();
+  const [sharedProfile, { refetch: retryProfile }] = createResource(
+    // Re-verifying the same identity can replace its session object. Keep
+    // the request keyed by the actual identity, not object reference.
+    () => sharedAccount ? profileScopeKey() : null,
+    async (key) => {
+      const scope = profileScope();
+      const previous = readAccountProfileReturn(scope);
+      setReturnedProfile(previous ? { key, value: previous } : undefined);
+      const value = await refreshAccountProfileReturn(scope, () => readSharedAccountProfile(scope.subject));
+      return { key, value };
     },
   );
+  // A short visit on the way to e.g. CLI keys needs neither a usage
+  // request nor the optional list of operator links. Keep the profile and
+  // personal destinations independent of these slower sections.
+  const routing = useIsRouting();
+  const [extrasFor, setExtrasFor] = createSignal<string>();
+  createEffect(() => {
+    const key = profileScopeKey();
+    if (extrasFor() === key || routing()) return;
+    const current = currentSessionCheck();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!document.hidden) {
+        timer = setTimeout(() => {
+          if (!document.hidden && !routing() && current()) setExtrasFor(key);
+        }, 180);
+      }
+    };
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    onCleanup(() => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+    });
+  });
+  const extras = () => extrasFor() === profileScopeKey() ? extrasFor() : undefined;
+  const [contributions] = createResource(extras, loadPlatformContributions);
+  const [accountQuota] = createResource(extras, async () => {
+    try {
+      const page = await listPersonalUsagePage(undefined, { limit: 1 });
+      return page.runQuota;
+    } catch {
+      // Usage/quota is optional on self-host deployments without free-tier limits.
+      return undefined;
+    }
+  });
   const quotaRows = () => runQuotaDisplayRows(readyOrUndefined(accountQuota));
-  const compactQuotaRows = () => {
-    const rows = quotaRows();
-    const preferred = rows.filter((row) => row.key === "today" || row.key === "apps");
-    return preferred.length > 0 ? preferred : rows.slice(0, 2);
+  const compactQuotaRows = () => compactRunQuotaDisplayRows(quotaRows());
+  const quotaDurationLabel = () =>
+    runQuotaDurationLabel(readyOrUndefined(accountQuota));
+  const profile = () => {
+    if (!sharedAccount) return props.session;
+    const key = profileScopeKey();
+    const latest = readyOrUndefined(sharedProfile);
+    if (latest?.key === key) return latest.value;
+    const returned = returnedProfile();
+    return returned?.key === key ? returned.value : undefined;
   };
-  const quotaMaxDurationMinutes = () =>
-    runQuotaMaxDurationMinutes(readyOrUndefined(accountQuota));
-  const profile = () => sharedAccount ? sharedProfile() : props.session;
   const accountPages = () =>
     platformContributionsForSlot(readyOrUndefined(contributions), "navigation.manage");
 
@@ -120,6 +176,7 @@ export default function ProfileSection(props: {
     nav("/sign-in");
   };
 
+  const profilePending = () => sharedProfile.loading && profile() === undefined;
   const identityRows = () => [
     {
       label: t("account.profile.displayName"),
@@ -137,68 +194,45 @@ export default function ProfileSection(props: {
   return (
     <div class="acct-stack acct-profile">
       <section class="tg-settings-section" aria-label={t("account.profile.title")}>
-        <Suspense fallback={<p class="tg-settings-note" role="status">{t("common.loading")}</p>}>
-          <dl class="tg-settings-group tg-settings-values">
+        <Show when={profilePending() || profile()} fallback={
+          <div class="acct-profile-retry">
+            <p class="tg-settings-note" role="alert">{t("account.profile.loadFailed")}</p>
+            <Button type="button" variant="secondary" size="sm" onClick={() => void retryProfile()}>
+              {t("common.retry")}
+            </Button>
+          </div>
+        }>
+          <Show when={profilePending()}>
+            <span class="sr-only" role="status">{t("common.loading")}</span>
+          </Show>
+          <dl
+            class="tg-settings-group acct-identity"
+            classList={{ "acct-profile-pending": profilePending(), "tg-settings-values": !profilePending() }}
+            aria-hidden={profilePending() || undefined}
+          >
             <For each={identityRows()}>
               {(item) => (
                 <div class="tg-settings-row">
                   <dt class="tg-settings-label">{item.label}</dt>
-                  <dd class="tg-settings-value">{item.value}</dd>
+                  <dd class="tg-settings-value">{profilePending() ? undefined : item.value}</dd>
                 </div>
               )}
             </For>
           </dl>
-        </Suspense>
+        </Show>
         <p class="tg-settings-note">{t("account.profile.nameHint")}</p>
       </section>
 
-      <SignInMethodsCard session={props.session} issuerOwned={!sharedAccount} />
       {props.children}
 
-      <Show
-        when={quotaRows().length > 0 || quotaMaxDurationMinutes() !== undefined}
-      >
-        <section
-          class="tg-settings-section"
-          aria-labelledby="account-quota-heading"
-          data-testid="account-run-quota-summary"
-        >
-          <h2 id="account-quota-heading" class="tg-settings-heading">
-            {t("billing.quota.title")}
-          </h2>
-          <div class="tg-settings-group">
-            <div class="tg-settings-row acct-quota-compact">
-              <div class="acct-quota-compact-metrics">
-                <For each={compactQuotaRows()}>
-                  {(row) => (
-                    <span data-quota-metric={row.key}>
-                      {t(row.labelKey)}: {t(row.ratioKey, { used: row.used, limit: row.limit })}
-                    </span>
-                  )}
-                </For>
-                <Show when={compactQuotaRows().length === 0 && quotaMaxDurationMinutes()}>
-                  {(minutes) => (
-                    <span data-quota-metric="maxDuration">
-                      {t("billing.quota.maxDuration")}: {t("billing.quota.durationMinutes", { minutes: minutes() })}
-                    </span>
-                  )}
-                </Show>
-              </div>
-              <A class="acct-quota-compact-link" href="/account/usage">
-                {t("billing.quota.viewUsage")}
-              </A>
-            </div>
-          </div>
-        </section>
-      </Show>
-
-      <section class="tg-settings-section" aria-labelledby="account-preferences-heading">
+      <section class="tg-settings-section acct-preferences" aria-labelledby="account-preferences-heading">
         <h2 id="account-preferences-heading" class="tg-settings-heading">{t("account.preferences.title")}</h2>
         <div class="tg-settings-group">
           <label class="tg-settings-row">
             <span class="tg-settings-label">{t("account.language.title")}</span>
             <Select
               name="language"
+              aria-busy={localeLoadState() === "loading"}
               class="tg-settings-select"
               aria-label={t("account.language.title")}
               value={locale()}
@@ -217,6 +251,9 @@ export default function ProfileSection(props: {
               <option value="en" lang="en" selected={locale() === "en"}>English</option>
             </Select>
           </label>
+          <Show when={localeLoadState() === "failed"}>
+            <p class="tg-settings-note" role="alert">{t("shell.languageUnavailable")}</p>
+          </Show>
           <label class="tg-settings-row">
             <span class="tg-settings-label">{t("account.theme.title")}</span>
             <Select
@@ -258,27 +295,6 @@ export default function ProfileSection(props: {
           <p class="tg-settings-note" role="status">{t("account.installTarget.done")}</p>
         </Show>
       </section>
-
-      <Show when={accountPages().length > 0}>
-        <section class="tg-settings-section" aria-labelledby="account-pages-heading">
-          <h2 id="account-pages-heading" class="tg-settings-heading">{t("account.morePages.title")}</h2>
-          <div class="tg-settings-group">
-            <For each={accountPages()}>
-              {(contribution) => (
-                <a
-                  href={contributionHref(contribution.href)}
-                  class="tg-settings-row tg-settings-link"
-                  rel="external"
-                  title={platformContributionDescription(contribution, intlLocale())}
-                >
-                  <span class="tg-settings-label">{platformContributionLabel(contribution, intlLocale())}</span>
-                  <ExternalLink size={15} aria-hidden="true" />
-                </a>
-              )}
-            </For>
-          </div>
-        </section>
-      </Show>
 
       <section class="tg-settings-section acct-sign-out" aria-label={t("account.signOut.title")}>
         <div class="tg-settings-group">
@@ -323,6 +339,75 @@ export default function ProfileSection(props: {
           </Show>
         </div>
       </section>
+
+      {/* Late-loading sign-in methods and metadata must never move a preference
+          or the sign-out controls under an existing pointer, touch or keyboard
+          selection. */}
+      <Show when={!sharedAccount}>
+        <DeferredSettings open>
+          <SignInMethodsCard session={props.session} issuerOwned={!sharedAccount} />
+        </DeferredSettings>
+      </Show>
+
+      <Show when={accountPages().length > 0}>
+        <section class="tg-settings-section" aria-labelledby="account-pages-heading">
+          <h2 id="account-pages-heading" class="tg-settings-heading">{t("account.morePages.title")}</h2>
+          <div class="tg-settings-group">
+            <For each={accountPages()}>
+              {(contribution) => (
+                <a
+                  href={contributionHref(contribution.href)}
+                  class="tg-settings-row tg-settings-link"
+                  rel="external"
+                  title={platformContributionDescription(contribution, intlLocale())}
+                >
+                  <span class="tg-settings-label">{platformContributionLabel(contribution, intlLocale())}</span>
+                  <ExternalLink size={15} aria-hidden="true" />
+                </a>
+              )}
+            </For>
+          </div>
+        </section>
+      </Show>
+
+      <Show
+        when={quotaRows().length > 0 || quotaDurationLabel() !== undefined}
+      >
+        <section
+          class="tg-settings-section"
+          aria-labelledby="account-quota-heading"
+          data-testid="account-run-quota-summary"
+        >
+          <A
+            class="tg-settings-row tg-settings-link acct-quota-compact"
+            href="/account/usage"
+            aria-labelledby="account-quota-heading"
+            aria-describedby="account-quota-metrics"
+            title={t("billing.quota.viewUsage")}
+          >
+            <div class="tg-settings-row-text">
+              <h2 id="account-quota-heading" class="tg-settings-heading">{t("billing.quota.title")}</h2>
+              <div class="acct-quota-compact-metrics" id="account-quota-metrics">
+                <For each={compactQuotaRows()}>
+                  {(row) => (
+                    <span data-quota-metric={row.key}>
+                      {t(row.labelKey)}: {t(row.ratioKey, { used: row.used, limit: row.limit })}
+                    </span>
+                  )}
+                </For>
+                <Show when={compactQuotaRows().length === 0 && quotaDurationLabel()}>
+                  {(duration) => (
+                    <span data-quota-metric="maxDuration">
+                      {t("billing.quota.maxDuration")}: {duration()}
+                    </span>
+                  )}
+                </Show>
+              </div>
+            </div>
+            <ChevronRight size={16} aria-hidden="true" />
+          </A>
+        </section>
+      </Show>
     </div>
   );
 }

@@ -38,3 +38,72 @@ test("current Workspace storage uses one canonical key", () => {
   expect(workspaceStateSource).not.toContain("LEGACY_STORAGE_KEYS");
   expect(workspaceStateSource).not.toContain("tg_apps_space_id");
 });
+
+test("workspace-state boots and updates in-memory state when localStorage getter throws SecurityError", async () => {
+  const storageDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "localStorage",
+  );
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() {
+      throw new DOMException("The operation is insecure.", "SecurityError");
+    },
+  });
+  try {
+    const mod = await import(
+      `../../../../dashboard/src/lib/workspace-state.ts?blocked-getter=${Date.now()}`
+    );
+    expect(mod.currentWorkspaceId()).toBe("");
+    expect(() => mod.setCurrentWorkspaceId(" ws_safe ")).not.toThrow();
+    expect(mod.currentWorkspaceId()).toBe("ws_safe");
+    expect(() => mod.clearStoredWorkspaceId()).not.toThrow();
+    expect(() => mod.setCurrentWorkspaceId("")).not.toThrow();
+    expect(mod.currentWorkspaceId()).toBe("");
+  } finally {
+    if (storageDescriptor) {
+      Object.defineProperty(globalThis, "localStorage", storageDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  }
+});
+
+test("workspace-state tolerates throwing localStorage.setItem and removeItem", async () => {
+  const storageDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "localStorage",
+  );
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: () => {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+      setItem: () => {
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      },
+      removeItem: () => {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+    },
+  });
+  try {
+    const mod = await import(
+      `../../../../dashboard/src/lib/workspace-state.ts?throwing-methods=${Date.now()}`
+    );
+    expect(mod.currentWorkspaceId()).toBe("");
+    expect(() => mod.setCurrentWorkspaceId("ws_mem")).not.toThrow();
+    expect(mod.currentWorkspaceId()).toBe("ws_mem");
+    expect(() => mod.clearStoredWorkspaceId()).not.toThrow();
+    expect(mod.currentWorkspaceId()).toBe("ws_mem");
+    expect(() => mod.setCurrentWorkspaceId("")).not.toThrow();
+    expect(mod.currentWorkspaceId()).toBe("");
+  } finally {
+    if (storageDescriptor) {
+      Object.defineProperty(globalThis, "localStorage", storageDescriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  }
+});

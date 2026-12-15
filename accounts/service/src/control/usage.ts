@@ -9,14 +9,22 @@ export async function handleUsage(ctx: ControlDispatchContext, segments: readonl
   }
   const page = parseControlPageParams(ctx.url);
   if (!page.ok) return page.response;
+  const orders = ctx.url.searchParams.getAll("order");
+  if (orders.length > 1 || (orders.length === 1 && orders[0] !== "created_asc" && orders[0] !== "created_desc")) {
+    return errorJson("invalid_request", "order must be created_asc or created_desc", 400, ctx.request);
+  }
   if (!ctx.operations.accountResources) return controlPlaneUnavailable();
   try {
-    const result = await ctx.operations.accountResources.listUsage(ctx.session.subject, page.params);
+    const result = await ctx.operations.accountResources.listUsage(
+      ctx.session.subject,
+      orders[0] === "created_desc" ? { ...page.params, order: "created_desc" } : page.params,
+    );
     const runQuota = ctx.operations.getRunQuotaStatus
-      ? await ctx.operations.getRunQuotaStatus({ accountId: ctx.session.subject })
+      ? await ctx.operations.getRunQuotaStatus({ accountId: ctx.session.subject, includeRollingEstimate: true })
       : undefined;
     return json({
       usageEvents: result.items,
+      ...(result.appliedOrder === "created_desc" ? { appliedOrder: result.appliedOrder } : {}),
       ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
       ...(runQuota ? { runQuota } : {}),
     });

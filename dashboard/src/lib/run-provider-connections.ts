@@ -30,8 +30,10 @@ function providerConnectionName(
   if (!connectionId) return undefined;
   const connection = connectionsById.get(connectionId);
   return connection
-    ? providerConnectionDisplayName(connection) ||
-        readableProviderSourceLabel(connection.providerSource)
+    ? providerConnectionDisplayName(
+        connection,
+        readableProviderSourceLabel(connection.providerSource),
+      )
     : undefined;
 }
 

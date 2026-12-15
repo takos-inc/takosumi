@@ -9,10 +9,9 @@
  * cannot be pressed yet, and the requests the page may send.
  *
  * Invariants the page relies on:
- * - Opening a page sends nothing; the attempt starts only from Install.
- * - Applying is never a state of its own here: the review owns the one
- *   「許可してインストール」 click. A Plan is made on its own once nothing is
- *   missing; it creates nothing in the cloud.
+ * - Opening a page only reads. An Install click starts the attempt.
+ * - The service can continue an explicitly confirmed initial Plan. A
+ *   remaining decision belongs to the review of that exact Run.
  * - Inputs, setting values and secrets never enter the URL or browser storage.
  * - Setting values are sent only in the confirming answer (`continue`).
  */
@@ -36,62 +35,15 @@ import type { ProviderConnection } from "takosumi-contract";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { providerInstallSettings } from "../../../../providers/install-settings.ts";
 
-// --- URL ---------------------------------------------------------------------
-
-const ATTEMPT_PARAM = "installPlan";
-const ATTEMPT_ID = /^gip_[a-f0-9]{16}$/u;
-export const CHOOSE_STORE_CONFIGURATION_PARAM = "chooseConfiguration";
-/** App context and non-secret display preferences outside the Git prefill. */
-const CONTEXT_PARAMS = ["tcsBase", "tcsListing", ATTEMPT_PARAM, CHOOSE_STORE_CONFIGURATION_PARAM] as const;
-
-/** The attempt this URL names, when it names exactly one well-formed id. */
-export function installAttemptId(search: string): string | undefined {
-  const values = new URLSearchParams(search).getAll(ATTEMPT_PARAM);
-  return values.length === 1 && ATTEMPT_ID.test(values[0] ?? "")
-    ? values[0]
-    : undefined;
-}
-
-/**
- * The same query with the attempt locator set (or removed). Every other
- * parameter — the app's Git link, its Store listing, an app handoff — stays,
- * so a reload or a discard lands on the same app.
- */
-export function withInstallAttempt(
-  search: string,
-  attemptId: string | undefined,
-): string {
-  const params = new URLSearchParams(search);
-  params.delete(ATTEMPT_PARAM);
-  if (attemptId !== undefined) {
-    if (!ATTEMPT_ID.test(attemptId)) throw new TypeError("Invalid install attempt id");
-    params.set(ATTEMPT_PARAM, attemptId);
-  }
-  const query = params.toString();
-  return query ? `?${query}` : "";
-}
-
-export function hasGitInstallEntry(params: URLSearchParams): boolean {
-  const entries = params.getAll("entry");
-  return entries.length === 1 && entries[0] === "git";
-}
-
-/** The query without the locators, as the Git-link parser expects it. */
-export function withoutInstallContext(search: string): string {
-  const params = new URLSearchParams(search);
-  for (const key of CONTEXT_PARAMS) params.delete(key);
-  if (hasGitInstallEntry(params)) params.delete("entry");
-  const query = params.toString();
-  return query ? `?${query}` : "";
-}
-
-/** An old `/new?capsule=<id>` locator: that app's page owns it now. */
-export function legacyCapsuleLocator(search: string): string | undefined {
-  const values = new URLSearchParams(search).getAll("capsule");
-  return values.length === 1 && /^cap_[A-Za-z0-9_-]{1,128}$/u.test(values[0] ?? "")
-    ? values[0]
-    : undefined;
-}
+// Route matching imports the URL-only module directly.
+export {
+  CHOOSE_STORE_CONFIGURATION_PARAM,
+  hasGitInstallEntry,
+  installAttemptId,
+  legacyCapsuleLocator,
+  withInstallAttempt,
+  withoutInstallContext,
+} from "./install-attempt-url.ts";
 
 // --- Starting -----------------------------------------------------------------
 
@@ -995,12 +947,15 @@ export function deriveInstallView(
   if (
     local.replanning === true &&
     view.stage !== "review" && view.stage !== "choose_module" && !failedWithAnswers &&
-    !(view.stage === "provide_inputs" && !view.readyToConfirm)
+    !(view.stage === "paused" && local.mutating !== true) &&
+    !(view.stage === "provide_inputs" && (!view.readyToConfirm || local.armed !== true || response?.canInstallInBackground === true))
   ) {
     return { ...view, applyBlock: "replanning", progress: "replanning" };
   }
   if (failedWithAnswers) return { ...view, applyBlock: "failed", progress: "failed" };
-  if (local.editing && (view.stage === "review" || view.stage === "provide_inputs")) {
+  // A draft does not remove an unmet requirement. Only promise to check it
+  // after editing when the user has actually supplied everything.
+  if (local.editing && (view.stage === "review" || (view.stage === "provide_inputs" && view.readyToConfirm))) {
     return { ...view, applyBlock: "editing" };
   }
   const phase = response?.installPlan.phase;
@@ -1020,6 +975,9 @@ export function deriveInstallView(
       if (view.missingInterfaces.length > 0 || (response?.userAction.kind === "provide_inputs" && !awaitingResubmission(response.userAction) && response.userAction.missing.includes("interfaces"))) return { ...view, applyBlock: "interfaces" };
       if (view.missingVariables.length > 0) return { ...view, applyBlock: "settings" };
       if (view.invalidVariables.length > 0 || view.nameProblem) return { ...view, applyBlock: "invalid" };
+      // A supported sheet needs a deliberate Install tap, not an automatic
+      // preview. Keep the usable primary action in place while editing.
+      if (response?.canInstallInBackground && !local.confirming) return view;
       // Complete: a reopened attempt waits for the person; otherwise the
       // Plan is being asked for.
       if (!local.armed && !local.confirming) return { ...view, applyBlock: "paused", progress: "paused" };
@@ -1099,6 +1057,22 @@ export function versionLabel(ref: string | undefined): string | undefined {
   const value = ref?.trim();
   if (!value || value === "HEAD") return undefined;
   return /^[0-9a-f]{40}$/iu.test(value) ? value.slice(0, 7) : value;
+}
+
+/** Human-readable version label for Store vs direct Git install screens. */
+export function versionSummaryLabel(
+  ref: string | undefined,
+  fromStore: boolean,
+  translate: (key: MessageKey) => string,
+): string {
+  const trimmed = ref?.trim() ?? "";
+  if (!trimmed) {
+    return translate(fromStore ? "installStore.latest" : "installStore.defaultBranch");
+  }
+  if (trimmed === "HEAD" && fromStore) {
+    return translate("installStore.developmentPreview");
+  }
+  return versionLabel(trimmed) ?? translate("installStore.defaultBranch");
 }
 
 /** Explicitly chosen provider instance, not an authority or a default mapping. */

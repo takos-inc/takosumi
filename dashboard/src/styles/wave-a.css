@@ -64,6 +64,8 @@
 }
 .wa-run-group-service {
   font-weight: 700;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .wa-run-group-change {
   color: var(--tg-fg-muted);
@@ -151,6 +153,11 @@
   margin-top: var(--tg-s-5);
   padding-top: var(--tg-s-4);
   border-top: 1px solid var(--tg-line);
+}
+.wa-plan-resources:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 .wa-plan-resources-head {
   display: flex;

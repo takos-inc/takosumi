@@ -8,6 +8,19 @@ import { parseInstallPrefill } from "../../../dashboard/src/lib/install-link.ts"
 
 /** The existing built SPA must reach the server-owned login route as a document. */
 export function registerInstallAuthReturnCase(mode: DashboardE2EMode): void {
+  test("anonymous discovery works while app and account reads stay private", async ({ context }) => {
+    test.skip(mode !== "portable", "This test checks only the local portable server.");
+    await context.clearCookies();
+    const origin = resolvePortableOrigin();
+    for (const path of ["/.well-known/takosumi?include=capabilities", "/api/v1/capabilities"]) {
+      const result = await context.request.get(origin + path);
+      expect(result.status()).toBe(200);
+      expect(await result.json()).toMatchObject({ apiVersion: "takosumi.dev/v1alpha1" });
+    }
+    for (const path of ["/api/v1/account/session/me", "/api/v1/dashboard/bootstrap", "/api/v1/apps"]) {
+      expect((await context.request.get(origin + path)).status()).toBe(401);
+    }
+  });
   test("installed app sign-in reaches the server with its complete local return", async ({ page, context }) => {
     test.skip(mode !== "portable", "This test supplies only local portable authentication responses.");
     const origin = resolvePortableOrigin();
@@ -237,9 +250,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function knownAppRead(url: URL): boolean {
   const p = url.searchParams;
-  if (["/.well-known/takosumi", "/api/v1/capabilities", "/__takosumi/platform/contributions", "/api/v1/account/session/me"].includes(url.pathname)) return url.search === "";
+  if (url.pathname === "/.well-known/takosumi") {
+    return url.search === "" || url.search === "?include=capabilities";
+  }
+  if (["/api/v1/capabilities", "/__takosumi/platform/contributions", "/api/v1/account/session/me"].includes(url.pathname)) return url.search === "";
   if (url.pathname === "/api/v1/apps") return exactKeys(p, ["cursor", "limit", "projection"]) &&
-    (p.get("projection") === null || p.get("projection") === "installed") &&
+    (p.get("projection") === null || p.get("projection") === "installed" || p.get("projection") === "home") &&
     (p.get("limit") === null || /^\d+$/u.test(p.get("limit")!)) && (p.get("cursor")?.length ?? 0) <= 2048;
   if (url.pathname === "/api/v1/dashboard/bootstrap") {
     return exactKeys(p, ["includeWorkspaces", "workspaceLimit", "workspaceId", "includeNotifications"]) &&
@@ -1110,7 +1126,7 @@ function registerInstallReturnInputCases(): void {
     });
     test("browser transport recognizes existing bootstrap and Workspace REST reads", () => {
       const input = liveInstallInputs(environment());
-      for (const path of ["/api/v1/account/session/me", "/api/v1/dashboard/bootstrap?includeWorkspaces=false", "/api/v1/dashboard/bootstrap?includeWorkspaces=true&workspaceLimit=50", "/api/v1/workspaces?limit=50&order=updated_desc", "/api/v1/workspaces/ws_owned/activity?limit=50", "/__takosumi/platform/contributions", "/.well-known/takosumi", "/api/v1/capabilities"]) {
+      for (const path of ["/api/v1/account/session/me", "/api/v1/dashboard/bootstrap?includeWorkspaces=false", "/api/v1/dashboard/bootstrap?includeWorkspaces=true&workspaceLimit=50", "/api/v1/workspaces?limit=50&order=updated_desc", "/api/v1/workspaces/ws_owned/activity?limit=50", "/__takosumi/platform/contributions", "/.well-known/takosumi", "/.well-known/takosumi?include=capabilities", "/api/v1/capabilities", "/api/v1/apps?projection=home"]) {
         expect(classifyTransport({ url: input.app + path, method: "GET", resourceType: "fetch", mainNavigation: false }, input, {})).toBe("app-read");
       }
       expect(() => classifyTransport({ url: input.app + "/api/v1/workspaces?limit=all", method: "GET", resourceType: "fetch", mainNavigation: false }, input, {})).toThrow();

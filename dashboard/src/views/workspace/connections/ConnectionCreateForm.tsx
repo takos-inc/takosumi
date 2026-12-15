@@ -21,6 +21,7 @@ import {
   createMemo,
   createResource,
   createSignal,
+  on,
   onCleanup,
   For,
   Index,
@@ -53,7 +54,11 @@ import {
 } from "../../../lib/control-api.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { friendlyError } from "../../../lib/error-copy.ts";
-import { connectProviderWithPopup } from "../../../lib/connection-oauth-popup.ts";
+import {
+  connectProviderWithPopup,
+  ProviderOAuthPopupError,
+  providerOAuthPopupErrorKey,
+} from "../../../lib/connection-oauth-popup.ts";
 import { locale, t } from "../../../i18n/index.ts";
 import {
   Button,
@@ -84,6 +89,8 @@ export interface ConnectionCreateFormProps {
    * once at mount; omitted, the form reads the catalog itself.
    */
   readonly setupCatalog?: Resource<ConnectionSetupCatalog>;
+  /** Refetch callback for `setupCatalog` when passed from an embedding screen. */
+  readonly onRetryCatalog?: () => void;
   /**
    * Provider source selected once the catalog settles (matched against recipe
    * sources and aliases). A source with no recipe opens the custom-key editor
@@ -101,6 +108,8 @@ export interface ConnectionCreateFormProps {
    * them.
    */
   readonly open?: boolean;
+  /** Focus a form first mounted after the visitor chose Add. */
+  readonly focusOnMount?: boolean;
   readonly settingsAppearance?: boolean;
   /** A connection was saved; the form inputs are already cleared. */
   readonly onCreated: (connection: ProviderConnection) => void | Promise<void>;
@@ -135,8 +144,24 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   let disposed = false;
   onCleanup(() => { disposed = true; });
 
-  const credentialRecipes =
-    props.setupCatalog ?? createResource(connectionSetupCatalog)[0];
+  const fallbackCatalog = props.setupCatalog
+    ? undefined
+    : createResource(connectionSetupCatalog);
+  const credentialRecipes = props.setupCatalog ?? fallbackCatalog![0];
+  const retryCatalog = () => {
+    if (props.onRetryCatalog) {
+      props.onRetryCatalog();
+    } else if (fallbackCatalog) {
+      void fallbackCatalog[1].refetch();
+    }
+  };
+  const canRetryCatalog = () => Boolean(props.onRetryCatalog || fallbackCatalog);
+  const catalogErrorMessage = (error: unknown): string => {
+    const friendly = friendlyError(error, t);
+    return friendly.message === t("error.generic")
+      ? t("conn.catalog.error")
+      : friendly.message;
+  };
   const installedCredentialRecipes = () =>
     credentialRecipes.error ? [] : (credentialRecipes.latest?.recipes ?? []);
   const allowedProviders = () =>
@@ -219,7 +244,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   let initialProviderSelected = false;
   createEffect(() => {
     const groups = providerGroups();
-    if (!initialProviderSelected && !credentialRecipes.loading) {
+    if (!initialProviderSelected && !credentialRecipes.loading && !credentialRecipes.error) {
       initialProviderSelected = true;
       if (props.initialProviderSource) {
         const match = groups.find((group) =>
@@ -326,7 +351,9 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     return group.id === catalog.recipeId ? catalog : undefined;
   });
   const [oauthBusy, setOauthBusy] = createSignal(false);
-  const [oauthFailure, setOauthFailure] = createSignal(false);
+  const [oauthError, setOauthError] = createSignal<string | undefined>(
+    undefined,
+  );
   const [oauthAuthorizationUrl, setOauthAuthorizationUrl] = createSignal<
     string | undefined
   >(undefined);
@@ -341,12 +368,16 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   >(undefined);
   const [manualCredentials, setManualCredentials] = createSignal(false);
   let formContainerRef: HTMLDivElement | undefined;
-  let wasOpen = props.open !== false;
+  let wasOpen = !props.focusOnMount && props.open !== false;
   createEffect(() => {
     const isOpen = props.open !== false;
     if (isOpen && !wasOpen) {
+      if (credentialRecipes.loading) return;
       requestAnimationFrame(() => {
-        if (disposed || !formContainerRef) return;
+        if (disposed || props.open === false || !formContainerRef?.isConnected) return;
+        // Do not reclaim focus if the visitor moved on while the form loaded.
+        if (props.focusOnMount && document.activeElement !== document.body &&
+          document.activeElement?.id !== "main") return;
         if (formContainerRef.contains(document.activeElement)) return;
         formContainerRef.querySelector<HTMLElement>("#connection-provider, #connection-display-name, input, select")?.focus();
       });
@@ -355,15 +386,24 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   });
   let oauthController: AbortController | undefined;
   let oauthPopup: Window | null = null;
+  let oauthTrigger: HTMLElement | null = null;
+  let detachOAuthPopupWatch: (() => void) | undefined;
   let directLoginController: AbortController | undefined;
   let directLoginPopup: Window | null = null;
   let directLoginTrigger: HTMLElement | null = null;
   const cancelOAuth = () => {
     oauthController?.abort(); oauthController = undefined;
+    detachOAuthPopupWatch = undefined;
     oauthPopup?.close(); oauthPopup = null;
+    oauthTrigger = null;
     setOauthBusy(false);
     setOauthAuthorizationUrl(undefined);
     setOauthPopupBlocked(false);
+  };
+  const cancelOAuthFromForm = () => {
+    const trigger = oauthTrigger;
+    cancelOAuth();
+    trigger?.focus();
   };
   const cancelDirectLogin = () => {
     directLoginController?.abort();
@@ -391,7 +431,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     if (current !== oauthWorkspace || selected !== oauthProvider) {
       cancelOAuth();
       cancelDirectLogin();
-      setOauthFailure(false);
+      setOauthError(undefined);
       setDirectLoginError(undefined);
       setManualCredentials(false);
       oauthWorkspace = current; oauthProvider = selected;
@@ -425,20 +465,21 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     }
   };
 
-  const connectOAuth = async () => {
+  const connectOAuth = async (trigger: HTMLElement | null = null) => {
     const helper = oauthHelper();
     if (!helper || oauthBusy() || !scopeReady()) return;
     const popup = window.open("about:blank", "_blank", "popup,width=600,height=760");
-    cancelOAuth(); oauthPopup = popup;
+    cancelOAuth(); oauthPopup = popup; oauthTrigger = trigger;
     setOauthPopupBlocked(!popup);
     const controller = new AbortController(); oauthController = controller;
     const targetWorkspace = workspaceId();
-    setOauthBusy(true); setOauthFailure(false);
+    setOauthBusy(true); setOauthError(undefined);
     try {
       const connection = await connectProviderWithPopup({ helper, workspaceId: targetWorkspace,
         displayName: displayName().trim() || undefined, signal: controller.signal, popup,
-        onAuthorizationUrl: (url) => {
+        onAuthorizationUrl: (url, controls) => {
           if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+            detachOAuthPopupWatch = controls.detachPopupWatch;
             setOauthAuthorizationUrl(url);
           }
         },
@@ -446,8 +487,14 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           values()[field.envName]?.trim() ? [[field.key, values()[field.envName]!.trim()]] : [])) } });
       if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) return;
       await connectionSaved(connection, false, connection.workspaceId);
-    } catch {
-      if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) setOauthFailure(true);
+    } catch (error) {
+      if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+        setOauthError(
+          error instanceof ProviderOAuthPopupError
+            ? t(providerOAuthPopupErrorKey(error.code, "create"))
+            : friendlyError(error, t).message,
+        );
+      }
     } finally {
       if (oauthController === controller) cancelOAuth();
     }
@@ -615,6 +662,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     // A restricted custom-key form keeps its fixed provider name.
     setGenericEnvProvider(restrictedProviderSource() ?? "");
     setEnvPairs([{ name: "", value: "" }]);
+    createFromRecipe.clearError();
+    createGenericEnvProvider.clearError();
   };
 
   // Quiet advanced path: switch the add flow to the raw BYOK env editor.
@@ -624,6 +673,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     setValues({});
     setGenericEnvProvider("");
     setEnvPairs([{ name: "", value: "" }]);
+    createFromRecipe.clearError();
+    createGenericEnvProvider.clearError();
   };
 
   // One generic submit path for every service-described setup option.
@@ -712,8 +763,20 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     await connectionSaved(connection, true);
   });
 
+  createEffect(
+    on(
+      () => [workspaceId(), provider(), authMethod()] as const,
+      () => {
+        createFromRecipe.clearError();
+        createGenericEnvProvider.clearError();
+      },
+      { defer: true },
+    ),
+  );
+
   const providerDisallowedByPolicy = () =>
     !credentialRecipes.loading &&
+    !credentialRecipes.error &&
     !isGenericEnvProvider() &&
     providerOptions().length === 0 &&
     !genericEnvAvailable();
@@ -741,6 +804,29 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
             </Show>
           }
         />
+        <Show
+          when={!credentialRecipes.error}
+          fallback={
+            <div class="wc-form" data-testid="connection-catalog-error">
+              <Toast tone="error">
+                <span class="wc-inline-feedback">
+                  <span>{catalogErrorMessage(credentialRecipes.error)}</span>
+                  <Show when={canRetryCatalog()}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      type="button"
+                      busy={credentialRecipes.loading}
+                      onClick={retryCatalog}
+                    >
+                      {t("common.retry")}
+                    </Button>
+                  </Show>
+                </span>
+              </Toast>
+            </div>
+          }
+        >
         <Show
           when={!providerDisallowedByPolicy()}
           fallback={
@@ -777,6 +863,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                   setValues({});
                   setGenericEnvProvider("");
                   setEnvPairs([{ name: "", value: "" }]);
+                  createFromRecipe.clearError();
+                  createGenericEnvProvider.clearError();
                 }}
               >
                 <For each={providerGroups()}>
@@ -815,10 +903,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               <Input value={values()[field.envName] ?? ""} onInput={(event) => setFieldValue(field.envName, event.currentTarget.value)} autocomplete="off" />
             </FormField>}</For>
             <div class="wc-form-actions">
-              <Button type="button" variant="primary" busy={oauthBusy()} disabled={!scopeReady()} onClick={() => void connectOAuth()}>
+              <Button type="button" variant="primary" busy={oauthBusy()} disabled={!scopeReady()} onClick={(event) => void connectOAuth(event.currentTarget)}>
                 {t("conn.oauth.connect", { provider: selectedGroup()?.providerLabel ?? installedCredentialRecipes().find((recipe) => recipe.id === oauthHelper()?.credentialRecipe.id)?.displayName ?? "" })}
               </Button>
-              <Show when={oauthBusy()}><Button type="button" variant="ghost" onClick={cancelOAuth}>{t("common.cancel")}</Button></Show>
+              <Show when={oauthBusy()}><Button type="button" variant="ghost" onClick={cancelOAuthFromForm}>{t("common.cancel")}</Button></Show>
             </div>
             <Show when={oauthBusy()}>
               <div class="wc-direct-login-pending" role="status">
@@ -831,6 +919,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                         href={safeHref()}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={() => detachOAuthPopupWatch?.()}
+                        onAuxClick={() => detachOAuthPopupWatch?.()}
                       >
                         {t("conn.oauth.openPage")}
                       </Button>
@@ -839,7 +929,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 </Show>
               </div>
             </Show>
-            <Show when={oauthFailure()}><Toast tone="error">{t("conn.oauth.retryHint")}</Toast></Show>
+            <Show when={oauthError()}>{(message) => <Toast tone="error">{message()}</Toast>}</Show>
             <Button type="button" variant="ghost" onClick={() => setManualCredentials((value) => !value)} aria-expanded={manualCredentials()}>{t("conn.oauth.manual")}</Button>
           </Show>
 
@@ -967,6 +1057,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                         setAuthMethod(e.currentTarget.value);
                         // Switching auth method drops any half-entered secret values.
                         setValues({});
+                        createFromRecipe.clearError();
                       }}
                     >
                       <For each={selectedGroup()?.options ?? []}>
@@ -1083,6 +1174,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                       setAuthMethod(first?.options[0]?.id ?? "");
                       setGenericEnvProvider("");
                       setEnvPairs([{ name: "", value: "" }]);
+                      createFromRecipe.clearError();
+                      createGenericEnvProvider.clearError();
                     }}
                   >
                     {t("conn.byok.usePreset")}
@@ -1205,6 +1298,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
             </div>
           </Show>
         </div>
+        </Show>
         </Show>
       </Card>
     </Show>

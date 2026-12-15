@@ -14,8 +14,12 @@ import { createSignal } from "solid-js";
 const STORAGE_KEY = "takosumi.currentWorkspaceId";
 
 function readInitial(): string {
-  if (typeof localStorage === "undefined") return "";
-  return localStorage.getItem(STORAGE_KEY) ?? "";
+  try {
+    if (typeof localStorage === "undefined") return "";
+    return localStorage.getItem(STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
 }
 
 // Module-level singletons so every view shares one reactive source of truth.
@@ -39,12 +43,22 @@ export function selectAvailableWorkspaceId(
 export function setCurrentWorkspaceId(workspaceId: string): void {
   const next = workspaceId.trim();
   setCurrentWorkspaceIdSignal(next);
-  if (typeof localStorage === "undefined") return;
-  if (next) localStorage.setItem(STORAGE_KEY, next);
-  else localStorage.removeItem(STORAGE_KEY);
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (next) localStorage.setItem(STORAGE_KEY, next);
+    else localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Storage unavailable (blocked cookies, private browsing, or quota exceeded).
+  }
 }
 
 /** Clear retired browser persistence without interrupting an in-flight app action. */
 export function clearStoredWorkspaceId(): void {
-  if (typeof localStorage !== "undefined") localStorage.removeItem(STORAGE_KEY);
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(STORAGE_KEY);
+    }
+  } catch {
+    // Storage unavailable (blocked cookies, private browsing, or quota exceeded).
+  }
 }

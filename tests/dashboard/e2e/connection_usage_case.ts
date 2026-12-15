@@ -1,0 +1,842 @@
+/** Browser regressions for read-only provider usage on the Connections page. */
+import { expect, test } from "@playwright/test";
+import { REFERENCE_CREDENTIAL_RECIPES } from "../../../providers/credential-recipes.generated.ts";
+import {
+  PORTABLE_APPS,
+  PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS,
+  PORTABLE_PERSONAL_CONNECTIONS,
+} from "./fixture-data.ts";
+import type { DashboardE2EMode } from "./traffic-policy.ts";
+
+const CONNECTION = PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS[1];
+
+function usageResponse(used: number) {
+  return {
+    usage: {
+      status: "available",
+      provider: "cloudflare",
+      asOf: "2026-12-12T00:00:00.000Z",
+      quotas: [{ key: "requests", label: "Requests", used, limit: 10, unit: "runs" }],
+    },
+  };
+}
+
+export function registerConnectionUsageCase(mode: DashboardE2EMode): void {
+  test.describe("Connection provider usage recovery", () => {
+    test.skip(mode !== "portable", "uses the read-only portable API fixture");
+
+    test("saved connections open while setup is pending and opening Add is cancellable", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 375, height: 740 });
+      const release = Promise.withResolvers<void>();
+      const writes: string[] = [];
+      let recipeReads = 0;
+      let formDownloads = 0;
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (request.method() !== "GET") writes.push(pathname);
+        if (/^\/assets\/ConnectionCreateForm-.*\.js$/u.test(pathname)) formDownloads++;
+      });
+      await page.route(url => url.pathname === "/api/v1/credential-recipes", async route => {
+        recipeReads++;
+        await release.promise;
+        return route.fulfill({ json: { recipes: REFERENCE_CREDENTIAL_RECIPES, oauthHelpers: [] } });
+      });
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: { connections: PORTABLE_PERSONAL_CONNECTIONS } }));
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const row = page.locator(".conn-details").filter({ hasText: PORTABLE_PERSONAL_CONNECTIONS[0].displayName });
+      const add = page.locator("[data-add-connection]");
+      const close = page.getByRole("button", { name: "Close", exact: true });
+      try {
+        await expect.poll(() => recipeReads).toBe(1);
+        await expect(row).toBeVisible();
+        await row.locator("summary").click();
+        await expect(row).toHaveAttribute("open", "");
+        await expect(row.getByTestId("conn-reconnect-btn")).toHaveCount(0);
+        expect(formDownloads).toBe(0);
+        await add.click();
+        await expect(close).toBeVisible();
+        await expect(page.locator("#connection-provider")).toHaveCount(0);
+        await close.click();
+        await expect(add).toBeFocused();
+      } finally {
+        release.resolve();
+      }
+      await expect(row).toHaveAttribute("open", "");
+      await add.press("Enter");
+      await expect(page.locator("#connection-provider")).toBeFocused();
+      await close.click();
+      await expect(add).toBeFocused();
+      expect(recipeReads).toBe(1);
+      expect(formDownloads).toBe(1);
+      expect(writes).toEqual([]);
+    });
+
+    test("brief and background visits skip provider reads while an explicit open stays immediate", async ({ page }) => {
+      // Hold the app clock while a real viewport observer reports both rows.
+      // A direct open must not have to wait for the optional badge reads.
+      const start = Date.parse("2026-12-13T00:00:00Z");
+      await page.clock.install({ time: start });
+      await page.clock.pauseAt(start + 30_000);
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 375, height: 740 });
+      const connections = ["first", "second"].map((label) => ({
+        ...PORTABLE_PERSONAL_CONNECTIONS[0], id: "pc_dwell_" + label, displayName: label,
+      }));
+      const reads: string[] = [];
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: { connections } }));
+      await page.route(url => /^\/api\/v1\/connections\/pc_dwell_\w+\/usage$/u.test(url.pathname), route => {
+        reads.push(new URL(route.request().url()).pathname.split("/")[4]!);
+        return route.fulfill({ json: usageResponse(3) });
+      });
+      const visibility = (hidden: boolean) => page.evaluate(value => {
+        Object.defineProperty(document, "hidden", { configurable: true, value });
+        Object.defineProperty(document, "visibilityState", { configurable: true, value: value ? "hidden" : "visible" });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, hidden);
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const rows = page.locator(".conn-details");
+      await expect(rows).toHaveCount(2);
+      await expect(rows.last()).toBeInViewport();
+      await page.clock.runFor(80);
+      await visibility(true);
+      await page.clock.runFor(1_000);
+      expect(reads).toEqual([]);
+
+      await visibility(false);
+      await rows.first().locator("summary").click();
+      await expect(rows.first().getByTestId("connection-usage-summary")).toContainText("3 / 10 runs");
+      expect(reads).toEqual(["pc_dwell_first"]);
+      await rows.first().locator("summary").click();
+      await expect(rows.last()).toBeInViewport();
+      await page.clock.runFor(500);
+      await expect(rows.last().getByTestId("conn-usage-inline")).toHaveText("3 / 10 runs");
+      expect(reads).toEqual(["pc_dwell_first", "pc_dwell_second"]);
+    });
+
+    test("leaving the list before it settles cancels optional usage even during a slow navigation", async ({ page }) => {
+      const start = Date.parse("2026-12-13T00:00:00Z");
+      await page.clock.install({ time: start });
+      await page.clock.pauseAt(start + 30_000);
+      const pending = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const usage: string[] = [];
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: { connections: PORTABLE_PERSONAL_CONNECTIONS.slice(0, 1) } }));
+      await page.route(url => /^\/api\/v1\/connections\/[^/]+\/usage$/u.test(url.pathname), route => {
+        usage.push(new URL(route.request().url()).pathname);
+        return route.fulfill({ json: usageResponse(3) });
+      });
+      await page.route(/\/assets\/AccountView-[^/]+\.js$/u, async route => {
+        pending.resolve();
+        await release.promise;
+        await route.continue();
+      });
+      try {
+        await page.goto("/connections", { waitUntil: "domcontentloaded" });
+        await expect(page.locator(".conn-details")).toBeInViewport();
+        await page.locator('a[href="/account"]').filter({ visible: true }).last().click();
+        await pending.promise;
+        await page.clock.runFor(750);
+        expect(usage).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+      await expect(page.locator('select[name="language"]')).toBeVisible();
+      await page.clock.runFor(500);
+      expect(usage).toEqual([]);
+    });
+
+    test("only nearby usage badges load eagerly and any row can be opened directly", async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const connections = Array.from({ length: 20 }, (_, i) => ({
+        ...PORTABLE_PERSONAL_CONNECTIONS[0], id: "pc_scroll_" + i, displayName: "Account " + (i + 1),
+      }));
+      const reads: string[] = [];
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: { connections } }));
+      await page.route(url => /^\/api\/v1\/connections\/pc_scroll_\d+\/usage$/u.test(url.pathname), route => {
+        reads.push(new URL(route.request().url()).pathname.split("/")[4]!);
+        return route.fulfill({ json: usageResponse(3) });
+      });
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const rows = page.locator(".conn-details");
+      await expect(rows).toHaveCount(20);
+      await expect(rows.first().getByTestId("conn-usage-inline")).toHaveText("3 / 10 runs");
+      await expect(rows.nth(11)).not.toBeInViewport();
+      expect(reads).not.toContain("pc_scroll_11");
+      await rows.nth(11).scrollIntoViewIfNeeded();
+      await expect(rows.nth(11).getByTestId("conn-usage-inline")).toHaveText("3 / 10 runs");
+      await rows.last().scrollIntoViewIfNeeded();
+      await rows.last().locator("summary").click();
+      await expect(rows.last().getByTestId("connection-usage-summary")).toContainText("3 / 10 runs");
+      await rows.first().scrollIntoViewIfNeeded();
+      await expect(rows.first()).toBeInViewport();
+      expect(reads).toContain("pc_scroll_19");
+      expect(reads).not.toContain("pc_scroll_18");
+      expect(new Set(reads).size).toBe(reads.length);
+    });
+
+    test("small connection lists do not add a search control", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const connections = Array.from({ length: 5 }, (_, index) => ({
+        ...PORTABLE_PERSONAL_CONNECTIONS[0],
+        id: `pc_few_${index}`,
+        displayName: `Account ${index + 1}`,
+      }));
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: { connections } }));
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      await expect(page.locator(".conn-details")).toHaveCount(5);
+      await expect(page.getByRole("searchbox", { name: "Search connections" })).toHaveCount(0);
+    });
+
+    test("keeps an engaged search visible and focused when a refreshed list drops below its threshold", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      let connections = Array.from({ length: 6 }, (_, index) => ({
+        ...PORTABLE_PERSONAL_CONNECTIONS[0],
+        id: `pc_shrink_${index}`,
+        displayName: `Account ${index + 1}`,
+      }));
+      let listReads = 0;
+      const writes: string[] = [];
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") {
+          writes.push(`${request.method()} ${url.pathname}`);
+        }
+      });
+      await page.route(url => url.pathname === "/api/v1/connections", route => {
+        listReads++;
+        return route.fulfill({ json: { connections } });
+      });
+      await page.route(url => /^\/api\/v1\/connections\/pc_shrink_\d+\/usage$/u.test(url.pathname), route =>
+        route.fulfill({ json: usageResponse(3) }));
+      await page.route(url => url.pathname === "/api/v1/connections/pc_shrink_5/test", route => {
+        expect(route.request().method()).toBe("POST");
+        connections = connections.slice(0, 5);
+        return route.fulfill({ json: { status: "verified" } });
+      });
+
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const search = page.getByRole("searchbox", { name: "Search connections" });
+      const rows = page.locator(".conn-details");
+      await expect(rows).toHaveCount(6);
+      await expect(search).toBeVisible();
+      await search.fill("Account 6");
+      await expect(rows).toHaveCount(1);
+      await rows.locator("summary").click();
+      // This explicit read-only test triggers the list's existing refresh;
+      // model another row becoming invisible in that updated snapshot.
+      await rows.getByRole("button", { name: "Test connection", exact: true }).click();
+      await expect.poll(() => listReads).toBe(2);
+      await expect(rows).toHaveCount(0);
+      await expect(page.locator(".conn-search-empty")).toBeVisible();
+
+      await search.press("Escape");
+      await expect(rows).toHaveCount(5);
+      await expect(search).toBeVisible();
+      await expect(search).toBeFocused();
+
+      await search.fill("Account 5");
+      await expect(rows).toHaveCount(1);
+      await page.locator(".conn-search").getByRole("button", { name: "Clear search", exact: true }).click();
+      await expect(rows).toHaveCount(5);
+      await expect(search).toBeVisible();
+      await expect(search).toBeFocused();
+      expect(listReads).toBe(2);
+      expect(writes).toEqual(["POST /api/v1/connections/pc_shrink_5/test"]);
+    });
+
+    test("a failed usage read retries once in place and keeps focus while pending", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      let usageReads = 0;
+      const retryStarted = Promise.withResolvers<void>();
+      const releaseRetry = Promise.withResolvers<void>();
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") {
+          writes.push(`${request.method()} ${url.pathname}`);
+        }
+      });
+      await page.route(
+        (url) => url.pathname === `/api/v1/connections/${CONNECTION.id}/usage`,
+        async (route) => {
+          usageReads++;
+          if (usageReads === 1) {
+            return route.fulfill({ status: 503, json: { error: "fixture_unavailable" } });
+          }
+          if (usageReads === 2) {
+            retryStarted.resolve();
+            await releaseRetry.promise;
+            return route.fulfill({ json: usageResponse(3) });
+          }
+          return route.fulfill({ status: 500, json: { error: "duplicate_usage_read" } });
+        },
+      );
+
+      try {
+        await page.goto("/connections", { waitUntil: "domcontentloaded" });
+        const connection = page.locator(".conn-details").filter({ hasText: CONNECTION.displayName });
+        await expect(connection).toBeVisible();
+        await expect.poll(() => usageReads).toBe(1);
+        await connection.locator("summary").click();
+        const usageReadState = connection.locator(".conn-detail-body > .conn-usage-state[aria-busy]");
+        await expect(usageReadState.getByText("Usage unavailable", { exact: true })).toBeVisible();
+
+        const retry = usageReadState.getByRole("button", { name: "Retry usage", exact: true });
+        await retry.click();
+        await retryStarted.promise;
+        await expect(usageReadState.getByRole("status")).toHaveText("Loading usage…");
+        await expect(retry).toHaveAttribute("aria-disabled", "true");
+        await expect(retry).toBeFocused();
+
+        // aria-disabled keeps focusable feedback; a rapid second activation is
+        // ignored by the in-flight guard and does not dispatch another GET.
+        await retry.evaluate((button: HTMLButtonElement) => button.click());
+        await expect(retry).toBeFocused();
+        expect(usageReads).toBe(2);
+
+        releaseRetry.resolve();
+        await expect(connection.getByTestId("connection-usage-summary")).toContainText("3 / 10 runs");
+        await expect(connection.locator("[data-testid='conn-usage-inline']")).toContainText("3 / 10 runs");
+        await expect(connection.locator("summary")).toBeFocused();
+        expect(usageReads).toBe(2);
+        expect(writes).toEqual([]);
+      } finally {
+        releaseRetry.resolve();
+      }
+    });
+
+    test("an HTTP 200 unavailable usage summary can be retried while preserving manageUrl and focus", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      let usageReads = 0;
+      const firstRetryStarted = Promise.withResolvers<void>();
+      const releaseFirstRetry = Promise.withResolvers<void>();
+      const secondRetryStarted = Promise.withResolvers<void>();
+      const releaseSecondRetry = Promise.withResolvers<void>();
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") {
+          writes.push(`${request.method()} ${url.pathname}`);
+        }
+      });
+      await page.route(
+        (url) => url.pathname === `/api/v1/connections/${CONNECTION.id}/usage`,
+        async (route) => {
+          usageReads++;
+          if (usageReads === 1) {
+            return route.fulfill({
+              status: 200,
+              json: {
+                usage: {
+                  status: "unavailable",
+                  provider: "cloudflare",
+                  manageUrl: "https://dash.cloudflare.com/billing",
+                },
+              },
+            });
+          }
+          if (usageReads === 2) {
+            firstRetryStarted.resolve();
+            await releaseFirstRetry.promise;
+            return route.fulfill({
+              status: 200,
+              json: {
+                usage: {
+                  status: "unavailable",
+                  provider: "cloudflare",
+                  manageUrl: "https://dash.cloudflare.com/billing",
+                },
+              },
+            });
+          }
+          if (usageReads === 3) {
+            secondRetryStarted.resolve();
+            await releaseSecondRetry.promise;
+            return route.fulfill({ json: usageResponse(4) });
+          }
+          return route.fulfill({ status: 500, json: { error: "duplicate_usage_read" } });
+        },
+      );
+
+      try {
+        await page.goto("/connections", { waitUntil: "domcontentloaded" });
+        const connection = page.locator(".conn-details").filter({ hasText: CONNECTION.displayName });
+        await expect(connection).toBeVisible();
+        await expect.poll(() => usageReads).toBe(1);
+        await connection.locator("summary").click();
+        const usageSummary = connection.getByTestId("connection-usage-summary");
+        const manageLink = usageSummary.getByRole("link", { name: "Manage on provider" });
+        const usageReadState = connection.locator(".conn-detail-body > .conn-usage-state[aria-busy]");
+        const retry = usageReadState.getByRole("button", { name: "Retry usage", exact: true });
+        await expect(usageSummary).toContainText("Usage unavailable");
+        await expect(manageLink).toHaveAttribute("href", "https://dash.cloudflare.com/billing");
+        await expect(retry).toBeVisible();
+
+        // First retry resolves back to HTTP 200 unavailable: manageUrl and Retry focus stay intact.
+        await retry.click();
+        await firstRetryStarted.promise;
+        await expect(usageReadState.getByRole("status")).toHaveText("Loading usage…");
+        await expect(manageLink).toBeVisible();
+        await expect(retry).toHaveAttribute("aria-disabled", "true");
+        await expect(retry).toBeFocused();
+        await retry.evaluate((button: HTMLButtonElement) => button.click());
+        expect(usageReads).toBe(2);
+
+        releaseFirstRetry.resolve();
+        await expect(usageReadState.getByRole("status")).toHaveCount(0);
+        await expect(retry).toBeFocused();
+        await expect(retry).toHaveAttribute("aria-disabled", "false");
+        await expect(manageLink).toBeVisible();
+
+        // Second retry resolves available: focus moves cleanly to <summary> and usage renders.
+        await retry.click();
+        await secondRetryStarted.promise;
+        await expect(manageLink).toBeVisible();
+        await expect(retry).toBeFocused();
+
+        releaseSecondRetry.resolve();
+        await expect(usageSummary).toContainText("4 / 10 runs");
+        await expect(connection.locator("[data-testid='conn-usage-inline']")).toContainText("4 / 10 runs");
+        await expect(connection.locator("summary")).toBeFocused();
+        await expect(retry).toHaveCount(0);
+        expect(usageReads).toBe(3);
+        expect(writes).toEqual([]);
+      } finally {
+        releaseFirstRetry.resolve();
+        releaseSecondRetry.resolve();
+      }
+    });
+
+    test("a late response for the prior list revision cannot replace the current summary", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      let listReads = 0;
+      let usageReads = 0;
+      const oldReadStarted = Promise.withResolvers<void>();
+      const releaseOldRead = Promise.withResolvers<void>();
+      const oldReadReturned = Promise.withResolvers<void>();
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") {
+          writes.push(`${request.method()} ${url.pathname}`);
+        }
+      });
+      await page.route(
+        (url) => url.pathname === "/api/v1/connections" && !url.searchParams.has("projection"),
+        async (route) => {
+          listReads++;
+          const direct = PORTABLE_PERSONAL_CONNECTIONS[0];
+          const operator = PORTABLE_PERSONAL_CONNECTIONS[1];
+          const updatedAt = listReads === 1 ? "2026-12-01T00:00:00.000Z" : "2026-12-02T00:00:00.000Z";
+          return route.fulfill({
+            json: { connections: [{ ...direct, updatedAt }, operator] },
+          });
+        },
+      );
+      await page.route(
+        (url) => url.pathname === `/api/v1/connections/${CONNECTION.id}/usage`,
+        async (route) => {
+          usageReads++;
+          if (usageReads === 1) {
+            oldReadStarted.resolve();
+            await releaseOldRead.promise;
+            await route.fulfill({ json: usageResponse(1) });
+            oldReadReturned.resolve();
+            return;
+          }
+          return route.fulfill({ json: usageResponse(8) });
+        },
+      );
+
+      const check = "/api/v1/connections/" + CONNECTION.id + "/test";
+      await page.route(url => url.pathname === check, route => {
+        expect(route.request().method()).toBe("POST");
+        return route.fulfill({ json: { status: "verified" } });
+      });
+      try {
+        await page.goto("/connections", { waitUntil: "domcontentloaded" });
+        await oldReadStarted.promise;
+        const connection = page.locator(".conn-details").filter({ hasText: CONNECTION.displayName });
+        await connection.locator("summary").click();
+        const retained = await connection.elementHandle();
+        await expect(connection.getByRole("button", { name: "Retry usage" })).toHaveCount(0);
+        // Simulate the explicit connection check that refreshes this same
+        // list, while the old revision's provider read is still outstanding.
+        await connection.getByRole("button", { name: "Test connection", exact: true }).click();
+        const pill = connection.getByTestId("conn-usage-inline");
+        await expect(pill).toHaveText("8 / 10 runs");
+        expect(listReads).toBe(2);
+        expect(usageReads).toBe(2);
+        expect(await retained?.evaluate(node => node.isConnected && node.hasAttribute("open"))).toBe(true);
+        releaseOldRead.resolve();
+        await oldReadReturned.promise;
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        await expect(pill).toHaveText("8 / 10 runs");
+        expect(writes).toEqual(["POST " + check]);
+      } finally {
+        releaseOldRead.resolve();
+      }
+    });
+
+    for (const visit of ["long", "filtered", "moved"] as const) test({
+      long: "returning from an app restores its expanded connection and list position",
+      filtered: "a filtered connection restores its link at the nearest reachable scroll position",
+      moved: "a late connection app link never takes focus from a new selection",
+    }[visit], async ({ page }) => {
+      const moveOn = visit === "moved";
+      const filtered = visit === "filtered";
+      await page.setViewportSize({ width: 360, height: 640 });
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const connections = Array.from({ length: 20 }, (_, index) => ({
+        ...PORTABLE_PERSONAL_CONNECTIONS[0],
+        id: `pc_return_${index}`,
+        displayName: `Account ${index + 1}`,
+      }));
+      const selected = connections[19]!;
+      let returning = false;
+      const releaseBindings = Promise.withResolvers<void>();
+      const targetBindingStarted = Promise.withResolvers<void>();
+      const releaseTargetBinding = Promise.withResolvers<void>();
+      const otherBindingsStarted = Promise.withResolvers<void>();
+      const usageReads: string[] = [];
+      let connectionListReads = 0;
+      let selectedUsageReads = 0;
+      let targetReturnBindingReads = 0;
+      let otherReturnBindingReads = 0;
+      const returnOwnerApps = [
+        ...Array.from({ length: 19 }, (_, index) => ({
+          capsuleId: `cap_return_extra_${index}`,
+          name: `Other app ${index + 1}`,
+          role: "owner",
+          ownerDisplayName: "Portable E2E",
+          state: "installed",
+          primaryAction: "open",
+        })),
+        { ...PORTABLE_APPS[0]!, role: "owner" },
+      ];
+      const initialOwnerApps = [returnOwnerApps[0]!, returnOwnerApps.at(-1)!];
+      await page.route(url => /^\/api\/v1\/connections\/pc_return_\d+\/usage$/u.test(url.pathname), route => {
+        if (new URL(route.request().url()).pathname.endsWith(`/${selected.id}/usage`)) selectedUsageReads++;
+        if (returning) usageReads.push(new URL(route.request().url()).pathname.split("/")[4]!);
+        return route.fulfill({ json: usageResponse(3) });
+      });
+      await page.route(url => url.pathname === "/api/v1/connections", route => {
+        connectionListReads++;
+        return route.fulfill({ json: { connections } });
+      });
+      await page.route(
+        url => url.pathname === "/api/v1/apps",
+        route => route.fulfill({ json: { apps: returning
+          ? returnOwnerApps
+          : initialOwnerApps } }),
+      );
+      await page.route(
+        url => /^\/api\/v1\/capsules\/cap_(?:repository_office|beta_office|return_extra_\d+)\/provider-bindings$/u.test(url.pathname),
+        async route => {
+          const capsuleId = new URL(route.request().url()).pathname.split("/")[4]!;
+          if (returning && capsuleId === "cap_repository_office") {
+            targetReturnBindingReads++;
+            targetBindingStarted.resolve();
+            await releaseTargetBinding.promise;
+          }
+          if (returning && capsuleId.startsWith("cap_return_extra_")) {
+            otherReturnBindingReads++;
+            otherBindingsStarted.resolve();
+            await releaseBindings.promise;
+          }
+          return route.fulfill({ json: { providerBindingSet: {
+            id: `pbs_${capsuleId}`,
+            workspaceId: capsuleId === "cap_beta_office" ? "ws_beta" : "ws_alpha",
+            capsuleId,
+            environment: "production",
+            bindings: capsuleId === "cap_return_extra_0" ? [{
+              provider: "registry.opentofu.org/cloudflare/cloudflare",
+              connectionId: selected.id,
+            }] : capsuleId.startsWith("cap_return_extra_") ? [] : [{
+              provider: "registry.opentofu.org/cloudflare/cloudflare",
+              connectionId: selected.id,
+            }],
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          } } });
+        },
+      );
+
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const search = page.getByRole("searchbox", { name: "Search connections" });
+      const rows = page.locator(".conn-details");
+      if (filtered) {
+        await expect(rows).toHaveCount(20);
+        await expect(search).toBeVisible();
+        expect(connectionListReads).toBe(1);
+        await search.fill("missing account");
+        await expect(rows).toHaveCount(0);
+        await expect(page.locator(".conn-search-empty")).toContainText("No connections match that search.");
+        await search.evaluate(input => input.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Escape", isComposing: true, keyCode: 229, bubbles: true,
+        })));
+        await expect(search).toHaveValue("missing account");
+        await expect(rows).toHaveCount(0);
+        await search.press("Escape");
+        await expect(rows).toHaveCount(20);
+        await expect(search).toBeFocused();
+        await search.fill("cloudflare");
+        await expect(rows).toHaveCount(20);
+        await search.fill("account 20");
+        await expect(rows).toHaveCount(1);
+        await expect(rows.first()).toContainText("Account 20");
+        expect(connectionListReads).toBe(1);
+        expect(selectedUsageReads).toBe(0);
+        await page.locator(".conn-search").getByRole("button", { name: "Clear search", exact: true }).click();
+        await expect(rows).toHaveCount(20);
+        await expect(search).toBeFocused();
+        await search.fill("Account 20");
+        await expect(rows).toHaveCount(1);
+      }
+      const row = page.locator(".conn-details").filter({ hasText: selected.displayName });
+      await expect(row).toBeVisible();
+      expect(await page.evaluate(() => history.state?.takosumiConnectionListReturn)).toBeUndefined();
+      if (moveOn) await page.locator(".conn-details").nth(16).locator("summary").click();
+      await row.scrollIntoViewIfNeeded();
+      await row.locator("summary").click();
+      const appLink = row.getByRole("link", { name: "Repository Office", exact: true });
+      await expect(appLink).toBeVisible();
+      await appLink.evaluate(link => link.scrollIntoView({ block: "center" }));
+      const position = await appLink.evaluate(link => ({
+        row: link.closest("details")!.querySelector("summary")!.getBoundingClientRect().top,
+        link: link.getBoundingClientRect().top,
+      }));
+      await appLink.click();
+      await expect(page).toHaveURL(/\/apps\/cap_repository_office$/u);
+      await expect(page.getByTestId("app-page")).toBeVisible();
+      if (!moveOn) {
+        expect(JSON.stringify(await page.evaluate(() => history.state))).not.toContain("Account 20");
+      }
+
+      returning = true;
+      const returned = page.locator(".conn-details").filter({ hasText: selected.displayName });
+      const restoredLink = returned.getByRole("link", { name: "Repository Office", exact: true });
+      let earlyLinkHandle: Awaited<ReturnType<typeof restoredLink.elementHandle>> | null = null;
+      try {
+        await page.goBack();
+        await expect(page).toHaveURL(/\/connections$/u);
+        if (filtered) {
+          await expect(search).toHaveValue("Account 20");
+          await expect(rows).toHaveCount(1);
+        }
+        await expect(returned).toHaveAttribute("open", "");
+        await expect(returned.locator("summary")).toBeFocused();
+        await expect(returned.locator("summary")).toBeInViewport();
+        await expect(page.locator(".conn-details[open]")).toHaveCount(1);
+        // Restoring just one disclosure changes the document height. Until
+        // its metadata arrives, the last row can hit the end of the document.
+        await expect.poll(() => returned.locator("summary").evaluate((node, saved) => {
+          const top = node.getBoundingClientRect().top;
+          const remaining = document.documentElement.scrollHeight - innerHeight - scrollY;
+          return Math.abs(top - Math.max(saved, top - remaining));
+        }, position.row)).toBeLessThanOrEqual(2);
+        if (!moveOn) {
+          await targetBindingStarted.promise;
+          await expect(returned.locator("summary")).toBeFocused();
+          releaseTargetBinding.resolve();
+          await otherBindingsStarted.promise;
+          await expect(restoredLink).toBeVisible();
+          await expect(restoredLink).toBeFocused();
+          earlyLinkHandle = await restoredLink.elementHandle();
+          expect(targetReturnBindingReads).toBe(1);
+          expect(otherReturnBindingReads).toBeGreaterThan(0);
+        }
+        if (moveOn) {
+          await targetBindingStarted.promise;
+          await page.keyboard.press("Shift+Tab");
+          releaseTargetBinding.resolve();
+        }
+      } finally {
+        releaseTargetBinding.resolve();
+        releaseBindings.resolve();
+      }
+      await expect(restoredLink).toBeVisible();
+      if (!moveOn) {
+        await expect(returned.getByRole("link", { name: "Other app 1", exact: true })).toBeVisible();
+        await expect(restoredLink).toBeFocused();
+        expect(targetReturnBindingReads).toBe(1);
+        expect(await earlyLinkHandle?.evaluate((node) => node.isConnected)).toBe(true);
+      }
+      if (moveOn) {
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await expect(page.locator(".conn-details").nth(18).locator("summary")).toBeFocused();
+      } else {
+        await expect(restoredLink).toBeFocused();
+        await expect(restoredLink).toBeInViewport({ ratio: 1 });
+        if (filtered) {
+          // A single match can now fit without a scrollbar. Returning does
+          // not trigger another live usage read, so there may be less content
+          // above the link than before. Check both physical scroll limits.
+          await expect.poll(() => restoredLink.evaluate((node, saved) => {
+            const top = node.getBoundingClientRect().top;
+            const max = top + scrollY;
+            const min = max - Math.max(0, document.documentElement.scrollHeight - innerHeight);
+            return Math.abs(top - Math.max(min, Math.min(max, saved)));
+          }, position.link)).toBeLessThanOrEqual(2);
+        } else {
+          await expect.poll(() => restoredLink.evaluate((node, saved) =>
+            Math.abs(node.getBoundingClientRect().top - saved), position.link)).toBeLessThanOrEqual(2);
+        }
+      }
+      expect(usageReads).not.toContain("pc_return_16");
+      expect(usageReads).not.toContain(selected.id);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(returned).toBeVisible();
+      await expect(page.locator(".conn-details[open]")).toHaveCount(0);
+    });
+
+    test("a partial priority return retries fresh and then shows the complete app list", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const selected = {
+        ...PORTABLE_PERSONAL_CONNECTIONS[0],
+        id: "pc_priority_retry",
+        displayName: "Priority account",
+      };
+      let returning = false;
+      let returnUsageReads = 0;
+      let targetBindingReads = 0;
+      let listReads = 0;
+      const writes: string[] = [];
+      const releaseFirstFanout = Promise.withResolvers<void>();
+      const releaseBalance = Promise.withResolvers<void>();
+      let returnedBalanceReads = 0;
+      const firstOtherRead = Promise.withResolvers<void>();
+      const retryStarted = Promise.withResolvers<void>();
+      const releaseRetry = Promise.withResolvers<void>();
+      const returnOwnerApps = [
+        ...Array.from({ length: 19 }, (_, index) => ({
+          capsuleId: `cap_retry_extra_${index}`,
+          name: `Other app ${index + 1}`,
+          role: "owner",
+          ownerDisplayName: "Portable E2E",
+          state: "installed",
+          primaryAction: "open",
+        })),
+        { ...PORTABLE_APPS[0]!, role: "owner" },
+      ];
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") {
+          writes.push(`${request.method()} ${url.pathname}`);
+        }
+      });
+      await page.route(url => url.pathname === "/api/v1/connections", route => {
+        listReads++;
+        return route.fulfill({ json: { connections: [selected] } });
+      });
+      await page.route(url => url.pathname === `/api/v1/connections/${selected.id}/usage`, async route => {
+        if (returning) {
+          returnedBalanceReads++;
+          await releaseBalance.promise;
+        }
+        return route.fulfill({ json: usageResponse(3) });
+      });
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        if (returning) returnUsageReads++;
+        return route.fulfill({ json: { apps: returning
+          ? returnOwnerApps
+          : [{ ...PORTABLE_APPS[0]!, role: "owner" }] } });
+      });
+      await page.route(
+        url => /^\/api\/v1\/capsules\/cap_(?:repository_office|retry_extra_\d+)\/provider-bindings$/u.test(url.pathname),
+        async route => {
+          const capsuleId = new URL(route.request().url()).pathname.split("/")[4]!;
+          const target = capsuleId === "cap_repository_office";
+          if (returning && target) targetBindingReads++;
+          if (returning && returnUsageReads === 1 && !target) {
+            firstOtherRead.resolve();
+            await releaseFirstFanout.promise;
+          }
+          if (returning && returnUsageReads >= 2) {
+            retryStarted.resolve();
+            await releaseRetry.promise;
+          }
+          if (returning && returnUsageReads === 1 && capsuleId === "cap_retry_extra_0") {
+            return route.fulfill({ status: 503, json: { error: "fixture_unavailable" } });
+          }
+          const connectionIds = target || returnUsageReads >= 2 && capsuleId === "cap_retry_extra_0"
+            ? [selected.id]
+            : [];
+          return route.fulfill({ json: { providerBindingSet: {
+            id: `pbs_${capsuleId}`,
+            workspaceId: "ws_alpha",
+            capsuleId,
+            environment: "production",
+            bindings: connectionIds.map((connectionId) => ({
+              provider: "registry.opentofu.org/cloudflare/cloudflare",
+              connectionId,
+            })),
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          } } });
+        },
+      );
+
+      await page.goto("/connections", { waitUntil: "domcontentloaded" });
+      const row = page.locator(".conn-details").filter({ hasText: selected.displayName });
+      await expect(row).toBeVisible();
+      await row.locator("summary").click();
+      const originalAppLink = row.getByRole("link", { name: "Repository Office", exact: true });
+      await expect(originalAppLink).toBeVisible();
+      await originalAppLink.click();
+      await expect(page).toHaveURL(/\/apps\/cap_repository_office$/u);
+      returning = true;
+
+      const returned = page.locator(".conn-details").filter({ hasText: selected.displayName });
+      try {
+        await page.goBack();
+        await expect(page).toHaveURL(/\/connections$/u);
+        await expect(returned).toHaveAttribute("open", "");
+        const restoredAppLink = returned.getByRole("link", { name: "Repository Office", exact: true });
+        await firstOtherRead.promise;
+        await expect(restoredAppLink).toBeVisible();
+        await expect(restoredAppLink).toBeFocused();
+        expect(targetBindingReads).toBe(1);
+
+        releaseFirstFanout.resolve();
+        await expect(returned.locator(".conn-apps").getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+        await expect(restoredAppLink).toBeFocused();
+        await expect(returned.getByRole("link", { name: "Other app 1", exact: true })).toHaveCount(0);
+        await returned.locator(".conn-apps").getByRole("button", { name: "Retry", exact: true }).click();
+        await retryStarted.promise;
+        await expect(restoredAppLink).toHaveCount(0);
+        // The usage read is still in flight. Retrying the app list must not
+        // conflate the two messages or repeat a provider read.
+        const appCheck = returned.locator(".conn-apps").getByRole("status");
+        await expect(appCheck).toHaveText("Checking…");
+        await expect(appCheck).toHaveAccessibleName("Used by");
+        const balance = returned.locator(".conn-usage-state").getByRole("status");
+        await expect(balance).toHaveText("Loading usage…");
+        releaseRetry.resolve();
+        await expect(returned.getByRole("link", { name: "Repository Office", exact: true })).toBeVisible();
+        await expect(returned.getByRole("link", { name: "Other app 1", exact: true })).toBeVisible();
+        await expect(appCheck).toHaveCount(0);
+        await expect(balance).toBeVisible();
+        releaseBalance.resolve();
+        await expect(returned.getByTestId("connection-usage-summary")).toContainText("3 / 10 runs");
+        await expect(balance).toHaveCount(0);
+        expect(returnedBalanceReads).toBe(1);
+        expect(returnUsageReads).toBe(2);
+        expect(targetBindingReads).toBe(2);
+        expect(listReads).toBe(2);
+        expect(writes).toEqual([]);
+      } finally {
+        releaseFirstFanout.resolve();
+        releaseBalance.resolve();
+        releaseRetry.resolve();
+      }
+    });
+  });
+}

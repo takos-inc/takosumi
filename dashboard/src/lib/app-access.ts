@@ -1,5 +1,6 @@
 /** Temporary legacy ownership adapter; remove with the workspace compat API. */
 import { ControlApiError, getWorkspace, listAccessibleApps, listMembers, type AppRole } from "./control-api.ts";
+import { throwIfReadRetired, type ControlReadScope } from "./control-transport.ts";
 import { runApplyRequiresRecovery, runMutationOutcomeUnknown } from "./run-errors.ts";
 
 export async function resolveAppRole(input: {
@@ -7,17 +8,20 @@ export async function resolveAppRole(input: {
   readonly accountId?: string;
   readonly principalId?: string;
   readonly workspaceId?: string;
-}): Promise<AppRole | undefined> {
-  const apps = await listAccessibleApps();
+}, scope: ControlReadScope = {}): Promise<AppRole | undefined> {
+  const apps = await listAccessibleApps(scope.signal, scope);
+  throwIfReadRetired(scope);
   if (apps !== undefined) return apps.find((app) => app.capsuleId === input.capsuleId)?.role;
   if (!input.workspaceId) return undefined;
-  const workspace = await getWorkspace(input.workspaceId);
-  if (workspace.ownerUserId === input.accountId || workspace.ownerUserId === input.principalId) return "owner";
+  const workspace = await getWorkspace(input.workspaceId, scope);
+  throwIfReadRetired(scope);
+  const identities = new Set([input.accountId, input.principalId].filter(Boolean));
+  if (identities.has(workspace.ownerUserId)) return "owner";
   // Legacy viewer/member roles were deliberately not widened by the migration.
   // Only an existing active administrator becomes an app member.
   try {
-    const members = await listMembers(input.workspaceId);
-    const identities = new Set([input.accountId, input.principalId].filter(Boolean));
+    const members = await listMembers(input.workspaceId, scope);
+    throwIfReadRetired(scope);
     return members.some((member) => identities.has(member.accountId) && member.status === "active" &&
       member.roles.some((role) => role === "owner" || role === "admin")) ? "member" : undefined;
   } catch (error) {

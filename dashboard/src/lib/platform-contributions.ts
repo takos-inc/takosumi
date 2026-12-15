@@ -1,5 +1,9 @@
+import { registerControlSessionReset } from "./control-session-bridge.ts";
+
 export const PLATFORM_CONTRIBUTIONS_PATH =
   "/__takosumi/platform/contributions" as const;
+
+const PLATFORM_CONTRIBUTIONS_TTL_MS = 60_000;
 
 export interface PlatformContribution {
   readonly id: string;
@@ -19,6 +23,64 @@ export interface PlatformContributionCatalog {
   readonly contributions: readonly PlatformContribution[];
 }
 
+export interface LoadPlatformContributionsOptions {
+  readonly force?: boolean;
+  readonly signal?: AbortSignal;
+}
+
+type ResourceFetcherInfoCompatibility = {
+  readonly value: unknown;
+  readonly refetching: unknown;
+};
+
+let cachedCatalog:
+  | {
+      readonly value: PlatformContributionCatalog;
+      readonly cachedAt: number;
+    }
+  | undefined;
+let inflightCatalog: Promise<PlatformContributionCatalog | undefined> | undefined;
+let catalogGeneration = 0;
+let latestRequestSeq = 0;
+
+export function clearPlatformContributionsCache(): void {
+  catalogGeneration += 1;
+  latestRequestSeq += 1;
+  cachedCatalog = undefined;
+  inflightCatalog = undefined;
+}
+
+function waitForContributionsCaller(
+  request: Promise<PlatformContributionCatalog | undefined>,
+  signal?: AbortSignal,
+): Promise<PlatformContributionCatalog | undefined> {
+  if (!signal) return request;
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise<PlatformContributionCatalog | undefined>((resolve) => {
+    const onAbort = () => {
+      cleanup();
+      resolve(undefined);
+    };
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+    request.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      () => {
+        cleanup();
+        resolve(undefined);
+      },
+    );
+    if (signal.aborted) onAbort();
+  });
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /**
  * Optional operator-installed navigation/legal decorations.
  *
@@ -28,27 +90,66 @@ export interface PlatformContributionCatalog {
  * not serve this endpoint (or a transient 5xx) must degrade to "no extra
  * entries", not take the entire app down to a chrome-less reload card.
  */
-export async function loadPlatformContributions(): Promise<
-  PlatformContributionCatalog | undefined
-> {
-  try {
-    const response = await fetch(PLATFORM_CONTRIBUTIONS_PATH, {
-      credentials: "include",
-      headers: { accept: "application/json" },
-    });
-    if (!response.ok) return undefined;
-    const value = (await response.json()) as PlatformContributionCatalog;
-    if (
-      value.kind !== "takosumi.platform-extension-contributions@v1" ||
-      !Array.isArray(value.contributions)
-    ) {
+export function loadPlatformContributions(
+  options?: LoadPlatformContributionsOptions,
+): Promise<PlatformContributionCatalog | undefined>;
+export function loadPlatformContributions(
+  source: unknown,
+  info?: ResourceFetcherInfoCompatibility,
+): Promise<PlatformContributionCatalog | undefined>;
+export async function loadPlatformContributions(
+  optionsOrSource?: LoadPlatformContributionsOptions | unknown,
+  info?: ResourceFetcherInfoCompatibility,
+): Promise<PlatformContributionCatalog | undefined> {
+  const opts: LoadPlatformContributionsOptions =
+    isPlainRecord(optionsOrSource) && !("refetching" in optionsOrSource)
+      ? (optionsOrSource as LoadPlatformContributionsOptions)
+      : {};
+  const force =
+    opts.force === true || Boolean(info && isPlainRecord(info) && info.refetching);
+  const signal = opts.signal;
+  if (signal?.aborted) return undefined;
+  if (
+    !force &&
+    cachedCatalog &&
+    Date.now() - cachedCatalog.cachedAt < PLATFORM_CONTRIBUTIONS_TTL_MS
+  ) {
+    return cachedCatalog.value;
+  }
+  if (!force && inflightCatalog) {
+    return waitForContributionsCaller(inflightCatalog, signal);
+  }
+  const generation = catalogGeneration;
+  const seq = ++latestRequestSeq;
+  const request = (async (): Promise<PlatformContributionCatalog | undefined> => {
+    try {
+      const response = await fetch(PLATFORM_CONTRIBUTIONS_PATH, {
+        credentials: "include",
+        headers: { accept: "application/json" },
+      });
+      if (!response.ok) return undefined;
+      const value = (await response.json()) as PlatformContributionCatalog;
+      if (
+        value.kind !== "takosumi.platform-extension-contributions@v1" ||
+        !Array.isArray(value.contributions)
+      ) {
+        return undefined;
+      }
+      if (generation === catalogGeneration && seq === latestRequestSeq) {
+        cachedCatalog = { value, cachedAt: Date.now() };
+      }
+      return value;
+    } catch {
       return undefined;
     }
-    return value;
-  } catch {
-    return undefined;
-  }
+  })().finally(() => {
+    if (inflightCatalog === request) inflightCatalog = undefined;
+  });
+  inflightCatalog = request;
+  return waitForContributionsCaller(request, signal);
 }
+
+registerControlSessionReset(clearPlatformContributionsCache);
 
 export function platformContributionsForSlot(
   catalog: PlatformContributionCatalog | undefined,

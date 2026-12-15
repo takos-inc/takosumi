@@ -1,5 +1,9 @@
 import { ControlApiError } from "./control-api-error.ts";
 import {
+  registerControlSessionReset,
+  runControlSessionResets,
+} from "./control-session-bridge.ts";
+import {
   canReuseRecentSharedAuthProbe,
   invalidateRecentSharedAuthProbe,
   preflightSharedAuthSession,
@@ -15,6 +19,8 @@ export interface RequestOpts {
   readonly reuseRecentSharedAuthProbe?: boolean;
   readonly isCurrent?: () => boolean;
   readonly beforeDispatch?: () => void;
+  /** An already authorized install request may outlive its originating document. */
+  readonly keepalive?: true;
   readonly onResponseStatus?: (status: number) => void;
   readonly method?: string;
   readonly body?: unknown;
@@ -23,7 +29,9 @@ export interface RequestOpts {
 }
 
 /** Fetch or response-body transport failed before a usable read was received. */
-export class ControlReadTransportError extends Error {}
+export class ControlReadTransportError extends Error {
+  override readonly name = "ControlReadTransportError";
+}
 
 export function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
@@ -97,6 +105,10 @@ export function createControlTransport(resetAppOwnershipCache: () => void) {
       headers,
       body,
       credentials: "include",
+      // Keep larger settings on the ordinary transport. Requests using
+      // keepalive share a small in-flight body budget across the document.
+      ...(opts.keepalive && typeof body === "string" && new TextEncoder().encode(body).length <= 60 * 1024
+        ? { keepalive: true } : {}),
       redirect,
       signal: opts.signal,
       ...(reusedProbe ? { cache: "no-store" } : opts.cache ? { cache: opts.cache } : {}),
@@ -174,8 +186,19 @@ export function createControlTransport(resetAppOwnershipCache: () => void) {
     beginControlSessionVerification,
     clearControlSessionProjections,
     controlFetch,
+    getControlSessionEpoch: () => controlSessionEpoch,
   };
 }
+
+const sharedControlTransport = createControlTransport(runControlSessionResets);
+
+export const {
+  beginControlSessionVerification,
+  clearControlSessionProjections,
+  controlFetch,
+  getControlSessionEpoch,
+} = sharedControlTransport;
+export { registerControlSessionReset };
 
 const CONTROL_REQUEST_TIMEOUT_MS = 30_000;
 export type ControlReadScope = Pick<RequestOpts, "signal" | "cache" | "isCurrent">;

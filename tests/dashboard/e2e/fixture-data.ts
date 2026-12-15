@@ -13,6 +13,7 @@ import type {
   GitInstallPlanInterfaceRequirement,
   GitInstallPlanModuleCandidate,
   GitInstallPlanReviewSummary,
+  GitInstallPlanResponse,
 } from "../../../contract/install-plans.ts";
 
 const CREATED_AT = "2026-08-01T00:00:00.000Z";
@@ -448,6 +449,8 @@ export interface InstallAttemptFixtureVariable {
 }
 
 export interface InstallAttemptFixtureOptions {
+  /** Optional Run-side handoff for the first explicit install. */
+  readonly backgroundInstall?: () => NonNullable<GitInstallPlanResponse["backgroundInstall"]>;
   readonly workspaceId?: string;
   readonly createdBy?: string;
   readonly capsuleId?: string;
@@ -483,6 +486,7 @@ interface StoredAttempt {
   capsule: { name: string; environment: string };
   options: { modulePath?: string; providerBindings?: readonly Record<string, unknown>[]; interfaceLinks?: readonly GitInstallPlanInterfaceLinkRequest[] };
   reviewedConnections?: GitInstallPlanReviewSummary["connections"];
+  background?: boolean;
   /** Test-only public values and value-free presence markers for the committed settings. */
   settings?: readonly { name: string; type: InstallAttemptFixtureVariable["type"]; required: boolean; sensitive: boolean; set: boolean; value?: unknown }[];
   phase: AttemptPhase;
@@ -703,6 +707,8 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
         },
         nextAction: action.kind === "wait" ? "reconcile" : action.kind === "review_run" ? "review_run" : "none",
         userAction: action,
+        ...(options.backgroundInstall && action.kind === "provide_inputs" ? { canInstallInBackground: true } : {}),
+        ...(attempt.background && action.kind === "review_run" ? { backgroundInstall: options.backgroundInstall!() } : {}),
         ...(attempt.invalidated ? { invalidated: attempt.invalidated } : {}),
         links: { self: `/api/v1/install-plans/${attempt.id}`, reconcile: `/api/v1/install-plans/${attempt.id}/reconcile` },
         ...(reviewSummary(attempt) ? { reviewSummary: reviewSummary(attempt) } : {}),
@@ -872,6 +878,10 @@ export function createInstallAttemptFixture(options: InstallAttemptFixtureOption
       attempt.reviewedConnections = committedConnections(attempt);
       move(attempt, "creating_capsule");
       move(attempt, "planning");
+      if (options.backgroundInstall && body.installWhenReady === true && (attempt as StoredAttempt).phase === "planning") {
+        attempt.background = true;
+        move(attempt, "reviewable");
+      }
       return respond(attempt);
     }
     attempt.generation += 1;

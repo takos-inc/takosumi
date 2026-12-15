@@ -106,11 +106,9 @@ While signed in, open:
 https://app.takosumi.test/install?git=https://github.com/takos-inc/takosumi.git&ref=v2.0.0&path=examples/opentofu-basic
 ```
 
-From an empty Home, **Try a sample** opens the same page. The images below show an earlier dashboard layout.
-
-The first page shows the app name. **Source and version** shows where the module comes from.
-Opening the link does not create anything. Press **Review settings** to pin the ref to a
-commit and check the module.
+The screenshots below show an earlier dashboard layout. The app page shows
+the name and lets you check the source and version. Opening the link leaves
+your apps unchanged. Press **Install** to select the commit and check the module.
 
 [![The first page. The service name takosumi is filled in, with the source github.com/takos-inc/takosumi / version main / examples/opentofu-basic, the three steps that follow, and the Add button](/getting-started/quickstart-add-en.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-en.png){.light-only}
 [![The first page. The service name takosumi is filled in, with the source github.com/takos-inc/takosumi / version main / examples/opentofu-basic, the three steps that follow, and the Add button](/getting-started/quickstart-add-en-dark.png){.screenshot width=1640 height=1578}](/getting-started/quickstart-add-en-dark.png){.dark-only}
@@ -122,11 +120,16 @@ Takosumi prepares the changes using the defaults if you leave both blank.
 [![Set up the service. The optional Name and Example public URL fields are empty, with the Continue button below](/getting-started/quickstart-setup-en.png){.screenshot width=1468 height=532}](/getting-started/quickstart-setup-en.png){.light-only}
 [![Set up the service. The optional Name and Example public URL fields are empty, with the Continue button below](/getting-started/quickstart-setup-en-dark.png){.screenshot width=1468 height=532}](/getting-started/quickstart-setup-en-dark.png){.dark-only}
 
-When it is ready, the review shows how many resources will be
-created, changed, and deleted. The example has no provider and creates no
-resources, so all three are 0; it still lets you test the runner, plan, apply,
-and state storage without cloud credentials. Nothing has been added yet at this
-point. After checking the changes, press **Install** to apply them.
+The example has no provider and creates no cloud resources. It still exercises
+the runner, Plan, Apply and state storage. With a supported owner session and
+a verified zero-cost Plan, Takosumi can finish it in the background. Wait for
+the message that you can close the tab. You can also go straight to **Home**
+and select the app icon to check progress.
+
+If a decision is needed, the app shows the estimate and changes. Open
+**Show details** for the list of resources. Review any provider charges and
+choose **Confirm and install** to continue. On servers without background
+installation, keep this page open until the Apply is accepted.
 
 [![Review before adding. Create 0, Change 0 and Delete 0 are shown, with the Add button and the Technical details link below](/getting-started/quickstart-review-en.png){.screenshot width=1468 height=626}](/getting-started/quickstart-review-en.png){.light-only}
 [![Review before adding. Create 0, Change 0 and Delete 0 are shown, with the Add button and the Technical details link below](/getting-started/quickstart-review-en-dark.png){.screenshot width=1468 height=626}](/getting-started/quickstart-review-en-dark.png){.dark-only}

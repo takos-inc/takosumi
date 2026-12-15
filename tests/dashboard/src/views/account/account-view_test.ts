@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { en } from "../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../dashboard/src/i18n/ja.ts";
-import { runQuotaDisplayRows } from "../../../../../dashboard/src/views/account/lib/run-quota.ts";
+import { compactRunQuotaDisplayRows, runQuotaDisplayRows } from "../../../../../dashboard/src/views/account/lib/run-quota.ts";
 
 const read = (relativePath: string) =>
   readFileSync(
@@ -33,7 +33,7 @@ describe("AccountView", () => {
     expect(source).toContain("<ProfileSection session={props.session}>");
     expect(source).not.toContain("ConnectionsTab");
     expect(source).not.toContain("/account/connections");
-    expect(source).toContain("<BillingTab />");
+    expect(source).toContain("<BillingTab actionTarget={billingActions()} />");
     expect(source).not.toContain("MembersTab");
     expect(source).not.toContain("WorkspaceTab");
     expect(source).toContain("TakosumiApiKeysCard");
@@ -51,6 +51,18 @@ describe("AccountView", () => {
     expect(source).not.toContain("workspace.noneCta");
   });
 
+  test("lazy account sub-sections wrap dynamic imports with routeModule for offline recovery", () => {
+    expect(source).toContain(
+      'const TakosumiApiKeysCard = lazy(routeModule(() => import("./components/TakosumiApiKeysCard.tsx")));',
+    );
+    expect(source).toContain(
+      'const NotificationDevicesCard = lazy(routeModule(() => import("./components/NotificationDevicesCard.tsx")));',
+    );
+    expect(source).toContain(
+      'const BillingTab = lazy(routeModule(() => import("../workspace/tabs/BillingTab.tsx")));',
+    );
+  });
+
   test("Profile shows identity and preferences before its confirmed sign-out action", () => {
     expect(profile).toContain('label: t("account.profile.displayName")');
     expect(profile).toContain('label: t("account.profile.email")');
@@ -58,10 +70,12 @@ describe("AccountView", () => {
     expect(profile).not.toContain("<details");
     expect(profile).not.toContain("account.profile.subject");
     expect(profile).not.toContain("navigator.userAgent");
-    // Sign-out stays a secondary action with a confirmation.
+    // Sign-out stays a secondary action with a confirmation, and late-loading
+    // sign-in methods sit below it so they never shift sign-out under a pointer.
     const signOutSection = profile.indexOf('t("account.signOut.title")');
     expect(signOutSection).toBeGreaterThan(profile.indexOf('t("account.preferences.title")'));
     expect(signOutSection).toBeGreaterThan(profile.indexOf('t("account.installTarget.title")'));
+    expect(profile.indexOf("<SignInMethodsCard")).toBeGreaterThan(signOutSection);
     expect(profile).not.toContain('variant="danger"');
     expect(profile).toContain('t("account.signOut.confirm")');
     // Who sees your name and email is stated where you read them.
@@ -126,6 +140,39 @@ describe("AccountView", () => {
     }
     expect(ja["billing.quota.ratioRuns"]).toContain("回");
     expect(ja["billing.quota.ratioItems"]).toContain("件");
+  });
+
+  test("compact Account quota favors the tighter period and a full active-run limit", () => {
+    const rows = runQuotaDisplayRows({
+      active: 0,
+      usedToday: 3,
+      maxPerDay: 12,
+      usedMonth: 139,
+      maxPerMonth: 140,
+      resources: { capsules: 3, maxCapsules: 5 },
+    });
+    expect(compactRunQuotaDisplayRows(rows).map((row) => row.key)).toEqual(["month", "apps"]);
+
+    const blockedRows = runQuotaDisplayRows({
+      active: 2,
+      maxConcurrent: 2,
+      usedToday: 3,
+      maxPerDay: 12,
+      usedMonth: 140,
+      maxPerMonth: 140,
+      resources: { capsules: 3, maxCapsules: 5 },
+    });
+    expect(compactRunQuotaDisplayRows(blockedRows).map((row) => row.key)).toEqual(["month", "active"]);
+    expect(compactRunQuotaDisplayRows(blockedRows)).toHaveLength(2);
+
+    const legacyRows = runQuotaDisplayRows({
+      active: 0,
+      usedToday: 3,
+      maxPerDay: 12,
+      usedMonth: 14,
+      resources: { capsules: 3, maxCapsules: 5 },
+    });
+    expect(compactRunQuotaDisplayRows(legacyRows).map((row) => row.key)).toEqual(["today", "apps"]);
   });
 
   test("SignInMethodsCard collapses the password form behind a toggle and skips username when already set", () => {

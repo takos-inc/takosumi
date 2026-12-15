@@ -1,20 +1,27 @@
 /* @refresh reload */
-import { lazy, onMount, untrack } from "solid-js";
-import { render } from "solid-js/web";
+import { type Component, lazy, onMount, untrack } from "solid-js";
+import { Dynamic, render } from "solid-js/web";
 import {
   Navigate,
   Route,
   Router,
+  type RouteSectionProps,
+  type RoutePreloadFuncArgs,
   useLocation,
   useParams,
 } from "@solidjs/router";
+import { createEntryPreloader, routeModule } from "./lib/route-module.ts";
+import { isAppLaunchEntry, SHELL_ENTRY_PATH } from "./lib/shell-entry.ts";
+import { AppManagePage } from "./views/app/lazy-management.ts";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
 import { initializeTakosumiRuntimeCapabilities } from "./lib/runtime-capabilities.ts";
-import { initializeI18n, t } from "./i18n/index.ts";
+import { ensurePageMessages, initializeI18n } from "./i18n/index.ts";
 import { installHandoffTarget } from "./lib/app-handoff.ts";
 import { parseInstallPrefill } from "./lib/install-link.ts";
 import { resolveLegacyAppUrl } from "./lib/app-links.ts";
 import ErrorBoundary from "./components/ErrorBoundary.tsx";
+import { retainBootStatus, StartupFailure } from "./components/StartupStatus.tsx";
+import RuntimeDiscovery from "./components/RuntimeDiscovery.tsx";
 import "./lib/theme.ts";
 
 // System fonts keep Japanese and Latin UI text consistent and avoid a font
@@ -34,33 +41,63 @@ import "./styles/app-views.css";
 
 installStaleAssetReload();
 
+// Home and Store browsing share a small entry dictionary. Other routes
+// load their copy alongside their code, before rendering the destination.
+function page<T extends Component>(load: () => Promise<{ default: T }>) {
+  return lazy(routeModule(load, ensurePageMessages));
+}
+
 // --- auth (public) ----------------------------------------------------------
-const SignInView = lazy(() => import("./views/auth/SignInView.tsx"));
-const SignInCallbackView = lazy(() =>
+const SignInView = page(() => import("./views/auth/SignInView.tsx"));
+const SignInCallbackView = page(() =>
   import("./views/auth/SignInView.tsx").then((m) => ({
     default: m.SignInCallbackView,
   })),
 );
-const LegalView = lazy(() => import("./views/legal/LegalView.tsx"));
-const NotFoundView = lazy(() => import("./views/NotFoundView.tsx"));
+const LegalView = page(() => import("./views/legal/LegalView.tsx"));
+const NotFoundView = page(() => import("./views/NotFoundView.tsx"));
 
 // --- Signed-in surface ---------------------------------------------------------
 // Every authenticated screen nests under ShellLayout (AuthGuard + AppShell) —
 // views no longer wrap themselves in the chrome. The primary destinations are
 // the primary destinations in views/account/components/shell/nav.ts.
 const ShellLayout = lazy(
-  () => import("./views/account/components/shell/ShellLayout.tsx"),
+  routeModule(() => import("./views/account/components/shell/ShellLayout.tsx")),
 );
-const AppListView = lazy(() => import("./views/apps/AppListView.tsx"));
-const AppPage = lazy(() => import("./views/app/AppPage.tsx"));
-const InstallView = lazy(() => import("./views/new/InstallView.tsx"));
-const RunView = lazy(() => import("./views/runs/RunView.tsx"));
-const RunGroupView = lazy(() => import("./views/runs/RunGroupView.tsx"));
-const NotificationsView = lazy(
+const AppListView = lazy(routeModule(() => import("./views/apps/AppListView.tsx")));
+const AppManagement = lazy(routeModule(() => import("./views/app/AppPage.tsx")));
+const AppShortcut = lazy(routeModule(() => import("./views/app/AppLaunch.tsx")));
+const InstallView = lazy(routeModule(() => import("./views/new/InstallView.tsx")));
+const RunView = page(() => import("./views/runs/RunView.tsx"));
+const RunGroupView = page(() => import("./views/runs/RunGroupView.tsx"));
+const NotificationsView = page(
   () => import("./views/notifications/NotificationsView.tsx"),
 );
-const ConnectionsView = lazy(() => import("./views/workspace/ConnectionsView.tsx"));
-const AccountView = lazy(() => import("./views/account/AccountView.tsx"));
+const ConnectionsView = page(() => import("./views/workspace/ConnectionsView.tsx"));
+const AccountView = page(async () => {
+  const account = await import("./views/account/AccountView.tsx");
+  if (window.location.pathname === entryPath && document.visibilityState === "visible") {
+    account.preloadAccountSection(entryPath);
+  }
+  return account;
+});
+
+// A shortcut only needs the verified launch target. Keep management code,
+// styles and the full dictionary out of its startup and intent preloads.
+function appScreen(location: Pick<Location, "pathname" | "search">) {
+  return isAppLaunchEntry(location) ? AppShortcut : AppManagement;
+}
+function preloadAppPage({ location, intent }: RoutePreloadFuncArgs) {
+  const screen = appScreen(location);
+  void screen.preload().catch(() => {});
+  // On a cold start reserve the network for the session and small entry.
+  // In-app intent can already warm the entry and the full view at once.
+  if (screen === AppManagement && intent !== "initial") void AppManagePage.preload().catch(() => {});
+}
+function AppPage() {
+  const location = useLocation();
+  return <Dynamic component={appScreen(location)} />;
+}
 
 // --- redirects ---------------------------------------------------------------
 
@@ -162,12 +199,20 @@ function RedirectLegacyWorkspaceSettingsTab() {
   return <RedirectWithQuery to={legacyWorkspaceSettingsTarget(params.tab)} />;
 }
 
+function ReadyShellLayout(props: RouteSectionProps) {
+  return <RuntimeDiscovery retainInitialStatus><ShellLayout {...props} /></RuntimeDiscovery>;
+}
+
+function ReadySignInCallbackView() {
+  return <RuntimeDiscovery retainInitialStatus><SignInCallbackView /></RuntimeDiscovery>;
+}
+
 function App() {
   return (
     <Router>
       {/* Public — no session required. */}
       <Route path="/sign-in" component={SignInView} />
-      <Route path="/sign-in/callback" component={SignInCallbackView} />
+      <Route path="/sign-in/callback" component={ReadySignInCallbackView} />
       <Route path="/install" component={InstallEntryRoute} />
       <Route path="/oauth" component={ServerOwnedRouteReload} />
       <Route path="/oauth/*path" component={ServerOwnedRouteReload} />
@@ -189,7 +234,7 @@ function App() {
           page), /connections (接続), /account (アカウント: profile and usage). An app's page
           (`/apps/:id`, canonical) and the run details opened from its history
           stay routable. */}
-      <Route component={ShellLayout}>
+      <Route component={ReadyShellLayout}>
         <Route path="/" component={AppListView} />
         <Route path="/new" component={NewRoute} />
         <Route path="/connections" component={ConnectionsView} />
@@ -197,7 +242,7 @@ function App() {
         <Route path="/account" component={AccountView} />
         <Route path="/account/billing" component={() => <RedirectWithQuery to="/account/usage" />} />
         <Route path="/account/:section" component={AccountView} />
-        <Route path="/apps/:id" component={AppPage} />
+        <Route path="/apps/:id" component={AppPage} preload={preloadAppPage} />
         <Route path="/runs/:id" component={RunView} />
         {/* Notifications link grouped updates here. */}
         <Route path="/run-groups/:id" component={RunGroupView} />
@@ -307,22 +352,7 @@ function App() {
   );
 }
 
-function mountDashboard(): void {
-  const root = document.getElementById("root");
-  if (!root) throw new Error("dashboard mount target #root not found");
-  const boot = document.getElementById("dashboard-boot-loading");
-  if (boot) {
-    const message = t("common.loading");
-    if (boot.textContent?.trim() !== message) boot.textContent = message;
-    // Lazy routes and the first session probe may leave the mount empty. Keep
-    // the original status until the first page or recovery screen is inserted.
-    const observer = new MutationObserver(() => {
-      if (!root.firstElementChild) return;
-      boot.remove();
-      observer.disconnect();
-    });
-    observer.observe(root, { childList: true });
-  }
+function mountDashboard(root: HTMLElement): void {
   render(
     () => (
       <ErrorBoundary>
@@ -333,48 +363,54 @@ function mountDashboard(): void {
   );
 }
 
-function showI18nRecovery(): void {
-  const root = document.getElementById("root");
-  if (!root) return;
-  const main = document.createElement("main");
-  const heading = document.createElement("h1");
-  const message = document.createElement("p");
-  const retry = document.createElement("button");
-  heading.textContent = "言語データを読み込めません / Unable to load language data";
-  message.textContent = "再読み込みしてください。 / Reload to try again.";
-  retry.type = "button";
-  retry.textContent = "再読み込み / Reload";
-  retry.addEventListener("click", () => window.location.reload());
-  main.append(heading, message, retry);
-  document.getElementById("dashboard-boot-loading")?.remove();
-  root.replaceChildren(main);
-}
-
-// Fetch the Home modules alongside discovery; the router still waits for the
-// server's capabilities, and the shell still checks the session before mounting
-// private content. Other entry routes do not pay for Home's code.
+// Fetch just the requested screen alongside discovery. The router still
+// waits for capabilities and a verified session before mounting private UI.
 const entryPath = window.location.pathname;
 // Only direct entries under ShellLayout can reuse the early session read.
 // Public auth pages and compatibility redirects keep their own startup flow.
-const signedInEntry = entryPath === "/" ||
-  /^\/(?:new|connections|notifications|account(?:\/[^/]+)?|(?:apps|runs|run-groups)\/[^/]+)\/?$/iu.test(entryPath);
-if (signedInEntry) {
-  void ShellLayout.preload().catch(() => {});
-}
-if (entryPath === "/") {
-  void AppListView.preload().catch(() => {});
-}
-
-const runtimeReady = initializeTakosumiRuntimeCapabilities().catch(() => {});
+const signedInEntry = SHELL_ENTRY_PATH.test(entryPath);
+const root = document.getElementById("root");
+if (!root) throw new Error("dashboard mount target #root not found");
+const boot = document.getElementById("dashboard-boot-loading");
+// Leave single-use callbacks and server redirects in their owning flows.
+if (boot) retainBootStatus(boot, root, signedInEntry || /^\/(?:sign-in|legal\/[^/]+|support)\/?$/u.test(entryPath));
+const runtimeReady = initializeTakosumiRuntimeCapabilities();
 if (signedInEntry) {
   // Select the session route from discovery, then check it alongside the
   // dictionary and screen chunks. AuthGuard shares this read on mount.
-  void Promise.all([runtimeReady, import("./views/account/lib/session.ts")])
-    .then(([, session]) => {
-      if (window.location.pathname === entryPath) session.preloadInitialSession();
+  const preload = createEntryPreloader();
+  const sessionStarted = Promise.all([runtimeReady, preload(() => import("./views/account/lib/session.ts"))])
+    .then(([capabilities, session]) => {
+      if (capabilities && window.location.pathname === entryPath) session.preloadInitialSession();
     })
     .catch(() => {});
+
+  // The shared shell can load while discovery is still pending.
+  const shellReady = preload(() => ShellLayout.preload()).catch(() => {});
+  const entryScreen = {
+    "": AppListView,
+    new: InstallView,
+    connections: ConnectionsView,
+    notifications: NotificationsView,
+    account: AccountView,
+    apps: appScreen(window.location),
+    runs: RunView,
+    "run-groups": RunGroupView,
+  };
+  const section = entryPath.split("/")[1]?.toLowerCase() as keyof typeof entryScreen;
+  // Give the session request a chance to leave before the larger screen
+  // imports fill the browser's queue. Never wait for its response. A slow
+  // discovery must not block screen downloads once the shell code is ready.
+  void Promise.race([sessionStarted, shellReady]).then(() => {
+    if (window.location.pathname !== entryPath) return;
+    const screen = entryScreen[section];
+    if (screen) void preload(() => screen.preload()).catch(() => {});
+    // Start just the dictionary alongside a management entry. Downloading
+    // every pane dependency here can queue the very access reads it needs.
+    if (screen === AppManagement && !isAppLaunchEntry(window.location)) void ensurePageMessages().catch(() => {});
+  });
 }
+
 if (entryPath === "/new" && !window.location.search) {
   // The catalog is public. Give it a head start on the signed-in shell, and let
   // the mounted Store reuse its response before it reads account-specific state.
@@ -382,18 +418,19 @@ if (entryPath === "/new" && !window.location.search) {
     runtimeReady,
     import("./lib/tcs-aggregate.ts"),
     import("./lib/tcs-servers.ts"),
-  ]).then(([, catalog, stores]) =>
-    catalog.prefetchDefaultTcsPage(stores.normalizeBase(stores.defaultStoreUrl())),
-  ).catch(() => {});
+  ]).then(([capabilities, catalog, stores]) => {
+    if (capabilities) return catalog.prefetchDefaultTcsPage(stores.normalizeBase(stores.defaultStoreUrl()));
+  }).catch(() => {});
 }
 
-// Server capabilities are composition truth for the first route too. Mounting
-// before discovery completes can permanently select an OSS fallback inside an
-// untracked list item even after the capability signal updates.
-void Promise.all([
-  runtimeReady,
-  initializeI18n(),
-]).then(([, i18nReady]) => {
-  if (i18nReady) mountDashboard();
-  else showI18nRecovery();
-}).catch(showI18nRecovery);
+// Mount public chrome once its language is ready. Routes wait for discovery
+// only where they use composition-specific content or controls.
+const showStartupFailure = () => {
+  root.replaceChildren();
+  render(() => <StartupFailure />, root);
+};
+
+void initializeI18n().then((i18nReady) => {
+  if (i18nReady) mountDashboard(root);
+  else showStartupFailure();
+}).catch(showStartupFailure);

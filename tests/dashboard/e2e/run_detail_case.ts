@@ -67,6 +67,115 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       expect(writes).toEqual([]);
     });
 
+    for (const outcome of ["success", "refused", "interrupted"] as const) test(
+      `app history restores a Run beyond 100 older rows with ${outcome} continuation`,
+      async ({ page }) => {
+        await page.addInitScript(() => {
+          localStorage.setItem("tg_lang", "en");
+          localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha");
+        });
+        await page.setViewportSize({ width: 390, height: 844 });
+        const capsuleId = "cap_repository_office";
+        const capsulePath = `/api/v1/capsules/${capsuleId}`;
+        const historyPath = `${capsulePath}/runs`;
+        const targetId = "run_history_overflow_target";
+        const createdAt = (offset: number) => new Date(Date.UTC(2026, 10, 30, 0, 0, -offset)).toISOString();
+        const run = (id: string, at: string) => ({
+          id, workspaceId: "ws_alpha", capsuleId, type: "apply", status: "succeeded",
+          createdBy: "portable-e2e", createdAt: at,
+        });
+        const recent = Array.from({ length: 20 }, (_, index) =>
+          run(`run_history_overflow_recent_${index}`, createdAt(index)));
+        const olderPages = Array.from({ length: 6 }, (_, pageIndex) => Array.from({ length: 20 }, (_, rowIndex) =>
+          run(pageIndex === 5 && rowIndex === 0 ? targetId : `run_history_overflow_${pageIndex}_${rowIndex}`,
+            createdAt(30 + pageIndex * 20 + rowIndex))));
+        const target = olderPages[5]![0]!;
+        const cursors: (string | null)[] = [];
+        const writes: string[] = [];
+        let firstPages = 0;
+        const replayStarted = Promise.withResolvers<void>();
+        const releaseReplay = Promise.withResolvers<void>();
+        page.on("request", (request) => {
+          if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/v1/")) {
+            writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+          }
+        });
+        await page.route("**/api/v1/**", async (route) => {
+          const request = route.request();
+          const url = new URL(request.url());
+          const path = url.pathname;
+          if (path === `${capsulePath}/state-versions`) return route.fulfill({ json: { stateVersions: [] } });
+          if (path === historyPath) {
+            const cursor = url.searchParams.get("cursor");
+            cursors.push(cursor);
+            if (cursor === null) {
+              firstPages++;
+              return route.fulfill({ json: { runs: recent, nextCursor: "history-cursor-1" } });
+            }
+            const pageIndex = Number(cursor.replace("history-cursor-", "")) - 1;
+            if (pageIndex === 5 && firstPages > 1 && outcome === "refused") {
+              return route.fulfill({ status: 403, json: { error: "forbidden" } });
+            }
+            if (pageIndex === 5 && firstPages > 1 && outcome === "interrupted") {
+              replayStarted.resolve();
+              await releaseReplay.promise;
+            }
+            return route.fulfill({ json: {
+              runs: olderPages[pageIndex] ?? [],
+              ...(pageIndex + 1 < olderPages.length ? { nextCursor: `history-cursor-${pageIndex + 2}` } : {}),
+            } }).catch(() => {});
+          }
+          if (path === `/api/v1/runs/${targetId}`) return route.fulfill({ json: { run: target } });
+          if (path === `/api/v1/runs/${targetId}/logs`) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+          if (path === `/api/v1/runs/${targetId}/cost`) return route.fulfill({ json: { cost: {
+            runId: targetId, billingMode: "disabled", ratingStatus: "not_applicable", estimatedUsdMicros: 0,
+            blocked: false, reasons: [],
+          } } });
+          if (path === `/api/v1/runs/${targetId}/stream`) return route.fulfill({ contentType: "text/event-stream", body: "" });
+          return route.fallback();
+        });
+
+        await page.goto(`/apps/${capsuleId}#history`, { waitUntil: "domcontentloaded" });
+        const section = page.getByTestId("app-history");
+        const rows = section.getByTestId("app-history-list").getByRole("listitem");
+        await expect(rows).toHaveCount(20);
+        for (let pageIndex = 0; pageIndex < olderPages.length; pageIndex += 1) {
+          await section.getByRole("button", { name: "Show more", exact: true }).click();
+          await expect(rows).toHaveCount(20 * (pageIndex + 2));
+        }
+        const targetLink = section.locator(`a[href="/runs/${targetId}?from=app-history"]`);
+        await targetLink.scrollIntoViewIfNeeded();
+        const targetTop = await targetLink.evaluate((link) => link.getBoundingClientRect().top);
+        await targetLink.locator("strong").click();
+        await expect(page).toHaveURL(new RegExp(`/runs/${targetId}\\?from=app-history$`, "u"));
+        const backToHistory = page.getByRole("link", { name: "Back to app history", exact: true });
+        await expect(backToHistory).toBeVisible();
+        await backToHistory.click();
+        await expect(page).toHaveURL(new RegExp(`/apps/${capsuleId}#history$`, "u"));
+
+        if (outcome === "success") {
+          await expect(targetLink).toBeFocused();
+          await expect(rows).toHaveCount(140);
+          await expect.poll(() => targetLink.evaluate((link, before) =>
+            Math.abs(link.getBoundingClientRect().top - before), targetTop)).toBeLessThanOrEqual(2);
+          expect(cursors).toEqual([
+            null, "history-cursor-1", "history-cursor-2", "history-cursor-3", "history-cursor-4", "history-cursor-5",
+            "history-cursor-6", null, "history-cursor-6",
+          ]);
+        } else if (outcome === "refused") {
+          await expect(section.getByRole("alert")).toHaveText("Couldn't load the history.");
+          await expect(rows).toHaveCount(0);
+        } else {
+          await replayStarted.promise;
+          await page.getByTestId("app-section-back").click();
+          await expect(page.getByTestId("app-page")).toHaveAttribute("data-app-section", "overview");
+          releaseReplay.resolve();
+          await expect(page.getByTestId("app-history")).toBeHidden();
+        }
+        expect(writes).toEqual([]);
+      },
+    );
+
     test("group member wording and exact return survive navigation, then a denied refresh retires the group", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const groupId = "rg_member_return_fixture";
@@ -134,29 +243,38 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
     });
 
     for (const projection of ["healthy", "unavailable", "held", "denied", "maintenance"] as const) {
-      test(`completed Run to Home refreshes the session (notifications: ${projection})`, async ({ page }) => {
+      test(`completed Run to Home refreshes the session (notification projection: ${projection})`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         const start = Date.parse("2026-11-30T00:00:00Z");
-        if (projection === "held") await page.clock.install({ time: start });
-        else await page.clock.setFixedTime(start);
+        await page.clock.setFixedTime(start);
         const now = new Date(start).toISOString();
         const id = "apply_home_session_fixture";
         const capsuleId = "cap_home_session_fixture";
         const runPath = `/api/v1/runs/${id}`;
         const extensions = [TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY];
         const session = { subject: "portable-e2e" };
-        const initialFeed = Promise.withResolvers<void>();
-        const arrived = Promise.withResolvers<void>();
-        const release = Promise.withResolvers<void>();
+        const sessionArrived = Promise.withResolvers<void>();
+        const feedArrived = Promise.withResolvers<void>();
+        const releaseFeed = Promise.withResolvers<void>();
+        const initialReads: string[] = [];
         const reads: string[] = [];
         const writes: string[] = [];
         let returning = false;
-        await page.route("**/.well-known/takosumi", route => route.fulfill({
+        await page.route(url => url.pathname === "/.well-known/takosumi", route => route.fulfill({
           json: createTakosumiWellKnownDocument({ extensions, origin: new URL(route.request().url()).origin }),
         }));
-        await page.route(`**${TAKOSUMI_SHARED_DASHBOARD_SESSION_PATH}`, route => route.fulfill({
-          headers: { [TAKOSUMI_SHARED_DASHBOARD_SESSION_PROOF_HEADER]: "1" }, json: { session },
-        }));
+        await page.route(`**${TAKOSUMI_SHARED_DASHBOARD_SESSION_PATH}`, route => {
+          (returning ? reads : initialReads).push("session");
+          if (returning) sessionArrived.resolve();
+          const headers = { [TAKOSUMI_SHARED_DASHBOARD_SESSION_PROOF_HEADER]: "1" };
+          if (returning && projection === "denied") {
+            return route.fulfill({ status: 401, headers, json: { error: "unauthorized" } });
+          }
+          if (returning && projection === "maintenance") {
+            return route.fulfill({ status: 503, headers, json: { error: "schema_maintenance" } });
+          }
+          return route.fulfill({ headers, json: { session } });
+        });
         await page.route("**/auth/oidc/session", route => route.fulfill({ json: { authenticated: true } }));
         await page.route("**/api/v1/**", async route => {
           const request = route.request();
@@ -165,28 +283,30 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           if (request.method() !== "GET") writes.push(url.pathname);
           if (url.pathname === "/api/v1/dashboard/bootstrap") {
             const withNotifications = url.searchParams.get("includeNotifications") === "true";
+            (returning ? reads : initialReads).push(withNotifications ? "notifications" : "session");
+            if (withNotifications) {
+              feedArrived.resolve();
+              if (projection === "held") await releaseFeed.promise;
+              if (projection === "unavailable") {
+                return route.fulfill({ status: 503, headers, json: { error: "feed_unavailable" } });
+              }
+              return route.fulfill({ headers, json: { session, notifications: [{
+                workspaceHandle: "fixture", event: {
+                  id: "run_failure_fixture", workspaceId: "ws_alpha", action: "run.failed",
+                  targetType: "run", targetId: id, metadata: { capsuleId }, createdAt: now,
+                },
+              }] } });
+            }
             if (returning) {
-              reads.push(withNotifications ? "notifications" : "session");
-              if (withNotifications) {
-                arrived.resolve();
-                await release.promise;
-                if (projection === "unavailable") {
-                  return route.fulfill({ status: 503, headers, json: { error: "feed_unavailable" } });
-                }
-                if (projection === "denied") {
-                  return route.fulfill({ status: 401, headers, json: { error: "unauthorized" } });
-                }
-                if (projection === "maintenance") {
-                  return route.fulfill({ status: 503, headers, json: { error: "schema_maintenance" } });
-                }
+              sessionArrived.resolve();
+              if (projection === "denied") {
+                return route.fulfill({ status: 401, headers, json: { error: "unauthorized" } });
+              }
+              if (projection === "maintenance") {
+                return route.fulfill({ status: 503, headers, json: { error: "schema_maintenance" } });
               }
             }
-            const notifications = withNotifications && returning ? [{
-              workspaceHandle: "fixture", event: { action: "run.failed", createdAt: now, capsuleId },
-            }] : [];
-            await route.fulfill({ headers, json: { session, notifications } });
-            if (withNotifications && !returning) initialFeed.resolve();
-            return;
+            return route.fulfill({ headers, json: { session } });
           }
           const responses: Record<string, unknown> = {
             "/api/v1/apps": { apps: [] },
@@ -207,39 +327,54 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         });
         await page.goto(`/runs/${id}`, { waitUntil: "domcontentloaded" });
         await expect(page.getByRole("heading", { name: "Apply Succeeded", exact: true })).toBeVisible();
-        await initialFeed.promise;
-        if (projection === "held") await page.clock.fastForward(31_000);
-        else await page.clock.setFixedTime(start + 31_000);
+        expect(initialReads).toEqual(["session"]);
+        await page.clock.setFixedTime(start + 31_000);
         returning = true;
         try {
-          await page.getByRole("link", { name: "Home", exact: true }).click();
-          await arrived.promise;
-          await expect(page.getByTestId("home-apps")).toBeVisible();
-          expect(reads).toEqual(["notifications"]);
-          const needsFallback = projection === "unavailable" || projection === "held";
-          const fallback = needsFallback ? page.waitForResponse(response =>
-            new URL(response.url()).search === "?includeWorkspaces=false" && response.status() === 200
-          ) : undefined;
-          const aborted = projection === "held" ? page.waitForEvent("requestfailed", request =>
-            new URL(request.url()).searchParams.get("includeNotifications") === "true"
-          ) : undefined;
-          if (projection === "held") await page.clock.fastForward(10_001);
-          else release.resolve();
-          if (fallback) {
-            await fallback;
-            await aborted;
+          if (projection === "held") {
+            await page.getByRole("button", { name: "User menu" }).click();
+            await feedArrived.promise;
             await expect(page.getByRole("link", { name: "Notifications", exact: true })).toBeVisible();
-          } else if (projection === "denied") {
+            expect(reads).toEqual(["notifications"]);
+          }
+          await page.getByRole("link", { name: "Home", exact: true }).click();
+          await sessionArrived.promise;
+          if (projection === "denied") {
             await expect(page).toHaveURL(/\/sign-in(?:\?|$)/u);
           } else if (projection === "maintenance") {
             await expect(page.getByRole("heading", { name: "Dashboard is temporarily unavailable" })).toBeVisible();
           } else {
-            await expect(page.getByRole("link", { name: "Notifications (1 needing attention)", exact: true })).toBeVisible();
+            await expect(page.getByTestId("home-apps")).toBeVisible();
           }
-          expect(reads).toEqual(needsFallback ? ["notifications", "session"] : ["notifications"]);
+          expect(reads).toEqual(projection === "held" ? ["notifications", "session"] : ["session"]);
+
+          if (projection === "healthy" || projection === "unavailable") {
+            const feedResponse = page.waitForResponse((response) =>
+              new URL(response.url()).pathname === "/api/v1/dashboard/bootstrap" &&
+              new URL(response.url()).searchParams.get("includeNotifications") === "true"
+            );
+            const trigger = page.getByRole("button", { name: "User menu" });
+            await trigger.click();
+            await feedArrived.promise;
+            expect((await feedResponse).status()).toBe(projection === "healthy" ? 200 : 503);
+            const notifications = page.getByRole("link", {
+              name: projection === "healthy" ? "Notifications (1 needing attention)" : "Notifications",
+              exact: true,
+            });
+            await expect(notifications).toBeVisible();
+            await page.keyboard.press("Escape");
+            await expect(trigger).toBeFocused();
+            await trigger.click();
+            await expect(notifications).toBeVisible();
+            // A settled snapshot is reused; a failed read remains retryable.
+            expect(reads).toEqual(projection === "healthy"
+              ? ["session", "notifications"]
+              : ["session", "notifications", "notifications"]);
+            await expect(page.getByTestId("home-apps")).toBeVisible();
+          }
           expect(writes).toEqual([]);
         } finally {
-          release.resolve();
+          releaseFeed.resolve();
         }
       });
     }
@@ -324,7 +459,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         let actionClicked = false;
         let readyForWritePreflight = !retry;
         let heldPreflight = false;
-        await page.route("**/.well-known/takosumi", (route) => route.fulfill({
+        await page.route(url => url.pathname === "/.well-known/takosumi", (route) => route.fulfill({
           json: createTakosumiWellKnownDocument({ ...capability, origin: new URL(route.request().url()).origin }),
         }));
         await page.route(`**${TAKOSUMI_SHARED_DASHBOARD_SESSION_PATH}`, (route) => route.fulfill({
@@ -350,7 +485,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           const url = new URL(request.url());
           const path = url.pathname;
           const marker = "x-takosumi-shared-auth-read";
-          const headers = request.headers()[marker] === "1" ? { [marker]: "1" } : {};
+          const headers: Record<string, string> = request.headers()[marker] === "1" ? { [marker]: "1" } : {};
           if (request.method() !== "GET") {
             writes.push(`${request.method()} ${path}`);
             if (request.method() === "POST" && path === writePath) {
@@ -938,7 +1073,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       await page.getByRole("button", { name: "Cancel this run", exact: true }).click();
       const dialog = page.getByRole("dialog");
       await expect(dialog.getByRole("heading", { name: "Cancel this run?", exact: true })).toBeVisible();
-      // Same router instance, ordinary history transition; the global dialog remains open.
+      // Same router instance, ordinary history transition; route navigation dismisses the stale confirmation.
       const navigateTo = async (id: string) => {
         const before = reads[id] ?? 0;
         await page.evaluate((target) => { history.pushState(null, "", `/runs/${target}`); window.dispatchEvent(new PopStateEvent("popstate")); }, id);
@@ -946,12 +1081,11 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       };
       await navigateTo(b);
       const target = b;
-      // The target Run has settled before the old confirmation is accepted.
+      // Navigating to another Run closes the old confirmation without cancelling either Run.
+      await expect(dialog).toHaveCount(0);
       await expect(page.getByRole("link", { name: "Back to the app", exact: true }))
         .toHaveAttribute("href", `/apps/cap_${target}`);
-      const beforeConfirm = reads[target] ?? 0;
-      await dialog.getByRole("button", { name: "Cancel run", exact: true }).click();
-      expect(reads[target]).toBe(beforeConfirm);
+      const beforePoll = reads[target] ?? 0;
       // Use the current Run's existing fallback read as the settled UI witness.
       await Promise.all([
         page.waitForResponse(
@@ -961,8 +1095,10 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         ),
         page.clock.runFor(3_000),
       ]);
-      expect(reads[target]).toBe(beforeConfirm + 1);
+      expect(reads[target]).toBe(beforePoll + 1);
       expect(mutations).toEqual([]);
+      expect(rows[a]!.status).toBe("queued");
+      expect(rows[target]!.status).toBe("queued");
       // A fresh confirmation on this exact target remains a normal one-call action.
       await page.getByRole("button", { name: "Cancel this run", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Cancel run", exact: true }).click();
@@ -1137,10 +1273,12 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       await approve().click();
       await expect(dialog.getByRole("heading", { name: "Run this deletion?", exact: true })).toBeVisible();
       await navigateTo(b);
-      const before = reads[b] ?? 0;
-      await dialog.getByRole("button", { name: "Approve this change", exact: true }).click();
-      await expect.poll(() => reads[b] ?? 0).toBeGreaterThan(before);
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByRole("link", { name: "Back to the app", exact: true }))
+        .toHaveAttribute("href", `/apps/cap_${b}`);
       expect(mutations).toEqual([]);
+      expect(rows[a]!.status).toBe("waiting_approval");
+      expect(rows[b]!.status).toBe("waiting_approval");
       await approve().click();
       await dialog.getByRole("button", { name: "Approve this change", exact: true }).click();
       await expect.poll(() => rows[b]!.status).toBe("succeeded");
@@ -1783,6 +1921,9 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
 
     for (const [scenario, title] of [
       ["apply", "a completed shared Apply keeps authorized Open without redundant session or cost reads"],
+      ["apply_receipt", "a committed Apply opens with one exact version read and no history scan"],
+      ["apply_phone_delay", "a delayed phone card leaves the completed Apply and reference info usable and still"],
+      ["apply_phone_error", "a failed phone module keeps the completed Apply open with a phone recovery link"],
       ["apply_screen_recovery", "a completed Apply reloads its screen after a stalled read and a 503"],
       ["apply_without_open", "a completed shared Apply without Open offers one app return"],
       ["superseded_apply", "a historical Apply stops waiting for activation after a newer state"],
@@ -1803,6 +1944,18 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         const guardedWaiting = scenario === "waiting_approval";
         const waiting = guardedWaiting || scenario === "approval_read_failed";
         const reviewReadFailed = scenario === "approval_read_failed" || scenario === "apply_read_failed";
+        const phoneCase = scenario === "apply_phone_delay" || scenario === "apply_phone_error";
+        const receipt = scenario === "apply_receipt" || phoneCase;
+        const releasePhone = Promise.withResolvers<void>();
+        let phoneRequests = 0;
+        if (phoneCase || scenario === "apply_without_open" || scenario === "superseded_apply") {
+          await page.route(/\/assets\/AppPhoneSection-[^/]+\.js$/, async (route) => {
+            phoneRequests++;
+            if (scenario === "apply_phone_delay") await releasePhone.promise;
+            if (scenario === "apply_phone_error") return route.fulfill({ status: 503, body: "" });
+            return route.continue();
+          });
+        }
         const removed = scenario === "removed_apply";
         const unavailable = scenario === "unavailable_apply";
         const historical = scenario === "superseded_apply" || removed || unavailable;
@@ -1810,7 +1963,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         const planCostRecovery = scenario === "plan_cost_recovery";
         const costHeld = planCostRecovery;
         const runType = waiting || reviewReadFailed || planCostRecovery ? "plan"
-          : historical || screenRecovery || scenario === "apply_without_open" ? "apply" : scenario;
+          : historical || screenRecovery || receipt || scenario === "apply_without_open" ? "apply" : scenario;
         let capsuleUnavailable = unavailable;
         let reviewRead: "unavailable" | "wrong_workspace" | "current" = "unavailable";
         if (historical) await page.clock.install();
@@ -1820,7 +1973,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           await page.clock.pauseAt(new Date(currentTime.getTime() + 1_000));
         }
         const rawName = "app-11111111-1111-4111-8111-111111111111";
-        const displayName = scenario === "apply"
+        const displayName = scenario === "apply" || receipt
           ? { en: "takosumi", ja: "takosumi" }
           : scenario === "plan" ? { en: "Listed Service", ja: "掲載アプリ" } : undefined;
         const runId = `${scenario}_partial_run`;
@@ -1841,6 +1994,8 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           { ...planTimingDiagnostic, detail: JSON.stringify({ ...planTimings, credentialPrivateValue: unexpectedCredential }) },
         ] : [];
         const stateId = "sv_partial_run";
+        const historyPath = `/api/v1/capsules/${capsuleId}/state-versions`;
+        const exactVersionPath = `/api/v1/state-versions/${stateId}`;
         const now = "2026-11-14T00:00:00Z";
         const launchUrl = "https://screens.example.test/authorized";
         const launcherReads: string[] = [];
@@ -1869,7 +2024,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           }
         });
         const capability = { extensions: [TAKOSUMI_SHARED_DASHBOARD_SESSION_CAPABILITY] };
-        await page.route("**/.well-known/takosumi", (route) => route.fulfill({
+        await page.route(url => url.pathname === "/.well-known/takosumi", (route) => route.fulfill({
           json: createTakosumiWellKnownDocument({ ...capability, origin: new URL(route.request().url()).origin }),
         }));
         await page.route(`**${TAKOSUMI_SHARED_DASHBOARD_SESSION_PATH}`, (route) => route.fulfill({
@@ -1890,7 +2045,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           const request = route.request();
           const url = new URL(request.url());
           const path = url.pathname;
-          const headers = request.headers()[marker] === "1" ? { [marker]: "1" } : {};
+          const headers: Record<string, string> = request.headers()[marker] === "1" ? { [marker]: "1" } : {};
           if (request.method() !== "GET") mutations.push(`${request.method()} ${path}`);
           if (path === "/api/v1/capabilities") return route.fulfill({
             json: createTakosumiProductCapabilities({ ...capability, origin: url.origin }),
@@ -1903,6 +2058,10 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           if (path === `/api/v1/runs/${runId}`) return route.fulfill({ headers, json: { run: {
             id: runId, workspaceId: "ws_alpha", capsuleId, type: runType, status: waiting ? "waiting_approval" : "succeeded",
             ...(runType === "plan" ? { policyStatus: "pass", summary: { add: 1, change: 0, destroy: 0 } } : {}),
+            ...(receipt ? { planRunId: "plan_partial_run", executionEvidence: {
+              action: "apply", outcome: "committed", runId, planRunId: "plan_partial_run",
+              commit: { stateVersionId: stateId },
+            } } : {}),
             ...(guardedWaiting || reviewReadFailed ? { applyExpected: {
               planId: runId, capsuleId, currentStateVersionId: guardedWaiting ? "sv_before_another_apply" : stateId,
               runnerId: "opentofu-default", sourceDigest: "sha256:source", variablesDigest: "sha256:variables",
@@ -1938,10 +2097,12 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
               createdAt: now, updatedAt: now,
             } } });
           }
-          if (path === `/api/v1/capsules/${capsuleId}/state-versions`) return route.fulfill({ headers, json: { stateVersions: [{
+          const stateVersion = {
             id: stateId, workspaceId: "ws_alpha", capsuleId, environment: "production", generation: 1,
             createdByRunId: runId, createdAt: now,
-          }] } });
+          };
+          if (path === exactVersionPath) return route.fulfill({ headers, json: { stateVersion } });
+          if (path === historyPath) return route.fulfill({ headers, json: { stateVersions: [stateVersion] } });
           if (path === `/api/v1/capsules/${capsuleId}/activity`) return route.fulfill({ headers, json: { events: [{
             id: "act_partial_run", workspaceId: "ws_alpha",
             action: scenario === "superseded_apply" ? "release_activation.pending" : "release_activation.succeeded", targetType: "Capsule",
@@ -2103,13 +2264,17 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           await expect(page.getByText("Applied.", { exact: true })).toBeVisible();
           await expect(page.getByText("The app's state changed after this run.", { exact: true })).toBeVisible();
           await expect(backToApp).toHaveAttribute("href", `/apps/${capsuleId}`);
-          const initialReadCount = unavailable ? 4 : 2;
+          // The committed version is immutable. Retrying a failed app read
+          // may refresh Activity, but must not repeat the history scan.
+          const initialReadCount = unavailable ? 3 : 2;
           await expect.poll(() => requests.filter(({ path }) => readinessPaths.has(path)).length).toBe(initialReadCount);
+          expect(requests.filter(({ path }) => path === historyPath)).toHaveLength(1);
           await page.clock.runFor(6_100);
           expect(requests.filter(({ path }) => readinessPaths.has(path))).toHaveLength(initialReadCount);
           await expect(open).toHaveCount(0);
           await expect(reload).toHaveCount(0);
           expect(launcherReads).toEqual([]);
+          expect(phoneRequests).toBe(0);
           await backToApp.click();
           await expect(page).toHaveURL((url) => url.pathname === `/apps/${capsuleId}`);
           expect(mutations).toEqual([]);
@@ -2119,6 +2284,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         if (scenario === "apply_without_open" || scenario === "destroy_apply") {
           await expect(page.getByText(runType === "apply" ? "Applied." : "Deletion complete.", { exact: true })).toBeVisible();
           if (surfacesResponse) expect(await surfacesResponse).toBeNull();
+          expect(phoneRequests).toBe(0);
           expect(launcherReads).toEqual(runType === "apply" ? [`?capsuleId=${capsuleId}`] : []);
           await expect(open).toHaveCount(0);
           await expect(reload).toHaveCount(0);
@@ -2127,6 +2293,37 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           expect(requests.filter(({ path }) => path === `/api/v1/runs/${runId}/cost`)).toEqual([]);
           await backToApp.click();
           await expect(page).toHaveURL((url) => url.pathname === `/apps/${capsuleId}`);
+          expect(mutations).toEqual([]);
+          expect(errors).toEqual([]);
+          return;
+        }
+        if (phoneCase) {
+          const reference = page.getByText("Reference info", { exact: true });
+          const referenceTop = () => reference.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+          let before: number;
+          try {
+            await expect.poll(() => phoneRequests).toBe(1);
+            await expect(open).toHaveAttribute("href", launchUrl);
+            await expect(backToApp).toHaveAttribute("href", `/apps/${capsuleId}`);
+            await expect(reference).toBeVisible();
+            await expect(page.getByTestId("app-phone-qr")).toHaveCount(0);
+            before = await referenceTop();
+          } finally {
+            releasePhone.resolve();
+          }
+          if (scenario === "apply_phone_delay") {
+            await expect(page.getByTestId("app-phone-url")).toHaveText(launchUrl);
+            await expect(page.getByTestId("app-phone-qr")).toBeVisible();
+            expect(Math.abs(await referenceTop() - before)).toBeLessThan(1);
+          } else {
+            const retry = page.getByRole("link", { name: "Use on your phone", exact: true });
+            await expect(retry).toHaveAttribute("href", `/apps/${capsuleId}#phone`);
+            await expect(retry).toHaveAttribute("rel", "external");
+          }
+          await expect(open).toHaveAttribute("href", launchUrl);
+          await expect(backToApp).toHaveCount(1);
+          expect(launcherReads).toEqual([`?capsuleId=${capsuleId}`]);
+          expect(requests.filter(({ path }) => path === `/api/v1/runs/${runId}/logs`)).toHaveLength(1);
           expect(mutations).toEqual([]);
           expect(errors).toEqual([]);
           return;
@@ -2172,9 +2369,10 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         expect(requests.filter(({ path }) => path === health), JSON.stringify(requests)).toHaveLength(0);
         const normalRunReads = [
           `/api/v1/runs/${runId}`, `/api/v1/runs/${runId}/logs`,
-          `/api/v1/capsules/${capsuleId}`, `/api/v1/capsules/${capsuleId}/state-versions`,
+          `/api/v1/capsules/${capsuleId}`, receipt ? exactVersionPath : historyPath,
           `/api/v1/capsules/${capsuleId}/activity`, "/api/v1/ui-surfaces",
         ];
+        expect(requests.filter(({ path }) => path === (receipt ? historyPath : exactVersionPath))).toHaveLength(0);
         for (const path of normalRunReads) {
           expect(requests.filter((read) => read.path === path)).toEqual([{ path, guarded: true }]);
         }
@@ -2200,7 +2398,8 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         await expect(finished).not.toHaveText("-");
         await expect(open).toHaveAttribute("href", launchUrl);
         expect(requests.slice(beforeReturn).filter(({ path }) => path.startsWith("/api/v1/"))
-          .map(({ path }) => path)).toEqual([runPath]);
+          // Returning to any protected route first verifies the active account.
+          .map(({ path }) => path)).toEqual(["/api/v1/dashboard/bootstrap", runPath]);
         expect(legacyReads).toEqual([]);
         expect(mutations).toEqual([]);
         expect(errors).toEqual([]);

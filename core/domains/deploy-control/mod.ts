@@ -242,6 +242,7 @@ import {
   ROLLING_DAY_MS,
   ROLLING_MONTH_MS,
   type OperatorRunQuotaConfig,
+  type RunQuotaStatusScope,
   type RunQuotaUsageSummary,
 } from "./run_quota.ts";
 import { DriftService } from "./drift_service.ts";
@@ -1885,10 +1886,7 @@ export class OpenTofuController {
     });
   }
 
-  async getRunQuotaStatus(scope: {
-    readonly workspaceId?: string;
-    readonly accountId?: string;
-  }): Promise<RunQuotaUsageSummary | undefined> {
+  async getRunQuotaStatus(scope: RunQuotaStatusScope): Promise<RunQuotaUsageSummary | undefined> {
     return await readRunQuotaUsageSummary(
       this.#store,
       scope,

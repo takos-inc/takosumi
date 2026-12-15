@@ -186,9 +186,14 @@ test("readInstallReadiness forwards one cancellation signal to both readers", as
   const readiness = await readInstallReadiness(
     JSON.stringify(["capsule_1", "run_apply_1"]),
     {
+      getStateVersion: async () => { throw new Error("run has no committed version ID"); },
       listStateVersions: async (_capsuleId, options) => {
         stateVersionsSignal = options?.signal;
-        return [];
+        return [{
+          id: "sv_1", workspaceId: "ws_1", capsuleId: "capsule_1",
+          environment: "production", generation: 1, createdByRunId: "run_apply_1",
+          createdAt: "2026-12-12T00:00:00.000Z",
+        }];
       },
       listCapsuleActivity: async (_capsuleId, _limit, options) => {
         activitySignal = options?.signal;
@@ -198,9 +203,95 @@ test("readInstallReadiness forwards one cancellation signal to both readers", as
     { signal: controller.signal },
   );
 
-  expect(readiness).toBe("settling");
+  expect(readiness).toBe("ready");
   expect(stateVersionsSignal).toBe(controller.signal);
   expect(activitySignal).toBe(controller.signal);
+});
+
+test("an aborted version read never starts Activity", async () => {
+  const controller = new AbortController();
+  let activityReads = 0;
+  await expect(readInstallReadiness(
+    JSON.stringify(["capsule_1", "run_apply_1"]),
+    {
+      getStateVersion: async () => { throw new Error("unexpected direct read"); },
+      listStateVersions: async () => {
+        controller.abort();
+        return [{
+          id: "sv_1", workspaceId: "ws_1", capsuleId: "capsule_1",
+          environment: "production", generation: 1, createdByRunId: "run_apply_1",
+          createdAt: "2026-12-12T00:00:00.000Z",
+        }];
+      },
+      listCapsuleActivity: async () => { activityReads += 1; return []; },
+    },
+    { attempts: 1, signal: controller.signal },
+  )).rejects.toMatchObject({ name: "AbortError" });
+  expect(activityReads).toBe(0);
+});
+
+test("install readiness with an exact committed version reads it without fetching history", async () => {
+  const realFetch = globalThis.fetch;
+  const requests: string[] = [];
+  const key = JSON.stringify(["cap_shared", "apply_shared"]);
+  const version = {
+    id: "sv_shared", workspaceId: "ws_shared", capsuleId: "cap_shared",
+    environment: "production", generation: 1, createdByRunId: "apply_shared",
+  };
+  let versionVisible = true;
+  let reply: () => Response = () => Response.json({ stateVersion: version });
+  globalThis.fetch = (async (input) => {
+    const path = String(input);
+    requests.push(path);
+    if (path === "/api/v1/state-versions/sv_shared") return reply();
+    if (path === "/api/v1/capsules/cap_shared/state-versions") {
+      return Response.json({ stateVersions: [version] });
+    }
+    if (path.includes("/activity")) {
+      return versionVisible
+        ? Response.json({ events: [] })
+        : Response.json({ error: { code: "activity_unavailable" } }, { status: 503 });
+    }
+    return Response.json({ events: [] });
+  }) as typeof fetch;
+
+  const check = () => readInstallReadiness(key, undefined, { attempts: 1 }, "sv_shared");
+  try {
+    expect(await check()).toBe("ready");
+    expect(requests.sort()).toEqual([
+      "/api/v1/capsules/cap_shared/activity?limit=100",
+      "/api/v1/state-versions/sv_shared",
+    ]);
+
+    requests.length = 0;
+    reply = () => Response.json({ stateVersion: { ...version, createdByRunId: "another_apply" } });
+    await expect(check()).rejects.toMatchObject({ code: "invalid_state_version_response" });
+    expect(requests).not.toContain("/api/v1/capsules/cap_shared/state-versions");
+
+    requests.length = 0;
+    reply = () => Response.json({ error: { code: "forbidden" } }, { status: 403 });
+    await expect(check()).rejects.toMatchObject({ status: 403 });
+    expect(requests).not.toContain("/api/v1/capsules/cap_shared/state-versions");
+
+    requests.length = 0;
+    versionVisible = false;
+    reply = () => Response.json({ error: { code: "not_found", message: "StateVersion was not found." } }, { status: 404 });
+    expect(await check()).toBe("settling");
+    expect(requests).toEqual(["/api/v1/state-versions/sv_shared"]);
+
+    requests.length = 0;
+    versionVisible = true;
+    reply = () => Response.json({ stateVersion: version });
+    expect(await check()).toBe("ready");
+    expect(requests).toContain("/api/v1/capsules/cap_shared/activity?limit=100");
+
+    requests.length = 0;
+    reply = () => Response.json({ error: { code: "route_not_found" } }, { status: 404 });
+    expect(await check()).toBe("ready");
+    expect(requests).toContain("/api/v1/capsules/cap_shared/state-versions");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test("install readiness reads the app's sparse Activity without requiring Workspace membership", async () => {
@@ -211,7 +302,8 @@ test("install readiness reads the app's sparse Activity without requiring Worksp
     calls.push(path);
     if (path.includes("/state-versions")) {
       return Response.json({ stateVersions: [{
-        id: "sv_shared", capsuleId: "cap_shared", createdByRunId: "apply_shared",
+        id: "sv_shared", workspaceId: "ws_internal", capsuleId: "cap_shared",
+        environment: "production", generation: 1, createdByRunId: "apply_shared",
       }] });
     }
     if (path.startsWith("/api/v1/capsules/cap_shared/activity")) {
@@ -297,6 +389,24 @@ test("install Run keeps a fallback read until a terminal state", () => {
 
 // --- safety review of PR #622 -------------------------------------------------
 
+test("a review refuses contradictory change totals and preserves verified no-op and replacement counts", async () => {
+  const { reviewNeedsConfirmation, reviewSummary } = await import(
+    resolve(root, "dashboard/src/views/new/InstallExecution.tsx")
+  );
+  const view = (actions: string[], add = 0, change = 0, destroy = 0) => ({
+    type: "plan" as const, summary: { add, change, destroy },
+    planResources: [{ address: "terraform_data.note", type: "terraform_data", actions }],
+  });
+  for (const mismatch of [view(["create"]), view(["update"]), view(["delete"]),
+    view(["create", "delete"], 1), view(["no-op"], 1)]) {
+    expect(reviewSummary(mismatch)).toBeUndefined();
+    expect(reviewNeedsConfirmation(mismatch, "install")).toBe(true);
+  }
+  expect(reviewSummary(view(["no-op"]))).toEqual({ add: 0, change: 0, destroy: 0 });
+  expect(reviewSummary(view(["create", "delete"], 1, 0, 1))).toEqual({ add: 1, change: 0, destroy: 1 });
+  expect(reviewNeedsConfirmation(view(["create"], 1), "install")).toBe(false);
+});
+
 test("a removal always needs the explicit confirmation, and zero deletions on it are unknown", async () => {
   const { reviewNeedsConfirmation, reviewSummary } = await import(
     resolve(root, "dashboard/src/views/new/InstallExecution.tsx")
@@ -311,6 +421,8 @@ test("a removal always needs the explicit confirmation, and zero deletions on it
   // An ordinary clean Plan does not; unknown counts and deletions do.
   expect(reviewNeedsConfirmation({ type: "plan", summary: { add: 1, change: 0, destroy: 0 } }, "update")).toBe(false);
   expect(reviewNeedsConfirmation({ type: "plan" }, "update")).toBe(true);
+  expect(reviewNeedsConfirmation({ type: "plan", summary: { add: 0, change: 0 } }, "install")).toBe(true);
+  expect(reviewNeedsConfirmation({ type: "plan", summary: { add: 0, change: 0, destroy: -1 } }, "install")).toBe(true);
   expect(reviewNeedsConfirmation({ type: "plan", summary: { destroy: 1 } }, "apply")).toBe(true);
   expect(reviewNeedsConfirmation({ type: "plan", summary: { add: 1 }, requiresApproval: true }, "apply")).toBe(true);
 });

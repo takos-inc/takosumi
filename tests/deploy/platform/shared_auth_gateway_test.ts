@@ -7,7 +7,7 @@ import {
   type SharedAuthEnvironment,
   type SharedAuthRpc,
 } from "../../../worker/src/shared_auth_rpc.ts";
-import {
+import worker, {
   handlePlatformExtensionRouteRequest,
   handlePlatformSharedAuthControlRequest,
   handlePlatformSharedAuthSessionRequest,
@@ -1236,5 +1236,162 @@ test("trusted shared-auth cookies retain first-party authority for app members a
     expect(lines.join("\n")).not.toContain("platform-gateway-marker");
   } finally {
     logged.mockRestore();
+  }
+});
+
+test("guarded shared-auth GET allowlist covers app, runs, usage, credential-recipes, and connection usage with strict fail-closed boundaries", async () => {
+  const ledger = new InMemoryOpenTofuControlStore();
+  const { capsule, workspace } = await seedCapsuleModel(ledger);
+  const subject = "tsub_canonical";
+  await ledger.putWorkspace({ ...workspace, ownerUserId: subject });
+  await ledger.putWorkspaceMember({
+    id: "member_allowlist",
+    workspaceId: workspace.id,
+    accountId: subject,
+    roles: ["owner"],
+    status: "active",
+    createdAt: workspace.createdAt,
+    updatedAt: workspace.updatedAt,
+  });
+  await ledger.putCapsule({ ...capsule, status: "active", currentStateGeneration: 1 });
+  const { operations } = await createTakosumiService({
+    authorizeInterfaceBearer: () => undefined,
+    role: "takosumi-api",
+    runtimeEnv: { TAKOSUMI_DEV_MODE: "1" },
+    opentofuControlStore: ledger,
+    interfaceStores: createInMemoryInterfaceStores({ workspaceManagementAuthority: ledger }),
+  });
+  expect(await operations.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: capsule.id,
+    ownerAccountId: subject,
+    ownershipEpoch: 0,
+    managementState: "active",
+    managementEpoch: 0,
+    storageRoot: `apps/${capsule.id}`,
+  })).toBe(true);
+  const connection = {
+    id: "conn_allowlist",
+    workspaceId: workspace.id,
+    ownerAccountId: subject,
+    scope: "workspace" as const,
+    provider: "registry.opentofu.org/cloudflare/cloudflare",
+    providerSource: "registry.opentofu.org/cloudflare/cloudflare",
+    credentialRecipe: {
+      id: "cloudflare_api_token",
+      authMode: "api_token",
+      secretPartition: "cloudflare",
+    },
+    secretPartition: "cloudflare",
+    status: "verified" as const,
+    envNames: ["CLOUDFLARE_API_TOKEN"],
+    createdAt: workspace.createdAt,
+    updatedAt: workspace.updatedAt,
+    verifiedAt: workspace.updatedAt,
+  };
+  await ledger.putConnection(connection);
+
+  const store = new InMemoryAccountsStore();
+  const controlOperations = {
+    ...operations,
+    getConnection: async (id: string) => {
+      if (id === connection.id) return connection;
+      throw new Error("not found");
+    },
+    readConnectionUsage: async () => ({ status: "available" as const, items: [] }),
+    accountResources: {
+      listUsage: async () => ({ items: [] }),
+    },
+  } as unknown as ControlPlaneOperations;
+  const deps = {
+    store,
+    resolveOperations: async () => controlOperations,
+  };
+  const marker = "x-takosumi-shared-auth-read";
+  const env = configured(rpc) as CloudflareWorkerEnv;
+
+  const allowlistedPaths = [
+    `/api/v1/capsules/${capsule.id}/app`,
+    `/api/v1/capsules/${capsule.id}/runs?limit=5`,
+    "/api/v1/usage?limit=5",
+    "/api/v1/credential-recipes",
+    `/api/v1/connections/${connection.id}/usage`,
+  ] as const;
+
+  // 1. Authenticated GET echoes x-takosumi-shared-auth-read: 1 and cache-control: no-store.
+  for (const path of allowlistedPaths) {
+    const response = await handlePlatformSharedAuthControlRequest(
+      request(path, { headers: { cookie, [marker]: "1" } }),
+      env,
+      deps,
+    );
+    expect(response?.status, path).toBe(200);
+    expect(response?.headers.get(marker), path).toBe("1");
+    expect(response?.headers.get("cache-control"), path).toBe("no-store");
+  }
+
+  // 2. Unauthenticated session returns 401 without echoing the marker.
+  const signedOut = configured({
+    ...rpc,
+    authenticateSharedAuth: async () => ({ kind: "unauthenticated" }),
+  }) as CloudflareWorkerEnv;
+  for (const path of allowlistedPaths) {
+    const response = await handlePlatformSharedAuthControlRequest(
+      request(path, { headers: { cookie, [marker]: "1" } }),
+      signedOut,
+      deps,
+    );
+    expect(response?.status, path).toBe(401);
+    expect(response?.headers.get(marker), path).toBeNull();
+  }
+
+  // 3. Explicit authorization / x-takosumi-account-session headers are refused with 401.
+  for (const path of allowlistedPaths) {
+    for (const authHeader of [
+      { authorization: "Bearer tk_pat_forged" },
+      { "x-takosumi-account-session": "sess_forged" },
+    ]) {
+      const response = await handlePlatformSharedAuthControlRequest(
+        request(path, { headers: { cookie, [marker]: "1", ...authHeader } }),
+        env,
+        deps,
+      );
+      expect(response?.status, path).toBe(401);
+      expect(response?.headers.get(marker), path).toBeNull();
+    }
+  }
+
+  // 4. Non-GET methods and non-allowlisted / multi-segment subpaths never echo the marker.
+  for (const [method, path] of [
+    ["POST", "/api/v1/usage"],
+    ["GET", `/api/v1/capsules/${capsule.id}/app/extra`],
+    ["GET", `/api/v1/capsules/${capsule.id}/runs/extra`],
+    ["GET", `/api/v1/connections/${connection.id}/usage/extra`],
+    ["GET", "/api/v1/usage/extra"],
+    ["GET", "/api/v1/credential-recipes/extra"],
+  ] as const) {
+    const response = await handlePlatformSharedAuthControlRequest(
+      request(path, { method, headers: { cookie, origin, [marker]: "1" } }),
+      env,
+      deps,
+    );
+    expect(response?.headers.get(marker), `${method} ${path}`).toBeNull();
+  }
+
+  // 5. When shared auth is disabled (stock OSS worker), every allowlisted path fails closed with 503.
+  const stockEnv = {
+    TAKOSUMI_CONTROL_DB: new SqliteFakeD1(),
+    TAKOSUMI_DEV_MODE: "1",
+    TAKOSUMI_ENVIRONMENT: "test",
+    ASSETS: { fetch: async () => new Response("<html></html>") },
+  } as unknown as CloudflareWorkerEnv;
+  for (const path of allowlistedPaths) {
+    const response = await worker.fetch(
+      new Request(`https://app.takosumi.test${path}`, {
+        headers: { cookie, [marker]: "1" },
+      }),
+      stockEnv,
+    );
+    expect(response.status, path).toBe(503);
+    expect(response.headers.get("cache-control"), path).toBe("no-store");
   }
 });

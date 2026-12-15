@@ -62,7 +62,7 @@ function NotificationRow(props: {
   const failure = () => props.attention;
   const description = () => describeActivityEvent(props.entry.event, props.serviceName);
   const href = () => eventHref(props.entry.event);
-  // The feed stays cross-Workspace, but the bell badge / 要対応 banner count
+  // The feed stays cross-Workspace, but the menu count / 要対応 banner count
   // only the CURRENT Workspace — call out entries that belong to another
   // Workspace so their exclusion from the count is legible.
   const otherWorkspace = () => {
@@ -113,17 +113,17 @@ export default function NotificationsView() {
   return (
     <Page title={t("notif.title")}>
       {() => {
-        // Same feed snapshot the TopBar badge reads. The page revalidates in
+        // Same feed snapshot the menu count reads. The page revalidates in
         // the BACKGROUND (force refresh) but renders the existing shared
-        // snapshot immediately — a bell click must not full-skeleton over
-        // entries the badge already counted. The 要対応 banner and the bell
-        // badge derive the SAME count from this feed (attentionCount, scoped to
+        // snapshot immediately — opening notifications must not full-skeleton
+        // over entries already counted. The 要対応 banner and menu count derive
+        // the SAME count from this feed (attentionCount, scoped to
         // the current Workspace).
         const [personalApps, { refetch: refetchAppOwnership }] = createResource(() => appOwnershipAvailable());
         const legacyNotifications = () => !personalApps.error && personalApps() === false;
         const selectedWorkspaceId = () =>
           legacyNotifications() ? currentWorkspaceId() || undefined : undefined;
-        const [refreshed] = createResource(
+        const [refreshed, { refetch: refetchFeed }] = createResource(
           () => !personalApps.error && personalApps() !== undefined
             ? { selectedWorkspaceId: selectedWorkspaceId() }
             : null,
@@ -147,7 +147,7 @@ export default function NotificationsView() {
         };
         // Skeleton / error only before the FIRST snapshot exists; afterwards a
         // failed background refresh silently keeps the last-known entries
-        // (mirrors the TopBar badge's behaviour).
+        // (mirrors the menu count's behaviour).
         const loading = () => feed() === undefined && (personalApps.loading || refreshed.loading);
         const error = () =>
           feed() === undefined
@@ -158,7 +158,7 @@ export default function NotificationsView() {
           attentionCount(feed(), selectedWorkspaceId());
         const liveAttentionCount = () =>
           !legacyNotifications() ? liveAttentionBadgeCount() : undefined;
-        // Mirror TopBar.tsx's exact badge precedence so the bell count and page
+        // Mirror UserMenu.tsx's exact count precedence so the menu and page
         // banner never disagree (e.g., bell showing 1 while banner claims 2).
         const showLiveAttentionBanner = () =>
           liveAttentionCount() !== undefined && liveAttentionCount()! > 0;
@@ -206,10 +206,11 @@ export default function NotificationsView() {
                     variant="secondary"
                     size="sm"
                     type="button"
+                    busy={personalApps.loading || refreshed.loading}
                     onClick={() =>
                       personalApps.error
                         ? void refetchAppOwnership()
-                        : void refreshNotificationFeed({ force: true, selectedWorkspaceId: selectedWorkspaceId() })
+                        : void refetchFeed()
                     }
                   >
                     {t("common.retry")}

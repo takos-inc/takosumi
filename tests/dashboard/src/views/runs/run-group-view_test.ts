@@ -69,9 +69,21 @@ describe("RunGroupView", () => {
     expect(source).toContain("onClick={() => void manualRefresh()}");
     expect(source).toContain("busy={manualRefreshing()}");
     expect(source).not.toContain("busy={group.loading}");
-    // Poll re-render must not flash the skeleton over live rows.
+    // Slow >5s responses must not overlap while a read is already in flight.
     expect(source).toContain(
-      "<Match when={!snapshot() && group.loading && !group.error}>",
+      "if (!pageVisible() || !anyMemberActive() || group.loading) return;",
+    );
+    // Initial-error Retry button mirrors manualRefreshing() busy state.
+    const emptyState = source.slice(
+      source.indexOf("<Match when={groupError() && !snapshot()}>"),
+      source.indexOf("<Match when={snapshot()}>"),
+    );
+    expect(emptyState).toContain("busy={manualRefreshing()}");
+    expect(emptyState).toContain('t("common.retry")');
+    // Poll re-render must not flash the skeleton over live rows, and route
+    // switches clear stale errors via the scope-bound groupError() accessor.
+    expect(source).toContain(
+      "<Match when={!snapshot() && group.loading && !groupError()}>",
     );
   });
 
@@ -82,7 +94,7 @@ describe("RunGroupView", () => {
     // quiet inline notice; the EmptyState is reserved for a failed INITIAL
     // load (which now offers a retry).
     expect(source).toContain("const [receivedSnapshot, setSnapshot] = createSignal");
-    expect(source).toContain("<Match when={group.error && !snapshot()}>");
+    expect(source).toContain("<Match when={groupError() && !snapshot()}>");
     expect(source).toContain("<Match when={snapshot()}>");
     expect(source).toContain('t("runGroup.refreshFailed")');
     expect(source).toContain('t("common.retry")');
@@ -119,10 +131,22 @@ describe("RunGroupView", () => {
 
   test("retires old rows on route switch or authoritative denial", () => {
     expect(source).toContain("value?.runGroup.id === groupId()");
-    expect(source).toContain("group.error.status === 403");
-    expect(source).toContain("group.error.status === 404");
+    expect(source).toContain("error.status === 403");
+    expect(source).toContain("error.status === 404");
     expect(source).toContain("if (readRetired()) setSnapshot(undefined)");
-    expect(source).toContain("<Match when={group.error && !snapshot()}>");
+    expect(source).toContain("state && state.scope === readScope()");
+    expect(source).toContain("<Match when={groupError() && !snapshot()}>");
+  });
+
+  test("wraps long service names inside RunGroup member cards without clipping", () => {
+    const css = readFileSync(
+      resolve(import.meta.dir, "../../../../../dashboard/src/styles/wave-a.css"),
+      "utf8",
+    );
+    const serviceRule = css.match(/\.wa-run-group-service\s*\{[^}]*\}/u)?.[0];
+    expect(serviceRule).toBeDefined();
+    expect(serviceRule).toContain("min-width: 0;");
+    expect(serviceRule).toContain("overflow-wrap: anywhere;");
   });
 
   test('announces member progress politely ("3/5 完了") for assistive tech', () => {

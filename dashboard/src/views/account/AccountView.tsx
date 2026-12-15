@@ -1,17 +1,20 @@
 /** Account settings and their direct links. */
-import "../../styles/wave-b.css";
-import "../../styles/wave-c.css";
 import "../../styles/account-views.css";
-import { createEffect, For, Match, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
 import { A, Navigate, useBeforeLeave, useIsRouting, useParams } from "@solidjs/router";
 import { ArrowLeft, Bell, ChevronRight, KeyRound, Receipt } from "lucide-solid";
+import { routeModule } from "../../lib/route-module.ts";
 import Page from "./components/auth/Page.tsx";
 import type { SessionRecord } from "./lib/session.ts";
 import ProfileSection from "./sections/ProfileSection.tsx";
-import TakosumiApiKeysCard from "./components/TakosumiApiKeysCard.tsx";
-import NotificationDevicesCard from "./components/NotificationDevicesCard.tsx";
-import BillingTab from "../workspace/tabs/BillingTab.tsx";
 import { type MessageKey, setDocumentTitle, t } from "../../i18n/index.ts";
+import { forgetAccountProfileReturn } from "./lib/profile-return-cache.ts";
+
+// Keep settings for keys, devices and billing out of a profile visit. The
+// shell's existing Suspense boundary keeps the previous view while navigating.
+const TakosumiApiKeysCard = lazy(routeModule(() => import("./components/TakosumiApiKeysCard.tsx")));
+const NotificationDevicesCard = lazy(routeModule(() => import("./components/NotificationDevicesCard.tsx")));
+const BillingTab = lazy(routeModule(() => import("../workspace/tabs/BillingTab.tsx")));
 
 export type AccountSection = "me" | "usage" | "cli" | "devices";
 
@@ -38,6 +41,12 @@ function sectionFromPath(pathname: string): AccountSection | undefined {
   return ACCOUNT_SECTIONS.find((item) => item.href === path)?.id;
 }
 
+// Fetch only the requested usage code while the session is being verified.
+// The account guard still owns mounting the section and starting its reads.
+export function preloadAccountSection(pathname: string): void {
+  if (sectionFromPath(pathname) === "usage") void BillingTab.preload().catch(() => {});
+}
+
 // /account and /account/:section are separate route registrations; navigating
 // between them remounts this component. Hand focus to the matching next mount,
 // but only when the router is moving between two known Account sections.
@@ -54,6 +63,7 @@ export default function AccountView() {
       : new URL(event.to, window.location.href).pathname;
     const to = sectionFromPath(destination);
     if (from && to && from !== to) focusHandoff = { from, to };
+    else if (from && !to) forgetAccountProfileReturn();
   });
 
   return (
@@ -67,6 +77,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   const params = useParams<{ section?: string }>();
   const section = () => sectionFromParam(params.section);
   const isRouting = useIsRouting();
+  const [billingActions, setBillingActions] = createSignal<HTMLDivElement>();
   let content: HTMLDivElement | undefined;
   let heading: HTMLHeadingElement | undefined;
 
@@ -100,10 +111,15 @@ function Inner(props: { readonly session: SessionRecord }) {
       {(current) => (
         <div class="acct-page tg-settings-page acct-account" ref={content}>
           <Show when={current() !== "me"}>
-            <A class="tg-settings-back" href="/account">
-              <ArrowLeft size={16} aria-hidden="true" />
-              {t("account.title")}
-            </A>
+            <div classList={{ "acct-usage-nav": current() === "usage" }}>
+              <A class="tg-settings-back" href="/account">
+                <ArrowLeft size={16} aria-hidden="true" />
+                {t("account.title")}
+              </A>
+              <Show when={current() === "usage"}>
+                <div ref={setBillingActions} class="acct-usage-action" />
+              </Show>
+            </div>
           </Show>
           <header class="tg-page-header">
             <div class="tg-page-header-text">
@@ -131,7 +147,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                 </ProfileSection>
               </Match>
               <Match when={current() === "usage"}>
-                <BillingTab />
+                <BillingTab actionTarget={billingActions()} />
               </Match>
               <Match when={current() === "cli"}>
                 <TakosumiApiKeysCard subject={props.session.subject} />

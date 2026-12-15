@@ -17,12 +17,27 @@ import type { TcsServer } from "./tcs-servers.ts";
 export type TcsLocale = "ja" | "en";
 const DEFAULT_PAGE_LIMIT = 24;
 
-export interface AggregatedTcsListing extends TcsListing {
-  readonly seenOn: string[];
+interface TcsListingAtStore extends TcsListing {
   readonly primaryServer: string;
   readonly primaryDefault: boolean;
   readonly serverRank?: number;
   readonly serverRecommended?: boolean;
+}
+
+export interface AggregatedTcsListing extends TcsListingAtStore {
+  readonly seenOn: string[];
+  readonly alternateListings?: readonly TcsListingAtStore[];
+}
+
+/** Resolve a listing's identity and metadata as published by one Store. */
+export function tcsListingForStore(
+  listing: AggregatedTcsListing,
+  base: string,
+): AggregatedTcsListing | undefined {
+  if (listing.primaryServer === base) return listing;
+  if (!listing.seenOn.includes(base)) return undefined;
+  const alternate = listing.alternateListings?.find((item) => item.primaryServer === base);
+  return alternate ? { ...alternate, seenOn: listing.seenOn } : undefined;
 }
 
 export interface TcsServerStatus {
@@ -38,6 +53,8 @@ export interface TcsAggregateState {
   readonly locale: TcsLocale;
   readonly limitPerServer: number;
   readonly cursors: Record<string, string | null | undefined>;
+  /** Cursor of each failed read; only an explicit retry may use it. */
+  readonly failedCursors?: Readonly<Record<string, string | undefined>>;
   readonly serverPageCounts?: Readonly<Record<string, number>>;
   readonly serverSortFallbacks?: Readonly<Record<string, "updated">>;
   readonly items: readonly AggregatedTcsListing[];
@@ -60,6 +77,7 @@ export function initTcsState(
     locale: opts.locale,
     limitPerServer: opts.limitPerServer ?? DEFAULT_PAGE_LIMIT,
     cursors: {},
+    failedCursors: {},
     serverPageCounts: {},
     serverSortFallbacks: {},
     items: [],
@@ -73,15 +91,14 @@ export function initTcsState(
   };
 }
 
-function withTimeout(ms: number): { signal: AbortSignal; cancel: () => void } {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), ms);
-  return { signal: ctrl.signal, cancel: () => clearTimeout(timer) };
+function withTimeout(ms: number, controller = new AbortController()) {
+  const timer = setTimeout(() => controller.abort(), ms);
+  return { controller, cancel: () => clearTimeout(timer) };
 }
 
 function isBetterPrimary(
-  candidate: AggregatedTcsListing,
-  current: AggregatedTcsListing,
+  candidate: TcsListingAtStore,
+  current: TcsListingAtStore,
 ): boolean {
   if (candidate.primaryDefault !== current.primaryDefault) {
     return candidate.primaryDefault;
@@ -113,30 +130,30 @@ export function mergeTcsListingBatches(
         serverRank: offset + idx,
         ...(recommended !== undefined ? { serverRecommended: recommended } : {}),
       };
-      if (!prev) {
-        map.set(key, {
-          ...listing,
-          seenOn: [base],
-          primaryServer: base,
-          primaryDefault: isDefault,
-          ...rankFields,
-        });
-        continue;
-      }
-      const seenOn = prev.seenOn.includes(base)
-        ? prev.seenOn
-        : [...prev.seenOn, base];
-      const candidate: AggregatedTcsListing = {
+      const candidate: TcsListingAtStore = {
         ...listing,
-        seenOn,
         primaryServer: base,
         primaryDefault: isDefault,
         ...rankFields,
       };
-      map.set(
-        key,
-        isBetterPrimary(candidate, prev) ? candidate : { ...prev, seenOn },
-      );
+      if (!prev) {
+        map.set(key, { ...candidate, seenOn: [base] });
+        continue;
+      }
+
+      const { seenOn, alternateListings = [], ...primary } = prev;
+      const variants = [primary, ...alternateListings];
+      const sameStore = variants.findIndex((variant) => variant.primaryServer === base);
+      if (sameStore === -1) variants.push(candidate);
+      else if (isBetterPrimary(candidate, variants[sameStore]!)) variants[sameStore] = candidate;
+      else continue;
+
+      const preferred = isBetterPrimary(candidate, primary) ? candidate : primary;
+      map.set(key, {
+        ...preferred,
+        seenOn: sameStore === -1 ? [...seenOn, base] : seenOn,
+        alternateListings: variants.filter((variant) => variant.primaryServer !== preferred.primaryServer),
+      });
     }
   }
   return [...map.values()];
@@ -220,10 +237,12 @@ interface PageResult {
   readonly error?: string;
 }
 
+export const PAGE_TIMEOUT_MS = 8_000;
 const EARLY_CATALOG_WINDOW_MS = 10_000;
 let earlyCatalog: {
   readonly base: string;
   readonly expires: number;
+  readonly controller: AbortController;
   readonly page: Promise<PageResult>;
 } | undefined;
 
@@ -232,27 +251,39 @@ export function prefetchDefaultTcsPage(base: string): void {
   if (!base || (earlyCatalog?.base === base && earlyCatalog.expires > Date.now())) return;
   const server = { base, isDefault: true };
   const state = initTcsState([server], { sort: "recommended", locale: "en" });
+  const { controller, cancel } = withTimeout(PAGE_TIMEOUT_MS);
   earlyCatalog = {
     base,
+    controller,
     expires: Date.now() + EARLY_CATALOG_WINDOW_MS,
-    page: fetchPage(state, server, 8_000),
+    page: fetchPage(state, server, controller.signal).finally(cancel),
   };
 }
 
 async function readPage(state: TcsAggregateState, server: TcsServer, timeoutMs: number): Promise<PageResult> {
-  const early = earlyCatalog;
-  if (early && server.isDefault && early.base === server.base && state.sort === "recommended" &&
+  const candidate = earlyCatalog;
+  let early: typeof earlyCatalog;
+  if (candidate && server.isDefault && candidate.base === server.base && state.sort === "recommended" &&
       state.limitPerServer === DEFAULT_PAGE_LIMIT && state.cursors[server.base] === undefined) {
     earlyCatalog = undefined;
-    if (early.expires > Date.now()) {
-      const page = await early.page;
-      if (page.ok) return page;
-    }
+    if (candidate.expires > Date.now() && !candidate.controller.signal.aborted) early = candidate;
   }
-  return fetchPage(state, server, timeoutMs);
+
+  // An early failure can recover with one normal read, but time spent
+  // waiting for the prefetch counts toward this request's deadline.
+  const { controller, cancel } = withTimeout(timeoutMs, early?.controller);
+  try {
+    if (early) {
+      const page = await early.page;
+      if (page.ok || controller.signal.aborted) return page;
+    }
+    return await fetchPage(state, server, controller.signal);
+  } finally {
+    cancel();
+  }
 }
 
-async function fetchPage(state: TcsAggregateState, server: TcsServer, timeoutMs: number): Promise<PageResult> {
+async function fetchPage(state: TcsAggregateState, server: TcsServer, signal: AbortSignal): Promise<PageResult> {
   const cursor = state.cursors[server.base];
   const effectiveSort: TcsSort =
     state.sort === "recommended" && state.serverSortFallbacks?.[server.base] === "updated"
@@ -263,7 +294,6 @@ async function fetchPage(state: TcsAggregateState, server: TcsServer, timeoutMs:
     limit: state.limitPerServer,
     ...(typeof cursor === "string" ? { cursor } : {}),
   };
-  const { signal, cancel } = withTimeout(timeoutMs);
   try {
     const page = await fetchTcsListingsPage(server.base, { ...query, signal });
     return {
@@ -278,8 +308,6 @@ async function fetchPage(state: TcsAggregateState, server: TcsServer, timeoutMs:
       server, ok: false, items: [], nextCursor: null,
       error: String((err as Error)?.message ?? err),
     };
-  } finally {
-    cancel();
   }
 }
 
@@ -287,13 +315,17 @@ function applyPages(
   state: TcsAggregateState,
   settled: readonly PageResult[],
   loading: boolean,
+  attemptedCursors = state.cursors,
 ): TcsAggregateState {
   const cursors = { ...state.cursors };
+  const failedCursors = { ...state.failedCursors };
   const serverPageCounts = { ...state.serverPageCounts };
   const serverSortFallbacks = { ...state.serverSortFallbacks };
   const batches: TcsListingBatch[] = [];
   for (const r of settled) {
     cursors[r.server.base] = r.nextCursor;
+    if (r.ok) delete failedCursors[r.server.base];
+    else failedCursors[r.server.base] = attemptedCursors[r.server.base] ?? undefined;
     if (state.sort === "recommended" && r.ok && r.appliedSort === "updated") {
       serverSortFallbacks[r.server.base] = "updated";
     }
@@ -329,6 +361,7 @@ function applyPages(
   return {
     ...state,
     cursors,
+    failedCursors,
     serverPageCounts,
     serverSortFallbacks,
     items: sortTcsItems(merged, state.sort, state.locale),
@@ -339,25 +372,49 @@ function applyPages(
 }
 
 /** Merge completed pages while leaving other servers free to finish. */
-export async function loadMoreTcs(
+async function readSelectedTcs(
   state: TcsAggregateState,
-  timeoutMs = 8000,
+  readState: TcsAggregateState,
+  targets: readonly TcsServer[],
+  timeoutMs: number,
   onProgress?: (partial: TcsAggregateState) => void,
 ): Promise<TcsAggregateState> {
-  const targets = state.servers.filter((s) => state.cursors[s.base] !== null);
-  if (targets.length === 0) return { ...state, done: true, loading: false };
-
   // Keep the original server order for equal-priority duplicate listings,
   // even if they arrived in a different order.
   const pages: PageResult[] = [];
   let remaining = targets.length;
   await Promise.all(targets.map(async (server, index) => {
-    const page = await readPage(state, server, timeoutMs);
+    const page = await readPage(readState, server, timeoutMs);
     pages[index] = page;
     remaining--;
     if (page.items.length > 0 && remaining > 0 && onProgress) {
-      onProgress(applyPages(state, pages.filter(Boolean), true));
+      onProgress(applyPages(state, pages.filter(Boolean), true, readState.cursors));
     }
   }));
-  return applyPages(state, pages, false);
+  return applyPages(state, pages, false, readState.cursors);
+}
+
+export function loadMoreTcs(
+  state: TcsAggregateState,
+  timeoutMs = PAGE_TIMEOUT_MS,
+  onProgress?: (partial: TcsAggregateState) => void,
+): Promise<TcsAggregateState> {
+  const targets = state.servers.filter((s) => state.cursors[s.base] !== null);
+  if (targets.length === 0) return Promise.resolve({ ...state, done: true, loading: false });
+  return readSelectedTcs(state, state, targets, timeoutMs, onProgress);
+}
+
+/** Retry only failed servers, at the cursor of their failed page. */
+export function retryFailedTcs(
+  state: TcsAggregateState,
+  timeoutMs = PAGE_TIMEOUT_MS,
+  onProgress?: (partial: TcsAggregateState) => void,
+): Promise<TcsAggregateState> {
+  const failed = new Set(state.status.filter((status) => !status.ok).map((status) => status.base));
+  const targets = state.servers.filter((server) => failed.has(server.base) &&
+    Object.hasOwn(state.failedCursors ?? {}, server.base));
+  if (targets.length === 0) return Promise.resolve(state);
+  const readState = { ...state, cursors: { ...state.cursors } };
+  for (const server of targets) readState.cursors[server.base] = state.failedCursors?.[server.base];
+  return readSelectedTcs(state, readState, targets, timeoutMs, onProgress);
 }

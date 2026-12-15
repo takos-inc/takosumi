@@ -22,7 +22,11 @@ import type { Run, RunLogs, RunType, SourceSnapshot } from "./run-source-read-mo
 import { ControlApiError } from "./control-api-error.ts";
 import { createSourceSnapshotWait, sameGitRef, sourceRevisionMismatch } from "./source-snapshot-wait.ts";
 import {
-  createControlTransport,
+  beginControlSessionVerification,
+  clearControlSessionProjections,
+  controlFetch,
+  getControlSessionEpoch,
+  registerControlSessionReset,
   throwIfAborted,
   throwIfReadRetired,
   withControlDeadline,
@@ -175,12 +179,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-const {
-  beginControlSessionVerification,
-  clearControlSessionProjections,
-  controlFetch,
-} = createControlTransport(resetAppOwnershipCache);
-
 export { beginControlSessionVerification, clearControlSessionProjections, controlFetch };
 export { ControlReadTransportError } from "./control-transport.ts";
 
@@ -325,6 +323,8 @@ export interface UsageEvent {
 }
 
 export interface RunQuotaUsageSummary {
+  /** Rounded personal estimate. Only the server can decide run admission. */
+  readonly rollingSlotEstimateAt?: string;
   readonly active: number;
   readonly maxConcurrent?: number;
   readonly usedToday: number;
@@ -344,6 +344,7 @@ export interface RunQuotaUsageSummary {
 }
 
 export interface UsageEventsPage {
+  readonly appliedOrder?: "created_desc";
   readonly usageEvents: readonly UsageEvent[];
   readonly nextCursor?: string;
   readonly runQuota?: RunQuotaUsageSummary;
@@ -773,9 +774,10 @@ export async function createWorkspace(input: {
   return body.workspace;
 }
 
-export async function getWorkspace(workspaceId: string): Promise<Workspace> {
+export async function getWorkspace(workspaceId: string, options: ControlReadScope = {}): Promise<Workspace> {
   const body = await controlFetch<WorkspaceEnvelope>(
     `${BASE}/workspaces/${encodeURIComponent(workspaceId)}`,
+    options,
   );
   return body.workspace;
 }
@@ -848,7 +850,7 @@ export async function listWorkspaceUsagePage(
       cursor: options.cursor,
       limit: options.limit,
     })}`,
-    { signal: options.signal },
+    { signal: options.signal, identifyReadTransportFailure: !!options.cursor },
   );
   return {
     usageEvents: body.usageEvents ?? [],
@@ -920,10 +922,11 @@ export interface PublicWorkspaceMember {
  */
 export async function listMembers(
   workspaceId: string,
+  options: ControlReadScope = {},
 ): Promise<readonly PublicWorkspaceMember[]> {
   const body = await controlFetch<{
     members?: readonly PublicWorkspaceMember[];
-  }>(`${BASE}/workspaces/${encodeURIComponent(workspaceId)}/members`);
+  }>(`${BASE}/workspaces/${encodeURIComponent(workspaceId)}/members`, options);
   return body.members ?? [];
 }
 
@@ -1164,12 +1167,15 @@ export async function createGitInstallAttempt(
 export async function answerGitInstallAttempt(
   installPlanId: string,
   answer: PatchGitInstallPlanRequest,
-  options: Pick<RequestOpts, "signal" | "isCurrent"> = {},
+  options: Pick<RequestOpts, "signal" | "isCurrent" | "beforeDispatch"> = {},
 ): Promise<GitInstallPlanResponse> {
   return await submitBoundedControlWrite<GitInstallPlanResponse>(
     "Install answer",
     `${BASE}/install-plans/${encodeURIComponent(installPlanId)}`,
-    { ...options, method: "PATCH", body: answer },
+    {
+      ...options, method: "PATCH", body: answer,
+      ...(answer.continue && answer.installWhenReady ? { keepalive: true } : {}),
+    },
   );
 }
 
@@ -1234,9 +1240,14 @@ export async function reconcileGitInstallPlan(
 /** Read one acknowledged coordinator without advancing or claiming it. */
 export async function getGitInstallPlan(
   installPlanId: string,
-  options: Pick<RequestOpts, "signal" | "isCurrent"> & { readonly retryTransient?: boolean } = {},
+  options: Pick<RequestOpts, "signal" | "isCurrent"> & {
+    readonly retryTransient?: boolean;
+    /** Status-only callers do not need committed settings or connection labels. */
+    readonly omitReviewSummary?: boolean;
+  } = {},
 ): Promise<GitInstallPlanResponse> {
-  const path = `${BASE}/install-plans/${encodeURIComponent(installPlanId)}`;
+  const base = `${BASE}/install-plans/${encodeURIComponent(installPlanId)}`;
+  const path = options.omitReviewSummary ? base + "?summary=0" : base;
   return await withControlDeadline("Install attempt read", options, (scope) =>
     options.retryTransient
       ? retryTransientControlRead(scope, async () => {
@@ -1700,7 +1711,7 @@ const INSTALLED_APP_STATES = new Set([
   "uninstall_scheduled", "uninstalling", "uninstalled", "update_available",
 ]);
 
-function safeInstalledAppIcon(value: unknown): string | undefined {
+export function safeInstalledAppIcon(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   try {
     const url = new URL(value);
@@ -1732,11 +1743,20 @@ function isStoreInstalledApp(app: unknown): app is StoreInstalledApp {
     (source.matchable === undefined || source.matchable === false);
 }
 
-/** Reads value-free installed app identities for matching Store listings. */
-export async function listInstalledApps(workspaceId?: string): Promise<{
+interface InstalledAppsResult {
   readonly installedApps: readonly StoreInstalledApp[];
   readonly complete: boolean;
-}> {
+}
+
+/** Bound the whole inventory check, including cursors and older servers' detail reads. */
+export function listInstalledApps(
+  workspaceId?: string,
+  options: Pick<ControlReadScope, "signal" | "isCurrent"> = {},
+): Promise<InstalledAppsResult> {
+  return withControlDeadline("Installed apps read", options, (scope) => readInstalledApps(workspaceId, scope));
+}
+
+async function readInstalledApps(workspaceId: string | undefined, scope: ControlReadScope): Promise<InstalledAppsResult> {
   const installedApps: StoreInstalledApp[] = [];
   const seenIds = new Set<string>();
   const seenCursors = new Set<string>();
@@ -1745,13 +1765,12 @@ export async function listInstalledApps(workspaceId?: string): Promise<{
   for (let page = 0; page < INSTALLED_APP_LIST_LIMIT / INSTALLED_APP_PAGE_LIMIT; page++) {
     const path = `${BASE}/apps${query({ projection: INSTALLED_APP_PROJECTION, limit: INSTALLED_APP_PAGE_LIMIT, cursor })}`;
     try {
-      const body = await withControlDeadline("Installed apps read", {}, (scope) =>
-        controlFetch<unknown>(path, { ...scope, cache: "no-store", reuseRecentSharedAuthProbe: true }),
-      );
+      const body = await controlFetch<unknown>(path, { ...scope, cache: "no-store", reuseRecentSharedAuthProbe: true });
+      throwIfReadRetired(scope);
       if (page === 0 && isKnownSharedAuthRouteAbsent() && isRecord(body) &&
         body.projection === undefined && Array.isArray(body.apps)) {
         // Older stock OSS understands /apps but ignores the projection.
-        return listLegacyInstalledApps(workspaceId, body);
+        return listLegacyInstalledApps(workspaceId, scope, body);
       }
       if (!isRecord(body) || body.projection !== INSTALLED_APP_PROJECTION ||
         typeof body.complete !== "boolean" || !Array.isArray(body.installedApps) ||
@@ -1772,8 +1791,9 @@ export async function listInstalledApps(workspaceId?: string): Promise<{
       if (cursor === undefined) return { installedApps, complete };
       seenCursors.add(cursor);
     } catch (error) {
+      throwIfReadRetired(scope);
       if (page === 0 && isKnownSharedAuthRouteAbsent() &&
-        isMissingControlRoute(normalizeAppsRouteError(path, error))) return listLegacyInstalledApps(workspaceId);
+        isMissingControlRoute(normalizeAppsRouteError(path, error))) return listLegacyInstalledApps(workspaceId, scope);
       if (installedApps.length === 0 ||
         (error instanceof ControlApiError && (error.status === 401 || error.status === 403))) throw error;
       return { installedApps, complete: false };
@@ -1782,13 +1802,15 @@ export async function listInstalledApps(workspaceId?: string): Promise<{
   return { installedApps, complete: false };
 }
 
-async function listLegacyInstalledApps(workspaceId?: string, firstPage?: Record<string, unknown>): Promise<{
-  readonly installedApps: readonly StoreInstalledApp[];
-  readonly complete: boolean;
-}> {
+async function listLegacyInstalledApps(
+  workspaceId: string | undefined,
+  scope: ControlReadScope,
+  firstPage?: Record<string, unknown>,
+): Promise<InstalledAppsResult> {
   // The account-owned app list is the same authority used by listAccessibleApps,
   // but this discovery read has a strict ceiling so a long account cannot make
   // Store load an unbounded number of detail/config requests.
+  const cache = appsReadCache("account");
   const apps: Pick<StoreInstalledApp, "capsuleId" | "state" | "updateAvailable">[] = [];
   const seenIds = new Set<string>();
   const seenCursors = new Set<string>();
@@ -1800,13 +1822,18 @@ async function listLegacyInstalledApps(workspaceId?: string, firstPage?: Record<
     try {
       body = cursor === undefined && firstPage
         ? firstPage
-        : await readCachedAppsPage(`${BASE}/apps${cursor ? query({ cursor }) : ""}`);
+        : await withAppReadSignal(
+          readCachedAppsPage(cache, `${BASE}/apps${cursor ? query({ cursor }) : ""}`),
+          scope.signal,
+        );
+      throwIfReadRetired(scope);
     } catch (error) {
+      throwIfReadRetired(scope);
       if (isMissingControlRoute(error) && cursor === undefined) {
-        const legacyId = await legacyWorkspaceFor404(workspaceId);
+        const legacyId = await legacyWorkspaceFor404(workspaceId, scope);
         if (!legacyId) return { installedApps: [], complete: false };
         const legacy = await controlFetch<ListInstalledAppsResponse>(
-          `${BASE}/workspaces/${encodeURIComponent(legacyId)}/installed-apps`,
+          `${BASE}/workspaces/${encodeURIComponent(legacyId)}/installed-apps`, scope,
         );
         if (!Array.isArray(legacy.installedApps) || typeof legacy.complete !== "boolean") {
           throw new ControlApiError(502, "invalid_installed_apps_response", "Installed apps returned an invalid response.");
@@ -1875,12 +1902,12 @@ async function listLegacyInstalledApps(workspaceId?: string, firstPage?: Record<
   const readOne = async (index: number) => {
     const app = apps[index]!;
     try {
-      const capsule = await getCapsule(app.capsuleId);
+      const capsule = await getCapsule(app.capsuleId, scope);
       if (capsule.id !== app.capsuleId || capsule.status === "destroyed") {
         complete = false;
         return;
       }
-      const config = await getInstallConfig(capsule.installConfigId);
+      const config = await getInstallConfig(capsule.installConfigId, scope);
       if (!isRecord(config) || config.id !== capsule.installConfigId ||
         (capsule.workspaceId && config.workspaceId && config.workspaceId !== capsule.workspaceId)) {
         complete = false;
@@ -1888,7 +1915,7 @@ async function listLegacyInstalledApps(workspaceId?: string, firstPage?: Record<
       }
       const selector = config.sourceSelector;
       const needsSource = !selector?.url || !selector.path;
-      const source = needsSource && capsule.sourceId ? await getSource(capsule.sourceId) : undefined;
+      const source = needsSource && capsule.sourceId ? await getSource(capsule.sourceId, scope) : undefined;
       if (needsSource && !source ||
         (source && capsule.workspaceId && source.workspaceId !== capsule.workspaceId)) {
         complete = false;
@@ -1922,12 +1949,16 @@ async function listLegacyInstalledApps(workspaceId?: string, firstPage?: Record<
         },
       };
     } catch (error) {
+      throwIfReadRetired(scope);
       if (error instanceof ControlApiError && error.status === 401) throw error;
       complete = false;
     }
   };
   const workers = Array.from({ length: Math.min(INSTALLED_APP_READ_CONCURRENCY, apps.length) }, async () => {
-    while (next < apps.length) await readOne(next++);
+    while (next < apps.length) {
+      throwIfReadRetired(scope);
+      await readOne(next++);
+    }
   });
   await Promise.all(workers);
   return { installedApps: rows.filter((row): row is StoreInstalledApp => row !== undefined), complete };
@@ -1940,6 +1971,7 @@ const CAPSULE_APP_VIEW_KIND = "takosumi.capsule-app@v1";
 export type CapsuleAppReadOptions = ControlReadScope & {
   readonly workspaceId?: string;
   readonly retryTransient?: true;
+  readonly reuseRecentSharedAuthProbe?: boolean;
 };
 
 /** Reads the server-computed view of one installed app. */
@@ -1949,9 +1981,10 @@ export async function getCapsuleApp(
 ): Promise<CapsuleAppView> {
   let responseStatus: number | undefined;
   const path = `${BASE}/capsules/${encodeURIComponent(capsuleId)}/app`;
-  const read = async (scope: ControlReadScope) => {
+  const read = async (scope: ControlReadScope, reuseRecentSharedAuthProbe?: boolean) => {
     const body = await controlFetch<{ app?: CapsuleAppView }>(path, {
       ...scope,
+      ...(reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
       onResponseStatus: (status) => {
         if (status === 403 || status === 404) responseStatus = status;
       },
@@ -1959,10 +1992,15 @@ export async function getCapsuleApp(
     if (!body) throw new ControlApiError(502, "invalid_capsule_app_response", "App read returned an invalid response.");
     return body;
   };
-  const body = await withControlDeadline("App read", { signal: undefined, ...options }, (scope) =>
+  const baseScope: ControlReadScope = {
+    signal: options.signal,
+    cache: options.cache,
+    isCurrent: options.isCurrent,
+  };
+  const body = await withControlDeadline("App read", baseScope, (scope) =>
     options.retryTransient
       ? retryTransientControlRead(scope, () => read({ ...scope, cache: "no-store" }), resolveGitPlanPollCadence(undefined))
-      : read(scope),
+      : read(scope, options.reuseRecentSharedAuthProbe),
   ).catch((failure: unknown) => {
     throwIfReadRetired({ signal: undefined, ...options });
     throw clientRejectionOnDeadline(responseStatus, failure) ?? failure;
@@ -1974,6 +2012,7 @@ export async function getCapsuleApp(
     app.kind !== CAPSULE_APP_VIEW_KIND ||
     app.capsuleId !== capsuleId ||
     (options.workspaceId !== undefined && app.workspaceId !== options.workspaceId) ||
+    (app.viewerRole !== undefined && app.viewerRole !== null && app.viewerRole !== "owner" && app.viewerRole !== "member") ||
     typeof app.state !== "string" ||
     typeof app.primaryAction !== "string" ||
     !Array.isArray(app.problems) ||
@@ -2124,6 +2163,7 @@ export async function listCapsuleRuns(
     readonly signal?: AbortSignal;
     readonly cache?: "no-store";
     readonly isCurrent?: () => boolean;
+    readonly reuseRecentSharedAuthProbe?: boolean;
     readonly identifyReadTransportFailure?: boolean;
     readonly withDeadline?: boolean;
     /** A current 403/404 was received on a bounded read. */
@@ -2141,7 +2181,10 @@ export async function listCapsuleRuns(
   const path = `${BASE}/capsules/${encodeURIComponent(capsuleId)}/runs${search ? `?${search}` : ""}`;
   const request = (scope: ControlReadScope, onResponseStatus?: (status: number) => void) =>
     controlFetch<{ runs?: unknown; nextCursor?: unknown }>(path, {
-      ...scope, onResponseStatus, identifyReadTransportFailure: options.identifyReadTransportFailure,
+      ...scope,
+      ...(options.reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
+      onResponseStatus,
+      identifyReadTransportFailure: options.identifyReadTransportFailure,
     });
   const scope = { signal: options.signal, cache: options.cache, isCurrent: options.isCurrent };
   let refusalStatus: number | undefined;
@@ -2248,7 +2291,7 @@ export async function listSources(
 
 export async function getSource(
   sourceId: string,
-  options: Pick<RequestOpts, "isCurrent"> = {},
+  options: Pick<RequestOpts, "isCurrent" | "signal"> = {},
 ): Promise<Source> {
   const body = await controlFetch<unknown>(
     `${BASE}/sources/${encodeURIComponent(sourceId)}`,
@@ -2787,7 +2830,7 @@ function isAbortError(error: unknown): boolean {
  */
 export async function createApplyRun(
   plan: ApplyReviewRun,
-  input: Pick<RequestOpts, "isCurrent" | "beforeDispatch"> & {
+  input: Pick<RequestOpts, "isCurrent" | "beforeDispatch" | "keepalive"> & {
     readonly timeoutMs?: number;
   } = {},
 ): Promise<{ readonly run: Run }> {
@@ -2806,6 +2849,7 @@ export async function createApplyRun(
         method: "POST",
         signal: controller?.signal,
         isCurrent: input.isCurrent,
+        ...(input.keepalive && plan.type === "plan" ? { keepalive: true } : {}),
         beforeDispatch: () => {
           input.beforeDispatch?.();
           dispatched = true;
@@ -3015,16 +3059,49 @@ export async function listConnections(
     listConnectionsWithSignal(workspaceId, scope.signal, scope));
 }
 
+async function resolveConnectionAppOwnership(
+  scope: Pick<RequestOpts, "signal" | "cache" | "isCurrent">,
+): Promise<boolean> {
+  throwIfAborted(scope.signal);
+  throwIfReadRetired(scope);
+  if (scope.cache !== "no-store") {
+    if (appOwnershipResolved !== undefined) return appOwnershipResolved;
+    if (appOwnershipCache) {
+      return await withAppReadScope(appOwnershipCache, scope);
+    }
+  }
+  if (!scope.isCurrent && scope.cache !== "no-store") {
+    return await appOwnershipAvailable(scope.signal);
+  }
+  const epoch = appOwnershipEpoch;
+  const transportEpoch = getControlSessionEpoch();
+  const page = await listAccessibleAppsPage(
+    undefined,
+    scope.signal,
+    "",
+    { cache: scope.cache, isCurrent: scope.isCurrent, limit: 1 },
+    "home",
+  );
+  const available = page !== undefined;
+  if (
+    epoch === appOwnershipEpoch &&
+    transportEpoch === getControlSessionEpoch() &&
+    !scope.signal?.aborted &&
+    (scope.isCurrent?.() ?? true)
+  ) {
+    appOwnershipResolved = available;
+    appOwnershipCache = Promise.resolve(available);
+  }
+  return available;
+}
+
 export async function listConnectionsWithSignal(
   workspaceId?: string,
   signal?: AbortSignal,
   options: Pick<RequestOpts, "cache" | "isCurrent"> = {},
 ): Promise<readonly ProviderConnection[]> {
   const scope = { signal, ...options };
-  // A retired or retried candidate must not rejoin an older pending capability read.
-  const accountOwned = options.isCurrent
-    ? (await listAccessibleAppsPage(undefined, signal, "", options)) !== undefined
-    : await appOwnershipAvailable(signal);
+  const accountOwned = await resolveConnectionAppOwnership(scope);
   throwIfReadRetired(scope);
   return await readConnectionsForOwnership(workspaceId, scope, accountOwned);
 }
@@ -3070,11 +3147,7 @@ export async function listProviderConnectionsWithSignal(
   options: Pick<RequestOpts, "cache" | "isCurrent" | "reuseRecentSharedAuthProbe"> = {},
 ): Promise<readonly ProviderConnection[]> {
   const scope = { signal, ...options };
-  // A caller-owned preflight must be able to retire its entire read and
-  // retry even if a shared account capability request is still pending.
-  const accountOwned = options.isCurrent
-    ? (await listAccessibleAppsPage(undefined, signal, "", options)) !== undefined
-    : await appOwnershipAvailable(signal);
+  const accountOwned = await resolveConnectionAppOwnership(scope);
   throwIfReadRetired(scope);
   if (accountOwned) return await readConnectionsForOwnership(workspaceId, scope, true);
   const normalized = await legacyWorkspaceFor404(workspaceId, scope);
@@ -3229,13 +3302,21 @@ export async function testConnection(
  */
 export async function getConnectionUsage(
   connectionId: string,
-  options: ControlReadScope = {},
+  options: ControlReadScope & Pick<RequestOpts, "reuseRecentSharedAuthProbe"> = {},
 ): Promise<ConnectionUsageSummary> {
   try {
-    const body = await withControlDeadline("Connection usage", options, (scope) =>
+    const baseScope: ControlReadScope = {
+      signal: options.signal,
+      cache: options.cache,
+      isCurrent: options.isCurrent,
+    };
+    const body = await withControlDeadline("Connection usage", baseScope, (scope) =>
       controlFetch<ConnectionUsageResponse>(
         `${BASE}/connections/${encodeURIComponent(connectionId)}/usage`,
-        scope,
+        {
+          ...scope,
+          ...(options.reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
+        },
       ),
     );
     if (
@@ -3309,13 +3390,21 @@ export async function startConnectionOAuth(input: {
   readonly displayName?: string;
   readonly scopeHints?: ConnectionScopeHints;
   readonly reconnectConnectionId?: string;
+  readonly signal?: AbortSignal;
 }): Promise<ConnectionOAuthStart> {
-  const personal = await appOwnershipAvailable();
-  const legacyId = personal ? undefined : await legacyWorkspaceFor404(input.workspaceId);
+  throwIfAborted(input.signal);
+  const personal = await appOwnershipAvailable(input.signal);
+  throwIfAborted(input.signal);
+  const legacyId = personal
+    ? undefined
+    : await legacyWorkspaceFor404(input.workspaceId, { signal: input.signal });
+  throwIfAborted(input.signal);
   if (!personal && !legacyId) throw new ControlApiError(404, "feature_unavailable", "Personal connections are not available on this server.");
   const start = async (workspaceId?: string): Promise<ConnectionOAuthStart> => {
     const started = await controlFetch<ConnectionOAuthStart>(`${BASE}/connections/oauth/${encodeURIComponent(input.helperId)}/start`, {
-      method: "POST", body: {
+      method: "POST",
+      signal: input.signal,
+      body: {
         ...(workspaceId ? { workspaceId } : {}),
         ...(input.scopeHints ? { scopeHints: input.scopeHints } : {}),
         ...(input.displayName ? { displayName: input.displayName } : {}),
@@ -3327,8 +3416,10 @@ export async function startConnectionOAuth(input: {
   try {
     return await start(legacyId);
   } catch (error) {
+    throwIfAborted(input.signal);
     if (!personal || !isMissingControlRoute(error)) throw error;
-    const fallbackId = await legacyWorkspaceFor404(input.workspaceId);
+    const fallbackId = await legacyWorkspaceFor404(input.workspaceId, { signal: input.signal });
+    throwIfAborted(input.signal);
     if (fallbackId) return await start(fallbackId);
     throw new ControlApiError(404, "feature_unavailable", "Provider authorization is unavailable on this server.");
   }
@@ -3391,28 +3482,93 @@ export type TakoformV1DirectLoginPollResponse =
       readonly allowanceId?: string;
     };
 
-export async function connectionSetupCatalog(): Promise<{
+export interface ConnectionSetupCatalog {
   readonly recipes: readonly CredentialRecipe[];
   readonly oauthHelpers: readonly ConnectionOAuthSetup[];
   readonly takoformV1DirectLogin?: TakoformV1DirectLoginCatalog;
   readonly allowedProviders?: readonly string[];
-}> {
-  const body = await controlFetch<{
+}
+
+export interface ConnectionSetupCatalogOptions {
+  readonly force?: boolean;
+  readonly signal?: AbortSignal;
+  readonly reuseRecentSharedAuthProbe?: boolean;
+}
+
+const CONNECTION_SETUP_CATALOG_TTL_MS = 30_000;
+let connectionSetupCatalogCache:
+  | { readonly value: ConnectionSetupCatalog; readonly cachedAt: number }
+  | undefined;
+let connectionSetupCatalogInflight: Promise<ConnectionSetupCatalog> | undefined;
+let connectionSetupCatalogSeq = 0;
+
+export function connectionSetupCatalog(
+  options?: ConnectionSetupCatalogOptions,
+): Promise<ConnectionSetupCatalog>;
+export function connectionSetupCatalog(
+  source: unknown,
+  info?: ResourceFetcherInfoCompatibility,
+): Promise<ConnectionSetupCatalog>;
+export async function connectionSetupCatalog(
+  optionsOrSource?: ConnectionSetupCatalogOptions | unknown,
+  info?: ResourceFetcherInfoCompatibility,
+): Promise<ConnectionSetupCatalog> {
+  const opts: ConnectionSetupCatalogOptions =
+    isRecord(optionsOrSource) && !("refetching" in optionsOrSource)
+      ? (optionsOrSource as ConnectionSetupCatalogOptions)
+      : {};
+  const force =
+    opts.force === true || Boolean(info && isRecord(info) && info.refetching);
+  const signal = opts.signal;
+  throwIfAborted(signal);
+  if (
+    !force &&
+    connectionSetupCatalogCache &&
+    Date.now() - connectionSetupCatalogCache.cachedAt < CONNECTION_SETUP_CATALOG_TTL_MS
+  ) {
+    return connectionSetupCatalogCache.value;
+  }
+  if (!force && connectionSetupCatalogInflight) {
+    return await withAppReadSignal(connectionSetupCatalogInflight, signal);
+  }
+  const epoch = appOwnershipEpoch;
+  const transportEpoch = getControlSessionEpoch();
+  const requestSeq = ++connectionSetupCatalogSeq;
+  const request = controlFetch<{
     recipes?: readonly CredentialRecipe[];
     oauthHelpers?: readonly ConnectionOAuthSetup[];
     takoformV1DirectLogin?: TakoformV1DirectLoginCatalog;
     allowedProviders?: readonly string[];
-  }>(`${BASE}/credential-recipes`);
-  return {
-    recipes: body.recipes ?? [],
-    oauthHelpers: body.oauthHelpers ?? [],
-    ...(body.takoformV1DirectLogin
-      ? { takoformV1DirectLogin: body.takoformV1DirectLogin }
-      : {}),
-    ...(Array.isArray(body.allowedProviders)
-      ? { allowedProviders: body.allowedProviders }
-      : {}),
-  };
+  }>(`${BASE}/credential-recipes`, {
+    ...(!force && opts.reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
+  })
+    .then((body): ConnectionSetupCatalog => {
+      const catalog: ConnectionSetupCatalog = {
+        recipes: body.recipes ?? [],
+        oauthHelpers: body.oauthHelpers ?? [],
+        ...(body.takoformV1DirectLogin
+          ? { takoformV1DirectLogin: body.takoformV1DirectLogin }
+          : {}),
+        ...(Array.isArray(body.allowedProviders)
+          ? { allowedProviders: body.allowedProviders }
+          : {}),
+      };
+      if (
+        epoch === appOwnershipEpoch &&
+        transportEpoch === getControlSessionEpoch() &&
+        requestSeq === connectionSetupCatalogSeq
+      ) {
+        connectionSetupCatalogCache = { value: catalog, cachedAt: Date.now() };
+      }
+      return catalog;
+    })
+    .finally(() => {
+      if (connectionSetupCatalogInflight === request) {
+        connectionSetupCatalogInflight = undefined;
+      }
+    });
+  connectionSetupCatalogInflight = request;
+  return await withAppReadSignal(request, signal);
 }
 
 export async function startTakoformV1DirectLogin(input: {
@@ -3532,17 +3688,34 @@ export interface AccessibleApp {
   readonly screens?: CapsuleAppView["screens"];
   readonly incomplete?: CapsuleAppView["incomplete"];
 }
-let accessibleAppsCache: Promise<readonly AccessibleApp[] | undefined> | undefined;
 let appOwnershipCache: Promise<boolean> | undefined;
+let appOwnershipResolved: boolean | undefined;
+let appOwnershipEpoch = 0;
 const ACCESSIBLE_APPS_CACHE_MS = 10_000;
-let appsDataExpiresAt = 0;
-const appsPageCache = new Map<string, Promise<{ nextCursor?: string } & Record<string, unknown>>>();
+const INCOMING_TRANSFERS_CACHE_MS = 10_000;
+let incomingTransfersCache:
+  | { readonly value: readonly AppOwnershipTransfer[] | undefined; readonly cachedAt: number }
+  | undefined;
+let incomingTransfersInflight: Promise<readonly AppOwnershipTransfer[] | undefined> | undefined;
+let incomingTransfersSeq = 0;
+type AppsPageBody = { nextCursor?: string } & Record<string, unknown>;
+interface AppsReadCache {
+  readonly pages: Map<string, Promise<AppsPageBody>>;
+  expiresAt?: number;
+  all?: Promise<readonly AccessibleApp[] | undefined>;
+}
 
-function expireAccessibleAppsData(): void {
-  if (appsDataExpiresAt === 0 || Date.now() < appsDataExpiresAt) return;
-  accessibleAppsCache = undefined;
-  appsPageCache.clear();
-  appsDataExpiresAt = 0;
+type AppsReadKind = "home" | "account" | "probe";
+const appsReadCaches = new Map<AppsReadKind, AppsReadCache>();
+
+// A slow Store fallback must not renew Home, or discard a fresh account read
+// when Home expires. Cursors in one list share the first response's deadline.
+function appsReadCache(kind: AppsReadKind): AppsReadCache {
+  const cached = appsReadCaches.get(kind);
+  if (cached && (cached.expiresAt === undefined || Date.now() < cached.expiresAt)) return cached;
+  const next: AppsReadCache = { pages: new Map() };
+  appsReadCaches.set(kind, next);
+  return next;
 }
 
 function normalizeAppsRouteError(path: string, error: unknown): unknown {
@@ -3581,34 +3754,39 @@ function isHomeAppSummary(value: unknown): boolean {
         screen.icon.kind === "glyph" && typeof screen.icon.glyph === "string")))));
 }
 
-function readCachedAppsPage(path: string): Promise<{ nextCursor?: string } & Record<string, unknown>> {
-  expireAccessibleAppsData();
-  const cached = appsPageCache.get(path);
+function readCachedAppsPage(cache: AppsReadCache, path: string): Promise<AppsPageBody> {
+  const cached = cache.pages.get(path);
   if (cached) return cached;
   // Bound the shared transport, so every waiter sees the same result and an
   // expired request is evicted. Each view still cancels only its own wait.
   const request = withControlDeadline("Apps read", {}, (scope) =>
-    controlFetch<{ nextCursor?: string } & Record<string, unknown>>(path, { ...scope, reuseRecentSharedAuthProbe: true }),
+    controlFetch<AppsPageBody>(path, { ...scope, reuseRecentSharedAuthProbe: true }),
   ).then((body) => {
-    if (appsPageCache.get(path) === request) appsDataExpiresAt = Date.now() + ACCESSIBLE_APPS_CACHE_MS;
+    cache.expiresAt ??= Date.now() + ACCESSIBLE_APPS_CACHE_MS;
     return body;
   }).catch((error: unknown) => {
     error = normalizeAppsRouteError(path, error);
-    if (!isMissingControlRoute(error) && appsPageCache.get(path) === request) appsPageCache.delete(path);
-    if (isMissingControlRoute(error) && appsPageCache.get(path) === request) appsDataExpiresAt = Date.now() + ACCESSIBLE_APPS_CACHE_MS;
+    if (isMissingControlRoute(error)) cache.expiresAt ??= Date.now() + ACCESSIBLE_APPS_CACHE_MS;
+    else if (cache.pages.get(path) === request) cache.pages.delete(path);
     throw error;
   });
-  appsPageCache.set(path, request);
+  cache.pages.set(path, request);
   return request;
 }
 
 /** Reset after signing out, changing accounts, or changing app access. */
 export function resetAppOwnershipCache(): void {
-  accessibleAppsCache = undefined;
+  appOwnershipEpoch += 1;
   appOwnershipCache = undefined;
-  appsDataExpiresAt = 0;
-  appsPageCache.clear();
+  appOwnershipResolved = undefined;
+  appsReadCaches.clear();
   legacyInstallWorkspace = undefined;
+  connectionSetupCatalogCache = undefined;
+  connectionSetupCatalogInflight = undefined;
+  connectionSetupCatalogSeq += 1;
+  incomingTransfersCache = undefined;
+  incomingTransfersInflight = undefined;
+  incomingTransfersSeq += 1;
 }
 
 /** Read one page of account summaries. Only a missing first-page route means legacy. */
@@ -3616,24 +3794,30 @@ export async function listAccessibleAppsPage(
   cursor?: string,
   signal?: AbortSignal,
   q = "",
-  owner: Pick<RequestOpts, "cache" | "isCurrent"> = {},
+  { limit, ...owner }: Pick<RequestOpts, "cache" | "isCurrent"> & { readonly limit?: 1 } = {},
+  projection?: "home",
 ): Promise<{
   readonly apps: readonly AccessibleApp[];
   readonly nextCursor?: string;
   /** Absent on legacy servers that ignore q. */
   readonly appliedQuery?: string;
+  /** Absent only when an older server ignored the Home selector. */
+  readonly projection?: "home";
 } | undefined> {
   throwIfAborted(signal);
   const search = q.trim().toLowerCase();
-  const path = `${BASE}/apps${query({ cursor, q: search || undefined })}`;
+  const path = `${BASE}/apps${query({ cursor, q: search || undefined, projection, limit })}`;
+  // Keep typed searches and scoped reads out of the account-wide cache.
+  const cache = search || owner.cache === "no-store" || owner.isCurrent
+    ? undefined : appsReadCache(limit ? "probe" : projection ?? "account");
+  const shared = cache && readCachedAppsPage(cache, path);
   let body;
   try {
-    // Keep typed searches and scoped reads out of the account-wide cache.
-    body = search || owner.cache === "no-store" || owner.isCurrent
-      ? await withControlDeadline("Apps read", { signal, ...owner }, (scope) =>
-        controlFetch<{ nextCursor?: string } & Record<string, unknown>>(path, { ...scope, reuseRecentSharedAuthProbe: true }),
-      )
-      : await withAppReadSignal(readCachedAppsPage(path), signal);
+    body = shared
+      ? await withAppReadSignal(shared, signal)
+      : await withControlDeadline("Apps read", { signal, ...owner }, (scope) =>
+        controlFetch<AppsPageBody>(path, { ...scope, reuseRecentSharedAuthProbe: true }),
+      );
   } catch (error) {
     throwIfReadRetired({ signal, ...owner });
     error = normalizeAppsRouteError(path, error);
@@ -3645,12 +3829,19 @@ export async function listAccessibleAppsPage(
   throwIfReadRetired({ signal, ...owner });
   if (!isRecord(body) || !Array.isArray(body.apps) || !body.apps.every(isHomeAppSummary) ||
     (body.nextCursor !== undefined && (typeof body.nextCursor !== "string" || !body.nextCursor)) ||
-    (body.appliedQuery !== undefined && body.appliedQuery !== search)) {
-    if (!owner.isCurrent && owner.cache !== "no-store") appsPageCache.delete(path);
+    (body.appliedQuery !== undefined && body.appliedQuery !== search) ||
+    (projection === "home" && body.projection !== undefined && body.projection !== "home")) {
+    if (cache && cache.pages.get(path) === shared) cache.pages.delete(path);
     throw new ControlApiError(502, "invalid_apps_response", "Apps returned an invalid response.");
   }
   return { apps: body.apps as readonly AccessibleApp[], nextCursor: body.nextCursor || undefined,
-    ...(typeof body.appliedQuery === "string" ? { appliedQuery: body.appliedQuery } : {}) };
+    ...(typeof body.appliedQuery === "string" ? { appliedQuery: body.appliedQuery } : {}),
+    ...(body.projection === "home" ? { projection: "home" as const } : {}) };
+}
+
+/** Home's optimized read model; the base account projection remains available to other callers. */
+export function listHomeAppsPage(cursor?: string, signal?: AbortSignal, q = "") {
+  return listAccessibleAppsPage(cursor, signal, q, {}, "home");
 }
 
 /** One account app read is shared by role, provider and OAuth consumers. */
@@ -3675,8 +3866,8 @@ export async function listAccessibleApps(
     // Removal can describe unknown impact, but never from a partial list.
     throw new ControlApiError(502, "invalid_apps_response", "Apps pagination did not finish.");
   }
-  expireAccessibleAppsData();
-  if (!accessibleAppsCache) {
+  const cache = appsReadCache("account");
+  if (!cache.all) {
     const request = fetchAllPages<AccessibleApp>(`${BASE}/apps`, (body) => {
       if (!Array.isArray(body.apps)) {
         throw new ControlApiError(502, "invalid_apps_response", "Apps returned an invalid response.");
@@ -3684,7 +3875,7 @@ export async function listAccessibleApps(
       return body.apps as readonly AccessibleApp[];
     }, { readPage: async (path) => {
       try {
-        return await readCachedAppsPage(path);
+        return await readCachedAppsPage(cache, path);
       } catch (error) {
         if (path !== `${BASE}/apps` && isMissingControlRoute(error)) {
           throw new ControlApiError(502, "invalid_apps_response", "Apps pagination became unavailable.");
@@ -3693,12 +3884,12 @@ export async function listAccessibleApps(
       }
     } }).catch((error: unknown) => {
       if (isMissingControlRoute(error)) return undefined;
-      if (accessibleAppsCache === request) accessibleAppsCache = undefined;
+      if (cache.all === request) cache.all = undefined;
       throw error;
     });
-    accessibleAppsCache = request;
+    cache.all = request;
   }
-  return await withAppReadSignal(accessibleAppsCache, signal);
+  return await withAppReadSignal(cache.all, signal);
 }
 
 async function withAppReadSignal<T>(request: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -3714,10 +3905,49 @@ async function withAppReadSignal<T>(request: Promise<T>, signal?: AbortSignal): 
   });
 }
 
-export async function appOwnershipAvailable(signal?: AbortSignal): Promise<boolean> {
+async function withAppReadScope<T>(
+  request: Promise<T>,
+  scope: Pick<RequestOpts, "signal" | "isCurrent">,
+): Promise<T> {
+  throwIfAborted(scope.signal);
+  throwIfReadRetired(scope);
+  try {
+    const result = await withAppReadSignal(request, scope.signal);
+    throwIfAborted(scope.signal);
+    throwIfReadRetired(scope);
+    return result;
+  } catch (error) {
+    throwIfAborted(scope.signal);
+    throwIfReadRetired(scope);
+    throw error;
+  }
+}
+
+export async function appOwnershipAvailable(
+  signal?: AbortSignal,
+  options: { readonly probeOnly?: boolean } = {},
+): Promise<boolean> {
   throwIfAborted(signal);
+  if (appOwnershipResolved !== undefined) return appOwnershipResolved;
   if (!appOwnershipCache) {
-    const request = listAccessibleAppsPage().then((page) => page !== undefined).catch((error: unknown) => {
+    const epoch = appOwnershipEpoch;
+    const transportEpoch = getControlSessionEpoch();
+    // Home and Store use the first launcher page. Elsewhere the shell only
+    // needs to know which routes exist, even for accounts with many apps.
+    const firstPage = options.probeOnly && !appsReadCache("home").pages.has(`${BASE}/apps?projection=home`)
+      ? listAccessibleAppsPage(undefined, undefined, "", { limit: 1 }, "home")
+      : listHomeAppsPage();
+    const request = firstPage.then((page) => {
+      const available = page !== undefined;
+      if (
+        appOwnershipCache === request &&
+        epoch === appOwnershipEpoch &&
+        transportEpoch === getControlSessionEpoch()
+      ) {
+        appOwnershipResolved = available;
+      }
+      return available;
+    }).catch((error: unknown) => {
       if (appOwnershipCache === request) appOwnershipCache = undefined;
       throw error;
     });
@@ -3864,19 +4094,80 @@ export async function listAppOwnershipTransfers(
 }
 
 export async function listIncomingOwnershipTransfers(
-  owner: Pick<RequestOpts, "signal" | "isCurrent"> = {},
+  owner: Pick<RequestOpts, "signal" | "isCurrent" | "cache"> = {},
 ): Promise<readonly AppOwnershipTransfer[] | undefined> {
-  return await listOwnershipTransfers(`${BASE}/ownership-transfers?state=pending`, {
-    ...owner, reuseRecentSharedAuthProbe: true,
-  });
+  throwIfAborted(owner.signal);
+  throwIfReadRetired(owner);
+  const bypass = owner.cache === "no-store";
+  if (
+    !bypass &&
+    incomingTransfersCache &&
+    Date.now() - incomingTransfersCache.cachedAt < INCOMING_TRANSFERS_CACHE_MS
+  ) {
+    return incomingTransfersCache.value;
+  }
+  if (!bypass && incomingTransfersInflight) {
+    return await withAppReadScope(incomingTransfersInflight, owner);
+  }
+  const epoch = appOwnershipEpoch;
+  const transportEpoch = getControlSessionEpoch();
+  const requestSeq = ++incomingTransfersSeq;
+  const path = `${BASE}/ownership-transfers?state=pending`;
+  if (bypass) {
+    const transfers = await listOwnershipTransfers(path, owner);
+    if (
+      epoch === appOwnershipEpoch &&
+      transportEpoch === getControlSessionEpoch() &&
+      requestSeq === incomingTransfersSeq &&
+      !owner.signal?.aborted &&
+      (owner.isCurrent?.() ?? true)
+    ) {
+      incomingTransfersCache = { value: transfers, cachedAt: Date.now() };
+    }
+    return transfers;
+  }
+  const request = listOwnershipTransfers(path, {
+    reuseRecentSharedAuthProbe: true,
+  })
+    .then((transfers) => {
+      if (
+        epoch === appOwnershipEpoch &&
+        transportEpoch === getControlSessionEpoch() &&
+        requestSeq === incomingTransfersSeq
+      ) {
+        incomingTransfersCache = { value: transfers, cachedAt: Date.now() };
+      }
+      return transfers;
+    })
+    .finally(() => {
+      if (incomingTransfersInflight === request) {
+        incomingTransfersInflight = undefined;
+      }
+    });
+  incomingTransfersInflight = request;
+  return await withAppReadScope(request, owner);
 }
 
-export async function listPersonalUsagePage(workspaceId?: string, options: { readonly cursor?: string; readonly limit?: number; readonly signal?: AbortSignal } = {}): Promise<UsageEventsPage> {
+export async function listPersonalUsagePage(workspaceId?: string, options: {
+  readonly cursor?: string;
+  readonly limit?: number;
+  readonly order?: "created_desc";
+  readonly signal?: AbortSignal;
+  readonly reuseRecentSharedAuthProbe?: boolean;
+} = {}): Promise<UsageEventsPage> {
   // Kept as a positional compatibility argument for existing views only.
   void workspaceId;
-  const body = await controlFetch<UsageEventsPage>(`${BASE}/usage${query({ cursor: options.cursor, limit: options.limit })}`, { signal: options.signal });
+  const body = await controlFetch<UsageEventsPage>(
+    `${BASE}/usage${query({ cursor: options.cursor, limit: options.limit, order: options.order })}`,
+    {
+      signal: options.signal,
+      identifyReadTransportFailure: !!options.cursor,
+      ...(options.reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
+    },
+  );
   return {
     usageEvents: body.usageEvents ?? [],
+    ...(body.appliedOrder === "created_desc" ? { appliedOrder: body.appliedOrder } : {}),
     ...(body.nextCursor ? { nextCursor: body.nextCursor } : {}),
     ...(body.runQuota ? { runQuota: body.runQuota } : {}),
   };
@@ -3917,3 +4208,5 @@ export async function getAppConnectionChoices(capsuleId: string): Promise<readon
 }
 
 export const getAppConnectionLabels = getAppConnectionChoices;
+
+registerControlSessionReset(resetAppOwnershipCache);

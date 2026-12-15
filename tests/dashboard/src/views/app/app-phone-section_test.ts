@@ -17,7 +17,7 @@ const css = read("views/app/app-phone.css");
 const page = read("views/app/AppManagePage.tsx");
 const launchLink = read("lib/app-launch-link.ts");
 const appUi = read("views/app/app-ui.tsx");
-const install = read("views/new/InstallView.tsx");
+const install = read("views/new/AppInstallPage.tsx");
 const run = read("views/runs/RunView.tsx");
 const completedRunLaunch = read("views/runs/run-completed-launch.ts");
 const indexHtml = readFileSync(resolve(root, "../index.html"), "utf8");
@@ -55,7 +55,7 @@ describe("use on your phone", () => {
     expect(mount).toBeGreaterThan(0);
     expect(run.indexOf("<AppPhoneSection", mount + 1)).toBe(-1);
     // The exact condition, App Handoff exclusion first.
-    const condition = '<Show when={!appHandoff && r().status === "succeeded" && r().type === "apply" && completedRunLaunchUrl()}>';
+    const condition = '<Show when={!appHandoff() && r().status === "succeeded" && r().type === "apply" && completedRunLaunchUrl()}>';
     expect(run).toContain(condition);
     expect(run.lastIndexOf("<Show when=", mount)).toBe(run.indexOf(condition));
     // Its own card: the nearest Card before it is already closed.
@@ -199,5 +199,50 @@ describe("use on your phone", () => {
     // Where notifications go is said for each way of opening.
     expect(ja["app.phone.nativeNotify"]).toContain("専用アプリ");
     expect(ja["app.phone.webNotify"]).toContain("ホーム画面に追加したときだけ");
+  });
+
+  test("switching screens resets local remember, confirmation, error, and share outcome state", () => {
+    const resetEffect = section.slice(
+      section.indexOf("const screenIdentity = createMemo("),
+      section.indexOf("const settle ="),
+    );
+    expect(resetEffect).toContain("props.url");
+    expect(resetEffect).toContain("props.identity?.capsuleId");
+    expect(resetEffect).toContain("props.identity?.interfaceId");
+    expect(resetEffect).toContain("createEffect(");
+    expect(resetEffect).toContain("on(");
+    expect(resetEffect).toContain("{ defer: true }");
+    expect(resetEffect).toContain("clearTimeout(clearTimer);");
+    expect(resetEffect).toContain("setRemember(false);");
+    expect(resetEffect).toContain("setConfirming(false);");
+    expect(resetEffect).toContain("setRememberFailed(false);");
+    expect(resetEffect).toContain("setOutcome(undefined);");
+  });
+
+  test("the Forget button is a sibling outside the remembered status live region", () => {
+    const rowStart = section.indexOf('<div class="ap-phone-remembered-row">');
+    expect(rowStart).toBeGreaterThan(0);
+    const rowEnd = section.indexOf("</div>", rowStart);
+    const row = section.slice(rowStart, rowEnd);
+    const statusOpen = row.indexOf('<p class="ap-phone-remembered" role="status" aria-live="polite" data-testid="app-phone-remembered">');
+    const statusClose = row.indexOf("</p>", statusOpen);
+    const forgetButton = row.indexOf('t("app.phone.forget")');
+    expect(statusOpen).toBeGreaterThan(0);
+    expect(statusClose).toBeGreaterThan(statusOpen);
+    expect(forgetButton).toBeGreaterThan(statusClose);
+    expect(row.slice(statusOpen, statusClose)).not.toContain("<Button");
+    expect(css).toContain(".ap-phone-remembered-row");
+  });
+
+  test("narrow viewports and 200% text zoom avoid horizontal overflow in app-page.css and app-phone.css", () => {
+    const appPageCss = read("views/app/app-page.css");
+    expect(appPageCss).toContain("minmax(min(100%, 12rem), 1fr)");
+    expect(css).toContain("minmax(min(100%, 15rem), 1fr)");
+    const narrowBlock = appPageCss.slice(
+      appPageCss.indexOf("@media (max-width: 39.99rem)"),
+      appPageCss.indexOf("@container dashboard-shell"),
+    );
+    expect(narrowBlock).toMatch(/\.ap-row-actions \.tg-btn\s*\{[^}]*white-space:\s*normal;/u);
+    expect(narrowBlock).toMatch(/\.ap-menu-detail\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/u);
   });
 });

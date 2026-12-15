@@ -1,5 +1,5 @@
 /** Explicit, server-declared target inputs; applying the Plan remains separate. */
-import { createSignal, For, onCleanup, Show, type JSX } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, Show, type JSX } from "solid-js";
 import type { CapsuleInstallConfigReAdoptionInputContext } from "takosumi-contract";
 import { Button, FormField, Input, Select, Textarea } from "../../components/ui/index.ts";
 import { ControlApiError, getCapsuleInstallConfigReAdoptionContext } from "../../lib/control-api.ts";
@@ -26,31 +26,47 @@ export default function AppReAdoptionInputs(props: {
   const [error, setError] = createSignal<string>();
   const [operation, setOperation] = createSignal<ReturnType<typeof createReAdoptionPlanSubmission>>();
   const [canReplace, setCanReplace] = createSignal(false);
+  const [completedPlanId, setCompletedPlanId] = createSignal<string>();
   let alive = true;
+  let readToken = 0;
   onCleanup(() => { alive = false; });
   const scope = () => [props.capsuleId, props.revisionPlanId, props.principalId] as const;
   const inScope = (held: ReturnType<typeof scope>) => alive && scope().every((value, index) => value === held[index]);
   const [contextScope, setContextScope] = createSignal<ReturnType<typeof scope>>();
+  createEffect(on(() => JSON.stringify(scope()), () => {
+    readToken += 1;
+    setContext(undefined);
+    setContextScope(undefined);
+    setDrafts({});
+    setReading(false);
+    setOperation(undefined);
+    setCanReplace(false);
+    setCompletedPlanId(undefined);
+    setError(undefined);
+  }, { defer: true }));
   const currentContext = () => contextScope() && inScope(contextScope()!) ? context() : undefined;
   const locked = () => operation() !== undefined;
-  const canRead = () => !props.busy && !reading() && (!operation() || canReplace() || operation()?.completedPlanId());
+  const canRead = () => !props.busy && !reading() && (!operation() || canReplace() || Boolean(completedPlanId()));
   const read = async () => {
     if (!canRead()) return;
     const held = scope();
+    const token = ++readToken;
+    const isCurrentRead = () => inScope(held) && readToken === token;
     setReading(true);
     setError(undefined);
     try {
-      const next = await getCapsuleInstallConfigReAdoptionContext(held[0], held[1], { isCurrent: () => inScope(held) });
-      if (!inScope(held)) return;
+      const next = await getCapsuleInstallConfigReAdoptionContext(held[0], held[1], { isCurrent: isCurrentRead });
+      if (!isCurrentRead()) return;
       setContext(next);
       setContextScope(held);
       setDrafts(initialReAdoptionDrafts(next));
       setOperation(undefined);
       setCanReplace(false);
+      setCompletedPlanId(undefined);
     } catch (cause) {
-      if (inScope(held)) setError(friendlyError(cause, t).message);
+      if (isCurrentRead()) setError(friendlyError(cause, t).message);
     } finally {
-      if (alive) setReading(false);
+      if (alive && readToken === token) setReading(false);
     }
   };
   const edit = (name: string, update: Partial<ReAdoptionInputDraft>) => {
@@ -64,9 +80,12 @@ export default function AppReAdoptionInputs(props: {
     const answer = buildReAdoptionInputs(current, drafts());
     if (!answer.ok) { setError(t("app.reAdoption.invalid")); return; }
     const held = scope();
+    const submitToken = readToken;
     // The page's existing permission/busy gate runs before this callback.
     await props.onReview(async () => {
       let pending = operation();
+      const isCurrentSubmit = () =>
+        inScope(held) && readToken === submitToken && operation() === pending && currentContext() === current;
       if (!pending) {
         pending = createReAdoptionPlanSubmission({
           capsuleId: current.capsuleId,
@@ -79,15 +98,20 @@ export default function AppReAdoptionInputs(props: {
             reviewedUserVariables: answer.variables,
             expected: { authorityGuard: current.authorityGuard },
           },
-        }, () => inScope(held) && currentContext() === current);
+        }, isCurrentSubmit);
         setOperation(pending);
       }
       try {
         const planId = await pending.submit();
-        if (inScope(held)) { setError(undefined); props.onChanged(); }
+        if (isCurrentSubmit()) {
+          setCompletedPlanId(pending.completedPlanId() ?? planId);
+          setError(undefined);
+          props.onChanged();
+        }
         return planId;
       } catch (cause) {
-        if (inScope(held)) {
+        if (isCurrentSubmit()) {
+          setCompletedPlanId(pending.completedPlanId());
           // Only the store's closed no-rebind outcomes permit a new answer.
           // A generic HTTP rejection may follow a committed pointer update.
           setCanReplace(pending.adoptionAcknowledged()
@@ -147,7 +171,7 @@ export default function AppReAdoptionInputs(props: {
             }}</For>
           }><p class="wa-error" role="alert">{t("app.reAdoption.blocked")}</p></Show>
           <Show when={locked()}><p role="status">{t("app.reAdoption.pending")}</p></Show>
-          <Button type="submit" variant="primary" disabled={props.busy || reading() || Boolean(current().blockedReason) || Boolean(operation()?.completedPlanId())}>
+          <Button type="submit" variant="primary" disabled={props.busy || reading() || Boolean(current().blockedReason) || Boolean(completedPlanId())}>
             {locked() ? t("app.reAdoption.resume") : t("app.reAdoption.review")}
           </Button>
         </form>

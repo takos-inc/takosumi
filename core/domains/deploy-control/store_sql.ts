@@ -10470,46 +10470,58 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
     windows: RunQuotaCountWindow,
   ): Promise<RunQuotaUsageCounts> {
     const ownerId = await this.#resolveQuotaOwnerId(workspaceId, undefined);
-    const createdAtMs = pgRunCreatedAtMillisOrder();
-    const countable = pgRunCountedInRollingQuotaSql();
     const scopeWhere = ownerId
       ? sql`(${pgSchema.runs.workspaceId} = ${workspaceId} or ${pgSchema.runs.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${ownerId}))`
       : eq(pgSchema.runs.workspaceId, workspaceId);
-    const [row] = await this.#db
-      .select({
-        active: sql<number>`coalesce(sum(case when ${pgSchema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)::int`,
-        lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} and ${countable} then 1 else 0 end), 0)::int`,
-        lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} and ${countable} then 1 else 0 end), 0)::int`,
-      })
-      .from(pgSchema.runs)
-      .where(scopeWhere);
-    return {
-      active: Number(row?.active ?? 0),
-      lastDay: Number(row?.lastDay ?? 0),
-      lastMonth: Number(row?.lastMonth ?? 0),
-    };
+    return this.#countRunQuota(scopeWhere, windows);
   }
 
   async countAccountRunQuotaUsage(
     accountId: string,
     windows: RunQuotaCountWindow,
   ): Promise<RunQuotaUsageCounts> {
+    return this.#countRunQuota(
+      sql`${pgSchema.runs.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${accountId})`,
+      windows,
+      windows.includeRollingEstimate ? accountId : undefined,
+    );
+  }
+
+  async #countRunQuota(
+    scopeWhere: SQL,
+    windows: RunQuotaCountWindow,
+    estimateFor?: string,
+  ): Promise<RunQuotaUsageCounts> {
     const createdAtMs = pgRunCreatedAtMillisOrder();
     const countable = pgRunCountedInRollingQuotaSql();
-    const [row] = await this.#db
+    const counted = (since: number) => sql`${createdAtMs} >= ${since} and ${countable}`;
+    // A single other or unknown creator suppresses timing for that window.
+    const oldest = (since: number) => sql<number | null>`min(case when ${counted(since)}
+      then case when (${pgSchema.runs.runJson} ->> 'createdBy') = ${estimateFor} then ${createdAtMs} else -1 end
+    end)`;
+    // The pg-proxy adapter maps named columns back to positional rows.
+    // Keep nested expressions out of the outer projection and give each
+    // aggregate its own name, even when the SQL functions are identical.
+    const totals = this.#db
       .select({
-        active: sql<number>`coalesce(sum(case when ${pgSchema.runs.status} in ('queued', 'running') then 1 else 0 end), 0)::int`,
-        lastDay: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.daySinceMs} and ${countable} then 1 else 0 end), 0)::int`,
-        lastMonth: sql<number>`coalesce(sum(case when ${createdAtMs} >= ${windows.monthSinceMs} and ${countable} then 1 else 0 end), 0)::int`,
+        active: sql<number>`count(*) filter (where ${pgSchema.runs.status} in ('queued', 'running'))::int`.as("active"),
+        lastDay: sql<number>`count(*) filter (where ${counted(windows.daySinceMs)})::int`.as("last_day"),
+        lastMonth: sql<number>`count(*) filter (where ${counted(windows.monthSinceMs)})::int`.as("last_month"),
+        ...(estimateFor !== undefined ? {
+          oldestDayMs: oldest(windows.daySinceMs).as("oldest_day_ms"),
+          oldestMonthMs: oldest(windows.monthSinceMs).as("oldest_month_ms"),
+        } : {}),
       })
       .from(pgSchema.runs)
-      .where(
-        sql`${pgSchema.runs.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${accountId})`,
-      );
+      .where(scopeWhere)
+      .as("run_totals");
+    const [row] = await this.#db.select().from(totals);
     return {
       active: Number(row?.active ?? 0),
       lastDay: Number(row?.lastDay ?? 0),
       lastMonth: Number(row?.lastMonth ?? 0),
+      ...(row?.oldestDayMs != null ? { oldestDayMs: Number(row.oldestDayMs) } : {}),
+      ...(row?.oldestMonthMs != null ? { oldestMonthMs: Number(row.oldestMonthMs) } : {}),
     };
   }
 
@@ -10544,21 +10556,18 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
           ? sql`(${pgSchema.connections.ownerAccountId} = ${ownerId} or ${pgSchema.connections.workspaceId} in (select id from ${pgSchema.workspaces} where ${pgSchema.workspaces.ownerUserId} = ${ownerId}))`
           : eq(pgSchema.connections.workspaceId, workspaceId!);
     const isUntouchedDraftSql = sql`(${pgSchema.capsules.status} = 'pending' and ${pgSchema.capsules.currentStateVersionId} is null and not exists (select 1 from ${pgSchema.runs} r where r.installation_id = ${pgSchema.capsules.id} and r.kind in ('apply', 'destroy_apply', 'destroy', 'restore')))`;
+    const appCounts = this.#db
+      .select({
+        count: sql<number>`count(*) filter (where not ${isUntouchedDraftSql})::int`.as("app_count"),
+        draftCount: sql<number>`count(*) filter (where ${isUntouchedDraftSql})::int`.as("draft_count"),
+      })
+      .from(pgSchema.capsules)
+      .where(and(sql`${pgSchema.capsules.status} <> 'destroyed'`, capsuleScope))
+      .as("app_totals");
     const [[capsuleRow], [sourceRow], [connectionRow]] = await Promise.all([
+      this.#db.select().from(appCounts),
       this.#db
-        .select({
-          count: sql<number>`coalesce(sum(case when not ${isUntouchedDraftSql} then 1 else 0 end), 0)::int`,
-          draftCount: sql<number>`coalesce(sum(case when ${isUntouchedDraftSql} then 1 else 0 end), 0)::int`,
-        })
-        .from(pgSchema.capsules)
-        .where(
-          and(
-            sql`${pgSchema.capsules.status} <> 'destroyed'`,
-            capsuleScope,
-          ),
-        ),
-      this.#db
-        .select({ count: sql<number>`count(*)::int` })
+        .select({ count: sql<number>`count(*)::int`.as("count") })
         .from(pgSchema.sources)
         .where(
           and(
@@ -10569,7 +10578,7 @@ export class SqlOpenTofuControlStore implements OpenTofuControlStore, SourceOwne
           ),
         ),
       this.#db
-        .select({ count: sql<number>`count(*)::int` })
+        .select({ count: sql<number>`count(*)::int`.as("count") })
         .from(pgSchema.connections)
         .where(
           and(

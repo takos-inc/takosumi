@@ -1,4 +1,7 @@
+import { createTakosumiWellKnownDocument } from "../../../contract/capabilities.ts";
+import { registerStoreReturnCases } from "./store_return_case.ts";
 import { registerHomeSearchCases } from "./home_search_case.ts";
+import { registerConnectionUsageCase } from "./connection_usage_case.ts";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../providers/credential-recipes.generated.ts";
 import { INSTALLED_APP_PROJECTION } from "../../../contract/installed-apps.ts";
 import { registerInstallDetailCases } from "./install_detail_case.ts";
@@ -55,6 +58,8 @@ if (rawMode !== "portable" && rawMode !== "live" && rawMode !== "public-live") {
 }
 const mode: DashboardE2EMode = rawMode;
 registerHomeSearchCases(mode);
+registerStoreReturnCases(mode);
+registerConnectionUsageCase(mode);
 registerInstallAuthReturnCase(mode);
 registerNavigationAccountCases(mode);
 registerAppSharingCases(mode);
@@ -232,6 +237,14 @@ async function handlePublicLiveBootstrapRoute(
 function routePath(value: string): string {
   const url = new URL(value);
   return `${url.pathname}${url.search}`;
+}
+
+// Firefox's automation changes navigator.onLine without emitting the native
+// events. Exercise the recovery control's real keyboard path in that context.
+async function setRecoveryNetwork(page: Page, offline: boolean) {
+  await page.context().setOffline(offline);
+  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(!offline);
+  if (page.context().browser()?.browserType().name() === "firefox") await page.keyboard.press("Tab");
 }
 
 async function gotoDashboardDocument(
@@ -565,6 +578,7 @@ async function startReadinessBrowserFixture(
   onReadinessRead: ReadinessRouteHandler,
   onActivityRead?: ReadinessRouteHandler,
   applyErrorCode?: "apply_failed" | "runner_mutation_indeterminate",
+  committedStateVersionId?: string,
 ): Promise<ReadinessBrowserFixture> {
   const applyPosts: string[] = [];
   const readinessRequests: string[] = [];
@@ -576,6 +590,10 @@ async function startReadinessBrowserFixture(
     type: "apply",
     status: applyErrorCode ? "failed" : "succeeded",
     ...(applyErrorCode ? { errorCode: applyErrorCode } : {}),
+    ...(committedStateVersionId ? { executionEvidence: {
+      runId: "run_provider_apply_e2e", planRunId: "run_provider_plan_e2e",
+      action: "apply", outcome: "committed", commit: { stateVersionId: committedStateVersionId },
+    } } : {}),
     createdBy: "portable-e2e",
     createdAt: "2026-08-01T00:00:00.000Z",
   };
@@ -605,7 +623,8 @@ async function startReadinessBrowserFixture(
         body: "",
       });
     }
-    if (path === "/api/v1/capsules/cap_provider_destination_e2e/state-versions") {
+    if (path === "/api/v1/capsules/cap_provider_destination_e2e/state-versions" ||
+        (committedStateVersionId && path === `/api/v1/state-versions/${committedStateVersionId}`)) {
       readinessRequests.push(`${request.method()} ${path}`);
       return onReadinessRead(route);
     }
@@ -901,18 +920,33 @@ test.describe("Takosumi dashboard browser surface", () => {
     await assertNoPageErrors(errors);
   });
 
-  test("install readiness uses app Activity when Workspace reads are forbidden", async ({ page }) => {
+  test("install readiness reads the committed version and app Activity without scanning history", async ({ page }) => {
     test.skip(mode !== "portable", "controlled app readiness fixture only");
     const errors = pageErrors(page);
     const activityReads: string[] = [];
-    const fixture = await startReadinessBrowserFixture(page, async (route) =>
-      route.fulfill({ json: { stateVersions: [{
-        id: "sv_provider_apply_e2e", capsuleId: "cap_provider_destination_e2e",
+    let versionReads = 0;
+    let firstVersionReadDone!: () => void;
+    const firstVersionRead = new Promise<void>((resolve) => { firstVersionReadDone = resolve; });
+    const fixture = await startReadinessBrowserFixture(page, async (route) => {
+      if (++versionReads === 1) {
+        await route.fulfill({
+          status: 404,
+          json: { error: { code: "not_found", message: "StateVersion was not found." } },
+        });
+        firstVersionReadDone();
+        return;
+      }
+      return route.fulfill({ json: { stateVersion: {
+        id: "sv_provider_apply_e2e", workspaceId: "ws_alpha",
+        capsuleId: "cap_provider_destination_e2e", environment: "production", generation: 1,
         createdByRunId: "run_provider_apply_e2e",
-      }] } }),
-      async (route) => {
+      } } });
+    }, async (route) => {
         const url = new URL(route.request().url());
         activityReads.push(`${url.pathname}${url.search}`);
+        if (versionReads < 2) {
+          return route.fulfill({ status: 503, json: { error: "activity_not_ready" } });
+        }
         if (url.pathname.startsWith("/api/v1/workspaces/")) {
           return route.fulfill({ status: 403, json: { error: "forbidden" } });
         }
@@ -922,15 +956,23 @@ test.describe("Takosumi dashboard browser surface", () => {
           createdAt: "2026-11-04T00:00:00Z",
         }] } : { events: [], nextCursor: "hidden_rows" } });
       },
+      undefined,
+      "sv_provider_apply_e2e",
     );
     await fixture.startApply();
+    await firstVersionRead;
+    expect(activityReads).toEqual([]);
     await expect(page.getByTestId("install-apply-progress").getByText("Almost ready to open…", { exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
-    expect(activityReads.slice(0, 2)).toEqual([
+    await expect.poll(() => versionReads).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => activityReads.slice(0, 2)).toEqual([
       "/api/v1/capsules/cap_provider_destination_e2e/activity?limit=100",
       "/api/v1/capsules/cap_provider_destination_e2e/activity?limit=100&cursor=hidden_rows",
     ]);
     expect(activityReads.some((path) => path.startsWith("/api/v1/workspaces/"))).toBe(false);
+    expect([...new Set(fixture.readinessRequests)]).toEqual([
+      "GET /api/v1/state-versions/sv_provider_apply_e2e",
+    ]);
     expect(fixture.applyPosts).toHaveLength(1);
     await assertNoPageErrors(errors);
   });
@@ -946,10 +988,9 @@ test.describe("Takosumi dashboard browser surface", () => {
     const releaseSignal = new Promise<void>((resolve) => {
       releaseInterceptions = resolve;
     });
-    let heldReads = 0;
+    let activityReads = 0;
     const holdRead = async (route: Route) => {
-      heldReads += 1;
-      if (heldReads === 2) markReadsStarted();
+      markReadsStarted();
       await releaseSignal;
       await route.abort("failed").catch(() => undefined);
     };
@@ -957,16 +998,16 @@ test.describe("Takosumi dashboard browser surface", () => {
     const failedReads = new Promise<void>((resolve) => {
       page.on("requestfailed", (request) => {
         const path = new URL(request.url()).pathname;
-        if (
-          path === "/api/v1/capsules/cap_provider_destination_e2e/state-versions" ||
-          path === "/api/v1/capsules/cap_provider_destination_e2e/activity"
-        ) {
+        if (path === "/api/v1/capsules/cap_provider_destination_e2e/state-versions") {
           failedReadErrors.set(path, request.failure()?.errorText);
-          if (failedReadErrors.size === 2) resolve();
+          resolve();
         }
       });
     });
-    const fixture = await startReadinessBrowserFixture(page, holdRead, holdRead);
+    const fixture = await startReadinessBrowserFixture(page, holdRead, async (route) => {
+      activityReads += 1;
+      return route.fulfill({ json: { events: [] } });
+    });
     await fixture.startApply();
     await readsStarted;
     await expect(page.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);
@@ -976,12 +1017,10 @@ test.describe("Takosumi dashboard browser surface", () => {
     await expect(page.getByRole("heading", { name: "Account" })).toBeVisible();
     await failedReads;
     releaseInterceptions();
-    expect([...failedReadErrors.keys()].sort()).toEqual(
-      [
-        "/api/v1/capsules/cap_provider_destination_e2e/state-versions",
-        "/api/v1/capsules/cap_provider_destination_e2e/activity",
-      ].sort(),
-    );
+    expect([...failedReadErrors.keys()]).toEqual([
+      "/api/v1/capsules/cap_provider_destination_e2e/state-versions",
+    ]);
+    expect(activityReads).toBe(0);
     for (const failure of failedReadErrors.values()) {
       expect(failure).toMatch(/ERR_ABORTED/u);
     }
@@ -1018,6 +1057,7 @@ test.describe("Takosumi dashboard browser surface", () => {
       }
       return route.fulfill({ json: { stateVersions: [{
         id: "sv_provider_apply_e2e", capsuleId: "cap_provider_destination_e2e",
+        workspaceId: "ws_alpha", environment: "production", generation: 1,
         createdByRunId: "run_provider_apply_e2e",
       }] } });
     });
@@ -1072,36 +1112,58 @@ test.describe("Takosumi dashboard browser surface", () => {
       localStorage.setItem("tg_lang", "en");
       localStorage.setItem("tcs.stores", JSON.stringify(["https://store.example.test"]));
     });
-    await page.route("https://store.example.test/tcs/v2/listings**", async (route) => {
-      await route.fulfill({ json: { items: [
-        {
-          id: "fixtures/noise-service",
-          source: { git: "https://github.com/example/noise-service.git" },
-          suggestedName: "noise-service",
-          name: { ja: "Noise Service", en: "Noise Service" },
-          description: { ja: "Not the selected fixture.", en: "Not the selected fixture." },
-          badge: { ja: "Add", en: "Add" },
-          createdAt: "2026-08-04T00:00:00.000Z",
-          updatedAt: "2026-08-04T00:00:00.000Z",
-        },
-        {
-          id: "fixtures/readiness-service",
-          source: { git: "https://github.com/example/cloudflare-service.git" },
-          suggestedName: "readiness-service",
-          name: { ja: "Readiness Service", en: "Readiness Service" },
-          description: { ja: "Synthetic fixture: input and activation gated.", en: "Synthetic fixture: input and activation gated." },
-          badge: { ja: "Add", en: "Add" },
-          createdAt: "2026-08-04T00:00:00.000Z",
-          updatedAt: "2026-08-04T00:00:00.000Z",
-        },
-      ] } });
+    const listings = [
+      {
+        id: "fixtures/noise-service",
+        source: { git: "https://github.com/example/noise-service.git" },
+        suggestedName: "noise-service",
+        name: { ja: "Noise Service", en: "Noise Service" },
+        description: { ja: "Not the selected fixture.", en: "Not the selected fixture." },
+        badge: { ja: "Add", en: "Add" },
+        createdAt: "2026-08-04T00:00:00.000Z",
+        updatedAt: "2026-08-04T00:00:00.000Z",
+      },
+      {
+        id: "fixtures/readiness-service",
+        source: { git: "https://github.com/example/cloudflare-service.git" },
+        suggestedName: "readiness-service",
+        name: { ja: "Readiness Service", en: "Readiness Service" },
+        description: { ja: "Synthetic fixture: input and activation gated.", en: "Synthetic fixture: input and activation gated." },
+        badge: { ja: "Add", en: "Add" },
+        createdAt: "2026-08-04T00:00:00.000Z",
+        updatedAt: "2026-08-04T00:00:00.000Z",
+      },
+    ];
+    const listingPath = "/tcs/v2/listings/fixtures/readiness-service";
+    await page.route("https://store.example.test/**", async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "POST" && path === `${listingPath}/events`) return route.fulfill({ status: 204 });
+      if (request.method() !== "GET") return route.abort();
+      if (path === "/tcs/v2/listings") return route.fulfill({ json: { items: listings } });
+      if (path === listingPath) return route.fulfill({ json: listings[1] });
+      if (path === `${listingPath}/reviews`) return route.fulfill({ json: { items: [] } });
+      return route.fulfill({ status: 404 });
     });
     const install = await stubProviderDestinationFixture(page, undefined, undefined, {
       variables: [{ name: "region", type: "string", required: true, sensitive: false, label: { en: "Region", ja: "Region" } }],
     });
     await page.route("**/api/v1/**", async (route) => {
       const request = route.request();
-      const path = new URL(request.url()).pathname;
+      const url = new URL(request.url());
+      const path = url.pathname;
+      // A legacy /apps row without its Source means incomplete inventory.
+      // This case starts from known inventory and exercises activation retries.
+      if (request.method() === "GET" && path === "/api/v1/apps" &&
+        url.searchParams.get("projection") === INSTALLED_APP_PROJECTION) {
+        return route.fulfill({ json: {
+          projection: INSTALLED_APP_PROJECTION, complete: true,
+          installedApps: applyPosts.length ? [{
+            capsuleId: "cap_provider_destination_e2e", name: "cloudflare-service", state: "installed",
+            installedFrom: { url: "https://github.com/example/cloudflare-service.git", path: "." },
+          }] : [],
+        } });
+      }
       if (path === "/api/v1/capsule-configs/cfg-default-opentofu-capsule") {
         return route.fulfill({ json: { installConfig: {
           id: "cfg-default-opentofu-capsule",
@@ -1220,6 +1282,8 @@ test.describe("Takosumi dashboard browser surface", () => {
     await expect(page.locator(".iv-app-summary")).toContainText("Synthetic fixture: input and activation gated.");
     await expect(page.getByTestId("install-source-fields").locator(":scope > summary")).toContainText("Latest");
     await expect(page.getByTestId("install-source-fields").locator("input")).not.toBeVisible();
+    await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Retry Store details" })).toHaveCount(0);
     await prepareInlineFixture(page);
     const sheet = page.getByTestId("install-configuration");
     await expect(sheet.getByTestId("install-version-choice")).not.toBeVisible();
@@ -1228,7 +1292,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     await expect(page.getByRole("dialog")).toHaveCount(0);
     // Two candidates: the row asks for a choice and the Plan waits for it.
     await expect(sheet).toHaveAttribute("data-install-state", "connections");
-    await expect(page.getByTestId("install-apply-reason")).toHaveText("Choose a connection to check it");
+    await expect(page.getByTestId("install-apply-reason")).toHaveText("Choose a connection to continue.");
     await sheet.getByRole("combobox", { name: "Host / account" }).selectOption("pc_takosumi_cloud");
     await expect(installConnectionRows(page)).toHaveAttribute("data-connection-state", "connected");
     await expect(sheet.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
@@ -1524,6 +1588,153 @@ test.describe("Takosumi dashboard browser surface", () => {
     traffic.assertNoFailures();
   });
 
+  for (const hint of ["late", "unavailable"] as const) {
+    test(`Home owns one public read when the optional startup script is ${hint}`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses the isolated discovery fixture");
+      const release = Promise.withResolvers<void>();
+      const reads: string[] = [];
+      let requested = false;
+      await page.addInitScript(() => {
+        document.addEventListener("load", (event) => {
+          if (event.target instanceof HTMLScriptElement && event.target.src.includes("/assets/preload-session-")) {
+            document.documentElement.dataset.hintReady = "true";
+          }
+        }, true);
+      });
+      await page.route("**/assets/preload-session-*.js", async route => {
+        requested = true;
+        if (hint === "unavailable") return route.abort();
+        await release.promise;
+        return route.continue();
+      });
+      await page.route(url => url.pathname === "/.well-known/takosumi", (route) => {
+        const url = new URL(route.request().url());
+        reads.push(url.pathname + url.search);
+        return route.fulfill({ json: createTakosumiWellKnownDocument({ origin: url.origin }, true) });
+      });
+      try {
+        await page.goto("/", { waitUntil: "domcontentloaded" });
+        await expect(page.getByTestId("home-app").first()).toBeVisible();
+        expect(requested).toBe(true);
+      } finally {
+        release.resolve();
+      }
+      if (hint === "late") await expect(page.locator("html")).toHaveAttribute("data-hint-ready", "true");
+      expect(reads).toEqual(["/.well-known/takosumi?include=capabilities"]);
+    });
+  }
+
+  test("Home starts with one public read when discovery includes capabilities", async ({ page }) => {
+    test.skip(mode !== "portable", "uses the isolated discovery fixture");
+    const publicReads: string[] = [];
+    page.on("request", (request) => {
+      const { pathname, search } = new URL(request.url());
+      if (pathname === "/.well-known/takosumi" || pathname === "/api/v1/capabilities") {
+        publicReads.push(pathname + search);
+      }
+    });
+    await page.route(url => url.pathname === "/.well-known/takosumi", (route) =>
+      route.fulfill({
+        json: createTakosumiWellKnownDocument(
+          { origin: new URL(route.request().url()).origin },
+          true,
+        ),
+      }));
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("home-app").first()).toBeVisible();
+    expect(publicReads).toEqual(["/.well-known/takosumi?include=capabilities"]);
+  });
+
+  for (const path of ["/", "/legal/privacy-policy"]) {
+    test(`session code hints stay on signed-in routes before the entry module runs on ${path}`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses the built entry with a held application module");
+      const entry = Promise.withResolvers<void>();
+      const reads: string[] = [];
+      const discovery: string[] = [];
+      page.on("request", (request) => {
+        const { pathname, search } = new URL(request.url());
+        if (pathname === "/.well-known/takosumi") discovery.push(pathname + search);
+        if (pathname.startsWith("/api/") || pathname.startsWith("/auth/") || pathname.startsWith("/__takosumi/")) {
+          reads.push(pathname);
+        }
+      });
+      await page.route(/\/assets\/index-[^/]+\.js$/u, async (route) => {
+        await entry.promise;
+        await route.continue();
+      });
+      try {
+        await page.goto(path, { waitUntil: "commit" });
+        // Observe the script's actual work even if it ran before a load listener.
+        await expect.poll(() => discovery).toEqual(["/.well-known/takosumi?include=capabilities"]);
+        const hints = page.locator('link[rel="modulepreload"][href^="/assets/session-"]');
+        await expect(hints).toHaveCount(path === "/" ? 1 : 0);
+        // The static session client should arrive with the session hint,
+        // without another request per control or interface helper.
+        await expect(page.locator('link[rel="modulepreload"][href^="/assets/control-api-"], link[rel="modulepreload"][href^="/assets/interface-display-"]')).toHaveCount(0);
+        expect(reads).toEqual([]);
+      } finally {
+        entry.resolve();
+      }
+      await expect(page.locator("#dashboard-boot-loading")).toHaveCount(0);
+      if (path === "/") await expect(page.getByTestId("home-app").first()).toBeVisible();
+      else expect(reads.filter((path) => path !== "/api/v1/capabilities")).toEqual([]);
+    });
+  }
+
+  test("during translation loading the app prefetch yields to session startup, never to its reply", async ({ page }) => {
+    test.skip(mode !== "portable", "uses isolated startup requests and build chunks");
+    // Once the dictionary is ready, the router can load a matched route
+    // directly. Hold it to observe only the speculative startup queue.
+    await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+    const language = Promise.withResolvers<void>();
+    await page.route(/\/assets\/en-[^/]+\.js$/u, async route => {
+      await language.promise;
+      await route.continue();
+    });
+    const sessionCode = Promise.withResolvers<void>();
+    const sessionReply = Promise.withResolvers<void>();
+    let codePaused = false;
+    let shellDownloaded = false;
+    let bootstrapReads = 0;
+    let appBundle = false;
+    let appReads = 0;
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (/^\/assets\/AppPage-[^/]+\.js$/u.test(pathname)) appBundle = true;
+      if (pathname === "/api/v1/apps" || pathname.startsWith("/api/v1/capsules/")) appReads++;
+    });
+    page.on("requestfinished", (request) => {
+      if (/^\/assets\/ShellLayout-[^/]+\.js$/u.test(new URL(request.url()).pathname)) shellDownloaded = true;
+    });
+    await page.route(/\/assets\/session-[^/]+\.js$/u, async (route) => {
+      codePaused = true;
+      await sessionCode.promise;
+      await route.continue();
+    });
+    await page.route(url => url.pathname === "/api/v1/dashboard/bootstrap", async (route) => {
+      bootstrapReads++;
+      await sessionReply.promise;
+      await route.continue();
+    });
+    try {
+      await page.goto("/apps/cap_repository_office", { waitUntil: "domcontentloaded" });
+      await expect.poll(() => codePaused && shellDownloaded).toBe(true);
+      expect(appBundle).toBe(false);
+      expect(bootstrapReads).toBe(0);
+      sessionCode.resolve();
+      await expect.poll(() => [appBundle, bootstrapReads]).toEqual([true, 1]);
+      expect(appReads).toBe(0);
+      await expect(page.getByTestId("app-management")).toHaveCount(0);
+    } finally {
+      sessionCode.resolve();
+      sessionReply.resolve();
+      language.resolve();
+    }
+    await expect(page.getByTestId("app-management")).toBeVisible();
+    expect(bootstrapReads).toBe(1);
+    expect(appReads).toBeGreaterThan(0);
+  });
+
   test("Home downloads its code during discovery and waits to read private apps", async ({ page }) => {
     test.skip(mode !== "portable", "uses the isolated discovery fixture");
     let release!: () => void;
@@ -1615,6 +1826,28 @@ test.describe("Takosumi dashboard browser surface", () => {
       }
       await expect(page.locator(contentSelector).first()).toBeVisible();
       await expect(page.locator("#dashboard-boot-loading, .auth-loading")).toHaveCount(0);
+      if (path === "/" || path === "/new") {
+        // Portable production build, fresh context. Bound work, not elapsed
+        // time on a shared CI runner. The budget leaves room for small UI
+        // changes but catches re-introducing a full language or install flow.
+        const scripts = await page.evaluate(() => {
+          const assets = (performance.getEntriesByType("resource") as PerformanceResourceTiming[]).filter((entry) => {
+            const url = new URL(entry.name);
+            return url.origin === location.origin && url.pathname.startsWith("/assets/") && url.pathname.endsWith(".js");
+          });
+          return {
+            requests: assets.length,
+            bytes: assets.reduce((total, entry) => total + entry.decodedBodySize, 0),
+            premature: assets.map((asset) => new URL(asset.name).pathname).filter((file) =>
+              /\/(?:AppInstallPage|InstallSheet|InstallExecution|AppPhoneSection|install-attempt)-[^/]+\.js$/u.test(file)),
+          };
+        });
+        expect(scripts.premature).toEqual([]);
+        expect(scripts.requests).toBeGreaterThan(0);
+        expect(scripts.bytes).toBeGreaterThan(0);
+        expect(scripts.requests).toBeLessThanOrEqual(path === "/" ? 35 : 40);
+        expect(scripts.bytes).toBeLessThanOrEqual((path === "/" ? 340 : 390) * 1024);
+      }
       expect(sessionReads).toBe(1);
       expect(writes).toEqual([]);
     });
@@ -1685,6 +1918,144 @@ test.describe("Takosumi dashboard browser surface", () => {
       }
       await expect(page.getByTestId("home-app").first()).toBeVisible();
       expect(reads).toBe(2);
+    });
+  }
+
+  for (const [module, reload] of [
+    ["session", false], ["session", true], ["en", false], ["ConnectionsView", false], ["SignInView", false],
+  ] as const) {
+    test(`a stalled ${module} load offers one recovery action and ${reload ? "reloads only on request" : "can finish without reloading"}`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses a held local startup module");
+      const signIn = module === "SignInView";
+      const path = signIn ? "/sign-in" : "/connections";
+      const language = reload ? "ja" : "en";
+      await page.addInitScript(lang => localStorage.setItem("tg_lang", lang), language);
+      const start = Date.parse("2026-12-09T00:00:00Z");
+      await page.clock.install({ time: start });
+      await page.clock.pauseAt(start + 30_000);
+      const held = Promise.withResolvers<void>();
+      // Spend part of the initial wait before ShellLayout can mount. The
+      // fallback for the first screen must not restart the ten-second wait.
+      const languageGate = Promise.withResolvers<void>();
+      const waitBeforeShell = module === "ConnectionsView" ? 6_000 : 0;
+      if (waitBeforeShell) {
+        await page.route(/\/assets\/en-[^/]+\.js$/u, async route => {
+          await languageGate.promise;
+          await route.continue();
+        });
+      }
+      let documents = 0;
+      let writes = 0;
+      let blocked = false;
+      page.on("request", request => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes++;
+      });
+      await page.route(url => url.pathname.startsWith(`/assets/${module}-`) && url.pathname.endsWith(".js"), async route => {
+        // Keep interception installed across the requested reload. Only the
+        // first document is held, even if its request is still being cleared.
+        if (!blocked) {
+          blocked = true;
+          await held.promise;
+        }
+        await route.continue();
+      });
+      const boot = page.locator("#dashboard-boot-loading");
+      const pending = module === "ConnectionsView" ? page.locator("[data-route-pending]") : boot;
+      const button = pending.getByRole("button", { name: reload ? "再読み込み" : "Reload", exact: true });
+      try {
+        await page.goto(path, { waitUntil: "domcontentloaded" });
+        await expect.poll(() => blocked).toBe(true);
+        if (waitBeforeShell) {
+          await expect(boot.getByRole("status")).toHaveText("Loading…");
+          await page.clock.fastForward(waitBeforeShell);
+          languageGate.resolve();
+        }
+        await expect(pending.getByRole("status")).toHaveText(reload ? "読み込み中…" : "Loading…");
+        await expect(page.getByRole("status")).toHaveCount(1);
+        await page.clock.fastForward(9_999 - waitBeforeShell);
+        await expect(button).toHaveCount(0);
+        await page.clock.fastForward(1);
+        await expect(button).toBeEnabled();
+        await expect(page.getByRole("status")).toHaveText(reload ? "読み込みに時間がかかっています。" : "Loading is taking longer than usual.");
+        // The deadline has been checked. Let real connectivity events run.
+        await page.clock.resume();
+        await setRecoveryNetwork(page, true);
+        await expect(button).toBeDisabled();
+        await expect(page.getByRole("status")).toContainText(reload ? "オフライン" : "offline");
+        await setRecoveryNetwork(page, false);
+        await expect(button).toBeEnabled();
+        expect(documents).toBe(1);
+        if (reload) {
+          await Promise.all([page.waitForEvent("domcontentloaded"), button.press("Enter")]);
+        }
+      } finally {
+        languageGate.resolve();
+        held.resolve();
+        await page.context().setOffline(false);
+      }
+      await expect(page.locator(signIn ? ".sign-in-panel" : "main .conn-list")).toBeVisible();
+      await expect(button).toHaveCount(0);
+      await expect(boot).toHaveCount(0);
+      expect(new URL(page.url()).pathname).toBe(path);
+      expect(documents).toBe(reload ? 2 : 1);
+      expect(writes).toBe(0);
+    });
+  }
+
+  for (const language of ["ja", "en"] as const) {
+    test(`lost language downloads leave a usable offline screen in ${language}`, async ({ page }) => {
+      test.skip(mode !== "portable", "blocks the local dictionary modules");
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.addInitScript(lang => {
+        localStorage.setItem("tg_lang", lang);
+        document.addEventListener("DOMContentLoaded", () => document.documentElement.style.fontSize = "200%");
+      }, language);
+      let documents = 0;
+      let writes = 0;
+      const attempted = new Set<string>();
+      const failed = new Set<string>();
+      const release = Promise.withResolvers<void>();
+      // Offline browsers may reject a request before the route handler runs.
+      page.on("requestfailed", (request) => {
+        const match = /^\/assets\/(en|ja)-[^/]+\.js$/u.exec(new URL(request.url()).pathname);
+        if (match) failed.add(match[1]!);
+      });
+      page.on("request", request => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes++;
+      });
+      await page.route(/\/assets\/(?:en|ja)-[^/]+\.js$/u, async route => {
+        if (documents !== 1) return route.continue();
+        attempted.add(new URL(route.request().url()).pathname.split("-")[0]);
+        await release.promise;
+        await route.abort();
+      });
+      const retry = page.getByRole("button", { name: language === "ja" ? "再読み込み" : "Reload", exact: true });
+      try {
+        await page.goto("/new", { waitUntil: "domcontentloaded" });
+        await expect.poll(() => [...attempted]).toEqual(["/assets/" + language]);
+        await setRecoveryNetwork(page, true);
+        release.resolve();
+        await expect(page.getByRole("heading", {
+          name: language === "ja" ? "読み込めません" : "Couldn't open this screen",
+        })).toBeVisible();
+        await expect(retry).toBeDisabled();
+        await expect(retry).toBeInViewport({ ratio: 1 });
+        await expect(page.getByRole("status")).toContainText(language === "ja" ? "オフライン" : "offline");
+        await expect(page.locator("#dashboard-boot-loading")).toHaveCount(0);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+        await expect.poll(() => [...failed].sort()).toEqual(["en", "ja"]);
+        expect(documents).toBe(1);
+      } finally {
+        release.resolve();
+        await setRecoveryNetwork(page, false);
+      }
+      await expect(retry).toBeEnabled();
+      await retry.click();
+      await expect(page.getByRole("heading", { name: language === "ja" ? "ストア" : "Store", exact: true })).toBeVisible();
+      expect(documents).toBe(2);
+      expect(writes).toBe(0);
     });
   }
 
@@ -1935,7 +2306,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     await page.goto("/new");
     const catalog = page.getByRole("region", { name: "Find apps" });
     const catalogStatus = catalog.getByRole("status");
-    const directGit = page.getByRole("link", { name: "Install directly from a Git repository", exact: true });
+    const directGit = page.getByRole("link", { name: "Install from Git", exact: true });
     try {
       await expect(catalogStatus.filter({ hasText: "Loading…" })).toHaveCount(1);
       await expect(directGit).toBeVisible();
@@ -1955,9 +2326,59 @@ test.describe("Takosumi dashboard browser surface", () => {
     await page.getByRole("button", { name: "Continue" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toContainText("direct-service");
     await expect(page.getByRole("button", { name: "Install", exact: true })).toBeEnabled();
-    await expect(page.getByRole("link", { name: "Install from Git", exact: true }))
-      .toHaveAttribute("href", "/new?entry=git");
+    const back = page.getByRole("link", { name: "Back to Git", exact: true });
+    await expect(back).toHaveAttribute("href", "/new?entry=git");
+    await back.click();
+    await expect(page.getByRole("textbox", { name: /Git URL/u })).toHaveValue("https://github.com/example/direct-service.git");
     expect(mutations).toEqual([]);
+  });
+
+  test("the selected Store keeps its own listing and module for a shared repository", async ({ page }) => {
+    test.skip(mode !== "portable", "controlled catalogs");
+    const first = "https://first-store.example.test";
+    const second = "https://second-store.example.test";
+    const git = "https://github.com/example/shared-repo.git";
+    const items = new Map([
+      [first, { id: "first/repo", name: { en: "First listing" }, source: { git, path: "deploy/first" }, updatedAt: "2026-12-11T00:00:00Z" }],
+      [second, { id: "second/repo", name: { en: "Second listing" }, source: { git, path: "deploy/second" }, updatedAt: "2026-12-10T00:00:00Z" }],
+    ]);
+    const controlWrites: string[] = [];
+    const detailRequests: string[] = [];
+    await page.addInitScript(({ first, second }) => {
+      localStorage.setItem("tg_lang", "en");
+      localStorage.setItem("tcs.stores", JSON.stringify([first, second]));
+    }, { first, second });
+    await page.route("**/*", async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const item = items.get(url.origin);
+      if (url.hostname === "127.0.0.1") {
+        if (request.method() === "GET") return route.continue();
+        controlWrites.push(request.method());
+      }
+      if (!item || request.method() !== "GET") return route.abort();
+      if (url.pathname.endsWith("/reviews")) return route.fulfill({ json: { items: [] } });
+      const listing = { ...item, createdAt: "2026-12-01T00:00:00Z", suggestedName: "shared-repo" };
+      if (url.pathname === "/tcs/v2/listings") return route.fulfill({ json: { items: [listing] } });
+      detailRequests.push(url.origin + url.pathname);
+      if (url.pathname !== `/tcs/v2/listings/${item.id}`) return route.fulfill({ status: 404 });
+      return route.fulfill({ json: listing });
+    });
+    await page.goto("/new", { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("button", { name: "First listing", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Second listing", exact: true })).toHaveCount(0);
+    await page.locator(".tcs-display-options").click();
+    await page.locator('select[name="storeSource"]').selectOption(second);
+    await page.getByRole("button", { name: "Second listing", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Second listing", exact: true })).toBeVisible();
+    const detail = new URL(page.url()).searchParams;
+    expect(detail.get("tcsBase")).toBe(second);
+    expect(detail.get("tcsListing")).toBe("second/repo");
+    expect(detail.get("path")).toBe("deploy/second");
+    await expect.poll(() => detailRequests).toEqual([second + "/tcs/v2/listings/second/repo"]);
+    await expect(page.getByTestId("install-start").getByRole("button", { name: "Install", exact: true })).toBeEnabled();
+    expect(detailRequests).toHaveLength(1);
+    expect(controlWrites).toEqual([]);
   });
 
   test("renders the single Store install view on desktop and mobile", async ({
@@ -2002,7 +2423,11 @@ test.describe("Takosumi dashboard browser surface", () => {
         await route.fulfill({ json: { items: [] } });
       });
       await page.route("https://store.example.test/tcs/v2/listings/example/service/events", async (route) => {
-        await route.fulfill({ status: 204 });
+        // The Store accepts a signal with a 202 JSON receipt. 204 is its
+        // preflight reply, which Chromium treats as an aborted POST in mocks.
+        expect(route.request().method()).toBe("POST");
+        expect(route.request().postDataJSON()).toEqual({ event: "view" });
+        await route.fulfill({ status: 202, json: { ok: true, recorded: true } });
       });
     }
     await page.setViewportSize({ width: 1180, height: 757 });
@@ -2038,7 +2463,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     }
     await page.setViewportSize({ width: 375, height: 844 });
     await page.screenshot({ path: test.info().outputPath("new-375.png") });
-    await expect(page.getByRole("link", { name: "Git リポジトリから直接インストール", exact: true }))
+    await expect(page.getByRole("link", { name: "Gitからインストール", exact: true }))
       .toHaveAttribute("href", "/new?entry=git");
     if (mode === "portable") {
       await page.getByRole("button", { name: "Example Service", exact: true }).click();
@@ -2301,6 +2726,90 @@ test.describe("Takosumi dashboard browser surface", () => {
     await assertNoPageErrors(errors);
   });
 
+  for (const failure of ["one", "both", "persistent", "retry"] as const) {
+    test(`a Store stylesheet interruption stays on the same document (${failure})`, async ({ page }) => {
+      test.skip(mode !== "portable", "interrupts local CSS requests");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      const requests = new Map<string, number>();
+      const release = Promise.withResolvers<void>();
+      const retryResponse = Promise.withResolvers<void>();
+      let documents = 0;
+      let writes = 0;
+      page.on("request", request => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes++;
+      });
+      await page.route(/\/assets\/(?:InstallView|install-view)-[^/]+\.css$/u, async route => {
+        const path = new URL(route.request().url()).pathname;
+        const count = (requests.get(path) ?? 0) + 1;
+        requests.set(path, count);
+        if (failure === "one" && path.includes("/install-view-")) return route.continue();
+        if (count === 1) return route.abort();
+        await release.promise;
+        if (count === 2 && (failure === "persistent" || (failure === "retry" && path.includes("/install-view-")))) {
+          return route.abort();
+        }
+        if (failure === "retry" && count === 3) await retryResponse.promise;
+        await route.continue();
+      });
+      const home = page.getByTestId("home-app").first();
+      const store = page.getByRole("heading", { name: "Store", exact: true });
+      const search = page.getByRole("searchbox", { name: "Search apps…" });
+      const counts = () => [...requests.values()].sort();
+      const expected = failure === "one" ? [1, 2] : [2, 2];
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect(home).toBeVisible();
+      const shell = await page.evaluateHandle(() => document.querySelector(".app-shell"));
+      try {
+        await page.locator('.sidebar-nav a[href="/new"]').click();
+        await expect.poll(counts).toEqual(expected);
+        // The previous screen remains usable until all its replacement's
+        // styles are available. No flash of the unstyled destination.
+        await expect(home).toBeVisible();
+        await expect(store).toHaveCount(0);
+        expect(documents).toBe(1);
+      } finally {
+        release.resolve();
+      }
+      if (failure === "persistent" || failure === "retry") {
+        await expect(page.getByRole("heading", { name: "This page couldn't be shown" })).toBeVisible();
+        await expect(page.getByText(rootReloadCard)).toHaveCount(0);
+        expect(counts()).toEqual([2, 2]);
+        if (failure === "persistent") {
+          // Vite has seen both URLs. A fresh visit still needs both.
+          await homeLink(page).click();
+          await expect(home).toBeVisible();
+          await page.locator('.sidebar-nav a[href="/new"]').click();
+        } else {
+          // Only the remaining failed stylesheet needs a third request.
+          try {
+            await page.getByRole("button", { name: "Try again", exact: true }).click();
+            await expect.poll(counts).toEqual([2, 3]);
+            // The shell can show the destination title while the remaining
+            // stylesheet is still pending. No unstyled controls may appear.
+            await expect(page.locator("[data-route-pending]")).toBeVisible();
+            await expect(search).toHaveCount(0);
+          } finally {
+            retryResponse.resolve();
+          }
+        }
+      }
+      await expect(search).toBeVisible();
+      await expect(store).toBeVisible();
+      await expect(page.locator("[data-route-pending]")).toHaveCount(0);
+      expect(counts()).toEqual(failure === "persistent" ? [3, 3] : failure === "retry" ? [2, 3] : expected);
+      expect(await page.evaluate(paths => paths.every(path => {
+        const sheets = [...document.styleSheets].filter(sheet => sheet.href && new URL(sheet.href).pathname === path);
+        return sheets.length === 1 && sheets[0].cssRules.length > 0;
+      }), [...requests.keys()])).toBe(true);
+      expect(await shell.evaluate(node => node?.isConnected)).toBe(true);
+      expect(documents).toBe(1);
+      expect(writes).toBe(0);
+      await assertNoPageErrors(errors);
+    });
+  }
+
   test("a page that fails to load keeps the nav and recovers on navigation", async ({
     page,
   }) => {
@@ -2312,11 +2821,10 @@ test.describe("Takosumi dashboard browser surface", () => {
       return route.abort();
     });
 
-    // A stale chunk reloads once onto the new build; when the chunk is still
-    // missing after that, the page-level card appears instead of a blank app.
+    // A network failure is rechecked without leaving the current document.
+    // The menu still works even if the recheck also fails.
     await gotoDashboardDocument(page, "/account");
-    // The first fallback can render while location.reload() is still pending.
-    // Observe the second chunk request before checking the final error card.
+    // Observe the asset recheck before checking the final error card.
     await expect.poll(() => blockedChunkRequests).toBeGreaterThanOrEqual(2);
     await expect(
       page.getByRole("heading", {
@@ -2336,6 +2844,222 @@ test.describe("Takosumi dashboard browser surface", () => {
     await expect(
       page.getByTestId("home-app").filter({ hasText: expectations.appName }).first(),
     ).toBeVisible();
+    await assertNoPageErrors(errors);
+  });
+
+  for (const failure of ["missing", "unavailable", "html", "late-link"] as const) {
+    test(`an unrecovered screen keeps the current document and menu: ${failure}`, async ({ page }) => {
+      test.skip(mode !== "portable", "isolated dashboard build transition");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      if (failure === "late-link") await page.addInitScript(() => {
+        // Deliver the actual preload notification after the import rejects.
+        // WebKit has no URL in its import error, so needs the late event.
+        const delayed = new WeakSet<HTMLLinkElement>();
+        window.addEventListener("error", event => {
+          const link = event.target;
+          if (!(link instanceof HTMLLinkElement) || delayed.has(link) ||
+            link.rel !== "modulepreload" || !link.href.includes("/assets/AccountView-")) return;
+          delayed.add(link);
+          event.stopImmediatePropagation();
+          setTimeout(() => link.dispatchEvent(new Event("error")), 90);
+        }, true);
+      });
+      await gotoDashboardDocument(page, "/");
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      const shell = await page.locator("main").elementHandle();
+      const documents: string[] = [];
+      const writes: string[] = [];
+      const checks: string[] = [];
+      const scripts: string[] = [];
+      let ready = false;
+      page.on("request", request => {
+        if (request.isNavigationRequest()) documents.push(routePath(request.url()));
+        else if (new URL(request.url()).pathname === "/") checks.push(request.resourceType());
+        if (request.method() !== "GET") writes.push(request.method());
+      });
+      await page.route("**/assets/AccountView-*.js", route => {
+        scripts.push(route.request().resourceType());
+        if (ready) return route.continue();
+        if (failure === "html" && route.request().resourceType() === "fetch") {
+          return route.fulfill({ status: 200, contentType: "text/html", body: "<h1>unavailable</h1>" });
+        }
+        return route.fulfill({ status: failure === "unavailable" ? 503 : 404, body: "" });
+      });
+      await page.locator('a[href="/account"]').first().evaluate((a: HTMLAnchorElement) => a.click());
+      await expect.poll(() => scripts.length).toBeGreaterThanOrEqual(2);
+      const reload = page.getByRole("alert").getByRole("button", { name: "Reload", exact: true });
+      await expect(reload).toBeEnabled();
+      await expect(homeLink(page)).toBeVisible();
+      // Wait for any mistaken automatic navigation to commit, even if a
+      // second copy of the same error screen would look identical.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      expect(scripts).toEqual(["script", "fetch"]);
+      expect(documents).toEqual([]);
+      expect(checks).toEqual([]);
+      expect(await shell!.evaluate(node => node.isConnected)).toBe(true);
+      expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
+      ready = true;
+      await reload.click();
+      await expect(page.getByRole("heading", { name: "Account", exact: true })).toBeVisible();
+      await expect(page).toHaveURL(/\/account$/u);
+      expect(documents).toEqual(["/account"]);
+      expect(writes).toEqual([]);
+    });
+  }
+
+  for (const leave of [false, true]) {
+    test(`an interrupted screen download ${leave ? "cannot reload after leaving" : "reopens the requested destination once"}`, async ({ page }) => {
+      test.skip(mode !== "portable", "uses an isolated failed screen download");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const documents: string[] = [];
+      const writes: string[] = [];
+      const attempts: string[] = [];
+      const release = Promise.withResolvers<void>();
+      if (leave) await page.addInitScript(() => {
+        const send = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+          if (url.pathname.startsWith("/assets/AccountView-") && init?.signal) {
+            init.signal.addEventListener("abort", () => {
+              document.documentElement.dataset.assetReadCancelled = "true";
+            }, { once: true });
+          }
+          return send(input, init);
+        };
+      });
+      await page.route("**/assets/AccountView-*.js", async route => {
+        const type = route.request().resourceType();
+        attempts.push(type);
+        if (attempts.length === 1) {
+          return route.fulfill({ status: 503, contentType: "application/javascript", body: "" });
+        }
+        if (leave && type === "fetch") {
+          await release.promise;
+          return route.continue().catch(() => {});
+        }
+        await route.continue();
+      });
+      await gotoDashboardDocument(page, "/");
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      const shell = await page.locator("main").elementHandle();
+      page.on("request", (request) => {
+        if (request.isNavigationRequest()) documents.push(routePath(request.url()));
+        if (request.method() !== "GET") writes.push(request.method());
+      });
+      try {
+        await page.locator('a[href="/account"]').first().evaluate((a: HTMLAnchorElement) => a.click());
+        if (leave) {
+          const busy = page.getByRole("alert").getByRole("button", { name: "Reload", exact: true });
+          await expect(busy).toHaveAttribute("aria-busy", "true");
+          expect(attempts).toEqual(["script", "fetch"]);
+          await homeLink(page).click();
+          await expect(page.getByTestId("home-app").first()).toBeVisible();
+          await expect(page.locator("html")).toHaveAttribute("data-asset-read-cancelled", "true");
+          expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
+          release.resolve();
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          await expect(page).toHaveURL(/\/$/u);
+          expect(await shell!.evaluate(node => node.isConnected)).toBe(true);
+          expect(documents).toEqual([]);
+        } else {
+          await expect(page.getByRole("heading", { name: "Account", exact: true })).toBeVisible();
+          await expect(page).toHaveURL(/\/account$/u);
+          expect(documents).toEqual(["/account"]);
+          expect(attempts.filter(value => value === "fetch").length).toBeLessThanOrEqual(1);
+        }
+        expect(writes).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+    });
+  }
+
+  test("offline recovery stays above the navigation bar and returns focus to the destination in landscape", async ({ page }) => {
+    test.skip(mode !== "portable", "uses the local phone layout");
+    await page.setViewportSize({ width: 640, height: 320 });
+    await page.addInitScript(() => {
+      localStorage.setItem("tg_lang", "ja");
+      document.addEventListener("DOMContentLoaded", () => document.documentElement.style.fontSize = "200%");
+    });
+    await gotoDashboardDocument(page, "/");
+    await expect(page.getByTestId("home-app").first()).toBeVisible();
+    const retry = page.getByRole("button", { name: "もう一度表示", exact: true });
+    const position = () => retry.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      const header = document.querySelector(".topbar")!.getBoundingClientRect();
+      const tabs = document.querySelector(".mobile-tabs")!.getBoundingClientRect();
+      return {
+        visible: rect.height >= 44 && rect.top >= header.bottom && rect.bottom <= tabs.top &&
+          button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
+        top: rect.top,
+      };
+    });
+    await setRecoveryNetwork(page, true);
+    let offlineTop: number;
+    try {
+      await page.locator('.mobile-tabs a[href="/account"]').click();
+      await expect(page.getByRole("heading", { name: "オフラインです" })).toBeVisible();
+      await expect(retry).toBeDisabled();
+      const offline = await position();
+      expect(offline.visible).toBe(true);
+      offlineTop = offline.top;
+    } finally {
+      await setRecoveryNetwork(page, false);
+    }
+    await expect(page.getByRole("heading", { name: "オンラインです" })).toBeVisible();
+    await expect(retry).toBeEnabled();
+    const online = await position();
+    expect(online.visible).toBe(true);
+    expect(Math.abs(online.top - offlineTop)).toBeLessThan(1);
+    await retry.click();
+    // The pending shell may briefly have the destination's title too.
+    await expect(page.locator('select[name="language"]')).toBeVisible();
+    const heading = page.getByRole("heading", { name: "アカウント", exact: true });
+    await expect(heading).toBeVisible();
+    await expect(page.getByRole("main")).toBeFocused();
+    expect(await heading.evaluate(title => title.getBoundingClientRect().top >=
+      document.querySelector(".topbar")!.getBoundingClientRect().bottom)).toBe(true);
+  });
+
+  test("an unvisited offline screen can be retried in place without requesting broken assets", async ({ page, context }) => {
+    test.skip(mode !== "portable", "offline navigation uses the local fixture");
+    const errors = pageErrors(page);
+    await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+    await gotoDashboardDocument(page, "/");
+    await expect(page.getByTestId("home-app").first()).toBeVisible();
+    const shell = await page.locator("main").elementHandle();
+    const documents: string[] = [];
+    const scripts: string[] = [];
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.isNavigationRequest()) documents.push(path);
+      if (/^\/assets\/(?:AccountView|en|ja)-.*\.js$/u.test(path)) scripts.push(path);
+      if (path.startsWith("/api/") && request.method() !== "GET") writes.push(path);
+    });
+    await context.setOffline(true);
+    try {
+      await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+      await page.locator('a[href="/account"]').first().evaluate((a: HTMLAnchorElement) => a.click());
+      const card = page.getByRole("alert").filter({ hasText: /offline/u });
+      await expect(card).toBeVisible();
+      await expect(homeLink(page)).toBeVisible();
+      await expect(card.getByRole("button", { name: "Try again" })).toBeDisabled();
+      await expect(card.getByRole("button", { name: "Reload" })).toHaveCount(0);
+      expect(scripts).toEqual([]);
+      expect(documents).toEqual([]);
+      expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
+    } finally {
+      await setRecoveryNetwork(page, false);
+    }
+    const retry = page.getByRole("button", { name: "Try again", exact: true });
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect(page.getByRole("heading", { name: "Account", exact: true })).toBeVisible();
+    expect(await shell!.evaluate(node => node.isConnected)).toBe(true);
+    expect(scripts.some(path => path.startsWith("/assets/AccountView-"))).toBe(true);
+    expect(documents).toEqual([]);
+    expect(writes).toEqual([]);
     await assertNoPageErrors(errors);
   });
 
@@ -2361,14 +3085,22 @@ test.describe("Takosumi dashboard browser surface", () => {
         documentRequests.push(routePath(request.url()));
       }
     });
-    await context.setOffline(true);
-    expect(await page.evaluate(() => navigator.onLine)).toBe(false);
+    // Lose connectivity after the import has started, distinct from a visit
+    // which already knows the browser is offline and avoids the request.
+    let interrupted = false;
+    await page.route("**/assets/AccountView-*.js", async route => {
+      if (interrupted) return route.continue();
+      interrupted = true;
+      await context.setOffline(true);
+      await route.abort();
+    });
     const failedChunk = page.waitForEvent("requestfailed", (request) =>
       /^\/assets\/AccountView-.*\.js$/u.test(routePath(request.url())),
     );
     const accountLink = page.locator('a[href="/account"]').first();
     await accountLink.evaluate((link: HTMLAnchorElement) => link.click());
     await failedChunk;
+    expect(await page.evaluate(() => navigator.onLine)).toBe(false);
 
     const card = page.getByRole("alert").filter({
       has: page.getByRole("heading", {
@@ -2382,7 +3114,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     )).toBeNull();
     expect(documentRequests).toEqual([]);
 
-    await context.setOffline(false);
+    await setRecoveryNetwork(page, false);
     await card.getByRole("button", { name: /^(Reload|再読み込み)$/u }).click();
     await expect(page.getByRole("heading", { name: /^(Account|アカウント)$/u })).toBeVisible();
     expect(documentRequests).toEqual(["/account"]);
@@ -2409,7 +3141,7 @@ test.describe("Takosumi dashboard browser surface", () => {
     await assertNoPageErrors(errors);
   });
 
-  test("app notifications and the bell work without any Workspace listing", async ({ page }) => {
+  test("app notifications and the menu count work without any Workspace listing", async ({ page }) => {
     test.skip(mode !== "portable", "synthetic app notification fixture only");
     const errors = pageErrors(page);
     const traffic = monitorDashboardTraffic(page, mode);
@@ -2442,14 +3174,15 @@ test.describe("Takosumi dashboard browser surface", () => {
     await gotoDashboardDocument(page, "/notifications");
     await expect(page.locator(".wc-notif-list")).toContainText("Shared Office");
     await expect(page.locator(".wc-notif-list a")).toHaveAttribute("href", "/runs/run_app_failure");
-    await expect(page.locator(".topbar-badge")).toHaveText("1");
+    await page.locator("button.topbar-user").click();
+    await expect(page.locator('.user-menu-item[href="/notifications"] .user-menu-count')).toHaveText("1");
     await expect(page.locator("body")).not.toContainText("internal-partition");
     expect(legacyReads).toEqual([]);
     await assertNoPageErrors(errors);
     traffic.assertNoFailures();
   });
 
-  test("legacy notifications keep the selected Workspace and bell count", async ({ page }) => {
+  test("legacy notifications keep the selected Workspace and menu count", async ({ page }) => {
     test.skip(mode !== "portable", "synthetic legacy notification fixture only");
     const errors = pageErrors(page);
     const selectedReads: string[] = [];
@@ -2481,7 +3214,8 @@ test.describe("Takosumi dashboard browser surface", () => {
     await gotoDashboardDocument(page, "/notifications");
     await expect(page.locator(".wc-notif-list li")).toHaveCount(2);
     await expect(page.locator(".wc-notif-summary")).toContainText("1");
-    await expect(page.locator(".topbar-badge")).toHaveText("1");
+    await page.locator("button.topbar-user").click();
+    await expect(page.locator('.user-menu-item[href="/notifications"] .user-menu-count')).toHaveText("1");
     expect(selectedReads).toContain("ws_beta");
     await assertNoPageErrors(errors);
   });

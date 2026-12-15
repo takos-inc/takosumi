@@ -7,7 +7,6 @@ import {
 } from "../../../../accounts/service/src/control-routes.ts";
 import {
   ensureAutoConnectedTakoformPresets,
-  FEDERATED_AUTO_CONNECT_BOOTSTRAP_TIMEOUT_MS,
   FEDERATED_AUTO_CONNECT_COOLDOWN_MS,
   FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS,
   FEDERATED_AUTO_CONNECT_TIMEOUT_MS,
@@ -241,10 +240,8 @@ describe("Operator preset autoConnect federated login hook", () => {
         readonly redirect?: RequestRedirect;
         readonly body: Record<string, unknown>;
       }> = [];
-      let releaseFirstFetch!: () => void;
-      const firstFetchGate = new Promise<void>((resolve) => {
-        releaseFirstFetch = resolve;
-      });
+      const firstFetchStarted = Promise.withResolvers<void>();
+      const firstFetchGate = Promise.withResolvers<void>();
       const federatedLoginFetch: typeof fetch = async (input, init) => {
         const url =
           typeof input === "string"
@@ -262,7 +259,8 @@ describe("Operator preset autoConnect federated login hook", () => {
           redirect: init?.redirect,
           body,
         });
-        await firstFetchGate;
+        firstFetchStarted.resolve();
+        await firstFetchGate.promise;
         return new Response(
           JSON.stringify({
             credential: {
@@ -292,18 +290,22 @@ describe("Operator preset autoConnect federated login hook", () => {
           federatedLoginFetch,
         });
 
-      // Fire 3 concurrent requests across connections, provider-connections, and dashboard/bootstrap.
-      // Single-flight dedup must produce EXACTLY 1 federated POST and 1 saved connection.
+      const bootstrapBefore = await callControl("/api/v1/dashboard/bootstrap");
+      expect(bootstrapBefore?.status).toBe(200);
+      expect(federatedCalls).toHaveLength(0);
+
+      // Connection readers share a single POST; bootstrap can complete while it is pending.
       const p1 = callControl("/api/v1/connections");
       const p2 = callControl("/api/v1/provider-connections");
-      const p3 = callControl("/api/v1/dashboard/bootstrap");
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      releaseFirstFetch();
-
-      const [res1, res2, res3] = await Promise.all([p1, p2, p3]);
+      try {
+        await firstFetchStarted.promise;
+        expect((await callControl("/api/v1/dashboard/bootstrap"))?.status).toBe(200);
+      } finally {
+        firstFetchGate.resolve();
+      }
+      const [res1, res2] = await Promise.all([p1, p2]);
       expect(res1?.status).toBe(200);
       expect(res2?.status).toBe(200);
-      expect(res3?.status).toBe(200);
       expect(federatedCalls).toHaveLength(1);
 
       const call = federatedCalls[0]!;
@@ -479,11 +481,11 @@ describe("Operator preset autoConnect federated login hook", () => {
       federatedLoginFetch,
     });
     const reqB = handleControlRoute({
-      request: new Request(`${ISSUER}/api/v1/dashboard/bootstrap`, {
+      request: new Request(`${ISSUER}/api/v1/provider-connections`, {
         method: "GET",
         headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${sessionId}` },
       }),
-      url: new URL(`${ISSUER}/api/v1/dashboard/bootstrap`),
+      url: new URL(`${ISSUER}/api/v1/provider-connections`),
       store: storeIsolateB,
       issuer: ISSUER,
       operations: isoB.operations,
@@ -639,7 +641,7 @@ describe("Operator preset autoConnect federated login hook", () => {
     }
 
     // 3. Failed remote fetch writes durable 5-minute cooldown across isolates so
-    //    subsequent /api/v1/dashboard/bootstrap calls fail fast with 0 remote fetches.
+    //    subsequent connection reads fail fast with 0 remote fetches.
     {
       const sharedD1 = new SqliteFakeD1();
       const storeA = new D1AccountsStore(sharedD1);
@@ -668,14 +670,14 @@ describe("Operator preset autoConnect federated login hook", () => {
       expect(first?.status).toBe(200);
       expect(calls).toBe(1);
 
-      // Immediate retry on a second isolate hitting /api/v1/dashboard/bootstrap
+      // Immediate retry on a second isolate hitting /api/v1/provider-connections
       // is blocked by the durable 5-minute cooldown (0 additional remote calls).
       const second = await handleControlRoute({
-        request: new Request(`${ISSUER}/api/v1/dashboard/bootstrap`, {
+        request: new Request(`${ISSUER}/api/v1/provider-connections`, {
           method: "GET",
           headers: { cookie: `${ACCOUNT_SESSION_COOKIE_NAME}=${isoA.sessionId}` },
         }),
-        url: new URL(`${ISSUER}/api/v1/dashboard/bootstrap`),
+        url: new URL(`${ISSUER}/api/v1/provider-connections`),
         store: storeB,
         issuer: ISSUER,
         operations: isoB.operations,
@@ -1184,14 +1186,8 @@ describe("Operator preset autoConnect federated login hook", () => {
   });
 
   test("cold-start timeout headroom, shorter timeout cooldown, and value-free structured failure diagnostics (D1)", async () => {
-    // 1. Timeout invariants: connection-list timeout comfortably exceeds a
-    //    cold remote JWKS fetch (5s),
-    //    while bootstrap stays safely below the 10s dashboard session deadline.
+    // A connection read must allow for a cold remote JWKS fetch (5s).
     expect(FEDERATED_AUTO_CONNECT_TIMEOUT_MS).toBeGreaterThanOrEqual(10_000);
-    expect(FEDERATED_AUTO_CONNECT_BOOTSTRAP_TIMEOUT_MS).toBeGreaterThanOrEqual(
-      6_000,
-    );
-    expect(FEDERATED_AUTO_CONNECT_BOOTSTRAP_TIMEOUT_MS).toBeLessThan(10_000);
     expect(FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS).toBeGreaterThan(0);
     expect(FEDERATED_AUTO_CONNECT_TIMEOUT_COOLDOWN_MS).toBeLessThan(
       FEDERATED_AUTO_CONNECT_COOLDOWN_MS,

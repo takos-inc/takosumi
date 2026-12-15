@@ -418,11 +418,13 @@
   line-height: 1.18;
   font-weight: 680;
   margin: 0;
+  overflow-wrap: anywhere;
 }
 .tg-page-subtitle {
   color: var(--tg-fg-muted);
   margin: var(--tg-s-2) 0 0;
   max-width: 64ch;
+  overflow-wrap: anywhere;
 }
 .tg-page-actions {
   display: flex;
@@ -885,6 +887,7 @@ a.wordmark {
 }
 .tg-confirm-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   gap: 0.75rem;
   margin-top: 0.25rem;
@@ -908,8 +911,16 @@ a.wordmark {
 /* Toast is an inline banner, not a timed popup: a dismiss control is how a
    success note stops being permanent. */
 .tg-toast-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2) var(--tg-s-3);
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tg-toast-body > p {
+  margin: 0;
 }
 .tg-toast-dismiss {
   flex: none;

@@ -26,6 +26,13 @@ const topBarSource = readFileSync(
   ),
   "utf8",
 );
+const userMenuSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../dashboard/src/views/account/components/auth/UserMenu.tsx",
+  ),
+  "utf8",
+);
 const activityCopySource = readFileSync(
   resolve(import.meta.dir, "../../../../../dashboard/src/lib/activity-copy.ts"),
   "utf8",
@@ -101,7 +108,7 @@ describe("Notifications", () => {
     expect(notificationsSource).not.toContain("title: event.action");
     // A truly empty feed with zero live attention shows only the calm EmptyState;
     // when live attention is reported by the host (!legacyNotifications()), the
-    // page banner aligns with TopBar's liveAttentionBadgeCount() instead of
+    // page banner aligns with the menu's liveAttentionBadgeCount() instead of
     // conflicting with a different feed-failure count.
     expect(notificationsSource).not.toContain('t("app.backHome")');
     expect(notificationsSource).toContain("liveAttentionBadgeCount()");
@@ -133,10 +140,10 @@ describe("Notifications", () => {
     // Value sharing between workspaces has no screen any more.
     expect(activityEventHref({ ...base, targetType: "output_share", targetId: "share_1" })).toBeUndefined();
   });
-  test("topbar badge and /notifications share the same failure-count derivation without a navigation fanout", () => {
+  test("menu count and /notifications share the same failure-count derivation without a navigation fanout", () => {
     // One derivation, owned by lib/notifications.ts: attentionCount. The
-    // app-owned page and TopBar share one bounded feed; legacy navigation
-    // retains the selected-Workspace projection.
+    // App-owned page and menu share one bounded feed; legacy menu reads
+    // retain the selected-Workspace projection.
     expect(notificationsLibSource).toContain("export function attentionCount");
     expect(notificationsLibSource).toContain(
       "export async function refreshNotificationFeed",
@@ -148,14 +155,14 @@ describe("Notifications", () => {
     // The rows' 要対応 badge reads the same set, never the raw action alone.
     expect(notificationsSource).toContain("attentionEvents(feed())");
     expect(notificationsSource).not.toContain("isFailureAction(");
-    // TopBar: one Workspace Activity request on navigation (TTL-throttled, no
+    // One Workspace Activity request when the menu opens (TTL-throttled, no
     // polling loop), count via the shared derivation.
-    expect(topBarSource).toContain(
+    expect(userMenuSource).toContain(
       "refreshWorkspaceNotificationFeed(workspaceId)",
     );
-    expect(topBarSource).toContain("workspaceNotificationFeed(workspaceId)");
+    expect(userMenuSource).toContain("workspaceNotificationFeed(workspaceId)");
     // A badge nobody can clear stops being a signal — both the count and the
-    // "mark all read" action come from the shared module, so the bell drops
+    // "mark all read" action come from the shared module, so the count drops
     // the moment the page acknowledges.
     expect(notificationsLibSource).toContain(
       "export function acknowledgeNotifications",
@@ -163,12 +170,14 @@ describe("Notifications", () => {
     expect(notificationsLibSource).toContain(
       "isAcknowledged(entry, seenBefore)",
     );
-    expect(topBarSource).toContain("onNotificationsAcknowledged(");
     expect(notificationsSource).toContain("acknowledgeNotifications(feed())");
-    expect(topBarSource).toContain("loc.pathname");
+    expect(userMenuSource).toContain("createResource(");
+    expect(userMenuSource).toContain("if (!open()) return;");
+    expect(topBarSource).not.toContain("refreshNotificationFeed");
+    expect(topBarSource).not.toContain("refreshWorkspaceNotificationFeed");
     expect(topBarSource).not.toContain("peekCapsulesCached");
-    expect(topBarSource).toContain("refreshNotificationFeed()");
-    expect(topBarSource).not.toContain("setInterval");
+    expect(userMenuSource).toContain("refreshNotificationFeed()");
+    expect(userMenuSource).not.toContain("setInterval");
     // NotificationsView: same feed (revalidated in the background), same count.
     expect(notificationsSource).toContain("refreshNotificationFeed({");
     expect(notificationsSource).toContain("legacyNotifications() ? currentWorkspaceId() || undefined : undefined");
@@ -199,10 +208,10 @@ describe("Notifications", () => {
     );
     expect(notificationsSource).toContain("createResource(legacyNotifications, () => listWorkspacesCached())");
     expect(notificationsSource).toContain("legacyNotifications() && (readyOrUndefined(workspaces) ?? []).length >= 2");
-    expect(topBarSource).toContain("attentionCount(notificationFeed())");
+    expect(userMenuSource).toContain("attentionCount(notificationFeed())");
   });
 
-  test("the bell opens onto the existing snapshot, not a full skeleton", () => {
+  test("the notification link opens onto the existing snapshot, not a full skeleton", () => {
     // /notifications renders the shared feed snapshot immediately and only
     // REVALIDATES in the background — skeleton/error are for the first-ever
     // load (no snapshot yet).
@@ -214,6 +223,19 @@ describe("Notifications", () => {
     );
     expect(notificationsSource).toMatch(
       /const error = \(\) =>\s*\n?\s*feed\(\) === undefined/,
+    );
+  });
+
+  test("retry refetches through the feed resource with busy feedback and no unguarded refresh call", () => {
+    expect(notificationsSource).toContain(
+      "const [refreshed, { refetch: refetchFeed }] = createResource(",
+    );
+    expect(notificationsSource).toContain(
+      "busy={personalApps.loading || refreshed.loading}",
+    );
+    expect(notificationsSource).toContain("void refetchFeed()");
+    expect(notificationsSource).not.toContain(
+      "void refreshNotificationFeed(",
     );
   });
 

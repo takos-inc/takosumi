@@ -244,19 +244,31 @@ async function readHealth(signal: AbortSignal, assertCurrent?: () => void): Prom
 
 function startHealth(initial: boolean): Promise<RoutePresence> {
   if (healthInflight) {
-    if (initial) initialInflight = healthInflight;
+    if (initial) {
+      lastPresentAt = undefined;
+      initialInflight = healthInflight;
+    }
     return healthInflight;
   }
-  lastPresentAt = undefined;
+  if (initial) lastPresentAt = undefined;
   const observedGeneration = availabilityGeneration;
-  const request = withHostedSessionDeadline(readHealth).then((route) => {
-    if (route === "present" && observedGeneration === availabilityGeneration) {
-      lastPresentAt = Date.now();
-    }
-    return route;
-  }).finally(() => {
-    if (healthInflight === request) healthInflight = undefined;
-  });
+  const request = withHostedSessionDeadline(readHealth)
+    .then((route) => {
+      if (observedGeneration === availabilityGeneration) {
+        if (route === "present") lastPresentAt = Date.now();
+        else invalidateRecentSharedAuthProbe();
+      }
+      return route;
+    })
+    .catch((error) => {
+      if (observedGeneration === availabilityGeneration) {
+        invalidateRecentSharedAuthProbe();
+      }
+      throw error;
+    })
+    .finally(() => {
+      if (healthInflight === request) healthInflight = undefined;
+    });
   healthInflight = request;
   if (initial) initialInflight = request;
   return request;
@@ -371,7 +383,7 @@ function forCaller<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 
 /** The server must still handle a reused read through the shared profile. */
 export function canReuseRecentSharedAuthProbe(): boolean {
-  if (knownRoute !== "present" || initialInflight || healthInflight || lastPresentAt === undefined) {
+  if (knownRoute !== "present" || initialInflight || lastPresentAt === undefined) {
     return false;
   }
   const age = Date.now() - lastPresentAt;

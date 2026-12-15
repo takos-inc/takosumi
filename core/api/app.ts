@@ -119,6 +119,7 @@ export async function createApiApp(
           adapterCapabilities: options.adapterCapabilities,
           operatorCapabilities: options.operatorCapabilities,
         }),
+        c.req.query("include") === "capabilities",
       ),
     );
   });

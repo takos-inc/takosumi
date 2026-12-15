@@ -151,6 +151,38 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
   test.describe("Installed app page", () => {
     test.skip(mode !== "portable", "deterministic app page fixture; not production evidence");
 
+    test("app management uses the detail viewer role without scanning the app list", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const listReads: string[] = [];
+      let viewerRole: "owner" | "member" | null = "owner";
+      await page.route(`**/api/v1/capsules/${CAPSULE_ID}/app`, (route) => route.fulfill({
+        json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, { viewerRole }) },
+      }));
+      await page.route((url) => url.pathname === "/api/v1/apps", (route) => {
+        const { search } = new URL(route.request().url());
+        listReads.push(search);
+        // The shell may probe support using the first page, which does not
+        // contain the target. Role lookup must not follow this cursor.
+        return route.fulfill(search === "?projection=home&limit=1"
+          ? { json: { projection: "home", apps: [], nextCursor: "unrelated-apps" } }
+          : { status: 503, json: { error: { code: "service_unavailable" } } });
+      });
+
+      await page.goto(`/apps/${CAPSULE_ID}`);
+      await expect(appOverviewRow(page, "danger")).toBeVisible();
+      await expect(appOverviewRow(page, "sharing")).toBeVisible();
+      viewerRole = "member";
+      await page.reload();
+      await expect(appOverviewRow(page, "sharing")).toBeVisible();
+      await expect(appOverviewRow(page, "danger")).toHaveCount(0);
+      viewerRole = null;
+      await page.reload();
+      await expect(page.getByTestId("app-management")).toBeVisible();
+      await expect(appOverviewRow(page, "sharing")).toHaveCount(0);
+      await expect(appOverviewRow(page, "danger")).toHaveCount(0);
+      expect(listReads).toEqual(Array(3).fill("?projection=home&limit=1"));
+    });
+
     test("launch opens only the exact current HTTPS screen with fresh reads and replaces the app route", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const launchReads = await trackAppLaunchReads(page);
@@ -159,8 +191,12 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const app = appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, { screens: [screen] });
       const mutations: string[] = [];
       const reads: string[] = [];
+      const management: string[] = [];
+      const languages = new Set<string>();
       page.on("request", (request) => {
         const url = new URL(request.url());
+        if (/^\/assets\/App(?:Manage)?Page-[\w-]+\.(?:js|css)$/u.test(url.pathname)) management.push(url.pathname);
+        if (/^\/assets\/(?:ja|en)-[\w-]+\.js$/u.test(url.pathname)) languages.add(url.pathname);
         if (url.pathname.startsWith("/api/v1/") && request.method() !== "GET") mutations.push(`${request.method()} ${url.pathname}`);
         if (url.pathname === `/api/v1/capsules/${CAPSULE_ID}` || url.pathname === `/api/v1/capsules/${CAPSULE_ID}/app`) reads.push(url.pathname);
       });
@@ -175,7 +211,42 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(launchReads).toEqual([
         { path: `/api/v1/capsules/${CAPSULE_ID}/app`, cache: "no-store" },
       ]);
+      expect(management).toEqual([]);
+      expect(languages.size).toBe(1);
       expect(mutations).toEqual([]);
+    });
+
+    test("duplicate launch parameters cannot enter management or choose a different screen", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const reads: string[] = [];
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith("/api/v1/capsules/")) reads.push(pathname);
+      });
+      await page.goto("/apps/cap_repository_office?launch=if_repository_home&launch=if_other");
+      await expect(page.getByTestId("app-launch-unavailable")).toContainText("このアプリ");
+      await expect(page.getByTestId("app-management")).toHaveCount(0);
+      expect(reads).toEqual([]);
+      // Home may independently resolve missing screen data from a legacy list.
+      await page.getByRole("link", { name: "ホームへ", exact: true }).click();
+      await expect(page.getByTestId("home-apps")).toBeVisible();
+      expect(reads.every(path => path.endsWith("/app"))).toBe(true);
+    });
+
+    test("a shortcut uses the same app path spelling accepted by management", async ({ page }) => {
+      const target = "https://apps.example.test/shortcut";
+      const path = "/api/v1/capsules/cap_repository_office/app";
+      const reads: string[] = [];
+      await page.route(url => url.pathname === path, route => {
+        reads.push(route.request().method());
+        return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+          screens: [{ interfaceId: "if_repository_home", name: "Home", url: target }],
+        }) } });
+      });
+      await page.route(target, route => route.fulfill({ status: 200, body: "exact shortcut" }));
+      await page.goto("/Apps/cap_repository_office/?launch=if_repository_home");
+      await expect(page).toHaveURL(target);
+      expect(reads).toEqual(["GET"]);
     });
 
     test("a refused launch stays in-page with retry and Home actions", async ({ page }) => {
@@ -238,6 +309,8 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         new URL(response.url()).pathname === `/api/v1/capsules/${CAPSULE_ID}/app`);
       gate.resolve();
       await appResponse;
+      await expect(page.getByTestId("app-launch-unavailable")).toBeVisible();
+      await expect(page.getByRole("link", { name: "Back to Home", exact: true })).toBeVisible();
       await expect(page).toHaveURL(`/apps/${CAPSULE_ID}?launch=if_other`);
       expect(page.url()).not.toBe(target);
     });
@@ -500,7 +573,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       }
     });
 
-    test("previous versions load on demand and the saved rollback repeats its exact target", async ({ page }) => {
+    test("previous versions load on demand, stay loaded when reopened and keep the rollback target", async ({ page }) => {
       await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
       const contextPath = `/api/v1/capsules/${CAPSULE_ID}`;
       const oldRef = "v1.2.3";
@@ -577,10 +650,17 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(section.getByTestId("app-current-version")).toContainText(currentRef);
       await expect(section.getByText("Applied", { exact: true })).toBeVisible();
       expect([stateReads, historyReads, sourcePages.length]).toEqual([0, 0, 0]);
-      await section.locator("summary").filter({ hasText: "Go back to a previous version" }).click();
+      const previousVersions = section.locator("summary").filter({ hasText: "Go back to a previous version" });
+      await previousVersions.click();
       const earlier = section.getByTestId("app-previous-versions");
       await expect(earlier).toContainText(oldRef);
       await expect(earlier.getByRole("listitem")).toHaveCount(1);
+      expect([stateReads, historyReads, sourcePages]).toEqual([1, 1, [null]]);
+      await previousVersions.click();
+      await expect(earlier).toBeHidden();
+      await previousVersions.click();
+      await expect(earlier).toBeVisible();
+      await expect(earlier).toContainText(oldRef);
       expect([stateReads, historyReads, sourcePages]).toEqual([1, 1, [null]]);
       await earlier.getByRole("button", { name: "Go back to this version", exact: true }).click();
       const verifyReview = async () => {
@@ -599,7 +679,70 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       expect(writes).toEqual([`POST ${rollbackPath}`]);
     });
 
-    for (const via of ["Run link", "browser Back", "browser Back after a refusal", "browser Back after the first page changes"] as const) {
+    test("opening history on touch ignores a retargeted hover but keeps intentional mouse and keyboard access", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 390, height: 844 });
+      const run = lifecycleRun("run_history_hover", "apply", "succeeded", "2026-11-23T00:00:00Z");
+      const runPath = `/api/v1/runs/${run.id}`;
+      const errors = pageErrors(page);
+      const writes: string[] = [];
+      const modules: string[] = [];
+      let detailReads = 0;
+      page.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (/\/assets\/(?:RunView|AppPhoneSection)-[^/]+\.js$/.test(path)) modules.push(path);
+      });
+      await page.route("**/api/v1/**", async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (request.method() !== "GET") writes.push(request.method());
+        if (url.pathname === `/api/v1/capsules/${CAPSULE_ID}/runs` && url.searchParams.has("limit")) {
+          return route.fulfill({ json: { runs: [run] } });
+        }
+        if (url.pathname === runPath) {
+          detailReads++;
+          return route.fulfill({ json: { run } });
+        }
+        if (url.pathname === `${runPath}/logs`) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+        return route.fallback();
+      });
+      await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
+      await ensureAppOverviewRowVisible(page, "history");
+      await appOverviewRow(page, "history").evaluate((row: HTMLElement) => {
+        const end = new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", clientX: 160, clientY: 439 });
+        Object.defineProperty(end, "timeStamp", { value: 1000 });
+        row.dispatchEvent(end);
+        row.click();
+      });
+      const link = page.getByTestId("app-history").locator("[data-app-history-run]");
+      await expect(link).toHaveAttribute("href", `/runs/${run.id}?from=app-history`);
+      // WebKit sends a compatibility mousemove to the element under the
+      // released finger after the history list replaces the overview.
+      const move = (x: number) => link.evaluate((target, x) => {
+        const event = new MouseEvent("mousemove", { cancelable: true, bubbles: true, clientX: x, clientY: 439 });
+        Object.defineProperty(event, "timeStamp", { value: 1110 });
+        return target.dispatchEvent(event);
+      }, x);
+      expect(await move(160)).toBe(false);
+      expect(modules).toEqual([]);
+      expect(await move(176)).toBe(true);
+      await expect.poll(() => modules.some((path) => path.includes("/RunView-"))).toBe(true);
+      expect(detailReads).toBe(0);
+      expect(modules.some((path) => path.includes("/AppPhoneSection-"))).toBe(false);
+      await link.press("Enter");
+      await expect(page.getByRole("link", { name: "Back to app history", exact: true })).toBeVisible();
+      expect(detailReads).toBe(1);
+      expect(writes).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    for (const via of [
+      "Run link",
+      "browser Back",
+      "browser Back after a refusal",
+      "browser Back after the first page changes",
+      "browser Back after viewport height shrink",
+    ] as const) {
       test(`app Run history returns from ${via} with only the authorized rows`, async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
         await page.setViewportSize({ width: 390, height: 844 });
@@ -612,6 +755,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         const writes: string[] = [];
         const denied = via === "browser Back after a refusal";
         const changed = via === "browser Back after the first page changes";
+        const squeezed = via === "browser Back after viewport height shrink";
         const holdVersionNames = via === "Run link";
         const newRun = lifecycleRun("run_history_new", "apply", "succeeded", "2026-11-24T00:00:00Z");
         let refuseFirst = false;
@@ -649,11 +793,23 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await expect(rows).toHaveCount(recent.length + 1);
         await oldLink.scrollIntoViewIfNeeded();
         const oldPosition = await oldLink.evaluate((link) => link.getBoundingClientRect().top);
-        await oldLink.click();
+        if (via === "Run link") {
+          const links = section.locator("[data-app-history-run]");
+          const first = links.first();
+          // These operations share one relative day and differ by just one second.
+          await expect(first.locator(".ap-history-time")).toContainText(/\d{1,2}:\d{2}:\d{2}/u);
+          expect(await first.locator(".ap-history-time").innerText())
+            .not.toBe(await links.nth(1).locator(".ap-history-time").innerText());
+          // Clicking the event itself (not the small detail label) opens the Run.
+          await oldLink.locator("strong").click();
+        } else {
+          await oldLink.click();
+        }
         const backLink = page.getByRole("link", { name: "Back to app history", exact: true });
         await expect(backLink).toBeVisible();
         refuseFirst = denied;
         returning = true;
+        if (squeezed) await page.setViewportSize({ width: 390, height: 320 });
         if (via === "Run link") await backLink.click();
         else await page.goBack();
         await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#history$`, "u"));
@@ -668,6 +824,17 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           await expect(rows).toHaveCount(recent.length);
           await expect(section.locator(`a[href="/runs/${newRun.id}?from=app-history"]`)).toBeVisible();
           await expect(oldLink).toHaveCount(0);
+        } else if (squeezed) {
+          await expect(rows).toHaveCount(recent.length + 1);
+          await expect(oldLink).toBeFocused();
+          const withinFixedChrome = await oldLink.evaluate((link) => {
+            const rect = link.getBoundingClientRect();
+            const headerBottom = document.querySelector("[data-list-toolbar]")!.getBoundingClientRect().bottom;
+            const mobileTabsTop = document.querySelector(".mobile-tabs")?.getBoundingClientRect().top ??
+              innerHeight;
+            return rect.top >= headerBottom && rect.bottom <= mobileTabsTop;
+          });
+          expect(withinFixedChrome).toBe(true);
         } else {
           await expect(rows).toHaveCount(recent.length + 1);
           await expect(oldLink).toBeFocused();
@@ -681,6 +848,18 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
             }] } });
             await expect(oldLink.locator("xpath=..")).toHaveAttribute("data-history-kind", "install");
             await expect(oldLink).toBeFocused();
+          }
+          if (via === "Run link") {
+            await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
+            const backToOverview = page.getByTestId("app-section-back");
+            await expect(backToOverview).toBeVisible();
+            const available = await backToOverview.evaluate((link) => {
+              const rect = link.getBoundingClientRect();
+              const headerBottom = document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0;
+              const mobileTabsTop = document.querySelector(".mobile-tabs")?.getBoundingClientRect().top ?? innerHeight;
+              return rect.top >= headerBottom && rect.bottom <= mobileTabsTop;
+            });
+            expect(available).toBe(true);
           }
         }
         expect(cursors).toEqual([null, "older-cursor-1", null, ...(denied ? [null] : [])]);
@@ -1556,6 +1735,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const configurationBodies: unknown[] = [];
       const capsuleId = "cap_beta_office";
       const configId = `cfg_${capsuleId}`;
+      let mismatchedAppWorkspace = false;
       page.on("request", (request) => {
         const url = new URL(request.url());
         if (url.pathname === "/api/v1/connections") requests.push(`${request.method()} ${url.pathname}${url.search}`);
@@ -1586,6 +1766,9 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         }
         if (path === `/api/v1/capsules/${capsuleId}/app`) {
           return route.fulfill({ json: { app: appView(capsuleId, "Beta Office", {
+            // This legacy response omits viewerRole; its Workspace must match
+            // the Capsule before the app-list role can authorize label reads.
+            workspaceId: mismatchedAppWorkspace ? "ws_alpha" : "ws_beta",
             version: { updateAvailable: false, stale: false, autoUpdate: false },
             uninstall: { mode: "scheduled", graceDays: 7, impact: { usedBy: [] } },
           }) } });
@@ -1647,6 +1830,16 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         interfaceBlueprints: [],
         expected: { authorityGuard: AUTHORITY_GUARD },
       });
+
+      // A stale or cross-Workspace app projection cannot borrow the member
+      // role from the app list to expose owner connection labels or writes.
+      mismatchedAppWorkspace = true;
+      await page.goto(`/apps/${capsuleId}`, { waitUntil: "domcontentloaded" });
+      await openAppPane(page, "connections");
+      await expect(settings.getByText(/Only the owner’s connections can be used/u).first()).toBeVisible();
+      await expect(settings.getByTestId("app-connection-row").locator("select")).toHaveCount(0);
+      expect(requests).toEqual([`GET /api/v1/connections?capsuleId=${capsuleId}&projection=labels`]);
+      expect(configurationBodies).toHaveLength(1);
     });
 
     test("target user inputs recover a failed update and stop at explicit Plan review", async ({ page }) => {
@@ -2058,6 +2251,175 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         await openAppPane(page, "settings");
         await expect(form).toBeVisible();
         expect(settingsReads).toBe(1);
+        expect(errors).toEqual([]);
+      } finally {
+        release();
+      }
+    });
+
+    for (const pane of ["history", "settings"] as const) {
+      test(`an offline first visit to ${pane} keeps the app and resumes in place`, async ({ page, context }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        await page.setViewportSize({ width: 375, height: 760 });
+        const errors = pageErrors(page);
+        const writes: string[] = [];
+        const panelRequests: string[] = [];
+        const module = pane === "history" ? "/assets/AppHistorySection-" : "/assets/AppSettingsSection-";
+        const data = pane === "history" ? `/api/v1/capsules/${CAPSULE_ID}/runs` : `/api/v1/capsule-configs/${INSTALL_CONFIG_ID}`;
+        page.on("request", (request) => {
+          const path = new URL(request.url()).pathname;
+          if (request.method() !== "GET" && path.startsWith("/api/")) writes.push(path);
+          if (path.startsWith(module) && path.endsWith(".js") || path === data) panelRequests.push(path);
+        });
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        await ensureAppOverviewRowVisible(page, pane);
+        const documentStart = await page.evaluate(() => performance.timeOrigin);
+        const interrupted = page.getByTestId("app-pane-interrupted");
+        const retry = interrupted.getByRole("button", { name: "Try again" });
+        try {
+          await context.setOffline(true);
+          await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+          await openAppPane(page, pane);
+          await expect(interrupted).toBeVisible();
+          await expect(page.getByTestId("app-section-back")).toBeVisible();
+          await expect(retry).toBeDisabled();
+          expect(panelRequests).toEqual([]);
+          await showAppOverview(page);
+          await expect(appOverviewRow(page, pane)).toBeFocused();
+          await openAppPane(page, pane);
+          await expect(retry).toBeDisabled();
+          expect(panelRequests).toEqual([]);
+        } finally {
+          await context.setOffline(false);
+        }
+        // A suspended tab may miss the online event until its first interaction.
+        await page.keyboard.press("Tab");
+        await expect(retry).toBeEnabled();
+        await retry.click();
+        await expect(interrupted).toHaveCount(0);
+        await expect(page.locator(pane === "history" ? '[data-testid="app-history"]' : ".ap-settings-form")).toBeVisible();
+        await expect(page.locator(`#${pane}-title`)).toBeFocused();
+        expect(panelRequests.filter((path) => path === data)).toHaveLength(1);
+        expect(panelRequests.filter((path) => path.startsWith(module))).toHaveLength(1);
+        expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+        expect(writes).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+    }
+
+    for (const pane of ["settings", "connections"] as const) {
+      test(`an interrupted history download preserves unsaved ${pane} until an explicit reload`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const errors = pageErrors(page);
+        const writes: string[] = [];
+        let fail = true;
+        await page.route("**/assets/AppHistorySection-*.js", (route) => fail
+          ? route.fulfill({ status: 503, contentType: "application/javascript", body: "" })
+          : route.continue());
+        await page.route("**/api/v1/**", (route) => {
+          const request = route.request();
+          const path = new URL(request.url()).pathname;
+          if (request.method() !== "GET") writes.push(path);
+          if (path === `/api/v1/capsule-configs/${INSTALL_CONFIG_ID}`) {
+            return route.fulfill({ json: { installConfig: {
+              id: INSTALL_CONFIG_ID, workspaceId: "ws_alpha", name: "Repository Office", policy: {},
+              variableMapping: { region: "initial" }, variablePresentation: [{ name: "region", type: "string", required: true }],
+              outputAllowlist: {}, interfaceBlueprints: [],
+            } } });
+          }
+          if (path === `/api/v1/capsules/${CAPSULE_ID}/provider-bindings`) {
+            return route.fulfill({ json: { providerBindingSet: {
+              id: "pbs_history_recovery", workspaceId: "ws_alpha", capsuleId: CAPSULE_ID, environment: "production",
+              bindings: [{ provider: CLOUDFLARE, moduleLocalName: "cloudflare", connectionId: "pc_cloudflare_direct" }],
+              createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
+            } } });
+          }
+          if (path === "/api/v1/connections") return route.fulfill({ json: { connections: PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS } });
+          if (path === "/api/v1/credential-recipes") return route.fulfill({ json: { recipes: REFERENCE_CREDENTIAL_RECIPES } });
+          return route.fallback();
+        });
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        const documentStart = await page.evaluate(() => performance.timeOrigin);
+        await openAppPane(page, pane);
+        const settings = page.getByTestId("app-settings");
+        if (pane === "connections") await settings.getByRole("button", { name: "Connect another account", exact: true }).click();
+        const draft = pane === "connections" ? settings.locator("#connection-display-name") : settings.getByRole("textbox", { name: /^region/iu });
+        await draft.fill("private edit");
+        await showAppOverview(page);
+        await openAppPane(page, "history");
+        const panel = page.getByTestId("app-pane-interrupted");
+        const reload = panel.getByRole("button", { name: "Reload", exact: true });
+        await expect(reload).toBeVisible();
+        await expect(panel.getByRole("button", { name: "Try again" })).toHaveCount(0);
+        await reload.click();
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toContainText("Discard your changes?");
+        await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+        await showAppOverview(page);
+        await openAppPane(page, pane);
+        await expect(draft).toHaveValue("private edit");
+        expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+        await showAppOverview(page);
+        await openAppPane(page, "history");
+        await reload.click();
+        await expect(dialog).toBeVisible();
+        fail = false;
+        await dialog.getByRole("button", { name: "Reload", exact: true }).click();
+        await expect(page.getByTestId("app-history")).toBeVisible();
+        await expect(panel).toHaveCount(0);
+        expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(documentStart);
+        expect(writes).toEqual([]);
+        expect(errors).toEqual([]);
+      });
+    }
+
+    test("a deferred pane cannot leave loading or steal focus after another pane opens", async ({ page }) => {
+      const errors = pageErrors(page);
+      const deferredChunks: string[] = [];
+      let historyReads = 0;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      page.on("request", (request) => {
+        const name = new URL(request.url()).pathname.match(
+          /\/assets\/(AppVersionSection|AppLinkedSection|AppCreatedSection|AppHistorySection|AppSharingSection|AppPhoneSection)-[^/]+\.js$/u,
+        )?.[1];
+        if (name) deferredChunks.push(name);
+      });
+      await page.route("**/assets/AppHistorySection-*.js", async (route) => {
+        historyReads += 1;
+        await held;
+        await route.continue();
+      });
+      try {
+        await page.goto(`/apps/${CAPSULE_ID}`);
+        await expect(page.getByTestId("app-management")).toBeVisible();
+        expect(deferredChunks).toEqual([]);
+
+        await openAppPane(page, "history");
+        await expect.poll(() => historyReads).toBe(1);
+        const loading = page.locator('[data-app-loading="history"]');
+        await expect(loading).toBeVisible();
+
+        await showAppOverview(page);
+        await expect(loading).toBeHidden();
+        await expect(appOverviewRow(page, "history")).toBeFocused();
+        await openAppPane(page, "settings");
+        const settingsHeading = page.locator("#settings-title");
+        await expect(settingsHeading).toBeFocused();
+        await expect(loading).toBeHidden();
+
+        const historyResponse = page.waitForResponse((response) =>
+          /\/assets\/AppHistorySection-[^/]+\.js$/u.test(new URL(response.url()).pathname));
+        release();
+        await historyResponse;
+        await expect(loading).toHaveCount(0);
+        await expect(settingsHeading).toBeFocused();
+
+        await showAppOverview(page);
+        await expect(appOverviewRow(page, "settings")).toBeFocused();
+        await openAppPane(page, "history");
+        await expect(page.locator("#history-title")).toBeFocused();
+        expect(historyReads).toBe(1);
         expect(errors).toEqual([]);
       } finally {
         release();
@@ -2483,7 +2845,118 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await openAppPane(page, "settings");
       const region = settings.getByRole("textbox", { name: /^Region/u });
       await expect(region).toHaveValue("server-latest");
-      await region.fill("edited");
+      const mutationsBeforeComposition = [...seenMutations];
+      const beginComposition = (intermediate: string) => region.evaluate((element, value) => {
+        const input = element as HTMLInputElement;
+        input.focus();
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        input.value = value;
+        input.dispatchEvent(new InputEvent("input", {
+          bubbles: true, inputType: "insertCompositionText", data: value, isComposing: true,
+        }));
+        const enter = new KeyboardEvent("keydown", {
+          key: "Enter", bubbles: true, cancelable: true, isComposing: true, keyCode: 229, which: 229,
+        });
+        input.dispatchEvent(enter);
+        // Synthetic keydowns do not run browser default actions; model the
+        // implicit form submit that an uncancelled Enter would trigger.
+        if (!enter.defaultPrevented) input.form?.requestSubmit();
+        return enter.defaultPrevented;
+      }, intermediate);
+      const finishComposition = (value: string, duplicateInput: boolean) => region.evaluate((element, result) => {
+        const input = element as HTMLInputElement;
+        input.value = result.value;
+        input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: result.value }));
+        if (result.duplicateInput) {
+          input.dispatchEvent(new InputEvent("input", {
+            bubbles: true, inputType: "insertText", data: result.value, isComposing: false,
+          }));
+        }
+      }, { value, duplicateInput });
+
+      // Cancelling an unchanged composition leaves a clean stored value clean,
+      // even when the browser sends a duplicate input after compositionend.
+      expect(await beginComposition("cancelled-candidate")).toBe(true);
+      await expect(region).toHaveValue("cancelled-candidate");
+      await expect(reviewSettings).toHaveCount(0);
+      await region.evaluate((element) => (element as HTMLInputElement).form?.requestSubmit());
+      await finishComposition("server-latest", true);
+      await expect(region).toHaveValue("server-latest");
+      await expect(reviewSettings).toHaveCount(0);
+      expect(configurationPlanBodies).toEqual([]);
+      expect(seenMutations).toEqual(mutationsBeforeComposition);
+
+      // Leaving a pane discards only the unfinished composition. Returning
+      // restores the stored value and a later ordinary edit can still be reviewed.
+      expect(await beginComposition("leave-candidate")).toBe(true);
+      await expect(region).toHaveValue("leave-candidate");
+      await expect(reviewSettings).toHaveCount(0);
+      await showAppOverview(page);
+      await openAppPane(page, "connections");
+      await showAppOverview(page);
+      await openAppPane(page, "settings");
+      await expect(region).toHaveValue("server-latest");
+      await expect(reviewSettings).toHaveCount(0);
+      await region.fill("leave-check");
+      await expect(reviewSettings).toBeEnabled();
+      await settings.getByRole("button", { name: "Reset Region", exact: true }).click();
+      await settings.getByRole("button", { name: "Undo reset of Region", exact: true }).click();
+      await expect(region).toHaveValue("server-latest");
+      await expect(reviewSettings).toHaveCount(0);
+      expect(configurationPlanBodies).toEqual([]);
+      expect(seenMutations).toEqual(mutationsBeforeComposition);
+
+      // The same cancelled edit does not undo a pending reset.
+      await settings.getByRole("button", { name: "Reset Region", exact: true }).click();
+      await expect(region).toHaveValue("");
+      const undoRegionReset = settings.getByRole("button", { name: "Undo reset of Region", exact: true });
+      await expect(undoRegionReset).toBeVisible();
+      expect(await beginComposition("reset-candidate")).toBe(true);
+      await expect(reviewSettings).toBeDisabled();
+      await region.evaluate((element) => (element as HTMLInputElement).form?.requestSubmit());
+      await finishComposition("", false);
+      await expect(region).toHaveValue("");
+      await expect(undoRegionReset).toBeVisible();
+      await expect(reviewSettings).toBeEnabled();
+      expect(configurationPlanBodies).toEqual([]);
+      expect(seenMutations).toEqual(mutationsBeforeComposition);
+      await undoRegionReset.click();
+      await expect(region).toHaveValue("server-latest");
+      await expect(reviewSettings).toHaveCount(0);
+
+      // A changed composition is retained even when the final input event is
+      // omitted; the duplicate final input is a no-op.
+      expect(await beginComposition("ed-intermediate")).toBe(true);
+      await expect(region).toHaveValue("ed-intermediate");
+      await expect(reviewSettings).toHaveCount(0);
+      await region.evaluate((element) => (element as HTMLInputElement).form?.requestSubmit());
+      expect(configurationPlanBodies).toEqual([]);
+      expect(seenMutations).toEqual(mutationsBeforeComposition);
+      await finishComposition("edited", true);
+      const safariImeEnter = await region.evaluate((element) => {
+        const input = element as HTMLInputElement;
+        const safariEnter = new KeyboardEvent("keydown", {
+          key: "Enter", bubbles: true, cancelable: true, isComposing: false, keyCode: 229, which: 229,
+        });
+        input.dispatchEvent(safariEnter);
+        if (!safariEnter.defaultPrevented) input.form?.requestSubmit();
+        return safariEnter.defaultPrevented;
+      });
+      await expect(region).toBeFocused();
+      await expect(region).toHaveValue("edited");
+      await expect(reviewSettings).toBeEnabled();
+      expect(safariImeEnter).toBe(true);
+      expect(configurationPlanBodies).toEqual([]);
+      expect(seenMutations).toEqual(mutationsBeforeComposition);
+
+      // Cancelling another composition keeps an already dirty draft dirty.
+      expect(await beginComposition("edited-candidate")).toBe(true);
+      await expect(reviewSettings).toBeDisabled();
+      await finishComposition("edited", false);
+      await expect(region).toHaveValue("edited");
+      await expect(reviewSettings).toBeEnabled();
+      expect(configurationPlanBodies).toEqual([]);
+      expect(seenMutations).toEqual(mutationsBeforeComposition);
 
       // Same-app pane navigation, including browser history, keeps the draft.
       await showAppOverview(page);
@@ -3881,6 +4354,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         : firstRemovalRefusal || unusedUnavailable || unusedOnlyUnavailable || noReplacement ? "uninstall_immediate"
           : reviewDifferentConnection || staleUninstallReview || openReviewFailure ? "uninstall_stale_review" : "uninstall_scheduled";
       let connectionRemoved = noReplacement;
+      let cancelledUninstallReservation = false;
       let replacementAvailable = reverifyReplacement || (!noReplacement && !restoreOriginal);
       let replacementVerified = !noReplacement;
       let incompleteReplacementTested = false;
@@ -3929,11 +4403,14 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       const capsule = () => ({
         id: ID, workspaceId: "ws_alpha", name: NAME, slug: "state-echo", sourceId: "src_states_e", installConfigId: "cfg_states_e",
         environment: "production",
-        ...(scene === "installing" || scene === "install_stalled" || scene === "awaiting_input" || scene === "awaiting_your_input" || scene === "uninstalled" ? { currentStateGeneration: 0 } : { currentStateVersionId: "sv_states_e", currentStateGeneration: 1 }),
+        ...(scene === "installing" || scene === "install_stalled" || scene === "awaiting_input" || scene === "awaiting_your_input" || scene === "uninstalled" ? { currentStateVersionId: undefined, currentStateGeneration: 0 } : { currentStateVersionId: stateVersion.id, currentStateGeneration: 1 }),
         status: scene === "uninstall_scheduled" ? "uninstalled" : scene === "uninstalled" ? "destroyed" : scene === "installing" || scene === "install_stalled" || scene === "awaiting_input" || scene === "awaiting_your_input" ? "pending" : "active",
         ...(scene === "uninstall_scheduled" ? { uninstall: {
           id: uninstallReservationId, revision: 1, phase: "scheduled", requestedAt: now,
           scheduledDestroyAt: deleteAfter, previousStatus: "active",
+        } } : cancelledUninstallReservation && scene === "incomplete" ? { uninstall: {
+          id: uninstallReservationId, revision: 2, phase: "cancelled", requestedAt: now,
+          scheduledDestroyAt: deleteAfter, previousStatus: "active", cancelledAt: "2026-10-20T01:00:00.000Z",
         } } : {}),
         createdAt: now, updatedAt: now,
       });
@@ -4382,6 +4859,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
           } });
         }
         if (path === `${base}/cancel-uninstall-reservation` && request.method() === "POST") {
+          cancelledUninstallReservation = true;
           scene = "incomplete";
           return route.fulfill({ json: { capsule: capsule() } });
         }
@@ -5468,6 +5946,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await page.reload({ waitUntil: "domcontentloaded" });
       await header.getByRole("button", { name: "Cancel uninstall", exact: true }).click();
       await expect(app).toHaveAttribute("data-app-state", "installed");
+      cancelledUninstallReservation = false;
 
       // An immediate-mode app with a revoked binding can still start a reviewed
       // recovery plan; it does not skip directly to destructive uninstall.
@@ -6005,7 +6484,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       let reads = 0;
       const details: string[] = [];
       page.on("request", (request) => { if (/\/capsules\/[^/]+\/app$/u.test(new URL(request.url()).pathname)) details.push(request.url()); });
-      await page.route("**/api/v1/apps", (route) => route.fulfill({ json: { apps: [{
+      await page.route((url) => url.pathname === "/api/v1/apps", (route) => route.fulfill({ json: { apps: [{
         capsuleId: "cap_partial_collection", name: "Fixture", role: "owner", state: "installed", primaryAction: "open",
         screens: ++reads === 1 ? [] : [{ interfaceId: "if_fixture", name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }],
         ...(reads === 1 ? { incomplete: ["screens"] } : {}),
@@ -6025,7 +6504,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
         capsuleId: `cap_long_${i}`, name: i === 0 ? "Yurucommu" : `共有されたアプリのとても長い名前を持つテスト ${i}`, role: "member", ownerDisplayName: "とても長い名前の共有元チームの担当者",
         state: "needs_attention", primaryAction: "retry", screens: [{ interfaceId: `if_long_${i}`, name: "app.launcher", url: PORTABLE_EXPECTATIONS.appUrl }],
       }));
-      await page.route("**/api/v1/apps", (route) => route.fulfill({ json: { apps } }));
+      await page.route((url) => url.pathname === "/api/v1/apps", (route) => route.fulfill({ json: { apps } }));
       await page.goto("/", { waitUntil: "domcontentloaded" });
       for (const size of [{ width: 1440, height: 900 }, { width: 375, height: 812 }, { width: 320, height: 720 }]) {
         await page.setViewportSize(size);
@@ -6083,7 +6562,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       let inventoryReads = 0;
       let appReads = 0;
       const id = "cap_library_partial";
-      await page.route("**/api/v1/apps", (route) => {
+      await page.route((url) => url.pathname === "/api/v1/apps", (route) => {
         inventoryReads++;
         return route.fulfill({ json: { apps: [
           { capsuleId: id, name: "Fixture app", role: "owner", state: "installed", primaryAction: "open" },
@@ -6111,6 +6590,10 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
     });
 
     test("Home keeps app icons, searches without app detail reads and manages from the app overview", async ({ page, baseURL }) => {
+      // Pin only Date, leaving real input, debounce and animation timers running.
+      // The first clear must fall inside the browse cache even on a busy host.
+      const firstRead = Date.now();
+      await page.clock.setFixedTime(firstRead);
       await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
       const errors = pageErrors(page);
       const reads: string[] = [];
@@ -6176,11 +6659,23 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await search.fill("見つからない名前");
       await expect(tiles).toHaveCount(0);
       await expect(page.getByRole("status")).toContainText("該当するアプリがありません");
+      await page.clock.setFixedTime(firstRead + 9_999);
       await page.getByRole("button", { name: "検索をクリア" }).click();
       await expect(search).toBeFocused();
       await expect(tiles).toHaveCount(2);
-      // Clearing search restores the cached browse page without an extra read.
-      expect(appSearches).toEqual(["", "repository", "hanako", "見つからない名前"]);
+      const fresh = ["", "repository", "hanako", "見つからない名前"];
+      expect(appSearches).toEqual(fresh);
+
+      // Once the original ten-second window expires, clearing must recheck
+      // the collection exactly once. Typed searches do not extend its life.
+      await search.fill("repository");
+      await expect.poll(() => appSearches).toEqual([...fresh, "repository"]);
+      await expect(tiles).toHaveCount(1);
+      await page.clock.setFixedTime(firstRead + 10_001);
+      await page.getByRole("button", { name: "検索をクリア" }).click();
+      await expect.poll(() => appSearches).toEqual([...fresh, "repository", ""]);
+      await expect(search).toBeFocused();
+      await expect(tiles).toHaveCount(2);
       expect(reads.filter((request) => /\/capsules\/[^/]+\/app$/u.test(new URL(request).pathname))).toEqual([]);
       await search.blur();
       for (const width of [320, 375, 390, 414, 768, 1440]) {
@@ -6888,6 +7383,199 @@ function registerPhoneOpenCases() {
       empty = true;
       await page.goto("/", { waitUntil: "domcontentloaded" });
       await expect(page.getByTestId("home-apps")).toContainText("Pick an app from the Store to get started on your own cloud in minutes.");
+      expect(errors).toEqual([]);
+    });
+
+    test("app Run history restores with detail viewerRole and refuses when viewerRole is null", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 390, height: 844 });
+      const errors = pageErrors(page);
+      const listReads: string[] = [];
+      let viewerRole: "owner" | "member" | null = "owner";
+      const runsPath = `/api/v1/capsules/${CAPSULE_ID}/runs`;
+      const recent = Array.from({ length: 14 }, (_, index) => lifecycleRun(`run_vr_recent_${index}`, "apply", "succeeded",
+        new Date(Date.UTC(2026, 10, 23, 0, 0, 20 - index)).toISOString()));
+      const older = lifecycleRun("run_vr_return_older", "apply", "succeeded", "2026-11-22T00:00:00Z");
+      const olderRunPath = `/api/v1/runs/${older.id}`;
+      const cursors: (string | null)[] = [];
+      await page.route("**/api/v1/**", (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === `/api/v1/capsules/${CAPSULE_ID}/app`) {
+          return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, { viewerRole }) } });
+        }
+        if (url.pathname === "/api/v1/apps") {
+          listReads.push(url.search);
+          return route.fulfill(url.search === "?projection=home&limit=1"
+            ? { json: { projection: "home", apps: [], nextCursor: "unrelated-apps" } }
+            : { status: 503, json: { error: { code: "service_unavailable" } } });
+        }
+        if (url.pathname === olderRunPath) return route.fulfill({ json: { run: older } });
+        if (url.pathname === `${olderRunPath}/logs`) return route.fulfill({ json: { diagnostics: [], auditEvents: [] } });
+        if (url.pathname === `/api/v1/capsules/${CAPSULE_ID}/state-versions`) {
+          return route.fulfill({ json: { stateVersions: [] } });
+        }
+        if (url.pathname === runsPath && url.searchParams.has("limit")) {
+          const cursor = url.searchParams.get("cursor");
+          cursors.push(cursor);
+          if (cursor === null) return route.fulfill({ json: { runs: recent, nextCursor: "older-cursor-1" } });
+          return route.fulfill({ json: { runs: [older] } });
+        }
+        return route.fallback();
+      });
+
+      await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
+      await openAppPane(page, "history");
+      const section = page.getByTestId("app-history");
+      const rows = section.getByTestId("app-history-list").getByRole("listitem");
+      await expect(rows).toHaveCount(recent.length);
+      await section.getByRole("button", { name: "Show more", exact: true }).click();
+      const oldLink = section.locator(`a[href="/runs/${older.id}?from=app-history"]`);
+      await expect(rows).toHaveCount(recent.length + 1);
+      await oldLink.scrollIntoViewIfNeeded();
+      const oldPosition = await oldLink.evaluate((link) => link.getBoundingClientRect().top);
+      await oldLink.click();
+
+      const backLink = page.getByRole("link", { name: "Back to app history", exact: true });
+      await expect(backLink).toBeVisible();
+      await backLink.click();
+      await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#history$`, "u"));
+      await expect(rows).toHaveCount(recent.length + 1);
+      await expect(oldLink).toBeFocused();
+      await expect.poll(() => oldLink.evaluate((link, before) => Math.abs(link.getBoundingClientRect().top - before), oldPosition))
+        .toBeLessThanOrEqual(2);
+
+      // When viewerRole becomes null on return, restoration is refused.
+      await oldLink.click();
+      await expect(backLink).toBeVisible();
+      viewerRole = null;
+      await backLink.click();
+      await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#history$`, "u"));
+      await expect(rows).toHaveCount(recent.length);
+      await expect(oldLink).toHaveCount(0);
+
+      expect(cursors).toEqual([null, "older-cursor-1", null, null]);
+      expect(listReads.every((search) => search === "?projection=home&limit=1")).toBe(true);
+      expect(errors).toEqual([]);
+    });
+
+    test("hidden version review surfaces inline jump-back strip without duplicate run reads or pane-switch connection storms", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const errors = pageErrors(page);
+      let connectionReads = 0;
+      let planRunReads = 0;
+      const updatePlan = {
+        ...lifecycleRun(UPDATE_PLAN, "plan", "succeeded", "2026-10-20T00:00:00.000Z"),
+        policyStatus: "pass",
+        summary: { add: 0, change: 1, destroy: 0 },
+        planResources: [{ address: "cloudflare_workers_script.app", type: "cloudflare_workers_script", actions: ["update"] }],
+        policyReasons: [],
+      };
+      await page.route("**/api/v1/**", (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const path = url.pathname;
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/app`) {
+          return route.fulfill({ json: { app: appView(CAPSULE_ID, PORTABLE_EXPECTATIONS.appName, {
+            viewerRole: "owner",
+            version: {
+              current: { ref: "main", commit: PORTABLE_SOURCE_COMMIT },
+              latest: { ref: "main", commit: NEW_COMMIT },
+              updateAvailable: true,
+              stale: false,
+              autoUpdate: false,
+            },
+          }) } });
+        }
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/state-versions`) {
+          return route.fulfill({ json: { stateVersions: [] } });
+        }
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/current-resource-inventory`) {
+          return route.fulfill({ json: { inventory: {
+            kind: "takosumi.capsule-current-resource-inventory@v1",
+            capsuleId: CAPSULE_ID,
+            workspaceId: "ws_alpha",
+            environment: "production",
+            stateVersionId: "sv_1",
+            generation: 1,
+            applyRunId: "run_apply_1",
+            planRunId: "run_plan_1",
+            recordedAt: "2026-10-10T00:00:00.000Z",
+            availability: "recorded",
+            resources: [{ address: "cloudflare_workers_script.app", type: "cloudflare_workers_script", providerSource: CLOUDFLARE }],
+          } } });
+        }
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/usage-summary`) {
+          return route.fulfill({ json: { summary: { capsuleId: CAPSULE_ID, usdMicros: 0, eventCount: 0, ratedEventCount: 0, unratedEventCount: 0 } } });
+        }
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/provider-bindings`) {
+          return route.fulfill({ json: { providerBindingSet: {
+            id: "pbs_wave2",
+            workspaceId: "ws_alpha",
+            capsuleId: CAPSULE_ID,
+            environment: "production",
+            bindings: [{ provider: CLOUDFLARE, moduleLocalName: "cloudflare", connectionId: "pc_cloudflare_direct" }],
+            createdAt: "2026-10-01T00:00:00.000Z",
+            updatedAt: "2026-10-01T00:00:00.000Z",
+          } } });
+        }
+        if (path === "/api/v1/connections") {
+          connectionReads += 1;
+          return route.fulfill({ json: { connections: PORTABLE_CLOUDFLARE_PROVIDER_CONNECTIONS } });
+        }
+        if (path === `/api/v1/capsules/${CAPSULE_ID}/revision-plans` && request.method() === "POST") {
+          return route.fulfill({ status: 201, json: {
+            revisionPlan: { id: "grp_wave2_update", operation: "revision", phase: "review_ready", generation: 1, capsuleId: CAPSULE_ID, planRunId: UPDATE_PLAN },
+            nextAction: "review_run",
+            links: { self: "/api/v1/revision-plans/grp_wave2_update", run: `/api/v1/runs/${UPDATE_PLAN}` },
+          } });
+        }
+        if (path === `/api/v1/runs/${UPDATE_PLAN}`) {
+          planRunReads += 1;
+          return route.fulfill({ json: { run: updatePlan } });
+        }
+        if (path === `/api/v1/runs/${UPDATE_PLAN}/cost`) {
+          return route.fulfill({ json: { cost: { runId: UPDATE_PLAN, billingMode: "disabled", estimatedUsdMicros: 0, ratingStatus: "not_applicable", blocked: false, reasons: [] } } });
+        }
+        if (path === `/api/v1/runs/${UPDATE_PLAN}/stream`) {
+          return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+        }
+        return route.fallback();
+      });
+
+      await page.goto(`/apps/${CAPSULE_ID}`, { waitUntil: "domcontentloaded" });
+      await openAppPane(page, "created");
+      await expect(page.getByTestId("app-created")).toBeVisible();
+      await expect.poll(() => connectionReads).toBe(1);
+      await showAppOverview(page);
+      await openAppPane(page, "history");
+      await expect(page.getByTestId("app-history")).toBeVisible();
+      await showAppOverview(page);
+      await openAppPane(page, "created");
+      await expect(page.getByTestId("app-created")).toBeVisible();
+      expect(connectionReads).toBe(1);
+
+      await showAppOverview(page);
+      await openAppPane(page, "version");
+      await page.getByTestId("app-update").getByRole("button", { name: "Review changes", exact: true }).click();
+      await expect(page.getByTestId("app-review").getByRole("button", { name: "Allow and update", exact: true })).toBeEnabled();
+      expect(planRunReads).toBe(1);
+      await expect(page.getByTestId("app-hidden-review")).toHaveCount(0);
+
+      // Navigating away surfaces the calm status strip and marks the overview menu row.
+      await showAppOverview(page);
+      const hiddenStrip = page.getByTestId("app-hidden-review");
+      await expect(hiddenStrip).toBeVisible();
+      await expect(hiddenStrip).toContainText("A change review is open in Version");
+      await expect(appOverviewRow(page, "version")).toContainText("Review open");
+      await expect(page.getByTestId("app-overview-uninstall")).toBeDisabled();
+
+      // The strip stays visible on #danger and jumps directly back to the open review.
+      await openAppPane(page, "danger");
+      await expect(hiddenStrip).toBeVisible();
+      await hiddenStrip.getByRole("button", { name: "Return to review", exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`/apps/${CAPSULE_ID}#version$`, "u"));
+      await expect(hiddenStrip).toHaveCount(0);
+      await expect(page.getByTestId("app-review")).toBeVisible();
       expect(errors).toEqual([]);
     });
   });

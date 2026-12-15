@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { loadTakosumiRuntimeCapabilities, runtimeStoreUrl } from "../../../../dashboard/src/lib/runtime-capabilities.ts";
+import { initializeTakosumiRuntimeCapabilities, loadTakosumiRuntimeCapabilities, runtimeDiscoveryState, runtimeStoreUrl } from "../../../../dashboard/src/lib/runtime-capabilities.ts";
 import { getTcsServers } from "../../../../dashboard/src/lib/tcs-servers.ts";
 
 const capabilities = {
@@ -25,12 +25,34 @@ const capabilities = {
   extensions: [],
 } as const;
 
+test("dashboard reads valid projected capabilities in one request", async () => {
+  const requests: string[] = [];
+  const fetchImpl: typeof fetch = async (input) => {
+    requests.push(String(input));
+    return Response.json({ capabilities });
+  };
+
+  expect(await loadTakosumiRuntimeCapabilities(fetchImpl, "https://operator.example"))
+    .toEqual(capabilities);
+  expect(requests).toEqual(["https://operator.example/.well-known/takosumi?include=capabilities"]);
+});
+
+test("dashboard falls back to the canonical endpoint for an invalid projection", async () => {
+  const fetchImpl: typeof fetch = async (input) =>
+    new URL(String(input)).pathname === "/.well-known/takosumi"
+      ? Response.json({ capabilities: { identity: {} } })
+      : Response.json(capabilities);
+
+  expect(await loadTakosumiRuntimeCapabilities(fetchImpl, "https://operator.example"))
+    .toEqual(capabilities);
+});
+
 test("dashboard loads feature truth from same-origin Takosumi discovery", async () => {
   const requests: string[] = [];
   const fetchImpl: typeof fetch = async (input) => {
     const url = String(input);
     requests.push(url);
-    if (url.endsWith("/.well-known/takosumi")) {
+    if (url.endsWith("/.well-known/takosumi?include=capabilities")) {
       return Response.json({
         api_versions: ["takosumi.dev/v1alpha1"],
         features: {},
@@ -52,7 +74,7 @@ test("dashboard loads feature truth from same-origin Takosumi discovery", async 
 
   expect(loaded.operator.usage_showback).toBe(true);
   expect(requests).toEqual([
-    "https://operator.example/.well-known/takosumi",
+    "https://operator.example/.well-known/takosumi?include=capabilities",
     "https://operator.example/custom/capabilities",
   ]);
 });
@@ -78,7 +100,7 @@ test("dashboard rejects cross-origin capability endpoints", async () => {
 test("runtime discovery selects a store without rebuilding and clears stale endpoints", async () => {
   let endpoint: string | undefined = "https://store.operator.example/public/";
   const fetchImpl: typeof fetch = async (input) =>
-    String(input).endsWith("/.well-known/takosumi")
+    String(input).endsWith("/.well-known/takosumi?include=capabilities")
       ? Response.json({ endpoints: { extensions: { "takosumi.tcs-store.v1": endpoint } } })
       : Response.json(capabilities);
   try {
@@ -97,7 +119,7 @@ test("runtime discovery selects a store without rebuilding and clears stale endp
 
 test("dashboard rejects capability documents without provider-neutral resources", async () => {
   const fetchImpl: typeof fetch = async (input) => {
-    if (String(input).endsWith("/.well-known/takosumi")) {
+    if (String(input).endsWith("/.well-known/takosumi?include=capabilities")) {
       return Response.json({
         api_versions: ["takosumi.dev/v1alpha1"],
         features: {},
@@ -116,4 +138,24 @@ test("dashboard rejects capability documents without provider-neutral resources"
   await expect(
     loadTakosumiRuntimeCapabilities(fetchImpl, "https://operator.example"),
   ).rejects.toThrow("response is invalid");
+});
+
+test("runtime discovery shares startup and can retry a failed read", async () => {
+  const first = Promise.withResolvers<Response>();
+  let reads = 0;
+  const fetchImpl: typeof fetch = async (_input, request) => {
+    expect(request?.signal).toBeInstanceOf(AbortSignal);
+    return ++reads === 1 ? first.promise : Response.json({ capabilities });
+  };
+  const origin = "https://operator.example";
+  const inflight = initializeTakosumiRuntimeCapabilities(fetchImpl, origin);
+  expect(initializeTakosumiRuntimeCapabilities(fetchImpl, origin)).toBe(inflight);
+  expect(runtimeDiscoveryState()).toBe("loading");
+  first.resolve(Response.json({}, { status: 503 }));
+  expect(await inflight).toBeUndefined();
+  expect(runtimeDiscoveryState()).toBe("unavailable");
+
+  await expect(initializeTakosumiRuntimeCapabilities(fetchImpl, origin)).resolves.toEqual(capabilities);
+  expect(runtimeDiscoveryState()).toBe("ready");
+  expect(reads).toBe(2);
 });

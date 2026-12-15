@@ -72,12 +72,83 @@ describe("page errors stay inside the page", () => {
 
   test("the route boundary resets on navigation and recovers stale chunks", () => {
     const boundary = read("components/RouteErrorBoundary.tsx");
-    expect(boundary).toContain("() => location.pathname");
+    expect(boundary).toContain("() => `${location.pathname}${location.search}`");
     expect(boundary).toContain("props.reset()");
     expect(boundary).toContain("reloadForStaleAsset(props.error)");
-    expect(read("components/ErrorBoundary.tsx")).toContain(
-      "reloadForStaleAsset(err)",
+    const rootBoundary = read("components/ErrorBoundary.tsx");
+    expect(rootBoundary).toContain("reloadForStaleAsset(err)");
+    expect(rootBoundary).toContain("createOfflineState()");
+    expect(rootBoundary).toContain("props.err instanceof OfflineRouteError");
+    expect(rootBoundary).toContain("cancelDashboardRecovery(props.err)");
+    expect(rootBoundary).toContain('t(offline() ? "common.startupOffline" : "errorBoundary.body")');
+    expect(rootBoundary).toContain('t("errorBoundary.tryAgain")');
+    expect(rootBoundary).toContain("props.reset()");
+    expect(rootBoundary).toContain("disabled={offline() || checkingDashboardAsset(props.err)}");
+  });
+
+  test("DeferredSettings resets its error fallback when reopened across open cycles", async () => {
+    const deferred = read("components/DeferredSettings.tsx");
+    expect(deferred).toContain("() => Boolean(props.open)");
+    expect(deferred).toContain("if (open) retry();");
+    expect(deferred).toContain("{ defer: true }");
+
+    // Exercise the exact SolidJS ErrorBoundary + deferred open-cycle reset
+    // contract against Solid's browser reactive runtime: closing while errored
+    // does not retry in a loop, and reopening resets the boundary so a
+    // recovered child renders.
+    const solid = await import(
+      resolve(import.meta.dir, "../../../../dashboard/node_modules/solid-js/dist/solid.js")
     );
+    let attempts = 0;
+    let shouldFail = true;
+    const { view, setOpen, dispose } = solid.createRoot((cleanup: () => void) => {
+      const [open, setOpen] = solid.createSignal(true);
+      const view = solid.ErrorBoundary({
+        fallback: (_error: unknown, retry: () => void) => {
+          solid.createEffect(
+            solid.on(
+              () => Boolean(open()),
+              (isOpen: boolean) => {
+                if (isOpen) retry();
+              },
+              { defer: true },
+            ),
+          );
+          return "fallback";
+        },
+        get children() {
+          attempts++;
+          if (shouldFail) throw new Error("offline");
+          return "recovered";
+        },
+      }) as () => unknown;
+      return { view, setOpen, dispose: cleanup };
+    });
+
+    try {
+      expect(view()).toBe("fallback");
+      expect(attempts).toBe(1);
+
+      // Closing while errored stays idle (no background retry loop).
+      setOpen(false);
+      expect(view()).toBe("fallback");
+      expect(attempts).toBe(1);
+
+      // Reopening while still offline fails once without looping.
+      setOpen(true);
+      expect(view()).toBe("fallback");
+      expect(attempts).toBe(2);
+
+      // Closing and reopening after recovery resets the boundary and renders.
+      setOpen(false);
+      expect(attempts).toBe(2);
+      shouldFail = false;
+      setOpen(true);
+      expect(view()).toBe("recovered");
+      expect(attempts).toBe(3);
+    } finally {
+      dispose();
+    }
   });
 
   test("detail views read their primary resource without throwing", () => {
@@ -88,6 +159,8 @@ describe("page errors stay inside the page", () => {
       ["views/runs/RunView.tsx", "run"],
       ["views/runs/RunView.tsx", "capsule"],
       ["views/new/InstallExecution.tsx", "run"],
+      ["views/app/app-management-reads.ts", "context"],
+      ["views/app/app-management-reads.ts", "appView"],
       ["views/app/AppManagePage.tsx", "context"],
       ["views/app/AppManagePage.tsx", "appView"],
     ];

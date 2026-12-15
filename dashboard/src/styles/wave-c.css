@@ -206,6 +206,21 @@
   align-items: center;
   gap: var(--tg-s-2);
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.wc-notif-title a {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .wc-notif-title a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
 }
 .wc-notif-detail {
   margin: var(--tg-s-1) 0 0;

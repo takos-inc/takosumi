@@ -40,9 +40,10 @@ export function openModalDialog(options: ModalDialogOptions): () => void {
       : null;
   const overlay = options.overlay();
   const restoreInert = overlay ? inertBackground(overlay) : undefined;
-  queueMicrotask(() =>
-    (options.initialFocus?.() ?? options.surface())?.focus(),
-  );
+  let closed = false;
+  queueMicrotask(() => {
+    if (!closed) (options.initialFocus?.() ?? options.surface())?.focus();
+  });
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
@@ -62,14 +63,19 @@ export function openModalDialog(options: ModalDialogOptions): () => void {
       surface.querySelectorAll<HTMLElement>(FOCUSABLE),
     ).filter((el) => el.offsetParent !== null);
     const active = document.activeElement as HTMLElement | null;
-    if (focusables.length === 0) {
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!first || !last) {
       event.preventDefault();
       surface.focus();
       return;
     }
-    const first = focusables[0]!;
-    const last = focusables[focusables.length - 1]!;
-    if (event.shiftKey && (active === first || active === surface)) {
+    if (!active || !surface.contains(active) || !focusables.includes(active)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && active === first) {
       event.preventDefault();
       last.focus();
     } else if (!event.shiftKey && active === last) {
@@ -82,6 +88,8 @@ export function openModalDialog(options: ModalDialogOptions): () => void {
     document.addEventListener("keydown", onKeyDown);
   }
   return () => {
+    if (closed) return;
+    closed = true;
     if (typeof document !== "undefined") {
       document.removeEventListener("keydown", onKeyDown);
     }

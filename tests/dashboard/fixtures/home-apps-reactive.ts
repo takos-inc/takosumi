@@ -45,7 +45,11 @@ test("search scans empty server pages without claiming no match before completio
       expect(home.matches().map((row) => row.id)).toEqual(["archive"]);
       expect(home.searchComplete()).toBe(true);
       expect(home.searching()).toBe(false);
-      expect(calls).toEqual(["", "?q=%E8%B3%87%E6%96%99", "?cursor=last&q=%E8%B3%87%E6%96%99"]);
+      expect(calls).toEqual([
+        "?projection=home",
+        "?q=%E8%B3%87%E6%96%99&projection=home",
+        "?cursor=last&q=%E8%B3%87%E6%96%99&projection=home",
+      ]);
     } finally { dispose(); }
   });
 });
@@ -66,6 +70,94 @@ test("legacy servers ignoring q retain client filtering over every ordinary page
       expect(home.firstPage()?.appliedQuery).toBeUndefined();
     } finally { dispose(); }
   });
+});
+
+test("Home uses the marked home projection and trusts only its applied-query marker", async () => {
+  const calls: string[] = [];
+  stub((url) => {
+    calls.push(url.pathname + url.search);
+    const q = url.searchParams.get("q") ?? "";
+    return Response.json({ projection: "home", apps: [app(q || "all")],
+      ...(q ? { appliedQuery: q } : {}) });
+  });
+  await solid.createRoot(async (dispose: () => void) => {
+    const home = createHomeLibrary();
+    try {
+      await settle();
+      expect(home.firstPage()?.projection).toBe("home");
+      home.setQuery("needle"); await settle(250);
+      expect(home.firstPage()?.projection).toBe("home");
+      expect(home.firstPage()?.appliedQuery).toBe("needle");
+      expect(home.matches().map((row) => row.id)).toEqual(["needle"]);
+      expect(calls).toEqual([
+        "/api/v1/apps?projection=home",
+        "/api/v1/apps?q=needle&projection=home",
+      ]);
+    } finally { dispose(); }
+  });
+});
+
+test("only explicit, current Home drafts supply a face and never an app or a screen", async () => {
+  const reads: string[] = [];
+  let legacy = false;
+  const draft = {
+    ...app("draft"), applied: false, state: "installing", displayName: "Morning Notes",
+    iconUrl: "https://images.example.test/notes.png",
+    screens: [{ interfaceId: "not-ready", url: "https://unready.example.test" }],
+  };
+  stub((url) => {
+    reads.push(url.search);
+    const cursor = url.searchParams.get("cursor");
+    if (legacy) return Response.json({ apps: [draft] });
+    return Response.json(cursor
+      ? { projection: "home", apps: [draft] }
+      : { projection: "home", apps: [
+        { ...app("known"), applied: true },
+        { ...draft, capsuleId: "older", applied: undefined },
+        { ...draft, capsuleId: "legacy-icon", iconUrl: "http://images.example.test/notes.png" },
+      ], nextCursor: "two" });
+  });
+  await solid.createRoot(async (dispose: () => void) => {
+    const home = createHomeLibrary();
+    try {
+      await settle();
+      expect(home.installFace("known")).toBeUndefined();
+      expect(home.installFace("older")).toBeUndefined();
+      expect(home.installFace("legacy-icon")).toEqual({ label: "Morning Notes", iconUrl: undefined });
+      expect(home.installFace("draft")).toEqual({ laterPage: true, mayRead: true });
+      expect(reads).toHaveLength(1);
+      await home.loadNext();
+      expect(home.installFace("draft")).toEqual({ label: "Morning Notes", iconUrl: draft.iconUrl });
+      expect(home.apps().map((entry) => entry.id)).toEqual(["known"]);
+      expect(home.names().has("draft")).toBe(false);
+      expect(home.matches().map((entry) => entry.id)).toEqual(["known"]);
+      expect(reads).toHaveLength(2);
+      legacy = true;
+      await home.refresh();
+      expect(home.installFace("draft")).toBeUndefined();
+      expect(home.installFace("legacy-icon")).toBeUndefined();
+      expect(home.apps()).toEqual([]);
+      expect(reads).toHaveLength(3);
+    } finally { dispose(); }
+  });
+});
+
+test("Home does not downgrade an invalid or unavailable selector into the legacy Workspace list", async () => {
+  for (const status of [400, 503]) {
+    const calls: string[] = [];
+    stub((url) => {
+      calls.push(url.pathname + url.search);
+      return Response.json({ error: { code: "projection_unavailable" } }, { status });
+    });
+    await solid.createRoot(async (dispose: () => void) => {
+      const home = createHomeLibrary();
+      try {
+        await settle();
+        expect(home.home.error).toMatchObject({ status });
+        expect(calls).toEqual(["/api/v1/apps?projection=home"]);
+      } finally { dispose(); }
+    });
+  }
 });
 
 test("a failed or repeating later page stays incomplete and can be retried", async () => {

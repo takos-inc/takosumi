@@ -14,6 +14,10 @@ const shellCssSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/styles/shell.css"),
   "utf8",
 );
+const passwordAuthCssSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/styles/password-auth.css"),
+  "utf8",
+);
 const runtimeCapabilitiesSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/lib/runtime-capabilities.ts"),
   "utf8",
@@ -78,7 +82,7 @@ describe("SignInView disabled OAuth guidance", () => {
       /providersLoaded\(\)\s*&&\s*!providersLoadFailed\(\)\s*&&\s*!hasEnabledProvider\(\)/,
     );
     expect(signInViewSource).toContain(
-      '<button type="button" class="sign-in-retry" onClick={loadProviders}>',
+      '<button type="button" class="sign-in-retry" onClick={retryProviderCheck}>',
     );
     expect(signInViewSource).toContain('{t("auth.retryProviderCheck")}');
   });
@@ -169,8 +173,12 @@ describe("SignInView disabled OAuth guidance", () => {
     // Solid Router treats any non-empty target as a document-navigation link.
     // `_self` preserves the existing same-tab policy while native anchors keep
     // their default keyboard activation semantics.
+    const legalBlock = signInViewSource.slice(
+      signInViewSource.indexOf('<p class="sign-in-terms">'),
+      signInViewSource.indexOf("</p>\n    </div>") + 4,
+    );
     expect(signInViewSource).not.toContain('target="_blank"');
-    expect(signInViewSource).not.toContain('tabindex="-1"');
+    expect(legalBlock).not.toContain('tabindex="-1"');
     expect(signInViewSource).not.toContain('role="button"');
   });
 
@@ -243,5 +251,72 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(signInViewSource).toMatch(
       /<p class="sign-in-error" role="alert">\s*\{message\(\)\}/,
     );
+  });
+
+  test("shows a stable-height provider-checking state, mirrors it to the polite status region, and moves Retry focus to the panel heading", () => {
+    expect(signInViewSource).toContain('<Spinner decorative size={16} />');
+    expect(signInViewSource).toMatch(
+      /<div class="sign-in-buttons">\s*<Show when=\{!providersLoaded\(\)\}>\s*<p class="sign-in-checking">\s*<Spinner decorative size=\{16\} \/>\s*\{t\("auth\.providerChecking"\)\}\s*<\/p>\s*<\/Show>/u,
+    );
+    // Persistent polite status region announces loading as well as notices.
+    const statusRegion = signInViewSource.slice(
+      signInViewSource.indexOf('<p class="sr-only" role="status" aria-live="polite">'),
+      signInViewSource.indexOf("</p>\n      <Show when={providersLoaded() && providersLoadFailed()}>"),
+    );
+    expect(statusRegion).toContain('<Show when={!providersLoaded()}>');
+    expect(statusRegion).toContain('{t("auth.providerChecking")}');
+    // Dead providerSubText loading branch is gone.
+    const providerSubTextBlock = signInViewSource.slice(
+      signInViewSource.indexOf("const providerSubText"),
+      signInViewSource.indexOf("const [startError"),
+    );
+    expect(providerSubTextBlock).not.toContain("auth.providerChecking");
+    // Retry moves focus to the panel heading before unmounting the notice box.
+    expect(signInViewSource).toContain(
+      '<h1 ref={headingRef} class="sign-in-title" tabindex="-1">',
+    );
+    expect(signInViewSource).toMatch(
+      /const retryProviderCheck = \(\) => \{\s*headingRef\?\.focus\(\);\s*loadProviders\(\);\s*\};/u,
+    );
+    expect(signInViewSource.match(/class="sign-in-retry" onClick=\{retryProviderCheck\}/gu)).toHaveLength(2);
+    // `.sign-in-checking` reserves the same 68px height as `.sign-in-btn` to avoid CLS.
+    expect(shellCssSource).toMatch(/\.sign-in-btn\s*\{[^}]*min-height:\s*68px;/u);
+    expect(passwordAuthCssSource).toMatch(/\.sign-in-checking\s*\{[^}]*min-height:\s*68px;/u);
+    expect(en["auth.providerChecking"].length).toBeGreaterThan(0);
+    expect(ja["auth.providerChecking"].length).toBeGreaterThan(0);
+  });
+
+  test("OAuth callback preserves the return URL across early returns, session refresh errors, and null sessions", () => {
+    const callbackSource = signInViewSource.slice(
+      signInViewSource.indexOf("export function SignInCallbackView()"),
+    );
+    expect(callbackSource).toContain("let intendedReturn = rpc.auth.recallOAuthReturnTo();");
+    expect(callbackSource).toContain("setRetryHref(retryHrefFor(intendedReturn));");
+    expect(callbackSource).toContain("export function retryHrefFor(returnTo: string): string");
+    expect(callbackSource).toContain("safeOAuthReturnTo(returnTo)");
+    // Preserves return destination even on missing code / access_denied early return.
+    expect(callbackSource.indexOf("setRetryHref(retryHrefFor(intendedReturn));")).toBeLessThan(
+      callbackSource.indexOf('setError(t("auth.retryableCallbackFailure"));'),
+    );
+    // Updates intendedReturn after completeUpstreamOAuth clears sessionStorage,
+    // and verifies refreshSession() returns a non-null session before navigating.
+    const thenIndex = callbackSource.indexOf(".then(async ({ returnTo }");
+    const catchIndex = callbackSource.indexOf(".catch(");
+    const thenBlock = callbackSource.slice(thenIndex, catchIndex);
+    const catchBlock = callbackSource.slice(catchIndex, callbackSource.indexOf("return ("));
+    expect(thenBlock).toContain("intendedReturn = returnTo;");
+    expect(thenBlock).toContain("const session = await refreshSession();");
+    expect(thenBlock.indexOf("intendedReturn = returnTo;")).toBeLessThan(
+      thenBlock.indexOf("const session = await refreshSession();"),
+    );
+    expect(thenBlock).toContain("if (!session) {");
+    expect(thenBlock).toContain('setError(t("auth.passkeySessionFailed"));');
+    expect(thenBlock.indexOf("if (!session) {")).toBeLessThan(
+      thenBlock.indexOf("location.assign(returnTo);"),
+    );
+    expect(catchBlock).toContain("setRetryHref(retryHrefFor(intendedReturn));");
+    expect(catchBlock).not.toContain("recallOAuthReturnTo()");
+    expect(en["auth.passkeySessionFailed"].length).toBeGreaterThan(0);
+    expect(ja["auth.passkeySessionFailed"].length).toBeGreaterThan(0);
   });
 });

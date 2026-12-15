@@ -7,6 +7,7 @@
  * (390x844) screenshots of each surface.
  */
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { createTakosumiWellKnownDocument } from "../../../contract/capabilities.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { REFERENCE_CREDENTIAL_RECIPES } from "../../../providers/credential-recipes.generated.ts";
@@ -185,6 +186,55 @@ export function registerNavigationAccountCases(mode: string): void {
   test.describe("Navigation, connections and account", () => {
     test.skip(mode !== "portable", "controlled API fixture; not production evidence");
 
+    test("public legal navigation appears while operator discovery is pending", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const discovery = Promise.withResolvers<void>();
+      await page.route(url => url.pathname === "/.well-known/takosumi", async route => {
+        await discovery.promise;
+        return route.fulfill({
+          json: createTakosumiWellKnownDocument({
+            origin: new URL(route.request().url()).origin,
+            legal: { operatorName: "Fixture Operator" },
+          }, true),
+        });
+      });
+
+      try {
+        await page.goto("/legal/privacy-policy", { waitUntil: "domcontentloaded" });
+        await expect(page.getByRole("heading", { name: "Privacy Policy" })).toBeVisible();
+        await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+        await expect(page.locator(".legal-lead")).toHaveCount(0);
+      } finally {
+        discovery.resolve();
+      }
+      await expect(page.locator(".legal-lead")).toContainText("Fixture Operator");
+    });
+
+    test("protected Home can retry discovery before making a session read", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      let discoveryReads = 0;
+      let privateReads = 0;
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname === "/auth/oidc/session" || pathname === "/api/v1/dashboard/bootstrap" ||
+            pathname === "/api/v1/apps") privateReads++;
+      });
+      await page.route(url => url.pathname === "/.well-known/takosumi", async route => {
+        if (++discoveryReads === 1) return route.fulfill({ status: 503, json: {} });
+        return route.fulfill({
+          json: createTakosumiWellKnownDocument({
+            origin: new URL(route.request().url()).origin,
+          }, true),
+        });
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect(page.getByRole("alert")).toContainText("Could not load this server");
+      expect(privateReads).toBe(0);
+      await page.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(page.getByTestId("home-app").first()).toBeVisible();
+      expect(discoveryReads).toBe(2);
+    });
+
     for (const [language, scenario, account] of [
       ["ja", "shared"],
       ["en", "shared"],
@@ -202,6 +252,7 @@ export function registerNavigationAccountCases(mode: string): void {
         const advertisedPath = account ? "/api/v1/billing/account" : "/api/v1/billing";
         const fixture = await accountFixture(page);
         const holdWorkspaceRead = scenario === "retired view" || scenario === "signed out";
+        if (scenario === "shared") await page.setViewportSize({ width: 375, height: 812 });
         await page.addInitScript(({ lang, hold }) => {
           localStorage.setItem("tg_lang", lang);
           localStorage.setItem("takosumi.currentWorkspaceId", "ws_team");
@@ -240,6 +291,7 @@ export function registerNavigationAccountCases(mode: string): void {
           expect(new URL(route.request().url()).searchParams.get("limit")).toBe("50");
           cursors.push(cursor);
           workspaceReadStarted.resolve();
+          if (scenario === "shared" && !cursor) await releaseWorkspaceRead.promise;
           if (holdWorkspaceRead) {
             await releaseWorkspaceRead.promise;
             if (scenario === "retired view") return route.fulfill({ status: 401, json: { error: "unauthenticated" } });
@@ -290,7 +342,20 @@ export function registerNavigationAccountCases(mode: string): void {
         const link = page.getByRole("link", { name: label, exact: true });
         if (scenario === "shared") {
           const href = `${advertisedPath}?workspaceId=ws_personal${account ? "" : `&lang=${language}`}`;
+          const switcher = page.locator(".usage-view button").last();
+          const top = () => switcher.evaluate(button => button.getBoundingClientRect().top + window.scrollY);
+          let before: number;
+          try {
+            await expect(switcher).toBeVisible();
+            await expect(link).toHaveCount(0);
+            await switcher.focus();
+            before = await top();
+          } finally {
+            releaseWorkspaceRead.resolve();
+          }
           await expect(link).toHaveAttribute("href", href);
+          await expect(switcher).toBeFocused();
+          expect(Math.abs(await top() - before)).toBeLessThan(1);
           await expect(page.getByText(label, { exact: true })).toHaveCount(1);
           await expect(page.getByText(language === "ja" ? "料金明細を確認" : "Rates and invoices", { exact: true })).toBeVisible();
           expect(cursors).toEqual([null, "next_workspace_page"]);
@@ -352,7 +417,10 @@ export function registerNavigationAccountCases(mode: string): void {
             screens: [{ interfaceId: `if_${capsuleId}`, name: "app.launcher", title: name, url: PORTABLE_EXPECTATIONS.appUrl }],
           };
         });
-        await page.route("**/api/v1/apps", (route) => route.fulfill({ json: { apps: homeApps } }));
+        await page.route(
+          url => url.pathname === "/api/v1/apps" && url.searchParams.get("projection") === "home",
+          (route) => route.fulfill({ json: { projection: "home", apps: homeApps } }),
+        );
         await page.addInitScript(({ language, theme }) => {
           localStorage.setItem("tg_lang", language);
           localStorage.setItem("tg_theme", theme);
@@ -482,6 +550,35 @@ export function registerNavigationAccountCases(mode: string): void {
       expect(errors).toEqual([]);
     });
 
+    test("Tab and Shift+Tab keep account controls clear of the sticky header and bottom navigation", async ({ page }) => {
+      const fixture = await accountFixture(page);
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 320, height: 640 });
+      await page.goto("/account", { waitUntil: "domcontentloaded" });
+      const language = page.getByRole("combobox", { name: "言語", exact: true });
+      const lastLink = page.locator(".app-shell-footer a").last();
+      await expect(language).toHaveValue("ja");
+      await expect(page.locator(".mobile-tabs")).toBeVisible();
+      await language.focus();
+      for (const [key, destination] of [["Tab", lastLink], ["Shift+Tab", language]] as const) {
+        for (let i = 0; i < 24; i++) {
+          await page.keyboard.press(key);
+          const visible = await page.evaluate(() => {
+            const target = document.activeElement!;
+            const rect = target.getBoundingClientRect();
+            const top = document.querySelector(".topbar")!.getBoundingClientRect().bottom;
+            const bottom = document.querySelector(".mobile-tabs")!.getBoundingClientRect().top;
+            const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+            return rect.top >= top && rect.bottom <= bottom && target.contains(hit);
+          });
+          expect(visible).toBe(true);
+          if (await destination.evaluate(el => el === document.activeElement)) break;
+        }
+        await expect(destination).toBeFocused();
+      }
+      expect(fixture.mutations).toEqual([]);
+    });
+
     test("legacy workspace selection remains available only after the apps route is missing", async ({ page }) => {
       await page.addInitScript(() => { localStorage.setItem("tg_lang", "ja"); localStorage.setItem("takosumi.currentWorkspaceId", "ws_alpha"); });
       await page.route("**/api/v1/apps**", (route) => route.fulfill({ status: 404, json: { error: { code: "route_not_found" } } }));
@@ -489,6 +586,29 @@ export function registerNavigationAccountCases(mode: string): void {
       const selector = page.locator(".topbar select.workspace-switcher");
       await expect(selector).toBeVisible();
       await expect(page.getByTestId("home-apps")).toContainText(PORTABLE_EXPECTATIONS.appName);
+      const menu = page.getByRole("button", { name: /ユーザーメニュー|User menu/u });
+      const tabs = page.locator(".mobile-tabs");
+      await page.setViewportSize(DESKTOP);
+      await expect(page.locator(".sidebar-nav")).toBeVisible();
+      await expect(tabs).toBeHidden();
+      await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      for (const width of [900, 320]) {
+        await page.setViewportSize({ width, height: 640 });
+        await expect(tabs).toBeVisible();
+        await expect(page.locator(".sidebar-nav")).toBeHidden();
+        await expect(menu).toBeVisible();
+        expect(await selector.evaluate(node => {
+          const select = node.getBoundingClientRect();
+          const wordmark = document.querySelector(".wordmark")!.getBoundingClientRect();
+          const button = document.querySelector(".topbar-user")!.getBoundingClientRect();
+          return wordmark.right < select.left && select.width >= 100 &&
+            select.right < button.left && button.width >= 44 && button.right <= innerWidth;
+        })).toBe(true);
+      }
+      await menu.click();
+      await expect(page.getByRole("group", { name: /ユーザーメニュー|User menu/u })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(menu).toBeFocused();
       await selector.selectOption("ws_beta");
       await expect(page.getByTestId("home-apps")).toContainText("Beta Office");
       await expect(page.getByTestId("home-apps")).not.toContainText(PORTABLE_EXPECTATIONS.appName);
@@ -861,8 +981,10 @@ export function registerNavigationAccountCases(mode: string): void {
     test("Account preference selects reflect saved settings on a fresh visit", async ({ page }) => {
       const fixture = await accountFixture(page);
       const localeAssets: string[] = [];
+      const usageAssets: string[] = [];
       page.on("request", (request) => {
         const asset = new URL(request.url()).pathname.split("/").at(-1);
+        if (asset && /^BillingTab-[^/]+\.(js|css)$/u.test(asset)) usageAssets.push(asset);
         if (asset && /^(?:ja|en)-[^/]+\.js$/u.test(asset)) localeAssets.push(asset);
       });
       await page.addInitScript(() => {
@@ -879,6 +1001,7 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(appearance).toHaveValue("light");
       await expect.poll(() => localeAssets.some((asset) => asset.startsWith("en-"))).toBe(true);
       expect(localeAssets.some((asset) => asset.startsWith("ja-"))).toBe(false);
+      expect(usageAssets).toEqual([]);
 
       let failedLocaleRequests = 0;
       const japaneseAsset = /\/assets\/ja-[^/]+\.js$/u;
@@ -888,6 +1011,7 @@ export function registerNavigationAccountCases(mode: string): void {
       });
       await language.selectOption("ja");
       await expect.poll(() => failedLocaleRequests).toBeGreaterThan(0);
+      await expect(page.locator("main").getByRole("alert").filter({ hasText: "Could not change the language." })).toBeVisible();
       await expect(documentRoot).toHaveAttribute("lang", "en");
       await expect(language).toHaveValue("en");
       expect(await page.evaluate(() => localStorage.getItem("tg_lang"))).toBe("en");
@@ -909,8 +1033,10 @@ export function registerNavigationAccountCases(mode: string): void {
       );
       await language.selectOption("ja");
       await expect.poll(() => heldJapaneseRequests).toBeGreaterThan(0);
+      await expect(language).toHaveAttribute("aria-busy", "true");
       await expect(language).toHaveValue("en");
       await language.selectOption("en");
+      await expect(language).toHaveAttribute("aria-busy", "false");
       releaseJapanese();
       await japaneseLoaded;
       await expect(documentRoot).toHaveAttribute("lang", "en");
@@ -928,6 +1054,1083 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(documentRoot).toHaveAttribute("data-theme", "dark");
       expect(fixture.mutations).toEqual([]);
     });
+
+    for (const scenario of ["all", "manual", "session"] as const) {
+      test(`an interrupted usage entry checks only failed scripts (${scenario})`, async ({ page }) => {
+        const blocked = scenario === "manual";
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const fixture = await accountFixture(page);
+        const documents: string[] = [];
+        const checks: string[] = [];
+        const failed = new Set<string>();
+        const recovered = new Set<string>();
+        let ready = !blocked;
+        const names = scenario === "session" ? ["session"] : ["AccountView", "ShellLayout", "session"];
+        page.on("request", request => {
+          if (request.isNavigationRequest()) documents.push(new URL(request.url()).pathname);
+        });
+        await page.route("**/assets/*.js", route => {
+          const request = route.request();
+          const path = new URL(request.url()).pathname;
+          const name = names.find(id => path.startsWith("/assets/" + id + "-"));
+          if (request.resourceType() === "fetch") {
+            checks.push(name ?? path);
+            if (name === "session" && !ready) return route.fulfill({ status: 200, contentType: "text/html", body: "<p>wait</p>" });
+            if (name) recovered.add(name);
+          } else if (name && documents.length === 1 && !recovered.has(name)) {
+            failed.add(name);
+            return route.fulfill({ status: 404, contentType: "text/plain", body: "not found" });
+          }
+          return route.continue();
+        });
+        // Also exercise the generated hint losing the session asset before
+        // the entry module is available to register its import listeners.
+        const entry = Promise.withResolvers<void>();
+        if (blocked) await page.route(/\/assets\/index-[^/]+\.js$/u, async route => {
+          await entry.promise;
+          await route.continue();
+        });
+        try {
+          await page.goto("/account/usage", { waitUntil: "commit" });
+          if (blocked) await expect.poll(() => failed.has("session")).toBe(true);
+        } finally {
+          entry.resolve();
+        }
+        await expect.poll(() => [...checks].sort()).toEqual(names);
+        if (blocked) {
+          const reload = page.getByRole("button", { name: "Reload", exact: true });
+          await expect(reload).toBeEnabled();
+          expect(documents).toEqual(["/account/usage"]);
+          // The fixture can advertise its public capabilities separately.
+          expect(fixture.reads.filter(path => path !== "/api/v1/capabilities")).toEqual([]);
+          expect(await page.evaluate(() => sessionStorage.getItem("takosumi.dashboard.stale-asset-reload@v1"))).toBeNull();
+          ready = true;
+          await reload.click();
+        }
+        await expect(page.locator(".acct-usage-history .usage-event").first()).toBeVisible();
+        expect([...failed].sort()).toEqual(names);
+        expect([...recovered].sort()).toEqual(names);
+        expect(documents).toEqual(["/account/usage", "/account/usage"]);
+        expect(checks.sort()).toEqual(blocked ? [...names, "session"] : names);
+        expect(fixture.reads.filter(path => path.startsWith("/api/v1/usage?"))).toHaveLength(1);
+        expect(fixture.mutations).toEqual([]);
+      });
+    }
+
+    test("a direct usage visit fetches its code during session verification and keeps personal reads behind it", async ({ page }) => {
+      const errors = collectPageErrors(page);
+      const fixture = await accountFixture(page);
+      const release = Promise.withResolvers<void>();
+      const reads: string[] = [];
+      const downloads: string[] = [];
+      let sessions = 0;
+      await page.route(url => url.pathname === "/api/v1/dashboard/bootstrap", async route => {
+        sessions++;
+        await release.promise;
+        await route.continue();
+      });
+      page.on("request", request => {
+        const path = new URL(request.url()).pathname;
+        if (/^\/assets\/BillingTab-[^/]+\.js$/u.test(path)) downloads.push(path);
+        if (/^\/api\/v1\/(?:usage|connections|workspaces|apps)(?:\/|$)/u.test(path) ||
+          path === "/__takosumi/platform/contributions") reads.push(path);
+      });
+
+      try {
+        await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+        await expect.poll(() => [sessions, downloads.length]).toEqual([1, 1]);
+        await expect(page.locator(".acct-usage-history")).toHaveCount(0);
+        expect(reads).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+      await expect(page.locator(".usage-event").first()).toBeVisible();
+      expect(sessions).toBe(1);
+      expect(downloads).toHaveLength(1);
+      expect(reads.filter(path => path === "/api/v1/usage")).toHaveLength(1);
+      expect(fixture.mutations).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    test("personal usage checks a full run window without losing open history or paging", async ({ page }) => {
+      const start = Date.parse("2026-12-14T08:58:30.000Z");
+      await page.clock.install({ time: start });
+      await page.clock.pauseAt(start + 30_000);
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 375, height: 812 });
+      const fixture = await accountFixture(page);
+      const [first] = portableUsageResponse().usageEvents;
+      const release = Promise.withResolvers<void>();
+      const reads: string[] = [];
+      const refreshed = Promise.withResolvers<void>();
+      const orders: (string | null)[] = [];
+      const estimate = "2026-12-14T09:00:00.000Z";
+      const full = { usedToday: 3, maxPerDay: 12, usedMonth: 20, maxPerMonth: 20, active: 0, rollingSlotEstimateAt: estimate };
+      await page.route(url => url.pathname === "/api/v1/usage", async route => {
+        const params = new URL(route.request().url()).searchParams;
+        reads.push(params.get("cursor") ?? params.get("limit") ?? "none");
+        orders.push(params.get("order"));
+        if (params.get("limit") === "1") {
+          if (reads.length === 2) {
+            await release.promise;
+            return route.fulfill({ status: 503, json: { error: "unavailable" } });
+          }
+          await refreshed.promise;
+          return route.fulfill({ json: {
+            usageEvents: [{ ...first, quantity: 99999 }], runQuota: { ...full, usedMonth: 19 },
+          } });
+        }
+        if (params.has("cursor")) return route.fulfill({ json: {
+          usageEvents: [{ ...first, id: "second" }], appliedOrder: "created_desc",
+        } });
+        return route.fulfill({ json: { usageEvents: [first], runQuota: full, nextCursor: "page-two", appliedOrder: "created_desc" } });
+      });
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const limits = page.getByTestId("run-quota-summary");
+      const time = limits.locator("time");
+      const action = limits.getByRole("button", { name: "残りを確認" });
+      await expect(time).toHaveAttribute("datetime", estimate);
+      await expect(limits).toContainText("両方の枠に空きが必要です");
+      await expect(page.getByRole("button", { name: "新しい順" })).toHaveAttribute("aria-pressed", "true");
+      await expect(time).toHaveText(await page.evaluate(iso => new Intl.DateTimeFormat("ja-JP", {
+        dateStyle: "medium", timeStyle: "short",
+      }).format(Date.parse(iso)), estimate));
+      await page.getByRole("button", { name: "アプリ別" }).click();
+      const group = page.locator(".usage-app").first();
+      await group.click();
+      await expect(group).toHaveAttribute("aria-expanded", "true");
+      await page.clock.fastForward(61_000);
+      await expect(time).toHaveCount(0);
+      await expect(limits).toContainText("目安の時刻を過ぎました");
+      expect(reads).toEqual(["25"]);
+      try {
+        await action.press("Enter");
+        const busy = limits.locator('[aria-busy="true"]');
+        await expect(busy).toBeFocused();
+        await busy.press("Enter");
+        await expect.poll(() => reads).toEqual(["25", "1"]);
+      } finally {
+        release.resolve();
+      }
+      await expect(limits.getByRole("alert")).toContainText("前回の値");
+      await expect(group).toHaveAttribute("aria-expanded", "true");
+      try {
+        await action.press("Enter");
+        const busy = limits.locator('[aria-busy="true"]');
+        await expect(busy).toBeFocused();
+        await busy.press("Enter");
+        await expect.poll(() => reads).toEqual(["25", "1", "1"]);
+      } finally {
+        refreshed.resolve();
+      }
+      await expect(limits).toContainText("残り 1 回");
+      await expect(limits).toBeFocused();
+      await expect(action).toHaveCount(0);
+      await expect(group).toHaveAttribute("aria-expanded", "true");
+      await expect(page.locator(".usage-event")).toHaveCount(1);
+      await expect(page.locator(".usage-event")).not.toContainText("99,999");
+      await page.getByRole("button", { name: "さらに読み込む" }).click();
+      await expect(page.locator(".usage-event")).toHaveCount(2);
+      expect(reads).toEqual(["25", "1", "1", "page-two"]);
+      expect(orders).toEqual(["created_desc", null, null, "created_desc"]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    for (const startWithNewest of [false, true]) {
+      test("usage keeps the first page order across a host update from " + (startWithNewest ? "newest" : "legacy"), async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const fixture = await accountFixture(page);
+        const [event] = portableUsageResponse().usageEvents;
+        const reads: [string | null, string | null][] = [];
+        await page.route(url => url.pathname === "/api/v1/usage", route => {
+          const params = new URL(route.request().url()).searchParams;
+          reads.push([params.get("cursor"), params.get("order")]);
+          if (reads.length === 1) return route.fulfill({ json: {
+            usageEvents: [{ ...event, quantity: 12 }],
+            ...(startWithNewest ? { appliedOrder: "created_desc" } : {}),
+            nextCursor: "next",
+          } });
+          // An older backend does not acknowledge a descending request.
+          return route.fulfill({ json: { usageEvents: [{ ...event, id: "other", quantity: 42 }] } });
+        });
+        await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+        const history = page.locator(".acct-usage-history");
+        await expect(history.getByRole("button", { name: startWithNewest ? "Newest first" : "Timeline" })).toBeVisible();
+        await history.getByRole("button", { name: "Load more" }).click();
+        if (startWithNewest) {
+          await expect(history).toContainText("The order changed.");
+          await expect(history.locator(".usage-event")).toHaveCount(0);
+          await history.getByRole("button", { name: "Retry" }).click();
+          await expect(history.locator(".usage-event")).toHaveCount(1);
+          await expect(history.getByRole("button", { name: "Timeline" })).toBeVisible();
+          expect(reads).toEqual([[null, "created_desc"], ["next", "created_desc"], [null, "created_desc"]]);
+        } else {
+          await expect(history.locator(".usage-event")).toHaveCount(2);
+          expect(reads).toEqual([[null, "created_desc"], ["next", null]]);
+        }
+        expect(fixture.mutations).toEqual([]);
+      });
+    }
+
+    test("a partial usage subtotal spells out its range without claiming all history is loaded", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 320, height: 740 });
+      const fixture = await accountFixture(page);
+      const [record] = portableUsageResponse().usageEvents;
+      const read: (string | null)[] = [];
+      const timestamps = ["2026-12-14T00:10:00.000Z", "2026-12-02T00:10:00.000Z", "2025-12-31T01:00:00.000Z"];
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        const params = new URL(route.request().url()).searchParams;
+        const cursor = params.get("cursor");
+        read.push(cursor);
+        return route.fulfill({ json: {
+          appliedOrder: "created_desc",
+          usageEvents: (cursor ? [2] : [0, 1]).map(i => ({
+            ...record, id: "item-" + i, ratingStatus: "rated", usdMicros: 12500, createdAt: timestamps[i],
+          })),
+          ...(!cursor ? { nextCursor: "older" } : {}),
+        } });
+      });
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const view = page.locator(".acct-usage-history");
+      const recap = view.locator(".usage-recap");
+      const dates = recap.locator(".usage-dates");
+      await expect(recap).toContainText("2 records");
+      expect(await recap.innerText()).not.toContain("All 2 records loaded");
+      await expect(recap).toContainText("$0.025");
+      await expect(dates).toBeVisible();
+      const before = await dates.innerText();
+      await view.getByRole("button", { name: "By app" }).click();
+      await expect(dates).toHaveText(before);
+      await view.getByRole("button", { name: "Load more" }).click();
+      await expect(recap).toContainText("3 records");
+      await expect(recap).toContainText("$0.0375");
+      await expect(dates).toContainText("2025");
+      await expect(dates).toContainText("2026");
+      await expect(recap).not.toContainText(before);
+      expect(await recap.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      expect(read).toEqual([null, "older"]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("a denied quota check clears personal history and never estimates an over-limit window", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const fixture = await accountFixture(page);
+      let reads = 0;
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        if (++reads === 2) return route.fulfill({ status: 403, json: { error: "permission_denied" } });
+        return route.fulfill({ json: {
+          ...portableUsageResponse(),
+          runQuota: {
+            active: 0, usedToday: 13, maxPerDay: 12, usedMonth: 15,
+            rollingSlotEstimateAt: "2027-01-01T00:00:00.000Z",
+          },
+        } });
+      });
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const limits = page.getByTestId("run-quota-summary");
+      await expect(limits).toBeVisible();
+      await expect(limits.locator("time")).toHaveCount(0);
+      await expect(page.locator(".usage-event").first()).toBeVisible();
+      const history = page.locator(".acct-usage-history");
+      await history.getByRole("button", { name: "By app" }).click();
+      const first = history.locator(".usage-app").first();
+      await first.click();
+      await expect(first).toHaveAttribute("aria-expanded", "true");
+      await limits.getByRole("button", { name: "Check remaining runs" }).click();
+      await expect(limits).toHaveCount(0);
+      await expect(page.locator(".usage-event")).toHaveCount(0);
+      await expect(history.locator(".usage-app")).toHaveCount(0);
+      await history.getByRole("button", { name: "Retry" }).click();
+      await expect(first).toHaveAttribute("aria-expanded", "false");
+      await expect(history.locator(".usage-event")).toHaveCount(0);
+      expect(reads).toBe(3);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("usage shows remaining runs and groups only loaded records without a new request", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 375, height: 776 });
+      const fixture = await accountFixture(page);
+      const cursors: (string | null)[] = [];
+      const [minutes, action] = portableUsageResponse().usageEvents;
+      const second = "cap_other_fixture";
+      await page.route(url => url.pathname === "/api/v1/apps", (route) => route.fulfill({ json: {
+        apps: [
+          { capsuleId: minutes!.capsuleId, role: "owner", name: "internal-one", displayName: { ja: "朝のノート", en: "Notes" }, state: "installed" },
+          { capsuleId: second, role: "owner", name: "internal-two", displayName: { ja: "会議メモ", en: "Meetings" }, state: "installed" },
+        ],
+      } }));
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        const cursor = new URL(route.request().url()).searchParams.get("cursor");
+        cursors.push(cursor);
+        return route.fulfill({ json: cursor ? {
+          usageEvents: [{ ...minutes, id: "more", quantity: 2 }],
+        } : {
+          runQuota: { usedToday: 3, maxPerDay: 12, usedMonth: 21, maxPerMonth: 20, active: 0, maxDurationMs: 90_000 },
+          usageEvents: [minutes, action, { ...minutes, id: "free", capsuleId: second, usdMicros: 0 }],
+          nextCursor: "more",
+        } });
+      });
+      await page.goto("/account/usage");
+      const summary = page.getByTestId("run-quota-summary");
+      await expect(summary.locator(".usage-remaining")).toHaveText("残り 0 回");
+      await expect(summary).toContainText("過去30日間の上限です。");
+      await expect(summary.locator('[data-quota-metric="today"]')).toContainText("3 / 12 回 使用");
+      await expect(summary.locator('[data-quota-metric="month"]')).toContainText("21 / 20 回 使用");
+      await expect(summary.locator('[data-quota-metric="maxDuration"]')).toContainText("1 分 30 秒");
+      const bothLimits = summary.getByText(/両方の枠に空き/);
+      await expect(bothLimits).toBeVisible();
+      const help = summary.getByRole("button", { name: "数え方" });
+      await help.press("Enter");
+      await expect(help).toHaveAttribute("aria-expanded", "true");
+      await expect(summary.getByText(/集計期間/)).toBeVisible();
+      await expect(summary.locator('[data-quota-metric="today"]')).toContainText("残り 9 回");
+      await expect(summary.locator('[data-quota-metric="month"]')).toContainText("残り 0 回");
+      await help.press("Space");
+      await expect(help).toHaveAttribute("aria-expanded", "false");
+      await expect(bothLimits).toBeVisible();
+      await expect(summary.getByText(/集計期間/)).toBeHidden();
+      const history = page.getByRole("region", { name: "利用履歴" });
+      await expect(history.locator(".acct-row-amount")).toHaveCount(3);
+      const recap = history.locator(".usage-recap");
+      await expect(recap).toContainText("読み込んだ3件のうち2件分");
+      await expect(recap.locator(".usage-dates")).toHaveCount(0);
+      await expect(recap).toContainText("概算 $0.012");
+      await expect(history.getByText("未計算", { exact: true })).toHaveCount(1);
+      await expect(history.getByText("$0.00", { exact: true })).toHaveCount(1);
+      await expect(history.getByText("朝のノート", { exact: true })).toHaveCount(2);
+      await expect(history).not.toContainText("internal-one");
+      await history.getByRole("button", { name: "アプリ別" }).click();
+      await expect(history).toContainText("読み込んだ3件");
+      const group = history.getByRole("button", { name: /朝のノート/ });
+      await expect(group).toContainText("実行 3分");
+      await expect(group).toContainText("概算 $0.012");
+      await expect(group).toContainText("（2件中1件分）");
+      await expect(group).toContainText("操作 1回");
+      await group.press("Enter");
+      await expect(group).toHaveAttribute("aria-expanded", "true");
+      await expect(history.locator(".acct-row-amount")).toHaveCount(2);
+      expect(cursors).toEqual([null]);
+      await history.getByRole("button", { name: "さらに読み込む" }).click();
+      await expect(recap).toContainText("読み込んだ4件のうち3件分");
+      await expect(recap).toContainText("概算 $0.024");
+      await expect(group).toContainText("（3件中2件分）");
+      await expect(group).toContainText("実行 5分");
+      await expect(group).toHaveAttribute("aria-expanded", "true");
+      await expect(history.locator(".acct-row-amount")).toHaveCount(3);
+      await history.getByRole("button", { name: "時系列" }).click();
+      await expect(history.locator(".acct-row-amount")).toHaveCount(4);
+      expect(cursors).toEqual([null, "more"]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("usage distinguishes a full run slot, tiny metered quantities and a delayed name lookup", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 320, height: 740 });
+      const fixture = await accountFixture(page);
+      const [minutes] = portableUsageResponse().usageEvents;
+      const names = Promise.withResolvers<void>();
+      const rows = [minutes!.capsuleId, "cap_missing_1", "cap_missing_2"].map((capsuleId, index) => ({
+        ...minutes, capsuleId, id: "charge-" + index, quantity: index || 0.0003,
+        kind: index ? "storage" : "runner_minute", usdMicros: index ? 0 : 1,
+      }));
+      await page.route(url => url.pathname === "/api/v1/apps", async route => {
+        if (new URL(route.request().url()).searchParams.has("projection")) return route.fallback();
+        await names.promise;
+        return route.fulfill({ json: { apps: [{
+          capsuleId: minutes!.capsuleId, role: "owner", name: "test", displayName: { ja: "朝のノート" }, state: "installed",
+        }] } });
+      });
+      let reads = 0;
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        reads++;
+        return route.fulfill({ json: {
+          runQuota: { usedToday: 3, maxPerDay: 12, usedMonth: 138, maxPerMonth: 140, active: 2, maxConcurrent: 2 },
+          usageEvents: rows,
+        } });
+      });
+      try {
+        await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+        const history = page.locator(".acct-usage-history");
+        await expect(history.locator(".acct-row-amount")).toHaveCount(3);
+        await expect(page.getByTestId("run-quota-summary")).toContainText("同時実行の上限");
+        await expect(page.locator(".usage-remaining")).toHaveText("残り 2 回");
+        await expect(history.locator(".usage-recap")).toContainText("概算 $0.000001");
+        await expect(history).toContainText("0.0003 分");
+        await expect(history).toContainText("1（単位不明）");
+        await expect(history).not.toContainText("アプリ名不明");
+        names.resolve();
+        await expect(history).toContainText("朝のノート");
+        await history.getByRole("button", { name: "アプリ別" }).click();
+        for (const number of [1, 2]) {
+          await expect(history.getByRole("button", { name: new RegExp("アプリ名不明 \\(" + number + "\\)") })).toBeVisible();
+        }
+        await expect(history).not.toContainText("cap_missing");
+        await expect(history).toContainText("実行 0.0003分");
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+        expect(reads).toBe(1);
+        expect(fixture.mutations).toEqual([]);
+      } finally {
+        names.resolve();
+      }
+    });
+
+    test("empty usage history does not read app-name pages", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const fixture = await accountFixture(page);
+      const appReads: (string | null)[] = [];
+      await page.route(url => url.pathname === "/api/v1/apps", route => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.has("projection")) return route.fallback();
+        appReads.push(url.searchParams.get("cursor"));
+        return route.fulfill({ json: { apps: [], nextCursor: "names-two" } });
+      });
+      await page.route(url => url.pathname === "/api/v1/usage", route => route.fulfill({
+        json: { ...portableUsageResponse(), usageEvents: [] },
+      }));
+
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const history = page.locator(".acct-usage-history");
+      await expect(history.locator(".acct-row-amount")).toHaveCount(0);
+      await expect(history).toContainText("まだ利用履歴はありません。");
+      expect(appReads).toEqual([]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("usage reads only app-name pages needed by loaded records and retries the failed page", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const fixture = await accountFixture(page);
+      const appReads: (string | null)[] = [];
+      const usageCursors: (string | null)[] = [];
+      const [firstEvent, secondEvent] = portableUsageResponse().usageEvents;
+      const firstId = firstEvent!.capsuleId;
+      const secondId = "cap_usage_name_page_two";
+
+      await page.route(url => url.pathname === "/api/v1/apps", async route => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.has("projection")) return route.fallback();
+        const cursor = url.searchParams.get("cursor");
+        appReads.push(cursor);
+        if (cursor === "names-two") {
+          if (appReads.filter(value => value === "names-two").length === 1) {
+            return route.fulfill({ status: 503, json: { error: "temporary_names_failure" } });
+          }
+          return route.fulfill({ json: { apps: [
+            { capsuleId: secondId, role: "owner", name: "internal-two", displayName: { ja: "会議メモ", en: "Meetings" }, state: "installed" },
+          ] } });
+        }
+        return route.fulfill({ json: {
+          apps: [
+            { capsuleId: firstId, role: "owner", name: "internal-one", displayName: { ja: "朝のノート", en: "Notes" }, state: "installed" },
+          ],
+          nextCursor: "names-two",
+        } });
+      });
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        const cursor = new URL(route.request().url()).searchParams.get("cursor");
+        usageCursors.push(cursor);
+        if (cursor === "history-two") {
+          return route.fulfill({ json: { usageEvents: [{ ...secondEvent!, id: "history-second", capsuleId: secondId }] } });
+        }
+        return route.fulfill({ json: {
+          ...portableUsageResponse(),
+          usageEvents: [{ ...firstEvent!, id: "history-first", capsuleId: firstId }],
+          nextCursor: "history-two",
+        } });
+      });
+
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const history = page.locator(".acct-usage-history");
+      await expect(history.locator(".acct-row-amount")).toHaveCount(1);
+      await expect(history).toContainText("朝のノート");
+      await expect.poll(() => appReads).toEqual([null]);
+      await history.getByRole("button", { name: "アプリ別" }).click();
+      await expect(history.getByRole("button", { name: /朝のノート/u })).toBeVisible();
+      await history.getByRole("button", { name: "時系列" }).click();
+      expect(appReads).toEqual([null]);
+      await history.getByRole("button", { name: "アプリ別" }).click();
+      const firstGroup = history.getByRole("button", { name: /朝のノート/u });
+      await firstGroup.press("Enter");
+      await expect(firstGroup).toHaveAttribute("aria-expanded", "true");
+
+      await history.getByRole("button", { name: "さらに読み込む" }).click();
+      // The second app is collapsed. Only the open group's event is rendered.
+      await expect(history.locator(".usage-app")).toHaveCount(2);
+      await expect(history.locator(".acct-row-amount")).toHaveCount(1);
+      await expect(history.getByRole("button", { name: /アプリ名不明/u })).toBeVisible();
+      await expect(history.getByRole("button", { name: "アプリ名を再取得", exact: true })).toBeVisible();
+      await expect(history).toContainText("朝のノート");
+      await expect(firstGroup).toHaveAttribute("aria-expanded", "true");
+      expect(appReads).toEqual([null, "names-two"]);
+      expect(usageCursors).toEqual([null, "history-two"]);
+
+      await history.getByRole("button", { name: "アプリ名を再取得", exact: true }).press("Enter");
+      await expect(history.getByRole("button", { name: /会議メモ/u })).toBeFocused();
+      await expect(history).toContainText("会議メモ");
+      await expect(history).toContainText("朝のノート");
+      await expect(firstGroup).toHaveAttribute("aria-expanded", "true");
+      expect(appReads).toEqual([null, "names-two", "names-two"]);
+      expect(usageCursors).toEqual([null, "history-two"]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("usage discards resolved app names after a later names page is forbidden", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const fixture = await accountFixture(page);
+      const appReads: (string | null)[] = [];
+      const usageCursors: (string | null)[] = [];
+      const [firstEvent, secondEvent] = portableUsageResponse().usageEvents;
+      const firstId = firstEvent!.capsuleId;
+      const secondId = "cap_usage_forbidden_name_page";
+
+      await page.route(url => url.pathname === "/api/v1/apps", async route => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.has("projection")) return route.fallback();
+        const cursor = url.searchParams.get("cursor");
+        appReads.push(cursor);
+        if (cursor === "names-two") {
+          return route.fulfill({ status: 403, json: { error: "names_forbidden" } });
+        }
+        return route.fulfill({ json: {
+          apps: [
+            { capsuleId: firstId, role: "owner", name: "internal-one", displayName: { ja: "朝のノート", en: "Notes" }, state: "installed" },
+          ],
+          nextCursor: "names-two",
+        } });
+      });
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        const cursor = new URL(route.request().url()).searchParams.get("cursor");
+        usageCursors.push(cursor);
+        return route.fulfill({ json: cursor === "history-two"
+          ? { usageEvents: [{ ...secondEvent!, id: "history-second", capsuleId: secondId }] }
+          : {
+              ...portableUsageResponse(),
+              usageEvents: [{ ...firstEvent!, id: "history-first", capsuleId: firstId }],
+              nextCursor: "history-two",
+            } });
+      });
+
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const history = page.locator(".acct-usage-history");
+      await expect(history).toContainText("朝のノート");
+      await history.getByRole("button", { name: "さらに読み込む" }).click();
+      await expect(history.locator(".acct-row-amount")).toHaveCount(2);
+      await expect(history).toContainText("アプリ名不明");
+      await expect(history).not.toContainText("朝のノート");
+      await expect(history.getByRole("button", { name: "アプリ名を再取得", exact: true })).toHaveCount(0);
+      expect(appReads).toEqual([null, "names-two"]);
+      expect(usageCursors).toEqual([null, "history-two"]);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("returning to usage rechecks app names instead of trusting another visit", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      const fixture = await accountFixture(page);
+      const first = portableUsageResponse().usageEvents[0]!;
+      let nameReads = 0;
+      let visible = true;
+      await page.route(url => url.pathname === "/api/v1/apps" && !url.searchParams.has("projection"), route => {
+        nameReads++;
+        if (!visible) return route.fulfill({ status: 403, json: { error: "forbidden" } });
+        return route.fulfill({ json: { apps: [{
+          capsuleId: first.capsuleId, role: "owner", name: "reading",
+          displayName: { ja: "週末の読書", en: "Weekend reading" }, state: "installed",
+        }] } });
+      });
+      await page.goto("/account/usage");
+      const history = page.locator(".acct-usage-history");
+      await expect(history).toContainText("週末の読書");
+      await page.locator(".tg-settings-back").click();
+      visible = false;
+      await page.locator('[data-account-section="usage"]').click();
+      await expect(history).toContainText("アプリ名不明");
+      await expect(history).not.toContainText("週末の読書");
+      await expect(history.getByRole("button", { name: "アプリ名を再取得" })).toHaveCount(0);
+      expect(nameReads).toBe(2);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("matching app titles stay distinct and show local record times inside a group", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 375, height: 812 });
+      const fixture = await accountFixture(page);
+      const [minutes, action] = portableUsageResponse().usageEvents;
+      const firstApp = minutes!.capsuleId;
+      const otherApp = "cap_other_notes";
+      const recorded = "2026-10-15T12:34:00.000Z";
+      await page.route(url => url.pathname === "/api/v1/apps", route => route.fulfill({ json: {
+        apps: [firstApp, otherApp].map((capsuleId, i) => ({
+          capsuleId, name: i ? "team" : "personal", displayName: { en: "Notes", ja: "ノート" },
+          role: "owner", state: "installed",
+        })),
+      } }));
+      let reads = 0;
+      await page.route(url => url.pathname === "/api/v1/usage", route => {
+        reads++;
+        return route.fulfill({ json: { usageEvents: [
+          { ...minutes, createdAt: recorded }, { ...action, capsuleId: otherApp },
+        ] } });
+      });
+      await page.goto("/account/usage");
+      const history = page.getByRole("region", { name: "Usage history" });
+      await expect(history.getByText("Notes · personal")).toBeVisible();
+      await expect(history.getByText("Notes · team")).toBeVisible();
+      await history.getByRole("button", { name: "By app", exact: true }).click();
+      const personal = history.getByRole("button", { name: /Notes · personal/ });
+      const team = history.getByRole("button", { name: /Notes · team/ });
+      await personal.press("Space");
+      await expect(personal).toHaveAttribute("aria-expanded", "true");
+      await expect(team).toHaveAttribute("aria-expanded", "false");
+      const local = await page.evaluate(iso => new Intl.DateTimeFormat("en-US", {
+        dateStyle: "medium", timeStyle: "short",
+      }).format(Date.parse(iso)), recorded);
+      await expect(history.locator("time")).toHaveText(local);
+      await expect(history.locator("time")).toHaveAttribute("datetime", recorded);
+      await expect(history.locator(".acct-row-amount")).toHaveCount(1);
+      const timeline = history.getByRole("button", { name: "Timeline" });
+      const byApp = history.getByRole("button", { name: "By app" });
+      await timeline.click();
+      await expect(history.locator(".usage-app")).toHaveCount(0);
+      await expect(history.locator(".usage-event")).toHaveCount(2);
+      await byApp.press("Enter");
+      await expect(personal).toHaveAttribute("aria-expanded", "true");
+      await expect(team).toHaveAttribute("aria-expanded", "false");
+      await expect(history.locator("time")).toHaveAttribute("datetime", recorded);
+      await team.click();
+      await expect(history.locator(".usage-event")).toHaveCount(2);
+      await personal.click();
+      await timeline.click();
+      await byApp.click();
+      await expect(personal).toHaveAttribute("aria-expanded", "false");
+      await expect(team).toHaveAttribute("aria-expanded", "true");
+      await expect(history.locator(".usage-event")).toHaveCount(1);
+      await expect(history).not.toContainText(firstApp);
+      expect(reads).toBe(1);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("unpriced usage is explained once, without inventing an allowance or a charge", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const fixture = await accountFixture(page);
+      await page.route(url => url.pathname === "/api/v1/usage", route => route.fulfill({ json: {
+        appliedOrder: "created_desc",
+        usageEvents: [1, 2].map(id => ({
+          ...portableUsageResponse().usageEvents[1], id: "unpriced-" + id, createdAt: "2026-12-12T12:00:00.000Z",
+        })),
+      } }));
+      await page.goto("/account/usage");
+      const history = page.locator(".acct-usage-history");
+      await expect(history.locator(".acct-row-amount")).toHaveCount(2);
+      await expect(history.getByText("None of the records shown have been priced.")).toHaveCount(1);
+      await expect(history.locator(".usage-coverage")).toContainText("2 records");
+      await expect(history.locator(".usage-dates")).toBeVisible();
+      await expect(history.locator(".usage-recap strong")).toHaveCount(0);
+      await expect(history).not.toContainText("$0.00");
+      await expect(page.getByTestId("run-quota-summary")).toHaveCount(0);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("usage history stays readable while optional account and cloud reads settle", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await page.setViewportSize({ width: 375, height: 776 });
+      const fixture = await accountFixture(page);
+      const catalog = Promise.withResolvers<void>();
+      const late = Promise.withResolvers<void>();
+      const retry = Promise.withResolvers<void>();
+      const providerReads: string[] = [];
+      const history = Array.from({ length: 25 }, (_, index) => ({
+        ...portableUsageResponse().usageEvents[0], id: "usage_" + index,
+      }));
+      const personal = Array.from({ length: 16 }, (_, index) => ({
+        ...DIRECT, id: "pc_billing_" + index, displayName: "Studio " + (index + 1),
+        scope: "personal", ownerAccountId: "sub_portable_e2e",
+      }));
+      await page.route("**/__takosumi/platform/contributions", async route => {
+        await catalog.promise;
+        return route.fulfill({ json: { kind: "takosumi.platform-extension-contributions@v1", contributions: [] } });
+      });
+      await page.route(url => url.pathname === "/api/v1/usage", route => route.fulfill({ json: {
+        usageEvents: history,
+        runQuota: { usedToday: 3, maxPerDay: 12, usedMonth: 14, active: 0 },
+      } }));
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: {
+          connections: [OPERATOR, { ...personal[0], status: "revoked", id: "no_usage" }, ...personal],
+        } }));
+      await page.route(url => /^\/api\/v1\/connections\/[^/]+\/usage$/u.test(url.pathname), async route => {
+        const id = new URL(route.request().url()).pathname.split("/")[4]!;
+        providerReads.push(id);
+        if (id === "pc_billing_0") await late.promise;
+        if (id === "pc_billing_1") {
+          if (providerReads.filter(value => value === id).length === 1) {
+            return route.fulfill({ status: 503, json: { error: "fixture_unavailable" } });
+          }
+          await retry.promise;
+        }
+        const usage = id === "pc_billing_3" ? { status: "unsupported" } : {
+          status: "available", quotas: [{ key: "requests", label: "Requests", used: 3, limit: 10, unit: "runs" }],
+        };
+        return route.fulfill({ json: { usage } });
+      });
+      try {
+        await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+        const events = page.locator(".acct-row-amount");
+        await expect(events).toHaveCount(25);
+        const y = () => events.first().evaluate(el => el.getBoundingClientRect().top + window.scrollY);
+        const initial = await y();
+        const quota = page.getByTestId("run-quota-summary");
+        await expect(quota).toContainText("3 / 12");
+        catalog.resolve();
+        const clouds = page.getByTestId("provider-usage-section");
+        await expect(clouds).not.toBeInViewport();
+        const jump = page.getByRole("button", { name: "Connected cloud usage" });
+        await expect(jump).toBeVisible();
+        expect(providerReads).toEqual([]);
+        await jump.click();
+        await expect(clouds.getByRole("heading")).toBeFocused();
+        const row = (i: number) => clouds.getByRole("listitem").filter({
+          has: page.getByText("Studio " + i, { exact: true }),
+        });
+        await expect(row(3)).toContainText("3 / 10");
+        await expect(row(1)).not.toContainText("3 / 10");
+        expect(providerReads).not.toContain("pc_billing_11");
+        const again = row(2).getByRole("button", { name: "Retry usage" });
+        await again.click();
+        await expect.poll(() => providerReads.filter(id => id === "pc_billing_1").length).toBe(2);
+        await expect(row(2).getByRole("button")).toHaveAttribute("aria-disabled", "true");
+        await row(2).getByRole("button").evaluate((el: HTMLButtonElement) => el.click());
+        retry.resolve();
+        await expect(row(2)).toContainText("3 / 10");
+        await expect(row(2).getByText("Studio 2", { exact: true })).toBeFocused();
+        late.resolve();
+        await expect(row(1)).toContainText("3 / 10");
+        await expect(row(4)).toHaveCount(0);
+        await expect(events).toHaveCount(25);
+        expect(Math.abs(await y() - initial)).toBeLessThan(1);
+        await row(12).scrollIntoViewIfNeeded();
+        await expect(row(12)).toContainText("3 / 10");
+        await expect(row(13)).toHaveCount(0);
+        expect(providerReads.every(id => personal.slice(0, 12).some(connection => connection.id === id))).toBe(true);
+        expect(providerReads.filter(id => id === "pc_billing_1")).toHaveLength(2);
+        expect(new Set(providerReads).size).toBe(providerReads.length - 1);
+
+        const showMore = clouds.getByRole("button", { name: "Show 4 more connections", exact: true });
+        await showMore.scrollIntoViewIfNeeded();
+        await showMore.click();
+        await expect(row(13)).toContainText("7 runs remaining");
+        await row(16).scrollIntoViewIfNeeded();
+        await expect(row(16)).toContainText("3 / 10 runs used");
+        await expect(clouds.getByRole("listitem")).toHaveCount(15);
+        expect(providerReads.every(id => personal.some(connection => connection.id === id))).toBe(true);
+        for (const id of new Set(providerReads)) {
+          expect(providerReads.filter(value => value === id)).toHaveLength(id === "pc_billing_1" ? 2 : 1);
+        }
+        expect(fixture.mutations).toEqual([]);
+      } finally {
+        catalog.resolve();
+        late.resolve();
+        retry.resolve();
+      }
+    });
+
+    test("usage can reveal the one supported connection after the first twelve are unsupported", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      const fixture = await accountFixture(page);
+      const historyReads: string[] = [];
+      const providerReads: string[] = [];
+      const personal = Array.from({ length: 13 }, (_, index) => ({
+        ...DIRECT, id: `pc_unsupported_${index}`, displayName: `Cloud ${index + 1}`,
+        scope: "personal", status: "verified", ownerAccountId: "sub_portable_e2e",
+      }));
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (request.method() === "GET" && url.pathname === "/api/v1/usage") historyReads.push(url.pathname);
+      });
+      await page.route(url => url.pathname === "/api/v1/connections", route => route.fulfill({ json: {
+        connections: [OPERATOR, { ...DIRECT, id: "pc_revoked", displayName: "Revoked cloud", scope: "personal", status: "revoked" }, ...personal],
+      } }));
+      await page.route(url => url.pathname === "/api/v1/usage", route => route.fulfill({ json: portableUsageResponse() }));
+      await page.route(url => /^\/api\/v1\/connections\/[^/]+\/usage$/u.test(url.pathname), route => {
+        const id = new URL(route.request().url()).pathname.split("/")[4]!;
+        providerReads.push(id);
+        const index = personal.findIndex(connection => connection.id === id);
+        if (index < 0) return route.fulfill({ status: 404, json: { error: "unknown_fixture_connection" } });
+        const usage = index < 12 ? { status: "unsupported" } : {
+          status: "available", quotas: [{ key: "requests", label: "Requests", used: 3, limit: 10, unit: "runs" }],
+        };
+        return route.fulfill({ json: { usage } });
+      });
+
+      await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+      const events = page.locator(".acct-row-amount");
+      await expect(events).toHaveCount(2);
+      const clouds = page.getByTestId("provider-usage-section");
+      await clouds.scrollIntoViewIfNeeded();
+      const row = (number: number) => clouds.getByRole("listitem").filter({
+        has: page.getByText(`Cloud ${number}`, { exact: true }),
+      });
+      // Several unsupported rows may disappear together. Their order of
+      // arrival is irrelevant; none may pull in the thirteenth connection.
+      await expect.poll(() => providerReads.length).toBe(12);
+      await expect(clouds.getByRole("listitem")).toHaveCount(0);
+      await expect(clouds.getByText("No connected clouds currently report live usage.", { exact: true })).toHaveCount(0);
+      expect(new Set(providerReads)).toEqual(new Set(personal.slice(0, 12).map(connection => connection.id)));
+      const showMore = clouds.getByRole("button", { name: "Show 1 more connection", exact: true });
+      await showMore.focus();
+      await page.keyboard.press("Enter");
+      await expect(row(13).getByText("Cloud 13", { exact: true })).toBeFocused();
+      await expect(row(13)).toContainText("3 / 10");
+      expect(providerReads.at(-1)).toBe(personal[12]!.id);
+      await expect(events).toHaveCount(2);
+      expect(historyReads).toHaveLength(1);
+      expect(providerReads).not.toContain(OPERATOR.id);
+      expect(providerReads).not.toContain("pc_revoked");
+      expect(new Set(providerReads).size).toBe(providerReads.length);
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    test("cloud usage distinguishes reported balances, whole quotas, empty data and time periods", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+      await page.setViewportSize({ width: 375, height: 812 });
+      const fixture = await accountFixture(page);
+      const asOf = "2026-12-14T01:00:00.000Z";
+      const resetsAt = "2026-12-15T00:00:00.000Z";
+      const responses = [
+        { quotas: [
+          { key: "builds", label: "ビルド", used: 3, limit: 10, unit: "回", resetsAt },
+          { key: "searches", label: "検索", used: 14, limit: 10, unit: "回" },
+          { key: "jobs", label: "ジョブ", used: 4, limit: 4 },
+          { key: "storage", label: "ストレージ", used: 1.5, limit: 5.2, unit: "GB" },
+          { key: "archives", label: "アーカイブ", used: 1, limit: 0, unit: "GB" },
+        ] },
+        { budgets: [
+          { asset: "USD", remaining: "12.50", spent: "7.50", limit: "20", label: "制作費",
+            periodStart: "2026-12-01T12:00:00Z", periodEnd: "2026-12-31T12:00:00Z" },
+          { asset: "CREDITS", limit: "150", label: "上限だけ" },
+          { asset: "CREDITS", activeAllowances: 0, label: "利用枠だけ" },
+          { asset: "USD", spent: "4.999999", remaining: "0.000001", limit: "5", label: "少額の残り" },
+          { asset: "POINTS", remaining: "0.00000000000000000000000000000000000003" },
+        ] },
+        {},
+      ];
+      const connections = responses.map((_, index) => ({
+        ...DIRECT, id: "pc_cloud_" + index, displayName: "接続 " + index, scope: "personal",
+        ownerAccountId: "sub_portable_e2e", status: "verified",
+      }));
+      await page.route(url => url.pathname === "/api/v1/connections", route =>
+        route.fulfill({ json: { connections } }));
+      await page.route(url => url.pathname === "/api/v1/usage", route =>
+        route.fulfill({ json: { usageEvents: [] } }));
+      await page.route(url => /^\/api\/v1\/connections\/[^/]+\/usage$/u.test(url.pathname), route => {
+        const index = connections.findIndex(c => c.id === new URL(route.request().url()).pathname.split("/")[4]);
+        return route.fulfill({ json: { usage: { status: "available", asOf, ...responses[index] } } });
+      });
+      await page.goto("/account/usage");
+      const clouds = page.getByTestId("provider-usage-section");
+      const rows = clouds.getByRole("listitem");
+      const counts = rows.nth(0);
+      await expect(counts).toContainText("残り 7 回");
+      await expect(counts).toContainText("3 / 10 回 使用");
+      await expect(counts).toContainText("4 回 超過");
+      await expect(counts).toContainText("14 / 10 回 使用");
+      await expect(counts).toContainText("残り 0");
+      await expect(counts).toContainText("単位の記載なし");
+      await expect(counts).toContainText("1.5 / 5.2 GB 使用");
+      await expect(counts).toContainText("使用 1 GB・上限 0 GB");
+      await expect(counts.locator("time").first()).toHaveAttribute("datetime", asOf);
+      await expect(counts.locator("time").last()).toHaveAttribute("datetime", resetsAt);
+      const budgets = rows.nth(1);
+      await budgets.scrollIntoViewIfNeeded();
+      await expect(budgets).toContainText("残り $12.50 / $20.00");
+      await expect(budgets).toContainText("利用済み $7.50");
+      await expect(budgets).toContainText("上限 150 CREDITS");
+      await expect(budgets).not.toContainText("残り 150");
+      await expect(budgets).toContainText("利用枠 0 件");
+      await expect(budgets).toContainText("残り $0.000001 / $5.00");
+      await expect(budgets).toContainText("利用済み $4.999999");
+      await expect(budgets).toContainText("0.00000000000000000000000000000000000003 POINTS");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await expect(budgets).toContainText("期間:");
+      const empty = rows.nth(2);
+      await empty.scrollIntoViewIfNeeded();
+      await expect(empty).toContainText("利用量の数値は届いていません");
+      await expect(empty).not.toContainText("$0.00");
+      expect(fixture.mutations).toEqual([]);
+    });
+
+    for (const failure of ["service", "offline", "deadline"] as const) {
+      test("usage connection discovery can retry a temporary failure without rerunning history " + failure, async ({ page }) => {
+        if (failure === "deadline") await page.clock.install();
+        const firstRequest = Promise.withResolvers<void>();
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const fixture = await accountFixture(page);
+        const historyReads: string[] = [];
+        const connectionReads: string[] = [];
+        const retryResponse = Promise.withResolvers<void>();
+        page.on("request", request => {
+          const url = new URL(request.url());
+          if (request.method() === "GET" && url.pathname === "/api/v1/usage") historyReads.push(url.pathname);
+        });
+        await page.route(url => url.pathname === "/api/v1/connections", async route => {
+          connectionReads.push(route.request().method());
+          if (connectionReads.length === 1) {
+            if (failure === "offline") return route.abort("internetdisconnected");
+            if (failure === "deadline") {
+              await firstRequest.promise;
+              return route.fulfill({ json: { connections: [] } });
+            }
+            return route.fulfill({ status: 503, json: { error: "fixture_unavailable" } });
+          }
+          if (connectionReads.length === 2) {
+            await retryResponse.promise;
+            return route.fulfill({ json: { connections: [DIRECT] } });
+          }
+          return route.fulfill({ status: 500, json: { error: "duplicate_connection_read" } });
+        });
+        await page.route(url => url.pathname === "/api/v1/usage", route => route.fulfill({ json: portableUsageResponse() }));
+        await page.route(url => /^\/api\/v1\/connections\/[^/]+\/usage$/u.test(url.pathname), route => route.fulfill({ json: {
+          usage: { status: "available", quotas: [{ key: "requests", label: "Requests", used: 3, limit: 10, unit: "runs" }] },
+        } }));
+
+        try {
+          await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+          const events = page.locator(".acct-row-amount");
+          await expect(events).toHaveCount(2);
+          if (failure === "deadline") {
+            await expect.poll(() => connectionReads.length).toBe(1);
+            await page.clock.fastForward(30_001);
+          }
+          const clouds = page.getByTestId("provider-usage-section");
+          const retry = clouds.getByRole("button", { name: "Retry", exact: true });
+          await expect(retry).toBeVisible();
+          await retry.click();
+          await expect.poll(() => connectionReads.length).toBe(2);
+          const pending = clouds.getByRole("button");
+          await expect(pending).toBeFocused();
+          await expect(pending).toHaveAttribute("aria-disabled", "true");
+          await pending.evaluate((button: HTMLButtonElement) => button.click());
+          expect(connectionReads).toEqual(["GET", "GET"]);
+          expect(historyReads).toHaveLength(1);
+          retryResponse.resolve();
+          await expect(clouds.getByRole("listitem")).toHaveCount(1);
+          expect(await clouds.evaluate(section => section.contains(document.activeElement))).toBe(true);
+          await expect(events).toHaveCount(2);
+          expect(connectionReads).toEqual(["GET", "GET"]);
+          expect(historyReads).toHaveLength(1);
+          expect(fixture.mutations).toEqual([]);
+        } finally {
+          retryResponse.resolve();
+          firstRequest.resolve();
+        }
+      });
+    }
+
+    for (const view of ["timeline", "expanded", "collapsed"] as const) {
+      test(`paging usage preserves the reading position (${view})`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "ja"));
+        await page.setViewportSize({ width: 375, height: 812 });
+        const fixture = await accountFixture(page);
+        const cursors: (string | null)[] = [];
+        const next = Promise.withResolvers<void>();
+        const last = Promise.withResolvers<void>();
+        const [sample] = portableUsageResponse().usageEvents;
+        await page.route(url => url.pathname === "/api/v1/connections", route => route.fulfill({ json: { connections: [] } }));
+        await page.route(url => url.pathname === "/api/v1/usage", async route => {
+          const cursor = new URL(route.request().url()).searchParams.get("cursor");
+          cursors.push(cursor);
+          if (cursor) await (cursor === "25" ? next : last).promise;
+          const start = Number(cursor);
+          return route.fulfill({ json: {
+            usageEvents: Array.from({ length: 25 }, (_, i) => ({ ...sample, id: "line-" + (start + i) })),
+            ...(start < 50 ? { nextCursor: String(start + 25) } : {}),
+          } });
+        });
+
+        try {
+          await page.goto("/account/usage");
+          const history = page.getByRole("region", { name: "利用履歴" });
+          const more = history.getByRole("button", { name: "さらに読み込む" });
+          const pending = history.locator('button[aria-busy="true"]');
+          const rows = history.locator(".usage-event");
+          await expect(rows).toHaveCount(25);
+          if (view !== "timeline") await history.getByRole("button", { name: "アプリ別", exact: true }).click();
+          if (view === "expanded") await history.locator(".usage-app").click();
+          await more.press("Enter");
+          await expect(pending).toBeFocused();
+          await expect(pending).toHaveAttribute("aria-disabled", "true");
+          if (view === "collapsed") await page.keyboard.press("Enter");
+          next.resolve();
+          if (view === "collapsed") {
+            await expect(history.locator(".usage-app")).toContainText("50件");
+            await expect(history.locator('[aria-live="polite"].usage-note')).toContainText("50件");
+            await expect(rows).toHaveCount(0);
+          } else {
+            await expect(rows.nth(25)).toBeFocused();
+            expect(await rows.nth(25).evaluate(row => {
+              const rect = row.getBoundingClientRect();
+              const bottom = document.querySelector(".mobile-tabs")?.getBoundingClientRect();
+              return rect.top >= (document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0)
+                && rect.bottom <= (bottom?.height ? bottom.top : window.innerHeight);
+            })).toBe(true);
+            await page.keyboard.press("Tab");
+          }
+          await expect(more).toBeFocused();
+          await page.keyboard.press("Space");
+          await expect(pending).toBeFocused();
+          const timeline = history.getByRole("button", { name: "時系列", exact: true });
+          if (view === "expanded") await timeline.press("Enter");
+          last.resolve();
+          const end = history.getByRole("status");
+          await expect(end).toContainText("75件");
+          if (view === "collapsed") await expect(end).toBeFocused();
+          else if (view === "expanded") await expect(timeline).toBeFocused();
+          else await expect(rows.nth(50)).toBeFocused();
+          await expect(more).toHaveCount(0);
+          expect(cursors).toEqual([null, "25", "50"]);
+          expect(fixture.mutations).toEqual([]);
+        } finally {
+          next.resolve();
+          last.resolve();
+        }
+      });
+    }
+
+    for (const status of [503, 403, "offline"] as const) {
+      test("paging usage distinguishes an interrupted page from refusal " + status, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+        const fixture = await accountFixture(page);
+        const cursors: (string | null)[] = [];
+        await page.route(url => url.pathname === "/api/v1/connections", route =>
+          route.fulfill({ json: { connections: [] } }));
+        await page.route(url => url.pathname === "/api/v1/usage", route => {
+          const cursor = new URL(route.request().url()).searchParams.get("cursor");
+          cursors.push(cursor);
+          if (!cursor) return route.fulfill({ json: { ...portableUsageResponse(), nextCursor: "page-two" } });
+          if (cursors.length === 2) {
+            if (status === "offline") return route.abort("internetdisconnected");
+            return route.fulfill({ status, json: { error: "fixture_response" } });
+          }
+          return route.fulfill({ json: { usageEvents: [{ ...portableUsageResponse().usageEvents[0], id: "last" }] } });
+        });
+        await page.goto("/account/usage", { waitUntil: "domcontentloaded" });
+        const history = page.locator(".acct-usage-history");
+        const events = history.locator(".acct-row-amount");
+        await expect(events).toHaveCount(2);
+        await history.getByRole("button", { name: "Load more" }).click();
+        const again = history.getByRole("button", { name: "Retry", exact: true });
+        await expect(again).toBeVisible();
+        await expect(events).toHaveCount(status !== 403 ? 2 : 0);
+        expect(cursors).toEqual([null, "page-two"]);
+        if (status !== 403) {
+          await again.click();
+          await expect(events).toHaveCount(3);
+          await expect(again).toHaveCount(0);
+          expect(cursors).toEqual([null, "page-two", "page-two"]);
+        }
+        expect(fixture.mutations).toEqual([]);
+      });
+    }
 
     test("アカウント has only personal profile, usage, CLI and notification device sections", async ({ page }) => {
       const errors = collectPageErrors(page);
@@ -969,10 +2172,10 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(usageLink).toBeFocused();
       await page.goForward();
       await expect(usageHeading).toBeFocused();
-      await expect(page.getByRole("heading", { name: "利用量", level: 2 })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "利用履歴", level: 2 })).toBeVisible();
       await expect(page.getByText("3 分", { exact: true })).toBeVisible();
       await expect(page.getByText("1 回", { exact: true })).toBeVisible();
-      await expect(page.locator(".acct-row-amount").filter({ hasText: "対象外" })).toHaveCount(1);
+      await expect(page.locator(".acct-row-amount").filter({ hasText: "未計算" })).toHaveCount(1);
       expect(fixture.reads.some((path) => path === "/api/v1/usage" || path.startsWith("/api/v1/usage?"))).toBe(true);
       expect(fixture.reads.some((path) => path.startsWith("/api/v1/workspaces/"))).toBe(false);
       await shots(page, "account-usage");
@@ -1175,7 +2378,7 @@ export function registerNavigationAccountCases(mode: string): void {
       });
     }
 
-    test("notifications mark-all-read updates the banner, bell badge, focus, and live region immediately", async ({ page }) => {
+    test("notifications mark-all-read updates the banner, menu count, focus, and live region immediately", async ({ page }) => {
       const errors = collectPageErrors(page);
       await page.addInitScript(() => {
         localStorage.setItem("tg_lang", "ja");
@@ -1215,19 +2418,26 @@ export function registerNavigationAccountCases(mode: string): void {
       await page.goto("/notifications", { waitUntil: "domcontentloaded" });
       const summary = page.locator(".wc-notif-summary");
       const markAll = page.getByRole("button", { name: "すべて既読にする", exact: true });
-      const badge = page.locator(".topbar-badge");
+      const toggle = page.locator("button.topbar-user");
+      const notifications = page.locator('.user-menu-item[href="/notifications"]');
+      const badge = notifications.locator(".user-menu-count");
       await expect(summary).toContainText("要対応の出来事が 1 件あります。");
       await expect(markAll).toBeVisible();
+      await toggle.click();
       await expect(badge).toHaveText("1");
+      await page.keyboard.press("Escape");
+      await expect(toggle).toBeFocused();
 
       await markAll.click();
       await expect(summary).toHaveCount(0);
       await expect(markAll).toHaveCount(0);
-      await expect(badge).toHaveCount(0);
       await expect(page.locator("#main")).toBeFocused();
       await expect(page.locator('p.sr-only[role="status"]')).toHaveText(
         "要対応の出来事が 0 件あります。",
       );
+      await toggle.click();
+      await expect(notifications).toBeVisible();
+      await expect(badge).toHaveCount(0);
       expect(errors).toEqual([]);
     });
 

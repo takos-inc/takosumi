@@ -268,9 +268,14 @@ test("only the owning shared platform advertises and mounts its cold dashboard s
     },
   } as never;
   const capabilities = await send(TAKOSUMI_PRODUCT_CAPABILITIES_PATH, shared);
-  expect((await capabilities.json()).extensions).toContain(dashboardSessionCapability);
+  const canonical = await capabilities.json();
+  expect(canonical.extensions).toContain(dashboardSessionCapability);
   const discovery = await send(TAKOSUMI_WELL_KNOWN_PATH, shared);
-  expect((await discovery.json()).endpoints.extensions[dashboardSessionCapability]).toBe(origin + dashboardSessionPath);
+  const unprojected = await discovery.json();
+  expect(unprojected.endpoints.extensions[dashboardSessionCapability]).toBe(origin + dashboardSessionPath);
+  expect(unprojected).not.toHaveProperty("capabilities");
+  const compact = await send(TAKOSUMI_WELL_KNOWN_PATH + "?include=capabilities", shared);
+  expect(await compact.json()).toEqual({ ...unprojected, capabilities: canonical });
   const alias = await send(dashboardSessionPath, shared, "https://alias.takosumi.test");
   expect(alias.status).toBe(404);
   expect(alias.headers.get(dashboardSessionProof)).toBeNull();

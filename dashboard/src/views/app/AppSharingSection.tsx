@@ -9,7 +9,7 @@ import {
 } from "../../lib/control-api.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
-import { t } from "../../i18n/index.ts";
+import { locale, t } from "../../i18n/index.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { AppSection } from "./app-ui.tsx";
 
@@ -27,6 +27,9 @@ export default function AppSharingSection(props: {
   readonly role: AppRole | undefined;
   readonly accountId: string | undefined;
   readonly connectionNames: readonly string[] | undefined;
+  readonly connectionsLoading?: boolean;
+  readonly connectionsFailed?: boolean;
+  readonly onRetryConnections?: () => void;
   readonly onChanged: () => Promise<unknown>;
   readonly onAvailability?: (available: boolean) => void;
 }) {
@@ -41,14 +44,15 @@ export default function AppSharingSection(props: {
   const owner = () => props.role === "owner";
   const [transfers, { refetch: refetchTransfers }] = createResource<
     readonly AppOwnershipTransfer[] | undefined,
-    { readonly capsuleId: string; readonly owner: boolean },
+    string,
     SharingRequestScope
   >(
-    () => props.role ? { capsuleId: props.capsuleId, owner: owner() } : null,
+    () => props.role ? JSON.stringify([props.capsuleId, owner()]) : null,
     async (key, { refetching }) => {
+      const [capsuleId, isOwner] = JSON.parse(key) as [string, boolean];
       const scope = typeof refetching === "object" ? refetching : undefined;
-      return key.owner ? await listAppOwnershipTransfers(key.capsuleId, scope?.signal, scope)
-        : (await listIncomingOwnershipTransfers(scope))?.filter((transfer) => transfer.capsuleId === key.capsuleId);
+      return isOwner ? await listAppOwnershipTransfers(capsuleId, scope?.signal, scope)
+        : (await listIncomingOwnershipTransfers(scope))?.filter((transfer) => transfer.capsuleId === capsuleId);
     },
   );
   const [email, setEmail] = createSignal("");
@@ -62,8 +66,9 @@ export default function AppSharingSection(props: {
   createEffect(() => {
     if (!sharing.loading) props.onAvailability?.(Boolean(sharing.error || members()));
   });
-  const names = () => props.connectionNames?.join("、") || t("app.sharing.noConnections");
-  createEffect(() => { void names(); setConsent(false); });
+  const connectionSummary = () => props.connectionNames?.join(locale() === "ja" ? "、" : ", ");
+  const names = () => connectionSummary() || t("app.sharing.noConnections");
+  createEffect(() => { void connectionSummary(); setConsent(false); });
   const action = async (run: (scope: SharingActionScope) => Promise<void | false>) => {
     if (busy() || lifetime.signal.aborted) return;
     const { capsuleId, accountId, role } = props;
@@ -114,7 +119,34 @@ export default function AppSharingSection(props: {
               await refetch(scope);
             }); }}>
               <FormField label={t("app.sharing.email")}><Input type="email" name="sharing-email" required value={email()} onInput={(event) => { setEmail(event.currentTarget.value); setConsent(false); }} /></FormField>
-              <Checkbox name="sharing-consent" checked={consent()} onChange={(event) => setConsent(event.currentTarget.checked)} label={t("app.sharing.consent", { names: names() })} />
+              <Show
+                when={props.connectionNames !== undefined}
+                fallback={
+                  <Show
+                    when={props.connectionsFailed && !props.connectionsLoading}
+                    fallback={
+                      <span class="ap-muted" role="status" data-testid="app-sharing-connections-loading">
+                        <Spinner size={16} decorative /> {t("common.loading")}
+                      </span>
+                    }
+                  >
+                    <div data-testid="app-sharing-connections-error">
+                      <Toast tone="error">
+                        {t("conn.list.error")}
+                        <Show when={props.onRetryConnections}>
+                          {(retry) => (
+                            <Button type="button" variant="secondary" onClick={() => retry()()}>
+                              {t("common.retry")}
+                            </Button>
+                          )}
+                        </Show>
+                      </Toast>
+                    </div>
+                  </Show>
+                }
+              >
+                <Checkbox name="sharing-consent" checked={consent()} onChange={(event) => setConsent(event.currentTarget.checked)} label={t("app.sharing.consent", { names: names() })} />
+              </Show>
               <Button type="submit" variant="primary" disabled={!consent() || !email().trim() || busy() || props.connectionNames === undefined}>{t("app.sharing.invite")}</Button>
             </form>
           </Show>

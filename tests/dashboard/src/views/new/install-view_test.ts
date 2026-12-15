@@ -11,10 +11,14 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../../../../../");
 const read = (path: string): string =>
   readFileSync(resolve(root, path), "utf8");
-const view = read("dashboard/src/views/new/InstallView.tsx");
+const storeView = read("dashboard/src/views/new/InstallView.tsx");
+const appView = read("dashboard/src/views/new/AppInstallPage.tsx");
+const route = read("dashboard/src/views/new/install-route.ts");
+const view = [storeView, route, appView].join("\n");
 const sheet = read("dashboard/src/views/new/InstallSheet.tsx");
 const controller = read("dashboard/src/views/new/use-install-attempt.ts");
 const state = read("dashboard/src/views/new/install-attempt.ts");
+const urlState = read("dashboard/src/views/new/install-attempt-url.ts");
 const pageSources = [view, sheet, controller, state];
 
 function between(source: string, start: string, end: string): string {
@@ -28,7 +32,7 @@ function between(source: string, start: string, end: string): string {
 describe("attempt-driven install page", () => {
   test("routes every install entry to the one /new view", () => {
     const router = read("dashboard/src/index.tsx");
-    expect(router).toContain('const InstallView = lazy(() => import("./views/new/InstallView.tsx"))');
+    expect(router).toContain('const InstallView = lazy(routeModule(() => import("./views/new/InstallView.tsx")))');
     expect(router).toContain('<Route path="/new" component={NewRoute} />');
     expect(router).toContain("<InstallView />");
     expect(router).toContain('<Route path="/install" component={InstallEntryRoute} />');
@@ -59,7 +63,12 @@ describe("attempt-driven install page", () => {
     const resume = between(controller, "const resume = () =>", "/** One PATCH");
     expect(resume.match(/void replan\(\)/gu)).toHaveLength(2);
     expect(between(controller, "const restart = async", "const reload = async")).toContain("if (sheet()) return await replan();");
-    expect(controller.match(/void replan\(\)/gu)).toHaveLength(3);
+    const submitInstall = between(controller, "const submitInstall = async", "const disarmAutoApply =");
+    expect(submitInstall).toContain("if (nameInvalid()) return;");
+    expect(submitInstall).toContain("if (outdated()) {");
+    expect(submitInstall).toContain("void replan();");
+    expect(submitInstall.indexOf("if (outdated())")).toBeLessThan(submitInstall.indexOf('current?.userAction.kind === "provide_inputs"'));
+    expect(controller.match(/void replan\(\)/gu)).toHaveLength(4);
     expect(view).toContain("void attempt.start(");
     expect(view.match(/attempt\.start\(/gu)).toHaveLength(1);
     // Starting an install never creates a Workspace as a side effect.
@@ -68,7 +77,10 @@ describe("attempt-driven install page", () => {
   });
 
   test("opening a Store app detail is read-only; direct Install arms in-memory only and clears legacy localStorage ghost receipts", () => {
-    const store = between(view, "function StorePage(", "// --- One app, not installed yet");
+    const store = between(storeView, "function StorePage(", "function GitInstallPage(");
+    expect(storeView).toContain('import("./AppInstallPage.tsx")');
+    expect(storeView).not.toContain("useInstallAttempt(");
+    expect(appView).toContain("useInstallAttempt(");
     expect(store).toContain("clearLegacyStoreInstallReceipts()");
     expect(store).toContain("onConfigure={installFromStore}");
     expect(store).toContain("onSelectListing={choose}");
@@ -85,7 +97,7 @@ describe("attempt-driven install page", () => {
     expect(view).not.toContain("sessionStorage");
   });
 
-  test("auto-apply is strictly in-memory click-armed and gated on safe free plans", () => {
+  test("browser auto-apply needs a fresh click and is disarmed by a server handoff", () => {
     for (const source of pageSources) {
       expect(source).not.toContain("createApplyRun");
       expect(source).not.toContain("approveRun");
@@ -118,8 +130,15 @@ describe("attempt-driven install page", () => {
     // Before the Plan, the next required input is announced; when paused at
     // provide_inputs a clear Install button lets the user submit immediately.
     const preview = between(sheet, "function PlanPreview(", "function PlanReview(");
-    expect(preview).toContain('role="status"');
-    expect(preview).toContain("t(APPLY_WAIT_TEXT[reason()])");
+    const progress = between(sheet, "function ProgressLine(", "function PlanPreview(");
+    expect(progress).toContain('role="status"');
+    expect(progress).toContain("t(APPLY_WAIT_TEXT[state.applyBlock])");
+    expect(progress).toContain('id={APPLY_REASON_ID} data-testid="install-apply-reason"');
+    expect(preview).toContain('id="iv-background-note"');
+    expect(preview).toContain("aria-describedby={props.attempt.response()?.canInstallInBackground && view().readyToConfirm");
+    expect(preview).toContain('? "iv-background-note" : block() && !view().progress ? APPLY_REASON_ID : undefined}');
+    expect(sheet).toContain("autoApplyArmed={!props.attempt.response()?.backgroundInstall && props.attempt.autoApplyArmed()}");
+    expect(preview).not.toContain('data-testid="install-apply-reason"');
     expect(preview).toContain("props.attempt.submitInstall()");
     expect(preview).not.toContain(".confirm(");
   });
@@ -135,7 +154,15 @@ describe("attempt-driven install page", () => {
     for (const call of view.match(/navigate\([^;]*/gu) ?? []) {
       expect(call).not.toMatch(/drafts|variables|value/u);
     }
-    expect(between(state, "export function withInstallAttempt(", "/** The query without")).toContain("params.set(ATTEMPT_PARAM, attemptId)");
+    expect(between(urlState, "export function withInstallAttempt(", "export function hasGitInstallEntry(")).toContain("params.set(ATTEMPT_PARAM, attemptId)");
+  });
+
+  test("Store route matching imports URL helpers without loading attempt state", () => {
+    expect(storeView).toContain('from "./install-attempt-url.ts"');
+    expect(storeView).not.toContain('from "./install-attempt.ts"');
+    expect(route).toContain('from "./install-attempt-url.ts"');
+    expect(route).not.toContain('from "./install-attempt.ts"');
+    expect(state).toContain('from "./install-attempt-url.ts"');
   });
 
   test("setting values leave memory only inside the confirming answer", () => {
@@ -164,14 +191,20 @@ describe("attempt-driven install page", () => {
     expect(review).toContain("const fresh = () => props.attempt.isFreshSession();");
     expect(review).toContain("getCapsuleApp(capsuleId, { isCurrent: current })");
     expect(review).toContain("getRun(candidateId, { isCurrent: current })");
-    expect(review.indexOf("when={fresh() || !entry.loading}")).toBeLessThan(review.indexOf("<InstallExecution"));
+    expect(review).toContain("fresh() ? false as const");
+    expect(review).toContain("when={!entry.loading}");
+    expect(review).toContain("when={resolved()?.verified}");
     expect(review).toContain('app.applied && app.state === "installed" ? "complete" : "manage"');
-    expect(review).toContain('if (value.existing === "complete") props.onDone(props.action.capsuleId);');
+    const complete = between(review, 'if (value.existing === "complete") {', 'const block =');
+    expect(complete).toContain('app.primaryAction === "view_resources" && app.screens.length === 0');
+    expect(complete).toContain('!app.incomplete?.includes("screens")');
+    expect(complete).toContain("props.onDone(props.action.capsuleId, managementOnly);");
     expect(review).toContain("app.progress.run ?? app.latestRun");
     expect(review).toContain("showPolicyReasons");
     expect(review).not.toContain("getCapsuleApp(capsuleId).catch");
     expect(review).toContain('data-testid="install-review-read-error"');
-    expect(review.indexOf('<Show when={fresh() || !entry.error}>')).toBeLessThan(review.indexOf("<InstallExecution"));
+    const readSucceeded = between(review, '<Show when={!entry.error}>', '</section>');
+    expect(readSucceeded).toContain("executionElement(resolved()?.initialRunId)");
     expect(review).toContain("onClick={() => void refetch()}");
   });
 
@@ -180,7 +213,7 @@ describe("attempt-driven install page", () => {
     expect(view).toContain("href={appPageHref(done().capsuleId)}");
   });
 
-  test("only direct decisions: complete sheets confirm automatically and submitInstall confirms immediately", () => {
+  test("only an intentional Install can request server continuation, never a settled edit or resume", () => {
     // No separate review or module confirmation button remains.
     expect(sheet).not.toContain("installStore.reviewChanges");
     expect(sheet).not.toContain("installStore.moduleConfirm");
@@ -191,15 +224,19 @@ describe("attempt-driven install page", () => {
     expect(module).toContain("onClick={() => void choose(module.path)}");
     expect(module).not.toContain('type="radio"');
     expect(module.match(/props.attempt.chooseModule\(/gu)).toHaveLength(1);
-    // Confirmation runs automatically (0ms on untouched click-armed flow, settleMs after manual edits),
-    // from 「続ける」 on a paused install, or from explicit submitInstall().
-    expect(controller.match(/void confirm\(\)/gu)).toHaveLength(3);
+    // Resume and the legacy preview send an answer without permission to install.
+    expect(controller.match(/void confirm\(\)/gu)).toHaveLength(2);
+    expect(controller.match(/await confirm\(true\)/gu)).toHaveLength(1);
+    expect(controller).toContain("const handoff = explicitInstall && current.canInstallInBackground === true;");
     const auto = between(controller, "// A complete sheet is confirmed", "// Read once per exact live selection");
     expect(auto).toContain("if (!armed() ||");
     expect(auto).toContain("if (autoSentFor === key) return;");
-    expect(auto).toContain("const delay = autoApplyArmed() && !hasManualEdit ? 0 : settleMs;");
+    expect(auto).toContain("const direct = autoApplyArmed() && !hasManualEdit;");
+    expect(auto).toContain("if (current.canInstallInBackground && !direct) return;");
+    expect(auto).toContain("const delay = direct ? 0 : settleMs;");
+    expect(auto).toContain("void confirm(direct);");
     expect(between(controller, "const resume = () =>", "/** One PATCH")).toContain("void confirm()");
-    expect(between(controller, "const submitInstall = async (): Promise<void> =>", "const disarmAutoApply = () =>")).toContain("await confirm()");
+    expect(between(controller, "const submitInstall = async (): Promise<void> =>", "const disarmAutoApply = () =>")).toContain("await confirm(true)");
     expect(sheet.match(/\.confirm\(/gu)).toBeNull();
   });
 
@@ -262,8 +299,8 @@ describe("attempt-driven install page", () => {
     expect(view).toContain('name="gitUrl"');
     expect(view).toContain("setDocumentTitle(t(\"installStore.fromGit\"))");
     expect(view).toContain("setDocumentTitle(title() || t(\"installStore.title\"))");
-    const gitEntry = between(view, "function GitInstallPage(", "// --- One app, not installed yet");
-    expect(gitEntry).toContain('<a class="iv-back-link" href="/new">');
+    const gitEntry = storeView.slice(storeView.indexOf("function GitInstallPage("));
+    expect(gitEntry).toContain('<a class="iv-back-link" href="/new" onClick={props.backToStore}>');
     // Selecting a listing reflects it into the URL so back and share work.
     expect(view).toContain("const target = `/new?${buildNewQuery(listing)}`;");
     expect(view).toContain("navigate(target);");
@@ -346,5 +383,25 @@ describe("attempt-driven install page", () => {
     expect(view).toContain('data-testid="install-complete-handoff-open"');
     expect(view).toContain('data-testid="install-complete-host-fallback"');
     expect(view).toContain('data-testid="install-copy-host-url"');
+  });
+
+  test("preserves Back to Store history state on reinstall, shares versionSummaryLabel, and parses pasted /install URLs", () => {
+    // Task 4: onReinstall keeps installHistoryState so Back to Store stays intact.
+    const reinstall = between(appView, "onReinstall={() => {", "}}");
+    expect(reinstall).toContain("state: installHistoryState(location)");
+
+    // Task 5: Store HEAD ("Development preview") and untrimmed whitespace share versionSummaryLabel.
+    expect(appView).toContain("const versionSummary = () => versionSummaryLabel(ref(), fromStore(), t);");
+    expect(appView).toContain("versionSummaryLabel(row().source.ref, fromStore(), t)");
+    expect(appView).toContain('aria-pressed={ref().trim() === "HEAD"}');
+    expect(appView).toContain('const trimmed = ref().trim();\n      return versionLabel(trimmed) ?? (trimmed === "HEAD" ? "HEAD" : undefined);');
+    expect(sheet).toContain("versionSummaryLabel(versionText(), props.fromStore, t)");
+    expect(sheet).not.toContain("if (resolved && resolved.commit === ref) return resolved.tag;");
+    expect(sheet).toContain('attempt.mutating() === "replan"');
+
+    // Task 6: GitInstallPage accepts pasted full /install?... URLs before falling back to raw Git URLs.
+    const gitEntry = storeView.slice(storeView.indexOf("function GitInstallPage("));
+    expect(gitEntry).toContain("const parsed = parseInstallPrefillFromInput(gitUrl());");
+    expect(gitEntry).toContain("installReturnPathFromPrefill(parsed ?? { git: gitUrl() })");
   });
 });

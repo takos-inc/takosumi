@@ -490,6 +490,7 @@ describe("TCS repo metadata", () => {
       primaryServer: "https://attacker.example.test",
       primaryDefault: true,
       seenOn: ["https://attacker.example.test"],
+      alternateListings: null,
       serverRank: 0,
       serverRecommended: true,
     });
@@ -508,6 +509,7 @@ describe("TCS repo metadata", () => {
     expect(page.items[0]).not.toHaveProperty("primaryServer");
     expect(page.items[0]).not.toHaveProperty("primaryDefault");
     expect(page.items[0]).not.toHaveProperty("seenOn");
+    expect(page.items[0]).not.toHaveProperty("alternateListings");
     expect(page.items[0]).not.toHaveProperty("serverRank");
     expect(page.items[0]).not.toHaveProperty("serverRecommended");
     expect(page.items[1]?.iconUrl).toBe("https://assets.example.test/icon.svg");
@@ -724,6 +726,7 @@ describe("TCS repo metadata", () => {
           { kind: "image", url: "/media/oversized.png", width: 12001, height: 360 },
         ],
         primaryServer: "https://attacker.example.test",
+        alternateListings: [{ id: "other/listing", primaryServer: "https://other.example.test" }],
       })), { headers: { "content-type": "application/json" } });
     }) as typeof fetch;
 
@@ -734,6 +737,7 @@ describe("TCS repo metadata", () => {
       { kind: "image", url: `${store}/media/screenshot.png`, width: 640, height: 360, alt: text("画面", "Screen") },
     ]);
     expect(result).not.toHaveProperty("primaryServer");
+    expect(result).not.toHaveProperty("alternateListings");
     expect(requestInit?.credentials).toBe("omit");
     expect(requestInit?.referrerPolicy).toBe("no-referrer");
   });

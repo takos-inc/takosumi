@@ -1,4 +1,5 @@
 import { listCapsules, type Capsule } from "./control-api.ts";
+import { registerControlSessionReset } from "./control-session-bridge.ts";
 
 const CACHE_TTL_MS = 5_000;
 
@@ -9,7 +10,9 @@ type CacheEntry = {
 
 const cache = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<readonly Capsule[]>>();
+const latestRequestSeq = new Map<string, number>();
 let cacheGeneration = 0;
+let nextRequestSeq = 0;
 
 function cacheKey(
   workspaceId: string,
@@ -30,6 +33,7 @@ export function clearCapsuleListCache(workspaceId?: string): void {
   if (!workspaceId) {
     cache.clear();
     inflight.clear();
+    latestRequestSeq.clear();
     return;
   }
   for (const key of [...cache.keys()]) {
@@ -37,6 +41,9 @@ export function clearCapsuleListCache(workspaceId?: string): void {
   }
   for (const key of [...inflight.keys()]) {
     if (key.startsWith(`${workspaceId}:`)) inflight.delete(key);
+  }
+  for (const key of [...latestRequestSeq.keys()]) {
+    if (key.startsWith(`${workspaceId}:`)) latestRequestSeq.delete(key);
   }
 }
 
@@ -63,11 +70,13 @@ export async function listCapsulesCached(
   if (!options.force && currentInflight) return currentInflight;
 
   const generation = cacheGeneration;
+  const seq = ++nextRequestSeq;
+  latestRequestSeq.set(key, seq);
   const request = listCapsules(workspaceId, {
     includeDestroyed: options.includeDestroyed,
   })
     .then((capsules) => {
-      if (generation === cacheGeneration) {
+      if (generation === cacheGeneration && latestRequestSeq.get(key) === seq) {
         cache.set(key, { capsules, cachedAt: Date.now() });
         emitCapsuleListCacheChanged(workspaceId);
       }
@@ -79,3 +88,5 @@ export async function listCapsulesCached(
   inflight.set(key, request);
   return request;
 }
+
+registerControlSessionReset(() => clearCapsuleListCache());

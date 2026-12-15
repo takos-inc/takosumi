@@ -9,7 +9,7 @@ import { appOwnershipMutationsFrozenResponse } from "../app-ownership-mutations-
 import { bearerAppAllows } from "../account-session.ts";
 import type { ControlDispatchContext } from "./shared.ts";
 import { canAccessWorkspace, controlPlaneUnavailable } from "./shared.ts";
-import { readCapsuleAppSummaries, readCapsuleAppView } from "./capsule-app.ts";
+import { readCapsuleAppHomeSummaries, readCapsuleAppSummaries, readCapsuleAppView } from "./capsule-app.ts";
 import { requireAppAccess } from "./app-authorization.ts";
 import { accountAppAllowed } from "./app-scope.ts";
 import { readAccountInstalledApps } from "./installed-apps.ts";
@@ -189,10 +189,10 @@ async function profile(
   };
 }
 
-async function appCursorBinding(ctx: ControlDispatchContext, q: string, installed: boolean): Promise<string> {
+async function appCursorBinding(ctx: ControlDispatchContext, q: string, projection: string | undefined): Promise<string> {
   const scope = JSON.stringify([q, ctx.session.subject, ctx.session.credential,
     ctx.session.workspaceId ?? null, ctx.session.appIds ? [...new Set(ctx.session.appIds)].sort() : null,
-    ...(installed ? [INSTALLED_APP_PROJECTION, ctx.session.requireCurrentMembership === true,
+    ...(projection ? [projection, ctx.session.requireCurrentMembership === true,
       ctx.session.uninstallRequester?.grant ?? null] : [])]);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(scope));
   return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("");
@@ -211,6 +211,10 @@ function writeAppCursor(after: string, binding: string): string {
   return btoa(JSON.stringify({ v: 1, binding, after })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+// Home can cross a short stretch of candidates in one request. The cursor
+// always advances by candidates actually examined, even when no apps match.
+const HOME_SEARCH_CANDIDATE_PAGES = 3;
+
 async function listApps(ctx: ControlDispatchContext): Promise<Response> {
   const port = appPort(ctx);
   if (!port || typeof ctx.operations.listCapsuleRunsPage !== "function") return controlPlaneUnavailable();
@@ -219,21 +223,66 @@ async function listApps(ctx: ControlDispatchContext): Promise<Response> {
     return errorJson("invalid_request", "limit must be a positive integer", 400, ctx.request);
   }
   const limit = rawLimit === null ? 50 : Math.min(Number(rawLimit), 100);
-  const installed = ctx.url.searchParams.get("projection") === INSTALLED_APP_PROJECTION;
+  const rawProjection = ctx.url.searchParams.get("projection");
+  if (rawProjection !== null && rawProjection !== INSTALLED_APP_PROJECTION && rawProjection !== "home") {
+    return errorJson("invalid_request", "projection must be home or installed", 400, ctx.request);
+  }
   const rawQuery = ctx.url.searchParams.get("q");
   if (rawQuery !== null && (rawQuery.length > 200 || /[\x00-\x1f\x7f]/u.test(rawQuery))) {
     return errorJson("invalid_request", "q must be at most 200 characters without control characters", 400, ctx.request);
   }
-  if (installed && rawQuery !== null) {
+  if (rawProjection === INSTALLED_APP_PROJECTION && rawQuery !== null) {
     return errorJson("invalid_request", "The installed app projection does not accept q.", 400, ctx.request);
   }
   const q = rawQuery?.trim().toLowerCase() ?? "";
-  const binding = await appCursorBinding(ctx, q, installed);
+  const binding = await appCursorBinding(ctx, q, rawProjection ?? undefined);
   const rawCursor = ctx.url.searchParams.get("cursor");
   const cursor = rawCursor === null ? undefined : readAppCursor(rawCursor, binding);
   if (rawCursor !== null && cursor === undefined) {
     return errorJson("invalid_request", "cursor does not match this search or access scope", 400, ctx.request);
   }
+  const query = { q, binding, projection: rawProjection };
+  const first = await readAppsPage(ctx, port, { ...query, limit, cursor });
+  if (first instanceof Response) return first;
+  const apps = [...first.apps];
+  let nextCursor = first.nextCursor;
+  if (rawProjection === "home" && q) {
+    const seen = new Set([cursor]);
+    for (let i = 1; i < HOME_SEARCH_CANDIDATE_PAGES && nextCursor && apps.length < limit; i += 1) {
+      if (seen.has(nextCursor)) return controlPlaneUnavailable();
+      seen.add(nextCursor);
+      ctx.assertActive?.();
+      // At most one match per candidate. Fetch only as many candidates as
+      // could fit, so a page is never consumed past its last returned match.
+      const page = await readAppsPage(ctx, port, { ...query, limit: limit - apps.length, cursor: nextCursor });
+      if (page instanceof Response) return page;
+      apps.push(...page.apps);
+      nextCursor = page.nextCursor;
+    }
+    if (nextCursor && seen.has(nextCursor)) return controlPlaneUnavailable();
+  }
+  return json({
+    ...(rawProjection === "home" ? { projection: "home" as const } : {}),
+    apps,
+    ...(rawQuery !== null ? { appliedQuery: q } : {}),
+    ...(nextCursor ? { nextCursor: writeAppCursor(nextCursor, binding) } : {}),
+  }, 200, { "cache-control": "no-store" });
+}
+
+async function readAppsPage(
+  ctx: ControlDispatchContext,
+  port: AppAccessResolver,
+  options: {
+    readonly q: string;
+    readonly binding: string;
+    readonly projection: string | null;
+    readonly limit: number;
+    readonly cursor: string | undefined;
+  },
+) {
+  const { q, binding, projection, limit, cursor } = options;
+  const installed = projection === INSTALLED_APP_PROJECTION;
+  const home = projection === "home";
   const page = await port.listAccessibleApps(ctx.session.subject, {
     limit,
     ...(cursor ? { cursor } : {}),
@@ -304,7 +353,7 @@ async function listApps(ctx: ControlDispatchContext): Promise<Response> {
         .map((config) => [config.id, config]));
     })(),
     // Browsing retains the existing parallel profile/summary reads.
-    q ? undefined : readCapsuleAppSummaries(ctx, visible, Date.now()),
+    q || home ? undefined : readCapsuleAppSummaries(ctx, visible, Date.now()),
   ]).catch(() => undefined);
   if (!metadata) return controlPlaneUnavailable();
   const [profiles, searchConfigs, browseSummaries] = metadata;
@@ -323,18 +372,16 @@ async function listApps(ctx: ControlDispatchContext): Promise<Response> {
       return [capsule.name, display?.ja, display?.en, owner].some((value) => value?.toLowerCase().includes(q));
     });
   }
-  const summaries = browseSummaries ?? await readCapsuleAppSummaries(ctx, selected, Date.now(), searchConfigs);
+  const summaries = home
+    ? await readCapsuleAppHomeSummaries(ctx, selected, Date.now(), searchConfigs)
+    : browseSummaries ?? await readCapsuleAppSummaries(ctx, selected, Date.now(), searchConfigs);
   const byId = new Map(summaries.map((view) => [view.capsuleId, view]));
   const apps = liveAccesses.flatMap((access) => {
     const view = byId.get(access.capsuleId);
     return view ? [{ ...view, role: access.role,
       ownerDisplayName: owners.get(access.ownerAccountId)?.displayName?.trim() || access.ownerAccountId }] : [];
   });
-  return json({
-    apps: apps.filter((entry) => entry !== undefined),
-    ...(rawQuery !== null ? { appliedQuery: q } : {}),
-    ...(page.nextCursor ? { nextCursor: writeAppCursor(page.nextCursor, binding) } : {}),
-  }, 200, { "cache-control": "no-store" });
+  return { apps, nextCursor: page.nextCursor };
 }
 
 async function listMembers(ctx: ControlDispatchContext, capsuleId: string): Promise<Response> {

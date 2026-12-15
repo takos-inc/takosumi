@@ -1,6 +1,70 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import solid from "vite-plugin-solid";
 import { resolve } from "node:path";
+import { DISCOVERY_OPTIONS, DISCOVERY_TIMEOUT_MS, PUBLIC_DISCOVERY_PATH } from "./src/lib/public-discovery.ts";
+import { SHELL_ENTRY_PATH } from "./src/lib/shell-entry.ts";
+
+// The optional script starts the public discovery read and hints at session
+// code on signed-in routes. It never evaluates the session code or requests
+// account data. The app can start independently if the script is unavailable.
+function startupHints(): Plugin {
+  let script: string | undefined;
+  return {
+    name: "dashboard-session-preload",
+    apply: "build",
+    enforce: "pre",
+    generateBundle(_, bundle) {
+      script = undefined;
+      const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
+      const entry = chunks.find((chunk) => chunk.facadeModuleId?.endsWith("/index.html"));
+      const session = chunks.find((chunk) =>
+        chunk.moduleIds.some((id) => id.endsWith("/src/views/account/lib/session.ts"))
+      );
+      if (!entry || !session) return;
+
+      // Vite already requests the entry's static graph on every page.
+      const seen = new Set<string>();
+      function collect(file: string): string[] {
+        const chunk = bundle[file];
+        if (chunk?.type !== "chunk" || seen.has(file)) return [];
+        seen.add(file);
+        return [`/${file}`, ...chunk.imports.flatMap(collect)];
+      }
+      collect(entry.fileName);
+      const hints = collect(session.fileName);
+      if (!hints.length) return;
+      const source = `const hint = document.head.querySelector("script[data-takosumi-discovery]");
+if (hint) {
+  const signal = AbortSignal.timeout(${DISCOVERY_TIMEOUT_MS});
+  const response = fetch(new URL(${JSON.stringify(PUBLIC_DISCOVERY_PATH)}, location.origin), {
+    ...${JSON.stringify(DISCOVERY_OPTIONS)}, signal
+  });
+  hint.takosumiDiscovery = { signal, response };
+  response.catch(() => {});
+}
+if (${SHELL_ENTRY_PATH}.test(location.pathname)) {
+  for (const src of ${JSON.stringify(hints)}) {
+    const link = document.createElement("link");
+    link.rel = "modulepreload";
+    link.crossOrigin = "anonymous";
+    link.href = src;
+    link.addEventListener("error", () => { link.takosumiFailedHint = src; }, { once: true });
+    document.head.append(link);
+  }
+}`;
+      const ref = this.emitFile({ type: "asset", name: "preload-session.js", source });
+      script = this.getFileName(ref);
+    },
+    transformIndexHtml() {
+      if (!script) return;
+      return [{
+        tag: "script",
+        attrs: { type: "module", async: true, "data-takosumi-discovery": true, src: `/${script}` },
+        injectTo: "head",
+      }];
+    },
+  };
+}
 
 // Standalone build of the Takosumi dashboard SPA (account plane + Capsules
 // screens). When consumed by the takos product web build, these sources are
@@ -8,7 +72,7 @@ import { resolve } from "node:path";
 // only governs the standalone `bun run build` / `bun run dev` that ships the
 // dashboard inside the Takosumi platform worker (deploy/platform/).
 export default defineConfig(({ isSsrBuild }) => ({
-  plugins: [solid()],
+  plugins: [solid(), !isSsrBuild && startupHints()],
   root: resolve(__dirname),
   resolve: {
     alias: [
@@ -46,6 +110,69 @@ export default defineConfig(({ isSsrBuild }) => ({
     emptyOutDir: true,
     sourcemap: false,
     minify: "esbuild",
+    // Avoid paying for dozens of tiny shared chunks on the first mobile
+    // visit. Keep route entries, locale dictionaries and their dependencies
+    // independently lazy. The embedded and SSR builds own their own graph.
+    ...(!isSsrBuild && {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            includeDependenciesRecursively: false,
+            groups: [
+              {
+                // Merge the entry's static imports into one startup request.
+                // Route modules and dictionaries remain dynamic imports.
+                name: "startup",
+                test: /\/dashboard\/src\/index\.tsx$/,
+                includeDependenciesRecursively: true,
+              },
+              {
+                // The signed-in bootstrap loads this entire dependency tree.
+                // Keep it separate from the public entry and lazy screens.
+                name: "session",
+                test: /\/dashboard\/src\/views\/account\/lib\/session\.ts$/,
+                includeDependenciesRecursively: true,
+              },
+              {
+                // The shell and lists share these small navigation assets.
+                name: "navigation-icons",
+                test: /\/(?:node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?|src\/views\/account\/components\/brand\/LogoMark\.tsx)$/,
+              },
+              {
+                name: "controls",
+                test: /\/(?:node_modules\/lucide-solid\/|src\/components\/ui\/)/,
+                minShareCount: 3,
+              },
+              {
+                // Home and Store share these tiny navigation helpers. The
+                // authenticated status reader stays a separate lazy import.
+                name: "install-navigation",
+                test: /\/src\/lib\/(?:install-activity-(?:feed|key|link)|install-return-context|list-return)\.ts$/,
+              },
+              {
+                // Store startup reads its directory, sources and client together.
+                name: "store-catalogue",
+                test: /\/src\/lib\/tcs-(?:aggregate|client|servers|listing-source)\.ts$/,
+              },
+              {
+                // Home, Store and management choose and render app links together.
+                name: "open-routing",
+                test: /\/dashboard\/src\/lib\/app-launch-link\.ts$/,
+                includeDependenciesRecursively: true,
+              },
+              {
+                name: "app-identity",
+                test: /\/src\/(?:components\/AppFace\.tsx|lib\/(?:app-face|capsules-ui)\.ts)$/,
+              },
+              {
+                name: "shell-tools",
+                test: /\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog|tab-browse|ime|account-api-error|resource-read|provider-labels))\.tsx?$/,
+              },
+            ],
+          },
+        },
+      },
+    }),
   },
   server: {
     host: true,

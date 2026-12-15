@@ -42,7 +42,7 @@ import {
   INTERFACE_CLIENT_LINK_MAX_LENGTH,
   INTERFACE_CLIENT_NAME_MAX_LENGTH,
 } from "takosumi-contract";
-import { detectPhonePlatform, type PhonePlatform } from "./phone-use.ts";
+import { detectPhonePlatform, type PhonePlatform } from "./phone-platform.ts";
 
 /** Where the dashboard runs: a computer, an iPhone/iPad, or an Android phone. */
 export type OpenPlatform = "desktop" | PhonePlatform;

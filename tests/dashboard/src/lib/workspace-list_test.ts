@@ -2,7 +2,16 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   clearWorkspaceListCache,
   listWorkspacesCached,
+  primeWorkspaceListCache,
 } from "../../../../dashboard/src/lib/workspace-list.ts";
+import { setNotificationSubject } from "../../../../dashboard/src/lib/notifications.ts";
+import {
+  primeWorkspaceListCacheFromSession,
+  registerNotificationSubjectConsumer,
+  registerWorkspaceListPrimer,
+  runControlSessionResets,
+  setNotificationSubjectFromSession,
+} from "../../../../dashboard/src/lib/control-session-bridge.ts";
 import {
   listWorkspacePage,
   type Workspace,
@@ -248,5 +257,193 @@ describe("listWorkspacesCached", () => {
       "/api/v1/workspaces?limit=50&order=updated_desc&selectedWorkspaceId=space_current",
       "/api/v1/workspaces?limit=50&cursor=cursor_next&order=updated_desc",
     ]);
+  });
+
+  test("force: true bypasses in-flight dedup and prevents slower non-forced read from overwriting fresher cache", async () => {
+    const slow = Promise.withResolvers<Response>();
+    const fast = Promise.withResolvers<Response>();
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(input);
+      calls.push(path);
+      return calls.length === 1 ? slow.promise : fast.promise;
+    }) as typeof fetch;
+
+    const slowReq = listWorkspacesCached({ selectedWorkspaceId: "space_a" });
+    const forcedReq = listWorkspacesCached({
+      selectedWorkspaceId: "space_a",
+      force: true,
+    });
+    expect(calls).toEqual([
+      "/api/v1/dashboard/bootstrap?includeWorkspaces=true&workspaceLimit=50&workspaceId=space_a",
+      "/api/v1/workspaces?limit=50&order=updated_desc&selectedWorkspaceId=space_a",
+    ]);
+
+    fast.resolve(
+      Response.json({
+        workspaces: [{ ...workspace("space_a"), displayName: "Fresh" }],
+      }),
+    );
+    expect((await forcedReq)[0]?.displayName).toBe("Fresh");
+
+    slow.resolve(
+      Response.json({
+        workspaces: [{ ...workspace("space_a"), displayName: "Stale" }],
+      }),
+    );
+    expect((await slowReq)[0]?.displayName).toBe("Stale");
+
+    // Cache retains the fresher forced list.
+    expect((await listWorkspacesCached({ selectedWorkspaceId: "space_a" }))[0]?.displayName)
+      .toBe("Fresh");
+    expect(calls).toHaveLength(2);
+  });
+
+  test("non-forced A to B to A reuses in-flight A and still caches A", async () => {
+    const wsA = Promise.withResolvers<Response>();
+    const wsB = Promise.withResolvers<Response>();
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const id =
+        new URL(String(input), "https://dashboard.test").searchParams.get(
+          "workspaceId",
+        ) ?? "";
+      calls.push(id);
+      return id === "space_a" ? wsA.promise : wsB.promise;
+    }) as typeof fetch;
+
+    const firstA = listWorkspacesCached({ selectedWorkspaceId: "space_a" });
+    const middleB = listWorkspacesCached({ selectedWorkspaceId: "space_b" });
+    const reusedA = listWorkspacesCached({ selectedWorkspaceId: "space_a" });
+    expect(calls).toEqual(["space_a", "space_b"]);
+
+    wsB.resolve(Response.json({ workspaces: [workspace("space_b")] }));
+    expect((await middleB)[0]?.id).toBe("space_b");
+
+    wsA.resolve(Response.json({ workspaces: [workspace("space_a")] }));
+    const [firstAResult, reusedAResult] = await Promise.all([firstA, reusedA]);
+    expect(firstAResult[0]?.id).toBe("space_a");
+    expect(reusedAResult[0]?.id).toBe("space_a");
+
+    // Reused A must have primed the cache, so a subsequent read hits cache without fetching.
+    expect(
+      (await listWorkspacesCached({ selectedWorkspaceId: "space_a" }))[0]?.id,
+    ).toBe("space_a");
+    expect(calls).toEqual(["space_a", "space_b"]);
+  });
+
+  test("slow earlier scope read does not clobber fresher cross-scope cache after cache hit", async () => {
+    const wsA = Promise.withResolvers<Response>();
+    const wsB = Promise.withResolvers<Response>();
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const id =
+        new URL(String(input), "https://dashboard.test").searchParams.get(
+          "workspaceId",
+        ) ?? "";
+      calls.push(id);
+      return id === "space_a" ? wsA.promise : wsB.promise;
+    }) as typeof fetch;
+
+    const slowA = listWorkspacesCached({ selectedWorkspaceId: "space_a" });
+    const fastB = listWorkspacesCached({ selectedWorkspaceId: "space_b" });
+    expect(calls).toEqual(["space_a", "space_b"]);
+
+    const freshA = { ...workspace("space_a"), displayName: "Fresh A" };
+    wsB.resolve(Response.json({ workspaces: [workspace("space_b"), freshA] }));
+    expect((await fastB).map((item) => item.id)).toEqual([
+      "space_b",
+      "space_a",
+    ]);
+
+    // Caller reads space_a and gets a cache hit from fastB's fresher page.
+    const hitA = await listWorkspacesCached({ selectedWorkspaceId: "space_a" });
+    expect(hitA.find((item) => item.id === "space_a")?.displayName).toBe(
+      "Fresh A",
+    );
+    expect(calls).toEqual(["space_a", "space_b"]);
+
+    // Slow earlier space_a resolves with stale data and must not clobber the cache.
+    const staleA = { ...workspace("space_a"), displayName: "Stale A" };
+    wsA.resolve(Response.json({ workspaces: [staleA] }));
+    expect((await slowA)[0]?.displayName).toBe("Stale A");
+
+    const afterSlow = await listWorkspacesCached({
+      selectedWorkspaceId: "space_a",
+    });
+    expect(afterSlow.map((item) => item.id)).toEqual(["space_b", "space_a"]);
+    expect(afterSlow.find((item) => item.id === "space_a")?.displayName).toBe(
+      "Fresh A",
+    );
+    expect(calls).toEqual(["space_a", "space_b"]);
+  });
+
+  test("direct primeWorkspaceListCache blocks earlier in-flight read from overwriting cache", async () => {
+    const slowA = Promise.withResolvers<Response>();
+    globalThis.fetch = (async () => slowA.promise) as typeof fetch;
+
+    const pending = listWorkspacesCached({ selectedWorkspaceId: "space_a" });
+    const primed = { ...workspace("space_a"), displayName: "Primed Fresh" };
+    primeWorkspaceListCache([primed]);
+
+    slowA.resolve(
+      Response.json({
+        workspaces: [{ ...workspace("space_a"), displayName: "Stale Slow" }],
+      }),
+    );
+    expect((await pending)[0]?.displayName).toBe("Stale Slow");
+    expect(
+      (await listWorkspacesCached({ selectedWorkspaceId: "space_a" }))[0]
+        ?.displayName,
+    ).toBe("Primed Fresh");
+  });
+
+  test("control-session-bridge buffers early workspace priming and notification subjects until lazy registration and clears on reset", () => {
+    // Temporarily detach real workspace primer to simulate lazy module load.
+    const detachReal = registerWorkspaceListPrimer(() => undefined);
+    detachReal();
+    const detachSubject = registerNotificationSubjectConsumer(() => undefined);
+    detachSubject();
+
+    try {
+      const earlyWorkspaces = [workspace("space_early")];
+      primeWorkspaceListCacheFromSession(earlyWorkspaces);
+      setNotificationSubjectFromSession("tsub_early");
+
+      // Registering in the same epoch replays buffered values immediately.
+      let receivedWorkspaces: readonly Workspace[] | undefined;
+      let receivedSubject: string | undefined;
+      const offWs = registerWorkspaceListPrimer((rows) => {
+        receivedWorkspaces = rows;
+      });
+      const offSub = registerNotificationSubjectConsumer((sub) => {
+        receivedSubject = sub;
+      });
+      expect(receivedWorkspaces).toEqual(earlyWorkspaces);
+      expect(receivedSubject).toBe("tsub_early");
+      offWs();
+      offSub();
+
+      // A session reset discards buffered handoffs before lazy consumers load.
+      primeWorkspaceListCacheFromSession([workspace("space_stale")]);
+      setNotificationSubjectFromSession("tsub_stale");
+      runControlSessionResets();
+
+      let leakedWorkspaces: readonly Workspace[] | undefined;
+      let leakedSubject: string | undefined;
+      const offWs2 = registerWorkspaceListPrimer((rows) => {
+        leakedWorkspaces = rows;
+      });
+      const offSub2 = registerNotificationSubjectConsumer((sub) => {
+        leakedSubject = sub;
+      });
+      expect(leakedWorkspaces).toBeUndefined();
+      expect(leakedSubject).toBeUndefined();
+      offWs2();
+      offSub2();
+    } finally {
+      registerWorkspaceListPrimer(primeWorkspaceListCache);
+      registerNotificationSubjectConsumer(setNotificationSubject);
+    }
   });
 });

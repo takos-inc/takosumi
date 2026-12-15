@@ -73,10 +73,14 @@ describe("ConnectionsTab per-connection test state", () => {
 
   test("remove is busy per connection row, not for the whole list", () => {
     expect(source).toContain("const [removingId, setRemovingId]");
+    expect(source).toContain("const [preparingRemoveId, setPreparingRemoveId]");
     expect(source).toContain("setRemovingId(id);");
     expect(source).toMatch(/finally \{\s*setRemovingId\(null\);\s*\}/);
     expect(source).toContain(
-      "busy={remove.busy() && removingId() === id}",
+      "busy={preparingRemoveId() === id || (remove.busy() && removingId() === id)}",
+    );
+    expect(source).toContain(
+      "disabled={remove.busy() || preparingRemoveId() !== null}",
     );
   });
 });
@@ -234,5 +238,149 @@ describe("接続 shows which apps use each connection", () => {
     expect(connectionsView).toContain("actions={");
     expect(connectionsView).toContain('t("conn.add.open")');
     expect(connectionsView).toContain("hideInlineAddButton");
+  });
+
+  test("failed provider usage reads can be retried from the open connection detail", () => {
+    expect(source).toContain('status: "loading" | "error"');
+    expect(source).toContain('status: "error" },');
+    expect(source).toContain('<Show when={providerUsageReadState(connection())}>');
+    expect(source).toContain('role="alert"');
+    expect(source).toContain('onClick={(event) => refreshProviderUsageForConnection(connection(), event.currentTarget)}');
+    expect(source).toContain('t("common.retry")');
+    expect(source).toContain('aria-disabled={readState().status === "loading"}');
+    // Auto-read and disclosure-open reads share the same in-flight request;
+    // only the explicit retry bypasses the per-revision attempt cache.
+    expect(source).toContain('providerUsageReadState(connection)?.status === "loading"');
+    expect(source).toContain('if (!retryButton && fetchedUsageRevision.get(connection.id) === revision) return;');
+    expect(source).toContain('providerUsageRequestById.get(connection.id) === requestId');
+    expect(source).toContain('current.id === connection.id && providerUsageRevision(current) === revision');
+    // The retry button stays mounted and keeps its Retry label during loading;
+    // the adjacent status span is the only loading message, preserving focus.
+    const detailBody = source.slice(
+      source.indexOf('<div class="conn-detail-body">'),
+      source.indexOf('<Show when={connection().scope === "operator"', source.indexOf('<div class="conn-detail-body">')),
+    );
+    expect(detailBody).toContain('class="conn-usage-state"');
+    expect(detailBody.match(/t\("conn\.usage\.loading"\)/gu)).toHaveLength(1);
+    expect(detailBody).not.toContain('t("common.loading")');
+    expect(detailBody).toContain('{t("conn.usage.retry")}');
+  });
+
+  test("provider usage is read at startup because closed rows show its inline summary", () => {
+    expect(source).toContain('const eligible = rows.filter(');
+    expect(source).toContain('refreshProviderUsageForConnection(row);');
+    expect(source).toContain('connectionUsageInlineSummary(providerUsageById()[id])');
+  });
+});
+
+describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
+  const accountViewsCss = readFileSync(
+    resolve(
+      import.meta.dir,
+      "../../../../../../dashboard/src/styles/account-views.css",
+    ),
+    "utf8",
+  );
+
+  test("credential-recipes load failure shows a retryable error toast instead of operator policy block", () => {
+    expect(source).toContain("const [credentialRecipes, { refetch: refetchCredentialRecipes }] =");
+    expect(source).toContain("onRetryCatalog={() => void refetchCredentialRecipes()}");
+    expect(formSource).toContain("readonly onRetryCatalog?: () => void;");
+    expect(formSource).toContain("void fallbackCatalog[1].refetch()");
+    expect(formSource).toContain("!credentialRecipes.error");
+    expect(formSource).toContain('data-testid="connection-catalog-error"');
+    expect(formSource).toContain("busy={credentialRecipes.loading}");
+    expect(formSource).toContain('t("conn.catalog.error")');
+    expect(formSource).not.toContain("<details");
+    const policyGuard = formSource.slice(
+      formSource.indexOf("const providerDisallowedByPolicy = () =>"),
+      formSource.indexOf("return (", formSource.indexOf("const providerDisallowedByPolicy = () =>")),
+    );
+    expect(policyGuard).toContain("!credentialRecipes.error");
+  });
+
+  test("OAuth errors localize typed popup errors and surface API errors, and fallback links detach popup watching", () => {
+    expect(formSource).toContain("ProviderOAuthPopupError");
+    expect(formSource).toContain("providerOAuthPopupErrorKey");
+    expect(formSource).toContain("friendlyError(error, t).message");
+    expect(formSource).not.toMatch(/\}\s*catch\s*\{\s*if \(!disposed && !controller\.signal\.aborted/u);
+    expect(formSource).toContain("detachOAuthPopupWatch = controls.detachPopupWatch");
+    expect(formSource).toContain("onClick={() => detachOAuthPopupWatch?.()}");
+    expect(source).toContain("ProviderOAuthPopupError");
+    expect(source).toContain("providerOAuthPopupErrorKey");
+    expect(source).toContain("detachPopupWatch: controls.detachPopupWatch");
+    expect(source).toContain("onClick={() => pending().detachPopupWatch()}");
+  });
+
+  test("usage status unavailable offers Retry while preserving manageUrl/focus, and open rows >= 12 refresh on revision change", () => {
+    expect(source).toContain('status: "loading" | "error" | "unavailable"');
+    expect(source).toContain('retryButton && prev[connection.id]?.status === "unavailable"');
+    expect(source).toContain('summary.status !== "unavailable"');
+    expect(source).toContain('readState().status === "unavailable"');
+    const watchUsageBody = source.slice(
+      source.indexOf("const watchUsage ="),
+      source.indexOf("const refreshConnections ="),
+    );
+    const openCheckIdx = watchUsageBody.indexOf("if (details.open)");
+    const autoUsageIdx = watchUsageBody.indexOf("if (!autoUsageIds().has(id))");
+    expect(openCheckIdx).toBeGreaterThan(0);
+    expect(autoUsageIdx).toBeGreaterThan(openCheckIdx);
+  });
+
+  test("ConnectionsTab passes readable provider fallbacks to providerConnectionDisplayName everywhere", () => {
+    expect(source).not.toContain("providerConnectionDisplayName(connection) ||");
+    expect(source).not.toContain("providerConnectionDisplayName(connection()) ||");
+    expect(source).toContain("providerConnectionDisplayName(connection, labels.provider)");
+    expect(source).toContain("providerConnectionDisplayName(connection, providerLabel(connection))");
+    expect(source).toContain("providerConnectionDisplayName(connection(), provider())");
+  });
+
+  test("removal confirmation guards re-entry, forwards AbortSignal, and restores focus on delete/cancel", () => {
+    expect(source).toContain("if (preparingRemoveId() !== null || remove.busy()) return;");
+    expect(source).toContain("setPreparingRemoveId(connection.id);");
+    expect(source).toContain("signal: requests.signal,");
+    expect(source).toContain("captureRemovalFocusRowId");
+    expect(source).toContain("restoreFocusAfterRemoval");
+    expect(source).toContain('".conn-details > summary"');
+    expect(source).toContain('"[data-add-connection]"');
+    expect(source).toContain("let reconnectTrigger: HTMLElement | null = null;");
+    expect(source).toContain("trigger.focus({ preventScroll: true })");
+    expect(formSource).toContain("let oauthTrigger: HTMLElement | null = null;");
+    expect(formSource).toContain("const cancelOAuthFromForm = () =>");
+    expect(formSource).toContain("onClick={cancelOAuthFromForm}");
+  });
+
+  test("Direct Login reconnect renders userCode/CTA, waits before polling, maps denied/expired, updates uninstall return, and provider switch clears stale errors", () => {
+    expect(source).toContain('data-testid="direct-login-user-code"');
+    expect(source).toContain('t("conn.directLogin.userCodeLabel")');
+    expect(source).toContain('t("conn.directLogin.openVerification")');
+    expect(source).toContain('t("conn.directLogin.denied")');
+    expect(source).toContain('t("conn.directLogin.expired")');
+    const reconnectDirectLoginLoop = source.slice(
+      source.indexOf("while (Date.now() < deadline)"),
+      source.indexOf("if (!approved)"),
+    );
+    const delayIdx = reconnectDirectLoginLoop.indexOf("setTimeout(");
+    const pollIdx = reconnectDirectLoginLoop.indexOf("pollTakoformV1DirectLogin(");
+    expect(delayIdx).toBeGreaterThan(0);
+    expect(pollIdx).toBeGreaterThan(delayIdx);
+
+    const runReconnectBody = source.slice(
+      source.indexOf("const runReconnect = async"),
+      source.indexOf("const usageLine ="),
+    );
+    expect(runReconnectBody).toContain("setReverifiedUninstallConnectionIds");
+    expect(source).toContain("resolvedLastCreatedConnectionName()");
+
+    expect(formSource).toContain("createFromRecipe.clearError()");
+    expect(formSource).toContain("createGenericEnvProvider.clearError()");
+  });
+
+  test("account-views.css prevents horizontal overflow at narrow/200% zoom widths and keeps 44px manage-link targets", () => {
+    expect(accountViewsCss).toMatch(/\.conn-detail-body[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
+    expect(accountViewsCss).toMatch(/\.conn-usage-block\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(accountViewsCss).toMatch(/\.conn-summary-badges\s*\{[^}]*flex:\s*0 1 auto;[^}]*justify-content:\s*flex-end;[^}]*min-width:\s*0;/u);
+    expect(accountViewsCss).toMatch(/@media \(max-width:\s*720px\)\s*\{[^}]*\.conn-summary-badges > :is\(\.tg-badge, \.conn-usage-inline-pill\)\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(accountViewsCss).toMatch(/\.conn-usage-meta a\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*min-height:\s*44px;[^}]*gap:\s*var\(--tg-s-1\);/u);
   });
 });

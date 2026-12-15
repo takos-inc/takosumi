@@ -115,6 +115,25 @@ export async function requirePreparedPlanRunInputs(
   return normalizedInputs;
 }
 
+/**
+ * Initial-install continuation is safe only when the reviewed inputs carry no
+ * additional Apply-time values, credentials, historical state, or commands.
+ * The app can publish a screen and revalidate non-secret module values.
+ * Creating Interface bindings would grant access and needs review.
+ */
+export function initialInstallApplyInputsAreSideEffectFree(
+  inputs: PlanRunInputs,
+): boolean {
+  const empty = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
+  const interfaces = inputs.interfaceMaterialization;
+  return inputs.sourceBuild === undefined &&
+    empty(inputs.lifecycleActions) && empty(inputs.runtimeInputs) &&
+    empty(inputs.privateRunFileSlots) &&
+    inputs.stateAdoption === undefined && inputs.priorState === undefined &&
+    (interfaces === undefined || (Array.isArray(interfaces?.blueprints) &&
+      interfaces.blueprints.every((blueprint) => blueprint && empty(blueprint.bindings))));
+}
+
 export async function verifiedRollbackInstallConfig(
   store: Pick<OpenTofuControlStore, "getInstallConfig">,
   plan: PlanRun,

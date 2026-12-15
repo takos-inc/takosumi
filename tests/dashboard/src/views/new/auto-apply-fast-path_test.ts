@@ -39,7 +39,7 @@ if (process.env.TAKOSUMI_BROWSER_SUBTEST !== "1") {
       new Response(child.stderr).text(),
     ]);
     expect({ exitCode, stdout, stderr }).toMatchObject({ exitCode: 0 });
-    expect(stderr).toContain("4 pass");
+    expect(stderr).toContain("9 pass");
     expect(stderr).toContain("0 fail");
   }, 90_000);
 } else {
@@ -283,6 +283,361 @@ if (process.env.TAKOSUMI_BROWSER_SUBTEST !== "1") {
       expect(attempt.autoApplyArmed()).toBe(false);
       expect(attempt.isFreshSession()).toBe(false);
       expect(calls.map((c) => c.name)).toEqual(["getGitInstallPlan"]);
+    } finally {
+      dispose();
+    }
+  });
+
+  test("submitInstall with a pending version draft triggers replan immediately instead of confirming the stale version", async () => {
+    calls.length = 0;
+    let creates = 0;
+    const backgroundReady = (id: string, ref: string, generation: number): GitInstallPlanResponse => ({
+      ...respond(readyInputs, generation),
+      canInstallInBackground: true,
+      installPlan: {
+        ...respond(readyInputs, generation).installPlan,
+        id,
+        source: { name: "office", url: URL_, ref, path: "." },
+      },
+    });
+    handlers = {
+      createGitInstallAttempt: async (_ws: unknown, body: { source: { ref?: string } }) => {
+        creates += 1;
+        return backgroundReady(creates === 1 ? ID : "gip_fastpath_00000002", body.source.ref ?? "HEAD", 1);
+      },
+      discardGitInstallAttempt: async (id: string, expectedGeneration: number) => ({
+        ...respond({ kind: "none" }, expectedGeneration + 1, "discarded"),
+        installPlan: {
+          ...respond({ kind: "none" }, expectedGeneration + 1, "discarded").installPlan,
+          id,
+        },
+      }),
+      answerGitInstallAttempt: async () => {
+        throw new Error("stale version must never be confirmed");
+      },
+    };
+    let dispose!: () => void;
+    const attempt = solid.createRoot((d: () => void) => {
+      dispose = d;
+      const [attemptId, setAttemptId] = solid.createSignal<string | undefined>(undefined);
+      return useInstallAttempt({
+        principalId: "sub_me",
+        accountId: "ws_alpha",
+        attemptId,
+        onStarted: (id) => setAttemptId(id),
+        onLeft: () => setAttemptId(undefined),
+        settleMs: 10_000,
+      });
+    });
+    try {
+      await attempt.start(candidate, { fromStore: false });
+      await flush();
+      expect(attempt.view().stage).toBe("provide_inputs");
+      expect(attempt.view().readyToConfirm).toBe(true);
+      attempt.setVersionDraft("v2.0.0");
+      await attempt.submitInstall();
+      await flush();
+      expect(calls.filter((c) => c.name === "answerGitInstallAttempt")).toHaveLength(0);
+      expect(calls.filter((c) => c.name === "discardGitInstallAttempt")).toHaveLength(1);
+      const createCalls = calls.filter((c) => c.name === "createGitInstallAttempt");
+      expect(createCalls).toHaveLength(2);
+      expect(createCalls[1]!.args[1]).toMatchObject({ source: { url: URL_, ref: "v2.0.0" } });
+      expect(attempt.autoApplyArmed()).toBe(false);
+      expect(attempt.replanning()).toBe(false);
+      expect(attempt.response()?.installPlan.source.ref).toBe("v2.0.0");
+      expect(attempt.view().applyBlock).toBeUndefined();
+    } finally {
+      dispose();
+    }
+  });
+
+  test("submitInstall while outdated from a committed version edit triggers replan immediately", async () => {
+    calls.length = 0;
+    let creates = 0;
+    handlers = {
+      createGitInstallAttempt: async (_ws: unknown, body: { source: { ref?: string } }) => {
+        creates += 1;
+        return {
+          ...respond(readyInputs, 1),
+          canInstallInBackground: true,
+          installPlan: {
+            ...respond(readyInputs, 1).installPlan,
+            id: creates === 1 ? ID : "gip_fastpath_00000003",
+            source: { name: "office", url: URL_, ref: body.source.ref ?? "HEAD", path: "." },
+          },
+        };
+      },
+      discardGitInstallAttempt: async (id: string, expectedGeneration: number) => ({
+        ...respond({ kind: "none" }, expectedGeneration + 1, "discarded"),
+        installPlan: {
+          ...respond({ kind: "none" }, expectedGeneration + 1, "discarded").installPlan,
+          id,
+        },
+      }),
+      answerGitInstallAttempt: async () => {
+        throw new Error("outdated attempt must never be confirmed");
+      },
+    };
+    let dispose!: () => void;
+    const attempt = solid.createRoot((d: () => void) => {
+      dispose = d;
+      const [attemptId, setAttemptId] = solid.createSignal<string | undefined>(undefined);
+      return useInstallAttempt({
+        principalId: "sub_me",
+        accountId: "ws_alpha",
+        attemptId,
+        onStarted: (id) => setAttemptId(id),
+        onLeft: () => setAttemptId(undefined),
+        settleMs: 10_000,
+      });
+    });
+    try {
+      await attempt.start(candidate, { fromStore: false });
+      await flush();
+      attempt.setVersionDraft("v3.0.0");
+      attempt.commitVersion();
+      expect(attempt.outdated()).toBe(true);
+      await attempt.submitInstall();
+      await flush();
+      expect(calls.filter((c) => c.name === "answerGitInstallAttempt")).toHaveLength(0);
+      expect(calls.filter((c) => c.name === "discardGitInstallAttempt")).toHaveLength(1);
+      const createCalls = calls.filter((c) => c.name === "createGitInstallAttempt");
+      expect(createCalls).toHaveLength(2);
+      expect(createCalls[1]!.args[1]).toMatchObject({ source: { url: URL_, ref: "v3.0.0" } });
+    } finally {
+      dispose();
+    }
+  });
+
+  test("submitInstall with an invalid app name blocks both replan and confirmation", async () => {
+    calls.length = 0;
+    handlers = {
+      createGitInstallAttempt: async () => ({
+        ...respond(readyInputs, 1),
+        canInstallInBackground: true,
+      }),
+      discardGitInstallAttempt: async () => {
+        throw new Error("invalid name must not trigger replan");
+      },
+      answerGitInstallAttempt: async () => {
+        throw new Error("invalid name must not confirm");
+      },
+    };
+    let dispose!: () => void;
+    const attempt = solid.createRoot((d: () => void) => {
+      dispose = d;
+      const [attemptId, setAttemptId] = solid.createSignal<string | undefined>(undefined);
+      return useInstallAttempt({
+        principalId: "sub_me",
+        accountId: "ws_alpha",
+        attemptId,
+        onStarted: (id) => setAttemptId(id),
+        onLeft: () => setAttemptId(undefined),
+        settleMs: 10_000,
+      });
+    });
+    try {
+      await attempt.start(candidate, { fromStore: false });
+      await flush();
+      attempt.setNameDraft("Bad Name");
+      attempt.setVersionDraft("v4.0.0");
+      await attempt.submitInstall();
+      await flush();
+      expect(calls.map((c) => c.name)).toEqual(["createGitInstallAttempt"]);
+      expect(attempt.outdated()).toBe(true);
+      expect(attempt.view().applyBlock).toBe("invalid");
+    } finally {
+      dispose();
+    }
+  });
+
+  test("non-background replan clears replanning when confirm fails and stays resumable", async () => {
+    calls.length = 0;
+    let creates = 0;
+    let answers = 0;
+    const replacementId = "gip_fastpath_00000004";
+    const replacementReady = (): GitInstallPlanResponse => ({
+      ...respond(readyInputs, 1),
+      installPlan: {
+        ...respond(readyInputs, 1).installPlan,
+        id: replacementId,
+        source: { name: "office", url: URL_, ref: "v2.0.0", path: "." },
+      },
+    });
+    const replacementReview = (): GitInstallPlanResponse => ({
+      ...respond(reviewRun, 2),
+      installPlan: {
+        ...respond(reviewRun, 2).installPlan,
+        id: replacementId,
+        source: { name: "office", url: URL_, ref: "v2.0.0", path: "." },
+      },
+    });
+    handlers = {
+      createGitInstallAttempt: async () => {
+        creates += 1;
+        return creates === 1 ? respond(readyInputs, 1) : replacementReady();
+      },
+      discardGitInstallAttempt: async (id: string, expectedGeneration: number) => ({
+        ...respond({ kind: "none" }, expectedGeneration + 1, "discarded"),
+        installPlan: {
+          ...respond({ kind: "none" }, expectedGeneration + 1, "discarded").installPlan,
+          id,
+        },
+      }),
+      answerGitInstallAttempt: async () => {
+        answers += 1;
+        if (answers === 1) return respond(reviewRun, 2);
+        if (answers === 2) throw new Error("confirm rejected");
+        return replacementReview();
+      },
+      getGitInstallPlan: async () => replacementReady(),
+    };
+    let dispose!: () => void;
+    const attempt = solid.createRoot((d: () => void) => {
+      dispose = d;
+      const [attemptId, setAttemptId] = solid.createSignal<string | undefined>(undefined);
+      return useInstallAttempt({
+        principalId: "sub_me",
+        accountId: "ws_alpha",
+        attemptId,
+        onStarted: (id) => setAttemptId(id),
+        onLeft: () => setAttemptId(undefined),
+        settleMs: 10,
+      });
+    });
+    try {
+      await attempt.start(candidate, { fromStore: false });
+      await flush(12);
+      expect(attempt.view().stage).toBe("review");
+
+      attempt.changeVersion("v2.0.0");
+      await flush(20);
+      expect(creates).toBe(2);
+      expect(answers).toBe(2);
+      expect(attempt.response()?.installPlan.id).toBe(replacementId);
+      expect(attempt.replanning()).toBe(false);
+      expect(attempt.error()).toBeDefined();
+      expect(attempt.view()).toMatchObject({
+        stage: "provide_inputs",
+        readyToConfirm: true,
+        applyBlock: "paused",
+        progress: "paused",
+      });
+
+      attempt.resume();
+      await flush(12);
+      expect(answers).toBe(3);
+      expect(attempt.replanning()).toBe(false);
+      expect(attempt.view().stage).toBe("review");
+    } finally {
+      dispose();
+    }
+  });
+
+  test("replan stalls cleanly on foreign createdBy replacement and retries updated inputs on resume without re-discarding", async () => {
+    calls.length = 0;
+    let creates = 0;
+    let answers = 0;
+    const replacementId = "gip_fastpath_00000005";
+    const foreignReplacement = (ref: string): GitInstallPlanResponse => ({
+      ...respond(readyInputs, 1),
+      installPlan: {
+        ...respond(readyInputs, 1).installPlan,
+        id: "gip_fastpath_foreign_0001",
+        createdBy: "sub_other",
+        source: { name: "office", url: URL_, ref, path: "." },
+      },
+    });
+    const ownedReplacementReady = (ref: string, name: string): GitInstallPlanResponse => ({
+      ...respond({ ...readyInputs, name: { current: name, proposed: name, conflict: false } }, 1),
+      installPlan: {
+        ...respond(readyInputs, 1).installPlan,
+        id: replacementId,
+        source: { name: "office", url: URL_, ref, path: "." },
+        capsule: { name, environment: "production" },
+      },
+    });
+    const ownedReplacementReview = (ref: string, name: string): GitInstallPlanResponse => ({
+      ...respond(reviewRun, 2),
+      installPlan: {
+        ...respond(reviewRun, 2).installPlan,
+        id: replacementId,
+        source: { name: "office", url: URL_, ref, path: "." },
+        capsule: { name, environment: "production" },
+      },
+    });
+    handlers = {
+      createGitInstallAttempt: async (
+        _ws: unknown,
+        body: { source: { ref?: string }; capsule?: { name?: string } },
+      ) => {
+        creates += 1;
+        if (creates === 1) return respond(readyInputs, 1);
+        if (creates === 2) return foreignReplacement(body.source.ref ?? "HEAD");
+        return ownedReplacementReady(body.source.ref ?? "HEAD", body.capsule?.name ?? "office");
+      },
+      discardGitInstallAttempt: async (id: string, expectedGeneration: number) => ({
+        ...respond({ kind: "none" }, expectedGeneration + 1, "discarded"),
+        installPlan: {
+          ...respond({ kind: "none" }, expectedGeneration + 1, "discarded").installPlan,
+          id,
+        },
+      }),
+      answerGitInstallAttempt: async () => {
+        answers += 1;
+        if (answers === 1) return respond(reviewRun, 2);
+        return ownedReplacementReview("v3.0.0", "office-retry");
+      },
+    };
+    let dispose!: () => void;
+    const attempt = solid.createRoot((d: () => void) => {
+      dispose = d;
+      const [attemptId, setAttemptId] = solid.createSignal<string | undefined>(undefined);
+      return useInstallAttempt({
+        principalId: "sub_me",
+        accountId: "ws_alpha",
+        attemptId,
+        onStarted: (id) => setAttemptId(id),
+        onLeft: () => setAttemptId(undefined),
+        settleMs: 10,
+      });
+    });
+    try {
+      await attempt.start(candidate, { fromStore: false });
+      await flush(12);
+      expect(attempt.view().stage).toBe("review");
+
+      attempt.changeVersion("v2.0.0");
+      await flush(20);
+      expect(creates).toBe(2);
+      expect(calls.filter((c) => c.name === "discardGitInstallAttempt")).toHaveLength(1);
+      expect(attempt.response()?.installPlan.id).toBe(ID);
+      expect(attempt.replanning()).toBe(false);
+      expect(attempt.error()).toBeDefined();
+      expect(attempt.view()).toMatchObject({
+        applyBlock: "paused",
+        progress: "replanPaused",
+      });
+
+      attempt.changeVersion("v3.0.0");
+      attempt.setNameDraft("office-retry");
+      await attempt.saveName();
+      await flush(8);
+      expect(creates).toBe(2);
+
+      attempt.resume();
+      await flush(20);
+      expect(calls.filter((c) => c.name === "discardGitInstallAttempt")).toHaveLength(1);
+      const createCalls = calls.filter((c) => c.name === "createGitInstallAttempt");
+      expect(createCalls).toHaveLength(3);
+      expect(createCalls[2]!.args[1]).toMatchObject({
+        source: { url: URL_, ref: "v3.0.0" },
+        capsule: { name: "office-retry" },
+      });
+      expect(attempt.response()?.installPlan.id).toBe(replacementId);
+      expect(attempt.replanning()).toBe(false);
+      expect(attempt.error()).toBeUndefined();
+      expect(attempt.view().stage).toBe("review");
     } finally {
       dispose();
     }

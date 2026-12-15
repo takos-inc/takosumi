@@ -375,6 +375,24 @@
   letter-spacing: -0.025em;
   color: var(--tg-fg);
 }
+.install-status-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2) var(--tg-s-3);
+  max-width: 32rem;
+  margin-block: var(--tg-s-2) var(--tg-s-4);
+}
+.install-status-notice p {
+  flex: 1 1 12rem;
+  margin: 0;
+  font-size: var(--tg-fs-sm);
+  line-height: 1.5;
+  color: var(--tg-fg-muted);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.install-status-notice .tg-btn { min-height: 44px; }
 .av-home-toast {
   margin-bottom: var(--tg-s-4);
 }
@@ -397,6 +415,9 @@
     background var(--tg-dur) var(--tg-ease),
     border-color var(--tg-dur) var(--tg-ease);
 }
+/* The shell sets an inherited link color. SVG follows currentColor, not
+   the text fill, so also give the add icon the on-accent foreground. */
+.av-home-browse > svg { color: var(--tg-accent-fg); }
 .av-home-browse:visited,
 .av-home-browse:focus-visible {
   color: var(--tg-accent-fg);
@@ -424,12 +445,51 @@
   .av-section-head h1 { font-size: var(--tg-fs-xl); }
   .av-home-browse { padding-inline: var(--tg-s-3); }
 }
+/* A late transfer notice must not move the grid or replace the add
+   action under the pointer. Share the existing search row when both fit,
+   wrapping cleanly on very narrow or zoomed viewports so search stays usable. */
+.av-home-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2) var(--tg-s-3);
+}
+/* Reuse the gap below Search without moving a launcher under a fingertip. */
+.av-home-check {
+  display: grid;
+  align-items: center;
+  min-height: max(var(--tg-s-5), 1.35em);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
+  line-height: 1.35;
+}
+.av-home-check > span {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-1);
+  overflow-wrap: anywhere;
+}
+.av-home-transfer {
+  flex: none;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--tg-s-1);
+  min-height: 44px;
+  font-size: var(--tg-fs-sm);
+  font-weight: 600;
+  color: var(--tg-fg);
+  text-decoration: none;
+}
+.av-home-transfer:hover { text-decoration: underline; }
 .av-home-search {
   position: relative;
   display: flex;
   align-items: center;
+  flex: 1 1 min(11rem, 100%);
+  min-width: 0;
   max-width: 28rem;
-  margin-bottom: var(--tg-s-5);
   color: var(--tg-fg-muted);
 }
 .av-home-search > svg {
@@ -438,8 +498,12 @@
   pointer-events: none;
 }
 .av-home-search input {
+  min-width: 0;
   min-height: 44px;
-  padding-inline: var(--tg-s-7);
+  padding-inline: calc(var(--tg-s-3) + 18px + var(--tg-s-2)) var(--tg-s-3);
+}
+.av-home-search:has(button) input {
+  padding-inline-end: var(--tg-s-7);
 }
 .av-home-search input::-webkit-search-cancel-button { display: none; }
 .av-home-search button {
@@ -483,12 +547,13 @@
    or % because HomeAppGrid measures it to sync virtual rows and CSS columns. */
 .av-launcher {
   --home-column-min: 160px;
+  --home-row-gap: var(--tg-s-4);
   list-style: none;
   margin: 0;
   padding: var(--tg-s-1) 0 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--home-column-min)), 1fr));
-  gap: var(--tg-s-4);
+  gap: var(--home-row-gap);
   justify-items: center;
 }
 .av-launcher > li {
@@ -543,9 +608,11 @@
 }
 .av-tile-context-menu {
   position: fixed;
-  z-index: 20;
+  z-index: var(--tg-z-popover);
   min-width: 10.5rem;
   max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   padding: var(--tg-s-1);
   border: 1px solid var(--tg-line);
   border-radius: var(--tg-r-md);
@@ -629,15 +696,14 @@
   outline-offset: 1px;
 }
 @media (hover: none), (pointer: coarse) {
-  .av-tile-menu-btn {
-    opacity: 0.72;
+  /* A 44px overlay steals taps on the icon itself. Long press and Manage
+     cover touch. Retain a named, visible button when navigating by keyboard. */
+  .av-tile-wrap .av-tile-menu-btn:not(:focus-visible) {
+    pointer-events: none;
+    opacity: 0;
   }
 }
-/* Manage mode visual affordance on tiles: clear card border + settings icon badge. */
-[data-home-mode="manage"] .av-tile {
-  border: 1px dashed color-mix(in srgb, var(--tg-accent) 45%, var(--tg-line));
-  background: color-mix(in srgb, var(--tg-accent) 4%, var(--tg-bg-elev));
-}
+/* Keep the icon and label fixed when switching modes. */
 .av-tile-manage-badge {
   position: absolute;
   top: -4px;
@@ -652,6 +718,14 @@
   color: var(--tg-fg);
   box-shadow: var(--tg-shadow-sm);
 }
+/* The delayed indicator occupies the existing badge, without moving the
+   icon or shrinking its hit area. It replaces the shell's generic line. */
+.av-tile[aria-busy="true"] .av-tile-manage-badge {
+  border-color: var(--tg-fg);
+  background: var(--tg-fg);
+}
+.av-tile[aria-busy="true"] .tg-spinner { color: var(--tg-bg); }
+.route-progress.active:has(+ .app-shell-content .av-tile[aria-busy="true"]) { display: none; }
 /* App icon face: a crisp rounded square with tactile hairline + specular top edge. */
 .av-tile-face,
 .av-tile-skel {
@@ -681,6 +755,8 @@
   stroke-width: 1.85;
 }
 .av-tile-mono {
+  white-space: nowrap;
+  line-height: 1;
   font-family: var(--tg-font-display);
   font-weight: 700;
   font-size: 1.5rem;
@@ -706,6 +782,36 @@
   color: var(--tg-k-default-fg);
   box-shadow: var(--tg-tile-shadow);
 }
+.av-install-tile .av-tile-icon {
+  color: var(--tg-fg-muted);
+  box-shadow: none;
+}
+
+.av-install-indicator {
+  position: absolute;
+  inset-inline-end: -3px;
+  bottom: -3px;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--tg-line);
+  border-top-color: var(--tg-accent);
+  border-right-color: var(--tg-accent);
+  border-radius: 50%;
+  background: var(--tg-bg);
+  box-shadow: 0 0 0 2px var(--tg-bg);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .av-install-indicator {
+    animation: av-install-turn 1s linear infinite;
+  }
+}
+
+@keyframes av-install-turn {
+  to { transform: rotate(1turn); }
+}
+
 /* An app that cannot be opened yet keeps its tile, quieter; its tap opens the app page. */
 .av-tile-waiting .av-tile-icon {
   opacity: 0.5;
@@ -1012,8 +1118,7 @@
   }
   .av-launcher {
     --home-column-min: 112px;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--home-column-min)), 1fr));
-    gap: var(--tg-s-4) var(--tg-s-3);
+    column-gap: var(--tg-s-3);
   }
   .av-run-history-row {
     grid-template-columns: 1fr;
@@ -1135,6 +1240,19 @@
   text-align: center;
   overflow: hidden;
 }
+.av-tile-owner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.av-tile-owner > svg {
+  flex-shrink: 0;
+}
+.av-tile-owner > span[aria-hidden] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .av-tile-state-info::before,
 .av-tile-state-warn::before,
 .av-tile-state-alert::before {
@@ -1225,7 +1343,11 @@
   border-radius: var(--tg-r-sm);
 }
 .av-home-grid {
-  grid-auto-rows: 10rem;
+  --home-row-height: 10rem;
+  grid-auto-rows: var(--home-row-height);
+  /* Natural height on first paint. Virtual rows keep the same dimensions
+     as the visible ones, even when text is enlarged without a resize. */
+  height: calc(var(--home-row-count) * (var(--home-row-height) + var(--home-row-gap)) - var(--home-row-gap));
   padding-block: 0;
   align-content: start;
   overflow-anchor: none;
@@ -1259,6 +1381,10 @@
     border-color var(--tg-dur) var(--tg-ease),
     color var(--tg-dur) var(--tg-ease);
 }
+/* Reserve the width of the localized action without exposing a control
+   before the first list has supplied any apps. */
+.av-home-manage-toggle:disabled { visibility: hidden; }
+.av-home-grid[aria-hidden="true"] { height: auto; pointer-events: none; }
 .av-home-manage-toggle[aria-pressed="true"] {
   border-color: var(--tg-accent);
   background: color-mix(in srgb, var(--tg-accent) 10%, var(--tg-bg-elev));
@@ -1275,17 +1401,43 @@
 }
 @media (max-width: 640px) {
   .av-home-search { max-width: none; }
-  .av-launcher { --home-column-min: 108px; gap: var(--tg-s-2); }
+  .av-home-toolbar { gap: var(--tg-s-1); margin-inline-start: auto; }
+  .av-home-manage-toggle {
+    padding-inline: var(--tg-s-2);
+    border-color: transparent;
+    color: var(--tg-fg);
+  }
+  .av-home-add {
+    justify-content: center;
+    width: 44px;
+    padding: 0;
+    border-radius: var(--tg-r-full);
+  }
+  .av-home-add > span { display: none; }
+  .av-launcher { --home-column-min: 108px; --home-row-gap: var(--tg-s-2); column-gap: var(--tg-s-2); }
   .av-tile-wrap { max-width: none; gap: var(--tg-s-1); }
   .av-tile-face, .av-tile-skel { width: 3.5rem; height: 3.5rem; }
   .av-tile-icon { width: 3.5rem; height: 3.5rem; }
   .av-tile { max-width: none; gap: var(--tg-s-1); padding: var(--tg-s-2) var(--tg-s-1) var(--tg-s-1); }
   .av-tile-name { font-size: 0.8125rem; }
-  .av-home-grid { grid-auto-rows: 9.5rem; }
+  .av-home-grid { --home-row-height: 9.5rem; }
 }
 @media (max-width: 480px) {
   .av-launcher { --home-column-min: 100px; }
 }
 @media (max-width: 360px) {
   .av-launcher { --home-column-min: 88px; }
+}
+@container dashboard-shell (width < 18rem) {
+  .av-section-head h1 { font-size: var(--tg-fs-lg); }
+  .av-launcher { --home-column-min: 46%; }
+  /* The face stops growing at 80px. Keep space for two lines of name,
+     status and owner without scaling the empty space like a second icon. */
+  .av-home-grid { --home-row-height: min(9.5rem, calc(80px + 4.35rem + 32px)); }
+  /* Two full-width initials must fit even after the icon reaches 80px. */
+  .av-tile-mono { font-size: min(1.5rem, 32px); }
+  .av-tile-face, .av-tile-skel, .av-tile-icon {
+    width: min(3.5rem, 80px);
+    height: min(3.5rem, 80px);
+  }
 }

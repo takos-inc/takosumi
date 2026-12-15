@@ -15,10 +15,9 @@ const storeBrowserCss = readFileSync(
   "utf8",
 );
 // The store grid has exactly one host: the merged ストア/追加 page.
-const storeHostSource = readFileSync(
-  resolve(here, "../../../../../dashboard/src/views/new/InstallView.tsx"),
-  "utf8",
-);
+const storeHostSource = ["InstallView.tsx", "AppInstallPage.tsx"].map((file) =>
+  readFileSync(resolve(here, "../../../../../dashboard/src/views/new", file), "utf8")
+).join("\n");
 
 describe("StoreBrowser install UI", () => {
   test("the local STR table follows the product vocabulary the i18n guard enforces", () => {
@@ -133,10 +132,9 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("tcs-badge");
     expect(storeBrowserSource).not.toContain("showKindFilters");
     expect(storeBrowserSource).not.toContain("localListings");
-    // Catalog cards show direct pill actions: calm neutral Install for
-    // uninstalled apps (including root-module listings), accent-tinted Open for
-    // installed apps (linking directly when launchable), and a quiet muted pill
-    // for in-development listings.
+    // Catalog cards show direct pill actions only when the current inventory
+    // confirms installation status; incomplete inventory keeps unknown cards
+    // on the detail route. Open requires an actual launch route.
     expect(storeBrowserSource).toContain('"tcs-btn tcs-primary tcs-install"');
     expect(storeBrowserSource).not.toContain('ja: "入手"');
     expect(storeBrowserSource).not.toContain('ja: "詳細を見る"');
@@ -149,7 +147,11 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('class="tcs-btn tcs-open-btn"');
     expect(storeBrowserSource).toContain("<div class=\"tcs-card-actions\">{installButton(listing)}</div>");
     expect(storeBrowserSource).toContain('data-testid="store-installed-unknown"');
-    expect(storeBrowserSource).toContain('props.installedAppsComplete === false');
+    expect(storeBrowserSource).toContain('props.installedAppsComplete !== true');
+    expect(storeBrowserSource).toContain('onRetryInstalledApps?.()');
+    expect(storeBrowserSource).toContain('when={Boolean(props.onRetryInstalledApps)}');
+    expect(storeBrowserSource).toContain('if (props.installedAppsLoading || props.installedAppsComplete !== true) return undefined;');
+    expect(storeBrowserSource).toContain('data-testid="store-installed-inventory-status"');
     expect(storeBrowserSource).toContain('data-testid="store-installed-loading"');
     expect(storeBrowserSource).toContain("when={props.installedAppsLoading}");
     expect(storeBrowserSource).toContain('aria-label={s("installAria", props.locale).replace');
@@ -162,9 +164,8 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserCss).toContain(".tcs-card-by");
     expect(storeBrowserCss).toContain(".tcs-card-cat");
     expect(storeBrowserSource).toContain('name="storeSource"');
-    expect(storeBrowserSource).toContain("l.seenOn.includes(activeStore())");
-    expect(storeBrowserSource).toContain("listingForActiveStore");
-    expect(storeBrowserSource).toContain("primaryServer: base");
+    expect(storeBrowserSource).toContain("tcsListingForStore(listing, base)");
+    expect(storeBrowserSource).toContain("filterTcsItems(storeScopedItems(), searchInput())");
     expect(storeBrowserSource).toContain("data-tcs-listing-id={listing.id}");
     expect(storeBrowserSource).not.toContain("canQuickInstall");
     expect(storeBrowserSource).not.toContain("installState");
@@ -175,6 +176,15 @@ describe("StoreBrowser install UI", () => {
     // App detail page carries the elevated header and real metadata strip.
     expect(storeHostSource).toContain("iv-app-head");
     expect(storeHostSource).toContain('data-testid="install-app-meta-strip"');
+  });
+
+  test("the listing has an explicit detail cue while Install/Open stays separate", () => {
+    expect(storeBrowserSource).toContain('detailsAction: { ja: "詳細を開く", en: "Open app details" }');
+    expect(storeBrowserSource).toContain('aria-description={s("detailsAction", props.locale)}');
+    expect(storeBrowserSource).toContain('<ChevronRight class="tcs-card-detail-cue" size={16} aria-hidden="true" />');
+    expect(storeBrowserSource).toContain('<div class="tcs-card-actions" data-action-label={s("install", props.locale)}>');
+    expect(storeBrowserCss).toContain(".tcs-card-detail-cue");
+    expect(storeBrowserCss).toContain(".tcs-page-list .tcs-card-open");
   });
 
   test("keeps flat hairline Store cards calm on desktop and mobile without horizontal overflow", () => {
@@ -238,6 +248,21 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("ストア全体を検索");
   });
 
+  test("restores Store scroll with the focused listing after returning from details", () => {
+    // Browser cases exercise the actual relative position and reflow. This
+    // host contract keeps the selection scoped to the route's catalogue.
+    expect(storeBrowserSource).toContain("readonly focusTop?: number;");
+    // Both detail and progress links must retain the same listing and its position.
+    expect(storeBrowserSource).toMatch(
+      /const (\w+) = listingKey\(listing\);\s*props\.catalogCache\.browse = \{[^}]*focusListing: \1,[^}]*focusTop: listingButtons\.get\(\1\)/u,
+    );
+    expect(storeBrowserSource).toMatch(/rememberListing\(listing\);\s*props\.onSelectListing\(/u);
+    expect(storeBrowserSource).toMatch(/rememberListing\(listing\);\s*props\.onOpenActivity\(/u);
+    expect(storeBrowserSource).toContain("restoreListFocus(button, browse.focusTop, card ?? button)");
+    expect(storeBrowserSource).toContain("restoreListFocus(searchEl)");
+    expect(storeBrowserSource).toContain("onListInteraction(finishReturn)");
+  });
+
   test("provides search clear button, Escape shortcut, active filter chip, and empty-result filter recovery", () => {
     expect(storeBrowserSource).toContain('class="tcs-search-clear"');
     expect(storeBrowserSource).toContain('aria-label={s("clearSearch", props.locale)}');
@@ -282,5 +307,66 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("listingBadge");
     expect(storeBrowserSource).not.toContain("すぐに使える");
     expect(storeBrowserCss).not.toContain("tcs-ready-badge");
+  });
+
+  test("retains display-only Spotlight installed hint on Back, preserves focus on Spotlight/shelf moves, and clears stale focus on push nav", () => {
+    const installViewSource = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/new/InstallView.tsx"),
+      "utf8",
+    );
+    const appInstallSource = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/new/AppInstallPage.tsx"),
+      "utf8",
+    );
+
+    // StoreCatalogCache carries display-only coordinates scoped by isCurrent().
+    expect(storeBrowserSource).toContain("spotlightInstalledHint?: {");
+    expect(storeBrowserSource).toContain("readonly coordinates: readonly { readonly url: string; readonly path: string }[];");
+    expect(storeBrowserSource).toContain("readonly isCurrent: () => boolean;");
+
+    // Action gating MUST NEVER consult spotlightInstalledHint.
+    const installedForBlock = storeBrowserSource.slice(
+      storeBrowserSource.indexOf("const installedFor ="),
+      storeBrowserSource.indexOf("const isBrowsingRecommendedDiscovery ="),
+    );
+    expect(installedForBlock).not.toContain("spotlightInstalledHint");
+    expect(installedForBlock).not.toContain("spotlightInstalled");
+    expect(installedForBlock).toContain("if (props.installedAppsLoading || props.installedAppsComplete !== true) return undefined;");
+
+    // Spotlight uses the hint strictly while props.installedAppsLoading is true and hint.isCurrent().
+    const spotlightBlock = storeBrowserSource.slice(
+      storeBrowserSource.indexOf("const spotlightInstalled ="),
+      storeBrowserSource.indexOf("const shelves ="),
+    );
+    expect(spotlightBlock).toContain("if (!props.installedAppsLoading) return props.installedApps ?? [];");
+    expect(spotlightBlock).toContain("const hint = props.catalogCache?.spotlightInstalledHint;");
+    expect(spotlightBlock).toContain("if (!hint?.isCurrent()) return props.installedApps ?? [];");
+
+    // Moving a focused .tcs-card-open card between Spotlight and a shelf preserves focus on that listing.
+    const renderCardTitleBlock = storeBrowserSource.slice(
+      storeBrowserSource.indexOf("const renderCardTitle ="),
+      storeBrowserSource.indexOf("const renderPageRow ="),
+    );
+    expect(renderCardTitleBlock).toContain("const wasFocused = document.activeElement === title || focusedOpenCard?.button === title;");
+    expect(renderCardTitleBlock).toContain("const replacement = listingButtons.get(key);");
+    expect(renderCardTitleBlock).toContain("restoreListFocus(replacement, top,");
+    expect(renderCardTitleBlock).toContain("replacement.focus({ preventScroll: true });");
+
+    // StorePage clears stale focusListing/focusTop/historyEntryKey on !historyStep push navigations,
+    // and clears browse when neither historyStep nor browseTab is set (preserving verified activity back).
+    const storePageBlock = installViewSource.slice(
+      installViewSource.indexOf("function StorePage("),
+      installViewSource.indexOf("function GitInstallPage("),
+    );
+    expect(storePageBlock).toContain("if (tab?.historyStep) {");
+    expect(storePageBlock).toContain("} else if (returningFromStoreActivity) {");
+    expect(storePageBlock).toContain("props.catalogCache.historyEntryKey = undefined;");
+    expect(storePageBlock).toContain("if (browseTab && props.catalogCache.browse) {");
+    expect(storePageBlock).toContain("const { search, store, sort } = props.catalogCache.browse;");
+    expect(storePageBlock).toContain("props.catalogCache.browse = { search, store, sort };");
+    expect(storePageBlock).toContain("props.catalogCache.browse = undefined;");
+    expect(storePageBlock).toContain("if (result.complete !== true) {");
+    expect(storePageBlock).toContain("props.catalogCache.spotlightInstalledHint = {");
+    expect(appInstallSource).toContain("takosumiStoreActivityReturn: visit()!.key");
   });
 });

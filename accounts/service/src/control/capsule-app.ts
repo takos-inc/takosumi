@@ -4,7 +4,7 @@ import { normalizeCompatibilityReportModulePath } from "takosumi-contract/capsul
 import { capsuleInstallConfigReAdoptionAuthoritySnapshot, readPendingRepositoryReAdoption, readPendingRepositoryReAdoptionReceipt } from "./install-config-re-adoptions.ts";
 import { matchesCurrentRevision, revisionTargetIdentity } from "./install-config-re-adoption-context.ts";
 import { sameGitName } from "./revision-plans.ts";
-import type { AppAccess } from "takosumi-contract/app-access";
+import type { AppAccess, AppRole } from "takosumi-contract/app-access";
 /**
  * Per-app reads for the installed-app page (TASK-0115):
  *
@@ -15,7 +15,7 @@ import type { AppAccess } from "takosumi-contract/app-access";
  *   keyset cursor, so history no longer depends on a Workspace-wide window.
  *
  * The caller (`handleCapsules`) has already resolved the Capsule and enforced
- * the same Workspace access as reading the Capsule. Every projection here is
+ * app or legacy Workspace access. Every projection here is
  * value-free: no secret, credential, Output value or Interface input other
  * than the checked launch URL of an authorized screen.
  */
@@ -154,6 +154,7 @@ export async function handleCapsuleApp(
   ctx: ControlDispatchContext,
   capsule: Capsule,
   method: string,
+  viewerRole: AppRole | null,
   owner?: AppAccess,
 ): Promise<Response> {
   if (method !== "GET") return methodNotAllowed("GET");
@@ -162,7 +163,7 @@ export async function handleCapsuleApp(
   if (typeof ctx.operations.listCapsuleRunsPage !== "function") {
     return controlPlaneUnavailable();
   }
-  const app = await readCapsuleAppView(ctx, capsule, Date.now(), owner);
+  const app = { ...(await readCapsuleAppView(ctx, capsule, Date.now(), owner)), viewerRole };
   return json({ app } satisfies CapsuleAppResponse, 200, {
     "cache-control": "no-store",
   });
@@ -255,6 +256,26 @@ export async function readCapsuleAppSummaries(
   now: number,
   preloadedConfigs?: ReadonlyMap<string, InstallConfig>,
 ) {
+  return readCapsuleAppSummaryPage(ctx, capsules, now, preloadedConfigs, false);
+}
+
+/** Home launcher facts omit management link, connection and uninstall inventory reads. */
+export async function readCapsuleAppHomeSummaries(
+  ctx: ControlDispatchContext,
+  capsules: readonly Capsule[],
+  now: number,
+  preloadedConfigs?: ReadonlyMap<string, InstallConfig>,
+) {
+  return readCapsuleAppSummaryPage(ctx, capsules, now, preloadedConfigs, true);
+}
+
+async function readCapsuleAppSummaryPage(
+  ctx: ControlDispatchContext,
+  capsules: readonly Capsule[],
+  now: number,
+  preloadedConfigs: ReadonlyMap<string, InstallConfig> | undefined,
+  homeProjection: boolean,
+) {
   const configs = ctx.operations.capsules;
   const inventory = appReadInventory(ctx.operations, "workspace");
   const batch = preloadedConfigs
@@ -271,7 +292,7 @@ export async function readCapsuleAppSummaries(
     const config = batch
       ? batch.then((result) => ({ value: result.value?.get(capsule.installConfigId), failed: result.failed || !result.value?.has(capsule.installConfigId) }))
       : optional(() => configs.getInstallConfig(capsule.installConfigId));
-    const { view } = await readAppOverview(ctx, capsule, now, config, inventory);
+    const { view } = await readAppOverview(ctx, capsule, now, config, inventory, { homeProjection });
     return {
       capsuleId: view.capsuleId,
       name: view.name,
@@ -414,7 +435,7 @@ async function readAppOverview(
   now: number,
   config: Promise<Optional<InstallConfig>>,
   inventory: AppReadInventory,
-  options?: { readonly owner?: AppAccess; readonly includeDrift?: boolean },
+  options?: { readonly owner?: AppAccess; readonly includeDrift?: boolean; readonly homeProjection?: boolean },
 ): Promise<{
   view: Omit<CapsuleAppView, "version">;
   linkedApps: ReadonlyMap<string, Capsule>;
@@ -454,7 +475,7 @@ async function readAppOverview(
           },
         ),
         readConnectionIssues(operations, capsule, inventory, now),
-        readUninstallAdmission(operations, capsule, applied),
+        options?.homeProjection ? Promise.resolve({ schedule: false, cancel: false }) : readUninstallAdmission(operations, capsule, applied),
         !applied && capsule.status === "pending"
           ? isUntouchedUnappliedDraft(operations, capsule)
           : Promise.resolve(false),
@@ -502,14 +523,20 @@ async function readAppOverview(
           failed: false,
         }),
   ]);
-  const revisionHint = await optional(() => readFailedRevisionPlanHint(ctx, capsule, latestRun));
+  const revisionHint = options?.homeProjection
+    ? { value: undefined, failed: false }
+    : await optional(() => readFailedRevisionPlanHint(ctx, capsule, latestRun));
   if (revisionHint.failed) incomplete.add("version");
   if (installConfig.failed) incomplete.add("display");
   if (screens.failed) incomplete.add("screens");
   if (screenFailure.failed || screenFailure.value?.complete === false) {
     incomplete.add("screen_problems");
   }
-  const links = installConfig.failed
+  const links = options?.homeProjection
+    ? installConfig.value
+      ? await optional(() => readAppLinks(ctx, capsule, installConfig.value?.requiredInterfaces ?? [], { homeProjection: true }))
+      : { failed: true } as const
+    : installConfig.failed
     ? { failed: true } as const
     : await optional(() => readAppLinks(ctx, capsule, installConfig.value?.requiredInterfaces ?? []));
   if (links.failed) incomplete.add("links");
@@ -615,21 +642,25 @@ async function readAppLinks(
   ctx: ControlDispatchContext,
   capsule: Capsule,
   requirements: readonly CapsuleRequiredInterface[],
+  options?: { readonly homeProjection?: boolean },
 ): Promise<{ links: CapsuleAppLinks; apps: ReadonlyMap<string, Capsule> }> {
+  if (options?.homeProjection && requirements.length === 0) {
+    return { links: { uses: [], usedBy: [] }, apps: new Map() };
+  }
   const service = ctx.operations.interfaces;
   if (!service) {
     if (requirements.length > 0) throw new Error("Interface service is unavailable");
     return { links: { uses: [], usedBy: [] }, apps: new Map() };
   }
-  if (
-    !service.listCapsuleInterfaceLinks || !service.listProviderCapsuleInterfaceLinks || !service.get
-  ) throw new Error("Interface link reads are unavailable");
+  const homeProjection = options?.homeProjection === true;
+  if (!service.listCapsuleInterfaceLinks || !service.get ||
+    (!homeProjection && !service.listProviderCapsuleInterfaceLinks)) throw new Error("Interface link reads are unavailable");
   const listOutgoing = service.listCapsuleInterfaceLinks.bind(service);
-  const listIncoming = service.listProviderCapsuleInterfaceLinks.bind(service);
+  const listIncoming = service.listProviderCapsuleInterfaceLinks?.bind(service);
   const getInterface = service.get.bind(service);
   const [outgoing, incoming] = await Promise.all([
     listOutgoing(capsule.id),
-    listIncoming(capsule.id),
+    homeProjection ? Promise.resolve([]) : listIncoming!(capsule.id),
   ]);
   const latest = new Map<string, InterfaceLink>();
   for (const link of outgoing) {
@@ -643,7 +674,7 @@ async function readAppLinks(
   );
   const ids = [...new Set([
     ...[...latest.values()].map((link) => link.providerCapsuleId),
-    ...currentIncoming.map((link) => link.consumerCapsuleId),
+    ...(!homeProjection ? currentIncoming.map((link) => link.consumerCapsuleId) : []),
     capsule.id,
   ])];
   const apps = await ctx.operations.capsules.getCapsulesByIds(ids);
@@ -651,8 +682,9 @@ async function readAppLinks(
   byId.set(capsule.id, capsule);
   const management = new Map<string, Promise<boolean>>();
   const providerInterfaces = new Map<string, Promise<Interface | undefined>>();
-  // Membership alone must not advertise writes to a read-only delegated grant.
+  // Home reads only dependency health and never projects management affordances.
   const writeBearer = ctx.session.uninstallRequester?.grant
+    && !homeProjection
     ? await requireAccountsBearer({ request: ctx.request, store: ctx.store, scope: "write", recheck: true })
     : undefined;
   const mayWrite = writeBearer === undefined ||
@@ -710,7 +742,7 @@ async function readAppLinks(
       ? await providerInterface(link.providerInterfaceId)
       : undefined;
     const health = linkHealth(link, provider, iface, requirement);
-    const canManage = await mayManage(capsule) ||
+    const canManage = homeProjection ? false : await mayManage(capsule) ||
       (otherApp !== undefined && await mayManage(otherApp));
     // This app is the provider of a usedBy row: its owner or a member decides,
     // never an installed app's own token, and only while both apps accept links.
@@ -738,7 +770,7 @@ async function readAppLinks(
   };
   const [uses, usedBy] = await Promise.all([
     Promise.all(requirements.map((requirement) => project(latest.get(requirement.key), requirement, "uses"))),
-    Promise.all(currentIncoming.map((link) => project(link, {
+    homeProjection ? Promise.resolve([]) : Promise.all(currentIncoming.map((link) => project(link, {
       key: link.requirementKey,
       interface: link.interface,
       permissions: link.requestedPermissions,

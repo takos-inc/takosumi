@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { en } from "../../../../../dashboard/src/i18n/en.ts";
+import { ja } from "../../../../../dashboard/src/i18n/ja.ts";
 import {
   canCompleteUninstall,
   isUninstallInProgress,
@@ -121,5 +123,40 @@ describe("AppUninstallFlow fail-closed state guards ([P1-2])", () => {
     expect(flowSource).toContain("isAppCurrent: props.isAppCurrent?.() ?? true");
     expect(flowSource).toContain("isUninstallPolicyBlocked(runLatest())");
     expect(flowSource).toContain("blockedReason: props.blockedReason");
+  });
+
+  test("AppUninstallFlow progressbar exposes an accessible stepProgress label", () => {
+    const progressBar = flowSource.slice(
+      flowSource.indexOf('class="ap-uninstall-steps"'),
+      flowSource.indexOf('<span class="ap-uninstall-step ap-uninstall-step-active"'),
+    );
+    expect(progressBar).toContain('role="progressbar"');
+    expect(progressBar).toContain('aria-label={t("app.uninstall.stepProgress", {');
+    expect(progressBar).toContain("step: currentStep(),");
+    expect(progressBar).toContain("total: 2,");
+    expect(progressBar).toContain("aria-valuemin={1}");
+    expect(progressBar).toContain("aria-valuemax={2}");
+    expect(progressBar).toContain("aria-valuenow={currentStep()}");
+    expect(en["app.uninstall.stepProgress"]).toContain("{step}");
+    expect(en["app.uninstall.stepProgress"]).toContain("{total}");
+    expect(ja["app.uninstall.stepProgress"]).toContain("{step}");
+    expect(ja["app.uninstall.stepProgress"]).toContain("{total}");
+  });
+
+  test("refusedConnectionPlan branch renders blockedReason and prevents re-submitting uninstallConnectionRecovery when blocked", () => {
+    const refusedStart = flowSource.indexOf("<Match when={refusedConnectionPlan()}>");
+    const refusedEnd = flowSource.indexOf("<Match when={applyUnconfirmed()}>", refusedStart);
+    expect(refusedStart).toBeGreaterThan(0);
+    expect(refusedEnd).toBeGreaterThan(refusedStart);
+    const refusedBranch = flowSource.slice(refusedStart, refusedEnd);
+    expect(flowSource).toContain(
+      'const connectionRecoveryBlocked = () =>\n    Boolean(props.blockedReason) && props.blockedReason !== t("app.review.loading");',
+    );
+    expect(refusedBranch).toContain("<Show when={props.blockedReason}>");
+    expect(refusedBranch).toContain('data-testid="app-uninstall-blocked"');
+    expect(refusedBranch).toContain("<Show when={!connectionRecoveryBlocked()}>");
+    expect(refusedBranch).toContain(
+      'props.uninstallConnectionRecovery?.(\n                  planId(),\n                  "refused",\n                  connectionRecoveryBlocked,\n                )',
+    );
   });
 });

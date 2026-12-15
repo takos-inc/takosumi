@@ -6,6 +6,7 @@
 
 /* ===== App shell grid ===== */
 .app-shell {
+  container: dashboard-shell / inline-size;
   display: flex;
   flex-direction: column;
   min-height: 100svh;
@@ -16,13 +17,15 @@
   -webkit-tap-highlight-color: color-mix(in srgb, var(--tg-fg) 12%, transparent);
 }
 /* The skip link sits on a solid accent fill and keeps its own white label
-   (base.css); inheriting the body ink here dropped it to 3.5:1 in light. */
-.app-shell a:not(.tg-btn, .skip-link) {
+   (base.css); inheriting the body ink here dropped it to 3.5:1 in light.
+   Keep specificity at (0, 0, 1) / (0, 1, 1) via :where(...) so component and
+   view link classes (e.g. danger actions, store primary links) win cleanly. */
+:where(.app-shell) a:where(:not(.tg-btn, .skip-link)) {
   color: inherit;
   text-decoration: none;
   transition: color var(--tg-dur) var(--tg-ease);
 }
-.app-shell a:not(.tg-btn, .skip-link):hover {
+:where(.app-shell) a:where(:not(.tg-btn, .skip-link)):hover {
   /* AA-safe red leaf (raw --tg-accent fails AA as small text in light and on
      --tg-bg-hi in dark). */
   color: var(--tg-accent-text);
@@ -33,6 +36,11 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+/* Keyboard focus scrolls against the viewport, including the space under
+   sticky controls. Leave enough room for the header and focus outline. */
+.app-shell-main :focus-visible {
+  scroll-margin-block-start: calc(var(--tg-topbar-h) + 12px);
 }
 .app-shell-content {
   position: relative;
@@ -47,6 +55,11 @@
 .app-shell-content:focus-visible {
   outline: none;
   border-radius: 0;
+}
+/* The router moves focus for announcements. These static headings are
+   not controls. Keep keyboard rings on links, buttons and form fields. */
+@media (forced-colors: none) {
+  .app-shell-content :is(h1, h2)[tabindex="-1"]:not([role]):focus-visible { outline: none; }
 }
 /* Route-transition feedback. A slow lazy-route load (notably the heavy /new
    screen) keeps the previous page on screen while the URL + header title already
@@ -68,6 +81,7 @@
 }
 .route-progress.active {
   opacity: 1;
+  transition-delay: 180ms;
 }
 .route-progress::before {
   content: "";
@@ -102,6 +116,12 @@
   margin: var(--tg-s-3) 0;
   color: var(--tg-fg-subtle);
 }
+/* Keep the offline action visible between the two fixed bars in landscape. */
+@media (max-height: 420px) {
+  .route-offline .tg-empty { padding: 0; gap: var(--tg-s-2); }
+  .route-offline .tg-empty-icon { display: none; }
+  .route-offline .tg-empty-action { margin-top: 0; }
+}
 @media (prefers-reduced-motion: reduce) {
   .route-progress.active::before {
     animation: none;
@@ -133,9 +153,27 @@
   gap: var(--tg-s-4);
 }
 .sidebar { flex: 1; gap: clamp(1rem, 4vw, 3rem); }
-.sidebar-brand { gap: var(--tg-s-2); }
+/* Keep the mark and name together when they fit. Otherwise the complete
+   name wraps out of view, leaving the original accessible name and target.
+   The embedded wordmark is a span and the standalone one is a link. */
+.sidebar-brand { gap: var(--tg-s-2); min-width: var(--tg-control-height); }
+.sidebar .wordmark {
+  min-width: var(--tg-control-height);
+  height: max(var(--tg-control-height), 1.5rem);
+  flex-wrap: wrap;
+  align-content: flex-start;
+  overflow: clip;
+}
+.sidebar .wordmark > span {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 100%;
+  white-space: nowrap;
+  line-height: 1.2;
+}
 .sidebar-context-label { font-size: var(--tg-fs-xs); color: var(--tg-fg-muted); }
-.sidebar-nav { gap: var(--tg-s-1); }
+.sidebar-nav { flex: none; gap: var(--tg-s-1); }
 .sidebar-link {
   display: inline-flex;
   align-items: center;
@@ -163,7 +201,7 @@
   box-shadow: inset 0 -2px 0 var(--tg-accent);
 }
 .topbar-actions { margin-inline-start: auto; gap: var(--tg-s-2); }
-.topbar-actions > select { max-width: min(26vw, 14rem); min-width: 0; }
+.topbar-actions > select { max-width: min(26vw, 14rem); min-width: 0; text-overflow: ellipsis; }
 /* ===== Workspace switcher (only with two or more workspaces) ===== */
 .topbar-mobile-workspace {
   display: none;
@@ -399,50 +437,6 @@
   font-size: var(--tg-fs-xs);
   line-height: 1.4;
 }
-/* ===== Bell badge ===== */
-.topbar-bell {
-  position: relative;
-}
-.topbar-badge {
-  position: absolute;
-  top: 4px;
-  right: 2px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: var(--tg-r-full);
-  background: var(--tg-danger-emphasis);
-  color: var(--tg-danger-fg);
-  box-shadow: 0 0 0 2px var(--tg-bg);
-  font-size: 10px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  line-height: 16px;
-  text-align: center;
-}
-.topbar-icon-btn {
-  width: var(--tg-control-height);
-  height: var(--tg-control-height);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--tg-r-md);
-  background: transparent;
-  color: var(--tg-fg-muted);
-  border: 1px solid transparent;
-  text-decoration: none;
-  transition:
-    background var(--tg-dur) var(--tg-ease),
-    color var(--tg-dur) var(--tg-ease);
-}
-.topbar-icon-btn:hover {
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg);
-}
-.topbar-icon-btn[aria-current="page"] {
-  background: var(--tg-bg-subtle);
-  color: var(--tg-accent-text);
-}
 .topbar-user {
   display: inline-flex;
   align-items: center;
@@ -450,35 +444,34 @@
   min-width: var(--tg-control-height);
   min-height: var(--tg-control-height);
   border: 0;
+  border-radius: var(--tg-r-md);
   background: transparent;
-  padding: 0;
-}
-.topbar-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--tg-r-full);
-  background: var(--tg-bg-hi);
-  box-shadow: inset 0 0 0 1px var(--tg-line);
-  color: var(--tg-fg);
-  font-weight: 650;
+  padding: 0 var(--tg-s-2);
+  color: var(--tg-fg-muted);
+  font-family: var(--tg-font-body);
   font-size: var(--tg-fs-sm);
-  transition: box-shadow var(--tg-dur) var(--tg-ease);
+  white-space: nowrap;
+  cursor: pointer;
 }
-.topbar-user:hover .topbar-avatar {
-  box-shadow: inset 0 0 0 1px var(--tg-line-strong);
+.topbar-user-icon { display: none; }
+.topbar-user:hover, .topbar-user[aria-expanded="true"] {
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg);
 }
 /* ===== User menu popover ===== */
 .user-menu {
   position: relative;
+  flex: none;
 }
 .user-menu-pop {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
   min-width: 240px;
+  width: min(300px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--tg-topbar-h) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--tg-bg-elev);
   border: 1px solid var(--tg-line);
   border-radius: var(--tg-r-md);
@@ -503,6 +496,7 @@
   font-weight: 600;
   font-size: var(--tg-fs-sm);
   color: var(--tg-fg);
+  overflow-wrap: anywhere;
 }
 .user-menu-sub {
   font-size: var(--tg-fs-xs);
@@ -531,13 +525,35 @@
   color: var(--tg-fg);
   text-decoration: none;
 }
+.user-menu-item[aria-current="page"] {
+  background: var(--tg-bg-subtle);
+  color: var(--tg-accent-text);
+}
+.user-menu-count {
+  margin-inline-start: auto;
+  min-width: 20px;
+  padding: 1px 5px;
+  border-radius: var(--tg-r-full);
+  background: var(--tg-danger-emphasis);
+  color: var(--tg-danger-fg);
+  font-size: var(--tg-fs-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
 .user-menu-lang {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--tg-s-2);
   padding: var(--tg-s-2) var(--tg-s-3);
   border-top: 1px solid var(--tg-line);
   margin-top: var(--tg-s-2);
+}
+.user-menu-notice {
+  margin: 0;
+  padding: var(--tg-s-1) var(--tg-s-3);
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
 }
 .user-menu-lang-label {
   font-size: var(--tg-fs-xs);
@@ -566,18 +582,10 @@
 }
 
 /* ===== Touch targets (WCAG 2.5.8 / M37) =====
- * Coarse-pointer only: enlarge the chrome's compact icon buttons + toggles to a
+ * Coarse-pointer only: enlarge the chrome's compact controls to a
  * comfortable tap size. Desktop (fine pointer) keeps the dense sizing. */
 @media (pointer: coarse) {
-  .topbar-icon-btn {
-    width: 44px;
-    height: 44px;
-  }
-  /* Keep the 32px avatar as the visual; grow only the hit area to 44px. */
   .topbar-user {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     min-width: 44px;
     min-height: 44px;
   }
@@ -594,11 +602,24 @@
   display: none;
 }
 @media (max-width: 880px) {
+  .app-shell { --tg-content-pad: clamp(16px, 4vw, 3rem); }
+}
+@container dashboard-shell (width < 66rem) {
+  .sidebar-context-label, .sidebar-link-back .sidebar-link-label { display: none; }
+  .sidebar-link-back {
+    min-width: var(--tg-control-height);
+    justify-content: center;
+    padding-inline: var(--tg-s-2);
+  }
+  .topbar-inner:has(.workspace-switcher) .sidebar { gap: var(--tg-s-1); }
+}
+/* Text enlargement can exhaust a wide header even at desktop widths.
+   Keep navigation together and leave room for the legacy workspace picker. */
+@container dashboard-shell (width <= max(880px, 55rem)) {
   .sidebar-nav { display: none; }
   .topbar-inner { padding-inline: var(--tg-content-pad); gap: var(--tg-s-1); }
-  .sidebar { gap: var(--tg-s-1); }
-  .sidebar-context-label, .sidebar-link-back .sidebar-link-label { display: none; }
-  .sidebar-link-back { padding-inline: var(--tg-s-2); }
+  .sidebar { min-width: var(--tg-control-height); gap: var(--tg-s-1); }
+  .sidebar:has(.sidebar-link-back) { min-width: calc(2 * var(--tg-control-height) + var(--tg-s-1)); }
   .topbar-mobile-workspace {
     display: block;
     flex: 1 1 auto;
@@ -635,6 +656,7 @@
     min-width: 0;
     max-width: calc(100vw - var(--tg-s-3) - var(--tg-s-3));
   }
+  .topbar-actions > select { max-width: min(56vw, 14rem); }
   .topbar-actions {
     gap: var(--tg-s-1);
     margin-inline-start: auto;
@@ -644,6 +666,15 @@
       var(--tg-mobile-tab-h) + var(--tg-s-4) +
         env(safe-area-inset-bottom, 0px)
     );
+  }
+  .app-shell-main :focus-visible {
+    scroll-margin-block-end: calc(var(--tg-mobile-tab-h) + 8px + env(safe-area-inset-bottom, 0px));
+  }
+  /* A tall launcher tile can fill the available space in landscape. */
+  @media (max-height: 400px) {
+    .app-shell-main .av-tile:focus-visible {
+      scroll-margin-block: calc(var(--tg-topbar-h) + 2px) calc(var(--tg-mobile-tab-h) + 2px + env(safe-area-inset-bottom, 0px));
+    }
   }
   .app-shell-content {
     padding: var(--tg-s-5) var(--tg-content-pad) var(--tg-s-4);
@@ -708,6 +739,28 @@
     stroke-width: 2.5;
   }
 }
+/* A phone with large text still needs all four destination names.
+   Reserve both rows so the last action can scroll clear of the bar. */
+@container dashboard-shell (width < 18rem) {
+  .topbar-actions:has(> select) .topbar-user-label { display: none; }
+  .topbar-actions:has(> select) .topbar-user-icon { display: block; }
+  .app-shell-main, .mobile-tabs { --tg-mobile-tab-h: 96px; }
+  .mobile-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    background: var(--tg-canvas);
+  }
+  .mobile-tab { min-height: 48px; flex-direction: row; gap: var(--tg-s-2); }
+  .mobile-tab-label {
+    line-height: 1.5;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
+  .mobile-tab[aria-current="page"] { background: var(--tg-bg-subtle); }
+}
+@container dashboard-shell (width < 14rem) {
+  .mobile-tab svg { display: none; }
+}
 @media (prefers-reduced-motion: reduce) {
   .app-shell *,
   .app-shell *::before,
@@ -742,6 +795,26 @@
 .auth-page > * {
   position: relative;
   z-index: 1;
+}
+.startup-recovery, #dashboard-boot-loading, .route-loading p {
+  overflow-wrap: anywhere;
+  word-break: auto-phrase;
+  text-wrap: balance;
+}
+.startup-recovery {
+  gap: var(--tg-s-3);
+  text-align: center;
+}
+.startup-recovery h1 {
+  margin: 0;
+  font-size: var(--tg-fs-lg);
+  line-height: 1.35;
+}
+.startup-recovery p {
+  margin: 0 0 var(--tg-s-2);
+  max-width: 34ch;
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
 }
 .auth-flow {
   width: min(100%, 416px);
@@ -839,7 +912,7 @@
   place-items: center;
   background: var(--tg-canvas);
 }
-.tg-spinner {
+.auth-loading > .tg-spinner {
   width: 30px;
   height: 30px;
   border-radius: var(--tg-r-full);
@@ -847,19 +920,15 @@
   border-top-color: var(--tg-accent);
   animation: tg-spin 0.8s linear infinite;
 }
-@keyframes tg-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .tg-spinner {
-    animation-duration: 1.6s;
+  .auth-loading > .tg-spinner {
+    animation: none;
   }
 }
 .sign-in-panel {
   width: 100%;
-  max-width: none;
+  max-width: 416px;
+  margin-inline: auto;
   padding: var(--tg-s-6);
   background: var(--tg-bg-elev);
   border: 1px solid var(--tg-line);
@@ -885,16 +954,16 @@
 .sign-in-sub {
   color: var(--tg-fg-muted);
   margin: 0 0 var(--tg-s-3);
-  overflow-wrap: normal;
-  word-break: keep-all;
+  overflow-wrap: anywhere;
+  word-break: auto-phrase;
 }
 .sign-in-preview-note {
   margin: 0 0 var(--tg-s-5);
   color: var(--tg-fg-subtle);
   font-size: var(--tg-fs-sm);
   line-height: var(--tg-lh-body);
-  overflow-wrap: normal;
-  word-break: keep-all;
+  overflow-wrap: anywhere;
+  word-break: auto-phrase;
 }
 .sign-in-return-context {
   display: flex;
@@ -1053,6 +1122,16 @@
   padding: var(--tg-s-4) var(--tg-content-pad) var(--tg-s-6);
   display: flex;
   justify-content: center;
+}
+/* During a direct visit, the footer would appear in the first viewport
+   and jump below the fold as the requested screen replaces its placeholder.
+   The first history rows also replace a short placeholder. Keep a focused
+   footer link reachable throughout, including during a delayed response. */
+.app-shell-content:has(
+  [data-route-pending], [data-app-initial-load], [data-app-loading="history"]:not([hidden]),
+  #history[aria-busy="true"]:not([hidden])
+) + .app-shell-footer:not(:focus-within) {
+  visibility: hidden;
 }
 .app-shell-footer-links {
   display: flex;

@@ -100,6 +100,12 @@ test("createApiApp exposes product discovery without inventory auth", async () =
     body.endpoints.openapi,
     "https://takosumi.example.test/openapi.json",
   );
+  assert.equal("capabilities" in body, false);
+  const projected = await app.request(
+    `https://takosumi.example.test${TAKOSUMI_WELL_KNOWN_PATH}?include=capabilities`,
+  );
+  const capabilities = await app.request(TAKOSUMI_PRODUCT_CAPABILITIES_PATH);
+  assert.deepEqual(await projected.json(), { ...body, capabilities: await capabilities.json() });
 });
 
 test("createApiApp exposes product capabilities without inventory auth", async () => {

@@ -459,6 +459,9 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
     }
   });
 
+  const connectionRecoveryBlocked = () =>
+    Boolean(props.blockedReason) && props.blockedReason !== t("app.review.loading");
+
   const policyBlocked = () => isUninstallPolicyBlocked(runLatest());
 
   const runFailed = () => {
@@ -589,7 +592,20 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
                 <strong>{t("app.problem.connection")}</strong>
               </div>
               <p class="ap-muted">{error() ?? t("app.uninstall.connectionPaused")}</p>
-              {props.uninstallConnectionRecovery?.(planId(), "refused")}
+              <Show when={props.blockedReason}>
+                {(reason) => (
+                  <p class="ap-muted" data-testid="app-uninstall-blocked">
+                    {reason()}
+                  </p>
+                )}
+              </Show>
+              <Show when={!connectionRecoveryBlocked()}>
+                {props.uninstallConnectionRecovery?.(
+                  planId(),
+                  "refused",
+                  connectionRecoveryBlocked,
+                )}
+              </Show>
               {technicalDetails()}
               <div class="ap-row-actions">
                 <Button variant="ghost" type="button" onClick={props.onClose}>
@@ -633,16 +649,28 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
             <p class="ap-muted">
               {error() ?? runFailureHint(runLatest()?.errorCode)}
             </p>
+            <Show when={props.blockedReason}>
+              {(reason) => (
+                <p class="ap-muted" data-testid="app-uninstall-blocked">
+                  {reason()}
+                </p>
+              )}
+            </Show>
             <Show
               when={
                 runFailed() &&
                 !runApplyRequiresRecovery(runLatest()) &&
+                !connectionRecoveryBlocked() &&
                 props.uninstallConnectionRecovery &&
                 runLatest()?.id
               }
             >
               {(failedRunId) =>
-                props.uninstallConnectionRecovery!(failedRunId(), "failed")
+                props.uninstallConnectionRecovery!(
+                  failedRunId(),
+                  "failed",
+                  connectionRecoveryBlocked,
+                )
               }
             </Show>
             {technicalDetails()}
@@ -693,6 +721,10 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
             <div
               class="ap-uninstall-steps"
               role="progressbar"
+              aria-label={t("app.uninstall.stepProgress", {
+                step: currentStep(),
+                total: 2,
+              })}
               aria-valuemin={1}
               aria-valuemax={2}
               aria-valuenow={currentStep()}

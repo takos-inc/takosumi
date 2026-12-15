@@ -5,7 +5,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { notificationPusherHealth } from "../../../../../dashboard/src/views/account/lib/notification-pushers.ts";
+import {
+  deleteNotificationPusher,
+  listNotificationPushers,
+  notificationPusherHealth,
+} from "../../../../../dashboard/src/views/account/lib/notification-pushers.ts";
 import { en } from "../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../dashboard/src/i18n/ja.ts";
 
@@ -65,5 +69,213 @@ describe("notification devices", () => {
       expect(ja[key]).toBeTruthy();
       expect(en[key]).toBeTruthy();
     }
+  });
+
+  test("listNotificationPushers and deleteNotificationPusher forward AbortSignal to fetch", async () => {
+    const originalFetch = globalThis.fetch;
+    const seen: Array<{ readonly url: string; readonly method: string | undefined; readonly signal: AbortSignal | null | undefined }> = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      seen.push({
+        url: typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
+        method: init?.method,
+        signal: init?.signal,
+      });
+      return new Response(JSON.stringify({ pushers: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const controller = new AbortController();
+      await listNotificationPushers({ signal: controller.signal });
+      await deleteNotificationPusher("pusher_1", { signal: controller.signal });
+      expect(seen).toHaveLength(2);
+      expect(seen[0]?.method).toBe("GET");
+      expect(seen[0]?.signal).toBe(controller.signal);
+      expect(seen[1]?.method).toBe("DELETE");
+      expect(seen[1]?.signal).toBe(controller.signal);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("NotificationDevicesCard aborts on cleanup and guards refetch, errors, and #main focus against unmount and session changes", async () => {
+    expect(card).toContain("const requests = new AbortController();");
+    expect(card).toContain("onCleanup(() => requests.abort());");
+    expect(card).toContain("listNotificationPushers({ signal: requests.signal })");
+    expect(card).toContain("deleteNotificationPusher(pusherId, { signal: requests.signal })");
+    expect(card).toContain("listSectionRef?.isConnected");
+
+    const removeStart = card.indexOf("  const remove = async (pusherId: string) => {");
+    const removeEnd = card.indexOf("  const rows =");
+    expect(removeStart).toBeGreaterThan(0);
+    expect(removeEnd).toBeGreaterThan(removeStart);
+    const removeJs = new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(
+      `${card.slice(removeStart, removeEnd)}\nreturn remove;`,
+    );
+
+    const buildHarness = (opts: {
+      readonly deleteImpl: (id: string, init?: { signal?: AbortSignal }) => Promise<void>;
+      readonly refetchImpl?: () => Promise<void>;
+      readonly sectionConnected?: () => boolean;
+      readonly remainingTriggers?: () => Array<{ focus: () => void }>;
+    }) => {
+      const requests = new AbortController();
+      let sessionAlive = true;
+      let busyVal = false;
+      let errorVal: string | undefined;
+      let confirmingVal: string | undefined = "p1";
+      let refetchCalls = 0;
+      let mainFocused = 0;
+      const frames: Array<() => void> = [];
+
+      const listSectionRef = {
+        get isConnected() {
+          return opts.sectionConnected ? opts.sectionConnected() : true;
+        },
+        querySelectorAll() {
+          return opts.remainingTriggers ? opts.remainingTriggers() : [];
+        },
+      };
+      const fakeDocument = {
+        getElementById(id: string) {
+          if (id === "main") {
+            return {
+              focus() {
+                mainFocused += 1;
+              },
+            };
+          }
+          return null;
+        },
+      };
+
+      const remove = new Function(
+        "requests",
+        "currentSessionCheck",
+        "busy",
+        "setBusy",
+        "setError",
+        "setConfirming",
+        "rows",
+        "deleteNotificationPusher",
+        "refetch",
+        "requestAnimationFrame",
+        "listSectionRef",
+        "document",
+        "friendlyError",
+        "t",
+        removeJs,
+      )(
+        requests,
+        () => () => sessionAlive,
+        () => busyVal,
+        (v: boolean) => {
+          busyVal = v;
+        },
+        (v: string | undefined) => {
+          errorVal = v;
+        },
+        (v: string | undefined) => {
+          confirmingVal = v;
+        },
+        () => [{ id: "p1" }, { id: "p2" }],
+        opts.deleteImpl,
+        async () => {
+          refetchCalls += 1;
+          await opts.refetchImpl?.();
+        },
+        (cb: () => void) => {
+          frames.push(cb);
+          return frames.length;
+        },
+        listSectionRef,
+        fakeDocument,
+        (cause: unknown) => ({ message: cause instanceof Error ? cause.message : String(cause) }),
+        (k: string) => k,
+      ) as (pusherId: string) => Promise<void>;
+
+      return {
+        requests,
+        remove,
+        invalidateSession: () => {
+          sessionAlive = false;
+        },
+        flushFrames: () => {
+          while (frames.length > 0) frames.shift()!();
+        },
+        state: () => ({
+          busy: busyVal,
+          error: errorVal,
+          confirming: confirmingVal,
+          refetchCalls,
+          mainFocused,
+          pendingFrames: frames.length,
+        }),
+      };
+    };
+
+    // 1. Navigating away (abort) mid-delete skips refetch, error reporting, and focus moves.
+    let releaseDelete!: () => void;
+    const hAbort = buildHarness({
+      deleteImpl: () =>
+        new Promise<void>((resolve) => {
+          releaseDelete = resolve;
+        }),
+    });
+    const pendingAbort = hAbort.remove("p1");
+    hAbort.requests.abort();
+    releaseDelete();
+    await pendingAbort;
+    hAbort.flushFrames();
+    expect(hAbort.state()).toEqual({
+      busy: false,
+      error: undefined,
+      confirming: "p1",
+      refetchCalls: 0,
+      mainFocused: 0,
+      pendingFrames: 0,
+    });
+
+    // 2. Delete rejection after session change does not set error on stale session.
+    let rejectDelete!: (err: Error) => void;
+    const hSession = buildHarness({
+      deleteImpl: () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectDelete = reject;
+        }),
+    });
+    const pendingSession = hSession.remove("p1");
+    hSession.invalidateSession();
+    rejectDelete(new Error("boom"));
+    await pendingSession;
+    expect(hSession.state().error).toBeUndefined();
+    expect(hSession.state().refetchCalls).toBe(0);
+
+    // 3. Disconnected section when rAF fires never hijacks #main focus on another route.
+    let connected = true;
+    const hDisconnected = buildHarness({
+      deleteImpl: async () => {},
+      sectionConnected: () => connected,
+    });
+    await hDisconnected.remove("p1");
+    expect(hDisconnected.state().refetchCalls).toBe(1);
+    expect(hDisconnected.state().pendingFrames).toBe(1);
+    connected = false;
+    hDisconnected.flushFrames();
+    expect(hDisconnected.state().mainFocused).toBe(0);
+
+    // 4. Connected section in the same session focuses #main when last device is removed.
+    const hConnected = buildHarness({
+      deleteImpl: async () => {},
+      sectionConnected: () => true,
+      remainingTriggers: () => [],
+    });
+    await hConnected.remove("p1");
+    hConnected.flushFrames();
+    expect(hConnected.state().confirming).toBeUndefined();
+    expect(hConnected.state().refetchCalls).toBe(1);
+    expect(hConnected.state().mainFocused).toBe(1);
   });
 });

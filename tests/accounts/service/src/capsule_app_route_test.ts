@@ -5,7 +5,7 @@ import type { CapsuleRequiredInterface, Interface, InterfaceLink } from "takosum
 import { TAKOSUMI_API_VERSION } from "takosumi-contract/capabilities";
 import type { ListRunsResponse } from "takosumi-contract/runs";
 import { ACCOUNT_SESSION_COOKIE_NAME } from "../../../../accounts/service/src/account-session.ts";
-import { handleControlRoute } from "../../../../accounts/service/src/control-routes.ts";
+import { handleAuthenticatedControlRoute, handleControlRoute } from "../../../../accounts/service/src/control-routes.ts";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
 import { InMemoryAccountsStore } from "../../../../accounts/service/src/store.ts";
 import { createTakosumiService } from "../../../../core/bootstrap.ts";
@@ -119,6 +119,55 @@ async function fixture(options: {
   }
   return { ledger, core, seeded, request, app, owner, stranger, interfaceStores, accounts, operations };
 }
+
+test("app detail projects the authorized browser role without reading the account app list", async () => {
+  const h = await fixture();
+  let listReads = 0;
+  h.core.appAccess.listAccessibleApps = async () => {
+    listReads += 1;
+    throw new Error("unexpected account app list read");
+  };
+  expect((await h.app()).viewerRole).toBeNull();
+  await h.core.appOwnership.initializeOwnershipIfMissing({
+    capsuleId: CAPSULE, ownerAccountId: OWNER, ownershipEpoch: 0,
+    managementState: "active", managementEpoch: 0, storageRoot: `apps/${CAPSULE}`,
+  });
+  const ownerResponse = await h.request("/app");
+  expect(ownerResponse.status).toBe(200);
+  expect(ownerResponse.headers.get("cache-control")).toBe("no-store");
+  expect((await ownerResponse.json()).app.viewerRole).toBe("owner");
+  const deniedResponse = await h.request("/app", h.stranger);
+  expect(deniedResponse.status).toBe(403);
+  expect(await deniedResponse.json()).not.toHaveProperty("app");
+
+  const now = new Date().toISOString();
+  await h.core.appOwnership.putMember({
+    capsuleId: CAPSULE, accountId: STRANGER, status: "active", createdAt: now, updatedAt: now,
+  });
+  expect((await h.app(h.stranger)).viewerRole).toBe("member");
+
+  const sharedApp = async () => {
+    const url = new URL(`${ORIGIN}/api/v1/capsules/${CAPSULE}/app`);
+    return (await handleAuthenticatedControlRoute({
+      request: new Request(url), url, store: h.accounts, operations: h.operations,
+      subject: STRANGER, credential: "session", requireCurrentMembership: true,
+    }))!;
+  };
+  expect((await sharedApp()).status).toBe(403);
+  await h.ledger.putWorkspaceMember({
+    id: "wsm_read", workspaceId: WORKSPACE, accountId: STRANGER, status: "active", roles: ["viewer"],
+    createdAt: now, updatedAt: now,
+  });
+  const sharedAllowed = await sharedApp();
+  expect(sharedAllowed.status).toBe(200);
+  expect((await sharedAllowed.json()).app.viewerRole).toBe("member");
+
+  const capsule = await h.core.capsules.getCapsule(CAPSULE);
+  await h.ledger.putCapsule({ ...capsule, status: "destroyed" });
+  expect((await h.app()).viewerRole).toBeNull();
+  expect((await h.app(h.stranger)).viewerRole).toBeNull();
+  expect(listReads).toBe(0);
+});
 
 test("Capsule GET uses the App name for a direct Git install with a generated technical name", async () => {
   const url = "https://github.com/tako0614/takosumi.git";

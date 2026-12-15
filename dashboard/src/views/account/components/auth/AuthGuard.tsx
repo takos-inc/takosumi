@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import {
   initialSessionOptions,
+  onSessionInvalidationSignal,
   onSessionStateChange,
   readSessionState,
   refreshSessionAfterHomeReturn,
@@ -32,7 +33,7 @@ interface Props {
   transportRecoveryLayout?: (body: JSX.Element) => JSX.Element;
   /** True when already mounted inside AppShell's `<main>` landmark. */
   insideMain?: boolean;
-  revalidateHomeOnReturn?: () => boolean;
+  revalidateOnReturn?: boolean;
 }
 
 type AuthState = Exclude<SessionState["kind"], "loading"> | "loading";
@@ -54,9 +55,7 @@ export default function AuthGuard(props: Props) {
   // re-probing /session/me and flashing a full-screen spinner every time.
   // App-owned screens need only the session. Legacy Workspace screens fetch
   // their own list without making it a prerequisite for signing in.
-  const cached = readSessionState(initialSessionOptions, {
-    returningHome: props.insideMain === true && loc.pathname === "/",
-  });
+  const cached = readSessionState(initialSessionOptions);
   const [session, setSession] = createSignal<SessionRecord | null>(
     cached.kind === "authenticated" ? cached.session : null,
   );
@@ -129,21 +128,31 @@ export default function AuthGuard(props: Props) {
   };
 
   onMount(() => {
-    if (props.revalidateHomeOnReturn) {
+    let returnVerification: AbortController | undefined;
+    let releaseWhileHidden: (() => void) | undefined;
+    const releaseHiddenVerification = () => {
+      releaseWhileHidden?.();
+      releaseWhileHidden = undefined;
+    };
+    const quietlyVerify = (): Promise<void> | undefined => {
+      if (document.visibilityState === "hidden" || (state() !== "authenticated" && state() !== "loading")) return;
+      returnVerification?.abort();
+      const verification = new AbortController();
+      returnVerification = verification;
+      return refreshSessionAfterHomeReturn(verification.signal).catch(() => undefined).then(() => undefined).finally(() => {
+        if (returnVerification === verification) returnVerification = undefined;
+      });
+    };
+    const offInvalidationSignal = onSessionInvalidationSignal(quietlyVerify);
+    if (props.revalidateOnReturn) {
       let wasVisible = document.visibilityState !== "hidden";
-      let homeVerification: AbortController | undefined;
-      let releaseWhileHidden: (() => void) | undefined;
-      const releaseHiddenVerification = () => {
-        releaseWhileHidden?.();
-        releaseWhileHidden = undefined;
-      };
       const visibilityChanged = () => {
         const visible = document.visibilityState !== "hidden";
         if (visible === wasVisible) return;
         wasVisible = visible;
-        homeVerification?.abort();
-        homeVerification = undefined;
-        if (!props.revalidateHomeOnReturn?.() || (state() !== "authenticated" && state() !== "loading")) {
+        returnVerification?.abort();
+        returnVerification = undefined;
+        if (state() !== "authenticated" && state() !== "loading") {
           releaseHiddenVerification();
           return;
         }
@@ -153,26 +162,20 @@ export default function AuthGuard(props: Props) {
         }
         const releasePreviousHidden = releaseWhileHidden;
         releaseWhileHidden = undefined;
-        const verification = new AbortController();
-        homeVerification = verification;
         // Revalidate quietly in the background without unmounting or blanking
-        // Home. If the session signed out or switched accounts, applyState /
-        // keyed sessionOwner swaps the tree cleanly.
-        void refreshSessionAfterHomeReturn(verification.signal).catch(() => undefined).finally(() => {
-          releasePreviousHidden?.();
-          if (homeVerification === verification) {
-            homeVerification = undefined;
-          }
-        });
+        // the protected route. If the session signed out or switched accounts,
+        // applyState / keyed sessionOwner swaps the tree cleanly.
+        void quietlyVerify()?.finally(() => releasePreviousHidden?.());
       };
       document.addEventListener("visibilitychange", visibilityChanged);
       onCleanup(() => {
-        homeVerification?.abort();
-        homeVerification = undefined;
+        returnVerification?.abort();
+        returnVerification = undefined;
         releaseHiddenVerification();
         document.removeEventListener("visibilitychange", visibilityChanged);
       });
     }
+    onCleanup(() => offInvalidationSignal());
     // With a cached session we already render the page; readSession() above has
     // already scheduled a quiet background refresh if it was stale, and
     // onSessionChange reacts if it changed. Only block on the probe when there

@@ -5,6 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { locale, setLocale, t } from "../../../../../dashboard/src/i18n/index.ts";
+import { rememberInstallInputs, returnedInstallInputs } from "../../../../../dashboard/src/views/new/install-input-return.ts";
 import { runFailureHint } from "../../../../../dashboard/src/lib/run-errors.ts";
 import type {
   GitInstallPlan,
@@ -40,6 +41,7 @@ import {
   sheetVariables,
   variableInitialText,
   versionLabel,
+  versionSummaryLabel,
   withInstallAttempt,
   withoutInstallContext,
   type InstallPrimary,
@@ -274,6 +276,52 @@ describe("the sheet", () => {
   });
 });
 
+describe("returning to an unfinished install form", () => {
+  const owner = { principalId: "sub_me", accountId: "account" };
+  const at = Date.parse("2026-10-28T00:00:00.000Z");
+  const pending = {
+    awaitingInput: "inputs" as const, expiresAt: new Date(at + 3_600_000).toISOString(),
+    installModulePath: ".", sourceSnapshotId: "snap_a",
+  };
+  const text = { name: "greeting", type: "string", userEditable: true, required: true, sensitive: false } as const;
+  const sheet = inputs({ variables: [text] });
+  const draft = { value: "Welcome", touched: true };
+  const fresh = respond(sheet, pending);
+
+  test("keeps only touched non-secret scalars explicitly owned by the user", () => {
+    const fields = [text, { ...text, name: "secret", sensitive: true }, { ...text, name: "managed", userEditable: false },
+      { ...text, name: "legacy", userEditable: undefined }, { ...text, name: "object", type: "json" as const },
+      { ...text, name: "unknown", type: "unknown" as const }, { ...text, name: "url", publicEndpoint: {
+        serviceNameSource: "capsule_name" as const, serviceNameVariable: "app",
+      } }, { ...text, name: "suggestion", derivedDefault: "capsule_name" as const }];
+    const response = respond(inputs({ variables: fields }), pending);
+    const drafts = Object.fromEntries(fields.map(field => [field.name, field === text ? draft : { ...draft, value: "omit-me" }]));
+    const saved = rememberInstallInputs(owner, response, drafts, () => true, at);
+    expect(saved?.drafts).toEqual({ greeting: draft });
+    expect(JSON.stringify(saved)).not.toContain("omit-me");
+    expect(rememberInstallInputs(owner, fresh, { greeting: { ...draft, touched: false } }, () => true, at)).toBeUndefined();
+  });
+
+  test("a new user, Workspace, revision, generation or schema never inherits a pending answer", () => {
+    let live = true;
+    const saved = rememberInstallInputs(owner, fresh, { greeting: draft }, () => live, at);
+    const restore = (value = fresh, who = owner, time = at + 1) => returnedInstallInputs(saved, who, value, time);
+    expect(restore()).toEqual({ greeting: draft });
+    for (const delta of [
+      { workspaceId: "ws_beta" }, { createdBy: "other" }, { id: "other" }, { generation: 4 },
+      { sourceSnapshotId: "snap_b" }, { requestDigest: "changed" }, { installModulePath: "deploy" },
+      { planRunId: "plan_done" }, { capsuleId: "cap_a" }, { expiresAt: new Date(at).toISOString() },
+    ]) expect(restore(respond(sheet, { ...pending, ...delta }))).toBeUndefined();
+    expect(restore(respond(inputs({ variables: [{ ...text, sensitive: true }] }), pending))).toBeUndefined();
+    expect(restore(respond(inputs({ variables: [text], resubmitVariables: ["greeting"] }), pending))).toBeUndefined();
+    expect(restore(respond(sheet, pending, "workspace_management_changed"))).toBeUndefined();
+    expect(restore(fresh, { ...owner, accountId: "other" })).toBeUndefined();
+    expect(restore(fresh, owner, at + 10 * 60_000)).toBeUndefined();
+    live = false;
+    expect(restore()).toBeUndefined();
+  });
+});
+
 describe("setting values", () => {
   const action = inputs({
     variables: [
@@ -503,6 +551,38 @@ describe("words", () => {
     expect(versionLabel("HEAD")).toBeUndefined();
     expect(versionLabel("v1.4.2")).toBe("v1.4.2");
   });
+
+  test("versionSummaryLabel distinguishes Store HEAD, empty/whitespace, and direct Git refs in both locales", () => {
+    const previous = locale();
+    try {
+      setLocale("en");
+      expect(versionSummaryLabel(undefined, true, t)).toBe("Latest");
+      expect(versionSummaryLabel("", true, t)).toBe("Latest");
+      expect(versionSummaryLabel("   ", true, t)).toBe("Latest");
+      expect(versionSummaryLabel("HEAD", true, t)).toBe("Development preview");
+      expect(versionSummaryLabel("  HEAD  ", true, t)).toBe("Development preview");
+      expect(versionSummaryLabel("v1.4.2", true, t)).toBe("v1.4.2");
+      expect(versionSummaryLabel("  v1.4.2  ", true, t)).toBe("v1.4.2");
+      expect(versionSummaryLabel(` ${COMMIT} `, true, t)).toBe("0123456");
+      expect(versionSummaryLabel(undefined, false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("", false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("   ", false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("HEAD", false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("  HEAD  ", false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("main", false, t)).toBe("main");
+      expect(versionSummaryLabel(COMMIT, false, t)).toBe("0123456");
+
+      setLocale("ja");
+      expect(versionSummaryLabel("", true, t)).toBe("最新");
+      expect(versionSummaryLabel("   ", true, t)).toBe("最新");
+      expect(versionSummaryLabel("HEAD", true, t)).toBe("開発版");
+      expect(versionSummaryLabel("  HEAD  ", true, t)).toBe("開発版");
+      expect(versionSummaryLabel("", false, t)).toBe("既定のブランチ");
+      expect(versionSummaryLabel("HEAD", false, t)).toBe("既定のブランチ");
+    } finally {
+      setLocale(previous);
+    }
+  });
 });
 
 describe("the one install screen", () => {
@@ -551,6 +631,15 @@ describe("the one install screen", () => {
     const reading = respond({ kind: "wait", phase: "syncing_source" }, { phase: "syncing_source" });
     expect(deriveInstallView(reading, { driving: true, replanning: true })).toMatchObject({ applyBlock: "replanning", progress: "replanning" });
     expect(deriveInstallView(respond(inputs()), { armed: true, replanning: true })).toMatchObject({ applyBlock: "replanning" });
+    // A background-capable replacement stops at its ready sheet so the person confirms the new version explicitly.
+    expect(deriveInstallView({ ...respond(inputs()), canInstallInBackground: true }, { armed: true, replanning: true }).applyBlock).toBeUndefined();
+    // A disarmed sheet or idle paused attempt must not stay stuck behind replanning.
+    expect(deriveInstallView(respond(inputs()), { armed: false, replanning: true }))
+      .toMatchObject({ stage: "provide_inputs", readyToConfirm: true, applyBlock: "paused", progress: "paused" });
+    expect(deriveInstallView(reading, { replanning: true }))
+      .toMatchObject({ stage: "paused", primary: "continue", applyBlock: "paused", progress: "paused" });
+    expect(deriveInstallView(reading, { mutating: true, replanning: true }))
+      .toMatchObject({ stage: "paused", applyBlock: "replanning", progress: "replanning" });
     // …until it needs the person again or its Plan is ready.
     const missing = inputs({ connections: [requirement()], missing: ["connections"] });
     expect(deriveInstallView(respond(missing), { replanning: true })).toMatchObject({ applyBlock: "connections" });
@@ -633,6 +722,18 @@ describe("what holds 「許可してインストール」 after a change", () =>
     expect(deriveInstallView(respond(inputs()), { armed: true, editing: true }).applyBlock).toBe("editing");
     // Reading is reading, whatever is typed meanwhile.
     expect(deriveInstallView(respond({ kind: "wait", phase: "syncing_source" }, { phase: "syncing_source" }), { driving: true, editing: true }).applyBlock).toBe("reading");
+  });
+
+  test("typing does not obscure the remaining setup step", () => {
+    const local = { armed: true, editing: true };
+    const missingConnection = respond(inputs({ connections: [requirement()] }));
+    expect(deriveInstallView(missingConnection, local)).toMatchObject({ readyToConfirm: false, applyBlock: "connections" });
+    const missingLink = respond(inputs({ missing: ["interfaces"] }));
+    expect(deriveInstallView(missingLink, local)).toMatchObject({ readyToConfirm: false, applyBlock: "interfaces" });
+    const missingSetting = respond(inputs({ variables: [{ name: "region", required: true, type: "string", sensitive: false }] }));
+    expect(deriveInstallView(missingSetting, local)).toMatchObject({ readyToConfirm: false, applyBlock: "settings" });
+    expect(deriveInstallView(missingSetting, { ...local, drafts: { region: { value: "east", touched: true } } }))
+      .toMatchObject({ readyToConfirm: true, applyBlock: "editing" });
   });
 
   test("an out-of-date Plan is held: by an invalid name, by typing, or until preparing again is continued", () => {

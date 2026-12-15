@@ -119,6 +119,11 @@ curl -s https://takosumi.example.com/.well-known/takosumi
 curl -s https://takosumi.example.com/api/v1/capabilities
 ```
 
+Clients that need both responses can request `/.well-known/takosumi?include=capabilities`.
+When supported, the discovery response includes the canonical public document under
+`capabilities`. For older servers, read the advertised capabilities endpoint on
+the same origin when the field is absent.
+
 With that much working, read real data once. Sign in to the dashboard, create an API key
 with **Read** (untick **Restrict this key to the current Workspace** if it is
 shown), as in [Creating a token](../reference/cli.md#creating-a-token), and list the

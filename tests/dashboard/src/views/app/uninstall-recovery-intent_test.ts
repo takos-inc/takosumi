@@ -66,7 +66,7 @@ test.each(["bindings", "ownership", "paged", "legacy"] as const)("retiring the c
   const staleResponses: string[] = [];
   globalThis.fetch = Object.assign(async (input: string | URL | Request) => {
     const path = String(input);
-    if (path === "/api/v1/apps" && endpoint !== "ownership") {
+    if (path === "/api/v1/apps?projection=home&limit=1" && endpoint !== "ownership") {
       return endpoint === "legacy"
         ? Response.json({ error: "route_not_found" }, { status: 404 })
         : Response.json({ apps: [] });
@@ -84,7 +84,7 @@ test.each(["bindings", "ownership", "paged", "legacy"] as const)("retiring the c
     await expect(read).rejects.toMatchObject({ name: "AbortError" });
     expect(staleResponses).toEqual([{
       bindings: "/api/v1/capsules/app/provider-bindings",
-      ownership: "/api/v1/apps",
+      ownership: "/api/v1/apps?projection=home&limit=1",
       paged: "/api/v1/connections?cursor=next",
       legacy: "/api/v1/provider-connections?workspaceId=workspace",
     }[endpoint]]);

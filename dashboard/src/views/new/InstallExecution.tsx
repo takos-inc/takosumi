@@ -21,6 +21,7 @@ import {
   getRun,
   getRunCostInfo,
   getRunLogs,
+  getStateVersion,
   listCapsuleActivity,
   listStateVersions,
   openRunStream,
@@ -30,6 +31,7 @@ import { type MessageKey, t } from "../../i18n/index.ts";
 import { Badge, Button, Checkbox, Spinner } from "../../components/ui/index.ts";
 import { fetchFailedMessage, friendlyError } from "../../lib/error-copy.ts";
 import { createLastGoodValue } from "../../lib/resource-read.ts";
+import { committedStateVersionIdForApply, readAppliedRunStateVersion } from "../../lib/applied-run-state-version.ts";
 import {
   formatUsdMicros,
   readRunCost,
@@ -174,6 +176,12 @@ interface Props {
   readonly onOpenHeldRemovalDetails?: () => void;
   /** An Apply was started (or may have been): what it applies can no longer change. */
   readonly onApplyStarted?: () => void;
+  /** Remember a read-only locator. It does not prove acceptance. */
+  readonly onInstallDispatch?: () => void;
+  /** Review reached after an explicit, server-owned handoff. */
+  readonly backgroundReview?: boolean;
+  /** Exact receipt linkage for the first accepted server-owned Apply. */
+  readonly backgroundApplyId?: string;
   /** Offers a fresh uninstall Plan with a different Provider Connection. */
   readonly uninstallConnectionRecovery?: (
     runId: string,
@@ -213,6 +221,7 @@ export interface BoundedReadOptions {
 }
 
 export interface InstallReadinessReaders {
+  readonly getStateVersion: typeof getStateVersion;
   readonly listStateVersions: (
     capsuleId: string,
     opts?: { readonly signal?: AbortSignal },
@@ -242,6 +251,7 @@ function throwReadAbort(signal: AbortSignal): never {
 }
 
 const defaultReadinessReaders: InstallReadinessReaders = {
+  getStateVersion,
   listStateVersions,
   listCapsuleActivity,
 };
@@ -287,6 +297,9 @@ export async function readInstallReadiness(
   key: string,
   readers: InstallReadinessReaders = defaultReadinessReaders,
   retry: BoundedReadOptions = {},
+  stateVersionId?: string,
+  workspaceId?: string,
+  environment?: string,
 ): Promise<StateVersionReadiness> {
   const parsed = JSON.parse(key) as unknown;
   if (
@@ -301,15 +314,18 @@ export async function readInstallReadiness(
     string,
   ];
   return await boundedRead(async () => {
-    const [versions, activity] = await Promise.all([
-      readers.listStateVersions(capsuleId, { signal: retry.signal }),
-      readers.listCapsuleActivity(capsuleId, 100, { signal: retry.signal }),
-    ]);
-    return stateVersionReadinessAfterApply(
-      versions.find((version) => version.createdByRunId === applyRunId),
-      activity,
-      capsuleId,
+    const version = await readAppliedRunStateVersion(
+      { capsuleId, runId: applyRunId, workspaceId, environment, stateVersionId },
+      readers,
+      { signal: retry.signal },
     );
+    // The commit can lag the terminal Run. Activity cannot establish readiness
+    // without its validated StateVersion, and a temporary Activity failure must
+    // not turn that normal settling interval into an error.
+    if (!version) return "settling";
+    if (retry.signal?.aborted) throwReadAbort(retry.signal);
+    const activity = await readers.listCapsuleActivity(capsuleId, 100, { signal: retry.signal });
+    return stateVersionReadinessAfterApply(version, activity, capsuleId);
   }, retry);
 }
 
@@ -319,10 +335,27 @@ export async function readInstallReadiness(
  * deletes by definition — so its counts are unknown rather than 0/0/0.
  */
 export function reviewSummary(
-  run: Pick<Run, "type" | "summary"> | undefined,
+  run: Pick<Run, "type" | "summary" | "planResources"> | undefined,
 ): Run["summary"] | undefined {
   const recorded = run?.summary;
   if (!recorded) return undefined;
+  // Treat missing or contradictory totals as unknown. Count a replacement
+  // as both a create and a delete, just like the Runner's Plan projection.
+  if (run.type === "plan" && [recorded.add, recorded.change, recorded.destroy].some(
+    (count) => typeof count !== "number" || !Number.isSafeInteger(count) || count < 0,
+  )) return undefined;
+  if (run.type === "plan" && run.planResources !== undefined) {
+    if (!Array.isArray(run.planResources)) return undefined;
+    let add = 0, change = 0, destroy = 0;
+    for (const resource of run.planResources) {
+      const actions = resource?.actions;
+      if (!Array.isArray(actions) || !actions.length) return undefined;
+      if (actions.includes("create")) add++;
+      if (actions.includes("update")) change++;
+      if (actions.includes("delete")) destroy++;
+    }
+    if (add !== recorded.add || change !== recorded.change || destroy !== recorded.destroy) return undefined;
+  }
   if (run.type === "destroy_plan" && (recorded.destroy ?? 0) === 0) return undefined;
   return recorded;
 }
@@ -333,7 +366,7 @@ export function reviewSummary(
  * deletions, or a Plan the host marked as needing approval.
  */
 export function reviewNeedsConfirmation(
-  run: Pick<Run, "type" | "summary" | "requiresApproval"> | undefined,
+  run: Pick<Run, "type" | "summary" | "planResources" | "requiresApproval"> | undefined,
   purpose: ReviewPurpose | undefined,
 ): boolean {
   const counts = reviewSummary(run);
@@ -385,7 +418,10 @@ export default function InstallExecution(props: Props) {
     const scope = readScope();
     const frameAtStart = terminalFrame;
     const value = await getRun(id, { cache: "no-store", isCurrent: () => ownsRead(scope) });
-    if (value.id !== id || value.capsuleId !== props.capsuleId) throw new Error(t("installStore.recoveryUnverified"));
+    if (value.id !== id || value.capsuleId !== props.capsuleId ||
+      (props.backgroundApplyId === id && (value.type !== "apply" || value.planRunId !== props.planRunId))) {
+      throw new Error(t("installStore.recoveryUnverified"));
+    }
     if (ownsRead(scope)) {
       authorizedRunScope = scope;
       // An overlapping GET can still return the Plan's earlier approval state.
@@ -405,6 +441,7 @@ export default function InstallExecution(props: Props) {
   );
   const applyRequiresRecovery = () => runApplyRequiresRecovery(runLatest());
   const [applying, setApplying] = createSignal(false);
+  const [dispatched, setDispatched] = createSignal(false);
   const [stalePlanId, setStalePlanId] = createSignal<string>();
   const stalePlan = () => runId() === stalePlanId();
   const [refusedConnectionPlanId, setRefusedConnectionPlanId] = createSignal<string>();
@@ -457,6 +494,23 @@ export default function InstallExecution(props: Props) {
   const [approving, setApproving] = createSignal(false);
   const [confirmed, setConfirmed] = createSignal(false);
   const [restarting, setRestarting] = createSignal(false);
+  // The load-failed Retry button must go busy ONLY for a user-initiated click —
+  // tying it to `run.loading` made background 3s poll ticks disable the button
+  // and evict keyboard focus.
+  const [manualRetrying, setManualRetrying] = createSignal(false);
+  let manualRetryToken = 0;
+  const manualRetryRun = async (): Promise<void> => {
+    if (manualRetrying()) return;
+    const token = ++manualRetryToken;
+    setManualRetrying(true);
+    try {
+      await refetch();
+    } catch {
+      // Rendered via run.error in the load-failed alert.
+    } finally {
+      if (!disposed && manualRetryToken === token) setManualRetrying(false);
+    }
+  };
   const retryApi = defaultRetryPlanApi();
   const [error, setError] = createSignal<string | null>(null);
   const [hasSeenApply, setHasSeenApply] = createSignal(false);
@@ -511,7 +565,14 @@ export default function InstallExecution(props: Props) {
       const latest = runLatest();
       // A pending fallback read already has its own deadline. Keep one read
       // in flight so later ticks cannot replace its eventual result/error.
-      if (ownsRead(scope) && !run.loading && installRunNeedsFallbackRead(latest)) {
+      // Definitive 401/403/404 refusals stop automatic polling and wait for an
+      // explicit Retry click.
+      if (
+        ownsRead(scope) &&
+        !run.loading &&
+        !isRunReadUnavailable(run.error) &&
+        installRunNeedsFallbackRead(latest)
+      ) {
         void refetch();
       }
     }, 3_000);
@@ -527,8 +588,16 @@ export default function InstallExecution(props: Props) {
       const hidden = document.visibilityState === "hidden";
       const returned = wasHidden && !hidden;
       wasHidden = hidden;
-      // Active Runs already poll. Recheck a completed Run on return only.
-      if (returned && !run.loading && !installRunNeedsFallbackRead(runLatest())) void refetch();
+      // Active Runs already poll. Recheck a completed Run on return only, and
+      // never auto-retry after a definitive 401/403/404 refusal.
+      if (
+        returned &&
+        !run.loading &&
+        !isRunReadUnavailable(run.error) &&
+        !installRunNeedsFallbackRead(runLatest())
+      ) {
+        void refetch();
+      }
     };
     document.addEventListener("visibilitychange", onVisibility);
     onCleanup(() => document.removeEventListener("visibilitychange", onVisibility));
@@ -536,7 +605,7 @@ export default function InstallExecution(props: Props) {
 
   const readinessKey = () => {
     const latest = runLatest();
-    return latest?.type === "apply" && latest.status === "succeeded"
+    return latest?.type === "apply" && latest.status === "succeeded" && latest.capsuleId === props.capsuleId
       ? JSON.stringify([props.capsuleId, latest.id])
       : null;
   };
@@ -548,6 +617,8 @@ export default function InstallExecution(props: Props) {
       const controller = new AbortController();
       activeReadinessController = controller;
       const { signal } = controller;
+      const latest = runLatest();
+      const stateVersionId = committedStateVersionIdForApply(latest);
       let deadline: ReturnType<typeof setTimeout> | undefined;
       const waitLimit = new Promise<InstallReadinessResult>((resolve) => {
         deadline = setTimeout(() => {
@@ -557,7 +628,10 @@ export default function InstallExecution(props: Props) {
       });
       const poll = async (): Promise<InstallReadinessResult> => {
         while (!signal.aborted) {
-          const state = await readInstallReadiness(key, defaultReadinessReaders, { signal });
+          const state = await readInstallReadiness(
+            key, defaultReadinessReaders, { signal }, stateVersionId,
+            latest?.workspaceId, latest?.environment,
+          );
           if (state === "ready" || state === "activation_failed") {
             return { kind: "state", value: state };
           }
@@ -645,9 +719,9 @@ export default function InstallExecution(props: Props) {
   /** A removal Plan, or any review opened to uninstall. */
   const isRemoval = () =>
     runLatest()?.type === "destroy_plan" || props.purpose === "uninstall";
-  const summary = () => reviewSummary(runLatest());
+  const summary = createMemo(() => reviewSummary(runLatest()));
   // A removal always needs the explicit confirmation, whatever its counts say.
-  const destructive = () => reviewNeedsConfirmation(runLatest(), props.purpose);
+  const destructive = createMemo(() => reviewNeedsConfirmation(runLatest(), props.purpose));
   const hasReplace = () =>
     (runLatest()?.planResources ?? []).some((resource) =>
       resource.actions?.includes("replace") ||
@@ -707,8 +781,11 @@ export default function InstallExecution(props: Props) {
     // Observing an exact Apply locks the answers/discard path before its
     // separate Run read starts. Its status is never taken from the listing.
     props.onAutoApplyDisarm?.();
+    manualRetryToken += 1;
     batch(() => {
       setHasSeenApply(true);
+      setLogsOpen(false);
+      setManualRetrying(false);
       mutate(undefined);
       setRunId(id);
       setApplyUnconfirmed(false);
@@ -750,6 +827,13 @@ export default function InstallExecution(props: Props) {
       const envelope = await createApplyRun(plan, {
         timeoutMs: 30_000,
         isCurrent: () => ownsApply(attempt),
+        ...(isInstall() && props.onInstallDispatch && plan.type === "plan" ? {
+          keepalive: true as const,
+          beforeDispatch: () => {
+            props.onInstallDispatch?.();
+            setDispatched(true);
+          },
+        } : {}),
       });
       identifyApply(envelope.run.id, attempt);
     } catch (cause) {
@@ -786,7 +870,10 @@ export default function InstallExecution(props: Props) {
         }
       }
     } finally {
-      if (sameOwner(attempt)) setApplying(false);
+      if (sameOwner(attempt)) {
+        setApplying(false);
+        setDispatched(false);
+      }
     }
   };
 
@@ -802,13 +889,26 @@ export default function InstallExecution(props: Props) {
     observedInitialRun = scope;
     autoAppliedPlanId = undefined;
     executionEpoch += 1;
+    manualRetryToken += 1;
     recoveryController?.abort();
     approvalConfirmation?.abort();
-    setRecoverableApply(undefined); setCheckingApply(false); setApplying(false); setApproving(false);
-    setRestarting(false);
-    setConfirmed(false); setApplyUnconfirmed(false); setError(null); setRefusedConnectionPlanId(undefined);
-    setStalePlanId(undefined);
-    mutate(undefined); setRunId(id);
+    batch(() => {
+      setRecoverableApply(undefined);
+      setCheckingApply(false);
+      setApplying(false);
+      setDispatched(false);
+      setApproving(false);
+      setRestarting(false);
+      setManualRetrying(false);
+      setLogsOpen(false);
+      setConfirmed(false);
+      setApplyUnconfirmed(false);
+      setError(null);
+      setRefusedConnectionPlanId(undefined);
+      setStalePlanId(undefined);
+      mutate(undefined);
+      setRunId(id);
+    });
   });
   const retryFailedInstall = async () => {
     const previous = runLatest();
@@ -824,7 +924,15 @@ export default function InstallExecution(props: Props) {
       const id = await retryPlanForRun(previous, capsule, retryApi, isCurrent);
       if (!isCurrent()) return;
       if (!id) throw new Error(t("installStore.planMissing"));
-      setConfirmed(false); setApplyUnconfirmed(false); mutate(undefined); setRunId(id);
+      manualRetryToken += 1;
+      batch(() => {
+        setLogsOpen(false);
+        setManualRetrying(false);
+        setConfirmed(false);
+        setApplyUnconfirmed(false);
+        mutate(undefined);
+        setRunId(id);
+      });
     } catch (cause) {
       if (isCurrent()) setError(friendlyError(cause, t).message);
     } finally {
@@ -1079,10 +1187,9 @@ export default function InstallExecution(props: Props) {
       <Show when={autoApplyingTransition()}>
         {placeStatus(
           <InstallProgressCard
-            stage={applying() ? "installing" : "preparing"}
-            percent={applying() ? 55 : 38}
-            statusText={t(applying() ? "installStore.progress.installingHuman" : "installStore.progress.preparingHuman")}
-            hint={applying() ? t("installStore.installAcceptedHint") : undefined}
+            stage="preparing"
+            statusText={t(applying() ? "installStore.progress.submitting" : "installStore.progress.preparingHuman")}
+            dispatched={dispatched()}
             testId="install-apply-starting"
           />,
         )}
@@ -1102,17 +1209,19 @@ export default function InstallExecution(props: Props) {
             }
           >
             <InstallProgressCard
-              stage="preparing"
-              percent={38}
-              statusText={t("installStore.progress.preparingHuman")}
+              stage={hasSeenApply() || props.initialRunId ? "installing" : "preparing"}
+              accepted={hasSeenApply() || !!props.initialRunId}
+              statusText={t(hasSeenApply() || props.initialRunId
+                ? "installStore.progress.installingHuman" : "installStore.progress.preparingHuman")}
               testId="install-plan-loading"
             />
           </Show>,
         )}
       </Show>
 
-      {/* First read failed: say so and offer a retry. The fallback read keeps
-          trying every 3s, so the review appears on its own once it loads. */}
+      {/* First read failed: say so and offer a retry. Transient errors keep
+          retrying every 3s, while definitive 401/403/404 refusals stop polling
+          and wait for an explicit Retry click. */}
       <Show when={run.error && !runLatest()}>
         {placeStatus(<div class="iv-status" role="alert">
           <AlertCircle size={18} />
@@ -1123,8 +1232,8 @@ export default function InstallExecution(props: Props) {
           <Button
             type="button"
             variant="secondary"
-            busy={run.loading}
-            onClick={() => void refetch()}
+            busy={manualRetrying()}
+            onClick={() => void manualRetryRun()}
           >
             {t("common.retry")}
           </Button>
@@ -1183,9 +1292,8 @@ export default function InstallExecution(props: Props) {
                 >
                   <InstallProgressCard
                     stage="installing"
-                    percent={current().status === "succeeded" ? 88 : current().status === "queued" ? 55 : 72}
                     statusText={t(current().status === "succeeded" ? "installStore.progress.finalizingHuman" : "installStore.progress.installingHuman")}
-                    hint={t("installStore.installAcceptedHint")}
+                    accepted
                     testId="install-apply-progress"
                   />
                 </Show>,
@@ -1204,6 +1312,11 @@ export default function InstallExecution(props: Props) {
                 <Show when={props.reviewContext && isReviewRun(current().type) &&
                   (reviewedPlanRunId() || current().status === "waiting_approval")}>
                   {props.reviewContext?.(current())}
+                </Show>
+                <Show when={props.backgroundReview && isInstall() && planReady() && (summary()?.add ?? 0) > 0}>
+                  <p class="iv-muted" data-testid="install-provider-review">
+                    {t("installStore.progress.externalChanges", { count: String(summary()!.add) })}
+                  </p>
                 </Show>
                 <Show when={showInstallCostBlock()}>
                   <section classList={{ "iv-cost-fact": isInstall(), "iv-sheet-block": !isInstall() }} data-testid="install-plan-cost" aria-labelledby="iv-cost-title">
@@ -1254,7 +1367,8 @@ export default function InstallExecution(props: Props) {
                       <ShieldAlert size={20} aria-hidden="true" />
                       <div>
                         <strong>{t("installStore.confirmTitle")}</strong>
-                        <p>{t("installStore.confirmHint")}</p>
+                        <p>{t(isInstall() && !summary()
+                          ? "installStore.confirmUnknown" : "installStore.confirmHint")}</p>
                         <Checkbox
                           checked={confirmed()}
                           onChange={(event) => setConfirmed(event.currentTarget.checked)}
@@ -1282,7 +1396,7 @@ export default function InstallExecution(props: Props) {
                       aria-describedby={props.blockedReason ? props.blockedReasonId ?? "iv-plan-outdated" : undefined}
                       onClick={() => void install()}
                     >
-                      {t(copy().allow)}
+                      {t(props.backgroundReview && isInstall() ? "installStore.progress.installReviewed" : copy().allow)}
                     </Button>
                     {discardButton()}
                     <Show when={(props.purpose ?? "install") !== "install"}>
@@ -1425,9 +1539,14 @@ export default function InstallExecution(props: Props) {
 
       <Show when={runLatest()}>
         {placeDetails(
-          <details class="iv-advanced" classList={{ "iv-disclosure iv-resource-disclosure": isInstall() }} onToggle={(event) => {
-            if (event.currentTarget.isConnected) setLogsOpen(event.currentTarget.open);
-          }}>
+          <details
+            class="iv-advanced"
+            classList={{ "iv-disclosure iv-resource-disclosure": isInstall() }}
+            open={logsOpen()}
+            onToggle={(event) => {
+              if (event.currentTarget.isConnected) setLogsOpen(event.currentTarget.open);
+            }}
+          >
             <summary>{t("installStore.logs")}<Show when={isInstall()}><ChevronDown size={16} aria-hidden="true" /></Show></summary>
             <Show when={isInstall() && planReady() ? runLatest() : undefined}>
               {(current) => <Button href={`/runs/${encodeURIComponent(current().id)}`} variant="ghost" icon={<ExternalLink size={16} />}>{t("installStore.runDetails")}</Button>}

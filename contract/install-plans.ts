@@ -3,7 +3,8 @@
  *
  * An install plan is orchestration evidence only. It may register/sync a Git
  * Source, compile a Takosumi-owned InstallConfig, create a Capsule and create
- * one canonical Plan Run. It never approves or applies that Run.
+ * one canonical Plan Run. Only the Run service may continue a confirmed
+ * initial install. The coordinator never approves or applies a Run.
  *
  * An install plan created with `mode: "attempt"` is an install attempt: the
  * coordinator owns the whole attempt (Source sync, module scan, compatibility
@@ -213,6 +214,11 @@ export interface PatchGitInstallPlanRequest {
   }[];
   readonly variables?: Readonly<Record<string, JsonValue>>;
   readonly continue?: boolean;
+  /**
+   * This confirmation only. Asks the Run service to continue the initial
+   * install if no decision remains. Never implied by continue or replay.
+   */
+  readonly installWhenReady?: true;
 }
 
 /**
@@ -564,6 +570,13 @@ export interface GitInstallPlanReviewSummary {
 }
 
 export interface GitInstallPlanResponse {
+  /** Only a current owner browser session may request this on the input sheet. */
+  readonly canInstallInBackground?: true;
+  /** Read-only status of the exact first Plan handed to the Run service. */
+  readonly backgroundInstall?: {
+    readonly stage: "preparing" | "review" | "installing" | "complete" | "failed";
+    readonly applyRunId?: string;
+  };
   readonly installPlan: GitInstallPlan;
   readonly nextAction: "reconcile" | "review_run" | "none";
   readonly userAction: GitInstallPlanUserAction;

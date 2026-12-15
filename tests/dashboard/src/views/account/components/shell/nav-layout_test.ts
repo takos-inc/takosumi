@@ -4,6 +4,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { en } from "../../../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../../../dashboard/src/i18n/ja.ts";
+import {
+  CHOOSE_STORE_CONFIGURATION_PARAM,
+  withInstallAttempt,
+} from "../../../../../../../dashboard/src/views/new/install-attempt-url.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) =>
@@ -43,6 +47,11 @@ describe("dashboard shell navigation layout", () => {
     // and so the focus key, stays the same while moving between them.
     expect(appShellSource).not.toContain('segments[0] === "workloads"');
     expect(appShellSource).toContain('if (segments[0] === "account") return "account";');
+    expect(appShellSource).toContain(
+      'if (segments[0] === "new") return installPageIdentity(location.pathname, location.search);',
+    );
+    expect(appShellSource).not.toContain("install-attempt-url");
+    expect(appShellSource).not.toContain('from "../../../new/install-route.ts"');
     expect(appShellSource).toContain("return location.pathname;");
     expect(sidebarSource).toMatch(
       /aria-current=\{\s*isNavActive\(loc\.pathname, item\) \? "page" : undefined/,
@@ -50,6 +59,55 @@ describe("dashboard shell navigation layout", () => {
     expect(mobileTabsSource).toContain(
       'aria-current={isNavActive(loc.pathname, tab) ? "page" : undefined}',
     );
+
+    // AppShell implements installPageIdentity locally without importing /new
+    // modules, and must strip the exact same parameters as install-attempt-url.
+    expect(appShellSource).toContain(`"${CHOOSE_STORE_CONFIGURATION_PARAM}"`);
+    expect(withInstallAttempt("?installPlan=gip_0123456789abcdef", undefined)).toBe("");
+    expect(appShellSource).toContain('"installPlan"');
+
+    const fnStart = appShellSource.indexOf("const INSTALL_ATTEMPT_PARAM =");
+    const fnEnd = appShellSource.indexOf("export default function AppShell");
+    const appShellIdentity = new Function(
+      `${new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(appShellSource.slice(fnStart, fnEnd))}\nreturn installPageIdentity;`,
+    )() as (pathname: string, search: string) => string;
+
+    // Distinct /new screens (Store, listing detail, Git entry) get distinct
+    // focus identities, while in-place attempt and configuration queries keep
+    // the same identity so focus stays in place.
+    const referenceIdentity = (pathname: string, search: string) => {
+      const params = new URLSearchParams(search);
+      params.delete(CHOOSE_STORE_CONFIGURATION_PARAM);
+      return `${pathname}${withInstallAttempt(params.toString(), undefined)}`;
+    };
+    const cases = [
+      ["/new", ""],
+      ["/new", "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1"],
+      ["/new", "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1&installPlan=gip_0123456789abcdef"],
+      ["/new", "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1&chooseConfiguration=1"],
+      ["/new", "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1&installPlan=gip_0123456789abcdef&chooseConfiguration=1"],
+      ["/new", "?installPlan=gip_0123456789abcdef"],
+      ["/new", "?entry=git"],
+    ] as const;
+    for (const [pathname, search] of cases) {
+      expect(appShellIdentity(pathname, search)).toBe(referenceIdentity(pathname, search));
+    }
+    const store = appShellIdentity("/new", "");
+    const listing = appShellIdentity("/new", "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1");
+    const listingWithAttempt = appShellIdentity(
+      "/new",
+      "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1&installPlan=gip_0123456789abcdef",
+    );
+    const listingWithConfig = appShellIdentity(
+      "/new",
+      "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1&chooseConfiguration=1",
+    );
+    const gitEntry = appShellIdentity("/new", "?entry=git");
+    expect(store).not.toBe(listing);
+    expect(store).not.toBe(gitEntry);
+    expect(listing).not.toBe(gitEntry);
+    expect(listingWithAttempt).toBe(listing);
+    expect(listingWithConfig).toBe(listing);
   });
 
   test("the chrome is a route-level layout, not a per-view wrapper", () => {
@@ -57,7 +115,8 @@ describe("dashboard shell navigation layout", () => {
     expect(shellLayoutSource).toMatch(
       /<AppShell\b[^>]*>\s*\{props\.children\}\s*<\/AppShell>/u,
     );
-    expect(indexSource).toContain("<Route component={ShellLayout}>");
+    expect(indexSource).toContain("<Route component={ReadyShellLayout}>");
+    expect(indexSource).toMatch(/<RuntimeDiscovery\b[^>]*><ShellLayout \{\.\.\.props\} \/><\/RuntimeDiscovery>/u);
     for (const rel of [
       "views/apps/AppListView.tsx",
       "views/new/InstallView.tsx",
@@ -126,22 +185,25 @@ describe("dashboard shell navigation layout", () => {
     );
   });
 
-  test("top bar keeps the bell and profile without a workspace selector", () => {
+  test("top bar keeps one quiet menu trigger beside the workspace selector", () => {
     expect(topBarSource).not.toContain('href="/new"');
-    expect(topBarSource).toContain('href="/notifications"');
-    expect(topBarSource).toContain('aria-current={loc.pathname === "/notifications" ? "page" : undefined}');
-    expect(topBarSource).toContain('<Bell size={18} aria-hidden="true" />');
+    expect(topBarSource).not.toContain('href="/notifications"');
+    expect(topBarSource).not.toContain("refreshNotificationFeed");
+    expect(topBarSource).not.toContain("refreshWorkspaceNotificationFeed");
     expect(topBarSource).toContain("<UserMenu />");
     expect(topBarSource).toContain("WorkspaceSwitcher");
-    expect(shellCssSource).toContain('.topbar-icon-btn[aria-current="page"]');
+    expect(userMenuSource).toContain('t("shell.menu")');
+    expect(userMenuSource).toContain('href="/notifications"');
+    expect(userMenuSource).not.toContain("topbar-avatar");
+    expect(shellCssSource).toContain("overflow-y: auto");
     const switcher = read("views/account/components/shell/WorkspaceSwitcher.tsx");
-    expect(switcher).toContain("!await appOwnershipAvailable()");
+    expect(switcher).toContain("!await appOwnershipAvailable(undefined, { probeOnly: !browsesApps })");
     expect(switcher).toContain("legacy() === true");
     expect(sidebarSource).not.toContain("WorkspaceSwitcher");
     expect(topBarSource).not.toContain("Wordmark");
   });
 
-  test("the profile menu matches the nav: account, docs, display, sign-out last", () => {
+  test("the menu matches the nav: notifications, account, docs, display, sign-out last", () => {
     expect(userMenuSource).toContain('href="/account"');
     expect(userMenuSource).not.toContain('href="/runs"');
     expect(userMenuSource).not.toContain('href="/settings');

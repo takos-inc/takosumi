@@ -32,6 +32,7 @@ import {
 } from "../../lib/theme.ts";
 import {
   dashboardProductName,
+  initializeTakosumiRuntimeCapabilities,
   isSharedAuthSessionExplicitlyAbsent,
 } from "../../lib/runtime-capabilities.ts";
 import type { MessageKey } from "../../i18n/index.ts";
@@ -39,9 +40,11 @@ import { rpc } from "../account/lib/api.ts";
 import { refreshSession } from "../account/lib/session.ts";
 import LogoMark from "../account/components/brand/LogoMark.tsx";
 import { setDocumentTitle, t } from "../../i18n/index.ts";
+import { Spinner } from "../../components/ui/index.ts";
 import PasswordSignIn from "./PasswordSignIn.tsx";
 import type { PasswordCapability } from "../account/lib/password-auth.ts";
 import { safeOAuthReturnTo } from "../account/lib/auth.ts";
+import "../../styles/password-auth.css";
 import {
   PasskeyCancelledError,
   PasskeyUnavailableError,
@@ -102,6 +105,7 @@ export function SignInPanel() {
   const [passkeyError, setPasskeyError] = createSignal<MessageKey>();
   const [passkeyResult, setPasskeyResult] = createSignal<PasskeySignInResult>();
   let passkeyController: AbortController | undefined;
+  let headingRef: HTMLHeadingElement | undefined;
   let providerCheck = 0;
   const restoreSignInChoices = (event: PageTransitionEvent) => {
     if (!event.persisted) return;
@@ -124,10 +128,13 @@ export function SignInPanel() {
     setSharedAuth(false);
     setPassword(undefined);
     setPasskeyAdvertised(false);
-    void probeInitialSharedAuthSession(undefined, {
-      capabilityDeclaredAbsent: isSharedAuthSessionExplicitlyAbsent(),
-    })
-      .then(async ({ route }) => {
+    void initializeTakosumiRuntimeCapabilities()
+      .then(async (capabilities) => {
+        if (!capabilities) throw new Error("Takosumi discovery is unavailable");
+        if (check !== providerCheck) return;
+        const { route } = await probeInitialSharedAuthSession(undefined, {
+          capabilityDeclaredAbsent: isSharedAuthSessionExplicitlyAbsent(),
+        });
         if (check !== providerCheck) return;
         if (route === "present") {
           // Presence selects the login entrypoint; it grants no session or
@@ -151,6 +158,11 @@ export function SignInPanel() {
       });
   };
 
+  const retryProviderCheck = () => {
+    headingRef?.focus();
+    loadProviders();
+  };
+
   onMount(() => {
     window.addEventListener("pageshow", restoreSignInChoices);
     loadProviders();
@@ -164,7 +176,6 @@ export function SignInPanel() {
   const hasEnabledProvider = (): boolean =>
     sharedAuth() || password()?.enabled === true || canUsePasskey() || providers().some((provider) => provider.enabled);
   const providerSubText = (p: Provider): string | undefined => {
-    if (!providersLoaded()) return t("auth.providerChecking");
     if (providersLoadFailed()) return t("auth.providerRetryNeeded");
     return isEnabled(p) ? undefined : t("auth.providerUnavailable");
   };
@@ -261,7 +272,7 @@ export function SignInPanel() {
     <div class="sign-in-panel">
       {/* The brand above already names the product; the heading says what
           signing in is for, and keeps a pending install in view. */}
-      <h1 class="sign-in-title">
+      <h1 ref={headingRef} class="sign-in-title" tabindex="-1">
         {pendingInstall() ? t("auth.installSignInTitle") : t("auth.signIn")}
       </h1>
       <p class="sign-in-sub">
@@ -284,6 +295,12 @@ export function SignInPanel() {
         </div>
       </Show>
       <div class="sign-in-buttons">
+        <Show when={!providersLoaded()}>
+          <p class="sign-in-checking">
+            <Spinner decorative size={16} />
+            {t("auth.providerChecking")}
+          </p>
+        </Show>
         <Show when={sharedAuth()}>
           {/* A non-empty target opts out of the router's SPA interception. */}
           <a href={sharedSignInHref()} target="_self" class="sign-in-btn">
@@ -383,6 +400,9 @@ export function SignInPanel() {
           unannounced. Announce whichever notice is active here, and leave the
           visible boxes as plain (roleless) content. */}
       <p class="sr-only" role="status" aria-live="polite">
+        <Show when={!providersLoaded()}>
+          {t("auth.providerChecking")}
+        </Show>
         <Show when={providersLoaded() && providersLoadFailed()}>
           {t("auth.providersLoadFailedTitle")} {providersLoadFailedMessage()}
         </Show>
@@ -398,7 +418,7 @@ export function SignInPanel() {
         <div class="sign-in-notice sign-in-notice-warn">
           <strong>{t("auth.providersLoadFailedTitle")}</strong>
           <span>{providersLoadFailedMessage()}</span>
-          <button type="button" class="sign-in-retry" onClick={loadProviders}>
+          <button type="button" class="sign-in-retry" onClick={retryProviderCheck}>
             {t("auth.retryProviderCheck")}
           </button>
         </div>
@@ -411,7 +431,7 @@ export function SignInPanel() {
         <div class="sign-in-notice">
           <strong>{t("auth.noProvidersTitle")}</strong>
           <span>{noProvidersMessage()}</span>
-          <button type="button" class="sign-in-retry" onClick={loadProviders}>
+          <button type="button" class="sign-in-retry" onClick={retryProviderCheck}>
             {t("auth.retryProviderCheck")}
           </button>
         </div>
@@ -509,8 +529,12 @@ export function SignInCallbackView() {
     if (error()) setDocumentTitle(t("auth.failed"));
   });
   const [retryHref, setRetryHref] = createSignal("/sign-in");
-  const signInErrorMessage = (err: Error): string => {
-    const message = err.message?.trim();
+  let active = true;
+  onCleanup(() => {
+    active = false;
+  });
+  const signInErrorMessage = (err: unknown): string => {
+    const message = err instanceof Error ? err.message.trim() : "";
     if (!message || message === "oauth flow was not started in this tab") {
       return t("auth.retryableCallbackFailure");
     }
@@ -518,6 +542,8 @@ export function SignInCallbackView() {
   };
 
   onMount(() => {
+    let intendedReturn = rpc.auth.recallOAuthReturnTo();
+    setRetryHref(retryHrefFor(intendedReturn));
     const code = params.code;
     const state = params.state;
     // Upstream providers don't pass `provider` back in the URL — recall it
@@ -525,17 +551,30 @@ export function SignInCallbackView() {
     // URL only if the SPA initiated the flow via a deep link.
     const provider =
       params.provider ?? rpc.auth.recallOAuthProvider() ?? undefined;
-    if (typeof code !== "string" || typeof state !== "string" || !provider) {
+    if (
+      typeof code !== "string" ||
+      !code ||
+      typeof state !== "string" ||
+      !state ||
+      !provider
+    ) {
       setError(t("auth.retryableCallbackFailure"));
       return;
     }
     rpc.auth
       .completeUpstreamOAuth(code, state, provider)
       .then(async ({ returnTo }: { returnTo: string }) => {
+        intendedReturn = returnTo;
         // Populate the session cache from the just-set HttpOnly cookie BEFORE
         // navigating; otherwise the next route's AuthGuard runs before the
         // /me roundtrip resolves and bounces back to /sign-in.
-        await refreshSession();
+        const session = await refreshSession();
+        if (!active) return;
+        if (!session) {
+          setRetryHref(retryHrefFor(intendedReturn));
+          setError(t("auth.passkeySessionFailed"));
+          return;
+        }
         if (requiresDocumentNavigation(returnTo)) {
           location.assign(returnTo);
           return;
@@ -543,12 +582,8 @@ export function SignInCallbackView() {
         nav(returnTo, { replace: true });
       })
       .catch((err: Error) => {
-        const returnTo = rpc.auth.recallOAuthReturnTo();
-        setRetryHref(
-          returnTo === "/"
-            ? "/sign-in"
-            : `/sign-in?return=${encodeURIComponent(returnTo)}`,
-        );
+        if (!active) return;
+        setRetryHref(retryHrefFor(intendedReturn));
         setError(signInErrorMessage(err));
       });
   });
@@ -577,6 +612,13 @@ export function SignInCallbackView() {
       </Show>
     </main>
   );
+}
+
+export function retryHrefFor(returnTo: string): string {
+  const safe = safeOAuthReturnTo(returnTo);
+  return safe === "/"
+    ? "/sign-in"
+    : `/sign-in?return=${encodeURIComponent(safe)}`;
 }
 
 export function requiresDocumentNavigation(returnTo: string): boolean {

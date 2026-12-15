@@ -28,10 +28,18 @@ export default function IncomingOwnershipTransfers(props: {
   const [error, setError] = createSignal<string>();
   const { confirm } = useConfirmDialog();
   return <>
-    <Show when={transfers.error || error()}>
-      <Toast tone="error">{error() ?? friendlyError(transfers.error, t).message}
-        <Button variant="secondary" onClick={() => void refetch()}>{t("common.retry")}</Button>
+    <Show when={transfers.error}>
+      <Toast tone="error">
+        {friendlyError(transfers.error, t).message}
+        <Button variant="secondary" type="button" busy={transfers.loading} onClick={() => { setError(undefined); void refetch(); }}>{t("common.retry")}</Button>
       </Toast>
+    </Show>
+    <Show when={error()}>
+      {(message) => (
+        <Toast tone="error" onDismiss={() => setError(undefined)}>
+          {message()}
+        </Toast>
+      )}
     </Show>
     <Show when={(incoming()?.length ?? 0) > 0}>
       <section id={props.id} class="av-incoming-transfers" tabindex="-1" aria-label={t("app.sharing.incomingApp")}>
@@ -39,7 +47,7 @@ export default function IncomingOwnershipTransfers(props: {
         <For each={incoming()}>{(transfer) => <div class="acct-row tg-card">
           <p>{t("app.sharing.incoming")}</p>
           <p>{props.appNames?.get(transfer.capsuleId) ?? transfer.capsuleId}</p>
-          <Button variant="secondary" disabled={busy()} onClick={async () => {
+          <Button variant="secondary" type="button" busy={busy()} disabled={busy()} onClick={async () => {
             if (busy() || !isCurrent() || !await confirm({ title: t("app.sharing.acceptTransfer"), message: `${props.appNames?.get(transfer.capsuleId) ?? transfer.capsuleId}: ${t("app.sharing.acceptConfirm")}`,
               confirmText: t("app.sharing.acceptTransfer"), cancelText: t("common.cancel"), danger: true, signal: owner.signal }) || !isCurrent()) return;
             setBusy(true); setError(undefined);

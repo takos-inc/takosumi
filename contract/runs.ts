@@ -688,6 +688,8 @@ export interface Run {
    */
   readonly heartbeatAt?: number;
   readonly finishedAt?: string;
+  /** First-install background continuation state, when applicable. */
+  readonly backgroundInstall?: "pending" | "settled";
 }
 
 export type PublicRun = Omit<Run, "providerResolutions"> & {

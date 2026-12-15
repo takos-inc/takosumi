@@ -28,7 +28,7 @@
  */
 import "./app-page.css";
 import "./app-phone.css";
-import { createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, Show } from "solid-js";
 import { Copy, ExternalLink, Share2, Smartphone } from "lucide-solid";
 import { Badge, Button } from "../../components/ui/index.ts";
 import { t, type MessageKey } from "../../i18n/index.ts";
@@ -194,7 +194,32 @@ function PhoneSection(props: {
   const [outcome, setOutcome] = createSignal<ShareOutcome>();
   const [busy, setBusy] = createSignal(false);
   let clearTimer: ReturnType<typeof setTimeout> | undefined;
+  let screenEpoch = 0;
   onCleanup(() => clearTimeout(clearTimer));
+
+  const screenIdentity = createMemo(() =>
+    JSON.stringify([
+      props.url,
+      props.identity?.capsuleId ?? null,
+      props.identity?.interfaceId ?? null,
+    ]),
+  );
+  createEffect(
+    on(
+      screenIdentity,
+      () => {
+        screenEpoch += 1;
+        clearTimeout(clearTimer);
+        batch(() => {
+          setRemember(false);
+          setConfirming(false);
+          setRememberFailed(false);
+          setOutcome(undefined);
+        });
+      },
+      { defer: true },
+    ),
+  );
 
   const settle = (next: ShareOutcome) => {
     clearTimeout(clearTimer);
@@ -203,10 +228,12 @@ function PhoneSection(props: {
   };
   const run = async (action: () => Promise<ShareOutcome>) => {
     if (busy()) return;
+    const epoch = screenEpoch;
     setBusy(true);
     setOutcome(undefined);
     try {
-      settle(await action());
+      const next = await action();
+      if (epoch === screenEpoch) settle(next);
     } finally {
       setBusy(false);
     }
@@ -494,25 +521,25 @@ function PhoneSection(props: {
               </label>
               <p class="ap-muted">{t("app.phone.rememberHint")}</p>
             </Show>
-            <p class="ap-phone-remembered" role="status" aria-live="polite" data-testid="app-phone-remembered">
-              <Show when={rememberFailed()}>{t("app.phone.rememberFailed")}</Show>
+            <div class="ap-phone-remembered-row">
+              <p class="ap-phone-remembered" role="status" aria-live="polite" data-testid="app-phone-remembered">
+                <Show when={rememberFailed()}>{t("app.phone.rememberFailed")}</Show>
+                <Show when={!rememberFailed() && remembered()}>
+                  {(choice) => (
+                    choice().choice === "web"
+                      ? t("app.phone.rememberedWeb")
+                      : rememberedNativeHere()
+                      ? t("app.phone.rememberedNative", { name: client()?.name ?? "" })
+                      : t("app.phone.rememberedNativeOther")
+                  )}
+                </Show>
+              </p>
               <Show when={!rememberFailed() && remembered()}>
-                {(choice) => (
-                  <>
-                    <span>
-                      {choice().choice === "web"
-                        ? t("app.phone.rememberedWeb")
-                        : rememberedNativeHere()
-                        ? t("app.phone.rememberedNative", { name: client()?.name ?? "" })
-                        : t("app.phone.rememberedNativeOther")}
-                    </span>
-                    <Button variant="secondary" size="sm" type="button" onClick={forget}>
-                      {t("app.phone.forget")}
-                    </Button>
-                  </>
-                )}
+                <Button variant="secondary" size="sm" type="button" onClick={forget}>
+                  {t("app.phone.forget")}
+                </Button>
               </Show>
-            </p>
+            </div>
           </div>
         </Show>
       </div>

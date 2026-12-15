@@ -26,6 +26,7 @@ import {
   createMemo,
   createResource,
   createSignal,
+  lazy,
   onCleanup,
   For,
   Match,
@@ -33,7 +34,8 @@ import {
   Switch,
 } from "solid-js";
 import { A, useLocation } from "@solidjs/router";
-import { ArrowLeft, ChevronRight, Plug, Plus, RefreshCw } from "lucide-solid";
+import { createVisibleUsageObserver } from "../connections/visible-usage.ts";
+import { ArrowLeft, ChevronRight, Plug, Plus, RefreshCw, Search, X } from "lucide-solid";
 import type { CredentialRecipe } from "takosumi-contract";
 import { credentialRecipePresentationText } from "../../account/lib/api.ts";
 import { ActionError, createAction } from "../../account/lib/action.tsx";
@@ -68,12 +70,15 @@ import {
 import {
   connectProviderWithPopup,
   parseHttpsVerificationUrl,
+  ProviderOAuthPopupError,
+  providerOAuthPopupErrorKey,
 } from "../../../lib/connection-oauth-popup.ts";
 import { readableProviderSourceLabel } from "../../../lib/provider-labels.ts";
 import { providerConnectionDisplayName } from "../../../lib/provider-connections.ts";
 import {
   type ConnectionAppRef,
   type ConnectionUsage,
+  type ConnectionUsageReadOptions,
   loadConnectionUsage,
 } from "../../../lib/connection-usage.ts";
 import { formatDate, formatDateTime, locale, t } from "../../../i18n/index.ts";
@@ -84,18 +89,30 @@ import {
   Skeleton,
   Toast,
 } from "../../../components/ui/index.ts";
-import ConnectionCreateForm from "../connections/ConnectionCreateForm.tsx";
+import DeferredSettings from "../../../components/DeferredSettings.tsx";
+import { readyOrUndefined } from "../../../lib/resource-read.ts";
+import { routeModule } from "../../../lib/route-module.ts";
 import ConnectionUsageBlock, {
   connectionUsageInlineSummary,
 } from "../connections/ConnectionUsageBlock.tsx";
+import {
+  CONNECTION_LIST_RETURN_STATE_KEY,
+  readConnectionListReturn,
+  rememberConnectionListReturn,
+} from "../connections/connection-details-state.ts";
 import { appPageHref, uninstallReturnHref } from "../../../lib/app-links.ts";
 import { isUninstallReplacementReady } from "../../../lib/capsule-uninstall.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
+import { onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
+import { isImeComposing } from "../../../lib/ime.ts";
+
+const ConnectionCreateForm = lazy(routeModule(() => import("../connections/ConnectionCreateForm.tsx")));
 
 const INSTALL_RETURN_STORAGE_KEY = "takosumi.dashboard.installReturn";
 const PERSONAL_CONNECTION_USAGE_SOURCE = "personal";
 const EXPIRING_SOON_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_AUTO_CONNECTION_USAGE_READS = 12;
+const MIN_CONNECTIONS_FOR_SEARCH = 6;
 
 function expiringSoonDays(connection: ProviderConnection): number | undefined {
   if (connection.status !== "verified" || !connection.expiresAt) return undefined;
@@ -114,6 +131,15 @@ interface ConnectionListSnapshot {
   readonly scope: ConnectionListScope;
   readonly sessionIsCurrent: () => boolean;
   readonly connections: readonly ProviderConnection[];
+}
+
+interface PriorityReturnApp {
+  readonly app: ConnectionAppRef;
+  readonly connectionId: string;
+  readonly workspaceId?: string;
+  readonly connectionRevision: string;
+  readonly listSnapshot: ConnectionListSnapshot;
+  readonly sessionIsCurrent: () => boolean;
 }
 
 function providerConnectionLabels(
@@ -164,9 +190,15 @@ export default function ConnectionsTab(props: {
   readonly hideInlineAddButton?: boolean;
 }) {
   const { confirm } = useConfirmDialog();
+  const location = useLocation();
   const workspaceId = () => props.workspaceId;
   const connectionListWorkspaceId = () => workspaceId() || currentWorkspaceId() || undefined;
   const connectionListScope = createMemo((): ConnectionListScope => ({ workspaceId: connectionListWorkspaceId() }));
+  const listReturn = props.embedded ? undefined : readConnectionListReturn(location.state, connectionListWorkspaceId());
+  const [connectionSearch, setConnectionSearch] = createSignal(listReturn?.search ?? "");
+  const [connectionSearchWasShown, setConnectionSearchWasShown] = createSignal(Boolean(listReturn?.search));
+  let connectionSearchInput!: HTMLInputElement;
+  let connectionSearchComposing = false;
   const requests = new AbortController();
   let disposed = false;
   onCleanup(() => {
@@ -185,7 +217,8 @@ export default function ConnectionsTab(props: {
         return { scope, sessionIsCurrent, connections };
       },
     );
-  const [credentialRecipes] = createResource(connectionSetupCatalog);
+  const [credentialRecipes, { refetch: refetchCredentialRecipes }] =
+    createResource(connectionSetupCatalog);
   // Personal ownership is authoritative. The selected legacy workspace is
   // only a fallback if the new /apps endpoint is missing.
   // Which owner apps use each connection. Not read inside the install review.
@@ -202,6 +235,7 @@ export default function ConnectionsTab(props: {
     readonly error?: unknown;
   }
   const [usageSnapshot, setUsageSnapshot] = createSignal<UsageSnapshot>();
+  const [priorityReturnApp, setPriorityReturnApp] = createSignal<PriorityReturnApp>();
   let usageRequest: { readonly scope: string; readonly promise: Promise<void> } | undefined;
   const currentUsageSnapshot = () => {
     const snapshot = usageSnapshot();
@@ -209,10 +243,32 @@ export default function ConnectionsTab(props: {
   };
   const usageLoading = () => currentUsageSnapshot()?.loading ?? false;
   const currentUsage = () => currentUsageSnapshot()?.result;
-  const loadUsage = (fresh = false): Promise<void> => {
+  const loadUsage = (
+    fresh = false,
+    priority?: NonNullable<ConnectionUsageReadOptions["priority"]>,
+  ): Promise<void> => {
     const scope = usageScope();
     if (!scope) return Promise.resolve();
-    if (usageRequest?.scope === scope) return usageRequest.promise;
+    let restoreSummary: HTMLElement | undefined;
+    if (fresh) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active.closest(".conn-apps")) {
+        restoreSummary = active.closest("details")?.querySelector("summary") ?? undefined;
+      }
+      setPriorityReturnApp(undefined);
+    }
+    const restoreRowSummaryFocus = () => {
+      if (!restoreSummary) return;
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body && restoreSummary?.isConnected) {
+          restoreSummary.focus({ preventScroll: true });
+        }
+      });
+    };
+    if (usageRequest?.scope === scope) {
+      restoreRowSummaryFocus();
+      return usageRequest.promise;
+    }
     const current = currentUsageSnapshot();
     if (!fresh && current?.result) return Promise.resolve();
     const sessionIsCurrent = currentSessionCheck();
@@ -224,6 +280,7 @@ export default function ConnectionsTab(props: {
     const promise = loadConnectionUsage(workspace, undefined, {
       signal: requests.signal,
       isCurrent,
+      ...(priority ? { priority } : {}),
     }).then((result) => {
       if (isCurrent()) setUsageSnapshot({ scope, sessionIsCurrent: isCurrent, loading: false, result });
     }).catch((error: unknown) => {
@@ -232,6 +289,7 @@ export default function ConnectionsTab(props: {
       if (usageRequest?.promise === promise) usageRequest = undefined;
     });
     usageRequest = { scope, promise };
+    restoreRowSummaryFocus();
     return promise;
   };
   /** Apps using the connection; `undefined` while unknown. */
@@ -246,8 +304,9 @@ export default function ConnectionsTab(props: {
     const apps = known.appsByConnection.get(connectionId) ?? [];
     return apps;
   };
-  const installedCredentialRecipes = () =>
-    credentialRecipes.error ? [] : (credentialRecipes.latest?.recipes ?? []);
+  // The saved list has its own status and display names. The optional
+  // catalogue only enriches labels and authorizes matching reconnect actions.
+  const installedCredentialRecipes = () => readyOrUndefined(credentialRecipes)?.recipes ?? [];
   const providerLabels = (connection: ProviderConnection) =>
     providerConnectionLabels(connection, installedCredentialRecipes(), locale());
   const providerLabel = (connection: ProviderConnection) =>
@@ -265,7 +324,6 @@ export default function ConnectionsTab(props: {
     createSignal(false);
   const [reverifiedUninstallConnectionIds, setReverifiedUninstallConnectionIds] =
     createSignal<ReadonlySet<string>>(new Set());
-  const location = useLocation();
   const currentUninstallReturn = () => props.embedded ? undefined : uninstallReturnHref(location.search);
   const uninstallReturn = currentUninstallReturn();
   const inUninstallReturnContext = () => uninstallReturn !== undefined &&
@@ -283,15 +341,10 @@ export default function ConnectionsTab(props: {
     props.onCreateFormOpenChange?.(open);
   };
   let settingsList!: HTMLDivElement;
-  const openCreateForm = () => {
-    setCreateFormOpen(true);
-    requestAnimationFrame(() => {
-      const field = settingsList.querySelector<HTMLElement>(
-        "#connection-provider, #connection-display-name",
-      );
-      field?.focus();
-    });
-  };
+  const openCreateForm = () => setCreateFormOpen(true);
+  // Mount once on demand; closing the form must keep its draft and any
+  // pending authorization alive until the person leaves the page.
+  const formRequested = createMemo<boolean>(started => started || createFormOpen(), false);
   const closeCreateForm = () => {
     setCreateFormOpen(false);
     requestAnimationFrame(() => {
@@ -307,57 +360,308 @@ export default function ConnectionsTab(props: {
     const latest = providerConnections.latest;
     if (latest?.scope === connectionListScope() && latest.sessionIsCurrent()) return latest;
   };
+  const providerUsageRevision = (connection: ProviderConnection) =>
+    JSON.stringify([connectionListWorkspaceId(), connection.updatedAt, connection.status]);
+  const rememberConnectionAppNavigation = (event: MouseEvent, connectionId: string, capsuleId: string) => {
+    if (props.embedded || !currentConnectionList() || event.defaultPrevented ||
+      event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.currentTarget as HTMLAnchorElement;
+    const summary = link.closest("details")?.querySelector("summary");
+    if (!summary) return;
+    const key = rememberConnectionListReturn({
+      workspaceId: connectionListWorkspaceId(), connectionId, capsuleId,
+      rowTop: summary.getBoundingClientRect().top,
+      linkTop: link.getBoundingClientRect().top,
+      search: connectionSearch(),
+    }, currentSessionCheck());
+    window.history.replaceState({ ...window.history.state, [CONNECTION_LIST_RETURN_STATE_KEY]: key }, "");
+  };
+
+  // Recover the row as soon as the list arrives. Only the exact app link
+  // waits for the new bindings read. User interaction always wins.
+  let openingReturn: HTMLDetailsElement | undefined;
+  if (listReturn) {
+    let cancelled = false;
+    let frame = 0;
+    let usageDone = false;
+    let focusPending = false;
+    let focusedApp = false;
+    const stop = onListInteraction(() => {
+      cancelled = true;
+    });
+    onCleanup(() => {
+      cancelled = true;
+      stop();
+      cancelAnimationFrame(frame);
+      setPriorityReturnApp(undefined);
+    });
+    let attempted = false;
+    createEffect(() => {
+      const snapshot = currentConnectionList();
+      if (!snapshot || attempted) return;
+      attempted = true;
+      const valid = () => !cancelled && listReturn.sessionIsCurrent() &&
+        listReturn.workspaceId === connectionListWorkspaceId() && currentConnectionList() === snapshot;
+      frame = requestAnimationFrame(() => {
+        const row = [...settingsList.querySelectorAll<HTMLDetailsElement>(".conn-details")].find(
+          node => node.dataset.connectionRow === listReturn.connectionId,
+        );
+        const summary = row?.querySelector("summary");
+        if (!row || !summary || !valid()) { stop(); return; }
+        const focusReturnedApp = (capsuleId: string) => {
+          if (!valid() || focusedApp || focusPending) return;
+          focusPending = true;
+          frame = requestAnimationFrame(() => {
+            focusPending = false;
+            if (!valid() || !row.open || document.activeElement !== summary) {
+              if (usageDone) stop();
+              return;
+            }
+            const appLink = [...row.querySelectorAll<HTMLAnchorElement>("[data-connection-app-capsule]")]
+              .find(link => link.dataset.connectionAppCapsule === capsuleId);
+            if (!appLink) {
+              if (usageDone) stop();
+              return;
+            }
+            focusedApp = true;
+            restoreListFocus(appLink, listReturn.linkTop);
+            if (usageDone) stop();
+          });
+        };
+        const alignFocusedReturnedApp = () => {
+          if (!valid()) { stop(); return; }
+          // A newly discovered app can move the same link in the sorted list.
+          // User input cancels this callback; body focus here means only that DOM move.
+          frame = requestAnimationFrame(() => {
+            if (!valid() || !row.open) { stop(); return; }
+            const appLink = [...row.querySelectorAll<HTMLAnchorElement>("[data-connection-app-capsule]")]
+              .find(link => link.dataset.connectionAppCapsule === listReturn.capsuleId);
+            const active = document.activeElement;
+            if (appLink && (active === appLink || active === document.body ||
+              active === document.documentElement || active === summary)) {
+              restoreListFocus(appLink, listReturn.linkTop);
+            }
+            stop();
+          });
+        };
+        openingReturn = row;
+        row.open = true;
+        restoreListFocus(summary, listReturn.rowTop);
+        const connection = snapshot.connections.find((item) => item.id === listReturn.connectionId);
+        if (!connection) { stop(); return; }
+        void loadUsage(false, {
+          capsuleId: listReturn.capsuleId,
+          connectionId: listReturn.connectionId,
+          onVerified: (app) => {
+            if (!valid()) return;
+            const currentConnection = snapshot.connections.find((item) => item.id === listReturn.connectionId);
+            if (!currentConnection) return;
+            setPriorityReturnApp({
+              app,
+              connectionId: listReturn.connectionId,
+              workspaceId: listReturn.workspaceId,
+              connectionRevision: providerUsageRevision(currentConnection),
+              listSnapshot: snapshot,
+              sessionIsCurrent: listReturn.sessionIsCurrent,
+            });
+            focusReturnedApp(app.capsuleId);
+          },
+        }).then(() => {
+          usageDone = true;
+          if (!valid()) {
+            stop();
+            return;
+          }
+          if (focusedApp) alignFocusedReturnedApp();
+          else focusReturnedApp(listReturn.capsuleId);
+        });
+      });
+    });
+  }
   const providerConnectionRows = () => currentConnectionList()?.connections ?? [];
   const hasProviderConnections = () => providerConnectionRows().length > 0;
+  const normalizeConnectionSearch = (value: string) => value.normalize("NFKC").toLocaleLowerCase(locale());
+  const searchTerm = () => normalizeConnectionSearch(connectionSearch().trim());
+  const visibleConnectionRows = () => {
+    const query = searchTerm();
+    const rows = providerConnectionRows();
+    if (!query) return rows;
+    return rows.filter((connection) => {
+      const labels = providerLabels(connection);
+      return [
+        providerConnectionDisplayName(connection, labels.provider),
+        labels.provider,
+        labels.method,
+        providerConnectionStatusLabel(connection.status),
+      ]
+        .filter((label): label is string => Boolean(label))
+        .some((label) => normalizeConnectionSearch(label).includes(query));
+    });
+  };
+  // Keep the focused clear/Escape target mounted if a refreshed list shrinks.
+  createEffect(() => {
+    if (!props.embedded && providerConnectionRows().length >= MIN_CONNECTIONS_FOR_SEARCH) {
+      setConnectionSearchWasShown(true);
+    }
+  });
+  const showConnectionSearch = () => !props.embedded &&
+    (connectionSearchWasShown() || providerConnectionRows().length >= MIN_CONNECTIONS_FOR_SEARCH || Boolean(connectionSearch().trim()));
+  const clearConnectionSearch = () => {
+    setConnectionSearchWasShown(true);
+    setConnectionSearch("");
+    requestAnimationFrame(() => connectionSearchInput?.focus({ preventScroll: true }));
+  };
   createEffect(() => {
     props.onHasConnectionsChange?.(hasProviderConnections());
   });
-  const shouldShowCreateForm = () => createFormOpen();
+  const canCloseForm = () => !props.embedded || hasProviderConnections();
+  const priorityReturnAppFor = (connectionId: string) => {
+    const target = priorityReturnApp();
+    if (!target || target.connectionId !== connectionId || !target.sessionIsCurrent() ||
+      target.workspaceId !== connectionListWorkspaceId()) return;
+    const snapshot = currentConnectionList();
+    if (snapshot !== target.listSnapshot) return;
+    const connection = snapshot.connections.find((item) => item.id === connectionId);
+    if (!connection || providerUsageRevision(connection) !== target.connectionRevision) return;
+    return target.app;
+  };
 
   // Provider-reported live usage/headroom keyed by connection id (non-embedded only).
   const [providerUsageById, setProviderUsageById] = createSignal<
     Record<string, ConnectionUsageSummary | undefined>
   >({});
+  type ProviderUsageReadState = {
+    readonly revision: string;
+    readonly status: "loading" | "error" | "unavailable";
+    readonly retrying?: boolean;
+  };
+  const [providerUsageReadStateById, setProviderUsageReadStateById] = createSignal<
+    Record<string, ProviderUsageReadState | undefined>
+  >({});
   const fetchedUsageRevision = new Map<string, string>();
+  const providerUsageRequestById = new Map<string, symbol>();
+  const providerUsageReadState = (connection: ProviderConnection) => {
+    const state = providerUsageReadStateById()[connection.id];
+    const revision = providerUsageRevision(connection);
+    return state?.revision === revision ? state : undefined;
+  };
   const refreshProviderUsageForConnection = (
     connection: ProviderConnection,
-    force = false,
+    retryButton?: HTMLButtonElement,
   ) => {
     if (props.embedded || connection.scope === "operator" || connection.status !== "verified") {
       return;
     }
-    const revision = `${connection.updatedAt}:${connection.status}`;
-    if (!force && fetchedUsageRevision.get(connection.id) === revision) return;
+    const revision = providerUsageRevision(connection);
+    if (providerUsageReadState(connection)?.status === "loading") return;
+    if (!retryButton && fetchedUsageRevision.get(connection.id) === revision) return;
     fetchedUsageRevision.set(connection.id, revision);
+    const workspaceId = connectionListWorkspaceId();
+    const requestId = Symbol(connection.id);
+    providerUsageRequestById.set(connection.id, requestId);
+    setProviderUsageById((prev) =>
+      retryButton && prev[connection.id]?.status === "unavailable"
+        ? prev
+        : { ...prev, [connection.id]: undefined },
+    );
+    setProviderUsageReadStateById((prev) => ({
+      ...prev,
+      [connection.id]: { revision, status: "loading", retrying: Boolean(retryButton) },
+    }));
     const sessionIsCurrent = currentSessionCheck();
-    const isCurrent = () => !disposed && sessionIsCurrent();
+    const isCurrent = () => !disposed &&
+      sessionIsCurrent() &&
+      connectionListWorkspaceId() === workspaceId &&
+      providerUsageRequestById.get(connection.id) === requestId &&
+      providerConnectionRows().some((current) =>
+        current.id === connection.id && providerUsageRevision(current) === revision);
     void getConnectionUsage(connection.id, {
       signal: requests.signal,
       isCurrent,
     })
       .then((summary) => {
         if (!isCurrent()) return;
+        providerUsageRequestById.delete(connection.id);
+        // Move focus only if the retry control that will disappear still owns it.
+        if (
+          retryButton &&
+          summary.status !== "unavailable" &&
+          document.activeElement === retryButton
+        ) {
+          retryButton.closest("details")?.querySelector("summary")?.focus({ preventScroll: true });
+        }
         setProviderUsageById((prev) => ({ ...prev, [connection.id]: summary }));
+        setProviderUsageReadStateById((prev) => ({
+          ...prev,
+          [connection.id]:
+            summary.status === "unavailable"
+              ? { revision, status: "unavailable" }
+              : undefined,
+        }));
       })
       .catch(() => {
         if (!isCurrent()) return;
-        // Fail-soft: connection list stays crisp even if a provider usage read fails.
+        providerUsageRequestById.delete(connection.id);
+        // Keep connection management available and offer retry in this detail row.
+        setProviderUsageReadStateById((prev) => ({
+          ...prev,
+          [connection.id]: { revision, status: "error" },
+        }));
       });
   };
   createEffect(() => {
     if (props.embedded) return;
     const rows = providerConnectionRows();
-    const activeIds = new Set(rows.map((row) => row.id));
+    const revisions = new Map(rows.map((row) => [row.id, providerUsageRevision(row)]));
+    const removedIds: string[] = [];
     for (const id of fetchedUsageRevision.keys()) {
-      if (!activeIds.has(id)) fetchedUsageRevision.delete(id);
+      if (revisions.get(id) !== fetchedUsageRevision.get(id)) {
+        removedIds.push(id);
+        fetchedUsageRevision.delete(id);
+        providerUsageRequestById.delete(id);
+      }
     }
+    if (removedIds.length > 0) {
+      setProviderUsageById((prev) => {
+        const next = { ...prev };
+        for (const id of removedIds) delete next[id];
+        return next;
+      });
+      setProviderUsageReadStateById((prev) => {
+        const next = { ...prev };
+        for (const id of removedIds) delete next[id];
+        return next;
+      });
+    }
+  });
+
+  // A usage read can involve a live provider call. Only prefetch the badges
+  // that are on screen or about to enter it. Opening any row still reads now.
+  const autoUsageIds = createMemo(() => {
+    const rows = providerConnectionRows();
     const eligible = rows.filter(
       (row) => row.scope !== "operator" && row.status === "verified",
     );
-    for (const row of eligible.slice(0, MAX_AUTO_CONNECTION_USAGE_READS)) {
-      refreshProviderUsageForConnection(row);
-    }
+    return new Set(eligible.slice(0, MAX_AUTO_CONNECTION_USAGE_READS).map((row) => row.id));
   });
+  const observeUsage = props.embedded ? undefined : createVisibleUsageObserver();
+  const watchUsage = (details: HTMLDetailsElement, id: string) => {
+    if (props.embedded) return;
+    createEffect(() => {
+      const row = connectionById().get(id);
+      if (!row) return;
+      if (details.open) {
+        if (details !== openingReturn) refreshProviderUsageForConnection(row);
+        return;
+      }
+      if (!autoUsageIds().has(id)) return;
+      observeUsage?.(details, () => {
+        if (disposed || !currentConnectionList()) return;
+        const current = connectionById().get(id);
+        if (current && autoUsageIds().has(id)) refreshProviderUsageForConnection(current);
+      });
+    });
+  };
 
   const refreshConnections = async (isCurrent?: () => boolean) => {
     await refetchProviderConnections(isCurrent);
@@ -374,7 +678,7 @@ export default function ConnectionsTab(props: {
       : connection.scope !== "operator";
     if (!isCurrent() || !matchesScope) return;
     // Never show a raw conn_… id in the toast — fall back to the provider name.
-    setLastCreatedConnectionName(providerConnectionDisplayName(connection) || providerLabel(connection));
+    setLastCreatedConnectionName(providerConnectionDisplayName(connection, providerLabel(connection)));
     setLastCreatedConnectionId(connection.id);
     setCreatedConnectionOwner(() => isCurrent);
     setLastCreatedVerifiedHint(false);
@@ -545,9 +849,45 @@ export default function ConnectionsTab(props: {
   // without this every row's delete button would look busy during a single
   // revoke.
   const [removingId, setRemovingId] = createSignal<string | null>(null);
+  const [preparingRemoveId, setPreparingRemoveId] = createSignal<string | null>(null);
   const [removalScope, setRemovalScope] = createSignal<() => boolean>();
   const [removalUnconfirmed, setRemovalUnconfirmed] = createSignal(false);
-  const remove = createAction(async (id: string, isCurrent: () => boolean) => {
+  const captureRemovalFocusRowId = (connectionId: string): string | undefined => {
+    const rows = [...settingsList.querySelectorAll<HTMLDetailsElement>(".conn-details")];
+    const index = rows.findIndex((row) => row.dataset.connectionRow === connectionId);
+    if (index < 0) return undefined;
+    return (rows[index + 1] ?? rows[index - 1])?.dataset.connectionRow;
+  };
+  const restoreFocusAfterRemoval = (adjacentConnectionId: string | undefined) => {
+    requestAnimationFrame(() => {
+      if (disposed || !settingsList?.isConnected) return;
+      const active = document.activeElement;
+      if (
+        active &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        active.isConnected
+      ) {
+        return;
+      }
+      const adjacentSummary = adjacentConnectionId
+        ? [...settingsList.querySelectorAll<HTMLDetailsElement>(".conn-details")]
+            .find((row) => row.dataset.connectionRow === adjacentConnectionId)
+            ?.querySelector<HTMLElement>(":scope > summary")
+        : undefined;
+      const fallbackSummary = settingsList.querySelector<HTMLElement>(
+        ".conn-details > summary",
+      );
+      const host = settingsList.closest(".acct-page") ?? settingsList;
+      const addButton = host.querySelector<HTMLElement>("[data-add-connection]");
+      (adjacentSummary ?? fallbackSummary ?? addButton)?.focus({ preventScroll: true });
+    });
+  };
+  const remove = createAction(async (
+    id: string,
+    isCurrent: () => boolean,
+    adjacentConnectionId?: string,
+  ) => {
     setRemovingId(id);
     setRemovalScope(() => isCurrent);
     setRemovalUnconfirmed(false);
@@ -564,6 +904,9 @@ export default function ConnectionsTab(props: {
       // receipt for this POST, so keep the unconfirmed notice when needed.
       await refetchProviderConnections(isCurrent);
       if (!isCurrent()) return;
+      if (!providerConnectionForConnectionId(id)) {
+        restoreFocusAfterRemoval(adjacentConnectionId);
+      }
       props.onChanged?.();
       if (!props.embedded) void loadUsage(true);
     } catch (error) {
@@ -579,6 +922,14 @@ export default function ConnectionsTab(props: {
     );
   const lastCreatedProviderConnection = () =>
     providerConnectionForConnectionId(lastCreatedConnectionId());
+  const resolvedLastCreatedConnectionName = () => {
+    const explicit = lastCreatedConnectionName();
+    if (explicit) return explicit;
+    const connection = lastCreatedProviderConnection();
+    return connection
+      ? providerConnectionDisplayName(connection, providerLabel(connection))
+      : null;
+  };
   const verifiedUninstallReturn = () => {
     // The router retains this component when only the search changes. Keep
     // the verified result attached to the original app's return context.
@@ -589,7 +940,7 @@ export default function ConnectionsTab(props: {
       return connection !== undefined && isUninstallReplacementReady(connection);
     };
     if ([...reverifiedUninstallConnectionIds()].some(ready) ||
-      (lastCreatedConnectionName() && ready(lastCreatedConnectionId()))) return uninstallReturn;
+      (resolvedLastCreatedConnectionName() && ready(lastCreatedConnectionId()))) return uninstallReturn;
   };
   const lastCreatedReady = () =>
     lastCreatedProviderConnection()?.status === "verified" ||
@@ -598,42 +949,60 @@ export default function ConnectionsTab(props: {
     !lastCreatedConnectionId() || lastCreatedReady();
   const confirmRemoveProviderConnection = async (
     connection: ProviderConnection,
+    trigger: HTMLElement | null = null,
   ) => {
+    if (preparingRemoveId() !== null || remove.busy()) return;
     const displayedList = currentConnectionList();
     if (!displayedList?.connections.includes(connection)) return;
     const isCurrent = () => !disposed && displayedList.sessionIsCurrent() && displayedList.scope === connectionListScope();
-    // Always refresh before removal confirmation. If part of the read fails,
-    // appsUsing() remains unknown and the dialog explains that limitation.
-    await loadUsage(true);
-    if (!isCurrent()) return;
-    // Same name fallback as the list row: never a raw conn_… id, and an
-    // empty-string displayName must not slip through `??` and render 「」.
-    const name =
-      providerConnectionDisplayName(connection) ||
-      providerLabel(connection);
-    const apps = appsUsing(connection.id);
-    const consequence =
-      apps === undefined
-        ? t("conn.remove.appsUnknown")
-        : apps.length === 0
-          ? t("conn.remove.noApps")
-          : t("conn.remove.affectsApps", { apps: appNames(apps) });
-    const isOAuthOrSession =
-      connection.materialization === "oauth" ||
-      connection.credentialRecipe?.authMode === "oauth" ||
-      connection.credentialRecipe?.authMode === "direct_login";
-    const ok = await confirm({
-      title: t("conn.remove.confirmTitle", { name }),
-      message: [
-        consequence,
-        t("conn.remove.keepsResources"),
-        ...(isOAuthOrSession ? [t("conn.remove.oauthRevokeNote")] : []),
-      ].join(" "),
-      confirmText: t("conn.remove.confirm"),
-      danger: true,
-    });
-    if (!ok || !isCurrent() || remove.busy() || !providerConnectionForConnectionId(connection.id)) return;
-    void remove.run(connection.id, isCurrent);
+    setPreparingRemoveId(connection.id);
+    let ok = false;
+    try {
+      // Always refresh before removal confirmation. If part of the read fails,
+      // appsUsing() remains unknown and the dialog explains that limitation.
+      await loadUsage(true);
+      if (!isCurrent()) return;
+      // Same name fallback as the list row: never a raw conn_… id, and an
+      // empty-string displayName must not slip through `??` and render 「」.
+      const name = providerConnectionDisplayName(connection, providerLabel(connection));
+      const apps = appsUsing(connection.id);
+      const consequence =
+        apps === undefined
+          ? t("conn.remove.appsUnknown")
+          : apps.length === 0
+            ? t("conn.remove.noApps")
+            : t("conn.remove.affectsApps", { apps: appNames(apps) });
+      const isOAuthOrSession =
+        connection.materialization === "oauth" ||
+        connection.credentialRecipe?.authMode === "oauth" ||
+        connection.credentialRecipe?.authMode === "direct_login";
+      ok = await confirm({
+        title: t("conn.remove.confirmTitle", { name }),
+        message: [
+          consequence,
+          t("conn.remove.keepsResources"),
+          ...(isOAuthOrSession ? [t("conn.remove.oauthRevokeNote")] : []),
+        ].join(" "),
+        confirmText: t("conn.remove.confirm"),
+        danger: true,
+        signal: requests.signal,
+      });
+    } finally {
+      if (preparingRemoveId() === connection.id) {
+        setPreparingRemoveId(null);
+      }
+    }
+    if (!ok) {
+      if (isCurrent() && trigger?.isConnected) {
+        requestAnimationFrame(() => {
+          if (!disposed && trigger.isConnected) trigger.focus({ preventScroll: true });
+        });
+      }
+      return;
+    }
+    if (!isCurrent() || remove.busy() || !providerConnectionForConnectionId(connection.id)) return;
+    const adjacentConnectionId = captureRemovalFocusRowId(connection.id);
+    void remove.run(connection.id, isCurrent, adjacentConnectionId);
   };
 
   /** Personal/workspace connections can be removed; operator-provided ones cannot. */
@@ -644,7 +1013,7 @@ export default function ConnectionsTab(props: {
     connection: ProviderConnection,
   ): ConnectionOAuthSetup | undefined => {
     if (connection.scope === "operator" || connection.status === "revoked") return undefined;
-    const helpers = credentialRecipes.error ? [] : (credentialRecipes.latest?.oauthHelpers ?? []);
+    const helpers = readyOrUndefined(credentialRecipes)?.oauthHelpers ?? [];
     const recipe = connection.credentialRecipe;
     if (!recipe) return undefined;
     return helpers.find(
@@ -656,7 +1025,7 @@ export default function ConnectionsTab(props: {
 
   const directLoginReconnectConfig = (connection: ProviderConnection) => {
     if (connection.scope === "operator" || connection.status === "revoked") return undefined;
-    const catalog = credentialRecipes.error ? undefined : credentialRecipes.latest?.takoformV1DirectLogin;
+    const catalog = readyOrUndefined(credentialRecipes)?.takoformV1DirectLogin;
     const recipe = connection.credentialRecipe;
     if (!catalog?.enabled || !recipe || recipe.id !== catalog.recipeId || recipe.authMode !== "direct_login") {
       return undefined;
@@ -695,9 +1064,11 @@ export default function ConnectionsTab(props: {
     readonly connectionId: string;
     readonly authorizationUrl: string;
     readonly popupBlocked: boolean;
+    readonly detachPopupWatch: () => void;
   } | undefined>(undefined);
   let reconnectController: AbortController | undefined;
   let reconnectPopup: Window | null = null;
+  let reconnectTrigger: HTMLElement | null = null;
   const closeReconnectPopup = () => {
     const popup = reconnectPopup;
     reconnectPopup = null;
@@ -715,29 +1086,39 @@ export default function ConnectionsTab(props: {
   });
 
   const cancelReconnect = () => {
+    const trigger = reconnectTrigger;
+    reconnectTrigger = null;
     reconnectController?.abort();
     reconnectController = undefined;
     closeReconnectPopup();
     setReconnectingId(undefined);
     setReconnectDirectLogin(undefined);
     setReconnectOAuthFallback(undefined);
+    if (trigger?.isConnected) {
+      trigger.focus({ preventScroll: true });
+    }
   };
 
-  const runReconnect = async (connection: ProviderConnection) => {
+  const runReconnect = async (
+    connection: ProviderConnection,
+    trigger: HTMLElement | null = null,
+  ) => {
     if (reconnectingId()) return;
     const helper = oauthReconnectHelper(connection);
     const directLogin = directLoginReconnectConfig(connection);
     if (!helper && !directLogin) return;
     const sessionIsCurrent = currentSessionCheck();
     const isCurrent = () => !disposed && sessionIsCurrent();
+    const fromUninstall = inUninstallReturnContext();
     const controller = new AbortController();
     reconnectController = controller;
+    reconnectTrigger = trigger;
     setReconnectingId(connection.id);
     setReconnectNotice(undefined);
     setReconnectDirectLogin(undefined);
     setReconnectOAuthFallback(undefined);
     setReconnectErrors((prev) => ({ ...prev, [connection.id]: undefined }));
-    const name = providerConnectionDisplayName(connection) || providerLabel(connection);
+    const name = providerConnectionDisplayName(connection, providerLabel(connection));
     let openedPopup: Window | null = null;
     try {
       if (helper) {
@@ -750,12 +1131,13 @@ export default function ConnectionsTab(props: {
           reconnectConnectionId: connection.id,
           signal: controller.signal,
           popup,
-          onAuthorizationUrl: (authorizationUrl) => {
+          onAuthorizationUrl: (authorizationUrl, controls) => {
             if (isCurrent() && !controller.signal.aborted) {
               setReconnectOAuthFallback({
                 connectionId: connection.id,
                 authorizationUrl,
                 popupBlocked: !popup,
+                detachPopupWatch: controls.detachPopupWatch,
               });
             }
           },
@@ -799,15 +1181,11 @@ export default function ConnectionsTab(props: {
         let approved = false;
         while (Date.now() < deadline) {
           if (controller.signal.aborted || !isCurrent()) return;
-          const polled = await pollTakoformV1DirectLogin(started.state, controller.signal);
-          if (polled.status === "approved") {
-            approved = true;
-            break;
-          }
-          if (polled.status === "denied" || polled.status === "expired") {
-            throw new Error(t("conn.oauth.failed"));
-          }
           await new Promise<void>((resolve, reject) => {
+            if (controller.signal.aborted) {
+              reject(controller.signal.reason);
+              return;
+            }
             const abort = () => { clearTimeout(timer); reject(controller.signal.reason); };
             const timer = setTimeout(() => {
               controller.signal.removeEventListener("abort", abort);
@@ -815,22 +1193,46 @@ export default function ConnectionsTab(props: {
             }, intervalMs);
             controller.signal.addEventListener("abort", abort, { once: true });
           });
+          if (controller.signal.aborted || !isCurrent()) return;
+          if (Date.now() >= deadline) {
+            throw new Error(t("conn.directLogin.expired"));
+          }
+          const polled = await pollTakoformV1DirectLogin(started.state, controller.signal);
+          if (controller.signal.aborted || !isCurrent()) return;
+          if (polled.status === "approved") {
+            approved = true;
+            break;
+          }
+          if (polled.status === "denied") {
+            throw new Error(t("conn.directLogin.denied"));
+          }
+          if (polled.status === "expired") {
+            throw new Error(t("conn.directLogin.expired"));
+          }
         }
         if (!approved) {
-          throw new Error(t("conn.oauth.failed"));
+          throw new Error(t("conn.directLogin.expired"));
         }
       }
       if (!isCurrent() || controller.signal.aborted) return;
+      setTestError(connection.id, null);
       fetchedUsageRevision.delete(connection.id);
       await refreshConnections(isCurrent);
       if (isCurrent()) {
+        if (!disposed && fromUninstall && inUninstallReturnContext()) {
+          setReverifiedUninstallConnectionIds((ids) => new Set(ids).add(connection.id));
+        }
         setReconnectNotice(t("conn.reconnect.success", { name }));
       }
     } catch (error) {
       if (!controller.signal.aborted && isCurrent()) {
+        const message =
+          error instanceof ProviderOAuthPopupError
+            ? t(providerOAuthPopupErrorKey(error.code, "reconnect"))
+            : friendlyError(error, t).message;
         setReconnectErrors((prev) => ({
           ...prev,
-          [connection.id]: friendlyError(error, t).message,
+          [connection.id]: message,
         }));
       }
     } finally {
@@ -846,6 +1248,7 @@ export default function ConnectionsTab(props: {
       }
       if (reconnectController === controller) {
         reconnectController = undefined;
+        reconnectTrigger = null;
         setReconnectingId(undefined);
         setReconnectDirectLogin(undefined);
         setReconnectOAuthFallback(undefined);
@@ -858,8 +1261,53 @@ export default function ConnectionsTab(props: {
       <div class="conn-apps">
         <span class="conn-apps-label">{t("conn.apps.label")}</span>
         <Switch>
+          <Match when={priorityReturnAppFor(connection.id)}>
+            {(app) => {
+              const completeApps = () => appsUsing(connection.id);
+              const displayApps = () => {
+                const complete = completeApps();
+                if (!complete) return [app()];
+                return complete.map((item) => item.capsuleId === app().capsuleId ? app() : item);
+              };
+              return (
+                <>
+                  <ul class="conn-apps-list">
+                    <For each={displayApps()}>
+                      {(item) => (
+                        <li>
+                          <A
+                            href={appPageHref(item.capsuleId)}
+                            data-connection-app-capsule={item.capsuleId}
+                            onClick={(event) => rememberConnectionAppNavigation(event, connection.id, item.capsuleId)}
+                          >
+                            {item.name}
+                          </A>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                  <Show when={usageLoading()}>
+                    <span class="muted" role="status" aria-label={t("conn.apps.label")}>{t("conn.apps.loading")}</span>
+                  </Show>
+                  <Show when={!usageLoading() && !completeApps()}>
+                    <span class="muted">{t("conn.apps.unknown")}</span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      type="button"
+                      icon={<RefreshCw size={14} />}
+                      busy={usageLoading()}
+                      onClick={() => void loadUsage(true)}
+                    >
+                      {t("common.retry")}
+                    </Button>
+                  </Show>
+                </>
+              );
+            }}
+          </Match>
           <Match when={usageLoading()}>
-            <span class="muted">{t("conn.apps.loading")}</span>
+            <span class="muted" role="status" aria-label={t("conn.apps.label")}>{t("conn.apps.loading")}</span>
           </Match>
           <Match when={appsUsing(connection.id)}>
             {(apps) => (
@@ -871,7 +1319,11 @@ export default function ConnectionsTab(props: {
                   <For each={apps()}>
                     {(app) => (
                       <li>
-                        <A href={appPageHref(app.capsuleId)}>
+                        <A
+                          href={appPageHref(app.capsuleId)}
+                          data-connection-app-capsule={app.capsuleId}
+                          onClick={(event) => rememberConnectionAppNavigation(event, connection.id, app.capsuleId)}
+                        >
                           {app.name}
                         </A>
                       </li>
@@ -902,7 +1354,7 @@ export default function ConnectionsTab(props: {
   const connectionById = createMemo(() =>
     new Map(providerConnectionRows().map((connection) => [connection.id, connection])),
   );
-  const connectionIds = () => providerConnectionRows().map((connection) => connection.id);
+  const connectionIds = () => visibleConnectionRows().map((connection) => connection.id);
   // A test refreshes the data. Key the rows by ID so it doesn't collapse an
   // open disclosure or replace its controls with new DOM elements.
   const providerConnectionList = () => (
@@ -914,7 +1366,7 @@ export default function ConnectionsTab(props: {
               const labels = () => providerLabels(connection());
               const provider = () => labels().provider;
               const method = () => labels().method;
-              const displayName = () => providerConnectionDisplayName(connection()) || provider();
+              const displayName = () => providerConnectionDisplayName(connection(), provider());
               const subtitle = () => {
                 if (displayName() !== provider()) {
                   return method() ? `${provider()} (${method()})` : provider();
@@ -923,7 +1375,10 @@ export default function ConnectionsTab(props: {
               };
               return (
                 <li class="tg-settings-list-item">
-                  <details class="conn-details" onToggle={(event) => {
+                  <details class="conn-details" data-connection-row={id} ref={(node) => watchUsage(node, id)} onToggle={(event) => {
+                    // A restore is not a fresh request for provider usage.
+                    // Leave badge prefetch to the visible-row observer.
+                    if (event.currentTarget === openingReturn) { openingReturn = undefined; return; }
                     if (event.currentTarget.open && !props.embedded) void loadUsage();
                     if (event.currentTarget.open && !props.embedded) refreshProviderUsageForConnection(connection());
                   }}>
@@ -960,6 +1415,33 @@ export default function ConnectionsTab(props: {
                       <Show when={providerUsageById()[id]}>
                         {(summary) => <ConnectionUsageBlock usage={summary()} />}
                       </Show>
+                      <Show when={providerUsageReadState(connection())}>
+                        {(readState) => (
+                          <div
+                            class="conn-usage-state"
+                            aria-busy={readState().status === "loading"}
+                          >
+                            <Show when={readState().status === "loading"}>
+                              <span class="muted" role="status">{t("conn.usage.loading")}</span>
+                            </Show>
+                            <Show when={readState().status === "error" && providerUsageById()[id]?.status !== "unavailable"}>
+                              <span class="muted" role="alert">{t("conn.usage.unavailable")}</span>
+                            </Show>
+                            <Show when={readState().status === "error" || readState().status === "unavailable" || readState().retrying}>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                type="button"
+                                icon={<RefreshCw size={14} />}
+                                aria-disabled={readState().status === "loading"}
+                                onClick={(event) => refreshProviderUsageForConnection(connection(), event.currentTarget)}
+                              >
+                                {t("conn.usage.retry")}
+                              </Button>
+                            </Show>
+                          </div>
+                        )}
+                      </Show>
                       <Show when={connection().scope === "operator" || connection().expiresAt || method()}>
                         <div class="conn-card-meta">
                           <Show when={method()}>
@@ -992,6 +1474,8 @@ export default function ConnectionsTab(props: {
                               href={pending().authorizationUrl}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={() => pending().detachPopupWatch()}
+                              onAuxClick={() => pending().detachPopupWatch()}
                             >
                               {t("conn.oauth.openPage")}
                             </Button>
@@ -1005,6 +1489,14 @@ export default function ConnectionsTab(props: {
                         {(pending) => (
                           <Toast tone="neutral">
                             <span>{t("conn.reconnect.directLoginPrompt")}</span>
+                            <Show when={pending().started.userCode}>
+                              {(code) => (
+                                <span>
+                                  {t("conn.directLogin.userCodeLabel")}:{" "}
+                                  <strong data-testid="direct-login-user-code">{code()}</strong>
+                                </span>
+                              )}
+                            </Show>
                             <Button
                               variant="secondary"
                               size="sm"
@@ -1012,7 +1504,7 @@ export default function ConnectionsTab(props: {
                               target="_blank"
                               rel="noopener noreferrer"
                             >
-                              {t("conn.reconnect.cta")}
+                              {t("conn.directLogin.openVerification")}
                             </Button>
                             <Button variant="ghost" size="sm" type="button" onClick={cancelReconnect}>
                               {t("common.cancel")}
@@ -1029,7 +1521,7 @@ export default function ConnectionsTab(props: {
                             data-testid="conn-reconnect-btn"
                             busy={reconnectingId() === id}
                             disabled={Boolean(reconnectingId()) && reconnectingId() !== id}
-                            onClick={() => void runReconnect(connection())}
+                            onClick={(event) => void runReconnect(connection(), event.currentTarget)}
                           >
                             {reconnectingId() === id
                               ? t("conn.reconnect.busy")
@@ -1051,9 +1543,9 @@ export default function ConnectionsTab(props: {
                             size="sm"
                             type="button"
                             class="conn-remove"
-                            onClick={() => void confirmRemoveProviderConnection(connection())}
-                            busy={remove.busy() && removingId() === id}
-                            disabled={remove.busy()}
+                            onClick={(event) => void confirmRemoveProviderConnection(connection(), event.currentTarget)}
+                            busy={preparingRemoveId() === id || (remove.busy() && removingId() === id)}
+                            disabled={remove.busy() || preparingRemoveId() !== null}
                           >
                             {t("conn.remove.cta")}
                           </Button>
@@ -1208,21 +1700,64 @@ export default function ConnectionsTab(props: {
           </Button>
         </div>
       </Show>
-      {/* ----- register form ----- */}
-      <ConnectionCreateForm
-        open={shouldShowCreateForm()}
-        settingsAppearance={!props.embedded}
-        workspaceId={workspaceId()}
-        setupCatalog={credentialRecipes}
-        initialProviderSource={props.initialProviderSource}
-        onCreated={afterConnectionCreated}
-        verifyConnection={verifyCreatedConnection}
-        onCancel={
-          !props.embedded || hasProviderConnections()
-            ? closeCreateForm
-            : undefined
-        }
-      />
+      <Show when={showConnectionSearch()}>
+        <div class="conn-search" role="search" aria-label={t("conn.search.label")}>
+          <Search size={17} aria-hidden="true" />
+          <input
+            ref={connectionSearchInput}
+            name="connectionSearch"
+            type="search"
+            maxLength={160}
+            aria-label={t("conn.search.label")}
+            placeholder={t("conn.search.placeholder")}
+            value={connectionSearch()}
+            onFocus={() => setConnectionSearchWasShown(true)}
+            onCompositionStart={() => { connectionSearchComposing = true; }}
+            onCompositionEnd={(event) => {
+              connectionSearchComposing = false;
+              setConnectionSearch(event.currentTarget.value);
+            }}
+            onInput={(event) => {
+              if (!connectionSearchComposing && !event.isComposing) {
+                setConnectionSearch(event.currentTarget.value);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !connectionSearchComposing &&
+                !isImeComposing(event) && connectionSearch()) {
+                event.preventDefault();
+                event.stopPropagation();
+                clearConnectionSearch();
+              }
+            }}
+          />
+          <Show when={connectionSearch()}>
+            <button
+              type="button"
+              aria-label={t("conn.search.clear")}
+              onClick={clearConnectionSearch}
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
+          </Show>
+        </div>
+      </Show>
+      <Show when={formRequested()}>
+        <DeferredSettings open={createFormOpen()} onClose={canCloseForm() ? closeCreateForm : undefined}>
+          <ConnectionCreateForm
+            open={createFormOpen()}
+            focusOnMount={!initialCreateOpen}
+            settingsAppearance={!props.embedded}
+            workspaceId={workspaceId()}
+            setupCatalog={credentialRecipes}
+            onRetryCatalog={() => void refetchCredentialRecipes()}
+            initialProviderSource={props.initialProviderSource}
+            onCreated={afterConnectionCreated}
+            verifyConnection={verifyCreatedConnection}
+            onCancel={canCloseForm() ? closeCreateForm : undefined}
+          />
+        </DeferredSettings>
+      </Show>
 
       <Show when={removalScope()?.()}>
         <ActionError error={remove.error} />
@@ -1233,7 +1768,11 @@ export default function ConnectionsTab(props: {
         </Show>
       </Show>
       <Show when={hasProviderConnections()}>
-        {providerConnectionList()}
+        <Show when={visibleConnectionRows().length > 0} fallback={
+          <p class="conn-search-empty" role="status">{t("conn.search.none")}</p>
+        }>
+          {providerConnectionList()}
+        </Show>
       </Show>
       <Show
         when={

@@ -65,8 +65,16 @@ estimate, say so there. Keep resource counts and logs under details for an
 ordinary installation. Show consequential changes and required approvals
 where the person decides. This applies to each installation individually.
 
-Once the service accepts the install, the person can close the tab. Returning
-to the same app shows its status without submitting another request.
+Give feedback as soon as the person presses **Install**. They can return to
+Home during submission. Say that the tab can close only after the service has
+accepted the work. The service can then finish an eligible install or pause
+for a decision. Let people open another app while it runs.
+
+On Home, show the pending app beside the apps people already use. Its icon
+opens the exact install attempt. The Store card and the original app link
+should offer the same way back. On completion, refresh the installed apps and
+use their authorized launch destinations. A picture, a local bookmark, or a
+successful Plan alone never enables **Open**.
 
 | What has happened | What the person should see and be able to do |
 | --- | --- |

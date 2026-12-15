@@ -1,7 +1,15 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { PORTABLE_APPS, PORTABLE_APP_MEMBERS, PORTABLE_PERSONAL_CONNECTIONS, PORTABLE_SHARED_APP_MEMBERS, portableAppConnectionLabels } from "./fixture-data.ts";
+import {
+  PORTABLE_APPS,
+  PORTABLE_APP_MEMBERS,
+  PORTABLE_CAPSULES,
+  PORTABLE_PERSONAL_CONNECTIONS,
+  PORTABLE_SHARED_APP_MEMBERS,
+  portableAppConnectionLabels,
+  portableCapsuleApp,
+} from "./fixture-data.ts";
 import type { DashboardE2EMode } from "./traffic-policy.ts";
 
 async function openAdditionalAppSection(page: Page, section: string): Promise<void> {
@@ -349,6 +357,8 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
         await page.goto("/", { waitUntil: "domcontentloaded" });
         await transferRead;
         await expect(firstTile).toBeInViewport();
+        const add = page.getByRole("link", { name: "アプリを探す", exact: true });
+        await add.focus();
         tileTopBefore = await firstTile.evaluate((element) => element.getBoundingClientRect().top);
         await expect(accept).toHaveCount(0);
       } finally {
@@ -357,6 +367,8 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       await expect(page.locator('input[name="ownership-transfer-id"]')).toHaveCount(0);
       const transferLink = page.getByRole("link", { name: "譲渡を確認", exact: true });
       await expect(transferLink).toBeInViewport();
+      await expect(page.getByRole("link", { name: "アプリを探す", exact: true })).toBeFocused();
+      await expect(page.getByRole("searchbox")).toBeInViewport();
       expect(await firstTile.evaluate((element) => element.getBoundingClientRect().top)).toBe(tileTopBefore);
       await transferLink.press("Enter");
       await expect(page.getByRole("region").filter({ has: accept })).toBeFocused();
@@ -381,6 +393,86 @@ export function registerAppSharingCases(mode: DashboardE2EMode): void {
       await expect(sharing.getByRole("button")).toHaveCount(0);
       await page.getByTestId("app-section-back").click();
       await expect(page.getByTestId("app-management").locator('[data-app-section-link="sharing"]')).toHaveCount(0);
+    });
+
+    test("sharing distinguishes loading and failed connections with retry instead of claiming none", async ({ page }) => {
+      await accountAs(page, "owner");
+      await memberRoutes(page, OWNER_APP, PORTABLE_APP_MEMBERS);
+      const personalConnections = [
+        PORTABLE_PERSONAL_CONNECTIONS[0],
+        { ...PORTABLE_PERSONAL_CONNECTIONS[0], id: "conn_personal_aws", displayName: "AWS (personal)" },
+        PORTABLE_PERSONAL_CONNECTIONS[1],
+      ];
+      let attempt = 0;
+      let releaseFirst!: () => void;
+      const firstRequest = new Promise<void>((resolve) => { releaseFirst = resolve; });
+      await page.route((url) => url.pathname === "/api/v1/connections", async (route) => {
+        attempt += 1;
+        if (attempt === 1) {
+          await firstRequest;
+          return route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Connections temporarily unavailable." } } });
+        }
+        return route.fulfill({ json: { connections: personalConnections } });
+      });
+
+      try {
+        await page.goto(`/apps/${OWNER_APP}`, { waitUntil: "domcontentloaded" });
+        await openAdditionalAppSection(page, "sharing");
+        const sharing = page.getByTestId("app-sharing");
+        await expect(sharing.getByTestId("app-sharing-connections-loading")).toBeVisible();
+        await expect(sharing.locator('input[name="sharing-consent"]')).toHaveCount(0);
+        await expect(sharing).not.toContainText("現在接続なし");
+      } finally {
+        releaseFirst();
+      }
+
+      const sharing = page.getByTestId("app-sharing");
+      const errorBox = sharing.getByTestId("app-sharing-connections-error");
+      await expect(errorBox).toBeVisible();
+      await expect(errorBox).toContainText("接続を読み込めませんでした。");
+      await expect(sharing.locator('input[name="sharing-consent"]')).toHaveCount(0);
+      await expect(sharing).not.toContainText("現在接続なし");
+
+      await errorBox.getByRole("button", { name: "再試行", exact: true }).click();
+      await expect(errorBox).toHaveCount(0);
+      await expect(sharing.locator('input[name="sharing-consent"]')).toHaveAccessibleName(
+        "このメンバーは、あなたの接続「Cloudflare (direct)、AWS (personal)」を使ってこのアプリを変更できます（リポジトリの変更を含む）",
+      );
+    });
+
+    test("sharing loads connections for an unapplied app and joins names with English commas", async ({ page }) => {
+      await accountAs(page, "owner");
+      await page.addInitScript(() => localStorage.setItem("tg_lang", "en"));
+      await memberRoutes(page, OWNER_APP, PORTABLE_APP_MEMBERS);
+      const personalConnections = [
+        PORTABLE_PERSONAL_CONNECTIONS[0],
+        { ...PORTABLE_PERSONAL_CONNECTIONS[0], id: "conn_personal_aws", displayName: "AWS (personal)" },
+        PORTABLE_PERSONAL_CONNECTIONS[1],
+      ];
+      await page.route(`**/api/v1/capsules/${OWNER_APP}/app`, (route) => route.fulfill({
+        json: {
+          app: {
+            ...portableCapsuleApp(PORTABLE_CAPSULES.ws_alpha[0]),
+            viewerRole: "owner",
+            applied: false,
+            state: "installing",
+            primaryAction: "none",
+            screens: [],
+          },
+        },
+      }));
+      await page.route((url) => url.pathname === "/api/v1/connections", (route) =>
+        route.fulfill({ json: { connections: personalConnections } }));
+
+      await page.goto(`/apps/${OWNER_APP}`, { waitUntil: "domcontentloaded" });
+      await openAdditionalAppSection(page, "sharing");
+      const sharing = page.getByTestId("app-sharing");
+      await expect(sharing.locator('input[name="sharing-consent"]')).toHaveAccessibleName(
+        "This member can use your connections (Cloudflare (direct), AWS (personal)) to change this app, including repository changes.",
+      );
+      await sharing.getByRole("textbox", { name: "Email address" }).fill("new-member@example.test");
+      await sharing.locator('input[name="sharing-consent"]').check();
+      await expect(sharing.getByRole("button", { name: "Invite", exact: true })).toBeEnabled();
     });
   });
 }

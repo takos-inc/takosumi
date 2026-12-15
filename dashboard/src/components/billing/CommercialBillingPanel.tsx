@@ -42,6 +42,7 @@ import {
 import { formatUsdMicros } from "../../lib/billing-format.ts";
 import {
   formatDate,
+  formatDateTime,
   intlLocale,
   type MessageKey,
   t,
@@ -216,7 +217,7 @@ export default function CommercialBillingPanel(props: Props) {
   >(() => [
     {
       header: t("billing.commercial.transaction.time"),
-      cell: (transaction) => formatDate(transaction.acceptedAt),
+      cell: (transaction) => formatDateTime(transaction.acceptedAt),
     },
     {
       header: t("billing.commercial.transaction.status"),
@@ -229,8 +230,8 @@ export default function CommercialBillingPanel(props: Props) {
     {
       header: t("billing.commercial.transaction.resource"),
       cell: (transaction) => (
-        <span>
-          {transaction.resourceId}
+        <span class="wb-billing-cell-stack">
+          <span>{transaction.resourceId}</span>
           <small>{transaction.workspaceId}</small>
         </span>
       ),
@@ -238,8 +239,8 @@ export default function CommercialBillingPanel(props: Props) {
     {
       header: t("billing.commercial.transaction.operation"),
       cell: (transaction) => (
-        <span>
-          {transaction.operation}
+        <span class="wb-billing-cell-stack">
+          <span>{transaction.operation}</span>
           <small>{transaction.meterId}</small>
         </span>
       ),
@@ -353,7 +354,12 @@ export default function CommercialBillingPanel(props: Props) {
           {t("billing.commercial.loadError", {
             message: friendlyError(snapshot.error, t).message,
           })}
-          <Button size="sm" variant="secondary" onClick={() => void refetch()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            busy={snapshot.loading}
+            onClick={() => void refetch()}
+          >
             {t("common.retry")}
           </Button>
         </Toast>
@@ -364,7 +370,12 @@ export default function CommercialBillingPanel(props: Props) {
             {t("billing.commercial.loadError", {
               message: friendlyError(error(), t).message,
             })}
-            <Button size="sm" variant="secondary" onClick={() => void refetch()}>
+            <Button
+              size="sm"
+              variant="secondary"
+              busy={snapshot.loading}
+              onClick={() => void refetch()}
+            >
               {t("common.retry")}
             </Button>
           </Toast>
@@ -376,13 +387,18 @@ export default function CommercialBillingPanel(props: Props) {
             {t("billing.commercial.loadError", {
               message: friendlyError(error(), t).message,
             })}
-            <Button size="sm" variant="secondary" onClick={() => void refetch()}>
+            <Button
+              size="sm"
+              variant="secondary"
+              busy={snapshot.loading}
+              onClick={() => void refetch()}
+            >
               {t("common.retry")}
             </Button>
           </Toast>
         )}
       </Show>
-      <Show when={snapshot.loading}>
+      <Show when={snapshot.loading && !snapshotValue()}>
         <Card class="wb-billing-loading">
           <Skeleton variant="row" count={2} />
           <Skeleton variant="card" />
@@ -777,10 +793,28 @@ export default function CommercialBillingPanel(props: Props) {
                       <Button
                         size="sm"
                         variant="secondary"
+                        busy={transactions.loading()}
                         onClick={() => void transactions.retry()}
                       >
                         {t("common.retry")}
                       </Button>
+                    </Show>
+                    <Show when={transactions.loadMoreError()}>
+                      {(loadMoreError) => (
+                        <Toast tone="error">
+                          {t("billing.commercial.transaction.error", {
+                            message: friendlyError(loadMoreError(), t).message,
+                          })}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            busy={transactions.loadingMore()}
+                            onClick={() => void transactions.retry()}
+                          >
+                            {t("common.retry")}
+                          </Button>
+                        </Toast>
+                      )}
                     </Show>
                     <Show when={transactions.canLoadMore()}>
                       <Button
@@ -893,11 +927,15 @@ function paymentTone(
 function formatTransactionAmount(
   transaction: CommercialBillingTransaction,
 ): string {
+  if (!Number.isFinite(transaction.amountUsdMicros)) return "-";
   try {
     return new Intl.NumberFormat(intlLocale(), {
       style: "currency",
       currency: transaction.currency,
       currencyDisplay: "code",
+      minimumFractionDigits: 2,
+      maximumFractionDigits:
+        Math.abs(transaction.amountUsdMicros) % 10_000 === 0 ? 2 : 6,
     }).format(transaction.amountUsdMicros / 1_000_000);
   } catch {
     return `${transaction.currency} ${transaction.amountUsdMicros}`;

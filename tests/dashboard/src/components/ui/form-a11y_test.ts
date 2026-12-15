@@ -68,7 +68,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(apiKeysSource).toContain("requestAnimationFrame(() => nameInputRef?.focus())");
     expect(apiKeysSource).toContain("requestAnimationFrame(() => createTriggerRef?.focus())");
     expect(shellCss).toMatch(/\.workspace-switcher-retry\s*\{[^}]*min-height:\s*36px;/u);
-    expect(shellCss).toContain(".app-shell a:not(.tg-btn, .skip-link)");
+    expect(shellCss).toContain(":where(.app-shell) a:where(:not(.tg-btn, .skip-link))");
   });
 
   test("Wave 3: skip link contrast, IME-safe Enter/Escape, sign-in targets, callback failure, page-level empty states, touch targets", () => {
@@ -93,7 +93,12 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(baseCss).toMatch(/\.skip-link\s*\{[^}]*color:\s*var\(--tg-accent-fg\);/u);
 
     // Enter/Escape that belongs to an IME conversion is left alone.
-    expect(installSheetSource.match(/event\.key === "Enter" && !isImeComposing\(event\)/gu)?.length).toBe(3);
+    // Settings, version, and app name share the same composition guard.
+    expect(installSheetSource).toMatch(/event\.key === "Enter" && !\(event\.currentTarget instanceof HTMLTextAreaElement\) &&\s*!composing && !isImeComposing\(event\)/u);
+    for (const handlers of ["events", "versionEvents", "nameEvents"]) {
+      expect(installSheetSource).toContain("const " + handlers + " = fieldEvents(");
+      expect(installSheetSource).toContain("{..." + handlers + "}");
+    }
     expect(installSheetSource).not.toMatch(/event\.key === "Enter"\)/u);
     expect(modalDialogSource).toContain("if (isImeComposing(event)) return;");
     expect(userMenuSource).toContain('e.key === "Escape" && !isImeComposing(e)');
@@ -119,7 +124,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(appManageSource.match(/headingLevel=\{1\}/gu)?.length).toBe(2);
     expect(appManageSource).toContain('notFound() ? t("app.notFound") : t("app.loadFailedTitle")');
     expect(routeErrorBoundarySource).toContain("headingLevel={1}");
-    expect(appListSource).toContain('<h1 id={titleId}>{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>');
+    expect(appListSource).toContain('<h1 id={titleId} tabindex="-1">{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>');
 
     // Legal navigation announces the current page and mobile touch targets
     // meet 44px across Legal, Store, Account tips, checkboxes, and toasts.
@@ -185,5 +190,62 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(waveBCss).not.toContain("var(--tg-bg-elevated)");
     expect(waveBCss).toContain(".wb-billing-amount.tg-btn-primary span");
     expect(appViewsCss).not.toContain("var(--tg-fs-md)");
+  });
+
+  test("Wave 1 shell CSS specificity, standalone panel width, and Japanese copy reflow", () => {
+    const shellCss = read("styles/shell.css");
+    expect(shellCss).toContain(":where(.app-shell) a:where(:not(.tg-btn, .skip-link))");
+    expect(shellCss).toContain(":where(.app-shell) a:where(:not(.tg-btn, .skip-link)):hover");
+    expect(shellCss).not.toMatch(/(?<!:where\()\.app-shell a:not\(\.tg-btn, \.skip-link\)/u);
+    expect(shellCss).toMatch(/\.sign-in-panel\s*\{[^}]*max-width:\s*416px;/u);
+    expect(shellCss).not.toMatch(/\.sign-in-panel\s*\{[^}]*max-width:\s*none;/u);
+    expect(shellCss).toMatch(
+      /\.sign-in-sub\s*\{[^}]*overflow-wrap:\s*anywhere;\s*word-break:\s*auto-phrase;/u,
+    );
+    expect(shellCss).toMatch(
+      /\.sign-in-preview-note\s*\{[^}]*overflow-wrap:\s*anywhere;\s*word-break:\s*auto-phrase;/u,
+    );
+    expect(componentsCss).toMatch(/\.tg-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap;/u);
+  });
+
+  test("Wave 4 shared CSS: page title wrap, toast body gap, notification title clipping & touch target, home search wrap, and narrow connection badges", () => {
+    const waveCCss = read("styles/wave-c.css");
+    const appViewsCss = read("styles/app-views.css");
+    const accountViewsCss = read("styles/account-views.css");
+
+    // PageHeader titles/subtitles wrap unbroken IDs instead of overflowing horizontally.
+    expect(componentsCss).toMatch(/\.tg-page-title\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(componentsCss).toMatch(/\.tg-page-subtitle\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+
+    // Toast body separates text and inline action buttons with flex-wrap + gap.
+    expect(componentsCss).toMatch(
+      /\.tg-toast-body\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;[^}]*align-items:\s*center;[^}]*gap:\s*var\(--tg-s-2\)\s+var\(--tg-s-3\);/u,
+    );
+
+    // Notification titles wrap unbroken text inside the card and reach 44px on coarse pointers.
+    expect(waveCCss).toMatch(
+      /\.wc-notif-title\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*overflow-wrap:\s*anywhere;/u,
+    );
+    expect(waveCCss).toMatch(
+      /\.wc-notif-title a\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*overflow-wrap:\s*anywhere;/u,
+    );
+    expect(waveCCss).toMatch(
+      /@media \(pointer: coarse\)\s*\{\s*\.wc-notif-title a\s*\{\s*display:\s*inline-flex;\s*align-items:\s*center;\s*min-height:\s*44px;/u,
+    );
+
+    // Home tools wrap transfer notice without crushing search on 320px/200% zoom,
+    // and reserve trailing clear-button padding only when the clear button renders.
+    expect(appViewsCss).toMatch(/\.av-home-tools\s*\{[^}]*flex-wrap:\s*wrap;/u);
+    expect(appViewsCss).toMatch(/\.av-home-search\s*\{[^}]*flex:\s*1 1 min\(11rem,\s*100%\);/u);
+    expect(appViewsCss).toMatch(/\.av-home-search:has\(button\)\s+input\s*\{\s*padding-inline-end:\s*var\(--tg-s-7\);/u);
+
+    // Narrow connection rows drop summary badges onto their own flex-wrap row
+    // so short expiry/status pills avoid mid-word breaks while staying within card width.
+    expect(accountViewsCss).toMatch(
+      /@media \(max-width:\s*420px\)\s*\{[^@]*\.conn-details > summary\.tg-settings-row\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+16px;/u,
+    );
+    expect(accountViewsCss).toMatch(
+      /@media \(max-width:\s*420px\)\s*\{[^@]*\.conn-details > summary \.conn-summary-badges\s*\{[^}]*grid-column:\s*1;[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;/u,
+    );
   });
 });

@@ -10,6 +10,6 @@ test("Home search reactive paging, legacy fallback, failure and stale-response g
   const [exitCode, stdout, stderr] = await Promise.all([child.exited,
     new Response(child.stdout).text(), new Response(child.stderr).text()]);
   expect({ exitCode, stdout, stderr }).toMatchObject({ exitCode: 0 });
-  expect(stderr).toContain("9 pass");
+  expect(stderr).toContain("12 pass");
   expect(stderr).toContain("0 fail");
 }, 10_000);

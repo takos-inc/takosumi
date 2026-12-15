@@ -36,10 +36,7 @@ import {
   Show,
   Suspense,
   Switch,
-  type Accessor,
   type JSX,
-  type Resource,
-  type ResourceActions,
 } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { A, useIsRouting, useLocation, useNavigate } from "@solidjs/router";
@@ -68,9 +65,6 @@ import {
   getCapsule,
   getAppConnectionChoices,
   resetAppOwnershipCache,
-  getCapsuleApp,
-  type CapsuleAppReadOptions,
-  getCapsuleConfigurationContext,
   getCapsuleProviderBindingSet,
   getCapsuleUsageSummary,
   getCurrentResourceInventory,
@@ -96,6 +90,9 @@ import { friendlyError } from "../../lib/error-copy.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import { refreshNotificationFeed } from "../../lib/notifications.ts";
 import { createLastGoodValue, readyOrUndefined } from "../../lib/resource-read.ts";
+import { createAppPaneLoading, type PaneLoaders } from "./app-pane-loading.tsx";
+import { routeModule } from "../../lib/route-module.ts";
+import { type AppManagementReads, type AppReadTrigger, isAppReadRefusal } from "./app-management-reads.ts";
 import {
   releaseObservedRevisionPlanAttempt,
   type RevisionPlanAttemptScope,
@@ -111,6 +108,7 @@ import {
 } from "../../lib/uninstall-review-hold.ts";
 import { capsuleDisplayName } from "../../lib/capsules-ui.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
+import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import {
   APP_HISTORY_RUN_TYPES,
   appPrimaryActionLabel,
@@ -119,7 +117,6 @@ import {
   appVersionChangeBusy,
   appRunHistory,
   type AppHistoryEvent,
-  type AppOlderHistory,
   appStateSentence,
   appViewIncomplete,
   isSettled,
@@ -147,24 +144,49 @@ import { currentOpenPlatform, rememberedOpenChoice } from "../../lib/open-choice
 import { phoneClient } from "../../lib/open-routing.ts";
 import AppAttentionSection from "./AppAttentionSection.tsx";
 import { attentionBannerRendersPrimaryAction } from "./app-attention-problems.ts";
-import AppPhoneSection from "./AppPhoneSection.tsx";
-import AppVersionSection from "./AppVersionSection.tsx";
-import AppReAdoptionInputs from "./AppReAdoptionInputs.tsx";
 import { reAdoptionRevisionFromApp, reAdoptionRevisionFromError } from "../../lib/re-adoption-inputs.ts";
-import AppCreatedSection from "./AppCreatedSection.tsx";
-import AppHistorySection from "./AppHistorySection.tsx";
-import { forgetAppHistory, historyReturnKey, historyReturnOlder, readAppHistoryReturn, rememberAppHistory } from "./app-history-return.ts";
-import AppLinkedSection from "./AppLinkedSection.tsx";
-import AppSharingSection from "./AppSharingSection.tsx";
+import {
+  appendAppHistory, type BrowsedHistory, forgetAppHistory, historyReturnKey,
+  historyReturnOlder, readAppHistoryReturn, rememberAppHistory,
+} from "./app-history-return.ts";
 import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx";
-import AppUninstallFlow from "./AppUninstallFlow.tsx";
 import { appPrimaryAllowed, isAppRemovalRun, resolveAppRole } from "../../lib/app-access.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
-import RunPolicyReasons from "./RunPolicyReasons.tsx";
+import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
 import { nativeHomeShortcutHref } from "../../lib/app-launch.ts";
 
-const AppSettingsSection = lazy(() => import("./AppSettingsSection.tsx"));
+const AppSettingsSection = lazy(routeModule(() => import("./AppSettingsSection.tsx")));
 const InstallExecution = lazy(() => import("../new/InstallExecution.tsx"));
+const AppVersionSection = lazy(routeModule(() => import("./AppVersionSection.tsx")));
+const AppReAdoptionInputs = lazy(() => import("./AppReAdoptionInputs.tsx"));
+const AppCreatedSection = lazy(routeModule(() => import("./AppCreatedSection.tsx")));
+const AppHistorySection = lazy(routeModule(() => import("./AppHistorySection.tsx")));
+const AppLinkedSection = lazy(routeModule(() => import("./AppLinkedSection.tsx")));
+const AppPhoneSection = lazy(routeModule(() => import("./AppPhoneSection.tsx")));
+const AppSharingSection = lazy(routeModule(() => import("./AppSharingSection.tsx")));
+const AppUninstallFlow = lazy(() => import("./AppUninstallFlow.tsx"));
+
+// The overview needs none of these modules. Preload only the selected pane so
+// direct fragment navigation can focus its real heading after the chunk mounts.
+const appPanePreloads: PaneLoaders = {
+  version: AppVersionSection.preload,
+  settings: AppSettingsSection.preload,
+  connections: AppSettingsSection.preload,
+  created: AppCreatedSection.preload,
+  history: AppHistorySection.preload,
+  links: AppLinkedSection.preload,
+  phone: AppPhoneSection.preload,
+  sharing: AppSharingSection.preload,
+};
+
+const paneTitles: Partial<Record<AppPageSection, MessageKey>> = {
+  version: "app.version.title",
+  history: "app.history.title",
+  sharing: "app.sharing.title",
+  links: "app.links.title",
+  phone: "app.phone.title",
+  created: "app.created.title",
+};
 
 /** Runs read per history page (the server accepts at most 100). */
 export const APP_HISTORY_PAGE_SIZE = 20;
@@ -237,24 +259,6 @@ type AppManageProps = {
   readonly onCapsule?: (capsule: Capsule) => void;
 };
 
-type AppConfigurationContext = Awaited<ReturnType<typeof getCapsuleConfigurationContext>>;
-type AppReadTrigger = AbortSignal | CapsuleAppReadOptions;
-
-type AppManagementReads = {
-  readonly readOptions: (id: string, trigger?: AppReadTrigger | boolean) => CapsuleAppReadOptions & { readonly isCurrent: () => boolean };
-  readonly context: Resource<AppConfigurationContext>;
-  readonly contextLatest: Accessor<AppConfigurationContext | undefined>;
-  readonly refetchContext: ResourceActions<AppConfigurationContext | undefined, AppReadTrigger>["refetch"];
-  readonly appView: Resource<CapsuleAppView>;
-  readonly app: Accessor<CapsuleAppView | undefined>;
-  readonly refetchApp: ResourceActions<CapsuleAppView | undefined, AppReadTrigger>["refetch"];
-};
-
-function isAppReadRefusal(error: unknown): error is ControlApiError {
-  return error instanceof ControlApiError &&
-    (error.status === 401 || error.status === 403 || error.status === 404);
-}
-
 function RollbackReviewVersions(props: {
   readonly current?: string;
   readonly targetId: string;
@@ -311,88 +315,24 @@ function RollbackReviewVersions(props: {
   );
 }
 
-export default function AppManagePage(props: AppManageProps): JSX.Element {
-  // A direct settings link can load the pane's code while the app reads start.
-  createEffect(on(() => props.section, (section) => {
-    if (section === "settings" || section === "connections") {
-      void AppSettingsSection.preload().catch(() => {});
-    }
-  }));
-  let disposed = false;
-  let accessEpoch = 0;
-  onCleanup(() => { disposed = true; });
-  const capsuleId = () => props.capsuleId;
-  const readOptions = (id: string, trigger?: AppReadTrigger | boolean) => {
-    const options = trigger instanceof AbortSignal ? { signal: trigger } :
-      typeof trigger === "object" ? trigger : {};
-    const epoch = accessEpoch;
-    const account = props.accountId;
-    const principal = props.principalId;
-    const sessionIsCurrent = currentSessionCheck();
-    const routeIsCurrent = props.routeIsCurrent;
-    // The incoming page's first reads can run during a router transition,
-    // before the router commits the new path to browser history.
-    const entryPath = trigger === false && routeIsCurrent && !routeIsCurrent() ? window.location.pathname : undefined;
-    return {
-      ...options,
-      isCurrent: () => !disposed && accessEpoch === epoch && capsuleId() === id &&
-        account === props.accountId && principal === props.principalId && sessionIsCurrent() &&
-        (!routeIsCurrent || routeIsCurrent() ||
-          (entryPath !== undefined && entryPath === window.location.pathname)) &&
-        (options.isCurrent?.() ?? true),
-    };
+export default function AppManagePage(props: AppManageProps & { reads: AppManagementReads }): JSX.Element {
+  // On a deep link load just the selected pane's code alongside the app
+  // reads. The pane and its data still wait for both access checks.
+  if (props.section) void appPanePreloads[props.section]?.().catch(() => {});
+  const entry = useLocation().state;
+  const browse = useTabBrowse(entry);
+  const homeState = () => {
+    const visit = matchingHomeApp(browse?.memory.homeApp, entry, props.capsuleId);
+    return visit ? { [HOME_RETURN_FOCUS]: visit.key } : undefined;
   };
-
-  const [context, { refetch: refetchContext }] = createResource<AppConfigurationContext, string, AppReadTrigger>(
-    capsuleId,
-    (id, { refetching }) => getCapsuleConfigurationContext(id, {
-      ...readOptions(id, refetching), reuseRecentSharedAuthProbe: !refetching,
-    }),
+  const homeLink = () => (
+    <A class="ap-overview-back" data-testid="app-home-back" href="/" state={homeState()}>
+      <ChevronLeft size={19} aria-hidden="true" />
+      {t("nav.home")}
+    </A>
   );
-  const [appView, { refetch: refetchApp }] = createResource<CapsuleAppView, string, AppReadTrigger>(
-    capsuleId,
-    (id, { refetching }) => {
-      const options = readOptions(id, refetching);
-      return getCapsuleApp(id, options);
-    },
-  );
-  // Retain a view through transport failures while the app is still readable.
-  const contextLatest = createLastGoodValue(context, (value) => value.capsule.id === capsuleId(),
-    (error) => !isAppReadRefusal(error));
-  const app = createLastGoodValue(appView, (value) => value.capsuleId === capsuleId(),
-    (error) => !isAppReadRefusal(error));
-  const [refusal, setRefusal] = createSignal<ControlApiError>();
-  const [retrying, setRetrying] = createSignal(false);
-  const resourceRefusal = () => isAppReadRefusal(context.error) ? context.error :
-    isAppReadRefusal(appView.error) ? appView.error : undefined;
-  createEffect(on(resourceRefusal, (error) => {
-    if (!error || refusal()) return;
-    accessEpoch += 1;
-    forgetAppHistory(capsuleId());
-    resetAppOwnershipCache();
-    setRefusal(error);
-  }));
-
-  const retryAppReads = async () => {
-    if (retrying()) return;
-    const id = capsuleId();
-    const options = readOptions(id, { cache: "no-store" });
-    setRetrying(true);
-    try {
-      const [freshContext, freshApp] = await Promise.all([refetchContext(options), refetchApp(options)]);
-      if (options.isCurrent() && freshContext?.capsule.id === id && freshApp?.capsuleId === id &&
-        freshContext.capsule.workspaceId === freshApp.workspaceId &&
-        freshContext === readyOrUndefined(context) && freshApp === readyOrUndefined(appView)) {
-        if (refusal()) resetAppOwnershipCache();
-        setRefusal(undefined);
-      }
-    } finally {
-      if (!disposed) setRetrying(false);
-    }
-  };
-
-  const loadError = () => resourceRefusal() ?? refusal() ??
-    (contextLatest() ? undefined : context.error) ?? (app() ? undefined : appView.error);
+  const reads = props.reads;
+  const { context, contextLatest, app, loadError, retrying, retryAppReads } = reads;
   // Only the Capsule record can establish that the app is missing. A missing
   // App projection can also indicate an unavailable endpoint.
   const notFound = () => !contextLatest() && isCapsuleNotFound(context.error);
@@ -400,7 +340,6 @@ export default function AppManagePage(props: AppManageProps): JSX.Element {
     if (loadError()) setDocumentTitle(notFound() ? t("app.notFound") : t("app.loadFailedTitle"));
   });
 
-  const reads: AppManagementReads = { readOptions, context, contextLatest, refetchContext, appView, app, refetchApp };
   return (
     <Switch>
       <Match when={loadError()}>
@@ -408,21 +347,24 @@ export default function AppManagePage(props: AppManageProps): JSX.Element {
           <Show
             when={notFound()}
             fallback={
-              <EmptyState
-                headingLevel={1}
-                title={t("app.loadFailedTitle")}
-                message={friendlyError(error(), t).message}
-                action={
-                  <Button
-                    variant="secondary"
-                    type="button"
-                    busy={retrying()}
-                    onClick={() => void retryAppReads()}
-                  >
-                    {t("common.retry")}
-                  </Button>
-                }
-              />
+              <>
+                {homeLink()}
+                <EmptyState
+                  headingLevel={1}
+                  title={t("app.loadFailedTitle")}
+                  message={friendlyError(error(), t).message}
+                  action={
+                    <Button
+                      variant="secondary"
+                      type="button"
+                      busy={retrying()}
+                      onClick={() => void retryAppReads()}
+                    >
+                      {t("common.retry")}
+                    </Button>
+                  }
+                />
+              </>
             }
           >
             <EmptyState
@@ -430,28 +372,32 @@ export default function AppManagePage(props: AppManageProps): JSX.Element {
               title={t("app.notFound")}
               message={t("app.notFoundMessage")}
               action={
-                <Button variant="secondary" href="/">
+                <A class="tg-btn tg-btn-secondary" data-testid="app-home-back" href="/" state={homeState()}>
                   {t("app.backHome")}
-                </Button>
+                </A>
               }
             />
           </Show>
         )}
       </Match>
       <Match when={!contextLatest() || !app()}>
-        <div class="ap-page">
+        <div class="ap-page" data-app-initial-load>
           <Skeleton variant="block" />
         </div>
       </Match>
       <Match when={contextLatest() && app()}>
         {/* A refusal disposes the whole management scope, including its drafts and dialogs. */}
-        <AppManageContent page={props} reads={reads} />
+        <AppManageContent page={props} reads={reads} homeLink={homeLink} />
       </Match>
     </Switch>
   );
 }
 
-function AppManageContent({ page: props, reads }: { page: AppManageProps; reads: AppManagementReads }): JSX.Element {
+function AppManageContent({ page: props, reads, homeLink }: {
+  page: AppManageProps;
+  reads: AppManagementReads;
+  homeLink: () => JSX.Element;
+}): JSX.Element {
   const { context, contextLatest, refetchContext, appView, app, refetchApp } = reads;
   const navigate = useNavigate();
   const location = useLocation();
@@ -468,27 +414,53 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
   const ownsPage = () => !disposed && (props.routeIsCurrent?.() ?? true);
   const capsuleId = () => props.capsuleId;
   const activeSection = () => props.section;
+  const [hasSettingsDraft, setHasSettingsDraft] = createSignal(false);
+  const { paneLoaded, requestedSection, waitingForCode, focusPaneReady, paneStatus } = createAppPaneLoading(
+    appPanePreloads, activeSection, ownsPage, hasSettingsDraft,
+  );
   const [visited, setVisited] = createSignal<{
     readonly capsuleId: string;
     readonly sections: ReadonlySet<AppPageSection>;
   }>({ capsuleId: capsuleId(), sections: new Set() });
-  const sectionVisited = (...sections: readonly AppPageSection[]) => sections.some((section) =>
-    activeSection() === section ||
-    (visited().capsuleId === capsuleId() && visited().sections.has(section))
-  );
-  createEffect(on([capsuleId, activeSection], ([id, section]) => {
+  // Memoize per-section visited flags and check the recorded set before the
+  // current fragment so already-visited sections do not re-notify on pane switches.
+  const visitedSectionMemos = Object.fromEntries(
+    (Object.keys(APP_PAGE_SECTIONS) as AppPageSection[]).map((section) => [
+      section,
+      createMemo(() =>
+        (visited().capsuleId === capsuleId() && visited().sections.has(section)) ||
+        requestedSection() === section
+      ),
+    ]),
+  ) as Record<AppPageSection, () => boolean>;
+  const sectionVisited = (...sections: readonly AppPageSection[]) =>
+    sections.some((section) => visitedSectionMemos[section]());
+  createEffect(on([capsuleId, requestedSection], ([id, section]) => {
     setVisited((previous) => {
       const seen = previous.capsuleId === id ? previous.sections : new Set<AppPageSection>();
       if (!section || seen.has(section)) return previous.capsuleId === id ? previous : { capsuleId: id, sections: seen };
       return { capsuleId: id, sections: new Set([...seen, section]) };
     });
   }));
-  const settingsVisited = () => sectionVisited("settings", "connections");
+  const settingsVisited = createMemo(() => sectionVisited("settings", "connections"));
   const settingsPane = () => activeSection() === "connections" ? "connections" : "settings";
   const resourcesVisited = () => sectionVisited("created");
-  const [previousVersionsOpen, setPreviousVersionsOpen] = createSignal(false);
+  const sectionLoading = (section?: AppPageSection) => (
+    <p
+      class="ap-muted"
+      role="status"
+      data-app-loading={section}
+      hidden={section ? activeSection() !== section : undefined}
+    >
+      {t("common.loading")}
+    </p>
+  );
+  const [previousVersionsVisited, setPreviousVersionsVisited] = createSignal(false);
   const [shownVersionIds, setShownVersionIds] = createSignal<readonly string[]>([]);
-  const versionHistoryNeeded = () => sectionVisited("history") || previousVersionsOpen();
+  const versionHistoryNeeded = createMemo(() => sectionVisited("history") || previousVersionsVisited());
+  const onPreviousVersionsOpen = (open: boolean) => {
+    if (open) setPreviousVersionsVisited(true);
+  };
   const appPaneHref = (section?: AppPageSection) =>
     `${appPageHref(capsuleId())}${location.search}${section ? `#${APP_PAGE_SECTIONS[section]}` : ""}`;
   const openSection = (section: AppPageSection) => {
@@ -512,12 +484,35 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
 
   const capsule = () => contextLatest()?.capsule;
   const authorityGuard = () => contextLatest()?.authorityGuard;
-  const workspaceId = () => capsule()?.workspaceId;
-  const [role, { refetch: refetchRole }] = createResource(
-    () => capsule() ? { capsuleId: capsuleId(), workspaceId: workspaceId(), accountId: props.accountId, principalId: props.principalId } : null,
-    resolveAppRole,
+  // The context and app arrive independently during a readback. A fresh
+  // Capsule object in the same Workspace is not an ownership change. Retiring
+  // the legacy role here would cancel the paired app read just as it arrives.
+  const workspaceId = createMemo(() => capsule()?.workspaceId);
+  const roleView = createMemo(() => {
+    const view = app();
+    const workspace = workspaceId();
+    return workspace === undefined || view?.workspaceId === workspace ? view : undefined;
+  });
+  const projectedRole = createMemo(() => roleView()?.viewerRole);
+  const needsLegacyRole = createMemo(() => roleView() !== undefined && projectedRole() === undefined);
+  const legacyRoleInput = createMemo(() => needsLegacyRole()
+    ? { capsuleId: capsuleId(), workspaceId: workspaceId(), accountId: props.accountId, principalId: props.principalId }
+    : undefined);
+  type LegacyRoleInput = NonNullable<ReturnType<typeof legacyRoleInput>>;
+  type LegacyRoleResult = {
+    readonly value: Awaited<ReturnType<typeof resolveAppRole>>;
+    readonly input: LegacyRoleInput;
+    readonly isCurrent: () => boolean;
+  };
+  const [role, { refetch: refetchRole }] = createResource<LegacyRoleResult, LegacyRoleInput>(legacyRoleInput,
+    async (input, { refetching }) => {
+      const options = reads.readOptions(input.capsuleId, refetching === false ? false : { cache: "no-store" });
+      return { value: await resolveAppRole(input, options), input, isCurrent: options.isCurrent };
+    },
   );
-  const appRole = () => role.error ? undefined : role();
+  const legacyRole = createLastGoodValue(role,
+    (result) => result.input === legacyRoleInput() && result.isCurrent(), () => false);
+  const appRole = () => projectedRole() === undefined ? legacyRole()?.value : projectedRole() ?? undefined;
   const isOwner = () => appRole() === "owner";
   const [sharingAvailable, setSharingAvailable] = createSignal<boolean>();
   const [memberChoices, { refetch: refetchMemberChoices }] = createResource(
@@ -564,7 +559,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
   );
   const stateVersionList = () => stateVersions.error ? [] : settledValue(stateVersions) ?? [];
   const [currentVersionFact] = createResource(
-    () => activeSection() === "version" && !versionHistoryNeeded() ? capsule()?.currentStateVersionId : undefined,
+    () => requestedSection() === "version" && !versionHistoryNeeded() ? capsule()?.currentStateVersionId : undefined,
     (id) => getStateVersion(id, { ...reads.readOptions(capsuleId(), false), cache: "no-store" }),
   );
   const currentStateVersion = createMemo(() => {
@@ -579,9 +574,10 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     (id) => getCapsuleProviderBindingSet(id, { reuseRecentSharedAuthProbe: true }),
   );
   const [connections, { refetch: refetchConnections }] = createResource(
-    () => (managed() && isOwner() && (settingsVisited() || resourcesVisited() || sectionVisited("sharing"))
-      ? { workspaceId: workspaceId() } : null),
-    (key) => listProviderConnections(key.workspaceId, { reuseRecentSharedAuthProbe: true }),
+    () => (isOwner() && ((!destroyed() && sectionVisited("sharing")) || (managed() && (settingsVisited() || resourcesVisited())))
+      ? (workspaceId() ?? "")
+      : null),
+    (key) => listProviderConnections(key || undefined, { reuseRecentSharedAuthProbe: true }),
   );
   let inventoryRequest: symbol | undefined;
   const [inventory, { refetch: refetchInventory }] = createResource<
@@ -615,14 +611,17 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     () => (managed() && resourcesVisited() ? capsuleId() : null),
     getCapsuleUsageSummary,
   );
-  const [hosted] = createResource(
+  const [hosted, { refetch: refetchHosted }] = createResource(
     () => {
       const inst = capsule();
       return inst && managed() && inst.workspaceId && resourcesVisited()
-        ? { workspaceId: inst.workspaceId, capsuleId: inst.id }
+        ? JSON.stringify([inst.workspaceId, inst.id])
         : null;
     },
-    (key) => listAppHostedResources(key.workspaceId, key.capsuleId),
+    (key) => {
+      const [workspace, id] = JSON.parse(key) as [string, string];
+      return listAppHostedResources(workspace, id);
+    },
   );
 
   // --- history: the app's own Runs, page by page --------------------------------
@@ -631,8 +630,9 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     readonly epoch: number;
     readonly ownerIsCurrent: () => boolean;
   };
+  type OwnedOlderHistory = BrowsedHistory & { readonly ownerIsCurrent: () => boolean };
   const [historyReadEpoch, setHistoryReadEpoch] = createSignal(0);
-  const [olderRuns, setOlderRuns] = createSignal<AppOlderHistory & { readonly ownerIsCurrent: () => boolean }>();
+  const [olderRuns, setOlderRuns] = createSignal<OwnedOlderHistory>();
   const [moreBusy, setMoreBusy] = createSignal(false);
   const [moreError, setMoreError] = createSignal<string>();
   let firstHistoryRequest: AbortController | undefined;
@@ -702,7 +702,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     if (!historyFirst.loading) void Promise.resolve(refetchHistory()).catch(() => undefined);
   };
   // Keep older pages while a refreshed first page still reaches them.
-  const currentOlderRuns = () => {
+  const currentOlderRuns = (): OwnedOlderHistory | undefined => {
     const older = olderRuns();
     return older?.ownerIsCurrent() ? older : undefined;
   };
@@ -710,12 +710,34 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
   const historyRuns = () => historyPages().runs;
   const historyCursor = () => historyPages().nextCursor;
   const historyOwner = () => {
-    const currentRole = readyOrUndefined(role);
+    const currentRole = appRole();
     const workspace = workspaceId();
     return props.principalId && workspace && currentRole
       ? JSON.stringify([props.principalId, props.accountId, workspace, currentRole])
       : undefined;
   };
+  // A touch on History can leave the pointer above a new Run link.
+  // WebKit sends mousemove there as the rows appear, which the router
+  // interprets as hover. Keep real mouse motion, keyboard and taps intact.
+  let historyTap: { x: number; y: number; time: number } | undefined;
+  const markHistoryTap = (event: PointerEvent) => {
+    historyTap = event.pointerType === "touch" && event.target instanceof Element &&
+      event.target.closest('[data-app-section-link="history"]')
+      ? { x: event.clientX, y: event.clientY, time: event.timeStamp } : undefined;
+  };
+  const skipRetargetedHover = (event: MouseEvent) => {
+    const tap = historyTap;
+    if (!tap) return;
+    if (event.buttons || event.timeStamp - tap.time > 700 ||
+      Math.abs(event.clientX - tap.x) > 1 || Math.abs(event.clientY - tap.y) > 1) {
+      historyTap = undefined;
+      return;
+    }
+    if (event.target instanceof Element && event.target.closest("[data-app-history-run]")) {
+      event.preventDefault();
+    }
+  };
+
   const openHistoryRun = (runId: string, event: MouseEvent & { currentTarget: HTMLAnchorElement }) => {
     if (!isPlainClick(event)) return;
     const first = historyFirstValue();
@@ -726,7 +748,10 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     const older = currentOlderRuns();
     const key = rememberAppHistory(state, {
       appId: capsuleId(), owner, runId, first, viewTop: event.currentTarget.getBoundingClientRect().top,
-      ...(older ? { older: { runs: older.runs, startCursor: older.startCursor, nextCursor: older.nextCursor } } : {}),
+      ...(older ? {
+        older: older.retained,
+        olderReplayPageCount: older.overflowPages,
+      } : {}),
     });
     try {
       window.history.replaceState({ ...state, takosumiAppHistory: key }, "");
@@ -738,43 +763,19 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     event.preventDefault();
     navigate(href, { state: { takosumiAppHistory: key } });
   };
-  let restoredEntry: string | undefined;
-  let restoredFocus: string | undefined;
-  let historyFocusFrame = 0;
-  onCleanup(() => cancelAnimationFrame(historyFocusFrame));
-  createEffect(() => {
-    if (activeSection() !== "history" || isRouting()) return;
-    const state = location.state;
-    const key = historyReturnKey(state);
-    const first = readyOrUndefined(historyFirst);
-    const owner = historyOwner();
-    if (!first || !first.ownerIsCurrent() || !owner || !key || key === restoredEntry) return;
-    const saved = readAppHistoryReturn(state);
-    if (!saved || saved.appId !== capsuleId() || saved.owner !== owner) return;
-    restoredEntry = key;
-    const older = historyReturnOlder(first.page, saved);
-    const restored = mergeAppHistoryPages(first.page, older);
-    if (!restored.runs.some((run) => run.id === saved.runId)) return;
-    restoredFocus = key;
-    const stillAuthorized = () => first.ownerIsCurrent() && first.epoch === historyReadEpoch() && historyOwner() === owner;
-    if (older && restored !== first.page) setOlderRuns({ ...older, ownerIsCurrent: stillAuthorized });
-    // Wait for the authorized rows to render, then restore the row relative
-    // to the viewport even if new events were added above it.
-    cancelAnimationFrame(historyFocusFrame);
-    historyFocusFrame = requestAnimationFrame(() => {
-      if (!ownsPage() || !stillAuthorized() || activeSection() !== "history" || historyReturnKey(location.state) !== key) return;
-      const links = document.querySelectorAll<HTMLAnchorElement>("#history [data-app-history-run]");
-      const link = [...links].find((candidate) => candidate.dataset.appHistoryRun === saved.runId);
-      if (!link) return;
-      link.focus({ preventScroll: true });
-      window.scrollBy({ top: link.getBoundingClientRect().top - saved.viewTop, behavior: "instant" });
-    });
-  });
   createEffect(on(historyFirstValue, () => {
-    // A superseded page must not keep the new cursor busy.
+    // Retire a request for the old page before restoring the new entry.
     olderHistoryRequest?.abort();
     setMoreError(undefined);
   }, { defer: true }));
+  const readOlderPage = (cursor: string, signal: AbortSignal, isCurrent: () => boolean) =>
+    listCapsuleRuns(capsuleId(), {
+      limit: APP_HISTORY_PAGE_SIZE,
+      cursor,
+      types: APP_HISTORY_RUN_TYPES,
+      signal, isCurrent, withDeadline: true, cache: "no-store",
+      onReadRefusal: () => { if (isCurrent()) retireHistory(); },
+    });
   const loadMoreHistory = async () => {
     const first = historyFirstValue();
     const cursor = historyCursor();
@@ -789,24 +790,8 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     setMoreBusy(true);
     setMoreError(undefined);
     try {
-      const page = await listCapsuleRuns(forCapsule, {
-        limit: APP_HISTORY_PAGE_SIZE,
-        cursor,
-        types: APP_HISTORY_RUN_TYPES,
-        signal: controller.signal, isCurrent, withDeadline: true, cache: "no-store",
-        onReadRefusal: () => { if (isCurrent()) retireHistory(); },
-      });
-      if (!isCurrent()) return;
-      // Continue the older pages when this cursor came from them; otherwise
-      // (the first page moved past them) start the older pages afresh.
-      const appended = currentOlderRuns();
-      const previous = appended?.nextCursor === cursor ? appended : undefined;
-      setOlderRuns({
-        ownerIsCurrent,
-        startCursor: previous?.startCursor ?? cursor,
-        runs: [...(previous?.runs ?? []), ...page.runs],
-        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-      });
+      const page = await readOlderPage(cursor, controller.signal, isCurrent);
+      if (isCurrent()) setOlderRuns({ ...appendAppHistory(currentOlderRuns(), cursor, page), ownerIsCurrent });
     } catch (cause) {
       if (!isCurrent()) return;
       if (isAppReadRefusal(cause)) retireHistory();
@@ -819,10 +804,92 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     }
   };
 
+  let restoredEntry: string | undefined;
+  let restoredFocus: string | undefined;
+  createEffect(() => {
+    if (activeSection() !== "history" || isRouting()) return;
+    const state = location.state;
+    const key = historyReturnKey(state);
+    const first = readyOrUndefined(historyFirst);
+    const owner = historyOwner();
+    if (!first || !first.ownerIsCurrent() || !owner || !key || key === restoredEntry) return;
+    const saved = readAppHistoryReturn(state);
+    if (!saved || saved.appId !== capsuleId() || saved.owner !== owner) return;
+    restoredEntry = key;
+    const older = historyReturnOlder(first.page, saved);
+    const restored = mergeAppHistoryPages(first.page, older);
+    const found = restored.runs.some(run => run.id === saved.runId);
+    // A changed boundary means a gap. Leave the fresh first page in place,
+    // without appending stale rows or following any saved cursor.
+    const remaining = saved.olderReplayPageCount ?? 0;
+    if (!found && (!older?.nextCursor || !remaining)) return;
+
+    const stillAuthorized = () => first.ownerIsCurrent() && first.epoch === historyReadEpoch() && historyOwner() === owner;
+    const controller = new AbortController();
+    const current = () => !controller.signal.aborted && ownsPage() && stillAuthorized() &&
+      activeSection() === "history" && historyReturnKey(location.state) === key && readyOrUndefined(historyFirst) === first;
+    let frame = 0;
+    const stop = onListInteraction(() => {
+      controller.abort();
+      cancelAnimationFrame(frame);
+      stop();
+    });
+    onCleanup(() => {
+      controller.abort();
+      cancelAnimationFrame(frame);
+      stop();
+    });
+    const restoreFocus = () => {
+      restoredFocus = key;
+      frame = requestAnimationFrame(() => {
+        stop();
+        if (!current()) return;
+        const links = document.querySelectorAll<HTMLAnchorElement>("#history [data-app-history-run]");
+        const link = [...links].find((candidate) => candidate.dataset.appHistoryRun === saved.runId);
+        if (link) restoreListFocus(link, saved.viewTop);
+      });
+    };
+    const previous = older && { ...older, retained: older, overflowPages: 0, ownerIsCurrent: stillAuthorized };
+    if (previous) setOlderRuns(previous);
+    if (found) return restoreFocus();
+    if (!previous?.nextCursor) return;
+
+    // A deep selection may exceed the bounded return record. Only follow
+    // the already opened continuation, stopping at the selected Run.
+    olderHistoryRequest?.abort();
+    olderHistoryRequest = controller;
+    setMoreBusy(true);
+    setMoreError(undefined);
+    void (async () => {
+      let rows: OwnedOlderHistory = previous;
+      try {
+        for (let i = 0; i < remaining && rows.nextCursor && current(); i++) {
+          const cursor = rows.nextCursor;
+          const page = await readOlderPage(cursor, controller.signal, current);
+          if (!current()) return;
+          rows = { ...appendAppHistory(rows, cursor, page), ownerIsCurrent: stillAuthorized };
+          setOlderRuns(rows);
+          if (page.runs.some(run => run.id === saved.runId)) return restoreFocus();
+          if (cursor === page.nextCursor) break;
+        }
+      } catch (cause) {
+        if (!current()) return;
+        if (isAppReadRefusal(cause)) retireHistory();
+        else setMoreError(friendlyError(cause, t).message);
+      } finally {
+        if (!frame) stop();
+        if (olderHistoryRequest === controller) {
+          olderHistoryRequest = undefined;
+          if (!disposed) setMoreBusy(false);
+        }
+      }
+    })();
+  });
+
   const snapshotQuery = createMemo(() => {
     const source = capsule()?.sourceId;
     const inHistory = activeSection() === "history";
-    if (!source || (!inHistory && !(activeSection() === "version" && previousVersionsOpen()))) return;
+    if (!source || (!inHistory && !(activeSection() === "version" && previousVersionsVisited()))) return;
     const runs = historyRuns();
     let relevantRuns: readonly Run[];
     if (inHistory) {
@@ -908,8 +975,9 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
   createEffect(on([
     activeSection,
     () => Boolean(capsule() && app()),
-  ], ([section, ready], previous) => {
-    if (!ready || (!section && !previous?.[0])) return;
+    focusPaneReady,
+  ], ([section, ready, codeReady], previous) => {
+    if (!ready || !codeReady || (!section && !previous?.[0])) return;
     let restoreFrame = 0;
     const frame = requestAnimationFrame(() => {
       if (section) {
@@ -943,11 +1011,20 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
     clearCapsuleListCache(workspace);
   };
 
+  let activeRefreshAll = 0;
   const refreshAll = async () => {
     resetAppOwnershipCache();
     clearCaches();
+    const appRefresh = (async () => {
+      activeRefreshAll += 1;
+      try {
+        return await refetchApp();
+      } finally {
+        activeRefreshAll -= 1;
+      }
+    })();
     await Promise.allSettled([
-      refetchApp(),
+      appRefresh,
       refetchRole(),
       refetchMemberChoices(),
       refetchContext(),
@@ -957,6 +1034,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
       refetchConnections(),
       refetchInventory(),
       refetchUsage(),
+      refetchHosted(),
     ]);
   };
 
@@ -981,7 +1059,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
         return view ? IN_PROGRESS_STATES.has(view.state) : undefined;
       },
       (working, wasWorking) => {
-        if (wasWorking === true && working === false) void refreshAll();
+        if (wasWorking === true && working === false && activeRefreshAll === 0) void refreshAll();
       },
       { defer: true },
     ),
@@ -1026,6 +1104,16 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
   const reviewBusy = () =>
     starting() !== undefined ||
     (review() !== undefined && (review()!.auto !== true || app()?.state !== "installing"));
+  const hiddenReview = createMemo(() => {
+    if (!managed()) return undefined;
+    const active = review();
+    if (!active || active.section === "attention") return undefined;
+    const current = activeSection();
+    if (active.section === "settings") {
+      return current === "settings" || current === "connections" ? undefined : active;
+    }
+    return current === active.section ? undefined : active;
+  });
   // Bumped when a settings review closes unapplied, so the form shows what
   // the app actually runs rather than edits that were never applied.
   const [settingsSeed, setSettingsSeed] = createSignal(0);
@@ -1399,76 +1487,72 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
           <Show
             when={active().purpose === "uninstall" && active().seamless}
             fallback={
-              <>
-                {/* A blocked plan's problem card already names its reasons. */}
-                <Show when={!policyReasonsOnCard(active().planRunId)}>
-                  <RunPolicyReasons runId={active().planRunId} capsuleId={capsuleId()} />
-                </Show>
-                <Suspense fallback={<p class="ap-muted" role="status">{t("app.review.loading")}</p>}>
-                  <InstallExecution
-                    purpose={active().purpose}
-                    planRunId={active().planRunId}
-                    {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
-                    capsuleId={capsuleId()}
-                    isAppCurrent={ownsPage}
-                    reviewContext={(run) => (
-                      <Show when={run.origin?.kind === "rollback" && run.capsuleId === capsuleId() &&
-                        run.workspaceId === workspaceId() ? run.origin.stateVersionId : undefined} keyed>
-                        {(targetId) => <RollbackReviewVersions
-                          current={versionLabel(app()?.version.current?.ref, app()?.version.current?.commit)}
-                          targetId={targetId}
-                          snapshotId={run.sourceSnapshotId}
-                          sourceId={capsule()?.sourceId}
-                          capsuleId={capsuleId()}
-                          workspaceId={workspaceId()}
-                          label={versionLabels().get(targetId)}
-                          knownTarget={stateVersionList().find((version) => version.id === targetId)}
-                          readScope={() => reads.readOptions(capsuleId())}
-                        />}
-                      </Show>
-                    )}
-                    onDone={() => finishReview(active())}
-                    blockedReason={uninstallReviewBlockedReason()}
-                    // Details can change during submission without remounting the connection recovery.
-                    onOpenHeldRemovalDetails={active().purpose === "uninstall" ? heldRemovalDetails(active()) : undefined}
-                    {...(active().purpose === "uninstall" ? {
-                      uninstallConnectionScope: uninstallScope(),
-                      uninstallConnectionRecovery: (runId: string, stage: UninstallConnectionReviewStage, disabled?: () => boolean) =>
-                        uninstallReviewRecovery(active(), runId, stage, disabled),
-                    } : {})}
-                    // An install review has nothing to cancel on this page: the app
-                    // stays installable, and Uninstall removes it.
-                    {...(active().purpose === "install" ? {} : { onDiscard: async () => closeReview(active()) })}
-                    // Closing after an unknown or failed outcome re-reads the app so
-                    // its state, problems and history show what actually happened.
-                    onClose={() => {
-                      closeReview(active());
-                      refreshAfterReview();
-                    }}
-                    {...(active().restart
-                      ? {
-                          onRestart: async () => {
-                            const forCapsule = capsuleId();
-                            const current = active();
-                            const restarted = await current.restart!();
-                            if (restarted && capsuleId() === forCapsule && review() === current) {
-                              // A restarted review follows its new Plan from the start.
-                              setReview({
-                                section: current.section,
-                                purpose: current.purpose,
-                                planRunId: restarted,
-                                ...(current.restart ? { restart: current.restart } : {}),
-                              });
-                            }
-                          },
-                          restartLabel: t("app.review.retry"),
-                        }
-                      : {})}
-                  />
-                </Suspense>
-              </>
+              <Suspense fallback={<p class="ap-muted" role="status">{t("app.review.loading")}</p>}>
+                <InstallExecution
+                  purpose={active().purpose}
+                  planRunId={active().planRunId}
+                  {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
+                  capsuleId={capsuleId()}
+                  isAppCurrent={ownsPage}
+                  showPolicyReasons={!policyReasonsOnCard(active().planRunId)}
+                  reviewContext={(run) => (
+                    <Show when={run.origin?.kind === "rollback" && run.capsuleId === capsuleId() &&
+                      run.workspaceId === workspaceId() ? run.origin.stateVersionId : undefined} keyed>
+                      {(targetId) => <RollbackReviewVersions
+                        current={versionLabel(app()?.version.current?.ref, app()?.version.current?.commit)}
+                        targetId={targetId}
+                        snapshotId={run.sourceSnapshotId}
+                        sourceId={capsule()?.sourceId}
+                        capsuleId={capsuleId()}
+                        workspaceId={workspaceId()}
+                        label={versionLabels().get(targetId)}
+                        knownTarget={stateVersionList().find((version) => version.id === targetId)}
+                        readScope={() => reads.readOptions(capsuleId())}
+                      />}
+                    </Show>
+                  )}
+                  onDone={() => finishReview(active())}
+                  blockedReason={uninstallReviewBlockedReason()}
+                  // Details can change during submission without remounting the connection recovery.
+                  onOpenHeldRemovalDetails={active().purpose === "uninstall" ? heldRemovalDetails(active()) : undefined}
+                  {...(active().purpose === "uninstall" ? {
+                    uninstallConnectionScope: uninstallScope(),
+                    uninstallConnectionRecovery: (runId: string, stage: UninstallConnectionReviewStage, disabled?: () => boolean) =>
+                      uninstallReviewRecovery(active(), runId, stage, disabled),
+                  } : {})}
+                  // An install review has nothing to cancel on this page: the app
+                  // stays installable, and Uninstall removes it.
+                  {...(active().purpose === "install" ? {} : { onDiscard: async () => closeReview(active()) })}
+                  // Closing after an unknown or failed outcome re-reads the app so
+                  // its state, problems and history show what actually happened.
+                  onClose={() => {
+                    closeReview(active());
+                    refreshAfterReview();
+                  }}
+                  {...(active().restart
+                    ? {
+                        onRestart: async () => {
+                          const forCapsule = capsuleId();
+                          const current = active();
+                          const restarted = await current.restart!();
+                          if (restarted && capsuleId() === forCapsule && review() === current) {
+                            // A restarted review follows its new Plan from the start.
+                            setReview({
+                              section: current.section,
+                              purpose: current.purpose,
+                              planRunId: restarted,
+                              ...(current.restart ? { restart: current.restart } : {}),
+                            });
+                          }
+                        },
+                        restartLabel: t("app.review.retry"),
+                      }
+                    : {})}
+                />
+              </Suspense>
             }
           >
+            <Suspense fallback={sectionLoading()}>
             <AppUninstallFlow
               planRunId={active().planRunId}
               {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
@@ -1484,6 +1568,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                 refreshAfterReview();
               }}
             />
+            </Suspense>
           </Show>
         </div>
       )}
@@ -1619,10 +1704,24 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
       const problem = view && primaryProblem(view);
       const inst = capsule();
       return view?.applied && view.primaryAction === "retry" && problem?.runId && inst
-        ? { runId: problem.runId, inst }
+        ? JSON.stringify([
+            problem.runId,
+            inst.id,
+            inst.workspaceId,
+            inst.environment,
+            inst.currentStateVersionId ?? null,
+            inst.currentStateGeneration,
+            inst.status,
+            inst.compatibilityReportId ?? null,
+          ])
         : null;
     },
-    async ({ runId, inst }) => previewRetryChange(await getRun(runId), inst),
+    async (key) => {
+      const [runId] = JSON.parse(key) as [string];
+      const inst = capsule();
+      if (!inst) return undefined;
+      return previewRetryChange(await getRun(runId), inst);
+    },
   );
   const retryLabel = (view: CapsuleAppView): MessageKey => {
     if (view.primaryAction !== "retry" || !view.applied) return "app.problem.retry";
@@ -2515,32 +2614,27 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
             <div
               class="ap-page"
               data-testid="app-page"
+              on:pointerup={markHistoryTap}
+              on:mousemove={skipRetargetedHover}
               data-app-state={view().state}
               data-primary-action={view().primaryAction}
               data-app-section={activeSection() ?? "overview"}
             >
               <Show
                 when={activeSection() && !destroyed()}
-                fallback={
-                  <A
+                fallback={homeLink()}
+              >
+                <div class="ap-section-back" data-list-toolbar>
+                  <a
                     class="ap-overview-back"
-                    data-testid="app-home-back"
-                    href="/"
+                    data-testid="app-section-back"
+                    href={appPaneHref()}
+                    onClick={backToOverview}
                   >
                     <ChevronLeft size={19} aria-hidden="true" />
-                    {t("nav.home")}
-                  </A>
-                }
-              >
-                <a
-                  class="ap-overview-back"
-                  data-testid="app-section-back"
-                  href={appPaneHref()}
-                  onClick={backToOverview}
-                >
-                  <ChevronLeft size={19} aria-hidden="true" />
-                  {t("app.backToOverview")}
-                </a>
+                    {t("app.backToOverview")}
+                  </a>
+                </div>
               </Show>
               <Show when={context.error || appView.error}>
                 <Toast tone="error">{t("app.refreshFailed")}</Toast>
@@ -2711,6 +2805,27 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                 )}
               </Show>
 
+              <Show when={hiddenReview()}>
+                {(pending) => {
+                  const sectionTitle = () => t(pending().section === "version" ? "app.version.title" : "app.settings.title");
+                  return (
+                    <div class="ap-callout ap-callout-info" role="status" data-testid="app-hidden-review">
+                      <div>
+                        <strong>{t("app.review.openInSectionTitle", { section: sectionTitle() })}</strong>
+                        <p>{t("app.review.openInSectionBody")}</p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => openSection(pending().section)}
+                      >
+                        {t("app.review.openInSectionCta")}
+                      </Button>
+                    </div>
+                  );
+                }}
+              </Show>
+
               <Show when={props.justInstalled && managed() && !activeSection() && view().primaryAction !== "open"}>
                 <p class="ap-notice" role="status">{t("app.installedNotice")}</p>
               </Show>
@@ -2760,9 +2875,15 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                       <ul class="ap-menu-group">
                         <Show when={managed()}>
                           {managementRow("version", "app.version.title", <RefreshCw size={18} />, {
-                            detail: currentVersionSummary(view()),
+                            detail: review()?.section === "version"
+                              ? t("app.review.openBadge")
+                              : currentVersionSummary(view()),
                           })}
-                          {managementRow("settings", "app.settings.title", <Settings2 size={19} />)}
+                          {managementRow("settings", "app.settings.title", <Settings2 size={19} />, {
+                            detail: review()?.section === "settings"
+                              ? t("app.review.openBadge")
+                              : undefined,
+                          })}
                         </Show>
                         <Show when={!destroyed() && appRole() !== undefined && sharingAvailable() !== false}>
                           {managementRow("sharing", "app.sharing.title", <Users size={19} />)}
@@ -2822,7 +2943,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                 </AppSection>
               </Show>
 
-              <Show when={role.error}>
+              <Show when={legacyRoleInput() && role.error}>
                 <Toast tone="error">{friendlyError(role.error, t).message}
                   <Button variant="secondary" onClick={() => void refetchRole()}>{t("common.retry")}</Button>
                 </Toast>
@@ -2847,7 +2968,19 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                 </div>
               </Show>
               {reservedRemovalControl(submittedRemovalReceipt)}
-              <Show when={managed() && sectionVisited("version")}>
+              <Show when={waitingForCode()} keyed>
+                {(section) => (
+                  <Show when={paneTitles[section]}>
+                    {(title) => (
+                      <AppSection id={section} title={t(title())}>
+                        {paneStatus(section, sectionLoading(section))}
+                      </AppSection>
+                    )}
+                  </Show>
+                )}
+              </Show>
+              <Show when={managed() && paneLoaded("version") && sectionVisited("version")}>
+                <Suspense fallback={sectionLoading("version")}>
                 <AppVersionSection
                   version={view().version}
                   versionIncomplete={appViewIncomplete(view(), "version")}
@@ -2856,7 +2989,7 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                   stateVersions={stateVersionList()}
                   stateVersionsLoading={stateVersions.state === "unresolved" || stateVersions.loading}
                   stateVersionsFailed={Boolean(stateVersions.error)}
-                  onPreviousOpen={setPreviousVersionsOpen}
+                  onPreviousOpen={onPreviousVersionsOpen}
                   onShownVersions={setShownVersionIds}
                   onRetryStateVersions={() => {
                     if (ownsPage() && activeSection() === "version" && !stateVersions.loading) void refetchStateVersions();
@@ -2879,27 +3012,32 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                   }}
                   targetInputs={
                     <Show when={reAdoptionTargetId()}>
-                      {target => <AppReAdoptionInputs
+                      {target => <Suspense fallback={sectionLoading("version")}><AppReAdoptionInputs
                         capsuleId={capsuleId()}
                         revisionPlanId={target()}
                         principalId={props.principalId}
                         busy={reviewBusy() || versionChangeBusy(view())}
                         onReview={create => startReview("version", "update", create, { restartable: false })}
                         onChanged={() => void Promise.allSettled([refetchContext(), refetchApp()])}
-                      />}
+                      /></Suspense>}
                     </Show>
                   }
                   review={reviewPanel("version")}
                 />
+                </Suspense>
               </Show>
-              <Show when={managed() && settingsVisited()}>
+              <Show when={managed() && (settingsVisited() || waitingForCode() === "settings" || waitingForCode() === "connections")}>
                 <AppSection
                   id={settingsPane()}
                   title={t(settingsPane() === "connections" ? "app.manage.connections" : "app.settings.title")}
                   testId="app-settings"
                 >
-                  <Suspense fallback={<p class="ap-muted" role="status">{t("common.loading")}</p>}>
+                  <Show when={paneLoaded("settings")} fallback={
+                    <Show when={waitingForCode()} keyed>{(section) => paneStatus(section, sectionLoading(section))}</Show>
+                  }>
+                    <Suspense fallback={sectionLoading(settingsPane())}>
                     <AppSettingsSection
+                      onReloadRiskChange={setHasSettingsDraft}
                       capsuleId={capsuleId()}
                       pane={settingsPane()}
                       workspaceId={inst().workspaceId}
@@ -2939,15 +3077,19 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                       onReview={(create) => void startReview("settings", "apply", create, { restartable: false })}
                       review={reviewPanel("settings")}
                     />
-                  </Suspense>
+                    </Suspense>
+                  </Show>
                 </AppSection>
               </Show>
-              <Show when={managed() && sectionVisited("links") &&
+              <Show when={managed() && paneLoaded("links") && sectionVisited("links") &&
                 JSON.stringify([capsuleId(), props.accountId, props.principalId])} keyed>
+                <Suspense fallback={sectionLoading("links")}>
                 <AppLinkedSection app={view()} active={activeSection() === "links"} isAppCurrent={ownsPage}
                   onChanged={async (scope) => { await refetchApp({ ...scope, cache: "no-store" }); }} />
+                </Suspense>
               </Show>
-              <Show when={managed() && resourcesVisited()}>
+              <Show when={managed() && paneLoaded("created") && resourcesVisited()}>
+                <Suspense fallback={sectionLoading("created")}>
                 <AppCreatedSection
                   inventory={inventoryValue()}
                   inventoryLoading={inventory.loading}
@@ -2960,13 +3102,15 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                   usageFailed={Boolean(usage.error)}
                   hosted={settledValue(hosted) ?? []}
                 />
+                </Suspense>
               </Show>
 
               {/* Wherever Open is offered, the same screen can go to a phone,
                   and on a phone this is where it chooses how the screen opens. */}
-              <Show when={sectionVisited("phone") && (view().primaryAction === "open" || secondaryScreens(view()))
+              <Show when={paneLoaded("phone") && sectionVisited("phone") && (view().primaryAction === "open" || secondaryScreens(view()))
                 ? chooserScreen() : undefined}>
                 {(screen) => (
+                  <Suspense fallback={sectionLoading("phone")}>
                   <AppPhoneSection
                     url={screen().url}
                     appName={displayName()}
@@ -2975,10 +3119,12 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                     clients={screen().clients}
                     missing={missingScreenId !== undefined && missingScreenId === screen().interfaceId}
                   />
+                  </Suspense>
                 )}
               </Show>
 
-              <Show when={sectionVisited("history")}>
+              <Show when={paneLoaded("history") && sectionVisited("history")}>
+              <Suspense fallback={sectionLoading("history")}>
               <AppHistorySection
                 events={historyRows.events}
                 loading={historyFirst.loading && !historyFirstValue()}
@@ -2991,18 +3137,28 @@ function AppManageContent({ page: props, reads }: { page: AppManageProps; reads:
                 onMore={() => void loadMoreHistory()}
                 onOpenRun={openHistoryRun}
               />
+              </Suspense>
               </Show>
 
-              <Show when={sectionVisited("sharing") && !destroyed()}>
+              <Show when={paneLoaded("sharing") && sectionVisited("sharing") && !destroyed()}>
+              <Suspense fallback={sectionLoading("sharing")}>
               <AppSharingSection
                 capsuleId={capsuleId()}
                 routeIsCurrent={props.routeIsCurrent}
                 role={appRole()}
                 accountId={props.accountId ?? props.principalId}
-                connectionNames={isSettled(connections) ? (settledValue(connections) ?? []).filter((connection) => connection.scope !== "operator").map((connection) => connection.displayName || connection.id) : undefined}
+                connectionNames={!connections.error && isSettled(connections)
+                  ? (settledValue(connections) ?? []).filter((connection) => connection.scope !== "operator").map((connection) => connection.displayName || connection.id)
+                  : undefined}
+                connectionsLoading={connections.loading}
+                connectionsFailed={Boolean(connections.error)}
+                onRetryConnections={() => {
+                  if (!connections.loading) void Promise.resolve(refetchConnections()).catch(() => undefined);
+                }}
                 onChanged={refreshAll}
                 onAvailability={setSharingAvailable}
               />
+              </Suspense>
               </Show>
               <Show
                 when={

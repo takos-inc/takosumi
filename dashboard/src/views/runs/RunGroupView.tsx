@@ -51,9 +51,47 @@ export default function RunGroupView() {
 
 function Inner() {
   const params = useParams();
-  const groupId = () => params.id ?? "";
+  const groupId = createMemo(() => params.id ?? "");
+  const readScope = createMemo(() => ({ id: groupId() }));
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
 
-  const [group, { refetch }] = createResource(groupId, getRunGroup);
+  // Track which route scope produced the current error so navigating from an
+  // errored `/run-groups/A` to `/run-groups/B` shows the loading skeleton
+  // instead of flashing A's error EmptyState while B loads.
+  const [errorState, setErrorState] = createSignal<{
+    readonly scope: ReturnType<typeof readScope>;
+    readonly error: unknown;
+  }>();
+  let requestSeq = 0;
+  const [group, { refetch }] = createResource<
+    RunGroupWithRuns,
+    ReturnType<typeof readScope>
+  >(
+    readScope,
+    async (scope, { refetching }) => {
+      const seq = ++requestSeq;
+      if (!refetching) setErrorState(undefined);
+      try {
+        const value = await getRunGroup(scope.id);
+        if (seq === requestSeq && readScope() === scope) {
+          setErrorState(undefined);
+        }
+        return value;
+      } catch (cause) {
+        if (seq === requestSeq && readScope() === scope) {
+          setErrorState({ scope, error: cause });
+        }
+        throw cause;
+      }
+    },
+  );
+  const groupError = () => {
+    const state = errorState();
+    return state && state.scope === readScope() ? state.error : undefined;
+  };
   // Last GOOD payload: an errored resource throws on read, and one transient
   // poll failure must neither blank the member list nor stop the poll — keep
   // rendering this snapshot and surface a quiet inline notice instead. The
@@ -62,8 +100,11 @@ function Inner() {
   // The router can keep this component mounted while :id changes. Never show
   // the last group's rows, links, or refresh action under the next group URL
   // or after a definitive access refusal. Transient reads keep the snapshot.
-  const readRetired = () => group.error instanceof ControlApiError &&
-    (group.error.status === 401 || group.error.status === 403 || group.error.status === 404);
+  const readRetired = () => {
+    const error = groupError();
+    return error instanceof ControlApiError &&
+      (error.status === 401 || error.status === 403 || error.status === 404);
+  };
   const snapshot = () => {
     const value = receivedSnapshot();
     return !readRetired() && value?.runGroup.id === groupId() ? value : undefined;
@@ -72,7 +113,7 @@ function Inner() {
     if (readRetired()) setSnapshot(undefined);
   });
   createEffect(() => {
-    if (group.error) return;
+    if (group.error || groupError()) return;
     const latest = group.latest;
     if (latest?.runGroup.id === groupId()) setSnapshot(latest);
   });
@@ -93,7 +134,7 @@ function Inner() {
     const onVisibility = () => {
       const visible = document.visibilityState !== "hidden";
       setPageVisible(visible);
-      if (visible && anyMemberActive()) void refetch();
+      if (visible && anyMemberActive() && !group.loading) void refetch();
     };
     document.addEventListener("visibilitychange", onVisibility);
     onCleanup(() =>
@@ -102,9 +143,10 @@ function Inner() {
   }
   createEffect(() => {
     // Re-arm after every settle so the poll chains (state flips
-    // ready → refreshing → ready on each cycle and never throws).
+    // ready → refreshing → ready on each cycle and never throws) and skip
+    // arming while a read is already in flight so >5s responses never overlap.
     void group.state;
-    if (!pageVisible() || !anyMemberActive()) return;
+    if (!pageVisible() || !anyMemberActive() || group.loading) return;
     const timer = setTimeout(() => void refetch(), RUN_GROUP_POLL_MS);
     onCleanup(() => clearTimeout(timer));
   });
@@ -145,18 +187,26 @@ function Inner() {
     () => (snapshot()?.runs.length ?? 0) + failedMembers().length,
   );
 
-  // The manual 更新 button must go busy ONLY for a user-initiated refresh —
-  // tying it to group.loading made it flicker (and evict focus) on every 5s
-  // poll refetch.
+  // The manual 更新 / 再試行 buttons must go busy ONLY for a user-initiated
+  // refresh — tying them to group.loading made them flicker (and evict focus)
+  // on every 5s poll refetch.
   const [manualRefreshing, setManualRefreshing] = createSignal(false);
+  let manualRefreshToken = 0;
+  createEffect(() => {
+    void readScope();
+    manualRefreshToken += 1;
+    setManualRefreshing(false);
+  });
   const manualRefresh = async (): Promise<void> => {
+    if (manualRefreshing()) return;
+    const token = ++manualRefreshToken;
     setManualRefreshing(true);
     try {
       await refetch();
     } catch {
-      // Rendered via group.error / the inline refresh notice.
+      // Rendered via groupError() / the inline refresh notice.
     } finally {
-      setManualRefreshing(false);
+      if (!disposed && manualRefreshToken === token) setManualRefreshing(false);
     }
   };
 
@@ -185,23 +235,24 @@ function Inner() {
       />
 
       <Switch>
-        <Match when={!snapshot() && group.loading && !group.error}>
+        <Match when={!snapshot() && group.loading && !groupError()}>
           <Card>
             <Skeleton variant="block" />
           </Card>
         </Match>
         {/* Initial load failed — nothing to render yet. A refetch error while
             a snapshot exists falls through to the content match below. */}
-        <Match when={group.error && !snapshot()}>
+        <Match when={groupError() && !snapshot()}>
           <EmptyState
             icon={<Layers size={28} />}
             title={t("runGroup.title")}
-            message={fetchFailedMessage(group.error, t)}
+            message={fetchFailedMessage(groupError(), t)}
             action={
               <Button
                 variant="secondary"
                 size="sm"
                 type="button"
+                busy={manualRefreshing()}
                 onClick={() => void manualRefresh()}
               >
                 {t("common.retry")}
@@ -226,7 +277,7 @@ function Inner() {
                     })}
                   </Show>
                 </p>
-                <Show when={group.error}>
+                <Show when={groupError()}>
                   <p class="wa-notice" role="alert">
                     {t("runGroup.refreshFailed")}
                   </p>

@@ -21,10 +21,12 @@ const linked = read("views/app/AppLinkedSection.tsx");
 const created = read("views/app/AppCreatedSection.tsx");
 const history = read("views/app/AppHistorySection.tsx");
 const ui = read("views/app/app-ui.tsx");
+const appPageStyles = read("views/app/app-page.css");
 const uninstallFlow = read("views/app/AppUninstallFlow.tsx");
 const route = read("views/app/AppPage.tsx");
+const reads = read("views/app/app-management-reads.ts");
 const execution = read("views/new/InstallExecution.tsx");
-const allAppSources = [page, attention, version, settings, linked, created, history, ui, route].join("\n");
+const allAppSources = [page, attention, version, settings, linked, created, history, ui, route, reads].join("\n");
 
 describe("installed app page", () => {
   test("the canonical route renders the one app page", () => {
@@ -70,6 +72,12 @@ describe("installed app page", () => {
     expect(history).toContain('id="history"');
   });
 
+  test("a long app pane keeps its return link available below the sticky header", () => {
+    expect(page).toContain('class="ap-section-back" data-list-toolbar');
+    expect(appPageStyles).toMatch(/\.ap-section-back\s*\{[^}]*position:\s*sticky;[^}]*inset-block-start:\s*calc\(var\(--tg-topbar-h\)/u);
+    expect(appPageStyles).toMatch(/\.ap-section-back\s*\{[^}]*background:\s*var\(--tg-bg\)/u);
+  });
+
   test("version maintenance uses concise native disclosures and keeps change review in place", () => {
     expect(version).toContain('data-testid="app-current-version-target"');
     expect(version).toContain('t("app.version.reviewUpdate")');
@@ -110,9 +118,9 @@ describe("installed app page", () => {
   });
 
   test("state, problems, screens and history come from the server's per-app reads", () => {
-    expect(page).toContain("getCapsuleApp(id, options)");
-    expect(page).toContain("const options = readOptions(id, refetching)");
-    expect(page).toContain("(options.isCurrent?.() ?? true)");
+    expect(reads).toContain("getCapsuleApp(id, options)");
+    expect(reads).toContain("const options = readOptions(id, refetching)");
+    expect(reads).toContain("(options.isCurrent?.() ?? true)");
     expect(page).toMatch(/listCapsuleRuns\(id, \{\s+limit: APP_HISTORY_PAGE_SIZE, types: APP_HISTORY_RUN_TYPES,/u);
     expect(page).toContain("data-app-state={view().state}");
     expect(page).toContain("t(appStateSentence(view()))");
@@ -133,7 +141,7 @@ describe("installed app page", () => {
 
   test("history pages through the app's own Runs with Show more", () => {
     expect(page).toContain("const historyCursor = () =>");
-    expect(page).toContain("cursor,\n        types: APP_HISTORY_RUN_TYPES,");
+    expect(page).toMatch(/cursor,\s+types: APP_HISTORY_RUN_TYPES,/u);
     expect(page).toContain("hasMore={historyCursor() !== undefined}");
     expect(history).toContain('t("app.history.more")');
     expect(history).toContain("<PolicyReasonList reasons={reasons()} title={false}");
@@ -328,10 +336,13 @@ describe("installed app page", () => {
     expect(allAppSources).not.toContain("createCapsuleBackup");
   });
 
-  test("dates read relatively with the exact time on hover", () => {
+  test("history shows the clock next to the relative date and links the entire event", () => {
     expect(ui).toContain("title={formatDateTime(props.iso)}");
     expect(ui).toContain("relativeTime(props.iso)");
     expect(history).toContain("<RelativeTime iso={event.at} />");
+    expect(history).toContain("clock().format(timestamp)");
+    expect(history).toContain('aria-describedby={dateId}');
+    expect(history).toContain('class="ap-history-event"');
     expect(history).toContain("href={`/runs/${encodeURIComponent(event.runId)}?from=app-history`}");
   });
 
@@ -340,7 +351,8 @@ describe("installed app page", () => {
     const create = settings.slice(settings.indexOf("const create = async (isCurrent"), settings.indexOf("return result.configurationPlan.planRunId;"));
     expect(create).toContain("configurationAttempt = undefined");
     expect(create).toContain("setBindingsDirty(false)");
-    expect(create).toContain("dirty: false, deleted: false, resetToDefault: false");
+    expect(create).toContain(".filter((row) => !row.deleted)");
+    expect(create).toContain("dirty: false, resetToDefault: false");
     // An unapplied settings review re-reads the form from what the app runs.
     expect(page).toContain('if (active.section === "settings") setSettingsSeed((value) => value + 1);');
     expect(settings).toContain("[currentRead, () => props.seed]");
