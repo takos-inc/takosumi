@@ -64,25 +64,35 @@ describe("TASK-0146 M-14: mobile App Handoff preservation across install flow", 
     expect(appendAppHandoff("/runs/run_plan_42", undefined)).toBe("/runs/run_plan_42");
   });
 
-  test("M-14(2): new-install completion carries apply run_id into <return_uri> while existing-app connect omits it", () => {
-    // InstallExecution reports the completed apply run id to onDone when readiness is ready.
+  test("M-14(2): new-install completion carries apply run_id into <return_uri> while existing-app connect and non-complete background states omit it", () => {
+    // InstallExecution reports the completed apply run id to onDone when readiness is ready,
+    // and passes no run id on destroy_apply completion.
     expect(executionSource).toContain("readonly onDone: (completedRunId?: string) => void;");
     expect(executionSource).toContain("props.onDone(runLatest()?.id);");
+    const removalEffect = executionSource.slice(
+      executionSource.indexOf("let removalDoneFor: string | undefined;"),
+      executionSource.indexOf("/** A removal Plan"),
+    );
+    expect(removalEffect).toContain("props.onDone();");
+    expect(removalEffect).not.toContain("props.onDone(latest.id)");
 
-    // InstallSheet forwards the apply run id from both live completion and reopened completion.
+    // InstallSheet forwards the apply run id from live completion and reopened completion,
+    // gating backgroundInstall.applyRunId strictly on stage === "complete".
     expect(sheetSource).toContain(
       "onDone={(completedRunId) => props.onDone(props.action.capsuleId, false, completedRunId)}",
     );
     expect(sheetSource).toContain(
       "const completedRunId = app.latestRun?.type === \"apply\" && app.latestRun.status === \"succeeded\"",
     );
+    expect(sheetSource).toContain('backgroundInstall?.stage === "complete"');
     expect(sheetSource).toContain(
       "props.onDone(props.action.capsuleId, managementOnly, completedRunId);",
     );
 
-    // AppInstallPage persists runId on InstallCompletionTarget and passes it into createAppHandoffConnectHref.
+    // AppInstallPage persists runId on InstallCompletionTarget only from runId or a complete backgroundInstall.
     expect(pageSource).toContain("readonly runId?: string;");
-    expect(pageSource).toContain("const completedRunId = runId ?? current.backgroundInstall?.applyRunId;");
+    expect(pageSource).toContain('current.backgroundInstall?.stage === "complete"');
+    expect(pageSource).not.toContain("runId ?? current.backgroundInstall?.applyRunId");
     expect(pageSource).toContain("...(done().runId ? { runId: done().runId } : {})");
 
     // Existing-app connect shortcut continues to omit runId per docs/reference/app-handoff.md.
@@ -93,19 +103,39 @@ describe("TASK-0146 M-14: mobile App Handoff preservation across install flow", 
     expect(existingBlock).toContain("{ capsuleId: app.capsuleId }");
     expect(existingBlock).not.toContain("runId");
 
-    // Verify exact return_uri payload for new-install completion vs existing-app connect.
+    // Verify exact return_uri payload for new-install completion vs existing-app connect
+    // and non-complete backgroundInstall stages (failed / installing).
     const handoff = {
       product: "takos",
       returnUri: "takos://connect",
       handoffNonce: "nonce_m14_complete_0123456789",
     } as const;
+    const resolveBackgroundApplyRunId = (
+      backgroundInstall?: { readonly stage: "preparing" | "review" | "installing" | "complete" | "failed"; readonly applyRunId?: string },
+    ) => (backgroundInstall?.stage === "complete" ? backgroundInstall.applyRunId : undefined);
+
+    const completeRunId = resolveBackgroundApplyRunId({ stage: "complete", applyRunId: "run_apply_99" });
     const completedHref = createAppHandoffConnectHref(handoff, "https://host.example/app", {
-      runId: "run_apply_99",
+      ...(completeRunId ? { runId: completeRunId } : {}),
       capsuleId: "cap_new_1",
     });
     expect(completedHref).toBe(
       "takos://connect?host_url=https%3A%2F%2Fhost.example&product=takos&run_id=run_apply_99&capsule_id=cap_new_1&handoff_nonce=nonce_m14_complete_0123456789",
     );
+
+    for (const nonCompleteStage of ["failed", "installing", "preparing", "review"] as const) {
+      const ignoredRunId = resolveBackgroundApplyRunId({ stage: nonCompleteStage, applyRunId: "run_failed_77" });
+      expect(ignoredRunId).toBeUndefined();
+      const hrefWithoutFailedRun = createAppHandoffConnectHref(handoff, "https://host.example/app", {
+        ...(ignoredRunId ? { runId: ignoredRunId } : {}),
+        capsuleId: "cap_new_1",
+      });
+      expect(hrefWithoutFailedRun).toBe(
+        "takos://connect?host_url=https%3A%2F%2Fhost.example&product=takos&capsule_id=cap_new_1&handoff_nonce=nonce_m14_complete_0123456789",
+      );
+      expect(hrefWithoutFailedRun).not.toContain("run_id=");
+    }
+
     const existingHref = createAppHandoffConnectHref(handoff, "https://host.example/app", {
       capsuleId: "cap_existing_1",
     });

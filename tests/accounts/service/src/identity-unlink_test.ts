@@ -102,15 +102,22 @@ afterEach(async () => {
   ]);
 }, 15_000);
 
-async function nativeUnlinkRuntime(directory: string) {
+async function nativeUnlinkRuntime(directory: string, handle: ActiveNativeHandle) {
   const { Miniflare } = await import("miniflare");
-  return new Miniflare({
+  if (handle.aborted) throw new Error("Accounts unlink fixture aborted");
+  const runtime = new Miniflare({
     d1Persist: join(directory, "d1"),
     cf: false,
     modules: [workerdD1Module("unlink-native.mjs", ["ACCOUNTS"])],
     compatibilityDate: "2026-07-01",
     d1Databases: { ACCOUNTS: "unlink-native" },
   });
+  handle.runtime = runtime;
+  if (handle.aborted) {
+    await disposeTrackedRuntime(handle);
+    throw new Error("Accounts unlink fixture aborted");
+  }
+  return runtime;
 }
 
 const unlinkSchema = closedD1Template("accounts-unlink", async (directory) => {
@@ -118,8 +125,8 @@ const unlinkSchema = closedD1Template("accounts-unlink", async (directory) => {
   activeNativeHandles.add(handle);
   try {
     try {
-      handle.runtime = await nativeUnlinkRuntime(directory);
-      const db = workerdD1Database(handle.runtime, "ACCOUNTS");
+      const runtime = await nativeUnlinkRuntime(directory, handle);
+      const db = workerdD1Database(runtime, "ACCOUNTS");
       const catalog = await loadD1AccountsMigrationCatalog();
       for (const migration of catalog.migrations) {
         await applyD1AccountsMigrationBatch(db, migration, 100 + migration.version);
@@ -184,8 +191,8 @@ async function fixture(kind: "memory" | "d1" | "postgres" | "native-d1", retaine
     else if (kind === "native-d1") {
       handle.copy = await unlinkSchema.open();
       if (handle.aborted) throw new Error("Accounts unlink fixture aborted");
-      handle.runtime = await nativeUnlinkRuntime(handle.copy.directory);
-      const db = workerdD1Database(handle.runtime, "ACCOUNTS");
+      const runtime = await nativeUnlinkRuntime(handle.copy.directory, handle);
+      const db = workerdD1Database(runtime, "ACCOUNTS");
       store = new D1AccountsStore(db as unknown as D1Database, { schemaMode: "predeployed" });
     } else {
       pg = new PGlite();

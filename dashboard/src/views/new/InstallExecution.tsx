@@ -717,7 +717,7 @@ export default function InstallExecution(props: Props) {
       removalDoneFor !== latest.id
     ) {
       removalDoneFor = latest.id;
-      props.onDone(latest.id);
+      props.onDone();
     }
   });
 

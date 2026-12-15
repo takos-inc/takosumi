@@ -23,6 +23,9 @@ import { fakeProviderVault, FIXTURE_CLOUDFLARE_MIRROR_EVIDENCE, FIXTURE_CLOUDFLA
   FIXTURE_EXECUTION_EVIDENCE_AUTHORITY, fixtureExecutionEvidence, seedCapsuleModel,
   seedProviderConnections } from "../../../helpers/deploy-control/model_fixture.ts";
 import { initialInstallApplyInputsAreSideEffectFree } from "../../../../core/domains/deploy-control/run-engine/prepared_plan_inputs.ts";
+import { initialInstallBillingProvesZero } from "../../../../core/domains/deploy-control/run-engine/run_engine.ts";
+import type { PlanRun } from "../../../../core/domains/deploy-control/store.ts";
+import type { JsonValue } from "takosumi-contract";
 
 const OWNER = "user_test";
 const CAPSULE = "cap_0123456789abcdef";
@@ -352,3 +355,111 @@ for (const adapter of ["d1", "postgres"] as const) {
     }
   });
 }
+
+test("initialInstallBillingProvesZero rejects disabled-mode plans carrying ratingStatus or commercial extension", () => {
+  const planWithBilling = (billing: Readonly<Record<string, JsonValue>>): PlanRun => ({
+    id: PLAN,
+    workspaceId: "ws_install",
+    capsuleId: CAPSULE,
+    createdBy: OWNER,
+    operation: "create",
+    runnerProfileId: "default",
+    status: "succeeded",
+    policy: { status: "passed", reasons: [] },
+    auditEvents: [
+      {
+        id: "ae_policy_1",
+        runId: PLAN,
+        type: "plan.policy_evaluated",
+        timestamp: Date.parse(TIME),
+        data: { billing },
+      },
+    ],
+    createdAt: Date.parse(TIME),
+    updatedAt: Date.parse(TIME),
+  });
+
+  // Plain OSS disabled billing omits both ratingStatus and extension.
+  expect(
+    initialInstallBillingProvesZero(
+      planWithBilling({
+        mode: "disabled",
+        estimatedUsdMicros: 0,
+        blocked: false,
+        reasons: [],
+      }),
+    ),
+  ).toBe(true);
+  expect(
+    initialInstallBillingProvesZero(
+      planWithBilling({
+        mode: "disabled",
+        estimatedUsdMicros: 0,
+        blocked: false,
+        reasons: [],
+        extension: {},
+      }),
+    ),
+  ).toBe(true);
+
+  // Mandatory-enforcement host under disabled mode attaches ratingStatus and/or opaque extension:
+  // must require human review instead of unattended initial-install auto-apply.
+  expect(
+    initialInstallBillingProvesZero(
+      planWithBilling({
+        mode: "disabled",
+        estimatedUsdMicros: 0,
+        ratingStatus: "rated",
+        blocked: false,
+        reasons: [],
+        extension: { enforcement: { reservationId: "res_hosted_1" } },
+      }),
+    ),
+  ).toBe(false);
+  expect(
+    initialInstallBillingProvesZero(
+      planWithBilling({
+        mode: "disabled",
+        estimatedUsdMicros: 0,
+        ratingStatus: "rated",
+        blocked: false,
+        reasons: [],
+      }),
+    ),
+  ).toBe(false);
+  expect(
+    initialInstallBillingProvesZero(
+      planWithBilling({
+        mode: "disabled",
+        estimatedUsdMicros: 0,
+        blocked: false,
+        reasons: [],
+        extension: { quota: { walletStatus: "active" } },
+      }),
+    ),
+  ).toBe(false);
+  expect(
+    initialInstallBillingProvesZero(
+      planWithBilling({
+        mode: "disabled",
+        estimatedUsdMicros: 0,
+        blocked: false,
+        reasons: [],
+        extension: null,
+      }),
+    ),
+  ).toBe(false);
+
+  // Showback mode rated zero remains eligible when unblocked.
+  expect(
+    initialInstallBillingProvesZero(
+      planWithBilling({
+        mode: "showback",
+        ratingStatus: "rated",
+        estimatedUsdMicros: 0,
+        blocked: false,
+        reasons: [],
+      }),
+    ),
+  ).toBe(true);
+});

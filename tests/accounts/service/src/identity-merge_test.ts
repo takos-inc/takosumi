@@ -139,15 +139,22 @@ CREATE TABLE accounts_v1.oauth_access_tokens(token_hash text PRIMARY KEY,client_
 CREATE TABLE accounts_v1.oauth_refresh_tokens(LIKE accounts_v1.oauth_access_tokens INCLUDING ALL);
 CREATE TABLE accounts_v1.protected_references(id text PRIMARY KEY,subject text REFERENCES accounts_v1.accounts(subject),workspace_id text,org_id text,micro_usd bigint);`;
 
-async function nativeMergeRuntime(directory: string) {
+async function nativeMergeRuntime(directory: string, handle: ActiveNativeHandle) {
   const { Miniflare } = await import("miniflare");
-  return new Miniflare({
+  if (handle.aborted) throw new Error("Accounts merge fixture aborted");
+  const runtime = new Miniflare({
     d1Persist: join(directory, "d1"),
     cf: false,
     modules: [workerdD1Module("merge-critical-native.mjs", ["ACCOUNTS"])],
     compatibilityDate: "2026-07-01",
     d1Databases: { ACCOUNTS: "merge-critical-native" },
   });
+  handle.runtime = runtime;
+  if (handle.aborted) {
+    await disposeTrackedRuntime(handle);
+    throw new Error("Accounts merge fixture aborted");
+  }
+  return runtime;
 }
 
 const mergeSchema = closedD1Template("accounts-merge", async (directory) => {
@@ -155,8 +162,8 @@ const mergeSchema = closedD1Template("accounts-merge", async (directory) => {
   activeNativeHandles.add(handle);
   try {
     try {
-      handle.runtime = await nativeMergeRuntime(directory);
-      const db = workerdD1Database(handle.runtime, "ACCOUNTS");
+      const runtime = await nativeMergeRuntime(directory, handle);
+      const db = workerdD1Database(runtime, "ACCOUNTS");
       const catalog = await loadD1AccountsMigrationCatalog();
       for (const migration of catalog.migrations)
         await applyD1AccountsMigrationBatch(
@@ -205,8 +212,8 @@ async function fixture(kind: "memory" | "d1" | "postgres" | "native-d1") {
       activeNativeHandles.add(handle);
       handle.copy = await mergeSchema.open();
       if (handle.aborted) throw new Error("Accounts merge fixture aborted");
-      handle.runtime = await nativeMergeRuntime(handle.copy.directory);
-      const db = workerdD1Database(handle.runtime, "ACCOUNTS");
+      const runtime = await nativeMergeRuntime(handle.copy.directory, handle);
+      const db = workerdD1Database(runtime, "ACCOUNTS");
       store = new D1AccountsStore(db as unknown as D1Database, {
         schemaMode: "predeployed",
       });

@@ -520,9 +520,12 @@ function PlanReview(props: {
         // An incomplete or still materializing launcher must remain retryable.
         const managementOnly = app.primaryAction === "view_resources" && app.screens.length === 0 &&
           !app.incomplete?.includes("screens") && !app.incomplete?.includes("screen_problems");
+        const backgroundInstall = props.attempt.response()?.backgroundInstall;
         const completedRunId = app.latestRun?.type === "apply" && app.latestRun.status === "succeeded"
           ? app.latestRun.id
-          : props.attempt.response()?.backgroundInstall?.applyRunId;
+          : backgroundInstall?.stage === "complete"
+            ? backgroundInstall.applyRunId
+            : undefined;
         props.onDone(props.action.capsuleId, managementOnly, completedRunId);
       }
     }

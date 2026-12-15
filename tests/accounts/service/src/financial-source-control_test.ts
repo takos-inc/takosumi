@@ -332,7 +332,7 @@ async function fixture(backend: Backend, label: string, size: {members?: number;
         AccountsFinancialSource.createAccountsFinancialControlSource({service: f.owner.financialSource, receivers: configured,
           genesisCoverage, now: () => time}),
     };
-  } catch (error) { await close(); throw error; }
+  } catch (error) { return rethrowAfterCleanup(error, close); }
 }
 
 test("memory: ordinary Core genesis is not Financial peer coverage without the explicit G port", async () => {

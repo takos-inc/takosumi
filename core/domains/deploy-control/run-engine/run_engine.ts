@@ -13545,15 +13545,22 @@ function isEligibleAutomaticPlan(plan: PlanRun): boolean {
     Array.isArray(plan.planResourceChanges);
 }
 
-function initialInstallBillingProvesZero(plan: PlanRun): boolean {
+export function initialInstallBillingProvesZero(plan: PlanRun): boolean {
   for (let index = plan.auditEvents.length - 1; index >= 0; index -= 1) {
     const event = plan.auditEvents[index];
     if (event?.type !== "plan.policy_evaluated") continue;
     const billing = event.data?.billing;
     if (!isRecord(billing) || billing.blocked !== false) return false;
     if (billing.mode === "disabled") {
+      const extra = billing.extension;
+      const emptyExtension = extra === undefined ||
+        (isRecord(extra) && Object.keys(extra).length === 0);
+      // Plain OSS disabled billing omits both ratingStatus and extension.
+      // A mandatory-enforcement host under disabled mode attaches ratingStatus
+      // or opaque commercial extension evidence that requires human review.
       return billing.estimatedUsdMicros === 0 &&
-        (billing.ratingStatus === undefined || billing.ratingStatus === "rated");
+        billing.ratingStatus === undefined &&
+        emptyExtension;
     }
     return billing.mode === "showback" && billing.ratingStatus === "rated" &&
       billing.estimatedUsdMicros === 0;

@@ -842,7 +842,11 @@ export default function AppInstallPage(props: {
     const workspaceId = current.installPlan.workspaceId || undefined;
     clearCapsuleListCache(workspaceId);
     attempt.finish();
-    const completedRunId = runId ?? current.backgroundInstall?.applyRunId;
+    const completedRunId = runId ?? (
+      current.backgroundInstall?.stage === "complete"
+        ? current.backgroundInstall.applyRunId
+        : undefined
+    );
     const target: InstallCompletionTarget = {
       attemptId: id,
       capsuleId,
