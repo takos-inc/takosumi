@@ -207,4 +207,45 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     );
     expect(componentsCss).toMatch(/\.tg-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap;/u);
   });
+
+  test("Wave 4 shared CSS: page title wrap, toast body gap, notification title clipping & touch target, home search wrap, and narrow connection badges", () => {
+    const waveCCss = read("styles/wave-c.css");
+    const appViewsCss = read("styles/app-views.css");
+    const accountViewsCss = read("styles/account-views.css");
+
+    // PageHeader titles/subtitles wrap unbroken IDs instead of overflowing horizontally.
+    expect(componentsCss).toMatch(/\.tg-page-title\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(componentsCss).toMatch(/\.tg-page-subtitle\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+
+    // Toast body separates text and inline action buttons with flex-wrap + gap.
+    expect(componentsCss).toMatch(
+      /\.tg-toast-body\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;[^}]*align-items:\s*center;[^}]*gap:\s*var\(--tg-s-2\)\s+var\(--tg-s-3\);/u,
+    );
+
+    // Notification titles wrap unbroken text inside the card and reach 44px on coarse pointers.
+    expect(waveCCss).toMatch(
+      /\.wc-notif-title\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*overflow-wrap:\s*anywhere;/u,
+    );
+    expect(waveCCss).toMatch(
+      /\.wc-notif-title a\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*overflow-wrap:\s*anywhere;/u,
+    );
+    expect(waveCCss).toMatch(
+      /@media \(pointer: coarse\)\s*\{\s*\.wc-notif-title a\s*\{\s*display:\s*inline-flex;\s*align-items:\s*center;\s*min-height:\s*44px;/u,
+    );
+
+    // Home tools wrap transfer notice without crushing search on 320px/200% zoom,
+    // and reserve trailing clear-button padding only when the clear button renders.
+    expect(appViewsCss).toMatch(/\.av-home-tools\s*\{[^}]*flex-wrap:\s*wrap;/u);
+    expect(appViewsCss).toMatch(/\.av-home-search\s*\{[^}]*flex:\s*1 1 min\(11rem,\s*100%\);/u);
+    expect(appViewsCss).toMatch(/\.av-home-search:has\(button\)\s+input\s*\{\s*padding-inline-end:\s*var\(--tg-s-7\);/u);
+
+    // Narrow connection rows drop summary badges onto their own flex-wrap row
+    // so short expiry/status pills avoid mid-word breaks while staying within card width.
+    expect(accountViewsCss).toMatch(
+      /@media \(max-width:\s*420px\)\s*\{[^@]*\.conn-details > summary\.tg-settings-row\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+16px;/u,
+    );
+    expect(accountViewsCss).toMatch(
+      /@media \(max-width:\s*420px\)\s*\{[^@]*\.conn-details > summary \.conn-summary-badges\s*\{[^}]*grid-column:\s*1;[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;/u,
+    );
+  });
 });

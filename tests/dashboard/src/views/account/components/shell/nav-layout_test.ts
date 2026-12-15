@@ -50,7 +50,7 @@ describe("dashboard shell navigation layout", () => {
     expect(appShellSource).toContain(
       'if (segments[0] === "new") return installPageIdentity(location.pathname, location.search);',
     );
-    expect(appShellSource).toContain('from "../../../new/install-attempt-url.ts"');
+    expect(appShellSource).not.toContain("install-attempt-url");
     expect(appShellSource).not.toContain('from "../../../new/install-route.ts"');
     expect(appShellSource).toContain("return location.pathname;");
     expect(sidebarSource).toMatch(
@@ -60,25 +60,49 @@ describe("dashboard shell navigation layout", () => {
       'aria-current={isNavActive(loc.pathname, tab) ? "page" : undefined}',
     );
 
+    // AppShell implements installPageIdentity locally without importing /new
+    // modules, and must strip the exact same parameters as install-attempt-url.
+    expect(appShellSource).toContain(`"${CHOOSE_STORE_CONFIGURATION_PARAM}"`);
+    expect(withInstallAttempt("?installPlan=gip_0123456789abcdef", undefined)).toBe("");
+    expect(appShellSource).toContain('"installPlan"');
+
+    const fnStart = appShellSource.indexOf("const INSTALL_ATTEMPT_PARAM =");
+    const fnEnd = appShellSource.indexOf("export default function AppShell");
+    const appShellIdentity = new Function(
+      `${new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(appShellSource.slice(fnStart, fnEnd))}\nreturn installPageIdentity;`,
+    )() as (pathname: string, search: string) => string;
+
     // Distinct /new screens (Store, listing detail, Git entry) get distinct
     // focus identities, while in-place attempt and configuration queries keep
     // the same identity so focus stays in place.
-    const identity = (pathname: string, search: string) => {
+    const referenceIdentity = (pathname: string, search: string) => {
       const params = new URLSearchParams(search);
       params.delete(CHOOSE_STORE_CONFIGURATION_PARAM);
       return `${pathname}${withInstallAttempt(params.toString(), undefined)}`;
     };
-    const store = identity("/new", "");
-    const listing = identity("/new", "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1");
-    const listingWithAttempt = identity(
+    const cases = [
+      ["/new", ""],
+      ["/new", "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1"],
+      ["/new", "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1&installPlan=gip_0123456789abcdef"],
+      ["/new", "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1&chooseConfiguration=1"],
+      ["/new", "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1&installPlan=gip_0123456789abcdef&chooseConfiguration=1"],
+      ["/new", "?installPlan=gip_0123456789abcdef"],
+      ["/new", "?entry=git"],
+    ] as const;
+    for (const [pathname, search] of cases) {
+      expect(appShellIdentity(pathname, search)).toBe(referenceIdentity(pathname, search));
+    }
+    const store = appShellIdentity("/new", "");
+    const listing = appShellIdentity("/new", "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1");
+    const listingWithAttempt = appShellIdentity(
       "/new",
       "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1&installPlan=gip_0123456789abcdef",
     );
-    const listingWithConfig = identity(
+    const listingWithConfig = appShellIdentity(
       "/new",
       "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1&chooseConfiguration=1",
     );
-    const gitEntry = identity("/new", "?entry=git");
+    const gitEntry = appShellIdentity("/new", "?entry=git");
     expect(store).not.toBe(listing);
     expect(store).not.toBe(gitEntry);
     expect(listing).not.toBe(gitEntry);

@@ -446,11 +446,13 @@
   .av-home-browse { padding-inline: var(--tg-s-3); }
 }
 /* A late transfer notice must not move the grid or replace the add
-   action under the pointer. Share the existing search row at every width. */
+   action under the pointer. Share the existing search row when both fit,
+   wrapping cleanly on very narrow or zoomed viewports so search stays usable. */
 .av-home-tools {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--tg-s-3);
+  gap: var(--tg-s-2) var(--tg-s-3);
 }
 /* Reuse the gap below Search without moving a launcher under a fingertip. */
 .av-home-check {
@@ -469,6 +471,7 @@
 }
 .av-home-transfer {
   flex: none;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -484,7 +487,7 @@
   position: relative;
   display: flex;
   align-items: center;
-  flex: 1;
+  flex: 1 1 min(11rem, 100%);
   min-width: 0;
   max-width: 28rem;
   color: var(--tg-fg-muted);
@@ -497,7 +500,10 @@
 .av-home-search input {
   min-width: 0;
   min-height: 44px;
-  padding-inline: var(--tg-s-7);
+  padding-inline: calc(var(--tg-s-3) + 18px + var(--tg-s-2)) var(--tg-s-3);
+}
+.av-home-search:has(button) input {
+  padding-inline-end: var(--tg-s-7);
 }
 .av-home-search input::-webkit-search-cancel-button { display: none; }
 .av-home-search button {

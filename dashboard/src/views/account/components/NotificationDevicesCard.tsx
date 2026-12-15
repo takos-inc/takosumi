@@ -5,7 +5,7 @@
  * owner knows to open the app again or remove it.
  */
 import "../../../styles/wave-c.css";
-import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import type { TakosumiAccountsNotificationPusher } from "@takosjp/takosumi-accounts-contract";
 import {
   Badge,
@@ -17,6 +17,8 @@ import RelativeTime from "./RelativeTime.tsx";
 import { fetchFailedMessage, friendlyError } from "../../../lib/error-copy.ts";
 import { latestOrUndefined } from "../../../lib/resource-read.ts";
 import { formatDate, type MessageKey, t } from "../../../i18n/index.ts";
+import { ApiError } from "../lib/http.ts";
+import { currentSessionCheck } from "../lib/session.ts";
 import {
   deleteNotificationPusher,
   listNotificationPushers,
@@ -24,33 +26,48 @@ import {
 } from "../lib/notification-pushers.ts";
 
 export default function NotificationDevicesCard() {
-  const [list, { refetch }] = createResource(listNotificationPushers);
+  const requests = new AbortController();
+  onCleanup(() => requests.abort());
+  const [list, { refetch }] = createResource(async () => {
+    const sessionIsCurrent = currentSessionCheck();
+    const result = await listNotificationPushers({ signal: requests.signal });
+    if (requests.signal.aborted || !sessionIsCurrent()) {
+      throw new ApiError(0, "session_changed", "Session changed while loading notification devices.");
+    }
+    return result;
+  });
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const [confirming, setConfirming] = createSignal<string>();
   let listSectionRef: HTMLElement | undefined;
 
   const remove = async (pusherId: string) => {
-    if (busy()) return;
+    if (busy() || requests.signal.aborted) return;
+    const sessionIsCurrent = currentSessionCheck();
     const removedIndex = rows().findIndex((row) => row.id === pusherId);
     setBusy(true);
     setError(undefined);
     try {
-      await deleteNotificationPusher(pusherId);
+      await deleteNotificationPusher(pusherId, { signal: requests.signal });
+      if (requests.signal.aborted || !sessionIsCurrent()) return;
       setConfirming(undefined);
       await refetch();
+      if (requests.signal.aborted || !sessionIsCurrent()) return;
       requestAnimationFrame(() => {
-        const triggers = listSectionRef?.querySelectorAll<HTMLElement>(
+        if (requests.signal.aborted || !sessionIsCurrent() || !listSectionRef?.isConnected) return;
+        const triggers = listSectionRef.querySelectorAll<HTMLElement>(
           ".acct-row-actions button",
         );
         const nextTrigger =
-          triggers && triggers.length > 0
+          triggers.length > 0
             ? triggers[Math.min(Math.max(removedIndex, 0), triggers.length - 1)]
             : undefined;
         (nextTrigger ?? document.getElementById("main"))?.focus();
       });
     } catch (cause) {
-      setError(friendlyError(cause, t).message);
+      if (!requests.signal.aborted && sessionIsCurrent()) {
+        setError(friendlyError(cause, t).message);
+      }
     } finally {
       setBusy(false);
     }

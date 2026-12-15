@@ -9,10 +9,6 @@ import RouteErrorBoundary from "../../../../components/RouteErrorBoundary.tsx";
 import { Spinner } from "../../../../components/ui/index.ts";
 import { t, type MessageKey } from "../../../../i18n/index.ts";
 import { GIT_INSTALL_ENTRY } from "../../../../lib/install-link.ts";
-import {
-  CHOOSE_STORE_CONFIGURATION_PARAM,
-  withInstallAttempt,
-} from "../../../new/install-attempt-url.ts";
 // Dashboard design system (tokens → base → components → shell → views). Imported once
 // here so every screen wrapped in <AppShell> gets the styles even when the
 // dashboard is consumed via the in-process takos-web alias.
@@ -37,15 +33,20 @@ const loadingPageTitles = new Map<string, MessageKey>([
   ["notifications", "nav.notifications"],
 ]);
 
+const INSTALL_ATTEMPT_PARAM = "installPlan";
+const CHOOSE_STORE_CONFIGURATION_PARAM = "chooseConfiguration";
+
 /**
- * Mirrors `installPageIdentity` in `views/new/install-route.ts` using only the
- * dependency-free URL helpers from `install-attempt-url.ts` so `ShellLayout`
- * does not pull install-route state or API modules into startup chunks.
+ * Mirrors `installPageIdentity` in `views/new/install-route.ts` locally
+ * without importing `/new` URL helpers so `ShellLayout` keeps install-attempt
+ * chunks out of startup loads.
  */
 function installPageIdentity(pathname: string, search: string): string {
   const params = new URLSearchParams(search);
   params.delete(CHOOSE_STORE_CONFIGURATION_PARAM);
-  return `${pathname}${withInstallAttempt(params.toString(), undefined)}`;
+  params.delete(INSTALL_ATTEMPT_PARAM);
+  const query = params.toString();
+  return query ? `${pathname}?${query}` : pathname;
 }
 
 /**

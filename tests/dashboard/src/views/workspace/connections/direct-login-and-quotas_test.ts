@@ -129,7 +129,8 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     expect(form).toContain("ref={setProviderSelectEl}");
     expect(form).toContain("ref={setMethodSelectEl}");
     expect(form).toContain("el.value = current;");
-    expect(uiForm).toContain("ref={local.ref}");
+    expect(uiForm).toContain("ref={assignRef}");
+    expect(uiForm).toContain("local.ref(el)");
   });
 
   test("BillingTab renders free-tier Run quota usage readout only when limits exist", () => {

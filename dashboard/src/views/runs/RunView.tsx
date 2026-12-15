@@ -387,7 +387,8 @@ function DiagnosticRow(props: { diagnostic: RunDiagnostic }) {
   const message = () =>
     accessIssue()
       ? accessIssueDiagnostic(accessIssue()!).short
-      : (diagnosticDisplayText(props.diagnostic.message) ?? "diagnostic");
+      : (diagnosticDisplayText(props.diagnostic.message) ??
+        t("run.diagnostics.logs"));
   const detail = () =>
     accessIssue()
       ? accessIssueDiagnostic(accessIssue()!).detail

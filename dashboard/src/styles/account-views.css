@@ -836,6 +836,7 @@
     white-space: normal;
     min-width: 0;
     overflow-wrap: anywhere;
+    max-width: 100%;
   }
 }
 @media (max-width: 640px) {
@@ -893,6 +894,7 @@
     white-space: normal;
     min-width: 0;
     overflow-wrap: anywhere;
+    max-width: 100%;
   }
   .conn-summary-badges .conn-usage-inline-pill { order: 1; }
   .conn-summary-badges .tg-badge:not(.tg-badge-muted) { padding-inline: 0; }
@@ -905,7 +907,11 @@
     .conn-details > summary.tg-settings-row { grid-template-columns: minmax(0, 1fr) 16px; }
     .conn-details > summary .conn-summary-badges {
       grid-column: 1;
-      justify-items: start;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      align-items: center;
+      gap: var(--tg-s-1) var(--tg-s-3);
       text-align: start;
     }
     .conn-details > summary .conn-chevron { grid-column: 2; grid-row: 1 / span 2; }
@@ -919,5 +925,23 @@
   .acct-role {
     grid-template-columns: 1fr;
     gap: 0;
+  }
+}
+@media (max-width: 420px) {
+  .conn-details > summary.tg-settings-row {
+    grid-template-columns: minmax(0, 1fr) 16px;
+  }
+  .conn-details > summary .conn-summary-badges {
+    grid-column: 1;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    align-items: center;
+    gap: var(--tg-s-1) var(--tg-s-3);
+    text-align: start;
+  }
+  .conn-details > summary .conn-chevron {
+    grid-column: 2;
+    grid-row: 1 / span 2;
   }
 }

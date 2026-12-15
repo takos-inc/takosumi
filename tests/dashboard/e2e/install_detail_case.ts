@@ -919,7 +919,14 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         if (completion === "fallback GET") {
           await expect(page.getByTestId("install-live-status").getByRole("alert")).toBeVisible();
           expect(streamRequests).toEqual([]);
-          await advanceInstallRunPoll(page, runPath);
+          await page.clock.fastForward(3_000);
+          expect(reads).toBe(1);
+          expect(streamRequests).toEqual([]);
+          await Promise.all([
+            page.waitForRequest((request) =>
+              request.method() === "GET" && new URL(request.url()).pathname === runPath),
+            page.getByTestId("install-live-status").getByRole("button", { name: "Retry", exact: true }).click(),
+          ]);
           await expect.poll(() => streamRequests, { timeout: 5_000 }).toEqual(["GET"]);
           complete = true;
           await advanceInstallRunPoll(page, runPath);
@@ -1123,7 +1130,11 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
           }
 
           phase = "recovery";
-          await advanceInstallRunPoll(page, runPath);
+          const deniedReads = reads;
+          await page.clock.fastForward(3_000);
+          if (denied === 404) await returnToTab();
+          expect(reads).toBe(deniedReads);
+          await page.getByTestId("install-live-status").getByRole("button", { name: "Retry", exact: true }).click();
           await recoveryStarted.promise;
           await expect(planDetails).toHaveCount(0);
           await expect(action).toHaveCount(0);

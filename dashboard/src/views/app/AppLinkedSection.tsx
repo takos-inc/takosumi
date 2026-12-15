@@ -1,4 +1,5 @@
-import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createRenderEffect, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import type { CapsuleAppLink, CapsuleAppView } from "takosumi-contract";
 import AppFace from "../../components/AppFace.tsx";
 import { Button, Select, Spinner } from "../../components/ui/index.ts";
@@ -35,7 +36,12 @@ export default function AppLinkedSection(props: {
   const { confirm } = useConfirmDialog();
   const owner = new AbortController();
   let pane = new AbortController();
-  onCleanup(() => { pane.abort(); owner.abort(); });
+  let candidateAbort: AbortController | undefined;
+  const abortCandidates = () => {
+    candidateAbort?.abort();
+    candidateAbort = undefined;
+  };
+  onCleanup(() => { abortCandidates(); pane.abort(); owner.abort(); });
   const requestScopes = () => {
     const sessionIsCurrent = currentSessionCheck();
     const signal = pane.signal;
@@ -44,19 +50,28 @@ export default function AppLinkedSection(props: {
   };
   const [editing, setEditing] = createSignal<string>();
   const [candidates, setCandidates] = createSignal<readonly InterfaceLinkCandidate[]>([]);
+  const [candidateError, setCandidateError] = createSignal<string>();
   const [generation, setGeneration] = createSignal(0);
   const [choice, setChoice] = createSignal("");
   const [loading, setLoading] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string>();
+  const cancelChoosing = () => {
+    abortCandidates();
+    setEditing(undefined);
+    setLoading(false);
+    setCandidateError(undefined);
+  };
   createEffect(on(() => props.active, (active) => {
     if (active) {
       pane = new AbortController();
       return;
     }
+    abortCandidates();
     pane.abort();
     setEditing(undefined);
     setLoading(false);
+    setCandidateError(undefined);
     setError(undefined);
   }, { defer: true }));
   const rowKey = (row: CapsuleAppLink) => `${row.consumerCapsuleId}:${row.requirementKey}`;
@@ -64,25 +79,36 @@ export default function AppLinkedSection(props: {
   const accessibleName = (row: CapsuleAppLink, incoming: boolean, index: number) =>
     `${row.otherApp ? name(row) : t("app.links.title")} · ${t(incoming ? "app.links.usedBy" : "app.links.uses")} ${index + 1}`;
   const startChoosing = async (row: CapsuleAppLink) => {
-    if (busy() || loading()) return;
-    const { visible, signal } = requestScopes();
+    if (busy()) return;
+    abortCandidates();
+    const { visible } = requestScopes();
     if (!visible.isCurrent()) return;
+    const attempt = new AbortController();
+    candidateAbort = attempt;
+    const attemptCurrent = () => !attempt.signal.aborted && visible.isCurrent();
+    const consumerCapsuleId = row.consumerCapsuleId;
+    const requirementKey = row.requirementKey;
+    const providerInterfaceId = row.providerInterfaceId;
     setEditing(rowKey(row));
     setCandidates([]);
+    setCandidateError(undefined);
     setChoice("");
     setError(undefined);
     setLoading(true);
     try {
-      const result = await getInterfaceLinkCandidates(row.consumerCapsuleId, row.requirementKey, visible);
-      if (!visible.isCurrent()) return;
+      const result = await getInterfaceLinkCandidates(consumerCapsuleId, requirementKey, { isCurrent: attemptCurrent });
+      if (!attemptCurrent()) return;
       setCandidates(result.candidates);
       setGeneration(result.generation);
-      setChoice(result.candidates.some((candidate) => candidate.interfaceId === row.providerInterfaceId)
-        ? row.providerInterfaceId! : result.candidates.length === 1 ? result.candidates[0]!.interfaceId : "");
+      setChoice(result.candidates.some((candidate) => candidate.interfaceId === providerInterfaceId)
+        ? providerInterfaceId! : result.candidates.length === 1 ? result.candidates[0]!.interfaceId : "");
     } catch (cause) {
-      if (visible.isCurrent()) setError(friendlyError(cause, t).message);
+      if (attemptCurrent()) setCandidateError(friendlyError(cause, t).message);
     } finally {
-      if (!signal.aborted) setLoading(false);
+      if (candidateAbort === attempt) {
+        candidateAbort = undefined;
+        if (!owner.signal.aborted) setLoading(false);
+      }
     }
   };
   const changeLink = async (
@@ -103,7 +129,7 @@ export default function AppLinkedSection(props: {
       } catch (cause) {
         if (visible.isCurrent()) setError(friendlyError(cause, t).message);
       }
-      if (visible.isCurrent()) setEditing(undefined);
+      if (visible.isCurrent()) cancelChoosing();
       // A sent change can affect the same app after the links pane closes.
       if (dispatched && app.isCurrent()) {
         try {
@@ -153,64 +179,94 @@ export default function AppLinkedSection(props: {
     !incoming && row.state === "pending_approval" && row.otherApp
       ? t("app.links.waitingFor", { name: name(row) })
       : t(STATE_LABELS[row.state]);
-  const rows = (values: readonly CapsuleAppLink[], incoming: boolean) => (
-    <ul class="ap-list">
-      <For each={values}>{(row, index) => (
-        <li class="ap-list-row" data-testid={incoming ? "app-link-used-by" : "app-link-use"} data-requirement={row.requirementKey}>
-          <AppFace name={name(row)} iconUrl={row.otherApp?.iconUrl} class="ap-linked-face" />
-          <div class="ap-list-main">
-            <Show when={row.otherApp} fallback={<strong>{row.requirementKey}</strong>}>
-              {(app) => <a href={appPageHref(app().capsuleId)}>{name(row)}</a>}
-            </Show>
-            <span class="ap-detail">{row.interfaceType} · {row.interfaceVersion}</span>
-            <Show when={row.permissions.length > 0}><span class="ap-detail">{t("app.links.permissions", { permissions: interfacePermissionList(row.permissions) })}</span></Show>
-            <span data-testid="app-link-state">{stateText(row, incoming)}</span>
-            <Show when={row.state === "active" && row.health !== "ok"}>
-              <p class="wa-error">{t(HEALTH_LABELS[row.health as Exclude<typeof row.health, "ok">])}</p>
-            </Show>
-          </div>
-          <Show when={incoming && row.state === "pending_approval" && row.canApprove === true && row.linkId}>
-            <div class="ap-row-actions" data-testid="app-link-request-actions">
-              <Button type="button" variant="primary" aria-label={t("app.links.approveNamed", { name: accessibleName(row, true, index()), permissions: interfacePermissionList(row.permissions) })} disabled={busy()} onClick={() => void decide(row, "approve")}>{t("app.links.approve")}</Button>
-              <Button type="button" variant="ghost" aria-label={t("app.links.declineNamed", { name: accessibleName(row, true, index()) })} disabled={busy()} onClick={() => void decide(row, "decline")}>{t("app.links.decline")}</Button>
-            </div>
-          </Show>
-          <Show when={row.canManage && !(incoming && row.state === "pending_approval" && row.canApprove === true)}>
-            <div class="ap-row-actions">
-              <Show when={!incoming}>
-                <Button type="button" variant="secondary" aria-label={t(row.state === "active" ? "app.links.changeNamed" : "app.links.chooseNamed", { name: accessibleName(row, false, index()) })} disabled={busy() || loading()} onClick={() => void startChoosing(row)}>
-                  {t(row.state === "active" ? "app.links.change" : "app.links.choose")}
-                </Button>
+  type KeyedLink = CapsuleAppLink & { readonly key: string };
+  const toKeyed = (list: readonly CapsuleAppLink[]): KeyedLink[] =>
+    list.map((item) => ({ ...item, key: rowKey(item) }));
+  const usesLinks = () => (props.app.links ? props.app.links.uses : []);
+  const usedByLinks = () => (props.app.links ? props.app.links.usedBy : []);
+  const LinkRows = (rowProps: {
+    readonly values: () => readonly CapsuleAppLink[];
+    readonly incoming: boolean;
+  }) => {
+    // Reconcile polled link objects by stable key so an open <Select> or
+    // focused button survives background props.app refreshes.
+    const [store, setStore] = createStore<{ items: KeyedLink[] }>({
+      items: untrack(() => toKeyed(rowProps.values())),
+    });
+    createRenderEffect(() => {
+      setStore("items", reconcile(toKeyed(rowProps.values()), { key: "key" }));
+    });
+    return (
+      <ul class="ap-list">
+        <For each={store.items}>{(row, index) => (
+          <li class="ap-list-row" data-testid={rowProps.incoming ? "app-link-used-by" : "app-link-use"} data-requirement={row.requirementKey}>
+            <AppFace name={name(row)} iconUrl={row.otherApp?.iconUrl} class="ap-linked-face" />
+            <div class="ap-list-main">
+              <Show when={row.otherApp} fallback={<strong>{row.requirementKey}</strong>}>
+                {(app) => <a href={appPageHref(app().capsuleId)}>{name(row)}</a>}
               </Show>
-              <Show when={row.state === "active" || row.state === "pending_approval"}>
-                <Button type="button" variant="ghost" aria-label={t("app.links.revokeNamed", { name: accessibleName(row, incoming, index()) })} disabled={busy()} onClick={() => void revoke(row)}>{t("app.links.revoke")}</Button>
+              <span class="ap-detail">{row.interfaceType} · {row.interfaceVersion}</span>
+              <Show when={row.permissions.length > 0}><span class="ap-detail">{t("app.links.permissions", { permissions: interfacePermissionList(row.permissions) })}</span></Show>
+              <span data-testid="app-link-state">{stateText(row, rowProps.incoming)}</span>
+              <Show when={row.state === "active" && row.health !== "ok"}>
+                <p class="wa-error">{t(HEALTH_LABELS[row.health as Exclude<typeof row.health, "ok">])}</p>
               </Show>
             </div>
-          </Show>
-          <Show when={editing() === rowKey(row)}>
-            <div class="ap-linked-choice" data-testid="app-link-choice">
-              <Show when={!loading()} fallback={<Spinner size={18} />}>
-                <Show when={candidates().length > 0} fallback={<p>{t("app.links.noCandidates")}</p>}>
-                  <Select aria-label={t("app.links.selectNamed", { name: accessibleName(row, false, index()) })} value={choice()} disabled={busy()} onChange={(event) => setChoice(event.currentTarget.value)}>
-                    <option value="" disabled>{t("installStore.interfaces.choose")}</option>
-                    <For each={candidates()}>{(candidate) => <option value={candidate.interfaceId}>{candidate.providerCapsuleName} · {candidate.interfaceName}</option>}</For>
-                  </Select>
-                  <Button type="button" variant="primary" busy={busy()} disabled={!choice() || busy()} onClick={() => void save(row)}>{t("app.links.save")}</Button>
+            <Show when={rowProps.incoming && row.state === "pending_approval" && row.canApprove === true && row.linkId}>
+              <div class="ap-row-actions" data-testid="app-link-request-actions">
+                <Button type="button" variant="primary" aria-label={t("app.links.approveNamed", { name: accessibleName(row, true, index()), permissions: interfacePermissionList(row.permissions) })} disabled={busy()} onClick={() => void decide(row, "approve")}>{t("app.links.approve")}</Button>
+                <Button type="button" variant="ghost" aria-label={t("app.links.declineNamed", { name: accessibleName(row, true, index()) })} disabled={busy()} onClick={() => void decide(row, "decline")}>{t("app.links.decline")}</Button>
+              </div>
+            </Show>
+            <Show when={row.canManage && !(rowProps.incoming && row.state === "pending_approval" && row.canApprove === true)}>
+              <div class="ap-row-actions">
+                <Show when={!rowProps.incoming}>
+                  <Button type="button" variant="secondary" aria-label={t(row.state === "active" ? "app.links.changeNamed" : "app.links.chooseNamed", { name: accessibleName(row, false, index()) })} disabled={busy() || loading()} onClick={() => void startChoosing(row)}>
+                    {t(row.state === "active" ? "app.links.change" : "app.links.choose")}
+                  </Button>
                 </Show>
-              </Show>
-              <Button type="button" variant="ghost" disabled={busy()} onClick={() => setEditing(undefined)}>{t("common.cancel")}</Button>
-            </div>
-          </Show>
-        </li>
-      )}</For>
-    </ul>
-  );
+                <Show when={row.state === "active" || row.state === "pending_approval"}>
+                  <Button type="button" variant="ghost" aria-label={t("app.links.revokeNamed", { name: accessibleName(row, rowProps.incoming, index()) })} disabled={busy()} onClick={() => void revoke(row)}>{t("app.links.revoke")}</Button>
+                </Show>
+              </div>
+            </Show>
+            <Show when={editing() === rowKey(row)}>
+              <div class="ap-linked-choice" data-testid="app-link-choice">
+                <Show when={!loading()} fallback={<Spinner size={18} />}>
+                  <Show
+                    when={!candidateError()}
+                    fallback={
+                      <>
+                        <p class="wa-error" role="alert" data-testid="app-link-candidates-error">{candidateError()}</p>
+                        <Button type="button" variant="secondary" disabled={busy()} onClick={() => void startChoosing(row)}>
+                          {t("common.retry")}
+                        </Button>
+                      </>
+                    }
+                  >
+                    <Show when={candidates().length > 0} fallback={<p>{t("app.links.noCandidates")}</p>}>
+                      <Select aria-label={t("app.links.selectNamed", { name: accessibleName(row, false, index()) })} value={choice()} disabled={busy()} onChange={(event) => setChoice(event.currentTarget.value)}>
+                        <option value="" disabled>{t("installStore.interfaces.choose")}</option>
+                        <For each={candidates()}>{(candidate) => <option value={candidate.interfaceId}>{candidate.providerCapsuleName} · {candidate.interfaceName}</option>}</For>
+                      </Select>
+                      <Button type="button" variant="primary" busy={busy()} disabled={!choice() || busy()} onClick={() => void save(row)}>{t("app.links.save")}</Button>
+                    </Show>
+                  </Show>
+                </Show>
+                <Button type="button" variant="ghost" disabled={busy()} onClick={cancelChoosing}>{t("common.cancel")}</Button>
+              </div>
+            </Show>
+          </li>
+        )}</For>
+      </ul>
+    );
+  };
   return (
     <AppSection id="links" title={t("app.links.title")} testId="app-linked">
       <Show when={!props.app.incomplete?.includes("links")} fallback={<p class="wa-error" role="status">{t("app.links.unreadable")}</p>}>
-        <Show when={(props.app.links?.uses.length ?? 0) + (props.app.links?.usedBy.length ?? 0) > 0} fallback={<p class="ap-detail">{t("app.links.empty")}</p>}>
-          <Show when={props.app.links?.uses.length}><h3>{t("app.links.uses")}</h3>{rows(props.app.links.uses, false)}</Show>
-          <Show when={props.app.links?.usedBy.length}><h3>{t("app.links.usedBy")}</h3>{rows(props.app.links.usedBy, true)}</Show>
+        <Show when={usesLinks().length + usedByLinks().length > 0} fallback={<p class="ap-detail">{t("app.links.empty")}</p>}>
+          <Show when={usesLinks().length > 0}><h3>{t("app.links.uses")}</h3><LinkRows values={usesLinks} incoming={false} /></Show>
+          <Show when={usedByLinks().length > 0}><h3>{t("app.links.usedBy")}</h3><LinkRows values={usedByLinks} incoming={true} /></Show>
         </Show>
       </Show>
       <Show when={error()}>{(message) => <p class="wa-error" role="alert">{message()}</p>}</Show>

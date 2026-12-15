@@ -488,7 +488,9 @@ export default function AppSettingsSection(props: {
       if (ownsDraft()) {
         setBindingsDirty(false);
         setVariableRows((current) =>
-          current.map((row) => ({ ...row, dirty: false, deleted: false, resetToDefault: false })),
+          current
+            .filter((row) => !row.deleted)
+            .map((row) => ({ ...row, dirty: false, resetToDefault: false })),
         );
       }
       return result.configurationPlan.planRunId;
@@ -511,6 +513,103 @@ export default function AppSettingsSection(props: {
   const connectionPane = () => props.pane === "connections";
   return (
     <>
+      {/* Kept as a sibling outside <form class="ap-settings-form"> so inline
+          <ConnectionCreateForm> (which owns its own <form class="wc-form">)
+          is never nested inside the settings form. */}
+      <fieldset
+        class="ap-settings-fields"
+        hidden={!connectionPane()}
+        disabled={!connectionPane() || !currentRead()?.bindings || conflicts() || props.starting}
+        data-testid="app-connections"
+      >
+        <Show when={draftBase()?.read.bindings}>
+          <Show when={rows().length > 0} fallback={
+            <p class="ap-muted">{t("app.settings.connectionsNone")}</p>
+          }>
+            <p class="ap-muted">{t("app.settings.connectionsHint")}</p>
+            <Index each={rows()}>
+              {(row, index) => {
+                const choices = () => connectionChoices(row().provider, props.connections, props.memberConnectionChoices);
+                const selected = () => choices().find((c) => c.id === row().connectionId);
+                const bound = () => selected() || (props.member && row().connectionId);
+                const formId = `app-connect-${index}`;
+                return (
+                  <article
+                    class="iv-connection-row"
+                    data-testid="app-connection-row"
+                    data-provider-source={row().provider}
+                    data-connection-state={bound() ? "connected" : "missing"}
+                  >
+                    <div class="iv-connection-head">
+                      <strong>{rowLabels()[index]}</strong>
+                      <Badge tone={bound() ? "ok" : "warn"}>
+                        {bound() ? t("app.settings.connected") : t("app.settings.notConnected")}
+                      </Badge>
+                    </div>
+                    <Show when={props.accessKnown !== false && (!props.member || props.memberConnectionChoices !== undefined)} fallback={<p class="ap-muted">{t("app.sharing.ownerConnectionsOnly")}</p>}>
+                    <FormField label={t("app.settings.connectionLabel")}>
+                      <Select
+                        value={row().connectionId}
+                        onChange={(event) => chooseConnection(index, event.currentTarget.value)}
+                      >
+                        <option value="" selected={!selected()}>
+                          {t("app.settings.chooseConnection")}
+                        </option>
+                        <For each={choices()}>
+                          {(connection) => (
+                            <option value={connection.id} selected={connection.id === row().connectionId}>
+                              {connection.displayName || connection.id}
+                            </option>
+                          )}
+                        </For>
+                      </Select>
+                    </FormField>
+                    </Show>
+                    <Show when={props.canCreateConnection !== false}>
+                    <div class="ap-row-actions">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        icon={<PlugZap size={16} />}
+                        aria-expanded={connecting() === index}
+                        aria-controls={formId}
+                        onClick={() => setConnecting((current) => (current === index ? undefined : index))}
+                      >
+                        {connecting() === index
+                          ? t("app.settings.closeConnect")
+                          : choices().length === 0
+                            ? t("app.settings.connect")
+                            : t("app.settings.connectAnother")}
+                      </Button>
+                    </div>
+                    </Show>
+                    <Show when={connectionMessages()[index]}>
+                      {(message) => <p class="ap-muted" role="alert">{message()}</p>}
+                    </Show>
+                    <Show when={props.canCreateConnection !== false && connecting() === index}>
+                      <div class="iv-inline-connect" id={formId}>
+                        {/* The form reads the setup catalog; suspend here,
+                            not the whole page. */}
+                        <Suspense fallback={<div role="status"><Spinner size={18} decorative />{t("common.loading")}</div>}>
+                          <ConnectionCreateForm
+                            workspaceId={props.workspaceId}
+                            initialProviderSource={row().provider}
+                            restrictToInitialProvider
+                            onCreated={(connection) => adoptConnection(index, connection.id)}
+                            verifyConnection={(connectionId) => verifyConnection(index, connectionId)}
+                          />
+                        </Suspense>
+                      </div>
+                    </Show>
+                  </article>
+                );
+              }}
+            </Index>
+          </Show>
+        </Show>
+      </fieldset>
+
       <form
         class="ap-settings-form"
         onKeyDown={(event) => {
@@ -518,6 +617,7 @@ export default function AppSettingsSection(props: {
           if (event.key === "Enter" && isImeComposing(event)) event.preventDefault();
         }}
         onSubmit={(event) => {
+          if (event.target !== event.currentTarget) return;
           event.preventDefault();
           submit();
         }}
@@ -542,100 +642,6 @@ export default function AppSettingsSection(props: {
                 <p class="ap-muted">{t("app.settings.otherHint")}</p>
                 <VariableRows rows={otherRows()} editor={editor} onReset={resetVariable} />
               </Show>
-            </Show>
-          </Show>
-        </fieldset>
-
-        <fieldset
-          class="ap-settings-fields"
-          hidden={!connectionPane()}
-          disabled={!connectionPane() || !currentRead()?.bindings || conflicts() || props.starting}
-          data-testid="app-connections"
-        >
-          <Show when={draftBase()?.read.bindings}>
-            <Show when={rows().length > 0} fallback={
-              <p class="ap-muted">{t("app.settings.connectionsNone")}</p>
-            }>
-              <p class="ap-muted">{t("app.settings.connectionsHint")}</p>
-              <Index each={rows()}>
-                {(row, index) => {
-                  const choices = () => connectionChoices(row().provider, props.connections, props.memberConnectionChoices);
-                  const selected = () => choices().find((c) => c.id === row().connectionId);
-                  const bound = () => selected() || (props.member && row().connectionId);
-                  const formId = `app-connect-${index}`;
-                  return (
-                    <article
-                      class="iv-connection-row"
-                      data-testid="app-connection-row"
-                      data-provider-source={row().provider}
-                      data-connection-state={bound() ? "connected" : "missing"}
-                    >
-                      <div class="iv-connection-head">
-                        <strong>{rowLabels()[index]}</strong>
-                        <Badge tone={bound() ? "ok" : "warn"}>
-                          {bound() ? t("app.settings.connected") : t("app.settings.notConnected")}
-                        </Badge>
-                      </div>
-                      <Show when={props.accessKnown !== false && (!props.member || props.memberConnectionChoices !== undefined)} fallback={<p class="ap-muted">{t("app.sharing.ownerConnectionsOnly")}</p>}>
-                      <FormField label={t("app.settings.connectionLabel")}>
-                        <Select
-                          value={row().connectionId}
-                          onChange={(event) => chooseConnection(index, event.currentTarget.value)}
-                        >
-                          <option value="" selected={!selected()}>
-                            {t("app.settings.chooseConnection")}
-                          </option>
-                          <For each={choices()}>
-                            {(connection) => (
-                              <option value={connection.id} selected={connection.id === row().connectionId}>
-                                {connection.displayName || connection.id}
-                              </option>
-                            )}
-                          </For>
-                        </Select>
-                      </FormField>
-                      </Show>
-                      <Show when={props.canCreateConnection !== false}>
-                      <div class="ap-row-actions">
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          icon={<PlugZap size={16} />}
-                          aria-expanded={connecting() === index}
-                          aria-controls={formId}
-                          onClick={() => setConnecting((current) => (current === index ? undefined : index))}
-                        >
-                          {connecting() === index
-                            ? t("app.settings.closeConnect")
-                            : choices().length === 0
-                              ? t("app.settings.connect")
-                              : t("app.settings.connectAnother")}
-                        </Button>
-                      </div>
-                      </Show>
-                      <Show when={connectionMessages()[index]}>
-                        {(message) => <p class="ap-muted" role="alert">{message()}</p>}
-                      </Show>
-                      <Show when={props.canCreateConnection !== false && connecting() === index}>
-                        <div class="iv-inline-connect" id={formId}>
-                          {/* The form reads the setup catalog; suspend here,
-                              not the whole page. */}
-                          <Suspense fallback={<div role="status"><Spinner size={18} decorative />{t("common.loading")}</div>}>
-                            <ConnectionCreateForm
-                              workspaceId={props.workspaceId}
-                              initialProviderSource={row().provider}
-                              restrictToInitialProvider
-                              onCreated={(connection) => adoptConnection(index, connection.id)}
-                              verifyConnection={(connectionId) => verifyConnection(index, connectionId)}
-                            />
-                          </Suspense>
-                        </div>
-                      </Show>
-                    </article>
-                  );
-                }}
-              </Index>
             </Show>
           </Show>
         </fieldset>

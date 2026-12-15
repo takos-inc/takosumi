@@ -351,7 +351,8 @@ describe("installed app page", () => {
     const create = settings.slice(settings.indexOf("const create = async (isCurrent"), settings.indexOf("return result.configurationPlan.planRunId;"));
     expect(create).toContain("configurationAttempt = undefined");
     expect(create).toContain("setBindingsDirty(false)");
-    expect(create).toContain("dirty: false, deleted: false, resetToDefault: false");
+    expect(create).toContain(".filter((row) => !row.deleted)");
+    expect(create).toContain("dirty: false, resetToDefault: false");
     // An unapplied settings review re-reads the form from what the app runs.
     expect(page).toContain('if (active.section === "settings") setSettingsSeed((value) => value + 1);');
     expect(settings).toContain("[currentRead, () => props.seed]");

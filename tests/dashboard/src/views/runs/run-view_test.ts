@@ -295,4 +295,33 @@ describe("RunView", () => {
     expect(source).toContain("retry: retryCompletedRunReadiness");
     expect(source).toContain("const retryCompletedRunReadiness = () => {");
   });
+
+  test("missing diagnostic message falls back to localized copy instead of hardcoded English", () => {
+    const diagnosticRow = source.slice(
+      source.indexOf("function DiagnosticRow("),
+      source.indexOf("function AuditEventRow("),
+    );
+    expect(diagnosticRow).not.toContain('?? "diagnostic"');
+    expect(diagnosticRow).toContain(
+      "diagnosticDisplayText(props.diagnostic.message) ??",
+    );
+    expect(diagnosticRow).toContain('t("run.diagnostics.logs")');
+    expect(ja["run.diagnostics.logs"]).toBe("診断ログ");
+    expect(ja["run.diagnostics.logs"]).not.toMatch(/diagnostic/iu);
+    expect(en["run.diagnostics.logs"]).toBe("Diagnostic logs");
+  });
+
+  test("PlanResourceList suppresses its top divider when mounted as the first child of a Card", () => {
+    const waveACss = readFileSync(
+      resolve(import.meta.dir, "../../../../../dashboard/src/styles/wave-a.css"),
+      "utf8",
+    );
+    const firstChildRule = waveACss.match(
+      /\.wa-plan-resources:first-child\s*\{[^}]*\}/u,
+    )?.[0];
+    expect(firstChildRule).toBeDefined();
+    expect(firstChildRule).toContain("margin-top: 0;");
+    expect(firstChildRule).toContain("padding-top: 0;");
+    expect(firstChildRule).toContain("border-top: 0;");
+  });
 });
