@@ -37,7 +37,6 @@ import "./styles/base.css";
 import "./styles/components.css";
 import "./styles/shell.css";
 import "./styles/views.css";
-import "./styles/app-views.css";
 
 installStaleAssetReload();
 
@@ -173,6 +172,12 @@ function NewRoute() {
   const appPage = resolveLegacyAppUrl("/new", untrack(() => location.search));
   return appPage ? <Navigate href={appPage} /> : <InstallView />;
 }
+Object.assign(NewRoute, {
+  preload: () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    void InstallView.preload().catch(() => {});
+  },
+});
 
 /**
  * Legacy workspace settings routes remain graceful entrances during migration.

@@ -4,32 +4,6 @@
  * views they styled. */
 
 /* ===== billing plans ===== */
-.platform-contribution-inline {
-  display: grid;
-  gap: var(--tg-s-3);
-}
-.platform-contribution-heading {
-  display: grid;
-  gap: var(--tg-s-1);
-}
-.platform-contribution-heading h2,
-.platform-contribution-heading p {
-  margin: 0;
-}
-.platform-contribution-heading h2 {
-  font-size: var(--tg-fs-lg);
-}
-.platform-contribution-heading p {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-}
-.platform-contribution-frame {
-  display: block;
-  width: 100%;
-  min-height: 320px;
-  border: 0;
-  background: transparent;
-}
 .av-plan-list {
   list-style: none;
   margin: 0;
@@ -122,9 +96,9 @@
   display: inline-flex;
   min-width: 0;
   align-items: center;
-  gap: var(--tg-s-3);
+  gap: var(--tg-s-2);
   color: var(--tg-fg);
-  font-weight: 800;
+  font-weight: 700;
   text-decoration: none;
 }
 .legal-actions {
@@ -148,8 +122,12 @@
   color: var(--tg-fg-muted);
   font: inherit;
   font-size: var(--tg-fs-sm);
-  font-weight: 800;
+  font-weight: 600;
   text-decoration: none;
+  transition:
+    border-color var(--tg-dur) var(--tg-ease),
+    background var(--tg-dur) var(--tg-ease),
+    color var(--tg-dur) var(--tg-ease);
 }
 .legal-lang button {
   cursor: pointer;
@@ -180,13 +158,31 @@
   background: var(--tg-bg-subtle);
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
-  font-weight: 800;
+  font-weight: 600;
   text-decoration: none;
+  transition:
+    border-color var(--tg-dur) var(--tg-ease),
+    background var(--tg-dur) var(--tg-ease),
+    color var(--tg-dur) var(--tg-ease);
 }
 .legal-nav-link.active {
   border-color: color-mix(in srgb, var(--tg-accent) 48%, var(--tg-line));
   background: color-mix(in srgb, var(--tg-accent) 10%, var(--tg-bg-elev));
   color: var(--tg-fg);
+}
+@media (hover: hover) {
+  .legal-lang button:not(.active):hover,
+  .legal-nav-link:not(.active):hover,
+  .legal-sign-in:hover {
+    color: var(--tg-fg);
+  }
+  .legal-nav-link:not(.active):hover,
+  .legal-sign-in:hover {
+    border-color: var(--tg-line-strong);
+  }
+  .legal-sign-in:hover {
+    background: var(--tg-bg-subtle);
+  }
 }
 .legal-content {
   max-width: 760px;
@@ -196,12 +192,14 @@
   margin: 0;
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
-  font-weight: 800;
+  font-weight: 600;
 }
 .legal-content h1 {
   margin: var(--tg-s-2) 0 var(--tg-s-3);
-  font-size: clamp(2rem, 5vw, 3.5rem);
-  line-height: 0.96;
+  font-size: clamp(1.65rem, 4.5vw, 2.5rem);
+  line-height: 1.18;
+  line-break: strict;
+  word-break: auto-phrase;
 }
 .legal-lead {
   margin: 0 0 var(--tg-s-4);
@@ -223,7 +221,7 @@
 }
 .legal-section a {
   color: var(--tg-accent-text);
-  font-weight: 800;
+  font-weight: 600;
 }
 
 @media (max-width: 640px) {
@@ -236,9 +234,6 @@
   }
   .legal-actions {
     justify-content: flex-start;
-  }
-  .legal-content h1 {
-    font-size: 2.25rem;
   }
 }
 
@@ -375,26 +370,34 @@
   letter-spacing: -0.025em;
   color: var(--tg-fg);
 }
-.install-status-notice {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--tg-s-2) var(--tg-s-3);
-  max-width: 32rem;
-  margin-block: var(--tg-s-2) var(--tg-s-4);
-}
-.install-status-notice p {
-  flex: 1 1 12rem;
-  margin: 0;
-  font-size: var(--tg-fs-sm);
-  line-height: 1.5;
-  color: var(--tg-fg-muted);
-  text-wrap: balance;
-  overflow-wrap: anywhere;
-}
-.install-status-notice .tg-btn { min-height: 44px; }
 .av-home-toast {
   margin-bottom: var(--tg-s-4);
+}
+.av-home-toast-floating {
+  position: fixed;
+  inset-block-end: calc(var(--tg-s-4) + env(safe-area-inset-bottom, 0px));
+  inset-inline-end: var(--tg-s-4);
+  z-index: var(--tg-z-toast, 400);
+  max-width: min(calc(100vw - 2 * var(--tg-s-4)), 420px);
+  pointer-events: auto;
+}
+.av-home-toast-floating .tg-toast {
+  margin-top: 0;
+  box-shadow: var(--tg-shadow-md);
+}
+@media (max-width: 767px) {
+  .av-home-toast-floating {
+    inset-block-end: calc(var(--tg-mobile-tab-h, var(--tg-mobile-tabs-height, 64px)) + var(--tg-s-3) + env(safe-area-inset-bottom, 0px));
+    inset-inline: var(--tg-s-4);
+    max-width: none;
+  }
+}
+@container dashboard-shell (width <= max(880px, 55rem)) {
+  .av-home-toast-floating {
+    inset-block-end: calc(var(--tg-mobile-tab-h, var(--tg-mobile-tabs-height, 64px)) + var(--tg-s-3) + env(safe-area-inset-bottom, 0px));
+    inset-inline: var(--tg-s-4);
+    max-width: none;
+  }
 }
 .av-home-browse {
   display: inline-flex;
@@ -664,7 +667,7 @@
   background: transparent;
   color: var(--tg-fg-muted);
   cursor: pointer;
-  opacity: 0.42;
+  opacity: 0.78;
   transition:
     opacity var(--tg-dur) var(--tg-ease),
     color var(--tg-dur) var(--tg-ease);
@@ -800,6 +803,37 @@
   background: var(--tg-bg);
   box-shadow: 0 0 0 2px var(--tg-bg);
   pointer-events: none;
+}
+
+.av-install-attention {
+  position: absolute;
+  inset-inline-end: -3px;
+  bottom: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--tg-bg);
+  border-radius: var(--tg-r-full);
+  box-shadow: 0 0 0 1px var(--tg-bg);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+.av-install-attention svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+.av-install-attention[data-stage="review"] {
+  background: var(--tg-warn);
+  color: var(--tg-bg-elev);
+}
+.av-install-attention[data-stage="failed"] {
+  background: var(--tg-danger-emphasis);
+  color: var(--tg-danger-fg);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1137,14 +1171,6 @@
   }
 }
 
-/* ===== 404 ===== */
-.notfound-panel {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: var(--tg-s-3);
-}
 .hosted-resource-card {
   display: grid;
   gap: var(--tg-s-4);
@@ -1418,6 +1444,8 @@
   .av-tile-wrap { max-width: none; gap: var(--tg-s-1); }
   .av-tile-face, .av-tile-skel { width: 3.5rem; height: 3.5rem; }
   .av-tile-icon { width: 3.5rem; height: 3.5rem; }
+  .av-tile-menu-btn { padding: 2px 0 0; }
+  .av-tile-menu-dot { width: 20px; height: 20px; }
   .av-tile { max-width: none; gap: var(--tg-s-1); padding: var(--tg-s-2) var(--tg-s-1) var(--tg-s-1); }
   .av-tile-name { font-size: 0.8125rem; }
   .av-home-grid { --home-row-height: 9.5rem; }

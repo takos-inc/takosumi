@@ -41,10 +41,16 @@ function sectionFromPath(pathname: string): AccountSection | undefined {
   return ACCOUNT_SECTIONS.find((item) => item.href === path)?.id;
 }
 
-// Fetch only the requested usage code while the session is being verified.
+// Fetch only the requested section's code on intent or direct entry.
 // The account guard still owns mounting the section and starting its reads.
-export function preloadAccountSection(pathname: string): void {
-  if (sectionFromPath(pathname) === "usage") void BillingTab.preload().catch(() => {});
+export function preloadAccountSection(sectionOrPath: AccountSection | string): void {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  const section = sectionOrPath.startsWith("/")
+    ? sectionFromPath(sectionOrPath)
+    : sectionFromParam(sectionOrPath);
+  if (section === "usage") void BillingTab.preload().catch(() => {});
+  else if (section === "cli") void TakosumiApiKeysCard.preload().catch(() => {});
+  else if (section === "devices") void NotificationDevicesCard.preload().catch(() => {});
 }
 
 // /account and /account/:section are separate route registrations; navigating
@@ -135,7 +141,14 @@ function Inner(props: { readonly session: SessionRecord }) {
                       {(item) => {
                         const Icon = ACCOUNT_LINK_ICONS[item.id as keyof typeof ACCOUNT_LINK_ICONS];
                         return (
-                          <A href={item.href} class="tg-settings-row tg-settings-link" data-account-section={item.id}>
+                          <A
+                            href={item.href}
+                            class="tg-settings-row tg-settings-link"
+                            data-account-section={item.id}
+                            onPointerEnter={() => preloadAccountSection(item.id)}
+                            onFocus={() => preloadAccountSection(item.id)}
+                            onTouchStart={() => preloadAccountSection(item.id)}
+                          >
                             <span class="tg-settings-symbol"><Icon size={17} aria-hidden="true" /></span>
                             <span class="tg-settings-label">{t(item.labelKey)}</span>
                             <ChevronRight size={16} aria-hidden="true" />

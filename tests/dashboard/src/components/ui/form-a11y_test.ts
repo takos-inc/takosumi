@@ -109,7 +109,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(shellCss).toMatch(/@media \(pointer: coarse\)\s*\{[^@]*\.auth-theme-btn\s*\{\s*width:\s*44px;\s*height:\s*44px;/u);
     expect(shellCss).toMatch(/@media \(pointer: coarse\)\s*\{[^@]*\.sign-in-retry\s*\{\s*min-height:\s*var\(--tg-control-height\);/u);
     expect(shellCss).toMatch(/\.sign-in-title\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
-    expect(signInSource.match(/class="sign-in-arrow"[\s\S]*?aria-hidden="true"/gu)?.length).toBe(2);
+    expect(signInSource.match(/class="sign-in-arrow"[\s\S]*?aria-hidden="true"/gu)?.length).toBe(3);
 
     // The OAuth callback failure is a landmark with its own tab title, and
     // no dashboard view renders the legacy `.btn btn-secondary` class.

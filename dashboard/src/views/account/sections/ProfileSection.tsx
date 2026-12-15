@@ -39,6 +39,7 @@ import {
   runQuotaDisplayRows,
   runQuotaDurationLabel,
 } from "../lib/run-quota.ts";
+import { preloadAccountSection } from "../AccountView.tsx";
 
 // A shared issuer owns sign-in settings. Keep local password and passkey
 // controls out of the shared account page and off unrelated subroutes.
@@ -285,7 +286,7 @@ export default function ProfileSection(props: {
                   : t("account.installTarget.unsupported")}
               </span>
             }>
-              <Button variant="ghost" size="sm" type="button" onClick={registerThisDevice}>
+              <Button variant="secondary" size="sm" type="button" onClick={registerThisDevice}>
                 {t("account.installTarget.register")}
               </Button>
             </Show>
@@ -384,6 +385,9 @@ export default function ProfileSection(props: {
             aria-labelledby="account-quota-heading"
             aria-describedby="account-quota-metrics"
             title={t("billing.quota.viewUsage")}
+            onPointerEnter={() => preloadAccountSection("usage")}
+            onFocus={() => preloadAccountSection("usage")}
+            onTouchStart={() => preloadAccountSection("usage")}
           >
             <div class="tg-settings-row-text">
               <h2 id="account-quota-heading" class="tg-settings-heading">{t("billing.quota.title")}</h2>

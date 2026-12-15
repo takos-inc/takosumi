@@ -163,6 +163,7 @@ export function useInstalledAppTargets(
   accountId: () => string,
 ): {
   readonly checkingRoutes: () => boolean;
+  readonly checkingRoute: (capsuleId: string) => boolean;
   readonly openRoutes: () => ReadonlyMap<string, OpenRoute>;
   readonly appUrls: () => ReadonlyMap<string, string>;
 } {
@@ -189,28 +190,92 @@ export function useInstalledAppTargets(
       const sessionIsCurrent = currentSessionCheck();
       const isCurrent = () => sessionIsCurrent() && workspaceId === currentWorkspaceId();
       const apps = await readInstalledTargets(rows, signal, isCurrent).catch(() => undefined);
-      return apps && !signal.aborted && isCurrent() ? { apps, signal } : undefined;
+      return apps && !signal.aborted && isCurrent() ? { apps, signal, sessionIsCurrent } : undefined;
     },
   );
-  const resolved = createMemo(() => {
-    const routes = new Map<string, OpenRoute>();
-    const urls = new Map<string, string>();
+  interface ResolvedTargets {
+    readonly principalId?: string;
+    readonly accountId?: string;
+    readonly workspaceId?: string;
+    readonly sessionIsCurrent?: () => boolean;
+    readonly routes: ReadonlyMap<string, OpenRoute>;
+    readonly urls: ReadonlyMap<string, string>;
+    readonly checkedIds: ReadonlySet<string>;
+  }
+  const resolved = createMemo<ResolvedTargets>((previous) => {
+    const empty: ResolvedTargets = {
+      routes: new Map<string, OpenRoute>(),
+      urls: new Map<string, string>(),
+      checkedIds: new Set<string>(),
+    };
     // Disabling a Solid resource retains its last value. Only the current
     // selection may supply launch links or handoff URLs, even after a retry.
     const selection = source();
+    if (!selection) return empty;
     const result = readyOrUndefined(accessibleApps);
-    if (!selection || result?.signal !== selection.signal) return { routes, urls };
-    for (const app of result.apps) {
-      if (NON_LAUNCHABLE_STATES.has(app.state)) continue;
-      const first = openableScreens(app.screens ?? [])[0];
-      if (!first) continue;
-      routes.set(app.capsuleId, screenOpenRoute(app.capsuleId, first));
-      urls.set(app.capsuleId, first.url);
+    if (result?.signal === selection.signal) {
+      const routes = new Map<string, OpenRoute>();
+      const urls = new Map<string, string>();
+      for (const app of result.apps) {
+        if (NON_LAUNCHABLE_STATES.has(app.state)) continue;
+        const first = openableScreens(app.screens ?? [])[0];
+        if (!first) continue;
+        routes.set(app.capsuleId, screenOpenRoute(app.capsuleId, first));
+        urls.set(app.capsuleId, first.url);
+      }
+      return {
+        principalId: selection.principalId,
+        accountId: selection.accountId,
+        workspaceId: selection.workspaceId,
+        sessionIsCurrent: result.sessionIsCurrent,
+        routes,
+        urls,
+        checkedIds: new Set(selection.rows.map((row) => row.capsuleId)),
+      };
     }
-    return { routes, urls };
+    const sameScope =
+      previous !== undefined &&
+      previous.principalId === selection.principalId &&
+      previous.accountId === selection.accountId &&
+      previous.workspaceId === selection.workspaceId &&
+      previous.sessionIsCurrent?.() === true;
+    if (accessibleApps.loading && sameScope) {
+      // Retain already-resolved same-scope routes during background additions
+      // so existing apps stay Open while only newly arrived capsuleIds check.
+      const activeIds = new Set(selection.rows.map((row) => row.capsuleId));
+      const routes = new Map<string, OpenRoute>();
+      const urls = new Map<string, string>();
+      const checkedIds = new Set<string>();
+      for (const id of activeIds) {
+        if (previous.checkedIds.has(id)) checkedIds.add(id);
+        const route = previous.routes.get(id);
+        if (route) routes.set(id, route);
+        const url = previous.urls.get(id);
+        if (url) urls.set(id, url);
+      }
+      return {
+        principalId: previous.principalId,
+        accountId: previous.accountId,
+        workspaceId: previous.workspaceId,
+        sessionIsCurrent: previous.sessionIsCurrent,
+        routes,
+        urls,
+        checkedIds,
+      };
+    }
+    return empty;
   });
   return {
     checkingRoutes: () => !!source() && accessibleApps.loading,
+    checkingRoute: (capsuleId: string) => {
+      const selection = source();
+      return Boolean(
+        selection &&
+        accessibleApps.loading &&
+        selection.rows.some((row) => row.capsuleId === capsuleId) &&
+        !resolved().checkedIds.has(capsuleId),
+      );
+    },
     openRoutes: () => resolved().routes,
     appUrls: () => resolved().urls,
   };

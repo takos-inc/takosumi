@@ -20,8 +20,11 @@ describe("Store labels", () => {
     expect(tcsCategoryLabel("starter", "ja")).toBe("スターター");
     expect(tcsCategoryLabel("developer", "ja")).toBe("開発");
     expect(tcsCategoryLabel("app", "ja")).toBe("アプリ");
+    expect(tcsCategoryLabel("communication", "ja")).toBe("コミュニケーション");
+    expect(tcsCategoryLabel("Communication", "ja")).toBe("コミュニケーション");
 
     expect(tcsCategoryLabel("building_block", "en")).toBe("Building blocks");
+    expect(tcsCategoryLabel("communication", "en")).toBe("Communication");
     expect(tcsCategoryLabel("starter", "en")).toBe("Starter");
     expect(tcsCategoryLabel("developer", "en")).toBe("Developer");
     expect(tcsCategoryLabel("app", "en")).toBe("Apps");

@@ -111,6 +111,7 @@ export function followInstallActivity(
     const [inventoryChange, notifyInventory] = createSignal<{
       readonly capsuleIds: readonly string[];
       readonly unresolved?: boolean;
+      readonly verifiedCompleted?: boolean;
     }>();
     return {
       scope, ownsScope, sessionIsCurrent, repositories: useTabBrowse(undefined)?.memory.installRepositories,
@@ -224,7 +225,39 @@ export function followInstallActivity(
             completed = plan.capsuleId;
             return;
           }
-          if (stage === "preparing" || stage === "review" || stage === "installing" || stage === "failed") {
+          if (stage === "failed") {
+            verifiedStage = "failed";
+            try {
+              const app = await getCapsuleApp(plan.capsuleId, {
+                workspaceId: plan.workspaceId, signal: controller.signal, isCurrent: isAttemptCurrent,
+              });
+              if (!isAttemptCurrent()) return;
+              if (app.capsuleId === plan.capsuleId && app.workspaceId === plan.workspaceId) {
+                if (app.applied && app.state === "installed") {
+                  remove();
+                  completed = app.capsuleId;
+                  return;
+                }
+                if (app.status === "destroyed") {
+                  remove();
+                  return;
+                }
+                if (app.state === "installing") {
+                  verifiedStage = "installing";
+                }
+              }
+            } catch (failure) {
+              if (!isAttemptCurrent()) return;
+              if (
+                failure instanceof ControlApiError &&
+                (failure.status === 403 || (failure.status === 404 && Date.now() - at >= ACCEPTANCE_CHECK_MS))
+              ) {
+                remove();
+                return;
+              }
+              // Transient read errors leave the verified failed receipt intact.
+            }
+          } else if (stage === "preparing" || stage === "review" || stage === "installing") {
             verifiedStage = stage;
           } else {
             remove();
@@ -298,7 +331,7 @@ export function followInstallActivity(
       } finally {
         if (current()) batch(() => {
           publish();
-          if (completed) active.notifyInventory({ capsuleIds: [completed] });
+          if (completed) active.notifyInventory({ capsuleIds: [completed], verifiedCompleted: true });
         });
       }
     };
@@ -392,7 +425,7 @@ export function followInstallActivity(
       const removed = ids.filter((id) => !kept.has(id) && (!done.has(id) || resolved.has(id)));
       if (removed.length) {
         const capsuleIds = removed.flatMap((id) => resolved.get(id)?.capsuleId ?? []);
-        active.notifyInventory({ capsuleIds, unresolved: capsuleIds.length !== removed.length });
+        active.notifyInventory({ capsuleIds, unresolved: capsuleIds.length !== removed.length, verifiedCompleted: false });
       }
       setStorageRevision((value) => value + 1);
     });

@@ -350,7 +350,8 @@ export default function SignInMethodsCard(props: {
             <Button
               ref={addPasskeyRef}
               type="button"
-              variant="primary"
+              variant="secondary"
+              size="sm"
               disabled={busy()}
               busy={passkeyBusy()}
               onClick={() => void addPasskey()}

@@ -1014,7 +1014,7 @@
 }
 .sign-in-btn:hover:not(:disabled) {
   border-color: var(--tg-line-strong);
-  background: var(--tg-bg-elev);
+  background: var(--tg-bg-subtle);
 }
 .sign-in-btn:disabled {
   cursor: not-allowed;

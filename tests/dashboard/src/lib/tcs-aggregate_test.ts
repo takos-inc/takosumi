@@ -545,6 +545,42 @@ describe("tcs aggregate", () => {
     expect(s.items.map((i) => i.id).sort()).toEqual(["a1", "a2", "b1"]);
   });
 
+  test("searches localized JA/EN category and badge labels with NFKC memoization", () => {
+    const items: TcsListing[] = [
+      {
+        ...L("chat"),
+        category: "communication",
+        badges: ["official"],
+        name: { ja: "チャット", en: "Chat" },
+        description: { ja: "チーム向け", en: "For teams" },
+      },
+      {
+        ...L("notes"),
+        category: "productivity",
+        badges: [],
+        name: { ja: "メモ", en: "Notes" },
+        description: { ja: "軽量メモ", en: "Light notes" },
+      },
+      {
+        ...L("foundation"),
+        category: "building_block",
+        badges: [],
+        name: { ja: "土台", en: "Base" },
+        description: { ja: "共通", en: "Shared" },
+      },
+    ];
+
+    expect(filterTcsItems(items, "コミュニケーション").map((i) => i.id)).toEqual(["chat"]);
+    expect(filterTcsItems(items, "Communication").map((i) => i.id)).toEqual(["chat"]);
+    expect(filterTcsItems(items, "公式").map((i) => i.id)).toEqual(["chat"]);
+    expect(filterTcsItems(items, "Official").map((i) => i.id)).toEqual(["chat"]);
+    expect(filterTcsItems(items, "仕事・文書").map((i) => i.id)).toEqual(["notes"]);
+    expect(filterTcsItems(items, "基盤").map((i) => i.id)).toEqual(["foundation"]);
+    expect(filterTcsItems(items, "Building blocks").map((i) => i.id)).toEqual(["foundation"]);
+    // Fullwidth NFKC query still matches cached haystack.
+    expect(filterTcsItems(items, "ＣＨＡＴ 公式").map((i) => i.id)).toEqual(["chat"]);
+  });
+
   test("sortTcsItems orders updated and created desc", () => {
     const items: AggregatedTcsListing[] = [
       {

@@ -607,6 +607,16 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     [options.principalId, options.accountId, legacyWorkspaceContext], plan.id, request,
   );
 
+  /** Whether standard Cloudflare URL auto-resolution is still in flight. */
+  const awaitingAutoPublicUrl = () => {
+    const current = response();
+    if (current?.userAction.kind !== "provide_inputs" || awaitingResubmission(current.userAction)) return false;
+    if (!current.userAction.variables.some(isCloudflarePublicUrl)) return false;
+    if (settingsChoicesLoading()) return true;
+    const context = settingsContext();
+    return Boolean(context && settingsChoices()?.context !== context);
+  };
+
   const view = createMemo<InstallView>(() => {
     const current = mutating();
     const held = response();
@@ -627,6 +637,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       editing: editing(),
       nameInvalid: nameInvalid(),
       answersKept: sheet() !== undefined,
+      resolvingPublicUrl: awaitingAutoPublicUrl(),
     });
     if (derived.stage === "discarded" && held) {
       const storageKey = restartReceiptKey(held.installPlan);
@@ -1800,16 +1811,6 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (next && canAdvance(next)) drive();
     });
   });
-
-  /** Whether standard Cloudflare URL auto-resolution is still in flight. */
-  const awaitingAutoPublicUrl = () => {
-    const current = response();
-    if (current?.userAction.kind !== "provide_inputs" || awaitingResubmission(current.userAction)) return false;
-    if (!current.userAction.variables.some(isCloudflarePublicUrl)) return false;
-    if (settingsChoicesLoading()) return true;
-    const context = settingsContext();
-    return Boolean(context && settingsChoices()?.context !== context);
-  };
 
   // Disarm the 1-tap fast path whenever the install genuinely needs user input
   // or hits a problem; the user can explicitly click "Install" again once ready.

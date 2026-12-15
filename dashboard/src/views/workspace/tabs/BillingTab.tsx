@@ -18,10 +18,12 @@ import {
   createSignal,
   createUniqueId,
   For,
+  lazy,
   Match,
   onCleanup,
   onMount,
   Show,
+  Suspense,
   Switch,
 } from "solid-js";
 import { A } from "@solidjs/router";
@@ -74,8 +76,12 @@ import {
   Toast,
 } from "../../../components/ui/index.ts";
 import { friendlyError } from "../../../lib/error-copy.ts";
-import CommercialBillingPanel from "../../../components/billing/CommercialBillingPanel.tsx";
+import { routeModule } from "../../../lib/route-module.ts";
 import RelativeTime from "../../account/components/RelativeTime.tsx";
+
+const CommercialBillingPanel = lazy(
+  routeModule(() => import("../../../components/billing/CommercialBillingPanel.tsx")),
+);
 import {
   quotaBalance,
   remainingRuns,
@@ -486,6 +492,14 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   // Start the history now. Optional live summaries can follow independently.
   onMount(() => void loadUsage("history"));
   onMount(() => void loadProviderRows());
+  onMount(() => {
+    if (
+      hasPlatformExtensionCapability("billing.commercial.v1") &&
+      (typeof navigator === "undefined" || navigator.onLine !== false)
+    ) {
+      void CommercialBillingPanel.preload().catch(() => {});
+    }
+  });
 
   const amount = (event: UsageEvent) =>
     event.ratingStatus === "rated"
@@ -728,12 +742,14 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                       hasPlatformExtensionCapability("billing.commercial.v1")
                     }
                   >
-                    <CommercialBillingPanel
-                      basePath={contribution.href}
-                      workspaceId={workspaceId}
-                      title={label()}
-                      description={description()}
-                    />
+                    <Suspense fallback={<Skeleton variant="card" count={2} />}>
+                      <CommercialBillingPanel
+                        basePath={contribution.href}
+                        workspaceId={workspaceId}
+                        title={label()}
+                        description={description()}
+                      />
+                    </Suspense>
                   </Match>
                   <Match when={contribution.presentation === "inline-frame"}>
                     <InlinePlatformContribution

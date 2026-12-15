@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { resolve } from "node:path";
 import {
   forgetInstallActivity,
   installRepository,
@@ -31,21 +32,44 @@ function memoryStorage(): Storage {
 }
 
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+const originalFetch = globalThis.fetch;
 const originalNow = Date.now;
 
 function installWindow() {
-  const target = new EventTarget() as EventTarget & { localStorage: Storage };
+  const target = new EventTarget() as EventTarget & {
+    localStorage: Storage;
+    history: { length: number; state: unknown; replaceState: (next: unknown) => void };
+    location: URL;
+  };
   target.localStorage = memoryStorage();
+  target.history = {
+    length: 1,
+    state: { _depth: 0 },
+    replaceState(next) { this.state = next; },
+  };
+  target.location = new URL("https://dashboard.test/");
   Object.defineProperty(globalThis, "window", { configurable: true, value: target });
   return target;
 }
 
+function installDocument() {
+  const doc = new EventTarget() as EventTarget & { hidden: boolean };
+  doc.hidden = false;
+  Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+  return doc;
+}
+
 afterEach(() => {
   Date.now = originalNow;
+  globalThis.fetch = originalFetch;
   if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
   else Reflect.deleteProperty(globalThis, "window");
+  if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
+  else Reflect.deleteProperty(globalThis, "document");
 });
 
+if (Bun.env.TAKOSUMI_INSTALL_ACTIVITY_CLIENT !== "1") {
 describe("install activity pointers", () => {
   test("keeps only bounded opaque ids and separates principal, account and workspace scopes", () => {
     const win = installWindow();
@@ -159,4 +183,221 @@ describe("install activity pointers", () => {
     expect(readInstallActivityIds(owner)).toEqual([]);
     void win;
   });
+
+  test("failed background receipts verify live Capsule state under Solid reactivity (Wave 6 E#4)", async () => {
+    const child = Bun.spawn(
+      [process.execPath, "test", "--conditions=browser", import.meta.path],
+      {
+        env: { ...process.env, TAKOSUMI_INSTALL_ACTIVITY_CLIENT: "1" },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 8_000,
+        killSignal: "SIGKILL",
+      },
+    );
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect({ code, stdout, stderr }).toMatchObject({ code: 0 });
+    expect(stderr).toContain("6 pass");
+    expect(stderr).toContain("0 fail");
+  }, 10_000);
 });
+} else {
+  installWindow();
+  installDocument();
+  const solid = await import(
+    resolve(import.meta.dir, "../../../../dashboard/node_modules/solid-js/dist/solid.js")
+  );
+  const { followInstallActivity } = await import(
+    "../../../../dashboard/src/lib/install-activity-reader.ts"
+  );
+  const { resetAppOwnershipCache } = await import(
+    "../../../../dashboard/src/lib/control-api.ts"
+  );
+
+  const settle = (ms = 20) => new Promise((done) => setTimeout(done, ms));
+  const ATTEMPT_ID = "gip_0000000000000042";
+  const CAPSULE_ID = "cap-retry-1";
+  const PLAN_RUN_ID = "run-plan-1";
+
+  function failedPlanResponse() {
+    return {
+      installPlan: {
+        id: ATTEMPT_ID,
+        mode: "attempt",
+        createdBy: owner.principalId,
+        workspaceId: owner.workspaceId,
+        capsuleId: CAPSULE_ID,
+        planRunId: PLAN_RUN_ID,
+        operation: "install",
+        generation: 3,
+        phase: "reviewable",
+        options: {},
+        requestDigest: "digest",
+        capsule: { name: "notes", environment: "production" },
+        source: { name: "notes", url: "https://example.test/team/notes.git", path: ".", ref: "HEAD" },
+        createdAt: "2026-01-12T00:00:00Z",
+        updatedAt: "2026-01-12T00:00:00Z",
+      },
+      userAction: { kind: "review_run", capsuleId: CAPSULE_ID, planRunId: PLAN_RUN_ID },
+      nextAction: "review_run",
+      backgroundInstall: { stage: "failed", applyRunId: "run-apply-failed-1" },
+    };
+  }
+
+  function capsuleAppResponse(overrides: Record<string, unknown>) {
+    return {
+      app: {
+        kind: "takosumi.capsule-app@v1",
+        capsuleId: CAPSULE_ID,
+        workspaceId: owner.workspaceId,
+        name: "notes",
+        status: "active",
+        applied: false,
+        state: "needs_attention",
+        primaryAction: "manage",
+        problems: [],
+        screens: [],
+        version: {},
+        progress: {},
+        uninstall: {},
+        ...overrides,
+      },
+    };
+  }
+
+  function stubReaderFetch(capsuleAppReply: () => Response) {
+    resetAppOwnershipCache();
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://dashboard.test");
+      if (url.pathname.endsWith("/apps")) {
+        return Response.json({ projection: "home", apps: [] });
+      }
+      if (url.pathname.includes(`/install-plans/${ATTEMPT_ID}`)) {
+        return Response.json(failedPlanResponse());
+      }
+      if (url.pathname.endsWith(`/capsules/${CAPSULE_ID}/app`)) {
+        return capsuleAppReply();
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+  }
+
+  afterEach(() => {
+    resetAppOwnershipCache();
+  });
+
+  test("clears superseded failed receipt and notifies inventory when retry installed the app", async () => {
+    installWindow();
+    installDocument();
+    rememberInstallActivity(owner, ATTEMPT_ID);
+    stubReaderFetch(() => Response.json(capsuleAppResponse({ applied: true, state: "installed" })));
+    await solid.createRoot(async (dispose: () => void) => {
+      const reader = followInstallActivity(() => owner, () => () => true);
+      try {
+        await settle(50);
+        expect(reader.activities()).toEqual([]);
+        expect(readInstallActivityIds(owner)).toEqual([]);
+        expect(reader.inventoryChange()).toEqual({ capsuleIds: [CAPSULE_ID], verifiedCompleted: true });
+      } finally {
+        dispose();
+      }
+    });
+  });
+
+  test("clears superseded failed receipt without inventory notification when app was destroyed", async () => {
+    installWindow();
+    installDocument();
+    rememberInstallActivity(owner, ATTEMPT_ID);
+    stubReaderFetch(() => Response.json(capsuleAppResponse({ status: "destroyed", state: "uninstalled" })));
+    await solid.createRoot(async (dispose: () => void) => {
+      const reader = followInstallActivity(() => owner, () => () => true);
+      try {
+        await settle(50);
+        expect(reader.activities()).toEqual([]);
+        expect(readInstallActivityIds(owner)).toEqual([]);
+        expect(reader.inventoryChange()).toBeUndefined();
+      } finally {
+        dispose();
+      }
+    });
+  });
+
+  test("reflects installing stage when failed receipt has an active retry run on the same Capsule", async () => {
+    installWindow();
+    installDocument();
+    rememberInstallActivity(owner, ATTEMPT_ID);
+    stubReaderFetch(() => Response.json(capsuleAppResponse({ state: "installing" })));
+    await solid.createRoot(async (dispose: () => void) => {
+      const reader = followInstallActivity(() => owner, () => () => true);
+      try {
+        await settle(50);
+        expect(reader.activities()).toHaveLength(1);
+        expect(reader.activities()[0]!.stage).toBe("installing");
+        expect(readInstallActivityIds(owner)).toEqual([ATTEMPT_ID]);
+      } finally {
+        dispose();
+      }
+    });
+  });
+
+  test("falls back safely to failed when getCapsuleApp fails transiently", async () => {
+    installWindow();
+    installDocument();
+    rememberInstallActivity(owner, ATTEMPT_ID);
+    stubReaderFetch(() => new Response("unavailable", { status: 503 }));
+    await solid.createRoot(async (dispose: () => void) => {
+      const reader = followInstallActivity(() => owner, () => () => true);
+      try {
+        await settle(50);
+        expect(reader.activities()).toHaveLength(1);
+        expect(reader.activities()[0]!.stage).toBe("failed");
+        expect(readInstallActivityIds(owner)).toEqual([ATTEMPT_ID]);
+      } finally {
+        dispose();
+      }
+    });
+  });
+
+  test("removes failed receipt without inventory notification when getCapsuleApp returns 403", async () => {
+    installWindow();
+    installDocument();
+    rememberInstallActivity(owner, ATTEMPT_ID);
+    stubReaderFetch(() => new Response("forbidden", { status: 403 }));
+    await solid.createRoot(async (dispose: () => void) => {
+      const reader = followInstallActivity(() => owner, () => () => true);
+      try {
+        await settle(50);
+        expect(reader.activities()).toEqual([]);
+        expect(readInstallActivityIds(owner)).toEqual([]);
+        expect(reader.inventoryChange()).toBeUndefined();
+      } finally {
+        dispose();
+      }
+    });
+  });
+
+  test("removes stale failed receipt without inventory notification when getCapsuleApp returns 404 after acceptance window", async () => {
+    installWindow();
+    installDocument();
+    let now = 1_000_000;
+    Date.now = () => now;
+    rememberInstallActivity(owner, ATTEMPT_ID);
+    now += 61_000;
+    stubReaderFetch(() => new Response("not found", { status: 404 }));
+    await solid.createRoot(async (dispose: () => void) => {
+      const reader = followInstallActivity(() => owner, () => () => true);
+      try {
+        await settle(50);
+        expect(reader.activities()).toEqual([]);
+        expect(readInstallActivityIds(owner)).toEqual([]);
+        expect(reader.inventoryChange()).toBeUndefined();
+      } finally {
+        dispose();
+      }
+    });
+  });
+}

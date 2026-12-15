@@ -1,3 +1,4 @@
+import "../../styles/app-views.css";
 import {
   createMemo,
   createSelector,
@@ -123,20 +124,40 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
   // A second notification may describe the first row returned, not the last.
   const inventoryUpdate = installActivity.inventoryChange;
   const [settled, setSettled] = createSignal<ReturnType<typeof inventoryUpdate>>();
+  const [installCompletedToast, setInstallCompletedToast] = createSignal<{
+    readonly capsuleId: string;
+    readonly fallbackName?: string;
+  }>();
+  const completedInstallLabels = new Map<string, string>();
+  const completedCandidates = new Map<
+    string,
+    { readonly fallbackName?: string; readonly verified: boolean }
+  >();
   const pending = new Set<string>();
   let requested: ReturnType<typeof inventoryUpdate>;
   let unresolved = false;
   createEffect(on([inventoryUpdate, () => home.loading] as const, ([update, loading], previous) => {
     if (!update) {
       pending.clear();
+      completedCandidates.clear();
       requested = undefined;
       unresolved = false;
       setSettled(undefined);
+      setInstallCompletedToast(undefined);
       return;
     }
     if (update === settled()) return;
     if (update !== previous?.[0]) {
-      for (const id of update.capsuleIds) pending.add(id);
+      const verified = update.verifiedCompleted === true;
+      for (const id of update.capsuleIds) {
+        pending.add(id);
+        const prev = completedCandidates.get(id);
+        const fallbackName = completedInstallLabels.get(id) ?? prev?.fallbackName;
+        completedCandidates.set(id, {
+          fallbackName,
+          verified: (prev?.verified ?? false) || verified,
+        });
+      }
       unresolved ||= !!update.unresolved;
     }
     if (loading) return;
@@ -148,7 +169,20 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
       requested = update;
       void refresh();
     } else {
+      if (!home.error && firstPage()) {
+        const candidates = [...completedCandidates.entries()].reverse();
+        const confirmed = candidates.find(([id]) => names().has(id));
+        const offPage = !confirmed && Boolean(cursor())
+          ? candidates.find(([, entry]) => entry.verified === true && Boolean(entry.fallbackName))
+          : undefined;
+        const picked = confirmed ?? offPage;
+        if (picked) {
+          const [capsuleId, entry] = picked;
+          setInstallCompletedToast({ capsuleId, fallbackName: entry.fallbackName });
+        }
+      }
       pending.clear();
+      completedCandidates.clear();
       setSettled(update);
     }
   }));
@@ -280,6 +314,28 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     return rows;
   }, []);
   const installTiles = createInstallTiles(trackedInstalls, installFace);
+  createEffect(() => {
+    for (const tile of installTiles()) {
+      if (tile.capsuleId && tile.label) completedInstallLabels.set(tile.capsuleId, tile.label);
+    }
+  });
+  const completedInstallBanner = createMemo(() => {
+    const done = installCompletedToast();
+    if (!done) return undefined;
+    const base = apps().find((app) => app.id === done.capsuleId);
+    const resolved = base ? { ...base, ...screens().get(base.id)?.detail } : undefined;
+    const name = names().get(done.capsuleId) ?? done.fallbackName;
+    if (!name) return undefined;
+    const surface = resolved && homeAppOpens(resolved) ? resolved.surfaces[0] : undefined;
+    const openRoute = surface ? screenOpenRoute(resolved!.id, surface) : undefined;
+    const openAnchor = openRoute ? openRouteAnchor(openRoute) : undefined;
+    return {
+      name,
+      manageHref: appPageHref(done.capsuleId),
+      openRoute,
+      openAnchor,
+    };
+  });
   const installations = createMemo(() => {
     const search = term();
     return search ? installTiles().filter((item) => item.label.toLowerCase().includes(search)) : installTiles();
@@ -332,6 +388,34 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
             <div class="av-home-toast" data-testid="home-uninstall-toast">
               <Toast tone="success" onDismiss={() => setHomeToast(undefined)}>
                 {message()}
+              </Toast>
+            </div>
+          )}
+        </Show>
+        <Show when={completedInstallBanner()}>
+          {(done) => (
+            <div class="av-home-toast-floating" data-testid="home-install-completed-toast">
+              <Toast tone="success" onDismiss={() => setInstallCompletedToast(undefined)}>
+                <span>{t("apps.installCompleted", { name: done().name })}</span>
+                <Show
+                  when={done().openAnchor}
+                  fallback={
+                    <Button variant="secondary" size="sm" href={done().manageHref}>
+                      {t("apps.manage")}
+                    </Button>
+                  }
+                >
+                  {(openAnchor) => (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      {...openAnchor()}
+                      aria-label={openRouteAria(done().openRoute!, done().name)}
+                    >
+                      {t("app.open.cta")}
+                    </Button>
+                  )}
+                </Show>
               </Toast>
             </div>
           )}

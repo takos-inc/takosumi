@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, mapArray, on, onCleanup, Show, type Accessor, type JSX } from "solid-js";
+import { AlertCircle, AlertTriangle } from "lucide-solid";
 import { getCapsuleApp, safeInstalledAppIcon } from "../../lib/control-api.ts";
 import { useOpenActivity } from "../../lib/install-activity-link.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
@@ -72,7 +73,9 @@ export default function HomeInstallTile(props: {
   const openActivity = useOpenActivity("home");
   const name = () => props.activity.label;
   const stage = () => props.activity.stage;
-  const needsReview = () => stage() === "review" || stage() === "failed";
+  const isReview = () => stage() === "review";
+  const isFailed = () => stage() === "failed";
+  const needsAttention = () => isReview() || isFailed();
   const shortStatus = () => {
     if (stage() === "checking") return locale() === "ja" ? "受付確認中" : "Checking";
     if (stage() === "refreshing") return installActivityLabel("refreshing", locale());
@@ -126,11 +129,26 @@ export default function HomeInstallTile(props: {
             monogramFrameClass="av-tile-k-default"
             monogramClass="av-tile-mono"
           />
-          <Show when={!needsReview()}><span class="av-install-indicator" aria-hidden="true" /></Show>
+          <Show
+            when={!needsAttention()}
+            fallback={
+              <span class="av-install-attention" data-stage={stage()} aria-hidden="true">
+                <Show when={isFailed()} fallback={<AlertTriangle size={12} />}>
+                  <AlertCircle size={12} />
+                </Show>
+              </span>
+            }
+          >
+            <span class="av-install-indicator" aria-hidden="true" />
+          </Show>
         </span>
         <span class="av-tile-label">
           <span class="av-tile-name">{name()}</span>
-          <span class="av-tile-state" classList={{ "av-tile-state-warn": needsReview() }} role="status">
+          <span
+            class="av-tile-state"
+            classList={{ "av-tile-state-warn": isReview(), "av-tile-state-alert": isFailed() }}
+            role="status"
+          >
             {shortStatus()}
           </span>
         </span>

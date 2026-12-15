@@ -17,6 +17,7 @@ type WorkspaceListPrimer = (
 type NotificationSubjectConsumer = (subject: string | undefined) => void;
 
 const resetListeners = new Set<() => void>();
+const connectionMutationListeners = new Set<() => void>();
 let bridgeSessionEpoch = 0;
 
 let workspaceListPrimer: WorkspaceListPrimer | undefined;
@@ -50,6 +51,21 @@ export function runControlSessionResets(): void {
   pendingPrimedWorkspaces = undefined;
   pendingNotificationSubject = undefined;
   for (const reset of [...resetListeners]) {
+    reset();
+  }
+}
+
+/** Subscribe a lazily loaded cache to connection write mutations. */
+export function registerConnectionMutationReset(fn: () => void): () => void {
+  connectionMutationListeners.add(fn);
+  return () => {
+    connectionMutationListeners.delete(fn);
+  };
+}
+
+/** Invalidate registered connection caches immediately before a connection write dispatches. */
+export function notifyConnectionMutated(): void {
+  for (const reset of [...connectionMutationListeners]) {
     reset();
   }
 }

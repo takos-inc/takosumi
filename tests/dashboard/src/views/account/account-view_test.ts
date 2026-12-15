@@ -181,4 +181,19 @@ describe("AccountView", () => {
     expect(signInMethods).toContain("<Show when={!method().hasPassword && !method().username}>");
     expect(signInMethods).toContain('aria-expanded={false}');
   });
+
+  test("Account section links intent-preload their lazy chunks without preloading usage on /account mount", () => {
+    expect(source).toContain("export function preloadAccountSection(");
+    expect(source).toContain('if (typeof navigator !== "undefined" && navigator.onLine === false) return;');
+    expect(source).toContain("BillingTab.preload()");
+    expect(source).toContain("TakosumiApiKeysCard.preload()");
+    expect(source).toContain("NotificationDevicesCard.preload()");
+    expect(source).toContain("onPointerEnter={() => preloadAccountSection(item.id)}");
+    expect(source).toContain("onFocus={() => preloadAccountSection(item.id)}");
+    expect(source).toContain("onTouchStart={() => preloadAccountSection(item.id)}");
+    expect(profile).toContain('onPointerEnter={() => preloadAccountSection("usage")}');
+    expect(profile).toContain('onFocus={() => preloadAccountSection("usage")}');
+    expect(profile).toContain('onTouchStart={() => preloadAccountSection("usage")}');
+    expect(profile).toContain('<Button variant="secondary" size="sm" type="button" onClick={registerThisDevice}>');
+  });
 });

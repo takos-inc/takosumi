@@ -13,6 +13,7 @@
  * finished policy-passed plan. Destructive plans need an explicit second
  * confirmation. Billing `blocked` gates the deploy button.
  */
+import "../../styles/app-views.css";
 import "../../styles/wave-a.css";
 import "../../styles/wave-b.css";
 import {

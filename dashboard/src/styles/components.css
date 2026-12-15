@@ -88,6 +88,18 @@
   background: var(--tg-accent-emphasis-hover);
   box-shadow: var(--tg-shadow-xs);
 }
+/* Calm neutral disabled surface so disabled primary CTAs clear WCAG AA text
+   contrast (4.69:1 light / 5.87:1 dark) instead of washed-out red; busy buttons
+   keep the active accent fill while their spinner runs. */
+.tg-btn-primary:disabled:not([aria-busy="true"]),
+.tg-btn-primary[aria-disabled="true"]:not([aria-busy="true"]) {
+  background: var(--tg-bg-hi);
+  color: var(--tg-fg-muted);
+  -webkit-text-fill-color: currentColor;
+  border-color: var(--tg-line);
+  box-shadow: none;
+  opacity: 1;
+}
 .tg-btn-secondary {
   background: var(--tg-bg-elev);
   color: var(--tg-fg);
@@ -342,7 +354,7 @@
   padding: var(--tg-s-2) var(--tg-s-3);
   min-height: var(--tg-control-height);
   background: var(--tg-bg-elev);
-  border: 1px solid var(--tg-line);
+  border: 1px solid var(--tg-line-control);
   border-radius: var(--tg-r-md);
   color: var(--tg-fg);
   font-family: var(--tg-font-body);
@@ -357,10 +369,10 @@
 .tg-textarea::placeholder {
   color: var(--tg-fg-subtle);
 }
-.tg-input:hover:not(:focus),
-.tg-select:hover:not(:focus),
-.tg-textarea:hover:not(:focus) {
-  border-color: var(--tg-line-strong);
+.tg-input:hover:not(:focus):not(.tg-input-invalid),
+.tg-select:hover:not(:focus):not(.tg-select-invalid),
+.tg-textarea:hover:not(:focus):not(.tg-textarea-invalid) {
+  border-color: var(--tg-fg-subtle);
 }
 .tg-input:focus,
 .tg-select:focus,
@@ -388,15 +400,17 @@
 }
 .tg-checkbox {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--tg-s-2);
   font-size: var(--tg-fs-sm);
   color: var(--tg-fg);
   cursor: pointer;
 }
 .tg-checkbox input {
+  flex: none;
   width: 16px;
   height: 16px;
+  margin-top: 3px;
   accent-color: var(--tg-accent);
 }
 /* ----- PageHeader ----- */
