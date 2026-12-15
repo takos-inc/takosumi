@@ -111,8 +111,14 @@ test("waiting approval exposes technical run details before approval", () => {
   expect(waitingApproval).toBeDefined();
   expect(waitingApproval).toContain("{runDetailsButton(current().id)}");
   const details = source.match(/const runDetailsButton = [\s\S]*?<\/Button>/u)?.[0];
+  expect(source).toContain(
+    "const runDetailsHref = (id: string) => {\n" +
+      "    const path = `/runs/${encodeURIComponent(id)}`;\n" +
+      "    return appendAppHandoff(path, props.handoff) ?? path;\n" +
+      "  };",
+  );
   expect(details).toContain(
-    "href={props.onOpenHeldRemovalDetails ? undefined : `/runs/${encodeURIComponent(runId)}`}",
+    "href={props.onOpenHeldRemovalDetails ? undefined : runDetailsHref(runId)}",
   );
   expect(details).toContain('t("installStore.runDetails")');
   expect(waitingApproval).toContain('t("installStore.approve")');
@@ -142,7 +148,7 @@ test("readiness read failures stay retryable without swallowing auth or cancella
   expect(readinessEffect?.indexOf("if (readinessFailure()) return;")).toBeLessThan(
     readinessEffect?.indexOf('if (state === "ready") {'),
   );
-  expect(readinessEffect).toContain("props.onDone();");
+  expect(readinessEffect).toContain("props.onDone(runLatest()?.id);");
 });
 
 test("boundedRead retries transient failures and stops at its finite budget", async () => {

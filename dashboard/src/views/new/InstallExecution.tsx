@@ -57,6 +57,7 @@ import {
 } from "./install-run-polling.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { recoverApplyRun } from "../../lib/apply-run-recovery.ts";
+import { appendAppHandoff, type AppHandoff } from "../../lib/app-handoff.ts";
 import InstallProgressCard from "./InstallProgressCard.tsx";
 
 /**
@@ -130,7 +131,9 @@ interface Props {
   readonly initialRunId?: string;
   readonly onState?: (state: "installing" | "failed" | "ready") => void;
   readonly capsuleId: string;
-  readonly onDone: () => void;
+  readonly onDone: (completedRunId?: string) => void;
+  /** Preserved onto `/runs/<id>` links during an App Handoff flow. */
+  readonly handoff?: AppHandoff;
   /** The install page's status position before its retained settings. */
   readonly statusMount?: HTMLElement;
   /** Unified collapsed details disclosure mount on the install screen. */
@@ -695,7 +698,7 @@ export default function InstallExecution(props: Props) {
     if (readinessFailure() || readinessPaused()) return;
     const state = readinessState();
     if (state === "ready") {
-      props.onDone();
+      props.onDone(runLatest()?.id);
       return;
     }
     if (state === "activation_failed") {
@@ -712,7 +715,7 @@ export default function InstallExecution(props: Props) {
       removalDoneFor !== latest.id
     ) {
       removalDoneFor = latest.id;
-      props.onDone();
+      props.onDone(latest.id);
     }
   });
 
@@ -1132,10 +1135,14 @@ export default function InstallExecution(props: Props) {
       )}
     </Show>
   );
+  const runDetailsHref = (id: string) => {
+    const path = `/runs/${encodeURIComponent(id)}`;
+    return appendAppHandoff(path, props.handoff) ?? path;
+  };
   const runDetailsButton = (runId: string) => (
     <Button
       type={props.onOpenHeldRemovalDetails ? "button" : undefined}
-      href={props.onOpenHeldRemovalDetails ? undefined : `/runs/${encodeURIComponent(runId)}`}
+      href={props.onOpenHeldRemovalDetails ? undefined : runDetailsHref(runId)}
       disabled={isRemoval() && Boolean(props.blockedReason) && !props.onOpenHeldRemovalDetails}
       onClick={props.onOpenHeldRemovalDetails}
       variant="ghost"
@@ -1425,7 +1432,7 @@ export default function InstallExecution(props: Props) {
                   <p>{t("installStore.planBlockedHint")}</p>
                   <div class="iv-action-row">
                     <Button
-                      href={`/runs/${encodeURIComponent(current().id)}`}
+                      href={runDetailsHref(current().id)}
                       variant="secondary"
                       icon={<ExternalLink size={16} />}
                     >
@@ -1472,7 +1479,7 @@ export default function InstallExecution(props: Props) {
                       {t(readinessPaused() ? "installStore.checkReadinessAgain" : "common.retry")}
                     </Button>
                     <Button
-                      href={`/runs/${encodeURIComponent(current().id)}`}
+                      href={runDetailsHref(current().id)}
                       variant="ghost"
                       icon={<ExternalLink size={16} />}
                     >
@@ -1517,7 +1524,7 @@ export default function InstallExecution(props: Props) {
                     </Button>
                   </Show>
                   <Button
-                    href={`/runs/${encodeURIComponent(current().id)}`}
+                    href={runDetailsHref(current().id)}
                     variant="secondary"
                     icon={<ExternalLink size={16} />}
                   >
@@ -1549,7 +1556,7 @@ export default function InstallExecution(props: Props) {
           >
             <summary>{t("installStore.logs")}<Show when={isInstall()}><ChevronDown size={16} aria-hidden="true" /></Show></summary>
             <Show when={isInstall() && planReady() ? runLatest() : undefined}>
-              {(current) => <Button href={`/runs/${encodeURIComponent(current().id)}`} variant="ghost" icon={<ExternalLink size={16} />}>{t("installStore.runDetails")}</Button>}
+              {(current) => <Button href={runDetailsHref(current().id)} variant="ghost" icon={<ExternalLink size={16} />}>{t("installStore.runDetails")}</Button>}
             </Show>
             <Show when={logsOpen()}>
               <Show when={logs.loading && !logLatest()}><Spinner size={16} /></Show>

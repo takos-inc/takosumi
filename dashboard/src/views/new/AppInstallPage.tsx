@@ -55,6 +55,7 @@ import {
   appHandoffProductLabel,
   createAppHandoffConnectHref,
   normalizeTakosumiAppHandoffHostUrl,
+  type AppHandoff,
 } from "../../lib/app-handoff.ts";
 import {
   fetchTcsListing,
@@ -173,6 +174,7 @@ interface InstallCompletionTarget {
   readonly attemptId: string;
   readonly capsuleId: string;
   readonly workspaceId?: string;
+  readonly runId?: string;
 }
 
 export default function AppInstallPage(props: {
@@ -809,7 +811,7 @@ export default function AppInstallPage(props: {
   };
 
   /** Offer the authorized screen of the completed app and its management page. */
-  const finish = (capsuleId: string, managementOnly = false) => {
+  const finish = (capsuleId: string, managementOnly = false, runId?: string) => {
     const id = attemptId();
     const current = attempt.response();
     const done = completed();
@@ -819,7 +821,13 @@ export default function AppInstallPage(props: {
     const workspaceId = current.installPlan.workspaceId || undefined;
     clearCapsuleListCache(workspaceId);
     attempt.finish();
-    const target = { attemptId: id, capsuleId, workspaceId };
+    const completedRunId = runId ?? current.backgroundInstall?.applyRunId;
+    const target: InstallCompletionTarget = {
+      attemptId: id,
+      capsuleId,
+      workspaceId,
+      ...(completedRunId ? { runId: completedRunId } : {}),
+    };
     if (managementOnly && !handoff()) {
       setCompleted({ ...target, screen: "empty" });
       return;
@@ -1265,6 +1273,7 @@ export default function AppInstallPage(props: {
                   fromStore={fromStore()}
                   storeModulePath={(plan()?.source.path ?? candidateSourcePath()) === "." ? listed()?.source.path : undefined}
                   provenance={gitUrl() ? sourceProvenance() : undefined}
+                  handoff={handoff()}
                   onDone={finish}
                 />
               </Suspense>
@@ -1272,6 +1281,7 @@ export default function AppInstallPage(props: {
             <Match when={true}>
               <AttemptProblem
                 attempt={attempt}
+                handoff={handoff()}
                 onReinstall={() => {
                   const current = plan();
                   navigate(
@@ -1318,7 +1328,10 @@ export default function AppInstallPage(props: {
                         </Show>
                       }
                     >
-                      <Show when={createAppHandoffConnectHref(handoff(), done().url, { capsuleId: done().capsuleId })} fallback={
+                      <Show when={createAppHandoffConnectHref(handoff(), done().url, {
+                        ...(done().runId ? { runId: done().runId } : {}),
+                        capsuleId: done().capsuleId,
+                      })} fallback={
                         <Show when={done().screen === "reading"}><Spinner size={18} /></Show>
                       }>
                         {(href) => (
@@ -1527,7 +1540,11 @@ export default function AppInstallPage(props: {
 }
 
 /** A stopped attempt: why, and the one way forward. */
-function AttemptProblem(props: { readonly attempt: InstallAttempt; readonly onReinstall: () => void }) {
+function AttemptProblem(props: {
+  readonly attempt: InstallAttempt;
+  readonly handoff?: AppHandoff;
+  readonly onReinstall: () => void;
+}) {
   const view = () => props.attempt.view();
   const diagnostic = () => props.attempt.response()?.installPlan.diagnostic;
   const code = () => view().invalidated ?? view().retryCode ?? diagnostic()?.code;
@@ -1604,11 +1621,14 @@ function AttemptProblem(props: { readonly attempt: InstallAttempt; readonly onRe
         </Show>
         {/* A failed Plan's reason and logs are on its run's page. */}
         <Show when={view().stage === "failed" ? props.attempt.response()?.installPlan.planRunId : undefined}>
-          {(runId) => (
-            <Button variant="ghost" href={`/runs/${encodeURIComponent(runId())}`} icon={<ExternalLink size={16} />}>
-              {t("installStore.runDetails")}
-            </Button>
-          )}
+          {(runId) => {
+            const path = () => `/runs/${encodeURIComponent(runId())}`;
+            return (
+              <Button variant="ghost" href={appendAppHandoff(path(), props.handoff) ?? path()} icon={<ExternalLink size={16} />}>
+                {t("installStore.runDetails")}
+              </Button>
+            );
+          }}
         </Show>
       </div>
     </section>

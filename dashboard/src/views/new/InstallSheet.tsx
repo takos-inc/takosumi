@@ -35,6 +35,7 @@ import {
   Textarea,
 } from "../../components/ui/index.ts";
 import { locale, t, type MessageKey } from "../../i18n/index.ts";
+import { appendAppHandoff, type AppHandoff } from "../../lib/app-handoff.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { appStateSentence } from "../../lib/app-page.ts";
 import { getCapsuleApp, getRun, testConnection } from "../../lib/control-api.ts";
@@ -160,11 +161,20 @@ function isActivelyWorking(attempt: InstallAttempt): boolean {
   );
 }
 
+function runDetailsHref(runId: string, handoff?: AppHandoff): string {
+  const path = `/runs/${encodeURIComponent(runId)}`;
+  return appendAppHandoff(path, handoff) ?? path;
+}
+
 /**
  * One status while preparing, or a concise action bar when
  * paused or failed. Suppressed while InstallExecution owns live progress.
  */
-function ProgressLine(props: { readonly attempt: InstallAttempt; readonly hidden?: boolean }) {
+function ProgressLine(props: {
+  readonly attempt: InstallAttempt;
+  readonly hidden?: boolean;
+  readonly handoff?: AppHandoff;
+}) {
   const view = () => props.attempt.view();
   const stoppedText = (kind: InstallProgress) => {
     const error = props.attempt.error();
@@ -215,7 +225,7 @@ function ProgressLine(props: { readonly attempt: InstallAttempt; readonly hidden
               {/* A failed Plan's reason and logs are on its run's page. */}
               <Show when={kind() === "failed" ? props.attempt.response()?.installPlan.planRunId : undefined}>
                 {(runId) => (
-                  <Button variant="ghost" size="sm" href={`/runs/${encodeURIComponent(runId())}`} icon={<ExternalLink size={16} />}>
+                  <Button variant="ghost" size="sm" href={runDetailsHref(runId(), props.handoff)} icon={<ExternalLink size={16} />}>
                     {t("installStore.runDetails")}
                   </Button>
                 )}
@@ -402,7 +412,8 @@ function PlanReview(props: {
   readonly detailsMount?: HTMLElement;
   readonly onApplyActive: (active: boolean) => void;
   readonly onProgressOwned: (owned: boolean) => void;
-  readonly onDone: (capsuleId: string, managementOnly?: boolean) => void;
+  readonly handoff?: AppHandoff;
+  readonly onDone: (capsuleId: string, managementOnly?: boolean, runId?: string) => void;
 }) {
   // Read the already-saved app and fetch the review UI in parallel. Only
   // the verified entry below may mount the execution controller.
@@ -475,7 +486,10 @@ function PlanReview(props: {
         // An incomplete or still materializing launcher must remain retryable.
         const managementOnly = app.primaryAction === "view_resources" && app.screens.length === 0 &&
           !app.incomplete?.includes("screens") && !app.incomplete?.includes("screen_problems");
-        props.onDone(props.action.capsuleId, managementOnly);
+        const completedRunId = app.latestRun?.type === "apply" && app.latestRun.status === "succeeded"
+          ? app.latestRun.id
+          : props.attempt.response()?.backgroundInstall?.applyRunId;
+        props.onDone(props.action.capsuleId, managementOnly, completedRunId);
       }
     }
   });
@@ -524,10 +538,11 @@ function PlanReview(props: {
         planRunId={props.action.planRunId}
         initialRunId={initialRunId}
         capsuleId={props.action.capsuleId}
+        handoff={props.handoff}
         blockedReason={block() ? t(APPLY_WAIT_TEXT[block()!]) : undefined}
         blockedReasonId={props.attempt.view().progress ? APPLY_REASON_ID : undefined}
         onApplyStarted={() => props.attempt.lockAnswers()}
-        onDone={() => props.onDone(props.action.capsuleId)}
+        onDone={(completedRunId) => props.onDone(props.action.capsuleId, false, completedRunId)}
         restartLabel={t("installStore.problem.restart")}
         onRestart={async () => {
           if (!(await props.attempt.restart())) {
@@ -576,7 +591,7 @@ function PlanReview(props: {
                 <p>{t("installStore.recoveryUnverifiedHint")}</p>
                 <Button type="button" variant="secondary" onClick={() => void refetch()}>{t("common.retry")}</Button>
                 <Show when={resolved()?.initialRunId}>{(id) =>
-                  <Button href={`/runs/${encodeURIComponent(id())}`} variant="ghost">{t("installStore.runDetails")}</Button>
+                  <Button href={runDetailsHref(id(), props.handoff)} variant="ghost">{t("installStore.runDetails")}</Button>
                 }</Show>
               </div>)
             }>
@@ -597,7 +612,8 @@ export function InstallScreen(props: {
   readonly fromStore: boolean;
   readonly storeModulePath?: string | undefined;
   readonly provenance?: JSX.Element;
-  readonly onDone: (capsuleId: string, managementOnly?: boolean) => void;
+  readonly handoff?: AppHandoff;
+  readonly onDone: (capsuleId: string, managementOnly?: boolean, runId?: string) => void;
 }) {
   let disposed = false;
   onCleanup(() => { disposed = true; });
@@ -1202,7 +1218,7 @@ export function InstallScreen(props: {
       </div>
       <ScreenError attempt={props.attempt} />
       <div class="iv-install-live" data-testid="install-live-status" ref={setStatusMount} />
-      <ProgressLine attempt={props.attempt} hidden={progressOwned()} />
+      <ProgressLine attempt={props.attempt} hidden={progressOwned()} handoff={props.handoff} />
 
       <div class="iv-configuration-content" id="iv-configuration-editor">
         <Show when={resubmitting()}>
@@ -1302,6 +1318,7 @@ export function InstallScreen(props: {
               detailsMount={detailsMount()}
               onApplyActive={setApplyActive}
               onProgressOwned={setProgressOwned}
+              handoff={props.handoff}
               onDone={props.onDone}
             />
           )}

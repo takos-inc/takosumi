@@ -41,6 +41,7 @@ URL-encode a value that contains `&`, `+`, `#`, `%`, or a space. For example, wr
 | `name` | App name. Without it, Takosumi proposes a lowercase name from the Git URL |
 | `source` | `git`, `ref`, and `path` packed into one value (see "Packed form" below) |
 | `product`, `return_uri` | Used as a pair to return to your own app after installation ([App Handoff](../reference/app-handoff.md)) |
+| `handoff_nonce` | Optional one-time roundtrip token (`16`–`128` characters from `A-Za-z0-9._-`) echoed back verbatim onto `return_uri`; only valid alongside both `product` and `return_uri` ([App Handoff](../reference/app-handoff.md)) |
 
 Every link needs exactly one of `git` or `source`. The rest are optional. Module variable values
 cannot travel in the link. The person enters them in **Settings** on the install screen.
@@ -140,7 +141,8 @@ Check the link with its publisher, or install the app using its Git URL.
   `?` query or `#` fragment
 - A `path` or `sourcePath` that breaks the rules above
 - A `name` longer than 96 characters or a `ref` longer than 512 characters
-- Only one of `product` and `return_uri`, or values that break the
+- Only one of `product` and `return_uri`, `handoff_nonce` without both `product` and
+  `return_uri`, or values that break the
   [App Handoff](../reference/app-handoff.md#product-key-and-return-uri-rules) rules
 
 A link with neither `git` nor `source` opens the store list instead of a filled-in add

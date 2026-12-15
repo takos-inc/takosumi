@@ -121,8 +121,14 @@ describe("attempt-driven install page", () => {
     expect(autoApplyBlock).toContain("!props.blockedReason");
     expect(autoApplyBlock).toContain("costSafeForAutoApply()");
     expect(autoApplyBlock).toContain("props.onAutoApplyDisarm?.()");
-    // A failed Plan links to its run for the reason and logs.
-    expect(sheet).toContain("href={`/runs/${encodeURIComponent(runId())}`}");
+    // A failed Plan links to its run for the reason and logs, preserving App Handoff.
+    expect(sheet).toContain("href={runDetailsHref(runId(), props.handoff)}");
+    expect(sheet).toContain(
+      "function runDetailsHref(runId: string, handoff?: AppHandoff): string {\n" +
+        "  const path = `/runs/${encodeURIComponent(runId)}`;\n" +
+        "  return appendAppHandoff(path, handoff) ?? path;\n" +
+        "}",
+    );
     expect(execution.match(/void install\(\)/gu)).toHaveLength(2);
     // Once an Apply started, the screen's answers are locked.
     expect(sheet).toContain("onApplyStarted={() => props.attempt.lockAnswers()}");
@@ -198,7 +204,7 @@ describe("attempt-driven install page", () => {
     const complete = between(review, 'if (value.existing === "complete") {', 'const block =');
     expect(complete).toContain('app.primaryAction === "view_resources" && app.screens.length === 0');
     expect(complete).toContain('!app.incomplete?.includes("screens")');
-    expect(complete).toContain("props.onDone(props.action.capsuleId, managementOnly);");
+    expect(complete).toContain("props.onDone(props.action.capsuleId, managementOnly, completedRunId);");
     expect(review).toContain("app.progress.run ?? app.latestRun");
     expect(review).toContain("showPolicyReasons");
     expect(review).not.toContain("getCapsuleApp(capsuleId).catch");
