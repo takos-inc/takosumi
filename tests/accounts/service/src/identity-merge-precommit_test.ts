@@ -1,5 +1,6 @@
 /** Local precommit boundaries only. No database execution/2PC guarantee. */
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
+import { closeActiveIdentityContextFixtures } from "../fixtures/identity-context-fixture.ts";
 import { prepareIsolatedReserveMutation, type IsolatedExpiryBound } from "../fixtures/identity-merge-precommit-fixture.ts";
 import { MemoryIdentityRecordRepository } from "../../../../accounts/service/src/memory-identity-records.ts";
 import { D1IdentityRecordRepository } from "../../../../accounts/service/src/d1-identity-records.ts";
@@ -7,6 +8,8 @@ import { PostgresIdentityRecordRepository } from "../../../../accounts/service/s
 import { canonicalOwnerJson } from "../../../../accounts/service/src/owner-operation-evidence.ts";
 import { sha256Text } from "../../../../accounts/service/src/encoding.ts";
 import type { IdentityMergeMutation } from "../../../../accounts/service/src/identity-state.ts";
+
+afterEach(() => closeActiveIdentityContextFixtures(), 15_000);
 
 type Fixture = Awaited<ReturnType<typeof prepareIsolatedReserveMutation>>;
 async function vector(f: Fixture): Promise<string> {

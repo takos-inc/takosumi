@@ -1,6 +1,11 @@
 /** Isolated synthetic signed reviews only. No real review issuer is configured. */
-import { expect, test } from "bun:test";
-import { identityContextFixture, acceptIsolatedIdentityContexts, isolatedContextReconciler } from "../fixtures/identity-context-fixture.ts";
+import { afterEach, expect, test } from "bun:test";
+import {
+  acceptIsolatedIdentityContexts,
+  closeActiveIdentityContextFixtures,
+  identityContextFixture,
+  isolatedContextReconciler,
+} from "../fixtures/identity-context-fixture.ts";
 import { consentIdentityMerge, quarantineIdentityMerge } from "../../../../accounts/service/src/identity-merge.ts";
 import { createReviewedRecoveryApprovalAuthority, createReviewedRecoveryReviewVerifier, recordVerifiedReviewedRecoveryApproval, reviewedRecoveryApprovalDigest, reviewedRecoveryDecisionDigest, reviewedRecoverySignatureInput } from "../../../../accounts/service/src/reviewed-recovery-approvals.ts";
 import type { ReviewedRecoveryApprovalClaims, ReviewedRecoveryApprovalRecord, ReviewedRecoveryApprovalMutation } from "../../../../accounts/service/src/reviewed-recovery-state.ts";
@@ -18,32 +23,39 @@ const keys = crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, t
 const target: OwnerOperationTarget = { ownerKind: "hosted-intents", ownerClientId: "isolated-owner-client", targetBindingDigest: await sha256Text("isolated-target") };
 const ownerEvidenceDigest = await sha256Text("isolated-original-receipt-and-current-epochs");
 
+afterEach(() => closeActiveIdentityContextFixtures(), 15_000);
+
 async function fixture(kind: "memory" | "native-d1" | "postgres") {
   const f = await identityContextFixture(kind);
-  let operation = await acceptIsolatedIdentityContexts(f.store, f.operation, f.now);
-  operation = await consentIdentityMerge({ store: f.store, operation, session: f.session(), reconciler: isolatedContextReconciler(f.store, f.now), retryCapability: {pendingCapacity: 100, assertAvailable: async () => {}}, consent: true, now: f.now });
-  let now = f.now + 1;
-  const reviewIssuer = { issuer: "isolated-authenticated-review-authority", keyId: "isolated-ephemeral-key", publicKey: (await keys).publicKey };
-  const authority = createReviewedRecoveryApprovalAuthority({ store: f.store, target, reviewIssuer, now: () => now });
-  const verifier = createReviewedRecoveryReviewVerifier({ target, reviewIssuer, now: () => now });
-  async function signed(overrides: Partial<ReviewedRecoveryApprovalClaims> = {}): Promise<ReviewedRecoveryApprovalRecord> {
-    const approval: ReviewedRecoveryApprovalClaims = {
-      operationId: operation.operationId, recoveryId: "isolated-reviewed-recovery", operationRevision: operation.revision,
-      sourceAccountId: operation.sourceSubject, targetAccountId: operation.targetSubject, planDigest: operation.contextPlan!.planDigest,
-      sourceIdentityGeneration: await f.store.getAccountAuthenticationGeneration!(operation.sourceSubject), targetIdentityGeneration: await f.store.getAccountAuthenticationGeneration!(operation.targetSubject),
-      mode: "abort-before-active", rootReviewRef: "isolated-immutable-root-decision", reviewedApprovalRef: `isolated-review-event-${now}`, target, ownerEvidenceDigest, createdAt: now, expiresAt: now + 250000, ...overrides,
-    };
-    const record: ReviewedRecoveryApprovalRecord = {version:"takosumi.accounts.reviewed-recovery@v1", approval, approvalDigest:"", decisionDigest:await reviewedRecoveryDecisionDigest(approval), attestation:{algorithm:"ES256",issuer:reviewIssuer.issuer,keyId:reviewIssuer.keyId,signature:""}};
-    record.approvalDigest = await reviewedRecoveryApprovalDigest(record);
-    record.attestation.signature = base64UrlEncodeBytes(new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},(await keys).privateKey,reviewedRecoverySignatureInput(record.approvalDigest).buffer as ArrayBuffer)));
-    return record;
+  try {
+    let operation = await acceptIsolatedIdentityContexts(f.store, f.operation, f.now);
+    operation = await consentIdentityMerge({ store: f.store, operation, session: f.session(), reconciler: isolatedContextReconciler(f.store, f.now), retryCapability: {pendingCapacity: 100, assertAvailable: async () => {}}, consent: true, now: f.now });
+    let now = f.now + 1;
+    const reviewIssuer = { issuer: "isolated-authenticated-review-authority", keyId: "isolated-ephemeral-key", publicKey: (await keys).publicKey };
+    const authority = createReviewedRecoveryApprovalAuthority({ store: f.store, target, reviewIssuer, now: () => now });
+    const verifier = createReviewedRecoveryReviewVerifier({ target, reviewIssuer, now: () => now });
+    async function signed(overrides: Partial<ReviewedRecoveryApprovalClaims> = {}): Promise<ReviewedRecoveryApprovalRecord> {
+      const approval: ReviewedRecoveryApprovalClaims = {
+        operationId: operation.operationId, recoveryId: "isolated-reviewed-recovery", operationRevision: operation.revision,
+        sourceAccountId: operation.sourceSubject, targetAccountId: operation.targetSubject, planDigest: operation.contextPlan!.planDigest,
+        sourceIdentityGeneration: await f.store.getAccountAuthenticationGeneration!(operation.sourceSubject), targetIdentityGeneration: await f.store.getAccountAuthenticationGeneration!(operation.targetSubject),
+        mode: "abort-before-active", rootReviewRef: "isolated-immutable-root-decision", reviewedApprovalRef: `isolated-review-event-${now}`, target, ownerEvidenceDigest, createdAt: now, expiresAt: now + 250000, ...overrides,
+      };
+      const record: ReviewedRecoveryApprovalRecord = {version:"takosumi.accounts.reviewed-recovery@v1", approval, approvalDigest:"", decisionDigest:await reviewedRecoveryDecisionDigest(approval), attestation:{algorithm:"ES256",issuer:reviewIssuer.issuer,keyId:reviewIssuer.keyId,signature:""}};
+      record.approvalDigest = await reviewedRecoveryApprovalDigest(record);
+      record.attestation.signature = base64UrlEncodeBytes(new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},(await keys).privateKey,reviewedRecoverySignatureInput(record.approvalDigest).buffer as ArrayBuffer)));
+      return record;
+    }
+    async function save(record: ReviewedRecoveryApprovalRecord) {
+      const review = await verifier.verify(record);
+      if (!review) return false;
+      return recordVerifiedReviewedRecoveryApproval({store:f.store,review,now:()=>now});
+    }
+    return {...f,operation,authority,verifier,signed,save,reviewIssuer,time:(value:number)=>{now=value;},now:()=>now};
+  } catch (error) {
+    await f.close().catch(() => {});
+    throw error;
   }
-  async function save(record: ReviewedRecoveryApprovalRecord) {
-    const review = await verifier.verify(record);
-    if (!review) return false;
-    return recordVerifiedReviewedRecoveryApproval({store:f.store,review,now:()=>now});
-  }
-  return {...f,operation,authority,verifier,signed,save,reviewIssuer,time:(value:number)=>{now=value;},now:()=>now};
 }
 
 type BackendKind = "memory" | "native-d1" | "postgres";

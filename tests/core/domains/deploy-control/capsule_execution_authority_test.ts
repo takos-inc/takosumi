@@ -1,6 +1,11 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
-import { closedD1Template, withD1Cleanup } from "../../../helpers/closed_d1_template.ts";
+import {
+  closedD1Template,
+  rethrowAfterCleanup,
+  withD1Cleanup,
+  type D1FixtureCopy,
+} from "../../../helpers/closed_d1_template.ts";
 import { join } from "node:path";
 import type { ApplyRun, PlanRun } from "@takosumi/internal/deploy-control-api";
 import type { Run } from "takosumi-contract/runs";
@@ -123,18 +128,88 @@ function recordingSqlClient(
   };
 }
 
+interface ActiveNativeHandle {
+  runtime?: Miniflare;
+  copy?: D1FixtureCopy<void>;
+  aborted: boolean;
+  runtimeDisposed?: Promise<void>;
+  copyClosed?: Promise<void>;
+}
+
+const activeNativeHandles = new Set<ActiveNativeHandle>();
+
+function disposeTrackedRuntime(handle: ActiveNativeHandle): Promise<void> {
+  const runtime = handle.runtime;
+  if (!runtime) return Promise.resolve();
+  return handle.runtimeDisposed ??= Promise.resolve().then(() => runtime.dispose());
+}
+
+function closeTrackedCopy(handle: ActiveNativeHandle): Promise<void> {
+  const copy = handle.copy;
+  if (!copy) return Promise.resolve();
+  return handle.copyClosed ??= Promise.resolve().then(() => copy.close());
+}
+
+async function waitBounded(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function abortNativeHandle(handle: ActiveNativeHandle): Promise<void> {
+  handle.aborted = true;
+  activeNativeHandles.delete(handle);
+  try {
+    await waitBounded(disposeTrackedRuntime(handle).catch(() => {}), 10_000);
+  } finally {
+    await closeTrackedCopy(handle).catch(() => {});
+  }
+}
+
 afterEach(async () => {
-  await Promise.all(clients.splice(0).map((client) => client.close()));
-});
+  const handles = [...activeNativeHandles];
+  activeNativeHandles.clear();
+  for (const handle of handles) handle.aborted = true;
+  await Promise.all([
+    ...clients.splice(0).map((client) => client.close()),
+    ...handles.map((handle) => abortNativeHandle(handle)),
+  ]);
+}, 15_000);
 
 const nativeSchema = closedD1Template("capsule-authority", async (directory) => {
-  const runtime = authorityRuntime("CONTROL", directory);
-  await withD1Cleanup(async () => {
-    const database = workerdD1Database(runtime);
-    await ensureD1OpenTofuLedgerSchema(database);
-    await verifyD1OpenTofuLedgerSchemaPredeployed(database);
-    await verifyEmpty(database);
-  }, () => runtime.dispose());
+  const handle: ActiveNativeHandle = { aborted: false };
+  activeNativeHandles.add(handle);
+  try {
+    try {
+      handle.runtime = authorityRuntime("CONTROL", directory);
+      const database = workerdD1Database(handle.runtime);
+      await ensureD1OpenTofuLedgerSchema(database);
+      await verifyD1OpenTofuLedgerSchemaPredeployed(database);
+      await verifyEmpty(database);
+    } catch (error) {
+      if (handle.aborted) {
+        await abortNativeHandle(handle);
+        throw error;
+      }
+      return rethrowAfterCleanup(error, () => disposeTrackedRuntime(handle));
+    }
+    if (handle.aborted) {
+      await abortNativeHandle(handle);
+      throw new Error("Native authority schema fixture aborted");
+    }
+    await disposeTrackedRuntime(handle);
+  } finally {
+    activeNativeHandles.delete(handle);
+  }
 });
 afterAll(() => nativeSchema.close());
 
@@ -155,6 +230,51 @@ async function verifyEmpty(database: D1Database) {
   if (contents?.seeded !== 0) throw new Error("Native authority schema fixture is not empty");
 }
 
+async function runTrackedNativeCase(
+  execute: (handle: ActiveNativeHandle) => Promise<void>,
+): Promise<void> {
+  const handle: ActiveNativeHandle = { aborted: false };
+  activeNativeHandles.add(handle);
+  let primaryError: unknown;
+  let hasPrimaryError = false;
+  try {
+    try {
+      await execute(handle);
+    } catch (error) {
+      if (handle.aborted) {
+        await abortNativeHandle(handle);
+        return;
+      }
+      hasPrimaryError = true;
+      primaryError = error;
+    }
+    if (handle.aborted) {
+      await abortNativeHandle(handle);
+      return;
+    }
+    try {
+      await withD1Cleanup(
+        () => disposeTrackedRuntime(handle),
+        () => closeTrackedCopy(handle),
+      );
+    } catch (cleanup) {
+      if (handle.aborted) return;
+      if (hasPrimaryError) {
+        throw new AggregateError(
+          [primaryError, cleanup],
+          "D1 fixture operation and cleanup both failed",
+          { cause: primaryError },
+        );
+      }
+      throw cleanup;
+    }
+    if (handle.aborted) return;
+    if (hasPrimaryError) throw primaryError;
+  } finally {
+    activeNativeHandles.delete(handle);
+  }
+}
+
 // A timed-out case can lose its child process. No following case may depend
 // on a live runtime or an in-flight initialization from that case.
 function nativeCase(
@@ -162,19 +282,16 @@ function nativeCase(
   run: (db: D1Database) => Promise<void>,
   start: "prepared" | "empty" = "prepared",
 ) {
-  return async () => {
-    const copy = start === "empty" ? undefined : await nativeSchema.open();
-    let runtime: Miniflare | undefined;
-    await withD1Cleanup(async () => {
-      runtime = authorityRuntime(binding, copy?.directory);
-      const database = workerdD1Database(runtime, binding);
-      if (copy) await verifyEmpty(database);
-      await run(database);
-    }, () => withD1Cleanup(
-      async () => { await runtime?.dispose(); },
-      async () => { await copy?.close(); },
-    ));
-  };
+  return () => runTrackedNativeCase(async (handle) => {
+    if (start !== "empty") {
+      handle.copy = await nativeSchema.open();
+      if (handle.aborted) return;
+    }
+    handle.runtime = authorityRuntime(binding, handle.copy?.directory);
+    const database = workerdD1Database(handle.runtime, binding);
+    if (handle.copy) await verifyEmpty(database);
+    await run(database);
+  });
 }
 
 function capsule(status: Capsule["status"] = "active"): Capsule {
@@ -488,44 +605,43 @@ async function expectInitiallyDestroyedDefault(
 }
 
 describe("Capsule execution authority", () => {
-  test("shared workerd fixture isolates scenario D1 bindings and rejects unknown bindings", async () => {
+  test("shared workerd fixture isolates scenario D1 bindings and rejects unknown bindings", () => runTrackedNativeCase(async (handle) => {
     const bindings = { ISOLATION_ONE: "capsule-isolation-one", ISOLATION_TWO: "capsule-isolation-two" };
     const runtime = new Miniflare({
       compatibilityDate: "2026-07-17",
       modules: [workerdD1Module("capsule-authority-shared-workerd.mjs", Object.keys(bindings))],
       d1Databases: bindings,
     });
-    await withD1Cleanup(async () => {
-      const first = workerdD1Database(runtime, "ISOLATION_ONE");
-      const second = workerdD1Database(runtime, "ISOLATION_TWO");
-      await first.prepare("CREATE TABLE fixture_isolation_probe (id TEXT PRIMARY KEY)").run();
-      await first.prepare("INSERT INTO fixture_isolation_probe (id) VALUES (?)")
-        .bind("first-only")
-        .run();
-      expect(await first.prepare("SELECT id FROM fixture_isolation_probe WHERE id = ?")
-        .bind("first-only")
-        .first()).toEqual({ id: "first-only" });
-      expect(await second.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
-      ).bind("fixture_isolation_probe").first()).toBeNull();
+    handle.runtime = runtime;
+    const first = workerdD1Database(runtime, "ISOLATION_ONE");
+    const second = workerdD1Database(runtime, "ISOLATION_TWO");
+    await first.prepare("CREATE TABLE fixture_isolation_probe (id TEXT PRIMARY KEY)").run();
+    await first.prepare("INSERT INTO fixture_isolation_probe (id) VALUES (?)")
+      .bind("first-only")
+      .run();
+    expect(await first.prepare("SELECT id FROM fixture_isolation_probe WHERE id = ?")
+      .bind("first-only")
+      .first()).toEqual({ id: "first-only" });
+    expect(await second.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+    ).bind("fixture_isolation_probe").first()).toBeNull();
 
-      const unknownBinding = await runtime.dispatchFetch("http://d1.test/", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          binding: "UNKNOWN_FIXTURE_BINDING",
-          kind: "first",
-          sql: "SELECT 1",
-          values: [],
-        }),
-      });
-      expect(unknownBinding.status).toBe(400);
-      await expect(unknownBinding.json()).resolves.toEqual({
-        error: "Unknown D1 fixture binding",
-      });
-      await first.prepare("DROP TABLE IF EXISTS fixture_isolation_probe").run();
-    }, () => runtime.dispose());
-  }, 30_000);
+    const unknownBinding = await runtime.dispatchFetch("http://d1.test/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        binding: "UNKNOWN_FIXTURE_BINDING",
+        kind: "first",
+        sql: "SELECT 1",
+        values: [],
+      }),
+    });
+    expect(unknownBinding.status).toBe(400);
+    await expect(unknownBinding.json()).resolves.toEqual({
+      error: "Unknown D1 fixture binding",
+    });
+    await first.prepare("DROP TABLE IF EXISTS fixture_isolation_probe").run();
+  }), 30_000);
 
   test("two live authority cases using the same binding cannot see one another's writes", nativeCase("CONTROL", async (first) => {
     await first.prepare("CREATE TABLE fixture_case(value TEXT)").run();

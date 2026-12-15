@@ -50,6 +50,10 @@ import { CloudflareD1OpenTofuControlStore } from "../../../../worker/src/d1_open
 import { InMemoryGitInstallPlanStore } from "../../../../core/domains/install-plans/store.ts";
 import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
 import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
+import {
+  workerdD1Database,
+  workerdD1Module,
+} from "../../../helpers/deploy-control/workerd_d1.ts";
 import { seedCapsuleModel } from "../../../helpers/deploy-control/model_fixture.ts";
 import { WorkspacesService } from "../../../../core/domains/workspaces/mod.ts";
 import { stableJsonDigest } from "../../../../core/adapters/source/digest.ts";
@@ -58,7 +62,18 @@ import {
   type VerifiedRecoveryArtifact,
 } from "../../../../core/domains/deploy-control/operator_state_recovery.ts";
 
+interface ActiveWorkerdRuntime {
+  readonly runtime: Miniflare;
+  aborted: boolean;
+  disposing?: Promise<void>;
+}
+
 const pgClients: PGliteSqlClient[] = [];
+const activeRuntimes = new Set<ActiveWorkerdRuntime>();
+
+function disposeTrackedRuntime(handle: ActiveWorkerdRuntime): Promise<void> {
+  return handle.disposing ??= Promise.resolve().then(() => handle.runtime.dispose());
+}
 
 const RECOVERY_DIGEST = `sha256:${"a".repeat(64)}` as const;
 const RECOVERY_ENCRYPTED = `sha256:${"b".repeat(64)}` as const;
@@ -241,9 +256,32 @@ test("Postgres claim loses when the persisted Run Workspace changes after observ
   expect(await store.getApplyRun(queued.id)).toEqual(changed);
 });
 
+async function waitBounded(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 afterEach(async () => {
-  await Promise.all(pgClients.splice(0).map((client) => client.close()));
-});
+  const runtimes = [...activeRuntimes];
+  activeRuntimes.clear();
+  for (const handle of runtimes) handle.aborted = true;
+  await Promise.all([
+    ...pgClients.splice(0).map((client) => client.close()),
+    ...runtimes.map((handle) =>
+      waitBounded(disposeTrackedRuntime(handle).catch(() => {}), 10_000),
+    ),
+  ]);
+}, 15_000);
 
 test("queued Apply retains its original authority across drain and resume", async () => {
   const durable = (await adapters()).filter((adapter) => adapter.resumeManagement !== undefined);
@@ -1469,62 +1507,90 @@ test("Postgres and D1 workspace freeze settles only exact state-recovery provena
 test("workerd D1 freeze keeps recovery proof scoped to each failed create", async () => {
   const runtime = new Miniflare({
     compatibilityDate: "2026-07-17",
-    modules: [{
-      type: "ESModule",
-      path: "workspace-freeze-recovery-workerd.mjs",
-      contents: "export default {fetch(){return new Response('ok')}}",
-    }],
+    modules: [workerdD1Module("workspace-freeze-recovery-workerd.mjs")],
     d1Databases: { CONTROL: "workspace-freeze-recovery-workerd" },
   });
+  const handle: ActiveWorkerdRuntime = { runtime, aborted: false };
+  activeRuntimes.add(handle);
+  let primaryError: unknown;
+  let hasPrimaryError = false;
   try {
-    const database = await runtime.getD1Database("CONTROL") as unknown as D1Database;
-    const store = new CloudflareD1OpenTofuControlStore(database);
-    const workspaceId = "workerd-freeze-recovery-shared";
-    const first = await recoveryCommand(store, "workerd-first", workspaceId);
-    const second = await recoveryCommand(store, "workerd-second", workspaceId);
-    expect((await store.commitRecoveredState(first)).status).toBe("committed");
-    expect(await store.beginWorkspaceDraining(workspaceId, {
-      workspaceId, managementState: "active", managementEpoch: 1,
-    })).toMatchObject({ status: "started" });
-    const draining = {
-      workspaceId, managementState: "draining" as const, managementEpoch: 2,
-    };
-    expect((await store.freezeWorkspaceManagementIfQuiescent(draining)).status)
-      .toBe("blocked");
+    try {
+      const database = workerdD1Database(runtime);
+      const store = new CloudflareD1OpenTofuControlStore(database);
+      const workspaceId = "workerd-freeze-recovery-shared";
+      const first = await recoveryCommand(store, "workerd-first", workspaceId);
+      const second = await recoveryCommand(store, "workerd-second", workspaceId);
+      expect((await store.commitRecoveredState(first)).status).toBe("committed");
+      expect(await store.beginWorkspaceDraining(workspaceId, {
+        workspaceId, managementState: "active", managementEpoch: 1,
+      })).toMatchObject({ status: "started" });
+      const draining = {
+        workspaceId, managementState: "draining" as const, managementEpoch: 2,
+      };
+      expect((await store.freezeWorkspaceManagementIfQuiescent(draining)).status)
+        .toBe("blocked");
 
-    // A second Capsule's failed Apply cannot borrow the first Capsule's proof.
-    await database.prepare(
-      "update runs set run_json = json_set(run_json, '$.stateRecovery.failedApplyRunId', ?) where id = ?",
-    ).bind(second.expectedFailedApplyRun.id, first.recoveryRun.id).run();
-    expect((await store.freezeWorkspaceManagementIfQuiescent(draining)).status)
-      .toBe("blocked");
+      // A second Capsule's failed Apply cannot borrow the first Capsule's proof.
+      await database.prepare(
+        "update runs set run_json = json_set(run_json, '$.stateRecovery.failedApplyRunId', ?) where id = ?",
+      ).bind(second.expectedFailedApplyRun.id, first.recoveryRun.id).run();
+      expect((await store.freezeWorkspaceManagementIfQuiescent(draining)).status)
+        .toBe("blocked");
 
-    const settledWorkspaceId = "workerd-freeze-recovery-settled";
-    const settledFirst = await recoveryCommand(store, "workerd-settled-first", settledWorkspaceId);
-    const settledSecond = await recoveryCommand(store, "workerd-settled-second", settledWorkspaceId);
-    expect((await store.commitRecoveredState(settledFirst)).status).toBe("committed");
-    expect((await store.commitRecoveredState(settledSecond)).status).toBe("committed");
-    expect(await store.beginWorkspaceDraining(settledWorkspaceId, {
-      workspaceId: settledWorkspaceId, managementState: "active", managementEpoch: 1,
-    })).toMatchObject({ status: "started" });
-    expect((await store.freezeWorkspaceManagementIfQuiescent({
-      workspaceId: settledWorkspaceId, managementState: "draining", managementEpoch: 2,
-    })).status).toBe("frozen");
+      const settledWorkspaceId = "workerd-freeze-recovery-settled";
+      const settledFirst = await recoveryCommand(store, "workerd-settled-first", settledWorkspaceId);
+      const settledSecond = await recoveryCommand(store, "workerd-settled-second", settledWorkspaceId);
+      expect((await store.commitRecoveredState(settledFirst)).status).toBe("committed");
+      expect((await store.commitRecoveredState(settledSecond)).status).toBe("committed");
+      expect(await store.beginWorkspaceDraining(settledWorkspaceId, {
+        workspaceId: settledWorkspaceId, managementState: "active", managementEpoch: 1,
+      })).toMatchObject({ status: "started" });
+      expect((await store.freezeWorkspaceManagementIfQuiescent({
+        workspaceId: settledWorkspaceId, managementState: "draining", managementEpoch: 2,
+      })).status).toBe("frozen");
 
-    const malformed = await recoveryCommand(store, "workerd-malformed");
-    expect((await store.commitRecoveredState(malformed)).status).toBe("committed");
-    expect(await store.beginWorkspaceDraining(malformed.expectedCapsule.workspaceId, {
-      workspaceId: malformed.expectedCapsule.workspaceId,
-      managementState: "active", managementEpoch: 1,
-    })).toMatchObject({ status: "started" });
-    await database.prepare("update runs set run_json = '{' where id = ?")
-      .bind(malformed.recoveryRun.id).run();
-    expect((await store.freezeWorkspaceManagementIfQuiescent({
-      workspaceId: malformed.expectedCapsule.workspaceId,
-      managementState: "draining", managementEpoch: 2,
-    })).status).toBe("blocked");
+      const malformed = await recoveryCommand(store, "workerd-malformed");
+      expect((await store.commitRecoveredState(malformed)).status).toBe("committed");
+      expect(await store.beginWorkspaceDraining(malformed.expectedCapsule.workspaceId, {
+        workspaceId: malformed.expectedCapsule.workspaceId,
+        managementState: "active", managementEpoch: 1,
+      })).toMatchObject({ status: "started" });
+      await database.prepare("update runs set run_json = '{' where id = ?")
+        .bind(malformed.recoveryRun.id).run();
+      expect((await store.freezeWorkspaceManagementIfQuiescent({
+        workspaceId: malformed.expectedCapsule.workspaceId,
+        managementState: "draining", managementEpoch: 2,
+      })).status).toBe("blocked");
+    } catch (error) {
+      if (handle.aborted) {
+        await disposeTrackedRuntime(handle).catch(() => {});
+        return;
+      }
+      hasPrimaryError = true;
+      primaryError = error;
+    }
+    if (handle.aborted) {
+      await disposeTrackedRuntime(handle).catch(() => {});
+      return;
+    }
+    try {
+      await disposeTrackedRuntime(handle);
+    } catch (cleanup) {
+      if (handle.aborted) return;
+      if (hasPrimaryError) {
+        throw new AggregateError(
+          [primaryError, cleanup],
+          "workerd D1 freeze fixture operation and cleanup both failed",
+          { cause: primaryError },
+        );
+      }
+      throw cleanup;
+    }
+    if (handle.aborted) return;
+    if (hasPrimaryError) throw primaryError;
   } finally {
-    await runtime.dispose();
+    activeRuntimes.delete(handle);
   }
 }, 30_000);
 

@@ -208,20 +208,24 @@ async function runSupervisorFixture(
 
 async function runExistingChildFixture(root: string): Promise<void> {
   const owner = await acquireRunRootOwnership(root);
-  const child = Bun.spawn([process.execPath, "-e", "await Bun.sleep(100)"], {
-    stdin: "ignore",
+  const child = Bun.spawn(["/bin/sh", "-c", "read _"], {
+    stdin: "pipe",
     stdout: "ignore",
     stderr: "ignore",
     env: { HOME: root, PATH: "/usr/bin:/bin" },
   });
   try {
-    await Bun.sleep(20);
     expect(() => new PreparationV2ChildSupervisor(root, owner)).toThrow(
       PreparationV2ChildSupervisorUnavailableError,
     );
     process.stdout.write("supervisor-refused-existing-child\n");
   } finally {
-    child.kill("SIGKILL");
+    try {
+      child.stdin.end();
+    } catch {
+      // Stdin may already be closed.
+    }
+    if (child.exitCode === null) child.kill("SIGKILL");
     await child.exited;
     await owner.close();
   }

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { createConnection } from "node:net";
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -32,20 +32,119 @@ if (import.meta.main && childMode === "http-runner-child") {
 if (import.meta.main && childMode === "http-rejected-handshake-fixture") {
   await runRejectedHandshakeFixture(Bun.argv[3] ?? "");
 }
+interface ActiveTestScope {
+  aborted: boolean;
+}
+
+interface TrackedChild {
+  readonly proc: ReturnType<typeof Bun.spawn>;
+  readonly prepareStop?: () => void | Promise<void>;
+}
+
+const activeTestScopes = new Set<ActiveTestScope>();
+const activeChildren = new Set<TrackedChild>();
+
+function runTrackedTest(
+  execute: () => Promise<void>,
+): () => Promise<void> {
+  return async () => {
+    const scope: ActiveTestScope = { aborted: false };
+    activeTestScopes.add(scope);
+    try {
+      await execute();
+    } catch (error) {
+      if (scope.aborted) return;
+      throw error;
+    } finally {
+      activeTestScopes.delete(scope);
+    }
+  };
+}
+
+function trackChild<T extends ReturnType<typeof Bun.spawn>>(
+  proc: T,
+  prepareStop?: () => void | Promise<void>,
+): { readonly proc: T; readonly entry: TrackedChild } {
+  const entry: TrackedChild = { proc, prepareStop };
+  activeChildren.add(entry);
+  return { proc, entry };
+}
+
+async function stopChildBounded(entry: TrackedChild): Promise<void> {
+  activeChildren.delete(entry);
+  const { proc, prepareStop } = entry;
+  if (proc.exitCode !== null) return;
+  try {
+    await prepareStop?.();
+  } catch {
+    // Best-effort fixture stop hint.
+  }
+  if (proc.exitCode !== null) return;
+  try {
+    proc.kill("SIGTERM");
+  } catch {
+    // Process may have exited between checks.
+  }
+  const exited = await Promise.race([
+    proc.exited.then(() => true),
+    Bun.sleep(2_000).then(() => false),
+  ]);
+  if (!exited && proc.exitCode === null) {
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      // Process may have exited before SIGKILL.
+    }
+    await Promise.race([proc.exited.catch(() => null), Bun.sleep(2_000)]);
+  }
+}
+
+if (!serverChild && !fixtureChild) {
+  afterEach(async () => {
+    for (const scope of activeTestScopes) scope.aborted = true;
+    activeTestScopes.clear();
+    await Promise.all(
+      [...activeChildren].map((entry) => stopChildBounded(entry)),
+    );
+  }, 15_000);
+}
+
 if (import.meta.main && serverChild) {
   try {
     const running = await startRunnerHttpServer({
       hostname: "127.0.0.1", port: 0, localPreparationV2: childMode === "--owner-server",
     });
+    let closeRequested = false;
+    let stdinBuffer = "";
+    const closeAndExit = (writeAck: boolean) => {
+      if (closeRequested) return;
+      closeRequested = true;
+      void running.close().then(
+        () => {
+          if (writeAck) process.stdout.write("closed\n");
+          else process.exit(0);
+        },
+        () => {
+          process.stderr.write("runner close failed\n");
+          process.exit(1);
+        },
+      );
+    };
     process.stdout.write(`ready:${running.server.port}\n`);
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (value: string) => {
-      if (value !== "close\n") return;
-      void running.close().then(
-        () => process.stdout.write("closed\n"),
-        () => { process.stderr.write("runner close failed\n"); process.exitCode = 1; },
-      );
+      stdinBuffer += value;
+      if (!stdinBuffer.includes("close\n")) return;
+      closeAndExit(true);
     });
+    process.stdin.once("end", () => {
+      if (!closeRequested) closeAndExit(false);
+    });
+    process.stdin.once("close", () => {
+      if (!closeRequested) closeAndExit(false);
+    });
+    process.on("SIGTERM", () => closeAndExit(false));
+    process.on("SIGINT", () => closeAndExit(false));
   } catch (error) {
     if (error instanceof RunRootOwnershipBusyError) {
       process.stdout.write("busy\n");
@@ -58,10 +157,10 @@ if (import.meta.main && serverChild) {
 
 if (!serverChild && !fixtureChild) test.skipIf(process.platform !== "linux")(
   "private v2 HTTP runner owns one root, drains a pending restore, then releases it",
-  async () => {
+  runTrackedTest(async () => {
     const root = await mkdtemp(join(tmpdir(), "takosumi-root-http-"));
     await chmod(root, 0o700);
-    const children: Array<ReturnType<typeof Bun.spawn>> = [];
+    const children: TrackedChild[] = [];
     const spawn = () => {
       const child = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--owner-server"], {
         stdin: "pipe", stdout: "pipe", stderr: "ignore",
@@ -72,7 +171,10 @@ if (!serverChild && !fixtureChild) test.skipIf(process.platform !== "linux")(
           TAKOSUMI_RUNNER_MUTATION_CUSTODY_MODE: "local-http",
         },
       });
-      children.push(child);
+      const tracked = trackChild(child, () => {
+        try { child.stdin.end(); } catch { /* already closed */ }
+      });
+      children.push(tracked.entry);
       return child;
     };
     try {
@@ -126,21 +228,15 @@ if (!serverChild && !fixtureChild) test.skipIf(process.platform !== "linux")(
       successor.stdin.end();
       expect(await successor.exited).toBe(0);
     } finally {
-      for (const child of children) {
-        if (typeof child.stdin === "object" && child.stdin !== null) {
-          child.stdin.end();
-        }
-        if (child.exitCode === null) child.kill("SIGKILL");
-      }
-      await Promise.all(children.map((child) => child.exited));
+      await Promise.all(children.map((entry) => stopChildBounded(entry)));
       await rm(root, { recursive: true, force: true });
     }
-  },
+  }),
 );
 
 if (!serverChild && !fixtureChild) test(
   "default local HTTP v1 boots without a private run root or flock setup",
-  async () => {
+  runTrackedTest(async () => {
     const parent = await mkdtemp(join(tmpdir(), "takosumi-v1-no-owner-"));
     const root = join(parent, "missing-parent", "runs");
     const child = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--v1-server"], {
@@ -151,6 +247,9 @@ if (!serverChild && !fixtureChild) test(
         TAKOSUMI_OPENTOFU_RUN_ROOT: root,
         TAKOSUMI_RUNNER_MUTATION_CUSTODY_MODE: "local-http",
       },
+    });
+    const tracked = trackChild(child, () => {
+      try { child.stdin.end(); } catch { /* already closed */ }
     });
     try {
       const ready = await readLine(child.stdout);
@@ -167,17 +266,15 @@ if (!serverChild && !fixtureChild) test(
       child.stdin.end();
       expect(await child.exited).toBe(0);
     } finally {
-      child.stdin.end();
-      if (child.exitCode === null) child.kill("SIGKILL");
-      await child.exited;
+      await stopChildBounded(tracked.entry);
       await rm(parent, { recursive: true, force: true });
     }
-  },
+  }),
 );
 
 if (!serverChild && !fixtureChild) test.skipIf(process.platform !== "linux")(
   "private v2 HTTP runner refuses writes after root or lock permissions drift",
-  async () => {
+  runTrackedTest(async () => {
     const root = await mkdtemp(join(tmpdir(), "takosumi-root-mode-drift-"));
     await chmod(root, 0o700);
     const child = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--owner-server"], {
@@ -188,6 +285,9 @@ if (!serverChild && !fixtureChild) test.skipIf(process.platform !== "linux")(
         TAKOSUMI_OPENTOFU_RUN_ROOT: root,
         TAKOSUMI_RUNNER_MUTATION_CUSTODY_MODE: "local-http",
       },
+    });
+    const tracked = trackChild(child, () => {
+      try { child.stdin.end(); } catch { /* already closed */ }
     });
     const lock = join(root, ".takosumi-run-root.lock");
     try {
@@ -210,12 +310,10 @@ if (!serverChild && !fixtureChild) test.skipIf(process.platform !== "linux")(
     } finally {
       await chmod(root, 0o700);
       await chmod(lock, 0o600).catch(() => {});
-      child.stdin.end();
-      if (child.exitCode === null) child.kill("SIGKILL");
-      await child.exited;
+      await stopChildBounded(tracked.entry);
       await rm(root, { recursive: true, force: true });
     }
-  },
+  }),
 );
 
 if (!serverChild && !fixtureChild) test.skipIf(process.platform !== "linux")(
@@ -293,7 +391,7 @@ async function readLine(stream: ReadableStream<Uint8Array>): Promise<string> {
 if (!serverChild && !fixtureChild) for (const slowWriter of [false, true]) test.skipIf(
   process.platform !== "linux" ||
     (process.arch !== "x64" && process.arch !== "arm64"),
-)(`HTTP Runner A is drained before Runner B adopts the same root lease${slowWriter ? " with a delayed writer" : ""}`, async () => {
+)(`HTTP Runner A is drained before Runner B adopts the same root lease${slowWriter ? " with a delayed writer" : ""}`, runTrackedTest(async () => {
   const root = await mkdtemp(join(tmpdir(), "takosumi-root-http-supervisor-"));
   await chmod(root, 0o700);
   if (slowWriter) await writeFile(join(root, "slow-writer"), "yes", { mode: 0o600 });
@@ -302,6 +400,11 @@ if (!serverChild && !fixtureChild) for (const slowWriter of [false, true]) test.
     [process.execPath, "--no-env-file", import.meta.path, "http-supervisor-fixture", root, String(port)],
     { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { HOME: root, PATH: "/usr/bin:/bin" } },
   );
+  const tracked = trackChild(child, async () => {
+    await writeFile(join(root, "release-writer"), "yes", { mode: 0o600 }).catch(() => {});
+    await writeFile(join(root, "kill-a-request"), "yes", { mode: 0o600 }).catch(() => {});
+    await writeFile(join(root, "stop-b-request"), "yes", { mode: 0o600 }).catch(() => {});
+  });
   const lines = readLines(child.stdout);
   let fixtureSucceeded = false;
   try {
@@ -341,47 +444,47 @@ if (!serverChild && !fixtureChild) for (const slowWriter of [false, true]) test.
     await owner.close();
     fixtureSucceeded = true;
   } finally {
-    if (child.exitCode === null) {
-      await writeFile(join(root, "release-writer"), "yes", { mode: 0o600 }).catch(() => {});
-      await writeFile(join(root, "kill-a-request"), "yes", { mode: 0o600 }).catch(() => {});
-      await writeFile(join(root, "stop-b-request"), "yes", { mode: 0o600 }).catch(() => {});
-      await Promise.race([child.exited, Bun.sleep(5_000)]);
-      if (child.exitCode === null) child.kill("SIGKILL");
-    }
-    await child.exited.catch(() => null);
+    await lines.close();
+    await stopChildBounded(tracked.entry);
     if (fixtureSucceeded) await rm(root, { recursive: true, force: true });
   }
-}, 20_000);
+}), 20_000);
 
 if (!serverChild && !fixtureChild) test.skipIf(
   process.platform !== "linux" ||
     (process.arch !== "x64" && process.arch !== "arm64"),
-)("a busy private entrypoint exits so a later process can acquire the released root", async () => {
+)("a busy private entrypoint exits so a later process can acquire the released root", runTrackedTest(async () => {
   const root = await mkdtemp(join(tmpdir(), "takosumi-private-entrypoint-"));
   await chmod(root, 0o700);
   const port = await reservePort();
   const competingPort = await reservePort();
   const entrypoint = join(import.meta.dir, "../../runner/entrypoint.ts");
-  const spawnSupervisor = (listenPort: number) => Bun.spawn(
-    [
-      process.execPath,
-      "--no-env-file",
-      entrypoint,
-      "--local-preparation-v2-supervisor",
-    ],
-    {
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-      env: {
-        HOME: root,
-        PATH: "/usr/local/bin:/usr/bin:/bin",
-        PORT: String(listenPort),
-        TAKOSUMI_OPENTOFU_RUN_ROOT: root,
-        TAKOSUMI_RUNNER_MUTATION_CUSTODY_MODE: "local-http",
+  const spawned: TrackedChild[] = [];
+  const spawnSupervisor = (listenPort: number) => {
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        "--no-env-file",
+        entrypoint,
+        "--local-preparation-v2-supervisor",
+      ],
+      {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        env: {
+          HOME: root,
+          PATH: "/usr/local/bin:/usr/bin:/bin",
+          PORT: String(listenPort),
+          TAKOSUMI_OPENTOFU_RUN_ROOT: root,
+          TAKOSUMI_RUNNER_MUTATION_CUSTODY_MODE: "local-http",
+        },
       },
-    },
-  );
+    );
+    const tracked = trackChild(proc);
+    spawned.push(tracked.entry);
+    return proc;
+  };
   const first = spawnSupervisor(port);
   let competing: ReturnType<typeof spawnSupervisor> | undefined;
   let successor: ReturnType<typeof spawnSupervisor> | undefined;
@@ -414,12 +517,7 @@ if (!serverChild && !fixtureChild) test.skipIf(
     successor.kill("SIGTERM");
     expect(await successor.exited).toBe(0);
   } finally {
-    if (first.exitCode === null) first.kill("SIGTERM");
-    await first.exited.catch(() => null);
-    for (const child of [competing, successor]) {
-      if (child?.exitCode === null) child.kill("SIGKILL");
-    }
-    await Promise.all([competing, successor].map((child) => child?.exited.catch(() => null)));
+    await Promise.all(spawned.map((entry) => stopChildBounded(entry)));
     if (fixtureSucceeded) {
       await rm(root, { recursive: true, force: true });
     } else {
@@ -430,9 +528,9 @@ if (!serverChild && !fixtureChild) test.skipIf(
       }
     }
   }
-});
+}));
 
-if (!serverChild && !fixtureChild) test("entrypoint rejects unknown private startup arguments", async () => {
+if (!serverChild && !fixtureChild) test("entrypoint rejects unknown private startup arguments", runTrackedTest(async () => {
   const child = Bun.spawn(
     [process.execPath, "--no-env-file", join(import.meta.dir, "../../runner/entrypoint.ts"), "--unknown-private-mode"],
     {
@@ -442,10 +540,15 @@ if (!serverChild && !fixtureChild) test("entrypoint rejects unknown private star
       env: { PATH: "/usr/local/bin:/usr/bin:/bin", TAKOSUMI_RUNNER_START_SERVER: "0" },
     },
   );
-  expect(await child.exited).toBe(1);
-});
+  const tracked = trackChild(child);
+  try {
+    expect(await child.exited).toBe(1);
+  } finally {
+    await stopChildBounded(tracked.entry);
+  }
+}));
 
-if (!serverChild && !fixtureChild) test("no-argument entrypoint retains local HTTP v1 startup behavior", async () => {
+if (!serverChild && !fixtureChild) test("no-argument entrypoint retains local HTTP v1 startup behavior", runTrackedTest(async () => {
   const parent = await mkdtemp(join(tmpdir(), "takosumi-entrypoint-v1-"));
   const root = join(parent, "missing", "runs");
   const port = await reservePort();
@@ -465,6 +568,7 @@ if (!serverChild && !fixtureChild) test("no-argument entrypoint retains local HT
       },
     },
   );
+  const tracked = trackChild(child);
   let completed = false;
   try {
     await waitForHealth(port);
@@ -476,22 +580,24 @@ if (!serverChild && !fixtureChild) test("no-argument entrypoint retains local HT
     expect(await child.exited).toBe(0);
     completed = true;
   } finally {
-    if (child.exitCode === null) child.kill("SIGKILL");
-    await child.exited.catch(() => null);
+    await stopChildBounded(tracked.entry);
     if (completed) await rm(parent, { recursive: true, force: true });
   }
-});
+}));
 
 if (!serverChild && !fixtureChild) test.skipIf(
   process.platform !== "linux" ||
     (process.arch !== "x64" && process.arch !== "arm64"),
-)("a rejected child handshake keeps the parent root lease until its process exits", async () => {
+)("a rejected child handshake keeps the parent root lease until its process exits", runTrackedTest(async () => {
   const root = await mkdtemp(join(tmpdir(), "takosumi-rejected-child-handoff-"));
   await chmod(root, 0o700);
   const child = Bun.spawn(
     [process.execPath, "--no-env-file", import.meta.path, "http-rejected-handshake-fixture", root],
     { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { HOME: root, PATH: "/usr/bin:/bin" } },
   );
+  const tracked = trackChild(child, async () => {
+    await writeFile(join(root, "release-parent"), "yes", { mode: 0o600 }).catch(() => {});
+  });
   const lines = readLines(child.stdout);
   let complete = false;
   try {
@@ -506,20 +612,51 @@ if (!serverChild && !fixtureChild) test.skipIf(
     await owner.close();
     complete = true;
   } finally {
-    if (child.exitCode === null) {
-      await writeFile(join(root, "release-parent"), "yes", { mode: 0o600 }).catch(() => {});
-      await Promise.race([child.exited, Bun.sleep(2_000)]);
-      if (child.exitCode === null) child.kill("SIGKILL");
-    }
-    await child.exited.catch(() => null);
+    await lines.close();
+    await stopChildBounded(tracked.entry);
     if (complete) await rm(root, { recursive: true, force: true });
   }
-}, 10_000);
+}), 10_000);
 
 async function runHttpSupervisorFixture(root: string, port: number): Promise<void> {
   let owner: Awaited<ReturnType<typeof acquireRunRootOwnership>> | undefined;
   let supervisor: PreparationV2ChildSupervisor | undefined;
   let stage = "owner";
+  let signalStopping = false;
+  let activeSettled: Promise<true> | undefined;
+  const trackRun = <T>(run: Promise<T>): Promise<T> => {
+    const settled = run.then(
+      () => true as const,
+      () => true as const,
+    );
+    activeSettled = settled;
+    void settled.then(() => {
+      if (activeSettled === settled) activeSettled = undefined;
+    });
+    return run;
+  };
+  const stopLiveRunner = async () => {
+    if (!supervisor) return;
+    const settled = activeSettled;
+    if (!supervisor.signalRunner("SIGTERM")) return;
+    const exited = settled
+      ? await Promise.race([settled, Bun.sleep(1_000).then(() => false)])
+      : false;
+    if (!exited) {
+      supervisor.signalRunner("SIGKILL");
+      if (settled) await Promise.race([settled, Bun.sleep(1_000)]);
+    }
+  };
+  const onSignal = () => {
+    if (signalStopping) return;
+    signalStopping = true;
+    void (async () => {
+      await stopLiveRunner();
+      process.exit(1);
+    })();
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
   try {
     owner = await acquireRunRootOwnership(root);
     supervisor = new PreparationV2ChildSupervisor(root, owner);
@@ -528,11 +665,11 @@ async function runHttpSupervisorFixture(root: string, port: number): Promise<voi
     ];
     const env = runnerChildEnv(root, port);
     stage = "runner-a";
-    const first = supervisor.runRunnerUntilDrained(process.execPath, childArgs("a"), {
+    const first = trackRun(supervisor.runRunnerUntilDrained(process.execPath, childArgs("a"), {
       env,
       drainTimeoutMs: 100,
       retryIntervalMs: 20,
-    });
+    }));
     await waitForHealth(port);
     await waitForFile(root, "writer-started");
     process.stdout.write("a-ready\n");
@@ -575,10 +712,10 @@ async function runHttpSupervisorFixture(root: string, port: number): Promise<voi
     process.stdout.write("writer-tree-drained\n");
 
     stage = "runner-b-start";
-    const second = supervisor.runRunner(process.execPath, childArgs("b"), {
+    const second = trackRun(supervisor.runRunner(process.execPath, childArgs("b"), {
       env,
       drainTimeoutMs: 5_000,
-    });
+    }));
     await waitForHealth(port);
     process.stdout.write("b-ready\n");
     await waitForFile(root, "stop-b-request");
@@ -590,6 +727,8 @@ async function runHttpSupervisorFixture(root: string, port: number): Promise<voi
     supervisor = undefined;
     await owner.close();
     owner = undefined;
+    process.off("SIGTERM", onSignal);
+    process.off("SIGINT", onSignal);
     process.stdout.write("fixture-complete\n");
   } catch (error) {
     const failurePhase = error instanceof PreparationV2ChildSupervisorUnavailableError
@@ -605,6 +744,7 @@ async function runHttpSupervisorFixture(root: string, port: number): Promise<voi
               : "unexpected";
     process.stdout.write(`fixture-failed:${stage}:${failurePhase}\n`);
     process.exitCode = 1;
+    await stopLiveRunner();
     if (supervisor && owner) {
       try {
         if (await supervisor.drainAdoptedChildren({ timeoutMs: 5_000 })) {
@@ -617,33 +757,71 @@ async function runHttpSupervisorFixture(root: string, port: number): Promise<voi
         // Unknown child custody deliberately retains the process and lease.
       }
     }
-    if (supervisor || owner) await new Promise<void>(() => {});
+    process.off("SIGTERM", onSignal);
+    process.off("SIGINT", onSignal);
+    if (!signalStopping && (supervisor || owner)) await new Promise<void>(() => {});
   }
 }
 
 async function runHttpRunnerChild(root: string, port: number, label: string): Promise<void> {
   let owner: Awaited<ReturnType<typeof acquireRunRootOwnership>> | undefined;
+  let running: Awaited<ReturnType<typeof startRunnerHttpServer>> | undefined;
+  let requestedShutdownCode: number | undefined;
+  let startupComplete = false;
+  let shutdownStarted = false;
+  const executeShutdown = (code: number) => {
+    if (shutdownStarted) return;
+    shutdownStarted = true;
+    if (code !== 0) {
+      setTimeout(() => process.exit(code), 2_000).unref();
+    }
+    const cleanup = running ? running.close() : owner?.close() ?? Promise.resolve();
+    void cleanup.then(
+      () => process.exit(code),
+      () => process.exit(1),
+    );
+  };
+  const requestShutdown = (code: number) => {
+    requestedShutdownCode ??= code;
+    if (startupComplete) executeShutdown(requestedShutdownCode);
+  };
+  const isIpcDisconnected = (): boolean => process.connected === false;
+  const onSignal = () => requestShutdown(0);
+  const onDisconnect = () => requestShutdown(1);
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
+  process.on("disconnect", onDisconnect);
   try {
     owner = await adoptRunRootOwnershipFromStdin(root);
-    const running = await startRunnerHttpServer({
+    if (requestedShutdownCode !== undefined || isIpcDisconnected()) {
+      executeShutdown(requestedShutdownCode ?? 1);
+      return;
+    }
+    running = await startRunnerHttpServer({
       hostname: "127.0.0.1",
       port,
       localPreparationV2: true,
       runRootOwnership: owner,
     });
     owner = undefined;
+    if (requestedShutdownCode !== undefined || isIpcDisconnected()) {
+      executeShutdown(requestedShutdownCode ?? 1);
+      return;
+    }
     if (label === "a") spawnDetachedWriter(root);
     if (label === "b") await writeFile(join(root, "http-b-started"), "yes", { mode: 0o600 });
-    process.on("SIGTERM", () => {
-      void running.close().then(
-        () => process.exit(0),
-        () => process.exit(1),
-      );
-    });
+    startupComplete = true;
+    if (requestedShutdownCode !== undefined || isIpcDisconnected()) {
+      executeShutdown(requestedShutdownCode ?? 1);
+      return;
+    }
     await new Promise<void>(() => {});
   } catch {
-    await owner?.close().catch(() => {});
-    process.exitCode = 1;
+    process.off("SIGTERM", onSignal);
+    process.off("SIGINT", onSignal);
+    process.off("disconnect", onDisconnect);
+    await (running ? running.close() : owner?.close())?.catch(() => {});
+    process.exit(1);
   }
 }
 
@@ -761,7 +939,10 @@ async function waitForFile(root: string, name: string): Promise<void> {
   throw new Error("private Runner fixture marker did not arrive within the bound");
 }
 
-function readLines(stream: ReadableStream<Uint8Array>): { next(): Promise<string> } {
+function readLines(stream: ReadableStream<Uint8Array>): {
+  next(): Promise<string>;
+  close(): Promise<void>;
+} {
   const reader = stream.getReader();
   let buffered = "";
   return {
@@ -778,6 +959,9 @@ function readLines(stream: ReadableStream<Uint8Array>): { next(): Promise<string
         buffered += new TextDecoder().decode(result.value);
         if (buffered.length > 256) throw new Error("HTTP supervisor status exceeded bound");
       }
+    },
+    async close() {
+      await reader.cancel().catch(() => {});
     },
   };
 }

@@ -153,27 +153,54 @@ if (import.meta.main && privateEntrypointMode === "--local-preparation-v2-child"
 
 async function runInheritedPreparationV2Child(): Promise<void> {
   let owner: RunRootOwnership | undefined;
+  let running: Awaited<ReturnType<typeof startRunnerHttpServer>> | undefined;
+  let requestedShutdownCode: number | undefined;
+  let startupComplete = false;
+  let shutdownStarted = false;
+  const executeShutdown = (code: number) => {
+    if (shutdownStarted) return;
+    shutdownStarted = true;
+    const cleanup = running ? running.close() : owner?.close() ?? Promise.resolve();
+    void cleanup.then(
+      () => process.exit(code),
+      () => {
+        process.stderr.write("runner graceful shutdown failed\n");
+        process.exit(1);
+      },
+    );
+  };
+  const requestShutdown = (code: number) => {
+    requestedShutdownCode ??= code;
+    if (startupComplete) executeShutdown(requestedShutdownCode);
+  };
+  const isIpcDisconnected = (): boolean => process.connected === false;
+  const onSignal = () => requestShutdown(0);
+  const onDisconnect = () => requestShutdown(1);
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
+  process.on("disconnect", onDisconnect);
   try {
     if (runnerMutationCustodyMode() !== "local-http") throw new Error();
     owner = await adoptRunRootOwnershipFromStdin(RUN_ROOT);
-    const running = await startRunnerHttpServer({
+    if (requestedShutdownCode !== undefined || isIpcDisconnected()) {
+      executeShutdown(requestedShutdownCode ?? 1);
+      return;
+    }
+    running = await startRunnerHttpServer({
       localPreparationV2: true,
       runRootOwnership: owner,
     });
     owner = undefined;
-    const onSignal = () => {
-      void running.close().then(
-        () => process.exit(0),
-        () => {
-          process.stderr.write("runner graceful shutdown failed\n");
-          process.exit(1);
-        },
-      );
-    };
-    process.on("SIGTERM", onSignal);
-    process.on("SIGINT", onSignal);
+    startupComplete = true;
+    if (requestedShutdownCode !== undefined || isIpcDisconnected()) {
+      executeShutdown(requestedShutdownCode ?? 1);
+      return;
+    }
   } catch {
-    await owner?.close().catch(() => {});
+    process.off("SIGTERM", onSignal);
+    process.off("SIGINT", onSignal);
+    process.off("disconnect", onDisconnect);
+    await (running ? running.close() : owner?.close())?.catch(() => {});
     process.stderr.write("runner private startup refused\n");
     process.exitCode = 1;
   }

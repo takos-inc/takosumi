@@ -12,6 +12,10 @@ import {
 import { PostgresAccountsStore } from "../../../../accounts/service/src/postgres-store.ts";
 import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
 import {
+  workerdD1Database,
+  workerdD1Module,
+} from "../../../helpers/deploy-control/workerd_d1.ts";
+import {
   applyD1AccountsMigrationBatch,
   loadD1AccountsMigrationCatalog,
 } from "../../../../accounts/service/src/d1-migrations.ts";
@@ -43,6 +47,24 @@ CREATE TABLE accounts_v1.authorization_codes(code_hash text PRIMARY KEY,client_i
 CREATE TABLE accounts_v1.oauth_access_tokens(token_hash text PRIMARY KEY,client_id text,audience text,scope text,subject text,takosumi_subject text REFERENCES accounts_v1.accounts(subject),capsule_id text,workspace_id text,role text,interface_id text,interface_binding_id text,interface_resolved_revision bigint,created_at timestamptz,expires_at timestamptz);
 CREATE TABLE accounts_v1.oauth_refresh_tokens(LIKE accounts_v1.oauth_access_tokens INCLUDING ALL);
 CREATE TABLE accounts_v1.context_protected_refs(subject text REFERENCES accounts_v1.accounts(subject),workspace_id text,org_id text,balance bigint,pending_original_key text);`;
+const activeFixtureClosers = new Set<() => Promise<void>>();
+
+export async function closeActiveIdentityContextFixtures(): Promise<void> {
+  const closers = [...activeFixtureClosers];
+  activeFixtureClosers.clear();
+  await Promise.all(closers.map((close) => close().catch(() => {})));
+}
+
+function trackFixtureCloser(dispose: () => Promise<void>): () => Promise<void> {
+  let closing: Promise<void> | undefined;
+  const close = () => {
+    activeFixtureClosers.delete(close);
+    return closing ??= Promise.resolve().then(dispose);
+  };
+  activeFixtureClosers.add(close);
+  return close;
+}
+
 export async function identityContextFixture(
   kind: "memory" | "d1" | "postgres" | "native-d1" = "memory",
 ) {
@@ -50,162 +72,167 @@ export async function identityContextFixture(
   let store: AccountsStore,
     pg: PGlite | undefined,
     close = async () => {};
-  if (kind === "memory") store = new InMemoryAccountsStore();
-  else if (kind === "d1")
-    store = new D1AccountsStore(new SqliteFakeD1() as unknown as D1Database);
-  else if (kind === "native-d1") {
-    const { Miniflare } = await import("miniflare");
-    const mf = new Miniflare({
-      modules: true,
-      script: "export default {fetch(){return new Response('fixture');}}",
-      compatibilityDate: "2026-07-01",
-      d1Databases: { ACCOUNTS: "identity-context-fixture" },
-    });
-    close = async () => {
-      await mf.dispose();
-    };
-    const db = await mf.getD1Database("ACCOUNTS");
-    for (const migration of (await loadD1AccountsMigrationCatalog()).migrations)
-      await applyD1AccountsMigrationBatch(db, migration, contextNow);
-    store = new D1AccountsStore(db as unknown as D1Database, {
-      schemaMode: "predeployed",
-    });
-  } else {
-    pg = new PGlite();
-    close = async () => {
-      await pg!.close();
-    };
-    await pg.exec(baseline);
-    await pg.exec(
-      await Bun.file(
-        new URL(
-          "../../../../accounts/service/migrations/045_hosted_canonical_identity.sql",
-          import.meta.url,
-        ),
-      ).text(),
+  try {
+    if (kind === "memory") store = new InMemoryAccountsStore();
+    else if (kind === "d1")
+      store = new D1AccountsStore(new SqliteFakeD1() as unknown as D1Database);
+    else if (kind === "native-d1") {
+      const { Miniflare } = await import("miniflare");
+      const mf = new Miniflare({
+        modules: [workerdD1Module("identity-context-fixture.mjs", ["ACCOUNTS"])],
+        compatibilityDate: "2026-07-01",
+        d1Databases: { ACCOUNTS: "identity-context-fixture" },
+      });
+      close = trackFixtureCloser(async () => {
+        await mf.dispose();
+      });
+      const db = workerdD1Database(mf, "ACCOUNTS");
+      for (const migration of (await loadD1AccountsMigrationCatalog()).migrations)
+        await applyD1AccountsMigrationBatch(db, migration, contextNow);
+      store = new D1AccountsStore(db as unknown as D1Database, {
+        schemaMode: "predeployed",
+      });
+    } else {
+      pg = new PGlite();
+      const activePg = pg;
+      close = trackFixtureCloser(async () => {
+        await activePg.close();
+      });
+      await pg.exec(baseline);
+      await pg.exec(
+        await Bun.file(
+          new URL(
+            "../../../../accounts/service/migrations/045_hosted_canonical_identity.sql",
+            import.meta.url,
+          ),
+        ).text(),
+      );
+      store = new PostgresAccountsStore({
+        queryObject: async <T>(sql: string, args: readonly unknown[] = []) => ({
+          rows: (await pg!.query(sql, [...args])).rows as T[],
+        }),
+      });
+    }
+    for (const subject of [contextA, contextB]) {
+      const providerId = subject === contextA ? "google" : "github";
+      const identity = {
+        providerId,
+        upstreamIssuer:
+          providerId === "google"
+            ? "https://accounts.google.com"
+            : "https://github.com",
+        upstreamSubject: providerId === "google" ? "context-google-A" : "4711",
+      };
+      await store.saveAccount({
+        subject,
+        email: "Owner@example.test",
+        emailVerified: true,
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      await store.linkUpstreamIdentity({
+        ...identity,
+        subject,
+        createdAt: 1,
+        updatedAt: 1,
+      });
+      await store.saveAccountEmailProof!({
+        ...identity,
+        subject,
+        address: "Owner@example.test",
+        normalizedAddress: "Owner@example.test",
+        verification: "provider",
+        authoritative: true,
+        observedAt: contextNow,
+        validUntil: contextNow + 300000,
+      });
+    }
+    if (pg)
+      await pg.query(
+        "INSERT INTO accounts_v1.context_protected_refs VALUES($1,'workspace_B','org_B',123456,'pending-original-B')",
+        [contextB],
+      );
+    let session: AccountSessionRecord;
+    async function login(subject: string) {
+      const result = await rotateAccountSession({
+        store,
+        subject,
+        oldSessionId: session?.sessionId,
+        now: contextNow,
+        ttlMs: 60000,
+        hostedPolicy: true,
+      });
+      session = (await store.findAccountSession(result.sessionId))!;
+      return session;
+    }
+    const browserBindingHash = await sha256Text(
+      "merge-browser:" + "a".repeat(64),
     );
-    store = new PostgresAccountsStore({
-      queryObject: async <T>(sql: string, args: readonly unknown[] = []) => ({
-        rows: (await pg!.query(sql, [...args])).rows as T[],
-      }),
-    });
-  }
-  for (const subject of [contextA, contextB]) {
-    const providerId = subject === contextA ? "google" : "github";
-    const identity = {
-      providerId,
-      upstreamIssuer:
-        providerId === "google"
-          ? "https://accounts.google.com"
-          : "https://github.com",
-      upstreamSubject: providerId === "google" ? "context-google-A" : "4711",
-    };
-    await store.saveAccount({
-      subject,
-      email: "Owner@example.test",
-      emailVerified: true,
-      createdAt: 1,
-      updatedAt: 1,
-    });
-    await store.linkUpstreamIdentity({
-      ...identity,
-      subject,
-      createdAt: 1,
-      updatedAt: 1,
-    });
-    await store.saveAccountEmailProof!({
-      ...identity,
-      subject,
-      address: "Owner@example.test",
-      normalizedAddress: "Owner@example.test",
-      verification: "provider",
-      authoritative: true,
-      observedAt: contextNow,
-      validUntil: contextNow + 300000,
-    });
-  }
-  if (pg)
-    await pg.query(
-      "INSERT INTO accounts_v1.context_protected_refs VALUES($1,'workspace_B','org_B',123456,'pending-original-B')",
-      [contextB],
-    );
-  let session: AccountSessionRecord;
-  async function login(subject: string) {
-    const result = await rotateAccountSession({
+    await login(contextB);
+    let operation = await createIdentityMerge({
       store,
-      subject,
-      oldSessionId: session?.sessionId,
-      now: contextNow,
-      ttlMs: 60000,
-      hostedPolicy: true,
-    });
-    session = (await store.findAccountSession(result.sessionId))!;
-    return session;
-  }
-  const browserBindingHash = await sha256Text(
-    "merge-browser:" + "a".repeat(64),
-  );
-  await login(contextB);
-  let operation = await createIdentityMerge({
-    store,
-    actor: contextB,
-    sourceSubject: contextB,
-    targetSubject: contextA,
-    browserBindingHash,
-    now: contextNow,
-  });
-  async function prove(role: "source" | "target") {
-    const subject = role === "source" ? contextB : contextA;
-    const providerId = role === "source" ? "github" : "google";
-    const receipt: IdentityOperationReceiptRecord = {
-      receiptId: `ircp_${crypto.randomUUID()}`,
-      operationId: operation.operationId,
-      role,
-      subject,
+      actor: contextB,
       sourceSubject: contextB,
       targetSubject: contextA,
-      providerId,
-      upstreamIssuer:
-        providerId === "google"
-          ? "https://accounts.google.com"
-          : "https://github.com",
-      upstreamSubject: providerId === "google" ? "context-google-A" : "4711",
       browserBindingHash,
-      policyVersion: operation.policyVersion,
-      identityGeneration: 0,
-      transactionDigest: await sha256Text(crypto.randomUUID()),
-      startedAt: contextNow,
-      completedAt: contextNow,
-      expiresAt: contextNow + 300000,
-      emailDigest: operation.addressDigest,
-      legConsent: true,
-      legConsentAt: contextNow,
-      method: "upstream-oauth-operation",
-      issuerSessionHash: session.issuerSessionId!,
-    };
-    await store.createIdentityOperationReceipt!(receipt);
-    operation = await proveIdentityMerge({
-      store,
-      operation,
-      session,
-      receiptId: receipt.receiptId,
       now: contextNow,
     });
-    return operation;
+    async function prove(role: "source" | "target") {
+      const subject = role === "source" ? contextB : contextA;
+      const providerId = role === "source" ? "github" : "google";
+      const receipt: IdentityOperationReceiptRecord = {
+        receiptId: `ircp_${crypto.randomUUID()}`,
+        operationId: operation.operationId,
+        role,
+        subject,
+        sourceSubject: contextB,
+        targetSubject: contextA,
+        providerId,
+        upstreamIssuer:
+          providerId === "google"
+            ? "https://accounts.google.com"
+            : "https://github.com",
+        upstreamSubject: providerId === "google" ? "context-google-A" : "4711",
+        browserBindingHash,
+        policyVersion: operation.policyVersion,
+        identityGeneration: 0,
+        transactionDigest: await sha256Text(crypto.randomUUID()),
+        startedAt: contextNow,
+        completedAt: contextNow,
+        expiresAt: contextNow + 300000,
+        emailDigest: operation.addressDigest,
+        legConsent: true,
+        legConsentAt: contextNow,
+        method: "upstream-oauth-operation",
+        issuerSessionHash: session.issuerSessionId!,
+      };
+      await store.createIdentityOperationReceipt!(receipt);
+      operation = await proveIdentityMerge({
+        store,
+        operation,
+        session,
+        receiptId: receipt.receiptId,
+        now: contextNow,
+      });
+      return operation;
+    }
+    await prove("source");
+    await login(contextA);
+    await prove("target");
+    return {
+      store,
+      pg,
+      operation,
+      browserBindingHash,
+      now: contextNow,
+      session: () => session,
+      login,
+      close,
+    };
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
   }
-  await prove("source");
-  await login(contextA);
-  await prove("target");
-  return {
-    store,
-    pg,
-    operation,
-    browserBindingHash,
-    now: contextNow,
-    session: () => session,
-    login,
-    close,
-  };
 }
 
 /** Unit test fixture only; integration tests use the real Core service. */
