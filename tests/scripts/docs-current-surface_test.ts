@@ -190,6 +190,10 @@ test("hosted Takosumi availability stays catalog-driven and separate from Form m
   assert.match(pricing, /\$0\.50 per million/);
   assert.match(pricing, /\$0\.03 per million CPU ms/);
   assert.match(pricing, /unsettled usage reaches \$10/);
+  assert.match(pricing, /round down to whole cents once at the monthly close/);
+  assert.match(pricing, /both services have ended by then/);
+  assert.match(pricing, /equal to the minimum is charged/);
+  assert.match(pricing, /\$5\.40 including the next month/);
   assert.doesNotMatch(pricing, /\$0\.075|three times|free-tier-only/);
   assert.doesNotMatch(pricing, /app\.takos\.jp/);
   assert.match(resources, /hard-coded resource list/);
@@ -764,7 +768,7 @@ test("public pricing presents the adopted new policy separately from OSS quota p
   const pricing = [
     await readText(new URL("website/src/content/pricing.ts", ROOT)),
     await readText(new URL("website/src/components/Pricing.tsx", ROOT)),
-    await readText(new URL("website/src/styles/global.css", ROOT)),
+    await readText(new URL("website/src/styles/pricing.css", ROOT)),
   ].join("\n");
   assert.match(pricing, /月 \$2 \/ 組織 \+ 従量/);
   assert.match(pricing, /\$0\.01\/分/);
@@ -772,6 +776,19 @@ test("public pricing presents the adopted new policy separately from OSS quota p
   assert.match(pricing, /\$0\.50/);
   assert.match(pricing, /\$10/);
   assert.match(pricing, /提供準備中/);
+  assert.match(pricing, /1セント未満の端数を月に1回/);
+  assert.match(pricing, /最低決済額を下回る場合/);
+  assert.match(pricing, /最初に基本料 \$2/);
+  assert.match(pricing, /\$3\.03/);
+  assert.match(pricing, /\$5\.40/);
+  assert.match(pricing, /自分の Cloudflare/);
+  assert.match(pricing, /import "~\/styles\/pricing\.css"/);
+  assert.match(pricing, /pricing-layout/);
+  const terms = await readText(new URL("website/src/routes/legal.tsx", ROOT));
+  assert.match(terms, /未精算の従量料金が \$10/);
+  assert.match(terms, /最低決済額/);
+  assert.match(terms, /round down to whole cents/);
+  assert.doesNotMatch(terms, /見積もりの確認は任意です/);
   assert.doesNotMatch(pricing, /\$1\.50|無料枠ローンチ/);
   assert.doesNotMatch(pricing, /月額固定費なし|\$0\.25/);
   assert.doesNotMatch(pricing, /Lite\s*\/\s*Plus\s*\/\s*Pro/);

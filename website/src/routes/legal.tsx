@@ -109,9 +109,16 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
                   公式の管理と稼働は個別に契約でき、同じ組織で両方を利用する場合も月の基本料は1回です。基本料に、各サービスの実際の利用分が加わります。
                   無料枠、無料 Runner、初回クレジットはありません。
                   新規の価格方針は組織あたり月 $2 と従量料金です。公式 Runner は作業ごとに分単位で $0.01、管理データ保存は $0.03/GB・30日、Takoserver Worker は100万呼出あたり $0.50 と100万 CPU ms あたり $0.03 です。その他の単価は未確定です。
-                  見積もりの確認は任意です。契約・利用開始前に、契約範囲、適用単価、月間上限、通貨、決済方法および契約条件を提示し、同意を確認します。新方式は提供準備中で、現在この表示から購入や実課金はできません。
+                  申込み時に契約範囲、適用単価、月間上限、更新日、通貨、決済方法と契約条件を提示し、継続課金への同意を確認します。支払い方法の登録だけでは契約は始まりません。新方式は提供準備中で、現在この表示から購入や実課金はできません。
                   既存の契約には、それぞれの契約条件が適用されます。
                   外部クラウド事業者の料金は別途かかる場合があります。
+                </p>
+                <p>
+                  基本料は利用開始時に支払います。確定した未精算の従量料金が $10 に達するたびに $10 を決済します。月の締め日に残額を精算し、継続時は次の月の基本料を合わせて請求します。
+                  同じ請求期間内に解約して再開した利用分は合算し、基本料は重複しません。
+                </p>
+                <p>
+                  新規のカード契約では、管理と稼働の利用分を合算して締め日に1セント未満を切り捨てます。締め日に両方が終了していて、残額が申込み時に表示した最低決済額を下回る場合、その残額は運営者が負担します。
                 </p>
               </section>
 
@@ -148,14 +155,26 @@ export default function LegalPage(props: { readonly doc: "privacy" | "terms" }) 
                 <h2>English Summary</h2>
                 <p>
                   Official Takosumi management and Takoserver runtime are paid services from activation. Registration,
-                  browsing apps, and reviewing a quote do not incur charges. Each service can be contracted separately;
-                  an organization has one monthly base fee, plus actual usage for each service. Contract scope, price,
+                  browsing apps, and reviewing a quote do not incur charges. Each service can be contracted separately.
+                  An organization pays the monthly base fee once plus actual usage for each service. Contract scope, price,
                   and monthly caps are shown before activation, with consent required to proceed. The adopted new-service
-                  policy is $2 per organization each month plus usage: official Runner $0.01 per work minute, managed
+                  policy is $2 per organization each month plus usage. Rates include official Runner at $0.01 per work minute, managed
                   state $0.03 per GB per 30 days, and Takoserver Worker $0.50 per million requests plus $0.03 per million
                   CPU ms. Other rates and payment terms will be shown before service availability. The new offer is not
                   yet available for purchase or live billing. There is no complimentary tier, free Runner allowance,
-                  or initial credit. Existing agreements remain
+                  or initial credit.
+                </p>
+                <p>
+                  Registration of a payment method alone does not activate service. The $2 base fee is due at activation.
+                  We collect $10 each time unpaid usage reaches $10. At the monthly close we settle the remainder
+                  and add the next base fee if you continue. Restarting in the same billing period keeps the original
+                  base fee and combines all usage for that period.
+                  For new card agreements, we round down to whole cents once on combined usage at the monthly close.
+                  If both services have ended and the final balance is below the card minimum shown before approval,
+                  we cover that balance.
+                </p>
+                <p>
+                  Existing agreements remain
                   subject to their own terms. You remain responsible for the repositories you deploy and
                   external provider accounts you connect. Abuse, usage-limit circumvention, unauthorized security
                   probing, and unlawful workloads are prohibited and may result in suspension. The service is provided

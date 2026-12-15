@@ -26,9 +26,19 @@ For example, one 61-second official Runner work item costs $0.02. Twenty five-mi
 
 ## Billing and limits
 
-The adopted collection policy is to collect $10 whenever confirmed, unsettled usage reaches $10, then collect only the remaining amount at monthly renewal. The threshold is neither a surcharge nor a monthly cap. Your own Cloudflare invoice is outside this calculation. A spending limit, supported unit prices, currency, payment method, renewal and cancellation terms must appear in the quote before approval. This collection flow is not live yet.
+Review the services, supported unit prices, USD currency, monthly spending limit, renewal date, payment method and cancellation terms before approving an order in your browser. Registering a payment method alone does not start service. The initial $2 payment covers the first billing period. The mobile app displays your organization's usage and statements.
 
-If the next operation would exceed an approved limit, new paid work stops. Reaching a limit does not delete data or authorize a limit increase. Ending management and runtime separately is possible; the shared base fee ends after both contracts end. Disconnecting a provider is not cancellation. Earlier usage remains governed by its original terms.
+Whenever confirmed, unsettled usage reaches $10, we collect $10. The monthly statement credits those payments and shows the remaining usage. If you continue, we collect that balance with the next $2 base fee. Your own Cloudflare invoice is separate. These payment flows are still in preparation.
+
+For $23.40 of usage, two $10 payments leave $3.40 to settle. The renewal payment would be $5.40 including the next month's $2 base fee. The current period costs $25.40 in total, including the $2 already paid when it began.
+
+### Card rounding and cancellation
+
+For new card orders the quote shows the minimum card charge. Management and runtime usage are added together, including any usage after you restart service within the same billing period. We round down to whole cents once at the monthly close. If both services have ended by then and the remaining balance is below the minimum, we cover that balance. A balance equal to the minimum is charged.
+
+For example, with a $0.50 card minimum, a final unpaid $0.49999999 costs you nothing extra. A final $0.50 is charged once. The statement shows usage, previous payments and any amount we cover separately.
+
+New paid work pauses if a payment fails or the next operation would exceed your approved limit. Reaching a limit does not delete data or authorize a limit increase. You can end either service independently. After both end, the base fee does not renew. Restarting in the same billing period keeps the original closing date and does not add a second base fee. Disconnecting a provider is not cancellation. Earlier usage remains governed by its original terms.
 
 ## Self-hosting and existing agreements
 

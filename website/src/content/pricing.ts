@@ -1,47 +1,27 @@
-export interface PlanFeature {
-  readonly label: string;
-}
+/** Official USD terms for the upcoming Hosted service. No checkout is enabled. */
+export const OFFICIAL_RATES = [
+  { item: "公式 Runner", price: "$0.01/分", note: "作業ごとに実行時間を合計し、分単位に切り上げます。待機時間と運営側の再試行は除きます。" },
+  { item: "管理データの保存", price: "$0.03/GB・30日", note: "管理に使うデータの量と保存時間で計算します。アプリが使うストレージは別です。" },
+  { item: "Worker の呼び出し", price: "$0.50/100万回", note: "Takoserver で実行した回数に応じて計算します。" },
+  { item: "Worker の CPU 時間", price: "$0.03/100万 CPU ms", note: "Takoserver で実際に使った CPU 時間が対象です。" },
+] as const;
 
-export interface PricingPlan {
-  readonly id: "self-host" | "platform";
-  readonly name: string;
-  readonly price: string;
-  readonly priceNote: string;
-  readonly features: readonly PlanFeature[];
-  readonly cta?: { readonly label: string; readonly href: string };
-}
-
-/** Public pricing copy for the unreleased Hosted service. */
-export const PRICING_PLANS: readonly PricingPlan[] = [
+export const BILLING_QUESTIONS = [
   {
-    id: "self-host",
-    name: "自分で動かす（セルフホスト）",
-    price: "ソフトウェア利用料なし",
-    priceNote: "Takosumi Core はオープンソースです。自分の環境で使う場合、Takosumi の利用料はかかりません。",
-    features: [
-      { label: "自分の環境で運用し、実行環境と接続を自分で管理できます" },
-      { label: "クラウドを使う場合、そのクラウドの料金は別途かかります" },
-      { label: "すべてオープンソース。中身を読んで、直して、移行できます" },
-    ],
-    cta: { label: "セルフホストガイド", href: "/docs/concepts/self-host" },
+    question: "いつ、いくら支払いますか？",
+    answer: "登録や見積もりの確認は無料です。申込みは Web で行い、モバイルアプリでは利用状況と明細を確認できます。適用単価、月間上限、更新日、支払い方法を確認して申し込むと、最初に基本料 $2 を支払います。確定した未精算の従量料金が $10 に達するたびに $10 を決済し、月の締め日に残りを精算します。継続する場合は次の月の基本料も一緒に支払います。",
+    example: "従量料金が月 $23.40 なら、途中の決済は $10 が2回。継続時の引き落としは、残り $3.40 と次の月の基本料 $2 を合わせた $5.40 です。",
   },
   {
-    id: "platform",
-    name: "公式 Takosumi Hosted / Takoserver（提供準備中）",
-    price: "月 $2 / 組織 + 従量",
-    priceNote:
-      "新規の公式サービスに採用した料金方針です。管理・稼働のどちらかを使う組織に基本料が月1回かかります。販売開始前に契約条件を提示します。現在は提供準備中です。",
-    features: [
-      { label: "登録、アプリの閲覧、見積もりの確認だけでは料金は発生しません" },
-      { label: "同じ組織で管理と稼働を利用する場合も、月の基本料は1回です" },
-      { label: "公式 Runner は作業ごとに実行秒数を1度だけ分単位に切り上げ、$0.01/分。待機と運営側の再試行は請求しません" },
-      { label: "管理データ保存は $0.03/GB・30日。通常の管理通信と Runner 通信は各料金に含みます" },
-      { label: "Takoserver の Worker は100万呼出あたり $0.50、100万 CPU ms あたり $0.03。DB 等の単価は未確定です" },
-      { label: "確定した未精算の従量額が $10 に達するごとに $10 を回収し、残りは月次更新時に精算する方針です" },
-      { label: "自分の Cloudflare 上のアプリ利用には公式の稼働費を加えません。外部クラウドの料金は別です" },
-      { label: "無料枠、無料 Runner、初回クレジットはありません" },
-      { label: "見積もりの確認は任意です。契約・利用開始前に、料金と月間上限を確認できます" },
-      { label: "既存の契約には、それぞれの契約条件が適用されます" },
-    ],
+    question: "自分の Cloudflare にアプリを置く場合は？",
+    answer: "アプリの通信や実行には、ご自身の Cloudflare 契約の料金が適用されます。公式の管理だけを使う場合は基本料、公式 Runner の利用分、管理データの保存料が対象です。通常の管理通信と Runner の通信料は含まれます。自前の Runner に公式 Runner の料金はかかりません。",
   },
-];
+  {
+    question: "月間上限に達したり、支払いに失敗したら？",
+    answer: "上限を超える新しい有料処理は開始しません。支払いの確認が必要な場合も新しい有料処理を一時停止します。明細と支払い状況は引き続き確認できます。",
+  },
+  {
+    question: "片方だけ解約したり、同じ月に再開したら？",
+    answer: "管理と稼働は個別に解約できます。同じ請求期間内に再開しても基本料は1回です。カード払いでは、管理と稼働の利用分を合計し、1セント未満の端数を月に1回だけ切り捨てます。締め日に両方が終了していて、残りが申込み時に示した最低決済額を下回る場合、その残額は運営が負担します。",
+  },
+] as const;
