@@ -166,6 +166,89 @@ test("limit and balance decisions have distinct explanations in both languages",
   }
 });
 
+describe("formatRunCostReason", () => {
+  const canonicalReasons = [
+    "monthly_spending_limit",
+    "insufficient_funds",
+    "payment_delinquent",
+    "payment_required",
+    "wallet_unavailable",
+    "wallet_renewal_required",
+  ] as const;
+
+  test("localizes all hosted billing denial reasons distinctly in Japanese", () => {
+    const previous = locale();
+    try {
+      setLocale("ja");
+      const rendered = new Map<string, string>(
+        canonicalReasons.map((reason) => [reason, formatRunCostReason(reason)]),
+      );
+      expect(new Set(rendered.values()).size).toBe(canonicalReasons.length);
+      for (const reason of canonicalReasons) {
+        const text = rendered.get(reason)!;
+        expect(text.length).toBeGreaterThan(0);
+        expect(text).not.toBe(reason);
+      }
+
+      const delinquent = rendered.get("payment_delinquent")!;
+      expect(delinquent).toContain("支払い方法");
+      expect(delinquent).not.toMatch(/プリペイド|チャージ|入金|残高/u);
+
+      expect(rendered.get("payment_required")).toContain("お支払いが必要");
+      expect(rendered.get("wallet_unavailable")).toContain("一時的に利用できません");
+      expect(rendered.get("wallet_renewal_required")).toContain("月次の請求期間の更新");
+    } finally {
+      setLocale(previous);
+    }
+  });
+
+  test("localizes all hosted billing denial reasons distinctly in English", () => {
+    const previous = locale();
+    try {
+      setLocale("en");
+      const rendered = new Map<string, string>(
+        canonicalReasons.map((reason) => [reason, formatRunCostReason(reason)]),
+      );
+      expect(new Set(rendered.values()).size).toBe(canonicalReasons.length);
+      for (const reason of canonicalReasons) {
+        const text = rendered.get(reason)!;
+        expect(text.length).toBeGreaterThan(0);
+        expect(text).not.toBe(reason);
+      }
+
+      const delinquent = rendered.get("payment_delinquent")!;
+      expect(delinquent).toContain("payment method");
+      expect(delinquent).not.toMatch(/deposit|prepaid|top[- ]?up|balance/iu);
+
+      expect(rendered.get("payment_required")).toContain("Payment is required");
+      expect(rendered.get("wallet_unavailable")).toContain("temporarily unavailable");
+      expect(rendered.get("wallet_renewal_required")).toContain("monthly billing period");
+    } finally {
+      setLocale(previous);
+    }
+  });
+
+  test("preserves unknown reasons and Object prototype keys verbatim", () => {
+    const previous = locale();
+    try {
+      for (const lang of ["ja", "en"] as const) {
+        setLocale(lang);
+        for (const passthrough of [
+          "operator decision",
+          "payment-delinquent",
+          "toString",
+          "constructor",
+          "__proto__",
+        ]) {
+          expect(formatRunCostReason(passthrough)).toBe(passthrough);
+        }
+      }
+    } finally {
+      setLocale(previous);
+    }
+  });
+});
+
 test("a disabled USD estimate with opaque host evidence is unknown for installation review", () => {
   for (const extension of [
     { rating: { currency: "JPY", maximumMicros: 32_000_000 } },

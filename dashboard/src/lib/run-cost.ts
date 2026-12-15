@@ -8,7 +8,7 @@
  * Hosts can display non-USD pricing on their own account pages. Every
  * amount here is the backend's plan-time value.
  */
-import { locale, t } from "../i18n/index.ts";
+import { locale, t, type MessageKey } from "../i18n/index.ts";
 import type { RunCostInfo } from "./control-api.ts";
 
 /** One Run cost read. A failure is kept as `unavailable`, never as "no cost". */
@@ -118,10 +118,20 @@ export function runCostDisplayHasContent(state: RunCostDisplayState): boolean {
   }
 }
 
+const RUN_COST_REASON_KEYS = {
+  monthly_spending_limit: "run.cost.monthlyLimit",
+  insufficient_funds: "run.cost.insufficientFunds",
+  payment_delinquent: "run.cost.paymentDelinquent",
+  payment_required: "run.cost.paymentRequired",
+  wallet_unavailable: "run.cost.walletUnavailable",
+  wallet_renewal_required: "run.cost.walletRenewalRequired",
+} as const satisfies Record<string, MessageKey>;
+
 export function formatRunCostReason(reason: string): string {
-  if (reason === "monthly_spending_limit") return t("run.cost.monthlyLimit");
-  if (reason === "insufficient_funds") return t("run.cost.insufficientFunds");
-  return reason;
+  const key = Object.hasOwn(RUN_COST_REASON_KEYS, reason)
+    ? RUN_COST_REASON_KEYS[reason as keyof typeof RUN_COST_REASON_KEYS]
+    : undefined;
+  return key ? t(key) : reason;
 }
 
 export function formatUsdMicros(value: number): string {
