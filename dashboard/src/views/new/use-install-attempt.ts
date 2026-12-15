@@ -1583,7 +1583,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (interfaceLinksToSend() !== undefined) return;
       const current = response();
       if (current?.userAction.kind !== "provide_inputs") return;
-      if (!view().readyToConfirm) return;
+      if (!view().readyToConfirm || outdated()) return;
       const action = current.userAction;
       const values = continueVariables(action, drafts());
       if (!values.ok) {
@@ -1710,7 +1710,14 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       pendingReplan = replacement;
       const created = await postAttempt(replacement.workspaceId, replacement.request, isCurrent);
       const latestLinkedRows = retained ? withInterfaceOverrides(retained.interfaces, interfaceOverrides()) : [];
-      if (!adoptNewAttempt(created, expected, { keepAnswers: true, latest: replacement.latest })) return false;
+      if (!adoptNewAttempt(created, expected, { keepAnswers: true, latest: replacement.latest })) {
+        if (isCurrent() && (!legacyWorkspaceContext || currentWorkspaceId() === legacyWorkspaceSelection)) {
+          pendingReplan = undefined;
+          setReplanning(false);
+          setReplanStalled(true);
+        }
+        return false;
+      }
       pendingReplan = undefined;
       replanDiscarded = undefined;
       // A start sent again as it was may carry older connections than the
@@ -1910,8 +1917,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     if (!replanning() || mutating()) return;
     const current = view();
     if (
-      current.stage === "review" || current.stage === "choose_module" ||
-      (current.stage === "provide_inputs" && !current.readyToConfirm) ||
+      current.stage === "review" || current.stage === "choose_module" || current.stage === "paused" ||
+      (current.stage === "provide_inputs" && (!current.readyToConfirm || !armed() || response()?.canInstallInBackground === true)) ||
       !INSTALL_SCREEN_STAGES.has(current.stage)
     ) {
       setReplanning(false);
@@ -2024,6 +2031,11 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     if (nameEditing()) await saveName();
     if (versionDraft() !== undefined) commitVersion();
     if (disposed || locked()) return;
+    if (nameInvalid()) return;
+    if (outdated()) {
+      void replan();
+      return;
+    }
     const current = response();
     if (current?.userAction.kind === "provide_inputs" && view().readyToConfirm) {
       autoSentFor = `${current.installPlan.id}:${editVersion()}`;

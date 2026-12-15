@@ -947,7 +947,8 @@ export function deriveInstallView(
   if (
     local.replanning === true &&
     view.stage !== "review" && view.stage !== "choose_module" && !failedWithAnswers &&
-    !(view.stage === "provide_inputs" && !view.readyToConfirm)
+    !(view.stage === "paused" && local.mutating !== true) &&
+    !(view.stage === "provide_inputs" && (!view.readyToConfirm || local.armed !== true || response?.canInstallInBackground === true))
   ) {
     return { ...view, applyBlock: "replanning", progress: "replanning" };
   }
@@ -1056,6 +1057,22 @@ export function versionLabel(ref: string | undefined): string | undefined {
   const value = ref?.trim();
   if (!value || value === "HEAD") return undefined;
   return /^[0-9a-f]{40}$/iu.test(value) ? value.slice(0, 7) : value;
+}
+
+/** Human-readable version label for Store vs direct Git install screens. */
+export function versionSummaryLabel(
+  ref: string | undefined,
+  fromStore: boolean,
+  translate: (key: MessageKey) => string,
+): string {
+  const trimmed = ref?.trim() ?? "";
+  if (!trimmed) {
+    return translate(fromStore ? "installStore.latest" : "installStore.defaultBranch");
+  }
+  if (trimmed === "HEAD" && fromStore) {
+    return translate("installStore.developmentPreview");
+  }
+  return versionLabel(trimmed) ?? translate("installStore.defaultBranch");
 }
 
 /** Explicitly chosen provider instance, not an authority or a default mapping. */

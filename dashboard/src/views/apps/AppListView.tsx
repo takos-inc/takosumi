@@ -29,7 +29,7 @@ import { appPageHref } from "../../lib/app-links.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
 import { PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
-import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
+import { listViewport, onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { isImeComposing } from "../../lib/ime.ts";
@@ -316,7 +316,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     if (!firstPage() || checkingInstalls()) setUsingTools(true);
   };
   const showSearch = createMemo<boolean>((wasShown) => {
-    if (usingTools() || term() || installations().length || firstPagePending() || checkingInstalls()) return true;
+    if (managing() || usingTools() || term() || installations().length || firstPagePending() || checkingInstalls()) return true;
     if (home.loading || home.error) return wasShown;
     return Boolean(firstPage() && (apps().length > 0 || cursor()));
   }, false);
@@ -342,7 +342,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
             <Show when={showSearch()}>
               <div class="av-home-toolbar">
                 <button
-                  disabled={!apps().length}
+                  disabled={!managing() && !apps().length}
                   type="button"
                   class="av-home-manage-toggle"
                   data-testid="home-manage-toggle"
@@ -503,6 +503,53 @@ function kindClass(kind: string | undefined): string {
     : "av-tile-k-default";
 }
 
+export function computeTileContextMenuPosition(input: {
+  readonly anchorRect: {
+    readonly left: number;
+    readonly right: number;
+    readonly top: number;
+    readonly bottom: number;
+    readonly width: number;
+  };
+  readonly menuSize: { readonly width: number; readonly height: number };
+  readonly viewport: {
+    readonly width: number;
+    readonly height: number;
+    readonly top: number;
+    readonly bottom: number;
+  };
+  readonly trigger: "tile" | "button";
+  readonly pointer?: { readonly x: number; readonly y: number };
+}): { readonly left: number; readonly top: number; readonly maxHeight: number } {
+  const margin = 8;
+  const gap = 6;
+  const right = input.viewport.width - margin;
+  const minTop = Math.max(0, input.viewport.top) + margin;
+  const bottom = Math.min(input.viewport.height, input.viewport.bottom) - margin;
+  const maxHeight = Math.max(44, Math.floor(bottom - minTop));
+  const { anchorRect, menuSize: { width, height }, trigger, pointer } = input;
+  const preferredLeft = pointer
+    ? pointer.x + gap
+    : trigger === "button"
+      ? anchorRect.right - width
+      : anchorRect.left + (anchorRect.width - width) / 2;
+  const left = pointer && preferredLeft + width > right ? pointer.x - width - gap : preferredLeft;
+  const below = (pointer?.y ?? anchorRect.bottom) + gap;
+  const above = (pointer?.y ?? anchorRect.top) - height - gap;
+  const top = below + height <= bottom
+    ? below
+    : above >= minTop
+      ? above
+      : bottom - below >= (pointer?.y ?? anchorRect.top) - minTop
+        ? below
+        : above;
+  return {
+    left: Math.max(margin, Math.min(left, right - width)),
+    top: Math.max(minTop, Math.min(top, bottom - height)),
+    maxHeight,
+  };
+}
+
 function HomeAppTile(props: {
   readonly name: string;
   readonly app: HomeApp;
@@ -541,7 +588,7 @@ function HomeAppTile(props: {
   const anchor = createMemo(() => { const open = route(); return open && openRouteAnchor(open); });
   const manageMode = () => props.managing();
   const [contextMenuOpen, setContextMenuOpen] = createSignal(false);
-  const [contextMenuPosition, setContextMenuPosition] = createSignal<{ left: number; top: number }>();
+  const [contextMenuPosition, setContextMenuPosition] = createSignal<{ left: number; top: number; maxHeight: number }>();
   const contextMenuId = createUniqueId();
   let tileWrap: HTMLSpanElement | undefined;
   let tileLink: HTMLAnchorElement | undefined;
@@ -587,26 +634,27 @@ function HomeAppTile(props: {
         ? menuButton.getBoundingClientRect()
         : tileFace.getBoundingClientRect();
       const { width, height } = contextMenu.getBoundingClientRect();
-      const margin = 8;
-      const gap = 6;
-      const right = window.innerWidth - margin;
+      const viewport = listViewport(tileFace);
+      const topbar = document.querySelector<HTMLElement>(".topbar");
+      const topbarBottom = topbar && getComputedStyle(topbar).display !== "none"
+        ? Math.max(0, topbar.getBoundingClientRect().bottom)
+        : 0;
       const bottomTabs = document.querySelector<HTMLElement>(".mobile-tabs");
       const tabsTop = bottomTabs && getComputedStyle(bottomTabs).display !== "none"
         ? bottomTabs.getBoundingClientRect().top
         : window.innerHeight;
-      const bottom = Math.min(window.innerHeight, tabsTop) - margin;
-      const preferredLeft = pointer
-        ? pointer.x + gap
-        : menuTrigger === "button"
-          ? anchorRect.right - width
-          : anchorRect.left + (anchorRect.width - width) / 2;
-      const left = pointer && preferredLeft + width > right ? pointer.x - width - gap : preferredLeft;
-      const below = (pointer?.y ?? anchorRect.bottom) + gap;
-      const top = below + height <= bottom ? below : (pointer?.y ?? anchorRect.top) - height - gap;
-      setContextMenuPosition({
-        left: Math.max(margin, Math.min(left, right - width)),
-        top: Math.max(margin, Math.min(top, bottom - height)),
-      });
+      setContextMenuPosition(computeTileContextMenuPosition({
+        anchorRect,
+        menuSize: { width, height },
+        viewport: {
+          width: window.innerWidth,
+          height: window.innerHeight,
+          top: Math.max(viewport.top, topbarBottom),
+          bottom: Math.min(viewport.bottom, tabsTop),
+        },
+        trigger: menuTrigger,
+        pointer,
+      }));
       contextMenu.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
     });
   };
@@ -637,7 +685,10 @@ function HomeAppTile(props: {
     const closeOutside = (event: Event) => {
       if (!tileWrap?.contains(event.target as Node)) closeContextMenu();
     };
-    const closeOnLayoutChange = () => closeContextMenu(true);
+    const closeOnLayoutChange = (event: Event) => {
+      if (event.type === "scroll" && event.target instanceof Node && contextMenu?.contains(event.target)) return;
+      closeContextMenu(true);
+    };
     document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("focusin", closeOutside);
     window.addEventListener("scroll", closeOnLayoutChange, true);
@@ -819,6 +870,7 @@ function HomeAppTile(props: {
             style={{
               left: `${contextMenuPosition()?.left ?? 0}px`,
               top: `${contextMenuPosition()?.top ?? 0}px`,
+              "max-height": contextMenuPosition() ? `${contextMenuPosition()!.maxHeight}px` : undefined,
               visibility: contextMenuPosition() ? undefined : "hidden",
             }}
           >

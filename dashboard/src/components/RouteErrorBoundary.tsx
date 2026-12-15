@@ -47,7 +47,7 @@ function RouteErrorFallback(props: {
   // Leaving the broken page must not strand the user on its error card.
   createEffect(
     on(
-      () => location.pathname,
+      () => `${location.pathname}${location.search}`,
       () => props.reset(),
       { defer: true },
     ),

@@ -51,6 +51,18 @@ describe("AccountView", () => {
     expect(source).not.toContain("workspace.noneCta");
   });
 
+  test("lazy account sub-sections wrap dynamic imports with routeModule for offline recovery", () => {
+    expect(source).toContain(
+      'const TakosumiApiKeysCard = lazy(routeModule(() => import("./components/TakosumiApiKeysCard.tsx")));',
+    );
+    expect(source).toContain(
+      'const NotificationDevicesCard = lazy(routeModule(() => import("./components/NotificationDevicesCard.tsx")));',
+    );
+    expect(source).toContain(
+      'const BillingTab = lazy(routeModule(() => import("../workspace/tabs/BillingTab.tsx")));',
+    );
+  });
+
   test("Profile shows identity and preferences before its confirmed sign-out action", () => {
     expect(profile).toContain('label: t("account.profile.displayName")');
     expect(profile).toContain('label: t("account.profile.email")');
@@ -58,10 +70,12 @@ describe("AccountView", () => {
     expect(profile).not.toContain("<details");
     expect(profile).not.toContain("account.profile.subject");
     expect(profile).not.toContain("navigator.userAgent");
-    // Sign-out stays a secondary action with a confirmation.
+    // Sign-out stays a secondary action with a confirmation, and late-loading
+    // sign-in methods sit below it so they never shift sign-out under a pointer.
     const signOutSection = profile.indexOf('t("account.signOut.title")');
     expect(signOutSection).toBeGreaterThan(profile.indexOf('t("account.preferences.title")'));
     expect(signOutSection).toBeGreaterThan(profile.indexOf('t("account.installTarget.title")'));
+    expect(profile.indexOf("<SignInMethodsCard")).toBeGreaterThan(signOutSection);
     expect(profile).not.toContain('variant="danger"');
     expect(profile).toContain('t("account.signOut.confirm")');
     // Who sees your name and email is stated where you read them.

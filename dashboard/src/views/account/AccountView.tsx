@@ -12,8 +12,8 @@ import { forgetAccountProfileReturn } from "./lib/profile-return-cache.ts";
 
 // Keep settings for keys, devices and billing out of a profile visit. The
 // shell's existing Suspense boundary keeps the previous view while navigating.
-const TakosumiApiKeysCard = lazy(() => import("./components/TakosumiApiKeysCard.tsx"));
-const NotificationDevicesCard = lazy(() => import("./components/NotificationDevicesCard.tsx"));
+const TakosumiApiKeysCard = lazy(routeModule(() => import("./components/TakosumiApiKeysCard.tsx")));
+const NotificationDevicesCard = lazy(routeModule(() => import("./components/NotificationDevicesCard.tsx")));
 const BillingTab = lazy(routeModule(() => import("../workspace/tabs/BillingTab.tsx")));
 
 export type AccountSection = "me" | "usage" | "cli" | "devices";

@@ -68,7 +68,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(apiKeysSource).toContain("requestAnimationFrame(() => nameInputRef?.focus())");
     expect(apiKeysSource).toContain("requestAnimationFrame(() => createTriggerRef?.focus())");
     expect(shellCss).toMatch(/\.workspace-switcher-retry\s*\{[^}]*min-height:\s*36px;/u);
-    expect(shellCss).toContain(".app-shell a:not(.tg-btn, .skip-link)");
+    expect(shellCss).toContain(":where(.app-shell) a:where(:not(.tg-btn, .skip-link))");
   });
 
   test("Wave 3: skip link contrast, IME-safe Enter/Escape, sign-in targets, callback failure, page-level empty states, touch targets", () => {
@@ -190,5 +190,21 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(waveBCss).not.toContain("var(--tg-bg-elevated)");
     expect(waveBCss).toContain(".wb-billing-amount.tg-btn-primary span");
     expect(appViewsCss).not.toContain("var(--tg-fs-md)");
+  });
+
+  test("Wave 1 shell CSS specificity, standalone panel width, and Japanese copy reflow", () => {
+    const shellCss = read("styles/shell.css");
+    expect(shellCss).toContain(":where(.app-shell) a:where(:not(.tg-btn, .skip-link))");
+    expect(shellCss).toContain(":where(.app-shell) a:where(:not(.tg-btn, .skip-link)):hover");
+    expect(shellCss).not.toMatch(/(?<!:where\()\.app-shell a:not\(\.tg-btn, \.skip-link\)/u);
+    expect(shellCss).toMatch(/\.sign-in-panel\s*\{[^}]*max-width:\s*416px;/u);
+    expect(shellCss).not.toMatch(/\.sign-in-panel\s*\{[^}]*max-width:\s*none;/u);
+    expect(shellCss).toMatch(
+      /\.sign-in-sub\s*\{[^}]*overflow-wrap:\s*anywhere;\s*word-break:\s*auto-phrase;/u,
+    );
+    expect(shellCss).toMatch(
+      /\.sign-in-preview-note\s*\{[^}]*overflow-wrap:\s*anywhere;\s*word-break:\s*auto-phrase;/u,
+    );
+    expect(componentsCss).toMatch(/\.tg-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap;/u);
   });
 });

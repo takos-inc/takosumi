@@ -1,7 +1,9 @@
-import { createEffect, onCleanup, Show } from "solid-js";
+import { createEffect, on, onCleanup, Show } from "solid-js";
+import { type Location, useLocation } from "@solidjs/router";
 import { AlertTriangle } from "lucide-solid";
 import { t } from "../i18n/index.ts";
 import {
+  cancelConfirmDialog,
   useConfirmDialogActions,
   useConfirmDialogState,
 } from "../lib/confirm-dialog.ts";
@@ -21,9 +23,32 @@ import { openModalDialog } from "../lib/modal-dialog.ts";
 export function ConfirmDialogRenderer() {
   const state = useConfirmDialogState();
   const { handleConfirm, handleCancel } = useConfirmDialogActions();
+  let location: Location | undefined;
+  try {
+    location = useLocation();
+  } catch {
+    // Allow standalone mounts outside a Router without throwing.
+  }
   let overlayRef: HTMLDivElement | undefined;
   let cardRef: HTMLDivElement | undefined;
   let cancelRef: HTMLButtonElement | undefined;
+
+  onCleanup(() => {
+    cancelConfirmDialog();
+  });
+
+  if (location) {
+    const route = location;
+    createEffect(
+      on(
+        () => `${route.pathname}${route.search}`,
+        () => {
+          if (state().isOpen) cancelConfirmDialog();
+        },
+        { defer: true },
+      ),
+    );
+  }
 
   // aria-modal contract from lib/modal-dialog.ts — shared with the store's
   // detail drawer. The local copy this replaces collected only `button` as

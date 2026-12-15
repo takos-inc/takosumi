@@ -63,7 +63,12 @@ describe("attempt-driven install page", () => {
     const resume = between(controller, "const resume = () =>", "/** One PATCH");
     expect(resume.match(/void replan\(\)/gu)).toHaveLength(2);
     expect(between(controller, "const restart = async", "const reload = async")).toContain("if (sheet()) return await replan();");
-    expect(controller.match(/void replan\(\)/gu)).toHaveLength(3);
+    const submitInstall = between(controller, "const submitInstall = async", "const disarmAutoApply =");
+    expect(submitInstall).toContain("if (nameInvalid()) return;");
+    expect(submitInstall).toContain("if (outdated()) {");
+    expect(submitInstall).toContain("void replan();");
+    expect(submitInstall.indexOf("if (outdated())")).toBeLessThan(submitInstall.indexOf('current?.userAction.kind === "provide_inputs"'));
+    expect(controller.match(/void replan\(\)/gu)).toHaveLength(4);
     expect(view).toContain("void attempt.start(");
     expect(view.match(/attempt\.start\(/gu)).toHaveLength(1);
     // Starting an install never creates a Workspace as a side effect.
@@ -378,5 +383,25 @@ describe("attempt-driven install page", () => {
     expect(view).toContain('data-testid="install-complete-handoff-open"');
     expect(view).toContain('data-testid="install-complete-host-fallback"');
     expect(view).toContain('data-testid="install-copy-host-url"');
+  });
+
+  test("preserves Back to Store history state on reinstall, shares versionSummaryLabel, and parses pasted /install URLs", () => {
+    // Task 4: onReinstall keeps installHistoryState so Back to Store stays intact.
+    const reinstall = between(appView, "onReinstall={() => {", "}}");
+    expect(reinstall).toContain("state: installHistoryState(location)");
+
+    // Task 5: Store HEAD ("Development preview") and untrimmed whitespace share versionSummaryLabel.
+    expect(appView).toContain("const versionSummary = () => versionSummaryLabel(ref(), fromStore(), t);");
+    expect(appView).toContain("versionSummaryLabel(row().source.ref, fromStore(), t)");
+    expect(appView).toContain('aria-pressed={ref().trim() === "HEAD"}');
+    expect(appView).toContain('const trimmed = ref().trim();\n      return versionLabel(trimmed) ?? (trimmed === "HEAD" ? "HEAD" : undefined);');
+    expect(sheet).toContain("versionSummaryLabel(versionText(), props.fromStore, t)");
+    expect(sheet).not.toContain("if (resolved && resolved.commit === ref) return resolved.tag;");
+    expect(sheet).toContain('attempt.mutating() === "replan"');
+
+    // Task 6: GitInstallPage accepts pasted full /install?... URLs before falling back to raw Git URLs.
+    const gitEntry = storeView.slice(storeView.indexOf("function GitInstallPage("));
+    expect(gitEntry).toContain("const parsed = parseInstallPrefillFromInput(gitUrl());");
+    expect(gitEntry).toContain("installReturnPathFromPrefill(parsed ?? { git: gitUrl() })");
   });
 });

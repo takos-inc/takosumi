@@ -255,6 +255,12 @@ export interface StoreCatalogCache {
     readonly focusListing?: string;
     readonly focusTop?: number;
   };
+  /** Display-only installed source coordinates for Spotlight ordering while fresh
+   * inventory loads. Never used to enable or gate Install/Open/Manage actions. */
+  spotlightInstalledHint?: {
+    readonly coordinates: readonly { readonly url: string; readonly path: string }[];
+    readonly isCurrent: () => boolean;
+  };
 }
 
 // Tie a return to its exact history entry, never to a URL that could also
@@ -327,6 +333,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     };
   });
 
+  let disposed = false;
   let reqToken = 0;
   let loadedPages = 0;
   const returnTarget = props.catalogCache?.browse?.focusListing;
@@ -340,6 +347,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     }
   }
   onCleanup(() => {
+    disposed = true;
     reqToken++;
     stopListening?.();
   });
@@ -905,13 +913,31 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     !activeStore() &&
     sort() === "recommended";
 
+  // Display-only Spotlight hint while fresh inventory loads so Back does not
+  // reshuffle Spotlight cards. Action gating stays strictly on fresh installedApps.
+  const spotlightInstalled = createMemo<readonly InstalledAppSummary[]>(() => {
+    if (!props.installedAppsLoading) return props.installedApps ?? [];
+    const hint = props.catalogCache?.spotlightInstalledHint;
+    if (!hint?.isCurrent()) return props.installedApps ?? [];
+    return hint.coordinates.map((installedFrom) => ({
+      capsuleId: "",
+      name: "",
+      state: "installed" as const,
+      installedFrom,
+    }));
+  });
+
   const spotlight = createMemo<readonly AggregatedTcsListing[]>(() => {
     if (!isBrowsingRecommendedDiscovery()) return [];
+    const apps = spotlightInstalled();
     return selectAlgorithmicSpotlight(displayed(), {
       locale: props.locale,
       nowMs: rankingNow(),
       useServerOrder: true,
-      isInstalled: (listing) => installedFor(listing).length > 0,
+      isInstalled: (listing) => matchingInstalledApps(
+        apps,
+        { url: listing.source.url, path: listing.source.path ?? "." },
+      ).length > 0,
       minReadyCount: 6,
       limit: 2,
     });
@@ -991,11 +1017,31 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     (shelf.namedCategory ? "category:" : "group:") + shelf.key, shelf,
   ] as const)));
 
+  let focusedOpenCard: { readonly key: string; readonly button: HTMLButtonElement } | undefined;
+
   const renderCardTitle = (listing: AggregatedTcsListing, level: 2 | 3) => {
     const key = listingKey(listing);
     let title: HTMLButtonElement;
     onCleanup(() => {
+      const wasFocused = document.activeElement === title || focusedOpenCard?.button === title;
+      if (focusedOpenCard?.button === title) focusedOpenCard = undefined;
       if (listingButtons.get(key) === title) listingButtons.delete(key);
+      if (!wasFocused || disposed) return;
+      const moving = title;
+      const top = moving?.closest<HTMLElement>("[data-tcs-listing-id]")?.getBoundingClientRect().top;
+      queueMicrotask(() => {
+        if (disposed || document.hidden || moving?.isConnected) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        const replacement = listingButtons.get(key);
+        if (!replacement || replacement === moving || !replacement.isConnected) return;
+        const viewport = listViewport(replacement);
+        if (top !== undefined && top >= viewport.top && top < viewport.bottom) {
+          restoreListFocus(replacement, top, replacement.closest<HTMLElement>("[data-tcs-listing-id]") ?? replacement);
+        } else {
+          replacement.focus({ preventScroll: true });
+        }
+      });
     });
     const openBtn = (
       <button
@@ -1005,6 +1051,12 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         ref={(button) => {
           title = button;
           listingButtons.set(key, button);
+        }}
+        onFocus={() => {
+          focusedOpenCard = { key, button: title };
+        }}
+        onBlur={() => {
+          if (focusedOpenCard?.button === title) focusedOpenCard = undefined;
         }}
         onClick={() => selectListing(listing)}
       >

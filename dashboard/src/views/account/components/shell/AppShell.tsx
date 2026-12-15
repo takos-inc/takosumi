@@ -9,6 +9,10 @@ import RouteErrorBoundary from "../../../../components/RouteErrorBoundary.tsx";
 import { Spinner } from "../../../../components/ui/index.ts";
 import { t, type MessageKey } from "../../../../i18n/index.ts";
 import { GIT_INSTALL_ENTRY } from "../../../../lib/install-link.ts";
+import {
+  CHOOSE_STORE_CONFIGURATION_PARAM,
+  withInstallAttempt,
+} from "../../../new/install-attempt-url.ts";
 // Dashboard design system (tokens → base → components → shell → views). Imported once
 // here so every screen wrapped in <AppShell> gets the styles even when the
 // dashboard is consumed via the in-process takos-web alias.
@@ -32,6 +36,17 @@ const loadingPageTitles = new Map<string, MessageKey>([
   ["connections", "nav.connections"],
   ["notifications", "nav.notifications"],
 ]);
+
+/**
+ * Mirrors `installPageIdentity` in `views/new/install-route.ts` using only the
+ * dependency-free URL helpers from `install-attempt-url.ts` so `ShellLayout`
+ * does not pull install-route state or API modules into startup chunks.
+ */
+function installPageIdentity(pathname: string, search: string): string {
+  const params = new URLSearchParams(search);
+  params.delete(CHOOSE_STORE_CONFIGURATION_PARAM);
+  return `${pathname}${withInstallAttempt(params.toString(), undefined)}`;
+}
 
 /**
  * Desktop destinations and account controls share the header. Phones use bottom tabs.
@@ -64,6 +79,7 @@ export default function AppShell(props: Props) {
   const pageKey = () => {
     const segments = location.pathname.split("/").filter(Boolean);
     if (segments[0] === "account") return "account";
+    if (segments[0] === "new") return installPageIdentity(location.pathname, location.search);
     return location.pathname;
   };
   let lastSettledPage = pageKey();

@@ -123,7 +123,7 @@ export default function NotificationsView() {
         const legacyNotifications = () => !personalApps.error && personalApps() === false;
         const selectedWorkspaceId = () =>
           legacyNotifications() ? currentWorkspaceId() || undefined : undefined;
-        const [refreshed] = createResource(
+        const [refreshed, { refetch: refetchFeed }] = createResource(
           () => !personalApps.error && personalApps() !== undefined
             ? { selectedWorkspaceId: selectedWorkspaceId() }
             : null,
@@ -206,10 +206,11 @@ export default function NotificationsView() {
                     variant="secondary"
                     size="sm"
                     type="button"
+                    busy={personalApps.loading || refreshed.loading}
                     onClick={() =>
                       personalApps.error
                         ? void refetchAppOwnership()
-                        : void refreshNotificationFeed({ force: true, selectedWorkspaceId: selectedWorkspaceId() })
+                        : void refetchFeed()
                     }
                   >
                     {t("common.retry")}

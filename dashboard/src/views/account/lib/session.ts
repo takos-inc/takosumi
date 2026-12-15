@@ -43,6 +43,7 @@ import {
   setNotificationSubject,
 } from "../../../lib/notifications.ts";
 import { clearCapsuleListCache } from "../../../lib/capsule-list.ts";
+import { cancelConfirmDialog } from "../../../lib/confirm-dialog.ts";
 import { clearInstallConfigListCache } from "../../../lib/install-config-list.ts";
 import {
   clearSharedAuthSessionPreflight,
@@ -192,6 +193,7 @@ interface SessionProbeResult {
 }
 
 function clearSessionProjections(): void {
+  cancelConfirmDialog();
   clearControlSessionProjections();
   clearNotificationFeeds();
   clearWorkspaceListCache();

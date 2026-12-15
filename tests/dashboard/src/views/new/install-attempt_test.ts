@@ -41,6 +41,7 @@ import {
   sheetVariables,
   variableInitialText,
   versionLabel,
+  versionSummaryLabel,
   withInstallAttempt,
   withoutInstallContext,
   type InstallPrimary,
@@ -550,6 +551,38 @@ describe("words", () => {
     expect(versionLabel("HEAD")).toBeUndefined();
     expect(versionLabel("v1.4.2")).toBe("v1.4.2");
   });
+
+  test("versionSummaryLabel distinguishes Store HEAD, empty/whitespace, and direct Git refs in both locales", () => {
+    const previous = locale();
+    try {
+      setLocale("en");
+      expect(versionSummaryLabel(undefined, true, t)).toBe("Latest");
+      expect(versionSummaryLabel("", true, t)).toBe("Latest");
+      expect(versionSummaryLabel("   ", true, t)).toBe("Latest");
+      expect(versionSummaryLabel("HEAD", true, t)).toBe("Development preview");
+      expect(versionSummaryLabel("  HEAD  ", true, t)).toBe("Development preview");
+      expect(versionSummaryLabel("v1.4.2", true, t)).toBe("v1.4.2");
+      expect(versionSummaryLabel("  v1.4.2  ", true, t)).toBe("v1.4.2");
+      expect(versionSummaryLabel(` ${COMMIT} `, true, t)).toBe("0123456");
+      expect(versionSummaryLabel(undefined, false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("", false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("   ", false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("HEAD", false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("  HEAD  ", false, t)).toBe("Default branch");
+      expect(versionSummaryLabel("main", false, t)).toBe("main");
+      expect(versionSummaryLabel(COMMIT, false, t)).toBe("0123456");
+
+      setLocale("ja");
+      expect(versionSummaryLabel("", true, t)).toBe("最新");
+      expect(versionSummaryLabel("   ", true, t)).toBe("最新");
+      expect(versionSummaryLabel("HEAD", true, t)).toBe("開発版");
+      expect(versionSummaryLabel("  HEAD  ", true, t)).toBe("開発版");
+      expect(versionSummaryLabel("", false, t)).toBe("既定のブランチ");
+      expect(versionSummaryLabel("HEAD", false, t)).toBe("既定のブランチ");
+    } finally {
+      setLocale(previous);
+    }
+  });
 });
 
 describe("the one install screen", () => {
@@ -598,6 +631,15 @@ describe("the one install screen", () => {
     const reading = respond({ kind: "wait", phase: "syncing_source" }, { phase: "syncing_source" });
     expect(deriveInstallView(reading, { driving: true, replanning: true })).toMatchObject({ applyBlock: "replanning", progress: "replanning" });
     expect(deriveInstallView(respond(inputs()), { armed: true, replanning: true })).toMatchObject({ applyBlock: "replanning" });
+    // A background-capable replacement stops at its ready sheet so the person confirms the new version explicitly.
+    expect(deriveInstallView({ ...respond(inputs()), canInstallInBackground: true }, { armed: true, replanning: true }).applyBlock).toBeUndefined();
+    // A disarmed sheet or idle paused attempt must not stay stuck behind replanning.
+    expect(deriveInstallView(respond(inputs()), { armed: false, replanning: true }))
+      .toMatchObject({ stage: "provide_inputs", readyToConfirm: true, applyBlock: "paused", progress: "paused" });
+    expect(deriveInstallView(reading, { replanning: true }))
+      .toMatchObject({ stage: "paused", primary: "continue", applyBlock: "paused", progress: "paused" });
+    expect(deriveInstallView(reading, { mutating: true, replanning: true }))
+      .toMatchObject({ stage: "paused", applyBlock: "replanning", progress: "replanning" });
     // …until it needs the person again or its Plan is ready.
     const missing = inputs({ connections: [requirement()], missing: ["connections"] });
     expect(deriveInstallView(respond(missing), { replanning: true })).toMatchObject({ applyBlock: "connections" });

@@ -1,4 +1,4 @@
-import { ErrorBoundary, type JSX, Show, Suspense } from "solid-js";
+import { createEffect, ErrorBoundary, type JSX, on, Show, Suspense } from "solid-js";
 import { t } from "../i18n/index.ts";
 import { Button } from "./ui/index.ts";
 
@@ -23,8 +23,23 @@ export default function DeferredSettings(props: {
       </div>
     </Show>
   );
+  const errorFallback = (_error: unknown, retry: () => void) => {
+    // Closing and reopening a deferred panel retries the lazy child instead of
+    // staying stuck on a stale error; wait for reopen so closing while offline
+    // does not trigger a background retry loop.
+    createEffect(
+      on(
+        () => Boolean(props.open),
+        (open) => {
+          if (open) retry();
+        },
+        { defer: true },
+      ),
+    );
+    return notice(retry);
+  };
   return (
-    <ErrorBoundary fallback={(_, retry) => notice(retry)}>
+    <ErrorBoundary fallback={errorFallback}>
       <Suspense fallback={notice()}>{props.children}</Suspense>
     </ErrorBoundary>
   );

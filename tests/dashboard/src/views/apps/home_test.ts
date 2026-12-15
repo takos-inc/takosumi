@@ -4,6 +4,8 @@ import { resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "../../../../../dashboard/src");
 const router = readFileSync(resolve(root, "index.tsx"), "utf8");
+const appList = readFileSync(resolve(root, "views/apps/AppListView.tsx"), "utf8");
+const appViewsCss = readFileSync(resolve(root, "styles/app-views.css"), "utf8");
 
 describe("Home", () => {
   test("Home is the all-apps list: /apps and /workloads redirect there; an app's page is /apps/:id", () => {
@@ -14,5 +16,46 @@ describe("Home", () => {
     expect(router).toContain('path="/apps/:id" component={AppPage}');
     expect(router).toContain('path="/workloads/:id" component={RedirectLegacyAppPage}');
     expect(router).toContain('path="/workloads/:id/:tab" component={RedirectLegacyAppPage}');
+  });
+
+  test("tile context menu stays above topbar/mobile tabs and clamps against topbar bottom", () => {
+    const menuCss = appViewsCss.slice(
+      appViewsCss.indexOf(".av-tile-context-menu {"),
+      appViewsCss.indexOf(".av-tile-context-action {"),
+    );
+    expect(menuCss).toContain("z-index: var(--tg-z-popover);");
+    expect(menuCss).not.toContain("z-index: 20;");
+    expect(menuCss).toContain("max-height: calc(100dvh - 16px);");
+    expect(menuCss).toContain("overflow-y: auto;");
+
+    const openMenuBlock = appList.slice(
+      appList.indexOf("const openContextMenu ="),
+      appList.indexOf("const closeContextMenu ="),
+    );
+    expect(openMenuBlock).toContain("listViewport(tileFace)");
+    expect(openMenuBlock).toContain('document.querySelector<HTMLElement>(".topbar")');
+    expect(openMenuBlock).toContain("computeTileContextMenuPosition(");
+
+    const layoutEffectBlock = appList.slice(
+      appList.indexOf("const closeOnLayoutChange ="),
+      appList.indexOf("document.addEventListener(\"pointerdown\", closeOutside);"),
+    );
+    expect(layoutEffectBlock).toContain('event.type === "scroll"');
+    expect(layoutEffectBlock).toContain("event.target instanceof Node");
+    expect(layoutEffectBlock).toContain("contextMenu?.contains(event.target)");
+    expect(appList).toContain('"max-height": contextMenuPosition() ? `${contextMenuPosition()!.maxHeight}px` : undefined');
+  });
+
+  test("Manage mode keeps Done visible and enabled even when search returns 0 apps or opening /?manage=1 empty", () => {
+    const showSearchBlock = appList.slice(
+      appList.indexOf("const showSearch ="),
+      appList.indexOf("let searchInput:"),
+    );
+    expect(showSearchBlock).toContain("if (managing() ||");
+
+    const toggleStart = appList.indexOf('data-testid="home-manage-toggle"');
+    const toggleBlock = appList.slice(toggleStart - 220, toggleStart + 220);
+    expect(toggleBlock).toContain("disabled={!managing() && !apps().length}");
+    expect(toggleBlock).not.toContain("disabled={!apps().length}");
   });
 });

@@ -308,4 +308,65 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).not.toContain("すぐに使える");
     expect(storeBrowserCss).not.toContain("tcs-ready-badge");
   });
+
+  test("retains display-only Spotlight installed hint on Back, preserves focus on Spotlight/shelf moves, and clears stale focus on push nav", () => {
+    const installViewSource = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/new/InstallView.tsx"),
+      "utf8",
+    );
+    const appInstallSource = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/new/AppInstallPage.tsx"),
+      "utf8",
+    );
+
+    // StoreCatalogCache carries display-only coordinates scoped by isCurrent().
+    expect(storeBrowserSource).toContain("spotlightInstalledHint?: {");
+    expect(storeBrowserSource).toContain("readonly coordinates: readonly { readonly url: string; readonly path: string }[];");
+    expect(storeBrowserSource).toContain("readonly isCurrent: () => boolean;");
+
+    // Action gating MUST NEVER consult spotlightInstalledHint.
+    const installedForBlock = storeBrowserSource.slice(
+      storeBrowserSource.indexOf("const installedFor ="),
+      storeBrowserSource.indexOf("const isBrowsingRecommendedDiscovery ="),
+    );
+    expect(installedForBlock).not.toContain("spotlightInstalledHint");
+    expect(installedForBlock).not.toContain("spotlightInstalled");
+    expect(installedForBlock).toContain("if (props.installedAppsLoading || props.installedAppsComplete !== true) return undefined;");
+
+    // Spotlight uses the hint strictly while props.installedAppsLoading is true and hint.isCurrent().
+    const spotlightBlock = storeBrowserSource.slice(
+      storeBrowserSource.indexOf("const spotlightInstalled ="),
+      storeBrowserSource.indexOf("const shelves ="),
+    );
+    expect(spotlightBlock).toContain("if (!props.installedAppsLoading) return props.installedApps ?? [];");
+    expect(spotlightBlock).toContain("const hint = props.catalogCache?.spotlightInstalledHint;");
+    expect(spotlightBlock).toContain("if (!hint?.isCurrent()) return props.installedApps ?? [];");
+
+    // Moving a focused .tcs-card-open card between Spotlight and a shelf preserves focus on that listing.
+    const renderCardTitleBlock = storeBrowserSource.slice(
+      storeBrowserSource.indexOf("const renderCardTitle ="),
+      storeBrowserSource.indexOf("const renderPageRow ="),
+    );
+    expect(renderCardTitleBlock).toContain("const wasFocused = document.activeElement === title || focusedOpenCard?.button === title;");
+    expect(renderCardTitleBlock).toContain("const replacement = listingButtons.get(key);");
+    expect(renderCardTitleBlock).toContain("restoreListFocus(replacement, top,");
+    expect(renderCardTitleBlock).toContain("replacement.focus({ preventScroll: true });");
+
+    // StorePage clears stale focusListing/focusTop/historyEntryKey on !historyStep push navigations,
+    // and clears browse when neither historyStep nor browseTab is set (preserving verified activity back).
+    const storePageBlock = installViewSource.slice(
+      installViewSource.indexOf("function StorePage("),
+      installViewSource.indexOf("function GitInstallPage("),
+    );
+    expect(storePageBlock).toContain("if (tab?.historyStep) {");
+    expect(storePageBlock).toContain("} else if (returningFromStoreActivity) {");
+    expect(storePageBlock).toContain("props.catalogCache.historyEntryKey = undefined;");
+    expect(storePageBlock).toContain("if (browseTab && props.catalogCache.browse) {");
+    expect(storePageBlock).toContain("const { search, store, sort } = props.catalogCache.browse;");
+    expect(storePageBlock).toContain("props.catalogCache.browse = { search, store, sort };");
+    expect(storePageBlock).toContain("props.catalogCache.browse = undefined;");
+    expect(storePageBlock).toContain("if (result.complete !== true) {");
+    expect(storePageBlock).toContain("props.catalogCache.spotlightInstalledHint = {");
+    expect(appInstallSource).toContain("takosumiStoreActivityReturn: visit()!.key");
+  });
 });

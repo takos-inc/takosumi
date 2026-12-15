@@ -274,12 +274,6 @@ export default function ProfileSection(props: {
         </div>
       </section>
 
-      <Show when={!sharedAccount}>
-        <DeferredSettings open>
-          <SignInMethodsCard session={props.session} issuerOwned={!sharedAccount} />
-        </DeferredSettings>
-      </Show>
-
       <section class="tg-settings-section" aria-label={t("account.installTarget.title")}>
         <div class="tg-settings-group">
           <div class="tg-settings-row tg-settings-row-wrap">
@@ -346,8 +340,15 @@ export default function ProfileSection(props: {
         </div>
       </section>
 
-      {/* Late metadata must never move a preference or the sign-out controls
-          under an existing pointer, touch or keyboard selection. */}
+      {/* Late-loading sign-in methods and metadata must never move a preference
+          or the sign-out controls under an existing pointer, touch or keyboard
+          selection. */}
+      <Show when={!sharedAccount}>
+        <DeferredSettings open>
+          <SignInMethodsCard session={props.session} issuerOwned={!sharedAccount} />
+        </DeferredSettings>
+      </Show>
+
       <Show when={accountPages().length > 0}>
         <section class="tg-settings-section" aria-labelledby="account-pages-heading">
           <h2 id="account-pages-heading" class="tg-settings-heading">{t("account.morePages.title")}</h2>

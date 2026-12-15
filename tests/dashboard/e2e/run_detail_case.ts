@@ -1073,7 +1073,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       await page.getByRole("button", { name: "Cancel this run", exact: true }).click();
       const dialog = page.getByRole("dialog");
       await expect(dialog.getByRole("heading", { name: "Cancel this run?", exact: true })).toBeVisible();
-      // Same router instance, ordinary history transition; the global dialog remains open.
+      // Same router instance, ordinary history transition; route navigation dismisses the stale confirmation.
       const navigateTo = async (id: string) => {
         const before = reads[id] ?? 0;
         await page.evaluate((target) => { history.pushState(null, "", `/runs/${target}`); window.dispatchEvent(new PopStateEvent("popstate")); }, id);
@@ -1081,12 +1081,11 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       };
       await navigateTo(b);
       const target = b;
-      // The target Run has settled before the old confirmation is accepted.
+      // Navigating to another Run closes the old confirmation without cancelling either Run.
+      await expect(dialog).toHaveCount(0);
       await expect(page.getByRole("link", { name: "Back to the app", exact: true }))
         .toHaveAttribute("href", `/apps/cap_${target}`);
-      const beforeConfirm = reads[target] ?? 0;
-      await dialog.getByRole("button", { name: "Cancel run", exact: true }).click();
-      expect(reads[target]).toBe(beforeConfirm);
+      const beforePoll = reads[target] ?? 0;
       // Use the current Run's existing fallback read as the settled UI witness.
       await Promise.all([
         page.waitForResponse(
@@ -1096,8 +1095,10 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         ),
         page.clock.runFor(3_000),
       ]);
-      expect(reads[target]).toBe(beforeConfirm + 1);
+      expect(reads[target]).toBe(beforePoll + 1);
       expect(mutations).toEqual([]);
+      expect(rows[a]!.status).toBe("queued");
+      expect(rows[target]!.status).toBe("queued");
       // A fresh confirmation on this exact target remains a normal one-call action.
       await page.getByRole("button", { name: "Cancel this run", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Cancel run", exact: true }).click();
@@ -1272,10 +1273,12 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       await approve().click();
       await expect(dialog.getByRole("heading", { name: "Run this deletion?", exact: true })).toBeVisible();
       await navigateTo(b);
-      const before = reads[b] ?? 0;
-      await dialog.getByRole("button", { name: "Approve this change", exact: true }).click();
-      await expect.poll(() => reads[b] ?? 0).toBeGreaterThan(before);
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByRole("link", { name: "Back to the app", exact: true }))
+        .toHaveAttribute("href", `/apps/cap_${b}`);
       expect(mutations).toEqual([]);
+      expect(rows[a]!.status).toBe("waiting_approval");
+      expect(rows[b]!.status).toBe("waiting_approval");
       await approve().click();
       await dialog.getByRole("button", { name: "Approve this change", exact: true }).click();
       await expect.poll(() => rows[b]!.status).toBe("succeeded");

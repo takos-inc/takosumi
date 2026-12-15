@@ -226,6 +226,19 @@ describe("Notifications", () => {
     );
   });
 
+  test("retry refetches through the feed resource with busy feedback and no unguarded refresh call", () => {
+    expect(notificationsSource).toContain(
+      "const [refreshed, { refetch: refetchFeed }] = createResource(",
+    );
+    expect(notificationsSource).toContain(
+      "busy={personalApps.loading || refreshed.loading}",
+    );
+    expect(notificationsSource).toContain("void refetchFeed()");
+    expect(notificationsSource).not.toContain(
+      "void refreshNotificationFeed(",
+    );
+  });
+
   test("run and app notification lines name the app when the payload allows", () => {
     // The batched projection carries only a recorded name; the page never
     // opens a second per-Workspace Capsule-list fan-out.

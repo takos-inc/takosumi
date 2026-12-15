@@ -35,7 +35,13 @@ import { Button, FormField, Input } from "../../components/ui/index.ts";
 import { markStoreEntry, StoreBrowser, type StoreCatalogCache } from "../store/StoreBrowser.tsx";
 import { buildNewQuery } from "../store/store-link.ts";
 import { ensurePageMessages, locale, setDocumentTitle, t } from "../../i18n/index.ts";
-import { GIT_INSTALL_ENTRY, hasInstallPrefillParams, isSafeHttpsGitUrl, parseInstallPrefill } from "../../lib/install-link.ts";
+import {
+  GIT_INSTALL_ENTRY,
+  hasInstallPrefillParams,
+  isSafeHttpsGitUrl,
+  parseInstallPrefill,
+  parseInstallPrefillFromInput,
+} from "../../lib/install-link.ts";
 import { installReturnPathFromPrefill, PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
 import { tcsListingIdentity, type TcsListing } from "../../lib/tcs-client.ts";
 import { appPageHref } from "../../lib/app-links.ts";
@@ -142,6 +148,7 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
   const catalogCache: StoreCatalogCache = returning && prior ? prior : {
     entry: previous?.entry,
     browse: filters && { search: filters.search, store: filters.store, sort: filters.sort },
+    spotlightInstalledHint: prior?.spotlightInstalledHint?.isCurrent() ? prior.spotlightInstalledHint : undefined,
   };
   if (browse) browse.memory.catalogue = catalogCache;
   const navigate = useNavigate();
@@ -258,18 +265,70 @@ function StorePage(props: {
 }) {
   const location = useLocation();
   // Changing search parameters can keep InstallRoute mounted across
-  // distinct history entries. Discard an unrelated selection in that case.
-  if (useTabBrowse(location.state)?.historyStep &&
-    storeEntryKey(location.state) !== props.catalogCache.historyEntryKey) {
-    props.catalogCache.browse = undefined;
-    props.catalogCache.entry = undefined;
+  // distinct history entries. Discard an unrelated selection in that case,
+  // and clear stale return focus on push navigations (!historyStep).
+  const tab = useTabBrowse(location.state);
+  const locationState = location.state && typeof location.state === "object"
+    ? (location.state as Record<string, unknown>)
+    : undefined;
+  const browseTab = locationState?.browseTab === true;
+  const activityReturnKey = typeof locationState?.takosumiStoreActivityReturn === "string"
+    ? locationState.takosumiStoreActivityReturn
+    : undefined;
+  const returningFromStoreActivity = Boolean(
+    activityReturnKey &&
+    tab?.memory.activity?.key === activityReturnKey &&
+    tab.memory.activity.isCurrent(),
+  );
+  if (tab?.historyStep) {
+    if (storeEntryKey(location.state) !== props.catalogCache.historyEntryKey) {
+      props.catalogCache.browse = undefined;
+      props.catalogCache.entry = undefined;
+      props.catalogCache.historyEntryKey = undefined;
+    }
+  } else if (returningFromStoreActivity) {
     props.catalogCache.historyEntryKey = undefined;
+  } else {
+    props.catalogCache.historyEntryKey = undefined;
+    if (browseTab && props.catalogCache.browse) {
+      const { search, store, sort } = props.catalogCache.browse;
+      props.catalogCache.browse = { search, store, sort };
+    } else {
+      props.catalogCache.browse = undefined;
+    }
   }
   onMount(() => {
     clearLegacyStoreInstallReceipts();
   });
   const openActivity = useOpenActivity("store");
-  const [installedApps, { refetch: refreshInstalledApps }] = createResource(useInstalledAppsSource(props), (scope) => scope.read());
+  const installedAppsSource = useInstalledAppsSource(props);
+  const [installedApps, { refetch: refreshInstalledApps }] = createResource(installedAppsSource, (scope) => scope.read());
+  createEffect(() => {
+    const scope = installedAppsSource();
+    const result = readyOrUndefined(installedApps);
+    if (!scope || !result) return;
+    if (result.complete !== true) {
+      if (!props.catalogCache.spotlightInstalledHint?.isCurrent()) {
+        props.catalogCache.spotlightInstalledHint = undefined;
+      }
+      return;
+    }
+    const sessionIsCurrent = currentSessionCheck();
+    const { workspaceId, principalId, accountId } = scope;
+    const coordinates = result.installedApps.flatMap((app) =>
+      app.state !== "uninstalled" && app.state !== "installing" && app.installedFrom.matchable !== false
+        ? [{ url: app.installedFrom.url, path: app.installedFrom.path }]
+        : []
+    );
+    props.catalogCache.spotlightInstalledHint = {
+      coordinates,
+      isCurrent: () =>
+        sessionIsCurrent() &&
+        workspaceId === (currentWorkspaceId() || undefined) &&
+        principalId === props.principalId &&
+        accountId === props.accountId,
+    };
+  });
   createEffect(on(props.installActivity.inventoryChange, (change) => {
     if (!change) return;
     const visible = readyOrUndefined(installedApps)?.installedApps;
@@ -389,7 +448,11 @@ function GitInstallPage(props: {
   const [gitUrl, setGitUrl] = useInstallHistoryDraft(
     () => gitDraftScope(props),
     () => "",
-    (value) => isSafeHttpsGitUrl(value) ? value.trim() : "",
+    (value) => {
+      const parsed = parseInstallPrefillFromInput(value);
+      if (parsed) return parsed.git;
+      return isSafeHttpsGitUrl(value) ? value.trim() : "";
+    },
   );
   const [invalid, setInvalid] = createSignal(false);
   createEffect(() => {
@@ -403,7 +466,8 @@ function GitInstallPage(props: {
       <header class="iv-hero iv-page-heading"><h1>{t("installStore.fromGit")}</h1></header>
       <form class="iv-form" onSubmit={(event) => {
         event.preventDefault();
-        const path = installReturnPathFromPrefill({ git: gitUrl() });
+        const parsed = parseInstallPrefillFromInput(gitUrl());
+        const path = installReturnPathFromPrefill(parsed ?? { git: gitUrl() });
         if (!path) {
           setInvalid(true);
           return;

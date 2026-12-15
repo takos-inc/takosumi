@@ -60,7 +60,7 @@ import {
   selectedInterfaceCandidate,
   sheetVariables,
   variableInitialText,
-  versionLabel,
+  versionSummaryLabel,
   type ApplyBlock,
   type InstallProgress,
 } from "./install-attempt.ts";
@@ -147,6 +147,8 @@ function isActivelyWorking(attempt: InstallAttempt): boolean {
     return Boolean(
       attempt.confirming() ||
         attempt.mutating() === "continue" ||
+        attempt.mutating() === "replan" ||
+        (attempt.replanning() && progress === "replanning") ||
         (attempt.autoApplyArmed() && current.readyToConfirm),
     );
   }
@@ -1115,10 +1117,8 @@ export function InstallScreen(props: {
   const versionShown = () => {
     const typed = attempt().refDraft();
     if (typed !== undefined) return typed;
-    const ref = plan()?.source.ref ?? "";
-    const resolved = attempt().resolvedVersion();
     if (attempt().latestSelected()) return "";
-    if (resolved && resolved.commit === ref) return resolved.tag;
+    const ref = plan()?.source.ref ?? "";
     return ref === "HEAD" && !props.fromStore ? "" : ref;
   };
   const versionText = () => attempt().versionDraft() ?? versionShown();
@@ -1349,7 +1349,7 @@ export function InstallScreen(props: {
               </Show>
               <div class="iv-choices" data-testid="install-basics" role="group" aria-label={t("installStore.basicsTitle")}>
                 <details class="iv-choice iv-version-choice" data-testid="install-version-choice">
-                  <summary><span>{t("installStore.versionLabel")}</span><strong>{versionText() ? versionLabel(versionText()) ?? t("installStore.defaultBranch") : t(props.fromStore ? "installStore.latest" : "installStore.defaultBranch")}</strong><ChevronDown size={16} aria-hidden="true" /></summary>
+                  <summary><span>{t("installStore.versionLabel")}</span><strong>{versionSummaryLabel(versionText(), props.fromStore, t)}</strong><ChevronDown size={16} aria-hidden="true" /></summary>
                   <div class="iv-choice-content">
                   <FormField
                     label={t("installStore.sourceRef")}

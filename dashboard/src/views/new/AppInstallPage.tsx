@@ -78,6 +78,7 @@ import {
   installAttemptId,
   repositoryLabel,
   versionLabel,
+  versionSummaryLabel,
   withInstallAttempt,
   withoutInstallContext,
   hasGitInstallEntry,
@@ -522,10 +523,16 @@ export default function AppInstallPage(props: {
   const ownsConnections = (owner: ConnectionOwner) =>
     !disposed && connectionOwner() === owner && owner.sessionIsCurrent();
   const gitConnectionHref = () => {
-    const params = new URLSearchParams(location.search);
-    if (ref().trim()) params.set("ref", ref().trim());
-    else params.delete("ref");
-    return providerConnectionsHrefForInstallReturn(`${location.pathname}?${params}`);
+    const git = selectedGitUrl();
+    if (!git) return providerConnectionsHrefForInstallReturn(undefined);
+    const path = installReturnPathFromPrefill({
+      git,
+      ref: ref(),
+      sourcePath: candidateSourcePath(),
+      path: candidateModulePath(),
+      name: prefill()?.name,
+    });
+    return providerConnectionsHrefForInstallReturn(appendAppHandoff(path, handoff()) ?? path);
   };
   const [connections, { refetch: refetchConnections }] = createResource<
     { readonly rows: Awaited<ReturnType<typeof listConnections>>; readonly isCurrent: () => boolean },
@@ -620,7 +627,10 @@ export default function AppInstallPage(props: {
   };
   const version = () => {
     const current = provenancePlan();
-    if (!current) return versionLabel(ref()) ?? (ref() === "HEAD" ? "HEAD" : undefined);
+    if (!current) {
+      const trimmed = ref().trim();
+      return versionLabel(trimmed) ?? (trimmed === "HEAD" ? "HEAD" : undefined);
+    }
     const resolved = attempt.resolvedVersion();
     return resolved && resolved.commit === current.source.ref
       ? `${resolved.tag} · ${resolved.commit.slice(0, 7)}`
@@ -669,7 +679,7 @@ export default function AppInstallPage(props: {
     if (!canStartInstall() || attempt.mutating() || verifyingInstalled()) return;
     if (needsFreshInstalledBeforeStart) {
       const owner = transferredProjection;
-      const source = JSON.stringify([gitUrl(), ref(), candidateSourcePath(), candidateModulePath(),
+      const source = JSON.stringify([gitUrl(), ref().trim(), candidateSourcePath(), candidateModulePath(),
         selectedSourceAuth()?.id, choosingStoreConfiguration(), candidateRoute]);
       const matches = existingApps().map((app) => app.capsuleId).sort().join("\n");
       setVerifyingInstalled(true);
@@ -677,7 +687,7 @@ export default function AppInstallPage(props: {
         if (disposed || !owner?.sessionIsCurrent() ||
           owner.workspaceId !== (currentWorkspaceId() || undefined) ||
           `${location.pathname}${location.search}` !== candidateRoute ||
-          source !== JSON.stringify([gitUrl(), ref(), candidateSourcePath(), candidateModulePath(),
+          source !== JSON.stringify([gitUrl(), ref().trim(), candidateSourcePath(), candidateModulePath(),
             selectedSourceAuth()?.id, choosingStoreConfiguration(), candidateRoute]) ||
           !fresh?.complete || installedApps.state !== "ready") return;
         needsFreshInstalledBeforeStart = false;
@@ -983,12 +993,7 @@ export default function AppInstallPage(props: {
     onCleanup(() => cancelAnimationFrame(frame));
   }, { defer: true }));
 
-  const versionSummary = () =>
-    ref() === "HEAD" && fromStore()
-      ? t("installStore.developmentPreview")
-      : ref()
-        ? versionLabel(ref()) ?? t("installStore.defaultBranch")
-        : t(fromStore() ? "installStore.latest" : "installStore.defaultBranch");
+  const versionSummary = () => versionSummaryLabel(ref(), fromStore(), t);
 
   const startingDirect = () =>
     stage() === "starting" ||
@@ -1045,7 +1050,7 @@ export default function AppInstallPage(props: {
           <ArrowLeft size={18} aria-hidden="true" />{t(fromStore() ? "installStore.back" : "installStore.backToGit")}
         </a>
       }>
-        {(href) => <A class="iv-back-link" href={href()} state={visit() ? { browseTab: true } : undefined}>
+        {(href) => <A class="iv-back-link" href={href()} state={visit() ? (href() === "/new" ? { browseTab: true, takosumiStoreActivityReturn: visit()!.key } : { browseTab: true }) : undefined}>
           <ArrowLeft size={18} aria-hidden="true" />{t(href() === "/" ? "app.backHome" : "installStore.back")}
         </A>}
       </Show>
@@ -1108,8 +1113,10 @@ export default function AppInstallPage(props: {
               const row = () => related()[index()]!;
               const label = () => {
                 const current = row();
+                const currentVersion = versionSummaryLabel(current.source.ref, fromStore(), t);
                 const same = related().filter(item => item.label === current.label &&
-                  item.modulePath === current.modulePath && versionLabel(item.source.ref) === versionLabel(current.source.ref));
+                  item.modulePath === current.modulePath &&
+                  versionSummaryLabel(item.source.ref, fromStore(), t) === currentVersion);
                 return same.length < 2 ? current.label
                   : current.label + " (" + (same.findIndex(item => item.attemptId === id) + 1) + ")";
               };
@@ -1117,7 +1124,7 @@ export default function AppInstallPage(props: {
                 <A class="iv-activity" href={row().href} state={{ activityOrigin: "store" }}>
                   <span class="iv-activity-name">
                     <strong>{label()}</strong>
-                    <span><bdi>{row().modulePath}</bdi> · <bdi>{versionLabel(row().source.ref) ?? t("installStore.defaultBranch")}</bdi></span>
+                    <span><bdi>{row().modulePath}</bdi> · <bdi>{versionSummaryLabel(row().source.ref, fromStore(), t)}</bdi></span>
                   </span>
                   <span class="iv-activity-status" data-stage={row().stage}>
                     {installActivityLabel(row().stage, locale())}
@@ -1269,7 +1276,7 @@ export default function AppInstallPage(props: {
                   const current = plan();
                   navigate(
                     `${location.pathname}${current ? leaveSearch(current) : withInstallAttempt(location.search, undefined)}`,
-                    { replace: true },
+                    { replace: true, state: installHistoryState(location) },
                   );
                 }}
               />
@@ -1420,7 +1427,7 @@ export default function AppInstallPage(props: {
                 <div class="iv-version-modes" role="group" aria-label={t("installStore.versionLabel")}>
                   <Button type="button" size="sm" variant="ghost" aria-pressed={!ref().trim()}
                     onClick={() => setRef("")}>{t("installStore.latest")}</Button>
-                  <Button type="button" size="sm" variant="ghost" aria-pressed={ref() === "HEAD"}
+                  <Button type="button" size="sm" variant="ghost" aria-pressed={ref().trim() === "HEAD"}
                     onClick={() => setRef("HEAD")}>{t("installStore.developmentPreview")}</Button>
                 </div>
               </Show>

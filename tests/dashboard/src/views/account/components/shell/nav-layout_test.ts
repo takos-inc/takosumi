@@ -4,6 +4,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { en } from "../../../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../../../dashboard/src/i18n/ja.ts";
+import {
+  CHOOSE_STORE_CONFIGURATION_PARAM,
+  withInstallAttempt,
+} from "../../../../../../../dashboard/src/views/new/install-attempt-url.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) =>
@@ -43,6 +47,11 @@ describe("dashboard shell navigation layout", () => {
     // and so the focus key, stays the same while moving between them.
     expect(appShellSource).not.toContain('segments[0] === "workloads"');
     expect(appShellSource).toContain('if (segments[0] === "account") return "account";');
+    expect(appShellSource).toContain(
+      'if (segments[0] === "new") return installPageIdentity(location.pathname, location.search);',
+    );
+    expect(appShellSource).toContain('from "../../../new/install-attempt-url.ts"');
+    expect(appShellSource).not.toContain('from "../../../new/install-route.ts"');
     expect(appShellSource).toContain("return location.pathname;");
     expect(sidebarSource).toMatch(
       /aria-current=\{\s*isNavActive\(loc\.pathname, item\) \? "page" : undefined/,
@@ -50,6 +59,31 @@ describe("dashboard shell navigation layout", () => {
     expect(mobileTabsSource).toContain(
       'aria-current={isNavActive(loc.pathname, tab) ? "page" : undefined}',
     );
+
+    // Distinct /new screens (Store, listing detail, Git entry) get distinct
+    // focus identities, while in-place attempt and configuration queries keep
+    // the same identity so focus stays in place.
+    const identity = (pathname: string, search: string) => {
+      const params = new URLSearchParams(search);
+      params.delete(CHOOSE_STORE_CONFIGURATION_PARAM);
+      return `${pathname}${withInstallAttempt(params.toString(), undefined)}`;
+    };
+    const store = identity("/new", "");
+    const listing = identity("/new", "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1");
+    const listingWithAttempt = identity(
+      "/new",
+      "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1&installPlan=gip_0123456789abcdef",
+    );
+    const listingWithConfig = identity(
+      "/new",
+      "?tcsBase=https%3A%2F%2Fstore.example&tcsListing=app-1&chooseConfiguration=1",
+    );
+    const gitEntry = identity("/new", "?entry=git");
+    expect(store).not.toBe(listing);
+    expect(store).not.toBe(gitEntry);
+    expect(listing).not.toBe(gitEntry);
+    expect(listingWithAttempt).toBe(listing);
+    expect(listingWithConfig).toBe(listing);
   });
 
   test("the chrome is a route-level layout, not a per-view wrapper", () => {
