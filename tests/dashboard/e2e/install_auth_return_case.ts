@@ -330,6 +330,13 @@ function classifyTransport(r: TransportRequest, input: LiveInstallInputs, custod
     }
     if (knownAppRead(url)) return "app-read";
     if (url.pathname === "/auth/oidc/session" && url.search === "") return "app-auth-read";
+    if (
+      r.method === "GET" &&
+      r.resourceType === "fetch" &&
+      url.pathname === "/auth/oidc/login" &&
+      exactKeys(url.searchParams, ["return"]) &&
+      url.searchParams.get("return") === input.returnPath
+    ) return "rp-login-json";
     if ((url.pathname.startsWith("/assets/") || url.pathname.startsWith("/brand/") || ["/favicon.ico", "/tako.png"].includes(url.pathname)) &&
       ["script", "stylesheet", "image", "font", "other"].includes(r.resourceType)) return "static";
     throw new Error("unknown app read transport");
@@ -842,7 +849,14 @@ export function registerLiveInstallReturnCase(mode: DashboardE2EMode): void {
         expect(signedOutObserved, "signed-out entry must be observed before callback").toBe(true);
         expect(authenticatedBootstrap, "authenticated account bootstrap required").toBe(true);
         expect(callbackSucceeded, "actual successful callback required").toBe(true);
-        for (const kind of ["install-document", "sign-in-document", "rp-login", "issuer-authorization", "issuer-consent", "rp-callback", "returned-document"]) expect(counts.get(kind), kind).toBe(1);
+        for (const kind of ["install-document", "issuer-authorization", "issuer-consent", "rp-callback", "returned-document"]) expect(counts.get(kind), kind).toBe(1);
+        const directRpLogin = (counts.get("rp-login-json") ?? 0) === 1 &&
+          (counts.get("sign-in-document") ?? 0) === 0 &&
+          (counts.get("rp-login") ?? 0) === 0;
+        const redirectRpLogin = (counts.get("sign-in-document") ?? 0) === 1 &&
+          (counts.get("rp-login") ?? 0) === 1 &&
+          (counts.get("rp-login-json") ?? 0) === 0;
+        expect(directRpLogin || redirectRpLogin, "exactly one RP login handoff path").toBe(true);
         const appCookies = await isolated.cookies(input.app);
         const rp = appCookies.filter((cookie) => cookie.name === rpSessionCookie);
         expect(rp.length, "server-issued RP session required").toBe(1);

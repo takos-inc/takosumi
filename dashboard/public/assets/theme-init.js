@@ -18,7 +18,7 @@
     if (themeColor) {
       themeColor.setAttribute(
         "content",
-        resolved === "dark" ? "#101316" : "#f6f7f9",
+        resolved === "dark" ? "#0a0a0b" : "#f6f7f9",
       );
     }
   } catch {

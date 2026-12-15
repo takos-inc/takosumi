@@ -11,6 +11,7 @@ import {
   SHARED_AUTH_READ_HEADER,
   throwIfSharedAuthCallerAborted,
 } from "./shared-auth-session-preflight.ts";
+import { redirectToSignIn } from "./hosted-browser-login.ts";
 
 export interface RequestOpts {
   readonly cache?: "no-store";
@@ -139,7 +140,7 @@ export function createControlTransport(resetAppOwnershipCache: () => void) {
       // (mirrors the account-plane apiFetch behaviour).
       if (typeof location !== "undefined") {
         const intended = location.pathname + location.search + location.hash;
-        location.assign("/sign-in?return=" + encodeURIComponent(intended));
+        redirectToSignIn(intended);
       }
       throw new ControlApiError(401, "unauthorized", "session expired");
     }

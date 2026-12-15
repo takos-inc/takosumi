@@ -328,4 +328,20 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(passkeyBlock).toContain('<KeyRound size={20} aria-hidden="true" />');
     expect(passkeyBlock).toContain('<ArrowRight class="sign-in-arrow" size={16} aria-hidden="true" />');
   });
+
+  test("shared sign-in sanitizes return via hostedLoginPath, navigates with assign, and resets pending state on bfcache pageshow", () => {
+    expect(signInViewSource).toContain("const sharedSignInHref = () => hostedLoginPath(returnParam());");
+    const sharedButtonBlock = signInViewSource.slice(
+      signInViewSource.indexOf("<Show when={sharedAuth()}>"),
+      signInViewSource.indexOf("<Show when={canUsePasskey()}>"),
+    );
+    expect(sharedButtonBlock).toContain('navigationMode: "assign"');
+    expect(sharedButtonBlock).toContain("fallbackHref: sharedSignInHref()");
+    const pageshowBlock = signInViewSource.slice(
+      signInViewSource.indexOf("const restoreSignInChoices"),
+      signInViewSource.indexOf("onCleanup(() =>"),
+    );
+    expect(pageshowBlock).toContain("if (!event.persisted) return;");
+    expect(pageshowBlock).toContain("setSharedSignInPending(false);");
+  });
 });
