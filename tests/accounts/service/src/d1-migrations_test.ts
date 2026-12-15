@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
 
 import {
@@ -12,6 +12,28 @@ import {
   readD1AccountsMigrationState,
 } from "../../../../accounts/service/src/d1-migrations.ts";
 import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
+import {
+  workerdD1Database,
+  workerdD1Module,
+} from "../../../helpers/deploy-control/workerd_d1.ts";
+
+process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
+
+const activeRuntimes = new Set<() => Promise<void>>();
+afterEach(async () => {
+  const closers = [...activeRuntimes];
+  activeRuntimes.clear();
+  await Promise.all(closers.map((close) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      close().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 10_000);
+        timer.unref?.();
+      }),
+    ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+  }));
+}, 15_000);
 
 test("Accounts v5 catalog preserves the immutable checksummed v0-v4 prefix", async () => {
   const catalog = await loadD1AccountsMigrationCatalog();
@@ -869,20 +891,22 @@ test("every failed v4 statement rolls back schema, documents, and receipt", asyn
 test("workerd D1 rolls back v4 ALTER, data, and receipt as one real batch", async () => {
   const runtime = new Miniflare({
     compatibilityDate: "2026-07-17",
-    modules: [
-      {
-        type: "ESModule",
-        path: "accounts-d1-v4-atomic-proof.mjs",
-        contents: "export default {fetch(){return new Response('ok')}}",
-      },
-    ],
+    cf: false,
+    modules: [workerdD1Module("accounts-d1-v4-atomic-proof.mjs", ["ACCOUNTS"])],
     d1Databases: { ACCOUNTS: "accounts-d1-v4-atomic-proof" },
   });
+  let disposing: Promise<void> | undefined;
+  const dispose = () => {
+    activeRuntimes.delete(dispose);
+    return disposing ??= Promise.resolve().then(() => runtime.dispose());
+  };
+  activeRuntimes.add(dispose);
   try {
     const catalog = await loadD1AccountsMigrationCatalog();
-    const database = (await runtime.getD1Database(
+    const database = workerdD1Database(
+      runtime,
       "ACCOUNTS",
-    )) as unknown as D1AccountsMigrationDatabase;
+    ) as unknown as D1AccountsMigrationDatabase;
     for (const migration of catalog.migrations.slice(0, 4)) {
       await applyD1AccountsMigrationBatch(
         database,
@@ -945,7 +969,7 @@ test("workerd D1 rolls back v4 ALTER, data, and receipt as one real batch", asyn
       activationDigest: null,
     });
   } finally {
-    await runtime.dispose();
+    await dispose();
   }
 }, 30_000);
 

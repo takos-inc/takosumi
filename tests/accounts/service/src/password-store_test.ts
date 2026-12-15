@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import { InMemoryAccountsStore, type AccountsStore, type TakosumiAccountRecord } from "../../../../accounts/service/src/store.ts";
 import { D1AccountsStore, type D1Database } from "../../../../accounts/service/src/d1-store.ts";
@@ -6,6 +6,25 @@ import { PostgresAccountsStore } from "../../../../accounts/service/src/postgres
 import type { PasswordCredential, PasswordWriteAuthorization } from "../../../../accounts/service/src/password-store.ts";
 import { MemoryPasswordAuthStore, memoryPasswordSubjectActive, memoryPasswordRevocationAllowed } from "../../../../accounts/service/src/password-store.ts";
 import { SqliteFakeD1 } from "../../../helpers/deploy-control/sqlite_fake_d1.ts";
+import { workerdD1Database, workerdD1Module } from "../../../helpers/deploy-control/workerd_d1.ts";
+
+process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
+
+const activeRuntimes = new Set<() => Promise<void>>();
+afterEach(async () => {
+  const closers = [...activeRuntimes];
+  activeRuntimes.clear();
+  await Promise.all(closers.map((close) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      close().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 10_000);
+        timer.unref?.();
+      }),
+    ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+  }));
+}, 15_000);
 
 const baseline = `CREATE SCHEMA accounts_v1;
 CREATE TABLE accounts_v1.accounts(subject text PRIMARY KEY,email text,email_verified boolean,display_name text,picture text,terms_version text,terms_accepted_at timestamptz,terms_accepted_source text,created_at timestamptz NOT NULL,updated_at timestamptz NOT NULL);
@@ -376,10 +395,20 @@ test("memory policy rejects aliases and Financial enrollment without breaking ac
 
 test("local workerd D1 executes authorized create/CAS and shared attempt transactions", async () => {
   const { Miniflare } = await import("miniflare");
-  const native = new Miniflare({ modules: true, script: "export default {fetch(){return new Response('fixture');}}",
-    compatibilityDate: "2026-07-01", d1Databases: { ACCOUNTS: "password-persistence-fixture" } });
+  const native = new Miniflare({
+    cf: false,
+    modules: [workerdD1Module("password-persistence-fixture.mjs", ["ACCOUNTS"])],
+    compatibilityDate: "2026-07-01",
+    d1Databases: { ACCOUNTS: "password-persistence-fixture" },
+  });
+  let disposing: Promise<void> | undefined;
+  const dispose = () => {
+    activeRuntimes.delete(dispose);
+    return disposing ??= Promise.resolve().then(() => native.dispose());
+  };
+  activeRuntimes.add(dispose);
   try {
-    const db = await native.getD1Database("ACCOUNTS") as unknown as D1Database;
+    const db = workerdD1Database(native, "ACCOUNTS") as unknown as D1Database;
     const store = new D1AccountsStore(db, { sessionHashSalt: "synthetic-password-test-salt" });
     const peer = new D1AccountsStore(db, { sessionHashSalt: "synthetic-password-test-salt" });
     await store.initialize(); await peer.initialize();
@@ -395,5 +424,5 @@ test("local workerd D1 executes authorized create/CAS and shared attempt transac
     expect(await store.passwordAuth.consumeAttempt("native-attempt", 1_000, 1, 1_000)).toBe(true);
     expect(await peer.passwordAuth.consumeAttempt("native-attempt", 1_000, 1, 1_000)).toBe(false);
     expect(await peer.passwordAuth.consumeAttempt("native-attempt", 2_000, 1, 1_000)).toBe(true);
-  } finally { await native.dispose(); }
+  } finally { await dispose(); }
 }, 30_000);

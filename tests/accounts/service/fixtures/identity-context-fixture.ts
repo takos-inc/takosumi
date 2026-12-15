@@ -37,6 +37,9 @@ import { sha256Text } from "../../../../accounts/service/src/encoding.ts";
 import type { ControlIdentityContextPlan } from "../../../../contract/identity-reconciliation.ts";
 import { CONTROL_IDENTITY_AUTHORITY_VERSION } from "../../../../contract/identity-reconciliation.ts";
 import { reviewIssuerAvailabilityFixture } from "./review-issuer-availability-fixture.ts";
+
+process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
+
 export const contextA = "tsub_context_A",
   contextB = "tsub_context_B";
 const baseline = `CREATE SCHEMA accounts_v1;
@@ -49,10 +52,25 @@ CREATE TABLE accounts_v1.oauth_refresh_tokens(LIKE accounts_v1.oauth_access_toke
 CREATE TABLE accounts_v1.context_protected_refs(subject text REFERENCES accounts_v1.accounts(subject),workspace_id text,org_id text,balance bigint,pending_original_key text);`;
 const activeFixtureClosers = new Set<() => Promise<void>>();
 
+async function waitBounded(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export async function closeActiveIdentityContextFixtures(): Promise<void> {
   const closers = [...activeFixtureClosers];
   activeFixtureClosers.clear();
-  await Promise.all(closers.map((close) => close().catch(() => {})));
+  await Promise.all(closers.map((close) => waitBounded(close().catch(() => {}), 10_000)));
 }
 
 function trackFixtureCloser(dispose: () => Promise<void>): () => Promise<void> {
@@ -79,6 +97,7 @@ export async function identityContextFixture(
     else if (kind === "native-d1") {
       const { Miniflare } = await import("miniflare");
       const mf = new Miniflare({
+        cf: false,
         modules: [workerdD1Module("identity-context-fixture.mjs", ["ACCOUNTS"])],
         compatibilityDate: "2026-07-01",
         d1Databases: { ACCOUNTS: "identity-context-fixture" },

@@ -1,6 +1,21 @@
-import { acceptIsolatedIdentityContexts, isolatedContextReconciler } from "../fixtures/identity-context-fixture.ts";
-import { expect, test } from "bun:test";
+import {
+  acceptIsolatedIdentityContexts,
+  closeActiveIdentityContextFixtures,
+  isolatedContextReconciler,
+} from "../fixtures/identity-context-fixture.ts";
+import { afterAll, afterEach, expect, test } from "bun:test";
+import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
+import {
+  closedD1Template,
+  rethrowAfterCleanup,
+  withD1Cleanup,
+  type D1FixtureCopy,
+} from "../../../helpers/closed_d1_template.ts";
+import {
+  workerdD1Database,
+  workerdD1Module,
+} from "../../../helpers/deploy-control/workerd_d1.ts";
 import { InMemoryAccountsStore, type AccountsStore, type AccountSessionRecord, type UpstreamIdentityRecord } from "../../../../accounts/service/src/store.ts";
 import { D1AccountsStore, type D1Database } from "../../../../accounts/service/src/d1-store.ts";
 import { PostgresAccountsStore } from "../../../../accounts/service/src/postgres-store.ts";
@@ -16,6 +31,116 @@ import { createEphemeralAccountsHandler, type UpstreamOAuthOptions } from "../..
 import { loadD1AccountsMigrationCatalog, applyD1AccountsMigrationBatch } from "../../../../accounts/service/src/d1-migrations.ts";
 import { createIdentityMerge, proveIdentityMerge, consentIdentityMerge, activateIdentityMerge } from "../../../../accounts/service/src/identity-merge.ts";
 import type { IdentityOperationReceiptRecord } from "../../../../accounts/service/src/identity-state.ts";
+
+process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
+
+interface ActiveNativeHandle {
+  runtime?: import("miniflare").Miniflare;
+  copy?: D1FixtureCopy<void>;
+  pg?: PGlite;
+  aborted: boolean;
+  runtimeDisposed?: Promise<void>;
+  copyClosed?: Promise<void>;
+  pgClosed?: Promise<void>;
+}
+
+const activeNativeHandles = new Set<ActiveNativeHandle>();
+
+function disposeTrackedRuntime(handle: ActiveNativeHandle): Promise<void> {
+  const runtime = handle.runtime;
+  if (!runtime) return Promise.resolve();
+  return handle.runtimeDisposed ??= Promise.resolve().then(() => runtime.dispose());
+}
+
+function closeTrackedCopy(handle: ActiveNativeHandle): Promise<void> {
+  const copy = handle.copy;
+  if (!copy) return Promise.resolve();
+  return handle.copyClosed ??= Promise.resolve().then(() => copy.close());
+}
+
+function closeTrackedPg(handle: ActiveNativeHandle): Promise<void> {
+  const pg = handle.pg;
+  if (!pg) return Promise.resolve();
+  return handle.pgClosed ??= Promise.resolve().then(() => pg.close());
+}
+
+async function waitBounded(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function abortNativeHandle(handle: ActiveNativeHandle): Promise<void> {
+  handle.aborted = true;
+  activeNativeHandles.delete(handle);
+  try {
+    await Promise.all([
+      waitBounded(disposeTrackedRuntime(handle).catch(() => {}), 10_000),
+      closeTrackedPg(handle).catch(() => {}),
+    ]);
+  } finally {
+    await closeTrackedCopy(handle).catch(() => {});
+  }
+}
+
+afterEach(async () => {
+  const handles = [...activeNativeHandles];
+  activeNativeHandles.clear();
+  for (const handle of handles) handle.aborted = true;
+  await Promise.all([
+    ...handles.map((handle) => abortNativeHandle(handle)),
+    closeActiveIdentityContextFixtures(),
+  ]);
+}, 15_000);
+
+async function nativeUnlinkRuntime(directory: string) {
+  const { Miniflare } = await import("miniflare");
+  return new Miniflare({
+    d1Persist: join(directory, "d1"),
+    cf: false,
+    modules: [workerdD1Module("unlink-native.mjs", ["ACCOUNTS"])],
+    compatibilityDate: "2026-07-01",
+    d1Databases: { ACCOUNTS: "unlink-native" },
+  });
+}
+
+const unlinkSchema = closedD1Template("accounts-unlink", async (directory) => {
+  const handle: ActiveNativeHandle = { aborted: false };
+  activeNativeHandles.add(handle);
+  try {
+    try {
+      handle.runtime = await nativeUnlinkRuntime(directory);
+      const db = workerdD1Database(handle.runtime, "ACCOUNTS");
+      const catalog = await loadD1AccountsMigrationCatalog();
+      for (const migration of catalog.migrations) {
+        await applyD1AccountsMigrationBatch(db, migration, 100 + migration.version);
+      }
+    } catch (error) {
+      if (handle.aborted) {
+        await abortNativeHandle(handle);
+        throw error;
+      }
+      return rethrowAfterCleanup(error, () => disposeTrackedRuntime(handle));
+    }
+    if (handle.aborted) {
+      await abortNativeHandle(handle);
+      throw new Error("Accounts unlink baseline fixture aborted");
+    }
+    await disposeTrackedRuntime(handle);
+  } finally {
+    activeNativeHandles.delete(handle);
+  }
+});
+afterAll(() => unlinkSchema.close());
 
 const subject = "tsub_unlink_original";
 const google = verifiedSocialOAuthProvider({ id: "social-google", profile: "google-oidc" });
@@ -37,32 +162,49 @@ CREATE TABLE accounts_v1.protected_unlink_refs(id text PRIMARY KEY,subject text 
 async function fixture(kind: "memory" | "d1" | "postgres" | "native-d1", retainedAccountSubject = subject, now = Date.now()) {
   let store: AccountsStore;
   let pg: PGlite | undefined;
-  let close = async () => {};
-  if (kind === "memory") store = new InMemoryAccountsStore();
-  else if (kind === "d1") store = new D1AccountsStore(new SqliteFakeD1() as unknown as D1Database);
-  else if (kind === "native-d1") {
-    const { Miniflare } = await import("miniflare");
-    const mf = new Miniflare({ modules: true, script: "export default {fetch(){return new Response('test');}}", compatibilityDate: "2026-07-01", d1Databases: { ACCOUNTS: "unlink-native" } });
-    close = async () => { await mf.dispose(); };
-    const db = await mf.getD1Database("ACCOUNTS");
-    const catalog = await loadD1AccountsMigrationCatalog();
-    for (const migration of catalog.migrations) await applyD1AccountsMigrationBatch(db, migration, 100 + migration.version);
-    store = new D1AccountsStore(db as unknown as D1Database, { schemaMode: "predeployed" });
-  } else {
-    pg = new PGlite();
-    close = async () => { await pg!.close(); };
-    await pg.exec(baselineSql);
-    await pg.exec(await Bun.file(new URL("../../../../accounts/service/migrations/045_hosted_canonical_identity.sql", import.meta.url)).text());
-    store = new PostgresAccountsStore({ queryObject: async <T>(sql: string, args: readonly unknown[] = []) => ({ rows: (await pg!.query(sql, [...args])).rows as T[] }) });
+  const handle: ActiveNativeHandle = { aborted: false };
+  activeNativeHandles.add(handle);
+  const close = async () => {
+    activeNativeHandles.delete(handle);
+    if (handle.aborted) {
+      await abortNativeHandle(handle);
+      return;
+    }
+    await withD1Cleanup(
+      async () => {
+        await disposeTrackedRuntime(handle);
+        await closeTrackedPg(handle);
+      },
+      () => closeTrackedCopy(handle),
+    );
+  };
+  try {
+    if (kind === "memory") store = new InMemoryAccountsStore();
+    else if (kind === "d1") store = new D1AccountsStore(new SqliteFakeD1() as unknown as D1Database);
+    else if (kind === "native-d1") {
+      handle.copy = await unlinkSchema.open();
+      if (handle.aborted) throw new Error("Accounts unlink fixture aborted");
+      handle.runtime = await nativeUnlinkRuntime(handle.copy.directory);
+      const db = workerdD1Database(handle.runtime, "ACCOUNTS");
+      store = new D1AccountsStore(db as unknown as D1Database, { schemaMode: "predeployed" });
+    } else {
+      pg = new PGlite();
+      handle.pg = pg;
+      await pg.exec(baselineSql);
+      await pg.exec(await Bun.file(new URL("../../../../accounts/service/migrations/045_hosted_canonical_identity.sql", import.meta.url)).text());
+      store = new PostgresAccountsStore({ queryObject: async <T>(sql: string, args: readonly unknown[] = []) => ({ rows: (await pg!.query(sql, [...args])).rows as T[] }) });
+    }
+    await store.saveAccount({ subject, email: "private@example.test", emailVerified: true, createdAt: 1, updatedAt: 1 });
+    if (retainedAccountSubject !== subject) await store.saveAccount({ subject: retainedAccountSubject, email: "private@example.test", emailVerified: true, createdAt: 1, updatedAt: 1 });
+    for (const [identity, identitySubject] of [[removedIdentity, subject], [retainedIdentity, retainedAccountSubject]] as const) await store.linkUpstreamIdentity({ ...identity, subject: identitySubject, createdAt: 1, updatedAt: 1 });
+    const rotated = await rotateAccountSession({ store, subject, now, ttlMs: 60_000, hostedPolicy: true });
+    const session = (await store.findAccountSession(rotated.sessionId))!;
+    const browserBindingHash = await sha256Text(`unlink-browser:${"a".repeat(64)}`);
+    if (pg) await pg.query("INSERT INTO accounts_v1.protected_unlink_refs VALUES('kept',$1,'workspace-original','org-original',654321,'pending-before-unlink')", [subject]);
+    return { store, session, browserBindingHash, now, pg, close };
+  } catch (error) {
+    return rethrowAfterCleanup(error, close);
   }
-  await store.saveAccount({ subject, email: "private@example.test", emailVerified: true, createdAt: 1, updatedAt: 1 });
-  if (retainedAccountSubject !== subject) await store.saveAccount({ subject: retainedAccountSubject, email: "private@example.test", emailVerified: true, createdAt: 1, updatedAt: 1 });
-  for (const [identity, identitySubject] of [[removedIdentity, subject], [retainedIdentity, retainedAccountSubject]] as const) await store.linkUpstreamIdentity({ ...identity, subject: identitySubject, createdAt: 1, updatedAt: 1 });
-  const rotated = await rotateAccountSession({ store, subject, now, ttlMs: 60_000, hostedPolicy: true });
-  const session = (await store.findAccountSession(rotated.sessionId))!;
-  const browserBindingHash = await sha256Text(`unlink-browser:${"a".repeat(64)}`);
-  if (pg) await pg.query("INSERT INTO accounts_v1.protected_unlink_refs VALUES('kept',$1,'workspace-original','org-original',654321,'pending-before-unlink')", [subject]);
-  return { store, session, browserBindingHash, now, pg, close };
 }
 
 async function pending(f: Awaited<ReturnType<typeof fixture>>, reverse = false) {
