@@ -23,6 +23,19 @@ opening the Control store. Configure the same mandatory composition on
 each Run owner, including any separately configured Worker. Hosts without
 the management flag retain their [existing billing modes](../operations/cloud-pricing.md).
 
+When billing is required, the claimed Plan consults `evaluatePlanQuota`
+with `phase: "before-plan"` before resolving its execution environment and
+again immediately before Runner dispatch. These read-only calls have no
+priced output yet. They use an unrated zero estimate and an empty change
+list, and never create a reservation. The host checks admission for new
+work, including payment or quota suspension. Denial or a changed app owner
+prevents dispatch. The normal post-plan rating, quota and reservation,
+apply checks, recovery of previously committed effects, destroy and
+refresh-only cleanup retain their separate rules. A drift check that
+starts a new Runner Plan requires admission. Suspension after dispatch does
+not interrupt an already running Plan. The host still needs an execution
+deadline and independent limits on its Runner capacity.
+
 The private `HOSTED` binding may supply two separate RPCs:
 
 ```ts

@@ -5912,6 +5912,7 @@ export class RunEngine {
     const running = claim.run;
     let completed: PlanRun;
     try {
+      const admission = await this.#billing.preparePlanAdmission(running);
       const environmentStartedAt = performance.now();
       const runEnvironment = await this.#runEnv.resolveRunEnvironment({
         planRun,
@@ -5938,6 +5939,7 @@ export class RunEngine {
         variables,
         runEnvironment,
         dispatch,
+        admission,
         {
           preClaimPreparationMs,
           claimMs,
@@ -8951,6 +8953,7 @@ export class RunEngine {
     variables: Readonly<Record<string, JsonValue>>,
     runEnvironment: ResolvedRunEnvironment,
     dispatch: RunModuleDispatch,
+    admission: (() => Promise<void>) | undefined,
     preDispatchTimings: {
       readonly preClaimPreparationMs: number;
       readonly claimMs: number;
@@ -8997,6 +9000,7 @@ export class RunEngine {
         environment: ResolvedRunEnvironment,
         signal: AbortSignal,
         privateRunFiles: readonly PrivateRunFileDispatch[] | undefined,
+        assertHeldLease: () => Promise<void>,
       ) => {
         if (dispatch.sourceBuild) assertSourceBuildAllowed(this.#runQuota);
         const job = {
@@ -9042,6 +9046,12 @@ export class RunEngine {
             : {}),
           ...(privateRunFiles ? { privateRunFiles } : {}),
         };
+        if (admission) {
+          signal.throwIfAborted();
+          await admission();
+          await assertHeldLease();
+          signal.throwIfAborted();
+        }
         const runnerPlanStartedAt = performance.now();
         try {
           return await runner.plan(job, runnerExecutionControl(signal, deadlineAt, { runId: effectiveRunning.id, leaseToken }));
@@ -9084,7 +9094,7 @@ export class RunEngine {
                 privateFileSignal,
                 assertHeldLease,
                 (credentialSignal) =>
-                  dispatchPlan(effectiveRunEnvironment, credentialSignal, privateRunFiles),
+                  dispatchPlan(effectiveRunEnvironment, credentialSignal, privateRunFiles, assertHeldLease),
               ),
           ),
       );

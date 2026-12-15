@@ -89,6 +89,44 @@ async function fixture(required: boolean, settings?: BillingSettings) {
   return { billing, store, calls, result, port };
 }
 
+test("required Runner admission checks first and last without creating a new hold or rating", async () => {
+  const { billing, calls, port } = await fixture(true);
+  const dispatch = await billing.preparePlanAdmission(planRun());
+  expect(dispatch).toBeDefined();
+  expect(calls).toEqual([{ method: "evaluatePlanQuota", context: {
+    workspaceId: "ws_required", capsuleId: "cap_required", payerAccountId: "canonical_owner",
+    billingSubjectId: "canonical_owner", phase: "before-plan", ratingStatus: "unrated",
+    estimatedUsdMicros: 0, planResourceChanges: [],
+  } }]);
+  port.evaluatePlanQuota = async () => ({ reasons: ["management_not_funded"] });
+  await expect(dispatch!()).rejects.toMatchObject({ details: { reason: "plan_billing_denied" } });
+  await expect(billing.preparePlanAdmission(planRun())).rejects.toMatchObject({ details: { reason: "plan_billing_denied" } });
+  await expect(billing.preparePlanAdmission(planRun({ driftCheck: true }))).rejects.toMatchObject({ details: { reason: "plan_billing_denied" } });
+  port.evaluatePlanQuota = async () => { throw new Error("host quota unavailable"); };
+  await expect(billing.preparePlanAdmission(planRun())).rejects.toThrow("host quota unavailable");
+  await expect(billing.preparePlanAdmission(planRun({ capsuleId: undefined }))).rejects.toThrow();
+  expect(calls).toHaveLength(1);
+});
+
+test("a change of billing ownership invalidates prepared Runner work even across a transfer back", async () => {
+  const { billing, store } = await fixture(true);
+  const dispatch = await billing.preparePlanAdmission(planRun());
+  await transferAppOwner(store, "new_payer");
+  await transferAppOwner(store, "canonical_owner");
+  await expect(dispatch!()).rejects.toMatchObject({ details: { reason: "plan_billing_owner_changed" } });
+});
+
+test("optional billing and safe teardown do not acquire a new Plan admission dependency", async () => {
+  const optional = await fixture(false, { mode: "showback" });
+  expect(await optional.billing.preparePlanAdmission(planRun())).toBeUndefined();
+  expect(optional.calls).toEqual([]);
+  const required = await fixture(true);
+  for (const plan of [planRun({ operation: "destroy" }), planRun({ refreshOnly: true })]) {
+    expect(await required.billing.preparePlanAdmission(plan)).toBeUndefined();
+  }
+  expect(required.calls).toEqual([]);
+});
+
 for (const settings of [{ mode: "disabled" } as const, undefined]) {
   test(`required host ports cannot be bypassed by ${settings ? "explicit disabled" : "default disabled"} Workspace`, async () => {
     const { billing, store, calls, result } = await fixture(true, settings);

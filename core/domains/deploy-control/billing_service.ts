@@ -150,6 +150,47 @@ export class BillingService {
       : this.#defaultBillingSettings;
   }
 
+  /**
+   * Check a mandatory host's current admission before minting the execution
+   * environment and again at dispatch. There is no priced plan yet. Neither
+   * check may reserve funds or replace the post-plan policy decision.
+   */
+  async preparePlanAdmission(plan: PlanRun): Promise<(() => Promise<void>) | undefined> {
+    if (!this.#enforcementRequired || planSkipsBillingReservation(plan)) return undefined;
+    const { capsuleId, workspaceId } = plan;
+    const { identity, ownershipEpoch } = await this.resolveAppBillingOwnership(capsuleId);
+    const check = async () => {
+      const decision = await this.#quota.evaluatePlanQuota({
+        ...identity,
+        workspaceId,
+        billingSubjectId: identity.payerAccountId,
+        phase: "before-plan",
+        ratingStatus: "unrated",
+        estimatedUsdMicros: 0,
+        planResourceChanges: [],
+      });
+      if (!Array.isArray(decision?.reasons) || decision.reasons.length !== 0) {
+        throw new OpenTofuControllerError(
+          "failed_precondition", "The host did not authorize this Plan.",
+          { reason: "plan_billing_denied" },
+        );
+      }
+      // An owner transfer across either asynchronous decision invalidates
+      // the prepared environment even if ownership later returns to the payer.
+      const current = await this.resolveAppBillingOwnership(capsuleId);
+      if (current.ownershipEpoch !== ownershipEpoch ||
+        current.identity.capsuleId !== identity.capsuleId ||
+        current.identity.payerAccountId !== identity.payerAccountId) {
+        throw new OpenTofuControllerError(
+          "failed_precondition", "App ownership changed during Plan authorization.",
+          { reason: "plan_billing_owner_changed" },
+        );
+      }
+    };
+    await check();
+    return check;
+  }
+
   async evaluatePlanBilling(input: {
     readonly planRun: PlanRun;
     readonly result: PlanBillingResourceProjection;

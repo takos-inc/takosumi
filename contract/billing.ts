@@ -357,6 +357,9 @@ export interface BillingEnforcement {
 }
 
 export interface QuotaEvaluationContext extends AppBillingIdentity {
+  /** Read-only admission for required, unpriced Runner work. Do not reserve
+   * or charge. Absent on the existing post-plan resource quota check. */
+  readonly phase?: "before-plan";
   /** Legacy host routing context; payer authority is payerAccountId. Retire in Phase 9. */
   readonly workspaceId: string;
   /** Hosted compatibility alias for payerAccountId; retire in Phase 9. */
