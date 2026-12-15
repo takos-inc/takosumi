@@ -98,7 +98,7 @@ describe("installed app page", () => {
 
   test("a long app pane keeps its return link available below the sticky header", () => {
     expect(page).toContain('class="ap-section-back" data-list-toolbar');
-    expect(appPageStyles).toMatch(/\.ap-section-back\s*\{[^}]*position:\s*sticky;[^}]*inset-block-start:\s*calc\(var\(--tg-topbar-h\)/u);
+    expect(appPageStyles).toMatch(/\.ap-section-back\s*\{[^}]*position:\s*sticky;[^}]*inset-block-start:\s*calc\(var\(--tg-topbar-h\)\s*\+\s*1px\)/u);
     expect(appPageStyles).toMatch(/\.ap-section-back\s*\{[^}]*background:\s*var\(--tg-bg\)/u);
   });
 
@@ -592,6 +592,7 @@ describe("installed app page", () => {
     expect(lazyError).toContain("error instanceof OfflineRouteError");
     expect(lazyError).toContain("failedRouteModule(props.error)");
     expect(lazyError).toContain("isLikelyStaleAssetError(props.error)");
+    expect(lazyError).toContain("if (!unrequested && !staleAsset) throw props.error;");
     expect(lazyError).toContain("reloadDashboard(props.error)");
     expect(lazyError).toContain("checkingDashboardAsset(props.error)");
     expect(lazyError).toContain("cancelDashboardRecovery(props.error)");

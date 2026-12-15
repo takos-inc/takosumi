@@ -117,6 +117,7 @@ if (Bun.env.TAKOSUMI_WAVE7A_APP_CLIENT !== "1") {
       expect(linked).toContain("retryLinks()");
       expect(created).toContain('data-testid="app-hosted-error"');
       expect(created).toContain('data-testid="app-cost-load-error"');
+      expect(created).toContain('t("run.cost.retry")');
       expect(managePage).toContain("onRetryUsage={retryUsage}");
       expect(managePage).toContain("onRetryHosted={retryHosted}");
     });

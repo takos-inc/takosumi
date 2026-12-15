@@ -96,6 +96,7 @@ if (Bun.env.TAKOSUMI_WAVE8B_RUNNER_CLIENT !== "1") {
       expect(fallbackBlock).toContain("error instanceof OfflineRouteError");
       expect(fallbackBlock).toContain("failedRouteModule(error)");
       expect(fallbackBlock).toContain("isLikelyStaleAssetError(error)");
+      expect(fallbackBlock).toContain("if (!unrequested && !staleAsset) throw error;");
       expect(fallbackBlock).toContain('console.error("[dashboard] Install runner error", error)');
       expect(fallbackBlock).toContain("createOfflineState()");
       expect(fallbackBlock).toContain("cancelDashboardRecovery(error)");

@@ -175,10 +175,17 @@ export default defineConfig(({ isSsrBuild }) => ({
                 minShareCount: 3,
               },
               {
+                // Pure URL helpers shared by /sign-in, /connections, Home and Store.
+                // Keep separate from install-navigation so /sign-in and /connections
+                // never pull control-api-apps or git-plan-reconcile.
+                name: "install-return-context",
+                test: /\/src\/lib\/(?:install-return-context|install-link)\.ts$/,
+              },
+              {
                 // Home and Store share these tiny navigation helpers. The
                 // authenticated status reader stays a separate lazy import.
                 name: "install-navigation",
-                test: /\/src\/lib\/(?:install-activity-(?:feed|key|link)|install-return-context|list-return)\.ts$/,
+                test: /\/src\/(?:lib\/install-activity-(?:feed|key|link)|views\/new\/install-attempt-url)\.ts$/,
               },
               {
                 // Store startup reads its directory, sources and client together.
@@ -196,7 +203,7 @@ export default defineConfig(({ isSsrBuild }) => ({
               },
               {
                 name: "shell-tools",
-                test: /\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog|tab-browse|ime|account-api-error|resource-read|provider-labels))\.tsx?$/,
+                test: /\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog|tab-browse|list-return|ime|account-api-error|resource-read|provider-labels))\.tsx?$/,
               },
             ],
           },

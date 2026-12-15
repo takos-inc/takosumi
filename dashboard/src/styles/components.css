@@ -112,10 +112,13 @@
   background: var(--tg-bg-subtle);
   box-shadow: var(--tg-shadow-xs);
 }
-/* Solid neutral disabled state so disabled secondary buttons clear WCAG AA
-   text contrast (>= 5.04:1 light / 6.62:1 dark) instead of washed-out opacity. */
+/* Solid neutral disabled state so disabled secondary and danger buttons clear
+   WCAG AA text contrast (>= 5.04:1 light / 6.62:1 dark) instead of washed-out
+   opacity. */
 .tg-btn-secondary:disabled,
-.tg-btn-secondary[aria-disabled="true"] {
+.tg-btn-secondary[aria-disabled="true"],
+.tg-btn-danger:disabled,
+.tg-btn-danger[aria-disabled="true"] {
   background: var(--tg-bg-subtle);
   color: var(--tg-fg-muted);
   border-color: var(--tg-line);
@@ -141,7 +144,7 @@
   border-color: color-mix(in srgb, var(--tg-danger) 55%, var(--tg-line-strong));
   box-shadow: var(--tg-shadow-xs);
 }
-.tg-btn-danger:hover:not(:disabled) {
+.tg-btn-danger:hover:not(:disabled):not([aria-disabled="true"]) {
   background: color-mix(in srgb, var(--tg-danger) 12%, transparent);
   color: var(--tg-danger-text);
   border-color: var(--tg-danger);

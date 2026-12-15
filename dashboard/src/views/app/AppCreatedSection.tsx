@@ -188,7 +188,7 @@ export default function AppCreatedSection(props: {
                     busy={props.usageLoading}
                     onClick={() => retry()()}
                   >
-                    {t("common.retry")}
+                    {t("run.cost.retry")}
                   </Button>
                 )}
               </Show>

@@ -28,6 +28,9 @@ export default function LazySectionError(props: {
   const unrequested = props.error instanceof OfflineRouteError;
   const staleAsset = !unrequested &&
     (Boolean(failedRouteModule(props.error)) || isLikelyStaleAssetError(props.error));
+  // Isolate only chunk/offline load failures here; unexpected application or
+  // readiness errors must bubble to RouteErrorBoundary so the page fails closed.
+  if (!unrequested && !staleAsset) throw props.error;
   if (!unrequested) {
     console.error(props.logLabel ?? "[dashboard] Lazy section render error", props.error);
   }

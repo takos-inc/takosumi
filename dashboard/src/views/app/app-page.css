@@ -185,7 +185,7 @@
 /* Keep a solid band behind Back so a scrolling row never shows through. */
 .ap-section-back {
   position: sticky;
-  inset-block-start: calc(var(--tg-topbar-h) + 0px);
+  inset-block-start: calc(var(--tg-topbar-h) + 1px);
   z-index: var(--tg-z-nav);
   background: var(--tg-bg);
   border-block-end: 1px solid var(--tg-line);

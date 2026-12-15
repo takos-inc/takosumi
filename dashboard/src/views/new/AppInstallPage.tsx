@@ -949,6 +949,10 @@ export default function AppInstallPage(props: {
     const unrequested = error instanceof OfflineRouteError;
     const staleAsset = !unrequested &&
       (Boolean(failedRouteModule(error)) || isLikelyStaleAssetError(error));
+    // Isolate only chunk/offline load failures here; unexpected readiness or
+    // application render errors must bubble to RouteErrorBoundary so the page
+    // fails closed cleanly.
+    if (!unrequested && !staleAsset) throw error;
     if (!unrequested) console.error("[dashboard] Install runner error", error);
     const offline = createOfflineState();
     setRunnerLoadError(true);
