@@ -26,6 +26,7 @@ const runtime = new Miniflare({
   // Miniflare upstream normalizes the loopback Host to this synthetic issuer;
   // the unchanged production origin/Host guard still receives a coherent pair.
   upstream: issuer,
+  cf: false,
   modules: true,
   compatibilityDate: input.compatibilityDate,
   compatibilityFlags: ["nodejs_compat"],
@@ -33,17 +34,25 @@ const runtime = new Miniflare({
   d1Databases: ["TAKOSUMI_ACCOUNTS_DB", "TAKOSUMI_CONTROL_DB"],
 });
 async function safeJson(response: Response) { try { return await response.json() as Record<string, unknown>; } catch { return null; } }
+async function queryDurableState(workspaceId?: string) {
+  const url = new URL(`${issuer}/__fixture/durable-state`);
+  url.searchParams.set("subject", fixtureSubject);
+  if (workspaceId) url.searchParams.set("workspaceId", workspaceId);
+  const response = await runtime.dispatchFetch(url, {
+    headers: { host: new URL(issuer).host, "MF-Original-URL": url.href, connection: "close" },
+  });
+  assert.equal(response.status, 200, "fixture durable-state readback");
+  return await response.json() as {
+    controlSchemaHead: number | null;
+    accountsSchemaHead: number | null;
+    personalWorkspaceRows: number | null;
+    activeOwnerMemberRows: number;
+    billing?: { bindings: { workspace_id: string; workspace_ref: string; organization_ref: string }[]; intentCount: number | null };
+  };
+}
 async function durableState() {
-  const db = await runtime.getD1Database("TAKOSUMI_CONTROL_DB");
-  const controlHead = await db.prepare("SELECT max(version) AS head FROM schema_migrations").first<{ head: number | null }>();
-  const accountsDb = await runtime.getD1Database("TAKOSUMI_ACCOUNTS_DB");
-  const accountsHead = await accountsDb.prepare("SELECT max(version) AS head FROM takosumi_accounts_schema_migrations").first<{ head: number | null }>();
-  const workspaces = await db.prepare("SELECT id, record_json FROM workspaces WHERE personal_bootstrap_owner_id = ?").bind(fixtureSubject).all<{ id: string; record_json: string }>();
-  const members = await db.prepare("SELECT record_json FROM workspace_members WHERE account_id = ? AND status = 'active'").bind(fixtureSubject).all<{ record_json: string }>();
-  const records = (members.results ?? []).map((row) => { try { return JSON.parse(row.record_json) as { workspaceId?: string; roles?: string[]; status?: string }; } catch { return {}; } });
-  const workspaceIds = new Set((workspaces.results ?? []).map((row) => row.id));
-  const currentOwnerMembers = records.filter((row) => !!row.workspaceId && workspaceIds.has(row.workspaceId) && row.status === "active" && row.roles?.includes("owner")).length;
-  return { controlSchemaHead: controlHead?.head ?? null, accountsSchemaHead: accountsHead?.head ?? null, personalWorkspaceRows: workspaces.results?.length ?? null, activeOwnerMemberRows: currentOwnerMembers };
+  const { controlSchemaHead, accountsSchemaHead, personalWorkspaceRows, activeOwnerMemberRows } = await queryDurableState();
+  return { controlSchemaHead, accountsSchemaHead, personalWorkspaceRows, activeOwnerMemberRows };
 }
 let report: Record<string, unknown> = { schema: "accounts.bootstrap.native.fixture.v1", localSyntheticD1: true, authorityOrStagingQualification: false, tokenOrCookieValuesLogged: false };
 try {
@@ -123,13 +132,12 @@ try {
       assert.equal(result.status, 200, "original billing Organization GET");
       assert.equal(organization.exactShape, true);
       assert.equal(body!.workspaceId, selectedWorkspaceId);
-      const db = await runtime.getD1Database("TAKOSUMI_CONTROL_DB");
-      const stored = await db.prepare("SELECT workspace_id, workspace_ref, organization_ref FROM workspace_billing_bindings WHERE workspace_id = ?").bind(selectedWorkspaceId).all<{workspace_id:string;workspace_ref:string;organization_ref:string}>();
-      const intents = await db.prepare("SELECT count(*) AS count FROM workspace_billing_intents WHERE workspace_id = ?").bind(selectedWorkspaceId).first<{count:number}>();
-      assert.equal(stored.results.length, 1, "one original durable binding");
-      assert.equal(intents?.count, 1, "one original durable intent");
-      assert.deepEqual(body, { workspaceId: stored.results[0]!.workspace_id, workspaceRef: stored.results[0]!.workspace_ref, organizationId: stored.results[0]!.organization_ref });
-      organization = { ...organization, durableOriginalMatches: true, bindingRows: stored.results.length, intentRows: intents.count };
+      const billingState = (await queryDurableState(selectedWorkspaceId)).billing;
+      const storedBindings = billingState?.bindings ?? [];
+      assert.equal(storedBindings.length, 1, "one original durable binding");
+      assert.equal(billingState?.intentCount, 1, "one original durable intent");
+      assert.deepEqual(body, { workspaceId: storedBindings[0]!.workspace_id, workspaceRef: storedBindings[0]!.workspace_ref, organizationId: storedBindings[0]!.organization_ref });
+      organization = { ...organization, durableOriginalMatches: true, bindingRows: storedBindings.length, intentRows: billingState.intentCount };
     } finally { clearTimeout(billingDeadline); }
   }
   let readOnlyFollowupStatus: number | null = null;

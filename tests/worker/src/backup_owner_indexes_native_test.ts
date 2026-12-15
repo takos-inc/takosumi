@@ -1,8 +1,9 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import { closedD1Template, rethrowAfterCleanup, withD1Cleanup } from "../../helpers/closed_d1_template.ts";
+import { closedD1Template, rethrowAfterCleanup, withD1Cleanup, type D1FixtureCopy } from "../../helpers/closed_d1_template.ts";
 import { Miniflare } from "miniflare";
 import { chmod } from "node:fs/promises";
+import { workerdD1Database, workerdD1Module, type WorkerdD1Database } from "../../helpers/deploy-control/workerd_d1.ts";
 import { CloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema, verifyD1BackupOwnerIndexesPredeployed, verifyD1OpenTofuLedgerSchemaPredeployed } from "../../../worker/src/d1_opentofu_store.ts";
 import { acquireControlD1MaintenanceFence, releaseControlD1MaintenanceFence, wrapControlD1MaintenanceMigrationBatch } from "../../../worker/src/d1_schema_maintenance.ts";
 import type { D1Database, D1PreparedStatement, R2Bucket } from "../../../worker/src/bindings.ts";
@@ -11,6 +12,8 @@ import { ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/stor
 import type { Run } from "takosumi-contract/runs";
 import { stableStringify } from "../../../core/adapters/source/digest.ts";
 import { storedDigest, type StoredServiceComposition } from "../../../worker/src/stored-service-usage.ts";
+
+process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
 
 const NOW = "2026-10-14T00:00:00.000Z";
 const FIXTURE_MAINTENANCE_IDENTITY = {
@@ -27,7 +30,7 @@ const ORIGINAL = `select r.id, r.space_id, r.source_id, r.installation_id, r.env
  exists(select 1 from backups b where b.id = ? or b.created_by_run_id = r.id
  or case when json_valid(b.record_json) then json_extract(b.record_json, '$.createdByRunId') = r.id else 0 end) as has_record
  from runs r where r.id = ? limit 2`;
-type Native = Awaited<ReturnType<Miniflare["getD1Database"]>>;
+type Native = WorkerdD1Database;
 interface SchemaRow { version: number; name: string; checksum: string; applied_at: string }
 interface Captured { readonly sql: string; readonly params: readonly unknown[]; readonly rows: readonly Record<string, unknown>[]; readonly rowsRead: number | undefined }
 function bridge(native: Native, captures: Captured[], afterShape?: () => Promise<void>): D1Database {
@@ -39,7 +42,7 @@ function bridge(native: Native, captures: Captured[], afterShape?: () => Promise
       async first<T>() { const result = await underlying.first<T>(); if (sql.includes("as indexes_json")) await afterShape?.(); return result; },
       async all<T>() {
         const result = await underlying.all<T>();
-        if (sql.includes("indexed by backups_created_by_run_id_idx")) captures.push({ sql, params, rows: result.results as Record<string, unknown>[], rowsRead: result.meta.rows_read });
+        if (sql.includes("indexed by backups_created_by_run_id_idx")) captures.push({ sql, params, rows: result.results as Record<string, unknown>[], rowsRead: (result.meta as { rows_read?: number } | undefined)?.rows_read });
         return result;
       },
       run: <T>() => underlying.run<T>(),
@@ -51,40 +54,118 @@ function bridge(native: Native, captures: Captured[], afterShape?: () => Promise
 }
 function indexRuntime(directory: string) {
   return new Miniflare({
-    host: "127.0.0.1", port: 0, compatibilityDate: "2026-06-01",
-    modules: [{ type: "ESModule", path: "backup-index-native.mjs", contents: "export default {fetch(){return new Response('isolated native D1/R2')}}" }],
+    host: "127.0.0.1", port: 0, compatibilityDate: "2026-06-01", cf: false,
+    modules: [workerdD1Module("backup-index-native.mjs", ["DB"])],
     d1Databases: { DB: "backup-index-native" }, d1Persist: join(directory, "d1"),
     r2Buckets: ["BACKUPS"],
   });
 }
 
+interface ActiveNativeHandle {
+  runtime?: Miniflare;
+  copy?: D1FixtureCopy<void>;
+  aborted: boolean;
+  runtimeDisposed?: Promise<void>;
+  copyClosed?: Promise<void>;
+}
+
+const activeNativeHandles = new Set<ActiveNativeHandle>();
+
+function disposeTrackedRuntime(handle: ActiveNativeHandle): Promise<void> {
+  const runtime = handle.runtime;
+  if (!runtime) return Promise.resolve();
+  return handle.runtimeDisposed ??= Promise.resolve().then(() => runtime.dispose());
+}
+
+function closeTrackedCopy(handle: ActiveNativeHandle): Promise<void> {
+  const copy = handle.copy;
+  if (!copy) return Promise.resolve();
+  return handle.copyClosed ??= Promise.resolve().then(() => copy.close());
+}
+
+async function waitBounded(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function abortNativeHandle(handle: ActiveNativeHandle): Promise<void> {
+  handle.aborted = true;
+  activeNativeHandles.delete(handle);
+  try {
+    await waitBounded(disposeTrackedRuntime(handle).catch(() => {}), 10_000);
+  } finally {
+    await closeTrackedCopy(handle).catch(() => {});
+  }
+}
+
+afterEach(async () => {
+  const handles = [...activeNativeHandles];
+  activeNativeHandles.clear();
+  for (const handle of handles) handle.aborted = true;
+  await Promise.all(handles.map((handle) => abortNativeHandle(handle)));
+}, 15_000);
+
 // Copy only the closed, empty common prefix. Each case still creates its
 // own native D1/R2 runtime, applies the migrations under test and fences
 // independently. No v74 index or application rows enter the template.
 const baseline = closedD1Template("backup-owner-index", async directory => {
-  const runtime = indexRuntime(directory);
-  await withD1Cleanup(async () => {
-    const native = await runtime.getD1Database("DB");
-    await ensureD1OpenTofuLedgerSchema(bridge(native, []), { throughMigrationVersion: 71 });
-  }, () => runtime.dispose());
+  const handle: ActiveNativeHandle = { aborted: false };
+  activeNativeHandles.add(handle);
+  try {
+    try {
+      handle.runtime = indexRuntime(directory);
+      const native = workerdD1Database(handle.runtime, "DB");
+      await ensureD1OpenTofuLedgerSchema(bridge(native, []), { throughMigrationVersion: 71 });
+    } catch (error) {
+      if (handle.aborted) {
+        await abortNativeHandle(handle);
+        throw error;
+      }
+      return rethrowAfterCleanup(error, () => disposeTrackedRuntime(handle));
+    }
+    if (handle.aborted) {
+      await abortNativeHandle(handle);
+      throw new Error("Backup owner index baseline fixture aborted");
+    }
+    await disposeTrackedRuntime(handle);
+  } finally {
+    activeNativeHandles.delete(handle);
+  }
 });
 afterAll(() => baseline.close());
 
 async function fixture(head: 71 | 73 | 74 = 74) {
-  const seed = await baseline.open();
-  let runtime: Miniflare | undefined;
+  const handle: ActiveNativeHandle = { aborted: false };
+  activeNativeHandles.add(handle);
   async function close() {
-    await withD1Cleanup(async () => { await runtime?.dispose(); }, seed.close);
+    activeNativeHandles.delete(handle);
+    if (handle.aborted) {
+      await abortNativeHandle(handle);
+      return;
+    }
+    await withD1Cleanup(() => disposeTrackedRuntime(handle), () => closeTrackedCopy(handle));
   }
   try {
-    runtime = indexRuntime(seed.directory);
-    const native = await runtime.getD1Database("DB"), captures: Captured[] = [];
+    handle.copy = await baseline.open();
+    if (handle.aborted) throw new Error("Backup owner index fixture aborted");
+    handle.runtime = indexRuntime(handle.copy.directory);
+    const native = workerdD1Database(handle.runtime, "DB"), captures: Captured[] = [];
     const db = bridge(native, captures);
     expect(await native.prepare("select max(version) as version from schema_migrations").first("version")).toBe(71);
     if (head > 71) await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: head });
     const fence = await acquireControlD1MaintenanceFence(db, FIXTURE_MAINTENANCE_IDENTITY, NOW);
     await releaseControlD1MaintenanceFence(db, fence, "2026-10-14T00:01:00.000Z");
-    return { runtime, native, db, captures, fence, store: new CloudflareD1OpenTofuControlStore(db, { schemaMode: "predeployed" }), close };
+    return { runtime: handle.runtime, native, db, captures, fence, store: new CloudflareD1OpenTofuControlStore(db, { schemaMode: "predeployed" }), close };
   } catch (error) { return rethrowAfterCleanup(error, close); }
 }
 async function rejectBatch(): Promise<never> { throw new Error("read-only fixture attempted a batch"); }
@@ -172,10 +253,21 @@ test("native actual-union74 indexed guard preserves all38 original-affinity case
     await f.native.prepare("insert into identity_reconciliation_events values('retained_operation',1,'retained_mutation','{\"retained\":true}',?)").bind(NOW).run();
     await f.native.prepare("insert into workspace_billing_intents values('workspace_original','retained_intent','authority','original_ref','{\"retained\":true}',?)").bind(NOW).run();
     await f.native.prepare("insert into workspace_billing_bindings values('workspace_original','retained_intent','authority','original_ref','organization_original','{\"retained\":true}',?)").bind(NOW).run();
-    for (let offset = 0; offset < 5120; offset += 10) await f.native.batch(Array.from({ length: 10 }, (_, n) => {
-      const i = offset + n, id = "unrelated_backup_" + i, owner = "unrelated_run_" + i;
-      return f.native.prepare("insert into backups(id,space_id,created_by_run_id,record_json,created_at) values(?,?,?,?,?)").bind(id, i % 2 ? "workspace_original" : "workspace_foreign", i % 3 ? owner : null, JSON.stringify({ id, createdByRunId: owner }), NOW);
-    }));
+    // 16 rows * 5 params = 80 <= D1's 100 bind-variable limit; 32 statements * 16 = 512 rows per batch.
+    const backupInsertChunk = 16;
+    const backupInsertSql = `insert into backups(id,space_id,created_by_run_id,record_json,created_at) values ${Array.from({ length: backupInsertChunk }, () => "(?,?,?,?,?)").join(",")}`;
+    for (let batchStart = 0; batchStart < 5120; batchStart += 512) {
+      const statements = [];
+      for (let offset = batchStart; offset < batchStart + 512; offset += backupInsertChunk) {
+        const params: unknown[] = [];
+        for (let n = 0; n < backupInsertChunk; n++) {
+          const i = offset + n, id = "unrelated_backup_" + i, owner = "unrelated_run_" + i;
+          params.push(id, i % 2 ? "workspace_original" : "workspace_foreign", i % 3 ? owner : null, JSON.stringify({ id, createdByRunId: owner }), NOW);
+        }
+        statements.push(f.native.prepare(backupInsertSql).bind(...params));
+      }
+      await f.native.batch(statements);
+    }
     const originalLedger = (await f.native.prepare("select * from schema_migrations order by version").all()).results;
     const before = await inventory(f.native);
     expect(before.counts.backups).toBe(5120);
@@ -234,11 +326,12 @@ test("native actual-union74 indexed guard preserves all38 original-affinity case
         expect(f.captures, probe.name).toHaveLength(1);
         const actual = f.captures[0]!;
         const original = await f.native.prepare(ORIGINAL).bind(...actual.params).all();
-        measurements.push({ name: probe.name, originalRowsRead: original.meta.rows_read, actualRowsRead: actual.rowsRead, conflict: actual.rows[0]!.has_record });
+        const originalRowsRead = (original.meta as { rows_read?: number } | undefined)?.rows_read ?? 0;
+        measurements.push({ name: probe.name, originalRowsRead, actualRowsRead: actual.rowsRead, conflict: actual.rows[0]!.has_record });
         expect(actual.rows, probe.name).toEqual(original.results);
         expect(actual.rows[0]!.has_record, probe.name).toBe(probe.expected);
         expect(actual.rowsRead, probe.name).toBeLessThanOrEqual(2);
-        expect(original.meta.rows_read, probe.name).toBeGreaterThan(4096);
+        expect(originalRowsRead, probe.name).toBeGreaterThan(4096);
         expect(prepares, probe.name).toBe(probe.expected === 0 ? 1 : 0);
         expect(await bucket.head(ref), probe.name).toBeNull();
       } finally { if (probe.json !== undefined) await f.native.prepare("delete from backups where id=?").bind(insertedId).run(); }

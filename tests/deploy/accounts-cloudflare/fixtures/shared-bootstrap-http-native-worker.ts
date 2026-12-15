@@ -120,6 +120,31 @@ export default {
     if (path === "/__fixture/diagnostics" && request.method === "GET") {
       return Response.json({ lastRequest: safeCounts(lastRequest), currentRequest: safeCounts(active), inFlight: active !== undefined, gateEntered, gateFinished }, { headers: { "cache-control": "no-store" } });
     }
+    if (path === "/__fixture/durable-state" && request.method === "GET") {
+      const url = new URL(request.url);
+      const subject = url.searchParams.get("subject") ?? "tsub_bootstrap_native_fixture";
+      const workspaceId = url.searchParams.get("workspaceId");
+      const controlHead = await env.TAKOSUMI_CONTROL_DB.prepare("SELECT max(version) AS head FROM schema_migrations").first<{ head: number | null }>();
+      const accountsHead = await env.TAKOSUMI_ACCOUNTS_DB.prepare("SELECT max(version) AS head FROM takosumi_accounts_schema_migrations").first<{ head: number | null }>();
+      const workspaces = await env.TAKOSUMI_CONTROL_DB.prepare("SELECT id, record_json FROM workspaces WHERE personal_bootstrap_owner_id = ?").bind(subject).all<{ id: string; record_json: string }>();
+      const members = await env.TAKOSUMI_CONTROL_DB.prepare("SELECT record_json FROM workspace_members WHERE account_id = ? AND status = 'active'").bind(subject).all<{ record_json: string }>();
+      const records = (members.results ?? []).map((row) => { try { return JSON.parse(row.record_json) as { workspaceId?: string; roles?: string[]; status?: string }; } catch { return {}; } });
+      const workspaceIds = new Set((workspaces.results ?? []).map((row) => row.id));
+      const currentOwnerMembers = records.filter((row) => !!row.workspaceId && workspaceIds.has(row.workspaceId) && row.status === "active" && row.roles?.includes("owner")).length;
+      let billing: { bindings: { workspace_id: string; workspace_ref: string; organization_ref: string }[]; intentCount: number | null } | undefined;
+      if (workspaceId) {
+        const stored = await env.TAKOSUMI_CONTROL_DB.prepare("SELECT workspace_id, workspace_ref, organization_ref FROM workspace_billing_bindings WHERE workspace_id = ?").bind(workspaceId).all<{ workspace_id: string; workspace_ref: string; organization_ref: string }>();
+        const intents = await env.TAKOSUMI_CONTROL_DB.prepare("SELECT count(*) AS count FROM workspace_billing_intents WHERE workspace_id = ?").bind(workspaceId).first<{ count: number }>();
+        billing = { bindings: stored.results ?? [], intentCount: intents?.count ?? null };
+      }
+      return Response.json({
+        controlSchemaHead: controlHead?.head ?? null,
+        accountsSchemaHead: accountsHead?.head ?? null,
+        personalWorkspaceRows: workspaces.results?.length ?? null,
+        activeOwnerMemberRows: currentOwnerMembers,
+        ...(billing ? { billing } : {}),
+      }, { headers: { "cache-control": "no-store" } });
+    }
     const started = performance.now();
     const tracking = (path === "/api/v1/account/shared-workspaces/bootstrap" && request.method === "POST") || (request.method === "GET" && /^\/api\/v1\/account\/shared-workspaces\/[^/]+\/billing-organization$/u.test(path));
     if (tracking) {
