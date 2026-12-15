@@ -25,6 +25,10 @@ import {
 import { t } from "../../../../i18n/index.ts";
 import Button from "../../../../components/ui/Button.tsx";
 import { isHostedSessionUnavailable } from "../../../../lib/shared-auth-session-preflight.ts";
+import {
+  canStartHostedBrowserLoginDirectly,
+  startHostedBrowserLogin,
+} from "../../../../lib/hosted-browser-login.ts";
 import { appPathForSignIn } from "../../../../lib/app-links.ts";
 
 interface Props {
@@ -74,7 +78,10 @@ export default function AuthGuard(props: Props) {
       ? cached.error
       : null,
   );
+  const [redirectingToLogin, setRedirectingToLogin] = createSignal(false);
   const nav = useNavigate();
+  let active = true;
+  let foregroundCheck = 0;
   const canSignInAgain = () => isHostedSessionUnavailable(failure()?.cause);
   const withRecoveryLayout = (body: JSX.Element) =>
     hadAuthenticatedSession() && failure()?.status === 0 && props.transportRecoveryLayout
@@ -82,14 +89,22 @@ export default function AuthGuard(props: Props) {
       : body;
 
   const redirectToSignIn = (preserveReturn: boolean): void => {
-    const target = preserveReturn
-      ? "/sign-in?return=" + encodeURIComponent(appPathForSignIn(loc))
-      : "/sign-in";
+    if (!preserveReturn) {
+      setRedirectingToLogin(false);
+      // Keep the explicit sign-out path local so it cannot start another issuer login.
+      nav("/sign-in", { replace: true });
+      return;
+    }
+    const returnPath = appPathForSignIn(loc);
+    const target = "/sign-in?return=" + encodeURIComponent(returnPath);
+    if (canStartHostedBrowserLoginDirectly()) {
+      setRedirectingToLogin(true);
+      void startHostedBrowserLogin({ returnPath, fallbackHref: target });
+      return;
+    }
     // A pending install must reach the owning server's login route; SPA
-    // navigation would render the legacy sign-in screen instead. Keep the
-    // explicit sign-out path local so it cannot start another issuer login.
-    if (preserveReturn) window.location.assign(target);
-    else nav(target, { replace: true });
+    // navigation would render the legacy sign-in screen instead.
+    window.location.assign(target);
   };
 
   const applyState = (
@@ -97,6 +112,7 @@ export default function AuthGuard(props: Props) {
     preserveReturn: boolean,
   ): void => {
     if (next.kind === "loading") {
+      setRedirectingToLogin(false);
       setSession(null);
       setState("loading");
       return;
@@ -107,6 +123,7 @@ export default function AuthGuard(props: Props) {
         : null,
     );
     if (next.kind === "authenticated") {
+      setRedirectingToLogin(false);
       setHadAuthenticatedSession(true);
       setSession(next.session);
       setState("authenticated");
@@ -117,14 +134,18 @@ export default function AuthGuard(props: Props) {
     if (next.kind === "unauthenticated") {
       setHadAuthenticatedSession(false);
       redirectToSignIn(preserveReturn);
+    } else {
+      setRedirectingToLogin(false);
     }
   };
 
   const retrySession = (): void => {
+    const check = ++foregroundCheck;
     applyState({ kind: "loading" }, false);
-    void refreshSessionState(initialSessionOptions).then((next) =>
-      applyState(next, true),
-    );
+    void refreshSessionState(initialSessionOptions).then((next) => {
+      if (!active || check !== foregroundCheck) return;
+      applyState(next, true);
+    });
   };
 
   onMount(() => {
@@ -144,6 +165,15 @@ export default function AuthGuard(props: Props) {
       });
     };
     const offInvalidationSignal = onSessionInvalidationSignal(quietlyVerify);
+    if (typeof window !== "undefined") {
+      const onPageShow = (event: PageTransitionEvent) => {
+        if (!event.persisted || !redirectingToLogin()) return;
+        setRedirectingToLogin(false);
+        retrySession();
+      };
+      window.addEventListener("pageshow", onPageShow);
+      onCleanup(() => window.removeEventListener("pageshow", onPageShow));
+    }
     if (props.revalidateOnReturn) {
       let wasVisible = document.visibilityState !== "hidden";
       const visibilityChanged = () => {
@@ -184,9 +214,11 @@ export default function AuthGuard(props: Props) {
       if (cached.kind === "unauthenticated") redirectToSignIn(true);
       return;
     }
-    void refreshSessionState(initialSessionOptions).then((next) =>
-      applyState(next, true),
-    );
+    const check = ++foregroundCheck;
+    void refreshSessionState(initialSessionOptions).then((next) => {
+      if (!active || check !== foregroundCheck) return;
+      applyState(next, true);
+    });
   });
 
   const off = onSessionStateChange((next) => {
@@ -196,7 +228,11 @@ export default function AuthGuard(props: Props) {
     if (next.kind === "unauthenticated" && state() === "loading") return;
     applyState(next, next.kind === "unauthenticated" && next.preserveReturn !== false);
   });
-  onCleanup(() => off());
+  onCleanup(() => {
+    active = false;
+    foregroundCheck += 1;
+    off();
+  });
 
   const loading = () => props.loadingFallback ?? (
     <div class="auth-loading" role="status" aria-label={t("common.loading")}>
@@ -206,6 +242,10 @@ export default function AuthGuard(props: Props) {
   return (
     <Switch>
       <Match when={state() === "loading"}>
+        {typeof document !== "undefined" && document.getElementById("dashboard-boot-loading")
+          ? null : withRecoveryLayout(loading())}
+      </Match>
+      <Match when={state() === "unauthenticated" && redirectingToLogin()}>
         {typeof document !== "undefined" && document.getElementById("dashboard-boot-loading")
           ? null : withRecoveryLayout(loading())}
       </Match>

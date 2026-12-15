@@ -22,6 +22,11 @@ import type { TakosumiAccountsAuthProvider } from "@takosjp/takosumi-accounts-co
 import { installReturnContext } from "../../lib/install-return-context.ts";
 import { probeInitialSharedAuthSession } from "../../lib/shared-auth-session-preflight.ts";
 import {
+  canStartHostedBrowserLoginDirectly,
+  hostedLoginPath,
+  startHostedBrowserLogin,
+} from "../../lib/hosted-browser-login.ts";
+import {
   loadPlatformContributions,
   platformContributionsForSlot,
 } from "../../lib/platform-contributions.ts";
@@ -97,6 +102,7 @@ export function SignInPanel() {
   const [providersLoaded, setProvidersLoaded] = createSignal(false);
   const [providersLoadFailed, setProvidersLoadFailed] = createSignal(false);
   const [sharedAuth, setSharedAuth] = createSignal(false);
+  const [sharedSignInPending, setSharedSignInPending] = createSignal(false);
   const [password, setPassword] = createSignal<PasswordCapability>();
   const [passwordPending, setPasswordPending] = createSignal(false);
   const [oauthPending, setOauthPending] = createSignal(false);
@@ -113,6 +119,7 @@ export function SignInPanel() {
     setPasskeyPending(false);
     setPasskeyResult(undefined);
     setOauthPending(false);
+    setSharedSignInPending(false);
   };
   onCleanup(() => {
     providerCheck += 1;
@@ -126,6 +133,7 @@ export function SignInPanel() {
     setProvidersLoadFailed(false);
     setProviders([]);
     setSharedAuth(false);
+    setSharedSignInPending(false);
     setPassword(undefined);
     setPasskeyAdvertised(false);
     void initializeTakosumiRuntimeCapabilities()
@@ -238,12 +246,7 @@ export function SignInPanel() {
       if (passkeyController === controller) passkeyController = undefined;
     }
   };
-  const sharedSignInHref = () => {
-    const destination = returnParam();
-    return destination
-      ? `/auth/oidc/login?${new URLSearchParams({ return: destination })}`
-      : "/auth/oidc/login";
-  };
+  const sharedSignInHref = () => hostedLoginPath(returnParam());
   const pendingInstall = () => installReturnContext(returnParam());
   const pendingInstallDetails = () => {
     const ctx = pendingInstall();
@@ -303,12 +306,45 @@ export function SignInPanel() {
         </Show>
         <Show when={sharedAuth()}>
           {/* A non-empty target opts out of the router's SPA interception. */}
-          <a href={sharedSignInHref()} target="_self" class="sign-in-btn">
+          <a
+            href={sharedSignInHref()}
+            target="_self"
+            class="sign-in-btn"
+            aria-busy={sharedSignInPending() ? "true" : undefined}
+            onClick={(event) => {
+              if (
+                event.defaultPrevented ||
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              ) {
+                return;
+              }
+              if (!canStartHostedBrowserLoginDirectly()) return;
+              event.preventDefault();
+              if (sharedSignInPending()) return;
+              setSharedSignInPending(true);
+              void startHostedBrowserLogin({
+                returnPath: returnParam(),
+                fallbackHref: sharedSignInHref(),
+                navigationMode: "assign",
+              });
+            }}
+          >
             <span class="sign-in-icon">
-              <LogIn size={20} aria-hidden="true" />
+              <Show
+                when={sharedSignInPending()}
+                fallback={<LogIn size={20} aria-hidden="true" />}
+              >
+                <Spinner decorative size={18} />
+              </Show>
             </span>
             <span class="sign-in-text">
-              <span class="sign-in-label">{t("auth.signIn")}</span>
+              <span class="sign-in-label">
+                {t(sharedSignInPending() ? "auth.processing" : "auth.signIn")}
+              </span>
             </span>
             <svg
               class="sign-in-arrow"

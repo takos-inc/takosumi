@@ -9,6 +9,7 @@
       content="Takosumi dashboard for hosting services with connected provider credentials."
     />
     <meta name="robots" content="noindex, nofollow" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f6f7f9" />
     <link rel="icon" type="image/png" href="/tako.png" />
     <link rel="apple-touch-icon" href="/tako.png" />
@@ -18,11 +19,21 @@
       /* Pre-hydration flash guard — must match tokens.css --tg-bg / --tg-fg
          exactly (light + dark) so there is no color jump when the stylesheet
          loads. */
+      :root {
+        color-scheme: light dark;
+      }
       html,
       body {
         margin: 0;
         background: #f7f7f8;
         color: #18181b;
+      }
+      @media (prefers-color-scheme: dark) {
+        html:not([data-theme="light"]),
+        html:not([data-theme="light"]) body {
+          background: #0a0a0b;
+          color: #f5f5f6;
+        }
       }
       html[data-theme="dark"],
       html[data-theme="dark"] body {
