@@ -13,6 +13,7 @@ const root = resolve(import.meta.dir, "../../../../../");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 const sheet = read("dashboard/src/views/new/InstallSheet.tsx");
 const view = read("dashboard/src/views/new/AppInstallPage.tsx");
+const runner = read("dashboard/src/views/new/InstallAttemptRunner.tsx");
 const controller = read("dashboard/src/views/new/use-install-attempt.ts");
 const connections = read(
   "dashboard/src/views/workspace/tabs/ConnectionsTab.tsx",
@@ -29,7 +30,7 @@ describe("/new Provider Connections return context", () => {
     for (const source of [sheet, controller]) {
       expect(source).not.toContain("providerConnectionsHrefForInstallReturn");
     }
-    for (const source of [sheet, view, controller]) {
+    for (const source of [sheet, view, runner, controller]) {
       expect(source).not.toContain("sessionStorage");
       expect(source).not.toContain("localStorage");
     }
@@ -51,7 +52,7 @@ describe("/new Provider Connections return context", () => {
     expect(sheet).toContain("const rows = () => props.attempt.connectionRows();");
     expect(controller).toContain("withConnectionOverrides(retained.connections, overrides())");
     expect(sheet).toContain("requirement().candidates");
-    for (const source of [sheet, view, controller]) {
+    for (const source of [sheet, view, runner, controller]) {
       expect(source).not.toContain("listProviderConnections");
       expect(source).not.toContain("isProviderConnectionCandidate");
       expect(source).not.toContain("rootProviderRequirements");

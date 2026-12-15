@@ -272,7 +272,10 @@ describe("i18n dictionaries", () => {
             absolute: true,
           }),
         ].filter(
-          (file) => !file.endsWith("/ja.ts") && !file.endsWith("/en.ts"),
+          (file) =>
+            !file.endsWith("/ja.ts") &&
+            !file.endsWith("/en.ts") &&
+            !file.endsWith("/boot.ts"),
         ),
       )
       .map((file) => readFileSync(file, "utf8"))

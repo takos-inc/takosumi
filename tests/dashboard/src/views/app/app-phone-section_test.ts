@@ -17,7 +17,7 @@ const css = read("views/app/app-phone.css");
 const page = read("views/app/AppManagePage.tsx");
 const launchLink = read("lib/app-launch-link.ts");
 const appUi = read("views/app/app-ui.tsx");
-const install = read("views/new/AppInstallPage.tsx");
+const install = read("views/new/InstallAttemptRunner.tsx");
 const run = read("views/runs/RunView.tsx");
 const completedRunLaunch = read("views/runs/run-completed-launch.ts");
 const indexHtml = readFileSync(resolve(root, "../index.html"), "utf8");
@@ -43,7 +43,7 @@ describe("use on your phone", () => {
 
   test("the end of an install shows it with the screen it opens, outside the completion's live region", () => {
     // An App Handoff return goes back to the app that sent the person here.
-    expect(install).toContain("<Show when={!handoff() && done().url}>");
+    expect(install).toContain("<Show when={!props.handoff() && done().url}>");
     expect(install).toContain("<AppPhoneSection url={url()}");
     // Outside the completion's live region, so it is not read out whole.
     expect(install.indexOf("<AppPhoneSection")).toBeGreaterThan(install.indexOf('data-testid="install-complete"'));

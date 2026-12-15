@@ -13,20 +13,24 @@ import {
 import { Portal } from "solid-js/web";
 import { AlertCircle, ChevronDown, ExternalLink, ShieldAlert } from "lucide-solid";
 import {
-  approveRun,
   ControlApiError,
   ControlApiIndeterminateError,
-  createApplyRun,
+  type Run,
+} from "../../lib/control-api-core.ts";
+import {
   getCapsule,
-  getRun,
-  getRunCostInfo,
-  getRunLogs,
   getStateVersion,
   listCapsuleActivity,
   listStateVersions,
+} from "../../lib/control-api-apps.ts";
+import {
+  approveRun,
+  createApplyRun,
+  getRun,
+  getRunCostInfo,
+  getRunLogs,
   openRunStream,
-  type Run,
-} from "../../lib/control-api.ts";
+} from "../../lib/control-api-runs.ts";
 import { type MessageKey, t } from "../../i18n/index.ts";
 import { Badge, Button, Checkbox, Spinner } from "../../components/ui/index.ts";
 import { fetchFailedMessage, friendlyError } from "../../lib/error-copy.ts";

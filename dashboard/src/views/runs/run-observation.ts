@@ -6,7 +6,8 @@ import {
   onCleanup,
   type Resource,
 } from "solid-js";
-import { openRunStream, type Run } from "../../lib/control-api.ts";
+import type { Run } from "../../lib/control-api-core.ts";
+import { openRunStream } from "../../lib/control-api-runs.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 
 type RunScope = { readonly id: string };

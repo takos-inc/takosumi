@@ -25,96 +25,90 @@ import {
   createMemo,
   createResource,
   createSignal,
+  ErrorBoundary,
   For,
   lazy,
   Match,
   on,
   onCleanup,
-  onMount,
   Show,
   Suspense,
   Switch,
   type JSX,
 } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
 import { A, useIsRouting, useLocation, useNavigate } from "@solidjs/router";
 import type { DestroyProviderConnectionReplacement } from "takosumi-contract";
 import {
   ChevronLeft, Clock3, FolderOpen, Link2, Plug, RefreshCw, Settings2, Smartphone, Trash2, Users,
 } from "lucide-solid";
 import AppFace from "../../components/AppFace.tsx";
+import LazySectionError from "../../components/LazySectionError.tsx";
 import { Badge, Button, EmptyState, Skeleton, Toast, type Tone } from "../../components/ui/index.ts";
 import {
-  cancelCapsuleUninstall,
   type CapsuleAppAction,
   type CapsuleAppProblem,
   type CapsuleAppView,
-  type CapsuleCurrentResourceInventory,
-  type CapsuleRunPage,
   type Capsule,
   ControlApiError,
-  createCapsuleDestroyRecoveryPlan,
-  advanceGitInstallPlan,
-  advanceGitRevisionPlan,
-  deleteCapsule,
-  dismissCapsulePlan,
   extractRunId,
-  findSourceSnapshotsByIds,
-  getCapsule,
-  getAppConnectionChoices,
-  resetAppOwnershipCache,
   getCapsuleProviderBindingSet,
-  getCapsuleUsageSummary,
-  getCurrentResourceInventory,
-  getInstallConfig,
-  getRun,
-  getStateVersion,
-  isInterfaceMaterializationRetryStale,
-  isRevisionAlreadyCurrent,
-  listCapsuleRuns,
-  listProviderConnections,
-  listStateVersions,
   type PublicStateVersion,
-  planCapsule,
-  requireReviewableRevisionPlan,
-  resumeCapsuleConfigurationPlan,
-  retryCapsuleInterfaceMaterializationFailure,
+  resetAppOwnershipCache,
   type Run,
   type RunType,
-  setCapsuleAutoUpdate,
-} from "../../lib/control-api.ts";
+} from "../../lib/control-api-core.ts";
+import {
+  type CapsuleCurrentResourceInventory,
+  createCapsuleDestroyRecoveryPlan,
+  dismissCapsulePlan,
+  getAppConnectionChoices,
+  getCapsule,
+  getCapsuleUsageSummary,
+  getCurrentResourceInventory,
+  getStateVersion,
+  isInterfaceMaterializationRetryStale,
+  listStateVersions,
+  retryCapsuleInterfaceMaterializationFailure,
+} from "../../lib/control-api-apps.ts";
+import {
+  type CapsuleRunPage,
+  getRun,
+  listCapsuleRuns,
+  planCapsule,
+} from "../../lib/control-api-runs.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
 import { refreshNotificationFeed } from "../../lib/notifications.ts";
 import { createLastGoodValue, readyOrUndefined } from "../../lib/resource-read.ts";
 import { createAppPaneLoading, type PaneLoaders } from "./app-pane-loading.tsx";
+import { chunkLoadErrorMessage, isChunkLoadError } from "../../lib/chunk-error.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { type AppManagementReads, type AppReadTrigger, isAppReadRefusal } from "./app-management-reads.ts";
-import {
-  releaseObservedRevisionPlanAttempt,
-  type RevisionPlanAttemptScope,
-  type RevisionPlanAttemptStore,
+import type {
+  RevisionPlanAttemptScope,
+  RevisionPlanAttemptStore,
 } from "../../lib/revision-plan-attempt.ts";
-import { appUninstallConnectionNotice, appUninstallFailure, appUninstallImpactMessage, appUninstallRecoveryConnections, appUninstallRecoveryMode, observeUninstallReadback, readUninstallPreflight } from "../../lib/capsule-uninstall.ts";
 import {
-  holdUninstallReview,
-  isUninstallReviewHeld,
-  reservedUninstallReview,
+  appUninstallConnectionNotice,
+  appUninstallFailure,
+  appUninstallRecoveryConnections,
+  appUninstallRecoveryMode,
+  readUninstallPreflight,
+} from "../../lib/capsule-uninstall.ts";
+import {
+  type holdUninstallReview,
   submittedUninstallReview,
   trackSubmittedUninstallReview,
 } from "../../lib/uninstall-review-hold.ts";
 import { capsuleDisplayName } from "../../lib/capsules-ui.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
-import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import {
   APP_HISTORY_RUN_TYPES,
   appPrimaryActionLabel,
   appPrimaryStep,
   appInstalledRef,
   appVersionChangeBusy,
-  appRunHistory,
-  type AppHistoryEvent,
   appStateSentence,
   appViewIncomplete,
   isSettled,
@@ -127,42 +121,56 @@ import {
   versionLabel,
 } from "../../lib/app-page.ts";
 import { APP_PAGE_SECTIONS, appPageHref, installAttemptHref, reinstallHref, uninstallConnectionsHref, type AppPageSection } from "../../lib/app-links.ts";
-import { listAppHostedResources } from "../../lib/app-hosted-resources.ts";
-import {
-  defaultRetryPlanApi,
-  previewRetryChange,
-  retryPlanForRun,
-  type RetryPlanApi,
-} from "../../lib/run-retry.ts";
+import type { RetryPlanApi } from "../../lib/run-retry.ts";
 import { runMutationOutcomeUnknown } from "../../lib/run-errors.ts";
 import { locale, setDocumentTitle, t, type MessageKey } from "../../i18n/index.ts";
-import type { ReviewPurpose, UninstallConnectionReviewStage } from "../new/InstallExecution.tsx";
-import { AppManagementRow, AppSection, AppSectionVisibility, OpenAppButton, RelativeTime } from "./app-ui.tsx";
+import type { ReviewPurpose } from "../new/InstallExecution.tsx";
+import { AppManagementRow, AppSection, AppSectionVisibility, OpenAppButton } from "./app-ui.tsx";
 import { currentOpenPlatform, rememberedOpenChoice } from "../../lib/open-choice-state.ts";
 import { phoneClient } from "../../lib/open-routing.ts";
 import { attentionBannerRendersPrimaryAction, consolidateAttentionProblems } from "./app-attention-problems.ts";
 import { reAdoptionRevisionFromApp, reAdoptionRevisionFromError } from "../../lib/re-adoption-inputs.ts";
-import {
-  appendAppHistory, type BrowsedHistory, forgetAppHistory, historyReturnKey,
-  historyReturnOlder, readAppHistoryReturn, rememberAppHistory,
-} from "./app-history-return.ts";
+import { forgetAppHistory, historyReturnKey } from "./app-history-return.ts";
 import { appPrimaryAllowed, isAppRemovalRun, resolveAppRole } from "../../lib/app-access.ts";
-import { randomUuid } from "../../lib/random-uuid.ts";
 import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
 import { nativeHomeShortcutHref } from "../../lib/app-launch.ts";
+import type { AppDangerController } from "./AppDangerSection.tsx";
+import type { ActiveReview, AppReviewPanelController, ReviewSection } from "./AppReviewPanel.tsx";
+import type { OwnedOlderHistory } from "./app-secondary-actions.ts";
+import type {
+  RemovalReceipt,
+  ReservedReviewCheckState,
+  UninstallActionContext,
+  UninstallAttempt,
+  UninstallRuntimeRefs,
+} from "./app-uninstall-actions.ts";
+
+const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"));
+const loadSecondaryActions = routeModule(() => import("./app-secondary-actions.ts"));
+const loadConnectionsApi = routeModule(() => import("../../lib/control-api-connections.ts"));
+const loadCreatedSection = routeModule(() => import("./AppCreatedSection.tsx"));
 
 const AppAttentionSection = lazy(routeModule(() => import("./AppAttentionSection.tsx")));
 const AppUninstallConnectionRecovery = lazy(routeModule(() => import("./AppUninstallConnectionRecovery.tsx")));
 const AppSettingsSection = lazy(routeModule(() => import("./AppSettingsSection.tsx")));
-const InstallExecution = lazy(() => import("../new/InstallExecution.tsx"));
 const AppVersionSection = lazy(routeModule(() => import("./AppVersionSection.tsx")));
-const AppReAdoptionInputs = lazy(() => import("./AppReAdoptionInputs.tsx"));
-const AppCreatedSection = lazy(routeModule(() => import("./AppCreatedSection.tsx")));
+const AppReAdoptionInputs = lazy(routeModule(() => import("./AppReAdoptionInputs.tsx")));
+const AppCreatedSection = lazy(loadCreatedSection);
 const AppHistorySection = lazy(routeModule(() => import("./AppHistorySection.tsx")));
 const AppLinkedSection = lazy(routeModule(() => import("./AppLinkedSection.tsx")));
 const AppPhoneSection = lazy(routeModule(() => import("./AppPhoneSection.tsx")));
 const AppSharingSection = lazy(routeModule(() => import("./AppSharingSection.tsx")));
-const AppUninstallFlow = lazy(() => import("./AppUninstallFlow.tsx"));
+const AppReviewPanel = lazy(routeModule(() => import("./AppReviewPanel.tsx")));
+const AppDangerSection = lazy(loadDangerBundle);
+
+function preloadOnline(load: () => Promise<unknown>): void {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  void load().catch(() => {});
+}
+
+function isRevisionAlreadyCurrent(error: unknown): boolean {
+  return error instanceof ControlApiError && error.code === "revision_already_current";
+}
 
 // The overview needs none of these modules. Preload only the selected pane so
 // direct fragment navigation can focus its real heading after the chunk mounts.
@@ -175,6 +183,7 @@ const appPanePreloads: PaneLoaders = {
   links: AppLinkedSection.preload,
   phone: AppPhoneSection.preload,
   sharing: AppSharingSection.preload,
+  danger: AppDangerSection.preload,
 };
 
 const paneTitles: Partial<Record<AppPageSection, MessageKey>> = {
@@ -184,6 +193,7 @@ const paneTitles: Partial<Record<AppPageSection, MessageKey>> = {
   links: "app.links.title",
   phone: "app.phone.title",
   created: "app.created.title",
+  danger: "app.uninstall.title",
 };
 
 const sectionTitles: Readonly<Record<AppPageSection, MessageKey>> = {
@@ -202,23 +212,7 @@ const sectionTitles: Readonly<Record<AppPageSection, MessageKey>> = {
 /** Runs read per history page (the server accepts at most 100). */
 export const APP_HISTORY_PAGE_SIZE = 20;
 
-export type ReviewSection = "attention" | "version" | "settings";
-
-interface ActiveReview {
-  readonly section: ReviewSection;
-  readonly purpose: ReviewPurpose;
-  readonly planRunId: string;
-  /** A run to follow first (an Apply already under way). */
-  readonly initialRunId?: string;
-  /** Recreates the same request when its review fails. */
-  readonly restart?: () => Promise<string | null | undefined>;
-  /** Opened because the server reported work in progress, not by a click. */
-  readonly auto?: boolean;
-  /** True only when the owner just confirmed the 1-confirm seamless uninstall dialog. */
-  readonly seamless?: true;
-}
-
-type RemovalReceipt = NonNullable<ReturnType<typeof reservedUninstallReview>>;
+export type { ReviewSection };
 
 const DONE_MESSAGE: Readonly<Record<ReviewPurpose, MessageKey>> = {
   install: "app.review.doneInstall",
@@ -233,7 +227,6 @@ const IN_PROGRESS_STATES = new Set<CapsuleAppView["state"]>([
   "updating",
   "uninstalling",
 ]);
-const UNINSTALL_READ_TIMEOUT_MS = 5_000;
 
 /** True only when `AppAttentionSection` has content to show (mirrors `visible()`). */
 export function hasAttentionContent(input: {
@@ -321,62 +314,6 @@ type AppManageProps = {
   /** Every fresh read of the app, so an embedding page can follow it. */
   readonly onCapsule?: (capsule: Capsule) => void;
 };
-
-function RollbackReviewVersions(props: {
-  readonly current?: string;
-  readonly targetId: string;
-  readonly snapshotId?: string;
-  readonly sourceId?: string | null;
-  readonly capsuleId: string;
-  readonly workspaceId?: string;
-  readonly label?: string;
-  readonly knownTarget?: PublicStateVersion;
-  readonly readScope: () => ReturnType<AppManagementReads["readOptions"]>;
-}): JSX.Element {
-  const request = new AbortController();
-  onCleanup(() => request.abort());
-  const ownsRun = (run: Run) => run.capsuleId === props.capsuleId && run.workspaceId === props.workspaceId;
-  const [target] = createResource(() => props.targetId, async (id) => {
-    const scope = { ...props.readScope(), cache: "no-store" as const, signal: request.signal };
-    const source = props.sourceId;
-    const snapshotLabel = async (snapshotId: string | undefined) => {
-      if (!source || !snapshotId) return undefined;
-      const [snapshot] = await findSourceSnapshotsByIds(source, [snapshotId], scope).catch(() => []);
-      return versionLabel(snapshot?.ref, snapshot?.resolvedCommit);
-    };
-    const pinnedLabel = props.label ?? await snapshotLabel(props.snapshotId);
-    if (pinnedLabel) return { label: pinnedLabel };
-    const target = props.knownTarget ?? await getStateVersion(id, scope).catch(() => undefined);
-    const version = target?.id === id && target?.capsuleId === props.capsuleId &&
-      target?.workspaceId === props.workspaceId ? target : undefined;
-    if (props.snapshotId || !version) return { version };
-    const run = await getRun(version.createdByRunId, scope).catch(() => undefined);
-    if (!run || !ownsRun(run)) return { version };
-    if (run.sourceSnapshotId || !run.planRunId) return { version, label: await snapshotLabel(run.sourceSnapshotId) };
-    const plan = await getRun(run.planRunId, scope).catch(() => undefined);
-    return { version, label: plan && ownsRun(plan) ? await snapshotLabel(plan.sourceSnapshotId) : undefined };
-  });
-  const label = () => props.label ?? readyOrUndefined(target)?.label;
-  const version = () => props.knownTarget ?? readyOrUndefined(target)?.version;
-  return (
-    <dl class="ap-facts" data-testid="app-rollback-versions">
-      <div>
-        <dt>{t("app.version.current")}</dt>
-        <dd><Show when={props.current} fallback={t("app.version.unknown")}>{(value) => <code>{value()}</code>}</Show></dd>
-      </div>
-      <div>
-        <dt>{t("app.version.rollbackTarget")}</dt>
-        <dd>
-          <Show when={label()} fallback={
-            <Show when={version()} fallback={t("app.version.previousUnnamed")}>
-              {(value) => <RelativeTime iso={value().createdAt} />}
-            </Show>
-          }>{(value) => <code>{value()}</code>}</Show>
-        </dd>
-      </div>
-    </dl>
-  );
-}
 
 export default function AppManagePage(props: AppManageProps & { reads: AppManagementReads }): JSX.Element {
   // On a deep link load just the selected pane's code alongside the app
@@ -478,12 +415,16 @@ function AppManageContent({ page: props, reads, homeLink }: {
   const isRouting = useIsRouting();
   const { confirm } = useConfirmDialog();
   let disposed = false;
-  let uninstallReadController: AbortController | undefined;
-  let uninstallConfirmation: AbortController | undefined;
+  const uninstallRefs: UninstallRuntimeRefs = {
+    readController: undefined,
+    confirmation: undefined,
+    readFlight: undefined,
+    immediateAttempt: undefined,
+  };
   onCleanup(() => {
     disposed = true;
-    uninstallReadController?.abort();
-    uninstallConfirmation?.abort();
+    uninstallRefs.readController?.abort();
+    uninstallRefs.confirmation?.abort();
   });
   const ownsPage = () => !disposed && (props.routeIsCurrent?.() ?? true);
   const capsuleId = () => props.capsuleId;
@@ -610,7 +551,10 @@ function AppManageContent({ page: props, reads, homeLink }: {
         ? capsule()?.installConfigId ?? null
         : null;
     },
-    (id) => getInstallConfig(id, { reuseRecentSharedAuthProbe: true }),
+    async (id) => {
+      const { getInstallConfig } = await loadSecondaryActions();
+      return getInstallConfig(id, { reuseRecentSharedAuthProbe: true });
+    },
   );
   const installConfigValue = () => {
     const value = settledValue(installConfig);
@@ -651,7 +595,10 @@ function AppManageContent({ page: props, reads, homeLink }: {
     () => (isOwner() && ((!destroyed() && sectionVisited("sharing")) || (managed() && (settingsVisited() || resourcesVisited())))
       ? (workspaceId() ?? "")
       : null),
-    (key) => listProviderConnections(key || undefined, { reuseRecentSharedAuthProbe: true }),
+    async (key) => {
+      const { listProviderConnections } = await loadConnectionsApi();
+      return listProviderConnections(key || undefined, { reuseRecentSharedAuthProbe: true });
+    },
   );
   let inventoryRequest: symbol | undefined;
   const [inventory, { refetch: refetchInventory }] = createResource<
@@ -696,8 +643,9 @@ function AppManageContent({ page: props, reads, homeLink }: {
         ? JSON.stringify([inst.workspaceId, inst.id])
         : null;
     },
-    (key) => {
+    async (key) => {
       const [workspace, id] = JSON.parse(key) as [string, string];
+      const { listAppHostedResources } = await loadCreatedSection();
       return listAppHostedResources(workspace, id);
     },
   );
@@ -712,13 +660,14 @@ function AppManageContent({ page: props, reads, homeLink }: {
     readonly epoch: number;
     readonly ownerIsCurrent: () => boolean;
   };
-  type OwnedOlderHistory = BrowsedHistory & { readonly ownerIsCurrent: () => boolean };
   const [historyReadEpoch, setHistoryReadEpoch] = createSignal(0);
   const [olderRuns, setOlderRuns] = createSignal<OwnedOlderHistory>();
   const [moreBusy, setMoreBusy] = createSignal(false);
   const [moreError, setMoreError] = createSignal<string>();
   let firstHistoryRequest: AbortController | undefined;
   let olderHistoryRequest: AbortController | undefined;
+  let openHistoryToken = 0;
+  let moreLoadToken = 0;
   onCleanup(() => {
     firstHistoryRequest?.abort();
     olderHistoryRequest?.abort();
@@ -729,9 +678,11 @@ function AppManageContent({ page: props, reads, homeLink }: {
     forgetAppHistory(capsuleId());
     firstHistoryRequest?.abort();
     olderHistoryRequest?.abort();
+    moreLoadToken += 1;
     batch(() => {
       setHistoryReadEpoch((epoch) => epoch + 1);
       setOlderRuns(undefined);
+      setMoreBusy(false);
       setMoreError(undefined);
     });
   };
@@ -826,25 +777,41 @@ function AppManageContent({ page: props, reads, homeLink }: {
     const first = historyFirstValue();
     const owner = historyOwner();
     const state: unknown = window.history.state;
-    if (!ownsPage() || !first || !owner || activeSection() !== "history" ||
+    if (!ownsPage() || !first || !owner || activeSection() !== "history" || isRouting() ||
       (state !== null && (typeof state !== "object" || Array.isArray(state)))) return;
-    const older = currentOlderRuns();
-    const key = rememberAppHistory(state, {
-      appId: capsuleId(), owner, runId, first, viewTop: event.currentTarget.getBoundingClientRect().top,
-      ...(older ? {
-        older: older.retained,
-        olderReplayPageCount: older.overflowPages,
-      } : {}),
-    });
-    try {
-      window.history.replaceState({ ...state, takosumiAppHistory: key }, "");
-    } catch {
-      return;
-    }
     const href = event.currentTarget.getAttribute("href");
     if (!href) return;
+    const forCapsule = capsuleId();
+    const forEpoch = reviewScopeEpoch;
+    const token = ++openHistoryToken;
+    const viewTop = event.currentTarget.getBoundingClientRect().top;
+    const older = currentOlderRuns();
     event.preventDefault();
-    navigate(href, { state: { takosumiAppHistory: key } });
+    const isStillCurrent = () =>
+      token === openHistoryToken &&
+      ownsPage() &&
+      reviewScopeEpoch === forEpoch &&
+      capsuleId() === forCapsule &&
+      activeSection() === "history" &&
+      !isRouting();
+    void loadSecondaryActions()
+      .then(({ executeOpenHistoryRun }) => {
+        if (!isStillCurrent()) return;
+        executeOpenHistoryRun({
+          capsuleId: forCapsule,
+          owner,
+          runId,
+          first,
+          older,
+          state: state as Record<string, unknown> | null,
+          viewTop,
+          href,
+          navigate,
+        });
+      })
+      .catch(() => {
+        if (isStillCurrent()) navigate(href);
+      });
   };
   createEffect(on(historyFirstValue, () => {
     // Retire a request for the old page before restoring the new entry.
@@ -862,27 +829,46 @@ function AppManageContent({ page: props, reads, homeLink }: {
   const loadMoreHistory = async () => {
     const first = historyFirstValue();
     const cursor = historyCursor();
-    if (!first || !cursor || moreBusy()) return;
     const forCapsule = capsuleId();
-    const scope = reads.readOptions(forCapsule);
-    const ownerIsCurrent = () => !disposed && scope.isCurrent();
-    const controller = new AbortController();
-    olderHistoryRequest = controller;
-    const isCurrent = () =>
-      ownerIsCurrent() && first === historyFirstValue() && historyCursor() === cursor;
+    if (!first || !cursor || moreBusy() || !ownsPage()) return;
+    const token = ++moreLoadToken;
+    const isStillCurrent = () =>
+      !disposed &&
+      ownsPage() &&
+      capsuleId() === forCapsule &&
+      first === historyFirstValue() &&
+      cursor === historyCursor();
     setMoreBusy(true);
     setMoreError(undefined);
+    let delegated = false;
     try {
-      const page = await readOlderPage(cursor, controller.signal, isCurrent);
-      if (isCurrent()) setOlderRuns({ ...appendAppHistory(currentOlderRuns(), cursor, page), ownerIsCurrent });
+      const { executeLoadMoreHistory } = await loadSecondaryActions();
+      if (!isStillCurrent() || token !== moreLoadToken) return;
+      delegated = true;
+      await executeLoadMoreHistory({
+        first,
+        cursor,
+        capsuleId: forCapsule,
+        reads,
+        isDisposed: () => disposed,
+        getHistoryFirstValue: historyFirstValue,
+        getHistoryCursor: historyCursor,
+        getCurrentOlderRuns: currentOlderRuns,
+        setOlderRuns,
+        setMoreBusy,
+        setMoreError,
+        getOlderHistoryRequest: () => olderHistoryRequest,
+        setOlderHistoryRequest: (controller) => { olderHistoryRequest = controller; },
+        readOlderPage,
+        retireHistory,
+      });
     } catch (cause) {
-      if (!isCurrent()) return;
-      if (isAppReadRefusal(cause)) retireHistory();
-      else setMoreError(friendlyError(cause, t).message);
+      if (isStillCurrent()) {
+        setMoreError(chunkLoadErrorMessage(cause, t) ?? friendlyError(cause, t).message);
+      }
     } finally {
-      if (olderHistoryRequest === controller) {
-        olderHistoryRequest = undefined;
-        if (!disposed) setMoreBusy(false);
+      if (!delegated && !disposed && token === moreLoadToken && !olderHistoryRequest) {
+        setMoreBusy(false);
       }
     }
   };
@@ -896,77 +882,38 @@ function AppManageContent({ page: props, reads, homeLink }: {
     const first = readyOrUndefined(historyFirst);
     const owner = historyOwner();
     if (!first || !first.ownerIsCurrent() || !owner || !key || key === restoredEntry) return;
-    const saved = readAppHistoryReturn(state);
-    if (!saved || saved.appId !== capsuleId() || saved.owner !== owner) return;
-    restoredEntry = key;
-    const older = historyReturnOlder(first.page, saved);
-    const restored = mergeAppHistoryPages(first.page, older);
-    const found = restored.runs.some(run => run.id === saved.runId);
-    // A changed boundary means a gap. Leave the fresh first page in place,
-    // without appending stale rows or following any saved cursor.
-    const remaining = saved.olderReplayPageCount ?? 0;
-    if (!found && (!older?.nextCursor || !remaining)) return;
-
-    const stillAuthorized = () => first.ownerIsCurrent() && first.epoch === historyReadEpoch() && historyOwner() === owner;
-    const controller = new AbortController();
-    const current = () => !controller.signal.aborted && ownsPage() && stillAuthorized() &&
-      activeSection() === "history" && historyReturnKey(location.state) === key && readyOrUndefined(historyFirst) === first;
-    let frame = 0;
-    const stop = onListInteraction(() => {
-      controller.abort();
-      cancelAnimationFrame(frame);
-      stop();
-    });
+    let cancelled = false;
+    let stopRestore: (() => void) | undefined;
     onCleanup(() => {
-      controller.abort();
-      cancelAnimationFrame(frame);
-      stop();
+      cancelled = true;
+      stopRestore?.();
     });
-    const restoreFocus = () => {
-      restoredFocus = key;
-      frame = requestAnimationFrame(() => {
-        stop();
-        if (!current()) return;
-        const links = document.querySelectorAll<HTMLAnchorElement>("#history [data-app-history-run]");
-        const link = [...links].find((candidate) => candidate.dataset.appHistoryRun === saved.runId);
-        if (link) restoreListFocus(link, saved.viewTop);
+    void loadSecondaryActions().then(({ startRestoreHistoryReturn }) => {
+      if (cancelled || key === restoredEntry) return;
+      stopRestore = startRestoreHistoryReturn({
+        state,
+        key,
+        capsuleId: capsuleId(),
+        owner,
+        first,
+        getFirstReady: () => readyOrUndefined(historyFirst),
+        getHistoryReadEpoch: historyReadEpoch,
+        getHistoryOwner: historyOwner,
+        getLocationState: () => location.state,
+        getActiveSection: activeSection,
+        ownsPage,
+        isDisposed: () => disposed,
+        setRestoredEntry: (next) => { restoredEntry = next; },
+        setRestoredFocus: (next) => { restoredFocus = next; },
+        setOlderRuns,
+        getOlderHistoryRequest: () => olderHistoryRequest,
+        setOlderHistoryRequest: (controller) => { olderHistoryRequest = controller; },
+        setMoreBusy,
+        setMoreError,
+        readOlderPage,
+        retireHistory,
       });
-    };
-    const previous = older && { ...older, retained: older, overflowPages: 0, ownerIsCurrent: stillAuthorized };
-    if (previous) setOlderRuns(previous);
-    if (found) return restoreFocus();
-    if (!previous?.nextCursor) return;
-
-    // A deep selection may exceed the bounded return record. Only follow
-    // the already opened continuation, stopping at the selected Run.
-    olderHistoryRequest?.abort();
-    olderHistoryRequest = controller;
-    setMoreBusy(true);
-    setMoreError(undefined);
-    void (async () => {
-      let rows: OwnedOlderHistory = previous;
-      try {
-        for (let i = 0; i < remaining && rows.nextCursor && current(); i++) {
-          const cursor = rows.nextCursor;
-          const page = await readOlderPage(cursor, controller.signal, current);
-          if (!current()) return;
-          rows = { ...appendAppHistory(rows, cursor, page), ownerIsCurrent: stillAuthorized };
-          setOlderRuns(rows);
-          if (page.runs.some(run => run.id === saved.runId)) return restoreFocus();
-          if (cursor === page.nextCursor) break;
-        }
-      } catch (cause) {
-        if (!current()) return;
-        if (isAppReadRefusal(cause)) retireHistory();
-        else setMoreError(friendlyError(cause, t).message);
-      } finally {
-        if (!frame) stop();
-        if (olderHistoryRequest === controller) {
-          olderHistoryRequest = undefined;
-          if (!disposed) setMoreBusy(false);
-        }
-      }
-    })();
+    }).catch(() => {});
   });
 
   const snapshotQuery = createMemo(() => {
@@ -979,7 +926,9 @@ function AppManageContent({ page: props, reads, homeLink }: {
       relevantRuns = runs.filter((run) => run.type === "apply" && run.status === "succeeded");
     } else {
       const shown = new Set(shownVersionIds());
-      const runIds = new Set(stateVersionList().filter((version) => shown.has(version.id)).map((version) => version.createdByRunId));
+      const runIds = new Set(
+        stateVersionList().filter((version) => shown.has(version.id)).map((version) => version.createdByRunId),
+      );
       relevantRuns = runs.filter((run) => runIds.has(run.id));
     }
     const runsById = new Map(runs.map((run) => [run.id, run]));
@@ -1001,11 +950,15 @@ function AppManageContent({ page: props, reads, homeLink }: {
     const request = new AbortController();
     snapshotRequest = request;
     const scope = reads.readOptions(capsuleId(), false);
-    const value = await findSourceSnapshotsByIds(source, ids, {
+    const isCurrent = () => scope.isCurrent() && snapshotQuery() === key && snapshotRequest === request;
+    const { executeReadSnapshots } = await loadSecondaryActions();
+    if (!isCurrent()) return { source, value: [] };
+    return await executeReadSnapshots({
+      source,
+      ids,
       signal: request.signal,
-      isCurrent: () => scope.isCurrent() && snapshotQuery() === key && snapshotRequest === request,
+      isCurrent,
     });
-    return { source, value };
   });
   const snapshotList = () => {
     const snapshotsValue = settledValue(snapshots);
@@ -1019,29 +972,16 @@ function AppManageContent({ page: props, reads, homeLink }: {
       snapshots: snapshotList(),
     }),
   );
-  const history = createMemo(() => {
+  const currentHistoryVersion = () => {
     const current = app()?.version.current;
-    return appRunHistory({
-      runs: historyRuns(),
-      stateVersions: stateVersionList(),
-      snapshots: snapshotList(),
-      ...(current
-        ? {
-            current: {
-              ...(capsule()?.currentStateVersionId
-                ? { stateVersionId: capsule()!.currentStateVersionId! }
-                : {}),
-              ref: current.ref,
-              commit: current.commit,
-            },
-          }
-        : {}),
-    });
-  });
-  // Supporting version reads can rename a row after it was focused. Keep
-  // its DOM node for the same Run while updating the text and status.
-  const [historyRows, setHistoryRows] = createStore<{ events: readonly AppHistoryEvent[] }>({ events: [] });
-  createEffect(() => setHistoryRows("events", reconcile(history(), { key: "key" })));
+    if (!current) return undefined;
+    const stateVersionId = capsule()?.currentStateVersionId;
+    return {
+      ...(stateVersionId ? { stateVersionId } : {}),
+      ref: current.ref,
+      commit: current.commit,
+    };
+  };
 
   createEffect(() => {
     const inst = capsule();
@@ -1151,10 +1091,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
   // --- in-page reviews ---------------------------------------------------------
   const [review, setReview] = createSignal<ActiveReview>();
   const [checkingUninstallReview, setCheckingUninstallReview] = createSignal<{ readonly review: ActiveReview }>();
-  const [reservedReviewCheck, setReservedReviewCheck] = createSignal<{
-    readonly receipt: RemovalReceipt;
-    readonly state: "checking" | "unconfirmed";
-  }>();
+  const [reservedReviewCheck, setReservedReviewCheck] = createSignal<ReservedReviewCheckState>();
   const revisionAttempts: RevisionPlanAttemptStore = new Map();
   const rollbackAttemptKeys = new Map<string, string>();
   let reviewScopeEpoch = 0;
@@ -1229,6 +1166,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
         setAutoUpdateReadPending(undefined);
         setScreenRetryBusy(false);
         setScreenRetryMessage(undefined);
+        moreLoadToken += 1;
+        setMoreBusy(false);
         setOlderRuns(undefined);
         setMoreError(undefined);
         dismissedRuns.clear();
@@ -1302,6 +1241,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
       );
     } catch (cause) {
       if (isCurrent()) {
+        const chunkFailure = isChunkLoadError(cause);
         const uninstallConnectionRefused = purpose === "uninstall" && cause instanceof ControlApiError &&
           cause.status === 409 && cause.code === "failed_precondition" && cause.reason === "provider_connection_not_ready";
         const isConfigurationChange = section === "settings" && purpose === "apply";
@@ -1320,7 +1260,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
           const target = reAdoptionRevisionFromError(cause, forCapsule, capsule()?.sourceId);
           if (target) setReAdoptionRevisionId(target);
         }
-        const responseUncertain = (purpose === "update" || purpose === "uninstall" || isRollback || isConfigurationChange) &&
+        const responseUncertain = !chunkFailure &&
+          (purpose === "update" || purpose === "uninstall" || isRollback || isConfigurationChange) &&
           (reviewTimedOut || (cause instanceof ControlApiError
             ? cause.isIndeterminate || cause.status === 0 || cause.status >= 500
             : cause instanceof TypeError));
@@ -1329,7 +1270,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
           setNotice({ section, message: t("controlError.revisionAlreadyCurrent") });
         } else {
           const message = uninstallConnectionRefused ? t("app.uninstall.connectionUnavailable")
-            : reviewTimedOut ? t("app.review.notStarted") : friendlyError(cause, t).message;
+            : reviewTimedOut ? t("app.review.notStarted")
+            : chunkLoadErrorMessage(cause, t) ?? friendlyError(cause, t).message;
           setSectionError({
             section,
             message,
@@ -1413,11 +1355,13 @@ function AppManageContent({ page: props, reads, homeLink }: {
     if (!saved?.configurationPlanResumable || context.loading || context.error) return;
     const id = saved.capsule.id;
     void startReview("settings", "apply", async (isCurrent) => {
-      const result = await resumeCapsuleConfigurationPlan(id, {
+      const { executeResumeConfigurationPlan } = await loadSecondaryActions();
+      return await executeResumeConfigurationPlan({
+        capsuleId: id,
         installConfigId: saved.capsule.installConfigId,
         authorityGuard: saved.authorityGuard,
-      }, { isCurrent });
-      return result.configurationPlan.planRunId;
+        isCurrent,
+      });
     }, { restartable: false });
   };
 
@@ -1428,7 +1372,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
     // A lost answer can leave the old removal review open after the server
     // saved another Plan. Only let the owner explicitly open the current one.
     return active?.section === "attention" && active.purpose === "uninstall" &&
-      checkingUninstallReview()?.review !== active && !starting() && !uninstallBusy() && isOwner() && view?.applied &&
+      checkingUninstallReview()?.review !== active && !starting() && !uninstallActionBusy() && isOwner() && view?.applied &&
       view.capsuleId === capsuleId() && view.workspaceId === workspaceId() &&
       !view.progress.run && !view.progress.revisionPreparing &&
       pending?.runType === "destroy_plan" && latest?.type === "destroy_plan" &&
@@ -1477,63 +1421,72 @@ function AppManageContent({ page: props, reads, homeLink }: {
 
   const policyReasonsOnCard = (runId: string) =>
     app()?.problems.some((problem) => problem.code === "policy_blocked" && problem.runId === runId) === true;
-  const uninstallReviewBlockedReason = () => {
-    const active = review();
-    if (active?.purpose !== "uninstall") return;
-    if (checkingUninstallReview()?.review === active || starting()?.action === "uninstall_now") return t("app.review.loading");
-    if (switchableUninstallReview(app())) return t("app.uninstall.reviewReplaced");
-    if (isUninstallReviewHeld(uninstallReviewScope(active.planRunId))) return t("app.uninstall.replacementReviewUnconfirmed");
-  };
-  const heldRemovalDetails = (held: ActiveReview) => {
-    const canOpen = () => review() === held && checkingUninstallReview()?.review !== held &&
-      isOwner() && !starting() && !uninstallBusy() &&
-      !switchableUninstallReview(app()) && isUninstallReviewHeld(uninstallReviewScope(held.planRunId));
-    return canOpen() ? () => {
-      if (canOpen()) navigate(`/runs/${encodeURIComponent(held.planRunId)}`);
-    } : undefined;
-  };
   const sameReceipt = (expected: RemovalReceipt, current: RemovalReceipt | undefined) =>
     expected.token === current?.token && expected.planRunId === current.planRunId;
   const reservedReviewState = (receipt: RemovalReceipt) => {
     const check = reservedReviewCheck();
     return check && sameReceipt(receipt, check.receipt) ? check.state : undefined;
   };
+  const reservedReviewError = (receipt: RemovalReceipt) => {
+    const check = reservedReviewCheck();
+    return check && sameReceipt(receipt, check.receipt) && check.state === "error" ? check.message : undefined;
+  };
   const checkReservedRemovalReview = async (receipt: RemovalReceipt, readReceipt: () => RemovalReceipt | undefined) => {
+    if (reservedReviewState(receipt) === "checking") return;
     const scope = uninstallReviewAppScope();
     const activeReview = review();
-    if (reservedReviewState(receipt) === "checking") return;
     const epoch = uninstallEpoch;
-    const ownsRead = () => ownsPage() && isOwner() && review() === activeReview && !starting() && !uninstallBusy() &&
+    const ownsRead = () => ownsPage() && isOwner() && review() === activeReview &&
+      !starting() && !uninstallActionBusy() &&
       uninstallEpoch === epoch && uninstallReviewAppScope().every((part, index) => part === scope[index]) &&
       sameReceipt(receipt, readReceipt());
     if (!ownsRead()) return;
-    const check = { receipt, state: "checking" as const };
+    const check: ReservedReviewCheckState = { receipt, state: "checking" };
     setReservedReviewCheck(check);
     const isCurrent = () => reservedReviewCheck() === check && ownsRead();
     try {
-      const run = await getRun(receipt.planRunId, { cache: "no-store", isCurrent });
+      const { executeCheckReservedRemovalReview } = await loadDangerBundle();
       if (!isCurrent()) return;
-      if (run?.id === receipt.planRunId && run.type === "destroy_plan" &&
-        run.workspaceId === scope[2] && run.capsuleId === scope[3]) {
-        navigate(`/runs/${encodeURIComponent(run.id)}`);
+      await executeCheckReservedRemovalReview({
+        receipt,
+        readReceipt,
+        scope,
+        getScope: uninstallReviewAppScope,
+        activeReview,
+        getReview: review,
+        epoch,
+        getEpoch: () => uninstallEpoch,
+        ownsPage,
+        isOwner,
+        isStarting: () => starting() !== undefined,
+        uninstallBusy: uninstallActionBusy,
+        sameReceipt,
+        check,
+        getReservedReviewCheck: reservedReviewCheck,
+        setReservedReviewCheck,
+        navigate,
+      });
+    } catch (cause) {
+      if (!isCurrent()) return;
+      if (isChunkLoadError(cause)) {
+        setReservedReviewCheck({
+          receipt,
+          state: "error",
+          message: chunkLoadErrorMessage(cause, t) ?? t("common.fetchFailedGeneric"),
+        });
       } else {
-        setReservedReviewCheck({ ...check, state: "unconfirmed" });
+        setReservedReviewCheck({ receipt, state: "unconfirmed" });
       }
-    } catch {
-      // A reservation does not mean the Plan has committed.
-      if (isCurrent()) setReservedReviewCheck({ ...check, state: "unconfirmed" });
     } finally {
       if (reservedReviewCheck() === check) setReservedReviewCheck(undefined);
     }
   };
   const submittedRemovalReceipt = () => {
     const view = app();
-    return !review() && !starting() && !uninstallBusy() && isOwner() && view?.applied && !destroyed() &&
+    return !review() && !starting() && !uninstallActionBusy() && isOwner() && view?.applied && !destroyed() &&
       view.capsuleId === capsuleId() && view.workspaceId === workspaceId()
       ? submittedUninstallReview(uninstallReviewAppScope()) : undefined;
   };
-  const heldRemovalReceipt = (held: ActiveReview) =>
-    review() === held ? reservedUninstallReview(uninstallReviewScope(held.planRunId)) : undefined;
   const reservedRemovalControl = (readReceipt: () => RemovalReceipt | undefined) => (
     <Show when={readReceipt()}>
       {(receipt) => (
@@ -1544,6 +1497,9 @@ function AppManageContent({ page: props, reads, homeLink }: {
           </Button>
           <Show when={reservedReviewState(receipt()) === "unconfirmed"}>
             <p role="status">{t("app.uninstall.submittedReviewUnconfirmed")}</p>
+          </Show>
+          <Show when={reservedReviewError(receipt())}>
+            {(message) => <p class="wa-error" role="alert">{message()}</p>}
           </Show>
         </>
       )}
@@ -1558,120 +1514,98 @@ function AppManageContent({ page: props, reads, homeLink }: {
       uninstallScope() === scope && uninstallEpoch === epoch;
     void readUninstallPreflight(async (scope) => await refetchApp(scope), { isCurrent }).catch(() => {});
   };
+  const lazyPanelFallback = (
+    error: unknown,
+    retry: () => void,
+    options?: { readonly onClose?: () => void },
+  ) => (
+    <LazySectionError
+      error={error}
+      retry={retry}
+      testId="app-lazy-panel-error"
+      logLabel="[dashboard] App section render error"
+      hasDraft={hasSettingsDraft}
+      current={ownsPage}
+      {...(options?.onClose ? { onClose: options.onClose, closeLabel: t("app.review.close") } : {})}
+    />
+  );
+  const reviewPanelController: AppReviewPanelController = {
+    capsuleId,
+    workspaceId,
+    sourceId: () => capsule()?.sourceId,
+    app,
+    appViewLoading: () => appView.loading,
+    ownsPage,
+    hasSettingsDraft,
+    isOwner,
+    starting,
+    uninstallBusy: () => uninstallActionBusy(),
+    uninstallScope: () => uninstallScope(),
+    getUninstallEpoch: () => uninstallEpoch,
+    review,
+    setReview,
+    checkingUninstallReview,
+    setCheckingUninstallReview,
+    policyReasonsOnCard,
+    versionLabels,
+    stateVersionList,
+    readScope: () => reads.readOptions(capsuleId()),
+    refetchApp,
+    startReview,
+    matchesUninstallReplacementRows: (view, replacements) => matchesUninstallReplacementRows(view, replacements),
+    uninstallReviewScope,
+    switchableUninstallReview,
+    reservedRemovalControl,
+    refreshUnconfirmedUninstallReview,
+    openRunReview,
+    navigate,
+    sectionLoading: () => sectionLoading(),
+  };
   const reviewPanel = (section: ReviewSection) => (
     <Show when={review()?.section === section && (review()?.purpose !== "uninstall" || isOwner()) ? review() : undefined}>
       {(active) => (
-        <div class="ap-review" id="app-review" data-testid="app-review" data-review-purpose={active().purpose}>
-          <Show when={!starting() && active().purpose === "uninstall" && isUninstallReviewHeld(uninstallReviewScope(active().planRunId))}>
-            {reservedRemovalControl(() => heldRemovalReceipt(active()))}
-            <Show when={switchableUninstallReview(app())} fallback={
-              <Button type="button" variant="secondary" busy={appView.loading}
-                onClick={() => refreshUnconfirmedUninstallReview(active())}>
-                {t("common.refresh")}
-              </Button>
-            }>
-              {(latest) => (
-                <Button type="button" variant="secondary" onClick={() => openRunReview(latest().runId, latest().runType)}>
-                  {t("app.uninstall.openLatestReview")}
-                </Button>
-              )}
-            </Show>
-          </Show>
-          <Show
-            when={active().purpose === "uninstall" && active().seamless}
-            fallback={
-              <Suspense fallback={<p class="ap-muted" role="status">{t("app.review.loading")}</p>}>
-                <InstallExecution
-                  purpose={active().purpose}
-                  planRunId={active().planRunId}
-                  {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
-                  capsuleId={capsuleId()}
-                  isAppCurrent={ownsPage}
-                  showPolicyReasons={!policyReasonsOnCard(active().planRunId)}
-                  reviewContext={(run) => (
-                    <Show when={run.origin?.kind === "rollback" && run.capsuleId === capsuleId() &&
-                      run.workspaceId === workspaceId() ? run.origin.stateVersionId : undefined} keyed>
-                      {(targetId) => <RollbackReviewVersions
-                        current={versionLabel(app()?.version.current?.ref, app()?.version.current?.commit)}
-                        targetId={targetId}
-                        snapshotId={run.sourceSnapshotId}
-                        sourceId={capsule()?.sourceId}
-                        capsuleId={capsuleId()}
-                        workspaceId={workspaceId()}
-                        label={versionLabels().get(targetId)}
-                        knownTarget={stateVersionList().find((version) => version.id === targetId)}
-                        readScope={() => reads.readOptions(capsuleId())}
-                      />}
-                    </Show>
-                  )}
-                  onDone={() => finishReview(active())}
-                  blockedReason={uninstallReviewBlockedReason()}
-                  // Details can change during submission without remounting the connection recovery.
-                  onOpenHeldRemovalDetails={active().purpose === "uninstall" ? heldRemovalDetails(active()) : undefined}
-                  {...(active().purpose === "uninstall" ? {
-                    uninstallConnectionScope: uninstallScope(),
-                    uninstallConnectionRecovery: (runId: string, stage: UninstallConnectionReviewStage, disabled?: () => boolean) =>
-                      uninstallReviewRecovery(active(), runId, stage, disabled),
-                  } : {})}
-                  // An install review has nothing to cancel on this page: the app
-                  // stays installable, and Uninstall removes it. Day-2 reviews
-                  // may have rebound configuration authority or created a Plan,
-                  // so cancelling refreshes app/context/bindings just like onClose.
-                  {...(active().purpose === "install"
-                    ? {}
-                    : {
-                        onDiscard: async () => {
-                          closeReview(active());
-                          refreshAfterReview();
-                        },
-                      })}
-                  // Closing after an unknown or failed outcome re-reads the app so
-                  // its state, problems and history show what actually happened.
-                  onClose={() => {
-                    closeReview(active());
-                    refreshAfterReview();
-                  }}
-                  {...(active().restart
-                    ? {
-                        onRestart: async () => {
-                          const forCapsule = capsuleId();
-                          const current = active();
-                          const restarted = await current.restart!();
-                          if (restarted && capsuleId() === forCapsule && review() === current) {
-                            // A restarted review follows its new Plan from the start.
-                            setReview({
-                              section: current.section,
-                              purpose: current.purpose,
-                              planRunId: restarted,
-                              ...(current.restart ? { restart: current.restart } : {}),
-                            });
-                          }
-                        },
-                        restartLabel: t("app.review.retry"),
-                      }
-                    : {})}
-                />
-              </Suspense>
+        <div
+          class="ap-review"
+          id="app-review"
+          data-testid="app-review"
+          data-review-purpose={active().purpose}
+        >
+          <ErrorBoundary
+            fallback={(error, retry) =>
+              lazyPanelFallback(error, retry, {
+                onClose: () => {
+                  closeReview(active());
+                  refreshAfterReview();
+                },
+              })
             }
           >
-            <Suspense fallback={sectionLoading()}>
-            <AppUninstallFlow
-              planRunId={active().planRunId}
-              {...(active().initialRunId ? { initialRunId: active().initialRunId! } : {})}
-              capsuleId={capsuleId()}
-              isAppCurrent={ownsPage}
-              blockedReason={uninstallReviewBlockedReason()}
-              uninstallConnectionScope={uninstallScope()}
-              uninstallConnectionRecovery={(runId, stage, disabled) =>
-                uninstallReviewRecovery(active(), runId, stage, disabled)}
-              onDone={() => finishReview(active())}
-              onClose={() => {
-                closeReview(active());
-                refreshAfterReview();
-              }}
-            />
+            <Suspense fallback={<p class="ap-muted" role="status">{t("app.review.loading")}</p>}>
+              <AppReviewPanel
+                active={active()}
+                controller={reviewPanelController}
+                onDone={() => finishReview(active())}
+                // An install review has nothing to cancel on this page: the app
+                // stays installable, and Uninstall removes it. Day-2 reviews
+                // may have rebound configuration authority or created a Plan,
+                // so cancelling refreshes app/context/bindings just like onClose.
+                {...(active().purpose === "install"
+                  ? {}
+                  : {
+                      onDiscard: async () => {
+                        closeReview(active());
+                        refreshAfterReview();
+                      },
+                    })}
+                // Closing after an unknown or failed outcome re-reads the app so
+                // its state, problems and history show what actually happened.
+                onClose={() => {
+                  closeReview(active());
+                  refreshAfterReview();
+                }}
+              />
             </Suspense>
-          </Show>
+          </ErrorBoundary>
         </div>
       )}
     </Show>
@@ -1690,11 +1624,17 @@ function AppManageContent({ page: props, reads, homeLink }: {
       ];
     }
   };
-  const versionPlanApi = defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, undefined, revisionAttemptScope);
-  const planRollbackFromHistory = defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, () => {
-    const { principalId, accountId } = props;
-    if (principalId && accountId) return [principalId, accountId, `app-history:${capsuleId()}`];
-  }).planRollback;
+  const loadVersionPlanApi = async (): Promise<RetryPlanApi> => {
+    const { defaultRetryPlanApi } = await loadSecondaryActions();
+    return defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, undefined, revisionAttemptScope);
+  };
+  const loadPlanRollbackFromHistory = async () => {
+    const { defaultRetryPlanApi } = await loadSecondaryActions();
+    return defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, () => {
+      const { principalId, accountId } = props;
+      if (principalId && accountId) return [principalId, accountId, `app-history:${capsuleId()}`];
+    }).planRollback;
+  };
   // The installed ref, from the server's view or the Capsule's adopted
   // revision. An installed app never falls back to the Source's default ref:
   // without a known ref there is nothing to update.
@@ -1712,54 +1652,61 @@ function AppManageContent({ page: props, reads, homeLink }: {
         "The installed version is not known yet.",
       );
     }
+    const versionPlanApi = await loadVersionPlanApi();
     return (await versionPlanApi.planRevision(capsuleId(), ref, isCurrent))!;
   };
   const startUpdate = (ref?: string) =>
     void startReview("version", "update", (isCurrent) => createRevisionRun(ref, isCurrent));
   const startRollback = (stateVersionId: string) =>
-    void startReview("version", "apply", async (isCurrent) =>
-      extractRunId(await planRollbackFromHistory(stateVersionId, isCurrent, capsule()?.currentStateVersionId)));
+    void startReview("version", "apply", async (isCurrent) => {
+      const planRollbackFromHistory = await loadPlanRollbackFromHistory();
+      return extractRunId(await planRollbackFromHistory(stateVersionId, isCurrent, capsule()?.currentStateVersionId));
+    });
   const saveOrCheckAutoUpdate = async (enabled: boolean, readOnly = false) => {
     const target = app();
-    if (!target || autoUpdateBusy()) return;
+    if (!target || autoUpdateBusy() || !ownsPage()) return;
     const pending = autoUpdateReadPending();
     if (readOnly ? pending !== enabled : pending !== undefined) return;
+    const forCapsule = target.capsuleId;
     const forAccount = props.accountId;
     const forPrincipal = props.principalId;
-    const forEpoch = reviewScopeEpoch;
+    const scopeEpoch = reviewScopeEpoch;
     const sessionIsCurrent = currentSessionCheck();
-    const ownsToggle = () => ownsPage() && reviewScopeEpoch === forEpoch && capsuleId() === target.capsuleId &&
-      props.accountId === forAccount && props.principalId === forPrincipal;
+    const ownsToggle = () =>
+      ownsPage() &&
+      scopeEpoch === reviewScopeEpoch &&
+      capsuleId() === forCapsule &&
+      props.accountId === forAccount &&
+      props.principalId === forPrincipal;
     const isCurrent = () => ownsToggle() && sessionIsCurrent();
 
     setAutoUpdateBusy(true);
     setAutoUpdateError(undefined);
+    let delegated = false;
     try {
-      if (!readOnly) await setCapsuleAutoUpdate(target.capsuleId, enabled, { isCurrent });
+      const { executeSaveOrCheckAutoUpdate } = await loadSecondaryActions();
       if (!isCurrent()) return;
-      setAutoUpdateReadPending(enabled);
-      // Use the same resource as background refreshes so response order cannot
-      // replace a more recent app view with an older confirmation snapshot.
-      const observed = await refetchApp({ isCurrent, cache: "no-store", workspaceId: target.workspaceId });
-      if (!isCurrent()) return;
-      // Solid still resolves a superseded refetch. Only the adopted view can confirm the setting.
-      if (!observed || observed !== app() || typeof observed.version.autoUpdate !== "boolean") {
-        setAutoUpdateError(t("app.version.autoReadUnconfirmed"));
-        return;
-      }
-      setAutoUpdateReadPending(undefined);
-      if (observed.version.autoUpdate !== enabled) {
-        throw new ControlApiError(502, "auto_update_unconfirmed", "Automatic update setting could not be confirmed.");
-      }
-      await Promise.allSettled([refetchContext({ isCurrent })]);
+      delegated = true;
+      await executeSaveOrCheckAutoUpdate({
+        enabled,
+        readOnly,
+        target,
+        app,
+        ownsToggle,
+        isCurrent,
+        setAutoUpdateBusy,
+        setAutoUpdateError,
+        autoUpdateReadPending,
+        setAutoUpdateReadPending,
+        refetchApp,
+        refetchContext,
+      });
     } catch (cause) {
-      if (isCurrent()) {
-        setAutoUpdateError(autoUpdateReadPending() === undefined
-          ? friendlyError(cause, t).message
-          : t("app.version.autoReadUnconfirmed"));
+      if (ownsPage() && scopeEpoch === reviewScopeEpoch && capsuleId() === forCapsule && isCurrent()) {
+        setAutoUpdateError(chunkLoadErrorMessage(cause, t) ?? friendlyError(cause, t).message);
       }
     } finally {
-      if (ownsToggle()) setAutoUpdateBusy(false);
+      if (!delegated && ownsToggle()) setAutoUpdateBusy(false);
     }
   };
 
@@ -1771,10 +1718,6 @@ function AppManageContent({ page: props, reads, homeLink }: {
   // configuration change, the installed version is planned again with the
   // current configuration — never the Source's default ref. The app is re-read
   // first.
-  const retryApi: RetryPlanApi = {
-    ...versionPlanApi,
-    planRevision: (_capsuleId, ref, isCurrent) => createRevisionRun(ref, isCurrent),
-  };
   const retry = (problem: CapsuleAppProblem | undefined) => {
     const runId = problem?.runId;
     const removal = problem?.runType === "destroy_plan" || problem?.runType === "destroy_apply";
@@ -1782,15 +1725,26 @@ function AppManageContent({ page: props, reads, homeLink }: {
     void startReview("attention", purpose, async (isCurrent) => {
       if (!runId) {
         if (!applied()) return extractRunId(await planCapsule(capsuleId()));
-        const installed = (await getCapsule(capsuleId(), { isCurrent })).currentStateVersionId;
+        const [installedCapsule, versionPlanApi] = await Promise.all([
+          getCapsule(capsuleId(), { isCurrent }),
+          loadVersionPlanApi(),
+        ]);
+        const installed = installedCapsule.currentStateVersionId;
         if (!isCurrent()) return;
         if (!installed) throw new Error(t("app.review.notStarted"));
         return extractRunId(await versionPlanApi.planRollback(installed, isCurrent));
       }
+      const retryModPromise = loadSecondaryActions();
       const run = await getRun(runId, { isCurrent });
       if (!isCurrent() || run.capsuleId !== capsuleId() || (isAppRemovalRun(run.type) && !isOwner())) return;
       const fresh = await getCapsule(run.capsuleId, { isCurrent });
       if (!isCurrent()) return;
+      const { defaultRetryPlanApi, retryPlanForRun } = await retryModPromise;
+      const versionPlanApi = defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, undefined, revisionAttemptScope);
+      const retryApi: RetryPlanApi = {
+        ...versionPlanApi,
+        planRevision: (_capsuleId, ref, isCurrent) => createRevisionRun(ref, isCurrent),
+      };
       return await retryPlanForRun(run, fresh, retryApi, isCurrent);
     }, { action: "retry" });
   };
@@ -1822,7 +1776,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
       const [runId] = JSON.parse(key) as [string];
       const inst = capsule();
       if (!inst) return undefined;
-      return previewRetryChange(await getRun(runId), inst);
+      const [{ previewRetryChange }, run] = await Promise.all([loadSecondaryActions(), getRun(runId)]);
+      return previewRetryChange(run, inst);
     },
   );
   const retryLabel = (view: CapsuleAppView): MessageKey => {
@@ -1840,6 +1795,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
       async (isCurrent) => {
         const attempt = app()?.progress.installPlanId;
         if (!attempt) return extractRunId(await planCapsule(capsuleId()));
+        const { advanceGitInstallPlan } = await loadSecondaryActions();
         const advanced = await advanceGitInstallPlan(attempt, { isCurrent, expectedCapsuleId: capsuleId() });
         if (!isCurrent()) return;
         if (advanced.installPlan.planRunId) return advanced.installPlan.planRunId;
@@ -1863,6 +1819,11 @@ function AppManageContent({ page: props, reads, homeLink }: {
       async (isCurrent) => {
         const forCapsule = capsuleId();
         const scope = revisionAttemptScope(forCapsule);
+        const {
+          advanceGitRevisionPlan,
+          requireReviewableRevisionPlan,
+          releaseObservedRevisionPlanAttempt,
+        } = await loadSecondaryActions();
         const response = await advanceGitRevisionPlan(revisionPlanId, { isCurrent, expectedCapsuleId: forCapsule });
         if (!isCurrent()) return;
         const plan = response.revisionPlan;
@@ -1950,22 +1911,13 @@ function AppManageContent({ page: props, reads, homeLink }: {
 
   // --- uninstall -------------------------------------------------------------------
   const [uninstallBusy, setUninstallBusy] = createSignal(false);
+  const [dangerActionPending, setDangerActionPending] = createSignal(false);
+  const uninstallActionBusy = () => uninstallBusy() || dangerActionPending();
   const [uninstallError, setUninstallError] = createSignal<string>();
   const uninstallConnectionNotice = () => {
     const view = app();
     return view && appUninstallConnectionNotice(view);
   };
-  const graceDays = () => {
-    const terms = app()?.uninstall;
-    return terms?.mode === "scheduled" ? terms.graceDays : undefined;
-  };
-  const uninstallScheduleLabel = () => {
-    const days = graceDays();
-    if (days === 0) return t("app.uninstall.scheduleWithoutGrace");
-    return days === undefined ? t("app.uninstall.schedule") : t("app.uninstall.scheduleAfter", { days });
-  };
-  const uninstallImpact = () =>
-    appUninstallImpactMessage(app()?.uninstall.impact?.usedBy, displayName(), locale());
   // A removed app has nothing left to manage here. Drop every cached list
   // that still names it, including the account's app list, and go Home with a
   // one-shot confirmation toast.
@@ -1981,25 +1933,17 @@ function AppManageContent({ page: props, reads, homeLink }: {
         : {}),
     });
   };
-  type UninstallAttempt = {
-    readonly kind: "schedule" | "cancel";
-    readonly before: Capsule;
-    readonly accountId: string | undefined;
-    readonly principalId: string | undefined;
-    readonly sessionIsCurrent: () => boolean;
-    readonly epoch: number;
-    readonly message?: string;
-  };
   let uninstallEpoch = 0;
   const [uninstallRecovery, setUninstallRecovery] = createSignal<UninstallAttempt>();
   const [uninstallReadPending, setUninstallReadPending] = createSignal(false);
-  let uninstallReadFlight: Promise<unknown> | undefined;
   const uninstallScope = createMemo(() => JSON.stringify([capsuleId(), workspaceId(), props.accountId, props.principalId]));
   createEffect(on(uninstallScope, () => {
     uninstallEpoch += 1;
-    uninstallReadController?.abort();
-    uninstallConfirmation?.abort();
+    uninstallRefs.readController?.abort();
+    uninstallRefs.confirmation?.abort();
     setUninstallBusy(false);
+    setDangerActionPending(false);
+    setReservedReviewCheck(undefined);
     setUninstallError(undefined);
     setUninstallRecovery(undefined);
   }));
@@ -2012,290 +1956,76 @@ function AppManageContent({ page: props, reads, homeLink }: {
     kind, before: structuredClone(before), accountId: props.accountId, principalId: props.principalId,
     epoch: uninstallEpoch, sessionIsCurrent: currentSessionCheck(),
   });
-  /** One read-only pair; it never retries a mutation or waits indefinitely. */
-  const rereadUninstall = async (operation: UninstallAttempt) => {
-    if (!ownsUninstall(operation) || uninstallReadFlight) return "unverified" as const;
-    clearCaches();
-    const controller = new AbortController();
-    uninstallReadController = controller;
-    const scope = { signal: controller.signal, isCurrent: () => ownsUninstall(operation) };
-    const reads = Promise.allSettled([
-      Promise.resolve().then(() => scope.isCurrent() ? refetchContext(scope) : undefined),
-      Promise.resolve().then(() => scope.isCurrent() ? refetchApp(scope) : undefined),
-    ]);
-    uninstallReadFlight = reads;
-    setUninstallReadPending(true);
-    // Keep a non-cooperative transport single-flight even after our deadline.
-    void reads.finally(() => {
-      if (uninstallReadFlight !== reads) return;
-      uninstallReadFlight = undefined;
-      setUninstallReadPending(false);
-    });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const result = await Promise.race([
-        reads,
-        new Promise<undefined>((resolve) => {
-          timer = setTimeout(() => { controller.abort(); resolve(undefined); }, UNINSTALL_READ_TIMEOUT_MS);
-        }),
-      ]);
-      if (!ownsUninstall(operation) || !result) return "unverified" as const;
-      const [context, view] = result;
-      return context.status === "fulfilled" && context.value && view.status === "fulfilled" && view.value
-        ? observeUninstallReadback(operation.kind, operation.before, context.value.capsule, view.value)
-        : "unverified" as const;
-    } finally { clearTimeout(timer); if (uninstallReadController === controller && !uninstallReadFlight) uninstallReadController = undefined; }
+  const uninstallActionContext: UninstallActionContext = {
+    refs: uninstallRefs,
+    capsule,
+    app,
+    applied,
+    displayName,
+    isOwner,
+    ownsPage,
+    uninstallBusy,
+    setUninstallBusy,
+    setUninstallError,
+    uninstallRecovery,
+    setUninstallRecovery,
+    uninstallReadPending,
+    setUninstallReadPending,
+    reviewBusy,
+    sectionError,
+    setSectionError,
+    setNotice,
+    setReview,
+    uninstallScope,
+    nextUninstallEpoch: () => ++uninstallEpoch,
+    uninstallAttempt,
+    sameUninstallScope,
+    ownsUninstall,
+    clearCaches,
+    leaveRemovedApp,
+    openSection,
+    scrollToReview: () => scrollToSection("review"),
+    confirm,
+    refetchContext,
+    refetchApp,
+    refetchHistory,
+    startReview,
   };
-  const recoverUninstall = async (operation: UninstallAttempt) => {
-    if (!ownsUninstall(operation)) return;
-    setUninstallRecovery(operation);
-    const observed = await rereadUninstall(operation);
-    if (!ownsUninstall(operation)) return;
-    if (observed === "removed") {
-      setUninstallRecovery(undefined);
-      leaveRemovedApp();
-    } else if (observed === "cancelled" || observed === "reservation") {
-      // Show the current reservation as fact without attributing it to this request.
-      setUninstallRecovery(undefined);
-      setUninstallError(undefined);
-    } else {
-      setUninstallError(operation.message);
-    }
-  };
-  const retryUninstallRead = async () => {
-    const operation = uninstallRecovery();
-    if (!operation || !ownsUninstall(operation) || uninstallBusy() || uninstallReadPending()) return;
-    setUninstallBusy(true);
-    try { await recoverUninstall(operation); }
-    finally { if (sameUninstallScope(operation)) setUninstallBusy(false); }
-  };
-  const uninstall = async () => {
-    const inst = capsule();
-    if (!inst || !isOwner() || uninstallBusy() || sectionError()?.uninstallPlanUnconfirmed) return;
-    const selection = uninstallAttempt("schedule", inst);
-    const days = graceDays();
-    const connectionNotice = uninstallConnectionNotice();
-    uninstallConfirmation?.abort();
-    const confirmation = new AbortController();
-    uninstallConfirmation = confirmation;
-    const messageKey = days === 0 ? "app.uninstall.confirmWithoutGrace" : "app.uninstall.confirmGrace";
-    const ok = await confirm({
-      signal: confirmation.signal,
-      title: t("app.uninstall.confirmTitle"),
-      message: [
-        !applied()
-          ? t("app.uninstall.confirmUnapplied", { name: displayName() })
-          : days !== undefined
-            ? t(messageKey, { name: displayName(), days })
-            : t("app.uninstall.confirmMessage", { name: displayName() }),
-        connectionNotice ? t(connectionNotice) : undefined,
-        uninstallImpact(),
-        app()?.incomplete?.includes("links") ? t("app.links.unreadable") : undefined,
-      ].filter(Boolean).join("\n\n"),
-      confirmText: t(applied() ? "app.uninstall.schedule" : "app.uninstall.cta"),
-      cancelText: t("common.cancel"),
-      danger: true,
-    });
-    if (uninstallConfirmation === confirmation) uninstallConfirmation = undefined;
-    if (!ok || !ownsUninstall(selection) || uninstallBusy() || sectionError()?.uninstallPlanUnconfirmed) return;
-    const operation = { ...selection, epoch: ++uninstallEpoch };
-    setUninstallBusy(true);
+  const withDangerBundle = async (run: (mod: typeof import("./AppDangerSection.tsx")) => Promise<void>) => {
+    if (dangerActionPending() || uninstallBusy() || !ownsPage()) return;
+    const scope = uninstallScope();
+    const epoch = uninstallEpoch;
+    const isStillCurrent = () => ownsPage() && uninstallEpoch === epoch && uninstallScope() === scope;
+    setDangerActionPending(true);
     setUninstallError(undefined);
-    setUninstallRecovery(undefined);
+    let mod: typeof import("./AppDangerSection.tsx");
     try {
-      const result = await deleteCapsule(inst.id, { isCurrent: () => ownsUninstall(operation) });
-      if (!ownsUninstall(operation)) return;
-      if (result.capsule?.status === "destroyed" || result.abandoned) {
-        leaveRemovedApp();
-        return;
-      }
-      await recoverUninstall(operation);
+      mod = await loadDangerBundle();
     } catch (cause) {
-      if (!ownsUninstall(operation)) return;
-      if (cause instanceof ControlApiError && cause.status >= 400 && cause.status < 500) {
-        setUninstallError(friendlyError(cause, t).message);
-        await rereadUninstall(operation);
-        return;
+      if (isStillCurrent()) {
+        setUninstallError(chunkLoadErrorMessage(cause, t) ?? friendlyError(cause, t).message);
       }
-      await recoverUninstall({ ...operation, message: friendlyError(cause, t).message });
+      return;
     } finally {
-      if (sameUninstallScope(operation)) setUninstallBusy(false);
+      if (isStillCurrent()) setDangerActionPending(false);
     }
-  };
-  const cancelUninstall = async () => {
-    const inst = capsule();
-    if (!inst || !isOwner() || uninstallBusy()) return;
-    const uninstallId = app()?.uninstall.scheduled?.id;
-    const operation = { ...uninstallAttempt("cancel", inst), epoch: ++uninstallEpoch };
-    const scope = { isCurrent: () => ownsUninstall(operation) };
-    setUninstallBusy(true);
-    setUninstallError(undefined);
-    setUninstallRecovery(undefined);
+    if (!isStillCurrent()) return;
     try {
-      if (!uninstallId || inst.uninstall?.id !== uninstallId) {
-        setUninstallError(t("app.uninstall.reservationChanged"));
-        await rereadUninstall(operation);
-        return;
-      }
-      await cancelCapsuleUninstall(inst.id, uninstallId, scope);
-      if (!scope.isCurrent()) return;
-      await recoverUninstall(operation);
-      if (scope.isCurrent()) {
-        // The current app and reservation determine the outcome. History can refresh separately.
-        void Promise.resolve(refetchHistory({ ...scope, signal: AbortSignal.timeout(UNINSTALL_READ_TIMEOUT_MS) }))
-          .catch(() => undefined);
-      }
+      await run(mod);
     } catch (cause) {
-      if (!scope.isCurrent()) return;
-      if (cause instanceof ControlApiError && cause.status >= 400 && cause.status < 500) {
-        setUninstallError(cause.reason === "capsule_uninstall_reservation_changed"
-          ? t("app.uninstall.reservationChanged")
-          : friendlyError(cause, t).message);
-        await rereadUninstall(operation);
-        return;
+      if (isStillCurrent()) {
+        setUninstallError(chunkLoadErrorMessage(cause, t) ?? friendlyError(cause, t).message);
       }
-      await recoverUninstall({ ...operation, message: friendlyError(cause, t).message });
-    } finally {
-      if (sameUninstallScope(operation)) setUninstallBusy(false);
     }
   };
-  let immediateUninstallAttempt: { readonly scope: string; readonly key: string } | undefined;
-  const immediateUninstallKey = (stateVersionId: string | undefined, latestRemovalId: string | undefined) => {
-    const scope = JSON.stringify([uninstallScope(), stateVersionId, latestRemovalId]);
-    const storageKey = `takosumi.immediate-uninstall:${uninstallScope()}`;
-    if (immediateUninstallAttempt?.scope === scope) return immediateUninstallAttempt.key;
-    try {
-      const saved = JSON.parse(window.sessionStorage.getItem(storageKey) ?? "null");
-      if (saved?.scope === scope && typeof saved.key === "string" &&
-        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(saved.key)) {
-        immediateUninstallAttempt = { scope, key: saved.key };
-        return saved.key as string;
-      }
-    } catch {
-      // Continue with the live page's key if session storage is unavailable.
-    }
-    const key = randomUuid();
-    immediateUninstallAttempt = { scope, key };
-    try {
-      window.sessionStorage.setItem(storageKey, JSON.stringify(immediateUninstallAttempt));
-    } catch {
-      // Keep the in-memory attempt when persistence is unavailable.
-    }
-    return key;
-  };
+  const retryUninstallRead = () => withDangerBundle(({ executeRetryUninstallRead }) => executeRetryUninstallRead(uninstallActionContext));
+  const uninstall = () => withDangerBundle(({ executeScheduleUninstall }) => executeScheduleUninstall(uninstallActionContext));
+  const cancelUninstall = () => withDangerBundle(({ executeCancelUninstall }) => executeCancelUninstall(uninstallActionContext));
   const pendingUninstallReview = () => {
     const pending = app()?.progress.review;
     return pending?.runType === "destroy_plan" ? pending : undefined;
   };
-  /**
-   * 1-confirm seamless immediate uninstall: opens one clean confirmation dialog,
-   * then either discards an unapplied draft or drives AppUninstallFlow through
-   * the backend §10.6 destroy pipeline and returns cleanly to Home with a toast.
-   */
-  const confirmAndUninstall = async () => {
-    const inst = capsule();
-    const view = app();
-    if (!inst || !view || !isOwner() || uninstallBusy() || reviewBusy() || uninstallRecovery() || sectionError()?.uninstallPlanUnconfirmed) return;
-    const isDiscard = view.uninstall.mode === "discard" || !applied();
-    if (!isDiscard && (uninstallConnectionNotice() || appUninstallRecoveryMode(view) === "unavailable")) {
-      openSection("danger");
-      return;
-    }
-    const latestRun = view.latestRun;
-    if (!isDiscard && runMutationOutcomeUnknown(latestRun)) return;
-    const selection = uninstallAttempt("schedule", inst);
-    uninstallConfirmation?.abort();
-    const confirmation = new AbortController();
-    uninstallConfirmation = confirmation;
-    const ok = await confirm({
-      signal: confirmation.signal,
-      title: t("app.uninstall.confirmTitleNamed", { name: displayName() }),
-      message: isDiscard
-        ? t("app.uninstall.confirmUnapplied", { name: displayName() })
-        : [
-            t("app.uninstall.confirmBody"),
-            uninstallImpact(),
-            view.incomplete?.includes("links") ? t("app.links.unreadable") : undefined,
-          ].filter(Boolean).join("\n\n"),
-      confirmText: t("app.uninstall.cta"),
-      cancelText: t("common.cancel"),
-      danger: true,
-    });
-    if (uninstallConfirmation === confirmation) uninstallConfirmation = undefined;
-    const currentInst = capsule();
-    const currentView = app();
-    if (
-      !ok ||
-      !currentInst ||
-      !currentView ||
-      !isOwner() ||
-      !ownsUninstall(selection) ||
-      uninstallBusy() ||
-      reviewBusy() ||
-      Boolean(uninstallRecovery()) ||
-      Boolean(sectionError()?.uninstallPlanUnconfirmed)
-    ) {
-      return;
-    }
-    const currentIsDiscard = currentView.uninstall.mode === "discard" || !applied();
-    if (!currentIsDiscard) {
-      if (uninstallConnectionNotice() || appUninstallRecoveryMode(currentView) === "unavailable") {
-        openSection("danger");
-        return;
-      }
-      if (runMutationOutcomeUnknown(currentView.latestRun)) return;
-    }
-    if (currentIsDiscard) {
-      const operation = { ...selection, epoch: ++uninstallEpoch };
-      setUninstallBusy(true);
-      setUninstallError(undefined);
-      setUninstallRecovery(undefined);
-      try {
-        const result = await deleteCapsule(currentInst.id, { isCurrent: () => ownsUninstall(operation) });
-        if (!ownsUninstall(operation)) return;
-        if (result.capsule?.status === "destroyed" || result.abandoned) {
-          leaveRemovedApp();
-          return;
-        }
-        await recoverUninstall(operation);
-      } catch (cause) {
-        if (!ownsUninstall(operation)) return;
-        if (cause instanceof ControlApiError && cause.status >= 400 && cause.status < 500) {
-          setUninstallError(friendlyError(cause, t).message);
-          await rereadUninstall(operation);
-          return;
-        }
-        await recoverUninstall({ ...operation, message: friendlyError(cause, t).message });
-      } finally {
-        if (sameUninstallScope(operation)) setUninstallBusy(false);
-      }
-      return;
-    }
-    const pending = pendingUninstallReview();
-    if (pending) {
-      setSectionError(undefined);
-      setNotice(undefined);
-      setReview({
-        section: "attention",
-        purpose: "uninstall",
-        planRunId: pending.runId,
-        seamless: true,
-      });
-      queueMicrotask(() => scrollToSection("review"));
-      return;
-    }
-    const currentLatestRun = currentView.latestRun;
-    void startReview(
-      "attention",
-      "uninstall",
-      async (isCurrent) => extractRunId(await deleteCapsule(currentInst.id, {
-        immediate: true,
-        idempotencyKey: immediateUninstallKey(currentInst.currentStateVersionId, isAppRemovalRun(currentLatestRun?.type) ? currentLatestRun?.id : undefined),
-        isCurrent,
-      })),
-      { restartable: false, action: "uninstall_now", seamless: true },
-    );
-  };
+  const confirmAndUninstall = () => withDangerBundle(({ executeConfirmAndUninstall }) => executeConfirmAndUninstall(uninstallActionContext));
   const uninstallNow = () => {
     void confirmAndUninstall();
   };
@@ -2331,73 +2061,6 @@ function AppManageContent({ page: props, reads, homeLink }: {
     const chosen = new Set(replacements.map(({ connectionId }) => connectionId));
     return (allowed === undefined || replacements.every(({ connectionId }) => allowed.includes(connectionId))) &&
       required.every((connectionId) => chosen.has(connectionId));
-  };
-  const uninstallReviewRecovery = (
-    heldReview: ActiveReview,
-    runId: string,
-    mode: UninstallConnectionReviewStage,
-    disabled?: () => boolean,
-  ) => {
-    const scope = uninstallScope();
-    const epoch = uninstallEpoch;
-    const preflight = { review: heldReview };
-    let active = true;
-    onCleanup(() => { active = false; });
-    const isCurrent = () => active && ownsPage() && isOwner() && uninstallScope() === scope &&
-      uninstallEpoch === epoch && review() === heldReview && (mode === "failed" || heldReview.planRunId === runId);
-    const reviewedApp = (view: CapsuleAppView | null | undefined) => {
-      if (!view?.applied || view.capsuleId !== capsuleId() || view.workspaceId !== workspaceId() ||
-        view.progress.run || view.progress.revisionPreparing || view.latestRun?.id !== runId) return;
-      if (mode === "failed") return appUninstallRecoveryMode(view) === "failed" ? view : undefined;
-      if (mode === "before_approval" && !view.uninstall.recoveryConnectionIds?.length) return;
-      return view.progress.review?.runType === "destroy_plan" && view.progress.review.runId === runId &&
-        view.latestRun.type === "destroy_plan" &&
-        view.latestRun.status === (mode === "before_approval" ? "waiting_approval" : "succeeded")
-        ? view
-        : undefined;
-    };
-    onMount(() => {
-      // The approval or just-failed Run can arrive before the app view catches up.
-      if (isCurrent() && (mode === "failed" || !reviewedApp(app()))) {
-        void Promise.resolve(refetchApp({ isCurrent })).catch(() => {});
-      }
-    });
-    return (
-      <Show when={isCurrent() && reviewedApp(app())}>
-        {(view) => (
-          <Suspense fallback={sectionLoading()}>
-            <AppUninstallConnectionRecovery
-              app={view()}
-              mode={mode}
-              disabled={starting() !== undefined || uninstallBusy() || disabled?.() === true}
-              onCheckingChange={(checking) => {
-                if (checking && isCurrent()) setCheckingUninstallReview(preflight);
-                else if (checkingUninstallReview() === preflight) setCheckingUninstallReview(undefined);
-              }}
-              onReview={(replacements) => {
-                if (disabled?.() || !isCurrent() || !reviewedApp(app())) return;
-                let reviewHold: ReturnType<typeof holdUninstallReview> | undefined;
-                void startReview("attention", "uninstall", async () => {
-                  const fresh = reviewedApp(await readUninstallPreflight(async (scope) => await refetchApp(scope), { isCurrent }));
-                  if (!isCurrent() || !fresh || !matchesUninstallReplacementRows(fresh, replacements)) {
-                    throw new Error(t("app.uninstall.replacementAppliedEvidenceUnavailable"));
-                  }
-                  return extractRunId(await createCapsuleDestroyRecoveryPlan(fresh.capsuleId, replacements, {
-                    isCurrent,
-                    beforeDispatch: () => { reviewHold = holdUninstallReview(uninstallReviewScope(heldReview.planRunId)); },
-                  }));
-                }, {
-                  restartable: false,
-                  action: "uninstall_now",
-                  replaceReview: { previous: heldReview, hold: () => reviewHold },
-                  isCurrent,
-                });
-              }}
-            />
-          </Suspense>
-        )}
-      </Show>
-    );
   };
 
   const reviewUninstallWithConnection = (replacements: readonly DestroyProviderConnectionReplacement[]) => {
@@ -2487,7 +2150,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
       }));
   const primaryBusy = (view: CapsuleAppView) =>
     starting()?.action === view.primaryAction ||
-    (view.primaryAction === "cancel_uninstall" && uninstallBusy()) ||
+    (view.primaryAction === "cancel_uninstall" && uninstallActionBusy()) ||
+    (view.primaryAction === "uninstall_now" && dangerActionPending()) ||
     (view.primaryAction === "retry_screen" && screenRetryBusy());
 
   // --- header ------------------------------------------------------------------------
@@ -2640,9 +2304,35 @@ function AppManageContent({ page: props, reads, homeLink }: {
     return selected === id;
   };
 
+  const preloadReviewPanel = () => preloadOnline(AppReviewPanel.preload);
+  const preloadVersionReviewIntent = () => {
+    preloadOnline(AppVersionSection.preload);
+    preloadOnline(AppReviewPanel.preload);
+    preloadOnline(loadSecondaryActions);
+  };
+  const preloadUninstallIntent = () => {
+    preloadOnline(AppDangerSection.preload);
+    preloadOnline(AppReviewPanel.preload);
+  };
+  const preloadPrimaryIntent = (action: CapsuleAppAction) => {
+    if (action === "review" || action === "continue_install" || action === "retry") {
+      preloadReviewPanel();
+      if (action === "continue_install" || action === "retry") preloadOnline(loadSecondaryActions);
+    } else if (action === "uninstall_now" || action === "cancel_uninstall") {
+      preloadUninstallIntent();
+    }
+  };
   const preloadAppPane = (section: AppPageSection) => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     void appPanePreloads[section]?.().catch(() => {});
+    if (section === "version" || section === "settings" || section === "connections") {
+      preloadReviewPanel();
+    }
+    if (section === "version" || section === "history") preloadOnline(loadSecondaryActions);
+    if (section === "settings" || section === "connections" || section === "sharing" || section === "created") {
+      preloadOnline(loadConnectionsApi);
+    }
+    if (section === "danger") preloadUninstallIntent();
   };
 
   const attentionReviewRunId = () =>
@@ -2663,11 +2353,35 @@ function AppManageContent({ page: props, reads, homeLink }: {
   createEffect(() => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     if (showAttention()) void AppAttentionSection.preload().catch(() => {});
+    if (review()) void AppReviewPanel.preload().catch(() => {});
     const view = app();
+    if (view && isOwner() && (view.uninstall.scheduled || props.initialAction === "uninstall")) {
+      void AppDangerSection.preload().catch(() => {});
+    }
     if (view && isOwner() && appUninstallRecoveryMode(view)) {
       void AppUninstallConnectionRecovery.preload().catch(() => {});
+      void AppDangerSection.preload().catch(() => {});
     }
   });
+
+  const dangerController: AppDangerController = {
+    capsuleId,
+    displayName,
+    ownsPage,
+    hasSettingsDraft,
+    uninstallScope,
+    uninstallBusy: uninstallActionBusy,
+    reviewBusy,
+    hasActiveReview: () => Boolean(review()),
+    startingUninstallNow: () => starting()?.action === "uninstall_now",
+    hasUninstallRecovery: () => Boolean(uninstallRecovery()),
+    uninstallPlanUnconfirmed: () => Boolean(sectionError()?.uninstallPlanUnconfirmed),
+    hasPendingUninstallReview: () => Boolean(pendingUninstallReview()),
+    onConfirmAndUninstall: () => void confirmAndUninstall(),
+    onScheduleUninstall: () => void uninstall(),
+    onReviewUninstallWithConnection: reviewUninstallWithConnection,
+    loadingFallback: () => sectionLoading("danger"),
+  };
 
   const managementRow = (
     section: AppPageSection,
@@ -2873,8 +2587,11 @@ function AppManageContent({ page: props, reads, homeLink }: {
                           variant={view().primaryAction === "uninstall_now" ? "danger" : "primary"}
                           type="button"
                           busy={primaryBusy(view())}
-                          disabled={uninstallBusy() || (reviewBusy() &&
+                          disabled={uninstallActionBusy() || (reviewBusy() &&
                             !(view().primaryAction === "review" && switchableUninstallReview(view())))}
+                          onPointerEnter={() => preloadPrimaryIntent(view().primaryAction)}
+                          onFocus={() => preloadPrimaryIntent(view().primaryAction)}
+                          onTouchStart={() => preloadPrimaryIntent(view().primaryAction)}
                           onClick={() => runPrimary(view())}
                         >
                           {t(label())}
@@ -2890,6 +2607,9 @@ function AppManageContent({ page: props, reads, homeLink }: {
                       icon={<RefreshCw size={16} />}
                       busy={startingIn("version")}
                       disabled={reviewBusy() && !startingIn("version")}
+                      onPointerEnter={preloadVersionReviewIntent}
+                      onFocus={preloadVersionReviewIntent}
+                      onTouchStart={preloadVersionReviewIntent}
                       onClick={() => {
                         openSection("version");
                         startUpdate();
@@ -2991,19 +2711,41 @@ function AppManageContent({ page: props, reads, homeLink }: {
               </Show>
 
               <Show when={showAttention()}>
-                <Suspense fallback={sectionVisible("attention") ? sectionLoading() : undefined}>
-                  <AppAttentionSection
+                <ErrorBoundary
+                  fallback={(error, retry) => (
+                    <div hidden={!sectionVisible("attention")}>
+                      <LazySectionError
+                        error={error}
+                        retry={retry}
+                        testId="app-lazy-panel-error"
+                        logLabel="[dashboard] App attention section render error"
+                        hasDraft={hasSettingsDraft}
+                        current={ownsPage}
+                        onClose={review()?.section === "attention" ? () => {
+                          const active = review();
+                          if (active?.section === "attention") {
+                            closeReview(active);
+                            refreshAfterReview();
+                          }
+                        } : undefined}
+                        closeLabel={t("app.review.close")}
+                      />
+                    </div>
+                  )}
+                >
+                  <Suspense fallback={sectionVisible("attention") ? sectionLoading() : undefined}>
+                    <AppAttentionSection
                     canUninstall={isOwner()}
                     canFixConnection={isOwner()}
                     dismissBusy={dismissBusy()}
                     app={view()}
                     uninstallScope={uninstallScope()}
                     displayName={displayName()}
-                    busy={reviewBusy() || uninstallBusy()}
+                    busy={reviewBusy() || uninstallActionBusy()}
                     {...(starting()?.section === "attention" && starting()?.action
                       ? { startingAction: starting()!.action! }
                       : {})}
-                    uninstallBusy={uninstallBusy()}
+                    uninstallBusy={uninstallActionBusy()}
                     screenRetryBusy={screenRetryBusy()}
                     {...(attentionError() ? { error: attentionError()! } : {})}
                     {...(attentionNotice() ? { notice: attentionNotice()! } : {})}
@@ -3029,6 +2771,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
                     }}
                   />
                 </Suspense>
+                </ErrorBoundary>
               </Show>
 
               <Show when={!activeSection()}>
@@ -3077,8 +2820,11 @@ function AppManageContent({ page: props, reads, homeLink }: {
                             type="button"
                             class="ap-menu-row ap-menu-row-danger ap-menu-row-button"
                             data-testid="app-overview-uninstall"
-                            disabled={uninstallBusy() || reviewBusy() || Boolean(uninstallRecovery()) || Boolean(sectionError()?.uninstallPlanUnconfirmed) ||
+                            disabled={uninstallActionBusy() || reviewBusy() || Boolean(uninstallRecovery()) || Boolean(sectionError()?.uninstallPlanUnconfirmed) ||
                               (view().uninstall.mode !== "discard" && runMutationOutcomeUnknown(view().latestRun))}
+                            onPointerEnter={preloadUninstallIntent}
+                            onFocus={preloadUninstallIntent}
+                            onTouchStart={preloadUninstallIntent}
                             onClick={() => void confirmAndUninstall()}
                           >
                             <span class="ap-menu-icon" aria-hidden="true"><Trash2 size={19} /></span>
@@ -3089,6 +2835,9 @@ function AppManageContent({ page: props, reads, homeLink }: {
                       <a
                         class="ap-danger-options-link"
                         href={appPaneHref("danger")}
+                        onPointerEnter={preloadUninstallIntent}
+                        onFocus={preloadUninstallIntent}
+                        onTouchStart={preloadUninstallIntent}
                         onClick={(event) => openSectionLink(event, "danger")}
                         data-app-section-link="danger"
                       >
@@ -3115,7 +2864,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
               <Show when={uninstallRecovery() && isOwner()}>
                 <div data-testid="app-uninstall-recovery" role="status">
                   <Toast tone="neutral">{t("app.uninstall.unconfirmed")}
-                    <Button variant="secondary" busy={uninstallBusy()} disabled={uninstallReadPending()} onClick={() => void retryUninstallRead()}>{t("common.refresh")}</Button>
+                    <Button variant="secondary" busy={uninstallActionBusy()} disabled={uninstallReadPending() || dangerActionPending()} onClick={() => void retryUninstallRead()}>{t("common.refresh")}</Button>
                   </Toast>
                 </div>
               </Show>
@@ -3136,7 +2885,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
                 when={
                   waitingForCode() &&
                   !unavailableSection() &&
-                  (!destroyed() || waitingForCode() === "history")
+                  (!destroyed() || waitingForCode() === "history") &&
+                  (waitingForCode() !== "danger" || canShowUninstallAction())
                     ? waitingForCode()
                     : undefined
                 }
@@ -3309,7 +3059,10 @@ function AppManageContent({ page: props, reads, homeLink }: {
               <Show when={paneLoaded("history") && sectionVisited("history")}>
               <Suspense fallback={sectionLoading("history")}>
               <AppHistorySection
-                events={historyRows.events}
+                runs={historyRuns()}
+                stateVersions={stateVersionList()}
+                snapshots={snapshotList()}
+                currentVersion={currentHistoryVersion()}
                 loading={historyFirst.loading && !historyFirstValue()}
                 failed={historyFailed()}
                 refreshFailed={historyRefreshFailed()}
@@ -3345,90 +3098,25 @@ function AppManageContent({ page: props, reads, homeLink }: {
               </Show>
               <Show
                 when={
-                  sectionVisited("danger") && isOwner() && !destroyed() && !view().uninstall.scheduled &&
+                  paneLoaded("danger") && sectionVisited("danger") && isOwner() && !destroyed() && !view().uninstall.scheduled &&
                   view().state !== "uninstalling" && view().state !== "uninstall_scheduled"
                 }
               >
-                <AppSection
-                  id="danger"
-                  title={t("app.uninstall.title")}
-                  subtitle={
-                    view().uninstall.mode === "discard"
-                      ? t("app.uninstall.bodyUnapplied", { name: displayName() })
-                      : t("app.uninstall.bodyImmediate")
-                  }
-                  testId="app-uninstall"
+                <ErrorBoundary
+                  fallback={(error, retry) => (
+                    <div hidden={!sectionVisible("danger")}>
+                      {lazyPanelFallback(error, retry)}
+                    </div>
+                  )}
                 >
-                  <Show when={uninstallConnectionNotice()}>
-                    {(notice) => <p role="status">{t(notice())}</p>}
-                  </Show>
-                  <Show when={uninstallImpact()}>
-                    {(impact) => <p class="ap-muted">{impact()}</p>}
-                  </Show>
-                  <Show when={view().incomplete?.includes("links")}>
-                    <p class="ap-muted">{t("app.links.unreadable")}</p>
-                  </Show>
-                  <Show when={appUninstallRecoveryMode(view()) === "unavailable" && uninstallScope()} keyed>
-                    {(_scope) => (
-                      <Suspense fallback={sectionLoading("danger")}>
-                        <AppUninstallConnectionRecovery
-                          app={view()}
-                          mode="unavailable"
-                          disabled={reviewBusy() || uninstallBusy() || Boolean(review())}
-                          onReview={reviewUninstallWithConnection}
-                        />
-                      </Suspense>
-                    )}
-                  </Show>
-                  <div class="ap-row-actions">
-                    <Show when={uninstallConnectionNotice() === "app.uninstall.connectionUnavailable"}>
-                      <Button variant="secondary" href={uninstallConnectionsHref(capsuleId())}>{t("app.uninstall.viewConnections")}</Button>
-                    </Show>
-                    <Show
-                      when={view().uninstall.mode === "discard"}
-                      fallback={
-                        <Show when={appUninstallRecoveryMode(view()) !== "unavailable"}>
-                          <Button
-                            variant="danger"
-                            type="button"
-                            busy={starting()?.action === "uninstall_now"}
-                            disabled={reviewBusy() || uninstallBusy() || Boolean(uninstallRecovery()) || Boolean(uninstallConnectionNotice()) ||
-                              Boolean(sectionError()?.uninstallPlanUnconfirmed) || runMutationOutcomeUnknown(view().latestRun)}
-                            onClick={() => void confirmAndUninstall()}
-                          >
-                            {t("app.uninstall.cta")}
-                          </Button>
-                        </Show>
-                      }
-                    >
-                      <Button
-                        variant="danger"
-                        type="button"
-                        busy={uninstallBusy()}
-                        disabled={uninstallBusy() || reviewBusy()}
-                        onClick={() => void confirmAndUninstall()}
-                      >
-                        {t("app.uninstall.cta")}
-                      </Button>
-                    </Show>
-                  </div>
-                  <Show when={view().uninstall.mode === "scheduled" && !pendingUninstallReview()}>
-                    <details class="ap-uninstall-schedule-disclosure" data-testid="app-uninstall-schedule-options">
-                      <summary>{t("app.uninstall.scheduleToggle")}</summary>
-                      <div class="ap-uninstall-schedule-body">
-                        <Button
-                          variant="secondary"
-                          type="button"
-                          busy={uninstallBusy()}
-                          disabled={uninstallBusy() || reviewBusy() || Boolean(sectionError()?.uninstallPlanUnconfirmed)}
-                          onClick={() => void uninstall()}
-                        >
-                          {uninstallScheduleLabel()}
-                        </Button>
-                      </div>
-                    </details>
-                  </Show>
-                </AppSection>
+                  <Suspense fallback={sectionLoading("danger")}>
+                    <AppDangerSection
+                      id="danger"
+                      app={view()}
+                      controller={dangerController}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
               </Show>
               <Show when={unavailableSection()} keyed>
                 {(section) => (

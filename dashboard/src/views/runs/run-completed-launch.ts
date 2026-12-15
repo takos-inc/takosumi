@@ -1,9 +1,11 @@
 import { createMemo, createResource } from "solid-js";
 import type { StateVersionReadiness } from "../../lib/capsules-ui.ts";
-import type { Run } from "../../lib/control-api.ts";
-import { listAuthorizedUiSurfaces } from "../../lib/ui-surface-interfaces.ts";
+import type { Run } from "../../lib/control-api-core.ts";
+import type { AuthorizedUiSurface } from "../../lib/ui-surface-interfaces.ts";
+import { routeModule } from "../../lib/route-module.ts";
 
 const COMPLETED_RUN_UI_SURFACE_READ_TIMEOUT_MS = 30_000;
+const loadUiSurfaceInterfaces = routeModule(() => import("../../lib/ui-surface-interfaces.ts"));
 
 type CompletedRunUiSurfaceScope = { workspaceId: string; capsuleId: string; runId: string };
 
@@ -38,7 +40,7 @@ export function createCompletedRunLaunch({
   });
   const [completedRunUiSurfaces, { refetch: refetchCompletedRunUiSurfaces }] = createResource<{
     scope: CompletedRunUiSurfaceScope;
-    surfaces: Awaited<ReturnType<typeof listAuthorizedUiSurfaces>>;
+    surfaces: readonly AuthorizedUiSurface[];
     incomplete: boolean;
   }, CompletedRunUiSurfaceScope>(
     completedRunUiSurfaceKey,
@@ -50,6 +52,7 @@ export function createCompletedRunLaunch({
       const deadline = setTimeout(() => controller.abort(), COMPLETED_RUN_UI_SURFACE_READ_TIMEOUT_MS);
       let incomplete = false;
       try {
+        const { listAuthorizedUiSurfaces } = await loadUiSurfaceInterfaces();
         const surfaces = await listAuthorizedUiSurfaces(workspaceId || undefined, {
           capsuleId: id,
           signal: controller.signal,

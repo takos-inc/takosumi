@@ -1,12 +1,13 @@
 /** One selected app. Validate the one-shot Store handoff after the chunk
  * and messages load, against the current account, URL and exact source. */
 import {
+  batch,
   createEffect,
   createMemo,
   createResource,
   createSignal,
+  ErrorBoundary,
   For,
-  lazy,
   Match,
   on,
   onCleanup,
@@ -15,19 +16,33 @@ import {
   Suspense,
   Switch,
 } from "solid-js";
-import { A, useBeforeLeave, useLocation, useNavigate } from "@solidjs/router";
+import { A, useLocation, useNavigate } from "@solidjs/router";
 import {
   ArrowLeft,
   ArrowRight,
-  Check,
   ChevronDown,
-  Copy,
   ExternalLink,
 } from "lucide-solid";
-import { matchingInstalledApps, normalizeInstallConfigSourceUrl, type GitInstallPlan } from "takosumi-contract";
+import { matchingInstalledApps, normalizeInstallConfigSourceUrl } from "takosumi-contract";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import AppFace from "../../components/AppFace.tsx";
-import { activityReturn } from "./install-attempt-url.ts";
+import {
+  activityReturn,
+  CHOOSE_STORE_CONFIGURATION_PARAM,
+  hasGitInstallEntry,
+  installAttemptId,
+  withInstallAttempt,
+  withoutInstallContext,
+} from "./install-attempt-url.ts";
+import { repositoryLabel, versionLabel, versionSummaryLabel } from "./install-labels.ts";
+import { clearLegacyStoreInstallReceipts } from "./install-legacy-receipts.ts";
+import {
+  InstallAttemptRunner,
+  type InstallRunnerHandle,
+  type InstallStartCandidate,
+  type InstallStartOptions,
+  type InstallStartRequest,
+} from "./install-runner.ts";
 import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import { pendingInstallChoices } from "../../lib/install-activity-link.ts";
 import { readableAppTitle } from "../../lib/workspace-labels.ts";
@@ -42,7 +57,6 @@ import {
 import { StoreGallery, StoreOfferDetails, StoreRating } from "../store/StoreListingDetails.tsx";
 import { tcsCategoryLabel, tcsProviderLabel } from "../store/store-labels.ts";
 import { locale, setDocumentTitle, t } from "../../i18n/index.ts";
-import { listConnections } from "../../lib/control-api.ts";
 import {
   type createInstallActivityFeed, installActivityLabel, installActivityMatchesSource,
 } from "../../lib/install-activity-feed.ts";
@@ -54,7 +68,6 @@ import {
   appHandoffFromSearch,
   appHandoffProductLabel,
   createAppHandoffConnectHref,
-  normalizeTakosumiAppHandoffHostUrl,
 } from "../../lib/app-handoff.ts";
 import {
   fetchTcsListing,
@@ -63,29 +76,20 @@ import {
   tcsListingIdentity,
   type TcsListing,
 } from "../../lib/tcs-client.ts";
-import { listAuthorizedUiSurfaces } from "../../lib/ui-surface-interfaces.ts";
 import { appPageHref } from "../../lib/app-links.ts";
-import { providerConnectionDisplayName } from "../../lib/provider-connections.ts";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  isLikelyStaleAssetError,
+  reloadDashboard,
+  reloadForStaleAsset,
+} from "../../lib/chunk-reload.ts";
+import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
+import { failedRouteModule } from "../../lib/route-module.ts";
 import { InstallScreen } from "./install-screen.ts";
 import { useTabBrowse } from "../../lib/tab-browse.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
-import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
-import {
-  attemptProblemKey,
-  CHOOSE_STORE_CONFIGURATION_PARAM,
-  INSTALL_SCREEN_STAGES,
-  installAttemptId,
-  repositoryLabel,
-  versionLabel,
-  versionSummaryLabel,
-  withInstallAttempt,
-  withoutInstallContext,
-  hasGitInstallEntry,
-} from "./install-attempt.ts";
-import { clearLegacyStoreInstallReceipts } from "./install-start-receipt.ts";
-import { holdInstallInputs, rememberInstallInputs, returnedInstallInputs } from "./install-input-return.ts";
-import { useInstallAttempt, type InstallAttempt } from "./use-install-attempt.ts";
 import InstallProgressCard from "./InstallProgressCard.tsx";
 import {
   activityPresentation,
@@ -103,8 +107,6 @@ import {
   useInstallHistoryDraft,
 } from "./install-route.ts";
 
-const AppPhoneSection = lazy(() => import("../app/AppPhoneSection.tsx"));
-
 function sourceHostLabel(url: string): string | undefined {
   if (!url) return undefined;
   try {
@@ -121,6 +123,13 @@ interface StoreListingRead {
   readonly detailBadge?: TcsListing["badge"];
   readonly verifiedModulePath?: string;
   readonly detailReadFailed?: true;
+}
+
+interface SourceConnectionOption {
+  readonly id: string;
+  readonly status: string;
+  readonly kind?: string;
+  readonly displayName: string;
 }
 
 function matchesStoreRepository(listing: TcsListing, expectedGit?: string): boolean {
@@ -163,16 +172,6 @@ async function readListing(
     if (picked) return { listing: picked, detailReadFailed: true };
     throw error;
   }
-}
-
-const SCREEN_READ_ATTEMPTS = 10;
-const SCREEN_READ_DELAY_MS = 3_000;
-const SCREEN_READ_BUDGET_MS = SCREEN_READ_ATTEMPTS * SCREEN_READ_DELAY_MS;
-
-interface InstallCompletionTarget {
-  readonly attemptId: string;
-  readonly capsuleId: string;
-  readonly workspaceId?: string;
 }
 
 export default function AppInstallPage(props: {
@@ -258,41 +257,11 @@ export default function AppInstallPage(props: {
     },
     ({ source, expectedGit, signal }) => readListing(source, signal, pickedListing, expectedGit),
   );
-  const [completed, setCompleted] = createSignal<InstallCompletionTarget & {
-    readonly screen: "reading" | "empty" | "unavailable" | "ready";
-    readonly url?: string;
-  }>();
+
   let disposed = false;
-  let completionRead: AbortController | undefined;
-  const clearCompletion = () => {
-    completionRead?.abort();
-    completionRead = undefined;
-    if (copyFeedbackTimer !== undefined) {
-      clearTimeout(copyFeedbackTimer);
-      copyFeedbackTimer = undefined;
-    }
-    setCopiedHostUrl(false);
-    setCompleted(undefined);
-  };
-  createEffect(on(attemptId, clearCompletion, { defer: true }));
   onCleanup(() => {
     disposed = true;
-    completionRead?.abort();
   });
-
-  /** Where to land once the attempt is gone: the same app, never a new start. */
-  const leaveSearch = (plan: GitInstallPlan): string => {
-    const remaining = withInstallAttempt(location.search, undefined);
-    if (store() || prefill()) return remaining;
-    const path = installReturnPathFromPrefill({
-      git: plan.source.url,
-      ref: plan.source.ref === "HEAD" ? "" : plan.source.ref,
-      sourcePath: plan.source.path,
-      path: plan.options.modulePath ?? "",
-      name: capsuleNameFromUrl(plan.source.url),
-    });
-    return path ? (appendAppHandoff(path, handoff()) ?? path).replace(/^\/new/u, "") : "";
-  };
 
   const browse = useTabBrowse(location.state);
   // Consume the last form on arrival, even if its fresh GET is later refused.
@@ -300,33 +269,39 @@ export default function AppInstallPage(props: {
   if (browse) delete browse.memory.takeInstallInputs;
   if (!browse?.historyStep || !attemptId()) takeInputs?.();
   onCleanup(() => { takeInputs?.(); });
-  const attempt = useInstallAttempt({
-    repositories: browse?.memory.installRepositories,
-    restoreInputs: (fresh) => returnedInstallInputs(takeInputs?.(), props, fresh),
-    principalId: props.principalId,
-    accountId: props.accountId,
-    attemptId,
-    onStarted: (id) => {
-      navigate(`${location.pathname}${withInstallAttempt(location.search, id)}`, { replace: true, state: installHistoryState(location) });
-    },
-    onLeft: (plan) => navigate(`${location.pathname}${leaveSearch(plan)}`, { replace: true, state: installHistoryState(location) }),
-    fromStore,
-  });
   const sameSession = currentSessionCheck();
-  useBeforeLeave((event) => {
-    if (!browse || event.defaultPrevented) return;
-    browse.memory.takeInstallInputs?.();
-    delete browse.memory.takeInstallInputs;
-    const current = attempt.response();
-    if (!current || current.installPlan.id !== installAttemptId(event.from.search) ||
-      attempt.locked() || attempt.mutating() || attempt.confirming() || attempt.driving() ||
-      attempt.nameDraft() !== undefined || attempt.versionDraft() !== undefined ||
-      attempt.outdated() || sourceMismatch()) return;
-    // A failed confirmation can leave the same sheet pending. Only its
-    // editable, public fields can return, after a matching fresh owner read.
-    const saved = rememberInstallInputs(props, current, attempt.drafts(), sameSession);
-    if (saved) browse.memory.takeInstallInputs = holdInstallInputs(saved);
+
+  const [runner, setRunner] = createSignal<InstallRunnerHandle>();
+  const [runnerActive, setRunnerActive] = createSignal(false);
+  const [runnerLoadError, setRunnerLoadError] = createSignal(false);
+  const [pendingStart, setPendingStart] = createSignal<InstallStartRequest>();
+  createEffect(() => {
+    if (!attemptId() && !pendingStart() && !runner()) setRunnerActive(false);
   });
+  const showRunner = () => runnerActive() || Boolean(attemptId()) || Boolean(runner());
+
+  const stage = () => runner()?.stage() ?? (attemptId() ? "loading" : "candidate");
+  const completed = () => runner()?.completed() ?? false;
+  const attempt = {
+    response: () => runner()?.response(),
+    resolvedVersion: () => runner()?.resolvedVersion(),
+    isFreshSession: () => runner()?.isFreshSession() ?? false,
+    mutating: () => runner()?.mutating(),
+    error: () => runner()?.error(),
+    view: () => ({ stage: stage() }),
+    start: (candidate: InstallStartCandidate, startOptions: InstallStartOptions) => {
+      const live = runner();
+      if (live) {
+        void live.start(candidate, startOptions);
+        return;
+      }
+      batch(() => {
+        setPendingStart({ candidate, options: startOptions });
+        setRunnerActive(true);
+      });
+    },
+  };
+
   const plan = () => attempt.response()?.installPlan;
   // `.latest` throws once a read failed; the listing is optional presentation.
   const resolvedListing = () => {
@@ -366,12 +341,6 @@ export default function AppInstallPage(props: {
     return Boolean(selected && current &&
       normalizeInstallConfigSourceUrl(selected) !== normalizeInstallConfigSourceUrl(current.source.url));
   });
-  createEffect(on(sourceMismatch, (mismatch) => {
-    if (mismatch) {
-      attempt.leaveView();
-      clearCompletion();
-    }
-  }));
   const gitUrl = () => (sourceMismatch() ? selectedGitUrl() : plan()?.source.url ?? selectedGitUrl()) ?? "";
   const candidateSourcePath = () => prefill()?.sourcePath ?? ".";
   const defaultModulePath = () => prefill()?.path ||
@@ -498,20 +467,6 @@ export default function AppInstallPage(props: {
     () => props.principalId,
     () => props.accountId,
   );
-  const [copiedHostUrl, setCopiedHostUrl] = createSignal(false);
-  let copyFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => {
-    if (copyFeedbackTimer !== undefined) clearTimeout(copyFeedbackTimer);
-  });
-  const copyHostUrl = (url: string) => {
-    const value = normalizeTakosumiAppHandoffHostUrl(url) ?? url;
-    void navigator.clipboard?.writeText(value).then(() => {
-      if (disposed) return;
-      setCopiedHostUrl(true);
-      if (copyFeedbackTimer !== undefined) clearTimeout(copyFeedbackTimer);
-      copyFeedbackTimer = setTimeout(() => setCopiedHostUrl(false), 2500);
-    }).catch(() => {});
-  };
 
   // Private repositories may use a verified Git connection from the current
   // account list, or the existing legacy Workspace list on older servers.
@@ -547,7 +502,7 @@ export default function AppInstallPage(props: {
     return providerConnectionsHrefForInstallReturn(appendAppHandoff(path, handoff()) ?? path);
   };
   const [connections, { refetch: refetchConnections }] = createResource<
-    { readonly rows: Awaited<ReturnType<typeof listConnections>>; readonly isCurrent: () => boolean },
+    { readonly rows: readonly SourceConnectionOption[]; readonly isCurrent: () => boolean },
     ConnectionOwner
   >(
     // A public Git candidate does not need its optional source credential list
@@ -557,6 +512,9 @@ export default function AppInstallPage(props: {
     () => connectionsDisclosureOpened() && attempt.view().stage === "candidate"
       ? connectionOwner() : undefined,
     async (owner, { refetching }) => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        throw new OfflineRouteError();
+      }
       // Solid can mount the incoming view before browser history is committed.
       let entryRoute = refetching === false ? browserCandidateRoute() : undefined;
       const isCurrent = () => {
@@ -566,8 +524,20 @@ export default function AppInstallPage(props: {
         entryRoute = undefined;
         return true;
       };
+      const [{ listConnections }, { providerConnectionDisplayName }] = await Promise.all([
+        import("../../lib/control-api-connections.ts"),
+        import("../../lib/provider-connections.ts"),
+      ]);
       const rows = await listConnections(owner.workspaceId, { cache: "no-store", isCurrent });
-      return { rows, isCurrent };
+      return {
+        rows: rows.map((connection) => ({
+          id: connection.id,
+          status: connection.status,
+          kind: connection.kind,
+          displayName: providerConnectionDisplayName(connection),
+        })),
+        isCurrent,
+      };
     },
   );
   const sourceConnections = () => {
@@ -686,6 +656,7 @@ export default function AppInstallPage(props: {
 
   const preloadInstallScreen = () => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    void InstallAttemptRunner.preload().catch(() => {});
     void InstallScreen.preload().catch(() => {});
   };
 
@@ -694,6 +665,7 @@ export default function AppInstallPage(props: {
     // newly discovered receipt. Only the separate-app action opts into this.
     if (separateFrom !== relatedIds()) return;
     if (!canStartInstall() || attempt.mutating() || verifyingInstalled()) return;
+    if (pendingStart() !== undefined) return;
     if (needsFreshInstalledBeforeStart()) {
       const owner = transferredProjection ?? matchedDirectInstall;
       const clickedRoute = `${location.pathname}${location.search}`;
@@ -722,6 +694,9 @@ export default function AppInstallPage(props: {
     setOpenPrivateSource(false);
     const selected = selectedSourceAuth();
     const choosing = choosingStoreConfiguration();
+    const startWorkspaceId = currentWorkspaceId();
+    const startRef = ref().trim();
+    const startSourceAuthId = selected?.id;
     const storeSource = store();
     if (storeSource) {
       if (skipFirstDirectInstallEvent) {
@@ -733,6 +708,7 @@ export default function AppInstallPage(props: {
         }
       }
     }
+    preloadInstallScreen();
     void attempt.start(
       {
         url: gitUrl(),
@@ -744,7 +720,17 @@ export default function AppInstallPage(props: {
       {
         fromStore: fromStore(),
         autoApply: true,
-        isCurrent: () => choosingStoreConfiguration() === choosing &&
+        isCurrent: () =>
+          !disposed &&
+          sameSession() &&
+          currentWorkspaceId() === startWorkspaceId &&
+          !submitted() &&
+          !activityUnavailable() &&
+          choosingStoreConfiguration() === choosing &&
+          ref().trim() === startRef &&
+          (stage() === "candidate"
+            ? selectedSourceAuth()?.id
+            : selected ? sourceChoice()?.id : undefined) === startSourceAuthId &&
           (!selected || (ownsConnections(selected.owner) &&
             selected.owner.route === browserCandidateRoute() && !installAttemptId(window.location.search))),
       },
@@ -771,87 +757,11 @@ export default function AppInstallPage(props: {
     }
   });
 
-  const readCompletionScreen = async (target: InstallCompletionTarget, tries: number) => {
-    const ownsTarget = () => {
-      const current = attempt.response();
-      return !disposed && !sourceMismatch() && attemptId() === target.attemptId &&
-        current?.installPlan.id === target.attemptId && current.userAction.kind === "review_run" &&
-        current.userAction.capsuleId === target.capsuleId;
-    };
-    if (!ownsTarget()) return;
-    completionRead?.abort();
-    const controller = new AbortController();
-    completionRead = controller;
-    setCompleted({ ...target, screen: "reading" });
-    const isCurrent = () => completionRead === controller && ownsTarget();
-    const isReading = () => isCurrent() && !controller.signal.aborted;
-    let outcome: "empty" | "unavailable" = "unavailable";
-    // Bound the entire lookup, including a single stalled request or response body.
-    const deadline = setTimeout(() => {
-      if (isCurrent()) setCompleted({ ...target, screen: outcome });
-      controller.abort();
-    }, SCREEN_READ_BUDGET_MS);
-    controller.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
-    try {
-      for (let index = 0; index < tries; index += 1) {
-        outcome = "unavailable";
-        try {
-          let incomplete = false;
-          const screens = await listAuthorizedUiSurfaces(target.workspaceId, {
-            capsuleId: target.capsuleId, signal: controller.signal, isCurrent,
-            onIncomplete: () => { incomplete = true; },
-          });
-          if (!isReading()) return;
-          const url = screens[0]?.url;
-          if (url) {
-            setCompleted({ ...target, url, screen: "ready" });
-            return;
-          }
-          if (!incomplete) {
-            // An empty authorized result is already enough to use management.
-            // Keep listening quietly for a late screen from this fresh Apply.
-            outcome = "empty";
-            if (index === 0) setCompleted({ ...target, screen: "empty" });
-          }
-        } catch {
-          if (!isReading()) return;
-          // Retried within the bounded read; never shown as a launchable screen.
-        }
-        if (index + 1 < tries) {
-          await new Promise((resolve) => setTimeout(resolve, SCREEN_READ_DELAY_MS));
-          if (!isReading()) return;
-        }
-      }
-      setCompleted({ ...target, screen: outcome });
-    } finally {
-      clearTimeout(deadline);
-      if (completionRead === controller) completionRead = undefined;
+  createEffect(() => {
+    if (directInstallPending() || verifyingInstalled() || pendingStart() !== undefined || attemptId()) {
+      preloadInstallScreen();
     }
-  };
-
-  /** Offer the authorized screen of the completed app and its management page. */
-  const finish = (capsuleId: string, managementOnly = false) => {
-    const id = attemptId();
-    const current = attempt.response();
-    const done = completed();
-    if (!id || current?.installPlan.id !== id || current.userAction.kind !== "review_run" ||
-        current.userAction.capsuleId !== capsuleId || sourceMismatch() ||
-        (done?.attemptId === id && done.capsuleId === capsuleId)) return;
-    const workspaceId = current.installPlan.workspaceId || undefined;
-    clearCapsuleListCache(workspaceId);
-    attempt.finish();
-    const target = { attemptId: id, capsuleId, workspaceId };
-    if (managementOnly && !handoff()) {
-      setCompleted({ ...target, screen: "empty" });
-      return;
-    }
-    void readCompletionScreen(target, SCREEN_READ_ATTEMPTS);
-  };
-
-  const reloadCompletionScreen = () => {
-    const done = completed();
-    if (done?.screen === "unavailable") void readCompletionScreen(done, 1);
-  };
+  });
 
   createEffect(() => {
     setDocumentTitle(title() || t("installStore.title"));
@@ -953,6 +863,30 @@ export default function AppInstallPage(props: {
   const [retryActivityFrom, setRetryActivityFrom] = createSignal<HTMLButtonElement>();
   const activityUnavailable = () => !attemptId() &&
     (props.installActivity.unavailable(gitUrl()) || (retryActivityFrom() && checkingActivity()));
+  const clearPendingRunnerStart = () => {
+    batch(() => {
+      setPendingStart(undefined);
+      if (!attemptId() && !runner()) setRunnerActive(false);
+    });
+  };
+  // Cancel a queued install start before the lazy runner mounts if a
+  // concurrent submission, activity read failure, or candidate edit
+  // supersedes the snapshot captured on click.
+  createEffect(() => {
+    const pending = pendingStart();
+    if (!pending) return;
+    if (attemptId() || submitted() || activityUnavailable() || pending.options.isCurrent?.() === false) {
+      clearPendingRunnerStart();
+    }
+  });
+  createEffect(on(
+    [ref, () => selectedSourceAuth()?.id, choosingStoreConfiguration, currentWorkspaceId],
+    () => {
+      if (!pendingStart() && !runnerLoadError()) return;
+      clearPendingRunnerStart();
+    },
+    { defer: true },
+  ));
   const retryActivity = (button: HTMLButtonElement) => {
     if (checkingActivity()) return;
     props.installActivity.retry(gitUrl());
@@ -978,28 +912,6 @@ export default function AppInstallPage(props: {
       });
     });
   }));
-  const stage = () => attempt.view().stage;
-  // Preparing the form is independent of creating or reopening an attempt.
-  // A listing visit alone must never download it or start an installation.
-  createEffect(() => {
-    if (stage() === "starting" || verifyingInstalled()) void InstallScreen.preload().catch(() => {});
-  });
-  // A Plan that failed after the sheet stays on the screen with the answers.
-  const onScreen = () =>
-    (INSTALL_SCREEN_STAGES.has(stage()) && stage() !== "starting") ||
-    (stage() === "failed" && attempt.sheet() !== undefined);
-  // Entering the install screen, a problem or the end moves focus to its
-  // heading, so keyboard and screen reader users land where the page
-  // changed. Moving within the screen keeps focus where the person types.
-  const place = () => (sourceMismatch() ? "source-mismatch" : completed() ? "complete" : onScreen() ? "screen" : stage());
-  createEffect(on(place, (current, previous) => {
-    // The sheet focuses its own heading once its delayed module has mounted.
-    if (previous === undefined || current === previous || current === "screen") return;
-    queueMicrotask(() => {
-      if (disposed) return;
-      document.querySelector<HTMLElement>("main [data-stage-heading]")?.focus({ preventScroll: true });
-    });
-  }, { defer: true }));
 
   // Late Store content can otherwise push the active field underneath
   // the mobile tab bar. Never move focus or scroll a different control.
@@ -1018,7 +930,7 @@ export default function AppInstallPage(props: {
 
   const startingDirect = () =>
     stage() === "starting" ||
-    (stage() === "candidate" && (directInstallPending() || verifyingInstalled()));
+    (stage() === "candidate" && (directInstallPending() || verifyingInstalled() || pendingStart() !== undefined));
 
   const preparing = () => (
     <section class="iv-workbench iv-start-progress">
@@ -1027,12 +939,84 @@ export default function AppInstallPage(props: {
         statusText={t(verifyingInstalled() || directInstallPending()
           ? "installStore.progress.checkingApps"
           : attemptId() && !attempt.isFreshSession() ? "installStore.checkingSavedApp" : "installStore.progress.preparingHuman")}
-        accepted={!!attempt.pendingBackgroundId() && !attempt.backgroundReadFailed()}
         testId="install-starting-progress"
         dataProgress="starting"
       />
     </section>
   );
+
+  const runnerErrorFallback = (error: unknown, retry: () => void) => {
+    const unrequested = error instanceof OfflineRouteError;
+    const staleAsset = !unrequested &&
+      (Boolean(failedRouteModule(error)) || isLikelyStaleAssetError(error));
+    if (!unrequested) console.error("[dashboard] Install runner error", error);
+    const offline = createOfflineState();
+    setRunnerLoadError(true);
+    onCleanup(() => {
+      setRunnerLoadError(false);
+      if (!unrequested) cancelDashboardRecovery(error);
+    });
+    if (staleAsset && !offline()) {
+      const frame = requestAnimationFrame(() => reloadForStaleAsset(error));
+      onCleanup(() => cancelAnimationFrame(frame));
+    }
+    createEffect(on(attemptId, (id) => {
+      if (id) retry();
+    }, { defer: true }));
+    return (
+      <section class="iv-workbench" role="alert" data-testid="install-runner-load-error">
+        <p class="iv-error">
+          {unrequested
+            ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeReconnected")
+            : t(offline() ? "errorBoundary.routeOffline"
+              : staleAsset ? "errorBoundary.routeInterrupted" : "errorBoundary.routeBody")}
+        </p>
+        <div class="iv-action-row">
+          <Show when={!staleAsset}>
+            <Button
+              type="button"
+              variant="primary"
+              disabled={unrequested && offline()}
+              onClick={() => {
+                if (unrequested && offline()) return;
+                preloadInstallScreen();
+                retry();
+              }}
+            >
+              {t("errorBoundary.tryAgain")}
+            </Button>
+          </Show>
+          <Show when={!unrequested}>
+            <Button
+              type="button"
+              variant={staleAsset ? "primary" : "secondary"}
+              busy={checkingDashboardAsset(error)}
+              disabled={offline()}
+              onClick={() => {
+                if (!offline()) reloadDashboard(error);
+              }}
+            >
+              {t("errorBoundary.reload")}
+            </Button>
+          </Show>
+          <Show when={!attemptId()}>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                batch(() => {
+                  setPendingStart(undefined);
+                  setRunnerActive(false);
+                });
+              }}
+            >
+              {t("common.cancel")}
+            </Button>
+          </Show>
+        </div>
+      </section>
+    );
+  };
 
   // A source on its own fits beneath the name. Avoid a full-width strip
   // for a single host, especially when its label arrives after the form.
@@ -1142,7 +1126,14 @@ export default function AppInstallPage(props: {
                   : current.label + " (" + (same.findIndex(item => item.attemptId === id) + 1) + ")";
               };
               return (
-                <A class="iv-activity" href={row().href} state={{ activityOrigin: "store" }}>
+                <A
+                  class="iv-activity"
+                  href={row().href}
+                  state={{ activityOrigin: "store" }}
+                  onPointerEnter={preloadInstallScreen}
+                  onFocus={preloadInstallScreen}
+                  onTouchStart={preloadInstallScreen}
+                >
                   <span class="iv-activity-name">
                     <strong>{label()}</strong>
                     <span><bdi>{row().modulePath}</bdi> · <bdi>{versionSummaryLabel(row().source.ref, fromStore(), t)}</bdi></span>
@@ -1157,17 +1148,45 @@ export default function AppInstallPage(props: {
           </section>
         </Show>
 
-        <Show when={sourceMismatch() ? undefined : completed()} fallback={
+        <Show when={showRunner()}>
+          <ErrorBoundary fallback={runnerErrorFallback}>
+            <Suspense fallback={preparing()}>
+              <InstallAttemptRunner
+                principalId={props.principalId}
+                accountId={props.accountId}
+                attemptId={attemptId}
+                fromStore={fromStore}
+                selectedGitUrl={selectedGitUrl}
+                gitUrl={gitUrl}
+                title={title}
+                candidateSourcePath={candidateSourcePath}
+                storeModulePath={() => listed()?.source.path}
+                hasStoreOrPrefill={() => Boolean(store() || prefill())}
+                handoff={handoff}
+                browse={browse}
+                takeInputs={takeInputs}
+                sameSession={sameSession}
+                verifyingInstalled={verifyingInstalled}
+                directInstallPending={directInstallPending}
+                pendingStart={pendingStart}
+                clearPendingStart={(request) => setPendingStart((current) => current === request ? undefined : current)}
+                onReady={setRunner}
+                onEditSourceReady={(openPrivate) => {
+                  setOpenSourceFields(true);
+                  if (openPrivate) {
+                    setOpenPrivateSource(true);
+                    setConnectionsDisclosureOpened(true);
+                  }
+                }}
+                renderProvenance={() => gitUrl() ? sourceProvenance() : undefined}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        </Show>
+
+        <Show when={!runnerLoadError() && !sourceMismatch() && !completed()}>
           <Switch>
-            <Match when={sourceMismatch()}>
-              <section class="iv-workbench" data-testid="install-source-mismatch" role="alert">
-                <h2 data-stage-heading tabindex="-1">{t("installStore.invalidInstallLink")}</h2>
-                <Button href={`${location.pathname}${withInstallAttempt(location.search, undefined)}`} variant="primary">
-                  {t("installStore.continue")}
-                </Button>
-              </section>
-            </Match>
-            <Match when={stage() === "candidate" &&
+            <Match when={stage() === "candidate" && pendingStart() === undefined &&
               (submitted() || activityUnavailable() || (!startingDirect() && checkingActivity()))}>
               <section class="iv-workbench iv-start">
                 <Show when={!submitted() && !activityUnavailable()}>
@@ -1186,7 +1205,15 @@ export default function AppInstallPage(props: {
                         return name + " (" + (same.findIndex(item => item.attemptId === id) + 1) + ")";
                       };
                       return (
-                        <A class="iv-activity" href={location.pathname + withInstallAttempt(location.search, id)} replace state={installHistoryState(location)}>
+                        <A
+                          class="iv-activity"
+                          href={location.pathname + withInstallAttempt(location.search, id)}
+                          replace
+                          state={installHistoryState(location)}
+                          onPointerEnter={preloadInstallScreen}
+                          onFocus={preloadInstallScreen}
+                          onTouchStart={preloadInstallScreen}
+                        >
                           <Show when={submissions().length > 1 || existingApps().length}>
                             <strong>{label()}</strong>
                           </Show>
@@ -1214,7 +1241,8 @@ export default function AppInstallPage(props: {
                 <Show when={installedApps.error || partialInventory()}><RetryInstalledRead /></Show>
               </section>
             </Match>
-            <Match when={startingDirect()}>{preparing()}</Match>
+            <Match when={!showRunner() && startingDirect()}>{preparing()}</Match>
+            <Match when={startingDirect()}>{null}</Match>
             <Match when={isListingCandidate() && !gitUrl() && (listingReadFailed() || listingUnavailable())}>
               {null}
             </Match>
@@ -1283,167 +1311,10 @@ export default function AppInstallPage(props: {
                 </form>
               </section>
             </Match>
-            <Match when={stage() === "loading"}>{preparing()}</Match>
-            <Match when={onScreen()}>
-              <Suspense fallback={preparing()}>
-                <InstallScreen
-                  attempt={attempt}
-                  workspaceId={plan()?.workspaceId || currentWorkspaceId() || undefined}
-                  fromStore={fromStore()}
-                  storeModulePath={(plan()?.source.path ?? candidateSourcePath()) === "." ? listed()?.source.path : undefined}
-                  provenance={gitUrl() ? sourceProvenance() : undefined}
-                  onDone={finish}
-                />
-              </Suspense>
-            </Match>
-            <Match when={true}>
-              <AttemptProblem
-                attempt={attempt}
-                onEditSource={async (problemCode) => {
-                  const openPrivate = !fromStore() && problemCode === "source_sync_failed";
-                  if (!(await attempt.discard()) || disposed) return;
-                  setOpenSourceFields(true);
-                  if (openPrivate) {
-                    setOpenPrivateSource(true);
-                    setConnectionsDisclosureOpened(true);
-                  }
-                }}
-                onReinstall={() => {
-                  const current = plan();
-                  navigate(
-                    `${location.pathname}${current ? leaveSearch(current) : withInstallAttempt(location.search, undefined)}`,
-                    { replace: true, state: installHistoryState(location) },
-                  );
-                }}
-              />
-            </Match>
           </Switch>
-        }>
-          {(done) => (<>
-            <section class="iv-workbench iv-complete-section" data-testid="install-complete">
-              <InstallProgressCard
-                stage="complete"
-                statusText={t("installStore.completeTitle")}
-                hint={done().screen === "empty" || done().screen === "reading"
-                  ? undefined
-                  : done().screen === "unavailable"
-                    ? t("app.incomplete.screens")
-                    : handoff()
-                      ? t("installStore.completeHint")
-                      : t("installStore.completeOpenHint")}
-                headingFocusable
-                testId="install-complete-progress"
-                actions={
-                  <div class="iv-action-row">
-                    <Show
-                      when={handoff()}
-                      fallback={
-                        <Show
-                          when={done().url}
-                          fallback={
-                            <Show when={done().screen === "reading"}>
-                              <span class="iv-complete-reading">
-                                <Spinner size={18} />
-                                <span class="iv-complete-reading-text" aria-hidden="true">
-                                  {t("installStore.progress.finalizingHuman")}
-                                </span>
-                              </span>
-                            </Show>
-                          }
-                        >
-                          {(url) => (
-                            <Button
-                              href={url()}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              variant="primary"
-                              size="lg"
-                              icon={<ExternalLink size={16} />}
-                            >
-                              {t("installStore.open")}
-                            </Button>
-                          )}
-                        </Show>
-                      }
-                    >
-                      <Show when={createAppHandoffConnectHref(handoff(), done().url, { capsuleId: done().capsuleId })} fallback={
-                        <Show when={done().screen === "reading"}>
-                          <span class="iv-complete-reading">
-                            <Spinner size={18} />
-                            <span class="iv-complete-reading-text" aria-hidden="true">
-                              {t("installStore.progress.finalizingHuman")}
-                            </span>
-                          </span>
-                        </Show>
-                      }>
-                        {(href) => (
-                          <Button href={href()} variant="primary" size="lg" data-testid="install-complete-handoff-open">
-                            {t("run.appHandoff.open", { app: appHandoffProductLabel(handoff()!.product) })}
-                          </Button>
-                        )}
-                      </Show>
-                    </Show>
-                    <Show when={done().screen === "unavailable"}>
-                      <Button type="button" variant="secondary" onClick={reloadCompletionScreen}>
-                        {t("app.open.reload")}
-                      </Button>
-                    </Show>
-                    <Button
-                      href={appPageHref(done().capsuleId)}
-                      variant={done().screen === "empty" || done().screen === "unavailable" ? "primary" : done().url ? "ghost" : "secondary"}
-                    >
-                      {t("installStore.manageApp")}
-                    </Button>
-                  </div>
-                }
-              />
-              <Show when={handoff() && done().url ? normalizeTakosumiAppHandoffHostUrl(done().url!) : undefined}>
-                {(hostUrl) => {
-                  const product = () => appHandoffProductLabel(handoff()!.product);
-                  return (
-                    <div class="iv-handoff-fallback" data-testid="install-complete-host-fallback">
-                      <p class="iv-muted">{t("installStore.completeFallbackHint", { product: product() })}</p>
-                      <div class="iv-handoff-fallback-row">
-                        <code class="iv-handoff-host">{hostUrl()}</code>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          data-testid="install-copy-host-url"
-                          icon={copiedHostUrl() ? <Check size={15} /> : <Copy size={15} />}
-                          onClick={() => copyHostUrl(hostUrl())}
-                        >
-                          {copiedHostUrl() ? t("installStore.copiedHostUrl") : t("installStore.copyHostUrl")}
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                }}
-              </Show>
-            </section>
-            <Show when={!handoff() && done().url}>
-              {(url) => {
-                const [showPhone, setShowPhone] = createSignal(false);
-                return (
-                  <details class="iv-app-about" data-testid="installed-phone-options"
-                    onToggle={(event) => setShowPhone(event.currentTarget.open)}>
-                    <summary>
-                      <span>{t("app.phone.title")}</span>
-                      <ChevronDown size={16} aria-hidden="true" />
-                    </summary>
-                    <Show when={showPhone()}>
-                      <Suspense fallback={<Spinner size={18} />}>
-                        <AppPhoneSection url={url()} appName={title()} />
-                      </Suspense>
-                    </Show>
-                  </details>
-                );
-              }}
-            </Show>
-          </>)}
         </Show>
 
-        <Show when={stage() === "candidate" && !startingDirect() && !sourceMismatch() && !completed()}>
+        <Show when={(stage() === "candidate" && !startingDirect() && !sourceMismatch() && !completed()) || (runnerLoadError() && !attemptId())}>
           <Show when={metaStripItems().length > 0}>
             <dl class="iv-meta-strip" data-testid="install-app-meta-strip">
               <For each={metaStripItems()}>
@@ -1571,7 +1442,7 @@ export default function AppInstallPage(props: {
                         >
                           <option value="">{t("installStore.publicSource")}</option>
                           <For each={sourceConnections()}>
-                            {(connection) => <option value={connection.id}>{providerConnectionDisplayName(connection)}</option>}
+                            {(connection) => <option value={connection.id}>{connection.displayName}</option>}
                           </For>
                         </Select>
                       </FormField>
@@ -1583,131 +1454,7 @@ export default function AppInstallPage(props: {
             </div>
           </details>
         </Show>
-
-        <Show when={gitUrl() && (sourceMismatch() || completed() || (stage() !== "candidate" && stage() !== "starting" && !onScreen()))}>
-          <details class="iv-app-about">
-            <summary>
-              <span>{t("installStore.detailsDisclosure")}</span>
-              <ChevronDown size={16} aria-hidden="true" />
-            </summary>
-            {sourceProvenance()}
-          </details>
-        </Show>
       </article>
     </div>
-  );
-}
-
-function isEditablePreInputProblem(code: string | undefined): boolean {
-  return Boolean(
-    code &&
-    (code === "source_sync_failed" ||
-      code === "required_output_not_declared" ||
-      code.startsWith("install_module_") ||
-      code.startsWith("repository_install_module_")),
-  );
-}
-
-/** A stopped attempt: why, and the one way forward. */
-function AttemptProblem(props: {
-  readonly attempt: InstallAttempt;
-  readonly onEditSource: (code: string | undefined) => Promise<void>;
-  readonly onReinstall: () => void;
-}) {
-  const view = () => props.attempt.view();
-  const diagnostic = () => props.attempt.response()?.installPlan.diagnostic;
-  const code = () => view().invalidated ?? view().retryCode ?? diagnostic()?.code;
-  const title = () => {
-    switch (view().stage) {
-      case "retry":
-        return t("installStore.problem.retryTitle");
-      case "invalidated":
-        return t("installStore.problem.expiredTitle");
-      case "discarded":
-        return t("installStore.problem.discardedTitle");
-      case "unavailable":
-        return t("installStore.recoveryUnverified");
-      default:
-        return t("installStore.problem.failedTitle");
-    }
-  };
-  const text = () =>
-    view().stage === "unavailable"
-      ? t("installStore.recoveryUnverifiedHint")
-      : view().stage === "discarded" && !code()
-        ? t("installStore.problem.discarded")
-        : t(attemptProblemKey(code()));
-  return (
-    <section class="iv-workbench" data-testid="install-attempt-problem" data-install-stage={view().stage}>
-      <div class="iv-section-head" role="alert">
-        <h2 data-stage-heading tabindex="-1">{title()}</h2>
-        <p>{props.attempt.error() || text()}</p>
-        <Show when={!props.attempt.error() && attemptProblemKey(code()) === "installStore.problem.generic" && diagnostic()?.message}>
-          {(message) => <p class="iv-muted">{message()}</p>}
-        </Show>
-      </div>
-      <div class="iv-action-row">
-        <Switch>
-          <Match when={view().primary === "retry"}>
-            <Button type="button" variant="primary" disabled={view().primaryBlocked} onClick={() => props.attempt.resume()}>
-              {t("installStore.problem.retry")}
-            </Button>
-          </Match>
-          <Match when={view().primary === "restart"}>
-            <Button
-              type="button"
-              variant="primary"
-              busy={props.attempt.mutating() === "restart"}
-              disabled={view().primaryBlocked}
-              onClick={() => void props.attempt.restart()}
-            >
-              {t("installStore.problem.restart")}
-            </Button>
-          </Match>
-          <Match when={view().primary === "reinstall"}>
-            <Button type="button" variant="primary" onClick={props.onReinstall}>
-              {t("installStore.problem.reinstall")}
-            </Button>
-          </Match>
-          <Match when={view().primary === "reload"}>
-            <Button type="button" variant="primary" busy={props.attempt.loading()} onClick={() => void props.attempt.reload()}>
-              {t("common.retry")}
-            </Button>
-          </Match>
-        </Switch>
-        <Show when={view().stage === "failed" && view().canDiscard && isEditablePreInputProblem(code())}>
-          <Button
-            type="button"
-            variant="secondary"
-            busy={props.attempt.mutating() === "discard"}
-            disabled={props.attempt.mutating() !== undefined}
-            onClick={() => void props.onEditSource(code())}
-          >
-            {t("installStore.problem.editSource")}
-          </Button>
-        </Show>
-        <Show when={view().canDiscard}>
-          <Button
-            type="button"
-            variant="ghost"
-            busy={props.attempt.mutating() === "discard"}
-            onClick={() => void props.attempt.discard()}
-          >
-            {t("installStore.discard")}
-          </Button>
-        </Show>
-        <Show when={view().stage === "unavailable" || view().stage === "discarded"}>
-          <Button variant="ghost" href="/new">{t("installStore.chooseAnother")}</Button>
-        </Show>
-        {/* A failed Plan's reason and logs are on its run's page. */}
-        <Show when={view().stage === "failed" ? props.attempt.response()?.installPlan.planRunId : undefined}>
-          {(runId) => (
-            <Button variant="ghost" href={`/runs/${encodeURIComponent(runId())}`} icon={<ExternalLink size={16} />}>
-              {t("installStore.runDetails")}
-            </Button>
-          )}
-        </Show>
-      </div>
-    </section>
   );
 }

@@ -8,6 +8,7 @@ const read = (relativePath: string) =>
 
 describe("Runs & RunGroup Wave 7A UX & resilience", () => {
   const runView = read("views/runs/RunView.tsx");
+  const runDiagnostics = read("views/runs/RunDiagnosticsSection.tsx");
   const runGroupView = read("views/runs/RunGroupView.tsx");
 
   test("Item 6: RunView keys Inner by params.id, resets all actions, and aborts decision confirm dialogs", () => {
@@ -50,11 +51,11 @@ describe("Runs & RunGroup Wave 7A UX & resilience", () => {
 
   test("Item 7: RunView exposes failed-logs Retry, failed-plan getCapsule timeout recovery, and diagnostic.summary fallback", () => {
     // diagnosticDisplayText rejects whitespace-only strings and DiagnosticRow falls back to summary.
-    expect(runView).toContain("if (!value || value.trim().length === 0) return undefined;");
-    expect(runView).toContain("function diagnosticSummaryText(diagnostic: RunDiagnostic)");
-    const diagnosticRow = runView.slice(
-      runView.indexOf("function DiagnosticRow("),
-      runView.indexOf("function AuditEventRow("),
+    expect(runDiagnostics).toContain("if (!value || value.trim().length === 0) return undefined;");
+    expect(runDiagnostics).toContain("function diagnosticSummaryText(diagnostic: RunDiagnostic)");
+    const diagnosticRow = runDiagnostics.slice(
+      runDiagnostics.indexOf("function DiagnosticRow("),
+      runDiagnostics.indexOf("export default function RunDiagnosticsSection("),
     );
     expect(diagnosticRow).toContain(
       "diagnosticDisplayText(diagnosticSummaryText(props.diagnostic)) ??",

@@ -14,6 +14,7 @@ function readSource(relativePath: string): string {
 
 if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
   const appInstallPage = readSource("views/new/AppInstallPage.tsx");
+  const installAttemptRunner = readSource("views/new/InstallAttemptRunner.tsx");
   const installView = readSource("views/new/InstallView.tsx");
   const installSheet = readSource("views/new/InstallSheet.tsx");
   const installExecution = readSource("views/new/InstallExecution.tsx");
@@ -115,12 +116,13 @@ if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
     });
 
     test("E#6: offers Edit version or connection on editable pre-input failures and preserves GitInstallPage return context", () => {
-      expect(appInstallPage).toContain('code === "source_sync_failed"');
-      expect(appInstallPage).toContain('code === "required_output_not_declared"');
-      expect(appInstallPage).toContain('code.startsWith("install_module_")');
-      expect(appInstallPage).toContain('code.startsWith("repository_install_module_")');
-      expect(appInstallPage).toContain('t("installStore.problem.editSource")');
-      expect(appInstallPage).toContain("if (!(await attempt.discard()) || disposed) return;");
+      expect(installAttemptRunner).toContain('code === "source_sync_failed"');
+      expect(installAttemptRunner).toContain('code === "required_output_not_declared"');
+      expect(installAttemptRunner).toContain('code.startsWith("install_module_")');
+      expect(installAttemptRunner).toContain('code.startsWith("repository_install_module_")');
+      expect(installAttemptRunner).toContain('t("installStore.problem.editSource")');
+      expect(installAttemptRunner).toContain("if (!(await attempt.discard()) || disposed) return;");
+      expect(installAttemptRunner).toContain("props.onEditSourceReady(openPrivate);");
       expect(appInstallPage).toContain("setOpenSourceFields(true)");
       expect(appInstallPage).toContain("setOpenPrivateSource(true)");
       expect(appInstallPage).toMatch(/createEffect\(on\(attemptId,\s*\(\)\s*=>\s*\{\s*setOpenSourceFields\(false\);\s*setOpenPrivateSource\(false\);\s*\},\s*\{\s*defer:\s*true\s*\}\)\);/u);
@@ -150,9 +152,9 @@ if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
       );
       expect(installSheet).toContain("customUrlInput?.focus()");
 
-      const completeBlock = appInstallPage.slice(
-        appInstallPage.indexOf('data-testid="install-complete"'),
-        appInstallPage.indexOf("function AttemptProblem("),
+      const completeBlock = installAttemptRunner.slice(
+        installAttemptRunner.indexOf('data-testid="install-complete"'),
+        installAttemptRunner.indexOf("function AttemptProblem("),
       );
       expect(completeBlock).toContain('class="iv-complete-reading"');
       expect(completeBlock).toContain("<Spinner size={18} />");

@@ -386,4 +386,26 @@ describe("friendlyError for cross-browser network errors and ControlReadTranspor
       message: "Subdomain is already taken.",
     });
   });
+
+  test("dynamic chunk import errors and OfflineRouteError never leak asset URLs", () => {
+    const offlineError = Object.assign(new Error(), { name: "OfflineRouteError" });
+    expect(friendlyError(offlineError, jaT)).toEqual({
+      message: ja["errorBoundary.routeOffline"],
+    });
+    expect(friendlyError(offlineError, enT)).toEqual({
+      message: en["errorBoundary.routeOffline"],
+    });
+
+    const staleChunk = new TypeError(
+      "Failed to fetch dynamically imported module: https://app.example.test/assets/app-secondary-actions-BF5bUOVG.js",
+    );
+    expect(friendlyError(staleChunk, jaT)).toEqual({
+      message: ja["errorBoundary.routeInterrupted"],
+    });
+    expect(friendlyError(staleChunk, enT)).toEqual({
+      message: en["errorBoundary.routeInterrupted"],
+    });
+    expect(friendlyError(staleChunk, enT).message).not.toContain("/assets/");
+    expect(friendlyError(staleChunk, enT).detail).toBeUndefined();
+  });
 });

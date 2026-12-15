@@ -7,11 +7,11 @@
 import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js";
 import { Badge, Button, Skeleton } from "../../components/ui/index.ts";
 import type {
-  CapsuleCurrentResourceInventory,
   CapsuleUsageSummary,
   ProviderBinding,
   ProviderConnection,
-} from "../../lib/control-api.ts";
+} from "../../lib/control-api-core.ts";
+import type { CapsuleCurrentResourceInventory } from "../../lib/control-api-apps.ts";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { formatUsdMicros } from "../../lib/billing-format.ts";
 import {
@@ -23,6 +23,8 @@ import type { AppHostedResource } from "../../lib/app-hosted-resources.ts";
 import { providerConnectionDisplayName } from "../../lib/provider-connections.ts";
 import { t } from "../../i18n/index.ts";
 import { AppSection } from "./app-ui.tsx";
+
+export { listAppHostedResources } from "../../lib/app-hosted-resources.ts";
 
 const ONE_CENT_MICROS = 10_000;
 

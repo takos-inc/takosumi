@@ -13,8 +13,9 @@ const read = (path: string): string =>
   readFileSync(resolve(root, path), "utf8");
 const storeView = read("dashboard/src/views/new/InstallView.tsx");
 const appView = read("dashboard/src/views/new/AppInstallPage.tsx");
+const runnerView = read("dashboard/src/views/new/InstallAttemptRunner.tsx");
 const route = read("dashboard/src/views/new/install-route.ts");
-const view = [storeView, route, appView].join("\n");
+const view = [storeView, route, appView, runnerView].join("\n");
 const sheet = read("dashboard/src/views/new/InstallSheet.tsx");
 const controller = read("dashboard/src/views/new/use-install-attempt.ts");
 const state = read("dashboard/src/views/new/install-attempt.ts");
@@ -69,8 +70,10 @@ describe("attempt-driven install page", () => {
     expect(submitInstall).toContain("void replan();");
     expect(submitInstall.indexOf("if (outdated())")).toBeLessThan(submitInstall.indexOf('current?.userAction.kind === "provide_inputs"'));
     expect(controller.match(/void replan\(\)/gu)).toHaveLength(4);
-    expect(view).toContain("void attempt.start(");
-    expect(view.match(/attempt\.start\(/gu)).toHaveLength(1);
+    expect(appView).toContain("void attempt.start(");
+    expect(appView.match(/attempt\.start\(/gu)).toHaveLength(1);
+    expect(runnerView).toContain("void attempt.start(");
+    expect(runnerView.match(/attempt\.start\(/gu)).toHaveLength(1);
     // Starting an install never creates a Workspace as a side effect.
     expect(controller).not.toContain("createWorkspace");
     expect(controller).not.toContain("ensureWorkspace");
@@ -80,7 +83,8 @@ describe("attempt-driven install page", () => {
     const store = between(storeView, "function StorePage(", "function GitInstallPage(");
     expect(storeView).toContain('import("./AppInstallPage.tsx")');
     expect(storeView).not.toContain("useInstallAttempt(");
-    expect(appView).toContain("useInstallAttempt(");
+    expect(appView).not.toContain("useInstallAttempt(");
+    expect(runnerView).toContain("useInstallAttempt(");
     expect(store).toContain("clearLegacyStoreInstallReceipts()");
     expect(store).toContain("onConfigure={installFromStore}");
     expect(store).toContain("onSelectListing={choose}");
@@ -387,7 +391,7 @@ describe("attempt-driven install page", () => {
 
   test("preserves Back to Store history state on reinstall, shares versionSummaryLabel, and parses pasted /install URLs", () => {
     // Task 4: onReinstall keeps installHistoryState so Back to Store stays intact.
-    const reinstall = between(appView, "onReinstall={() => {", "}}");
+    const reinstall = between(runnerView, "onReinstall={() => {", "}}");
     expect(reinstall).toContain("state: installHistoryState(location)");
 
     // Task 5: Store HEAD ("Development preview") and untrimmed whitespace share versionSummaryLabel.

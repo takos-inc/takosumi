@@ -1,7 +1,9 @@
 import { createSignal, onCleanup } from "solid-js";
 
 /** An unvisited screen could not start loading. The current document is usable. */
-export class OfflineRouteError extends Error {}
+export class OfflineRouteError extends Error {
+  override readonly name = "OfflineRouteError";
+}
 
 export function createOfflineState() {
   const [offline, setOffline] = createSignal(navigator.onLine === false);

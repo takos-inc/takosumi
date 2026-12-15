@@ -2,12 +2,13 @@ import { createEffect, createMemo, createResource, createSignal, For, onCleanup,
 import { useNavigate } from "@solidjs/router";
 import { Button, Checkbox, FormField, Input, Select, Spinner, Toast } from "../../components/ui/index.ts";
 import { isSettled, settledValue } from "../../lib/app-page.ts";
+import { resetAppOwnershipCache, type AppRole } from "../../lib/control-api-core.ts";
 import {
   acceptAppOwnershipTransfer, cancelAppOwnershipTransfer,
   getAppMembers, inviteAppMember, removeAppMember, transferAppOwnership,
-  listAppOwnershipTransfers, listIncomingOwnershipTransfers, resetAppOwnershipCache,
-  type AppMembers, type AppOwnershipTransfer, type AppRole,
-} from "../../lib/control-api.ts";
+  listAppOwnershipTransfers, listIncomingOwnershipTransfers,
+  type AppMembers, type AppOwnershipTransfer,
+} from "../../lib/control-api-apps.ts";
 import { clearDashboardBootstrapCache } from "../../lib/dashboard-bootstrap.ts";
 import { refreshNotificationFeed } from "../../lib/notifications.ts";
 import { friendlyError } from "../../lib/error-copy.ts";

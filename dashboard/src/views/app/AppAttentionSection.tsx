@@ -18,7 +18,7 @@ import type {
   CapsuleAppProblem,
   CapsuleAppView,
   RunType,
-} from "../../lib/control-api.ts";
+} from "../../lib/control-api-core.ts";
 import {
   appVersionChangeBusy,
   appViewIncomplete,

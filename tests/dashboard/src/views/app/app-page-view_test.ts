@@ -8,7 +8,7 @@
  * behavior does not need stays out of the UI.
  */
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { appViewIncomplete } from "../../../../../dashboard/src/lib/app-page.ts";
 import { isAppRemovalRun } from "../../../../../dashboard/src/lib/app-access.ts";
@@ -30,8 +30,27 @@ const appPageStyles = read("views/app/app-page.css");
 const uninstallFlow = read("views/app/AppUninstallFlow.tsx");
 const route = read("views/app/AppPage.tsx");
 const reads = read("views/app/app-management-reads.ts");
+const reviewPanel = read("views/app/AppReviewPanel.tsx");
+const danger = read("views/app/AppDangerSection.tsx");
+const uninstallActions = read("views/app/app-uninstall-actions.ts");
+const secondaryActions = read("views/app/app-secondary-actions.ts");
 const execution = read("views/new/InstallExecution.tsx");
-const allAppSources = [page, attention, version, settings, linked, created, history, ui, route, reads].join("\n");
+const allAppSources = [
+  page,
+  attention,
+  version,
+  settings,
+  linked,
+  created,
+  history,
+  ui,
+  route,
+  reads,
+  reviewPanel,
+  danger,
+  uninstallActions,
+  secondaryActions,
+].join("\n");
 
 describe("installed app page", () => {
   test("the canonical route renders the one app page", () => {
@@ -164,18 +183,21 @@ describe("installed app page", () => {
   test("every change is reviewed in place and applies only from the explicit click", () => {
     // Update, version, rollback, settings, retry, continue and uninstall-now
     // all open the shared review; nothing navigates to the run page to apply.
-    expect(page).toContain("<InstallExecution");
-    expect(page).toContain("purpose={active().purpose}");
-    const heldRemovalDetails = page.match(/  const heldRemovalDetails = [\s\S]*?\n  \};/u)?.[0];
+    expect(reviewPanel).toContain("<InstallExecution");
+    expect(reviewPanel).toContain("purpose={active().purpose}");
+    const heldRemovalDetails = reviewPanel.match(/  const heldRemovalDetails = [\s\S]*?\n  \};/u)?.[0];
     expect(heldRemovalDetails).toContain("isUninstallReviewHeld(");
-    expect(heldRemovalDetails).toContain('if (canOpen()) navigate(`/runs/${encodeURIComponent(held.planRunId)}`)');
-    const checkReservedReview = page.match(/  const checkReservedRemovalReview = [\s\S]*?\n  \};/u)?.[0];
+    expect(heldRemovalDetails).toContain('if (canOpen()) ctrl.navigate(`/runs/${encodeURIComponent(held.planRunId)}`)');
+    const checkReservedReview = uninstallActions.match(/export async function executeCheckReservedRemovalReview\([\s\S]*?\): Promise<void> \{[\s\S]*?\n\}/u)?.[0];
     expect(checkReservedReview).toContain('getRun(receipt.planRunId, { cache: "no-store", isCurrent })');
-    expect(checkReservedReview).toContain('navigate(`/runs/${encodeURIComponent(run.id)}`)');
-    expect(page.replace(heldRemovalDetails!, "").replace(checkReservedReview!, "")).not.toMatch(/navigate\(`\/runs\//u);
+    expect(checkReservedReview).toContain('input.navigate(`/runs/${encodeURIComponent(run.id)}`)');
+    const reviewAndManageSources = [page, reviewPanel, danger, uninstallActions, secondaryActions].join("\n");
+    expect(
+      reviewAndManageSources.replace(heldRemovalDetails!, "").replace(checkReservedReview!, ""),
+    ).not.toMatch(/navigate\(`\/runs\//u);
     expect(allAppSources).not.toContain("auto=update");
     expect(allAppSources).not.toContain("autoApply");
-    const uninstallReceipt = page.match(/  let immediateUninstallAttempt: [\s\S]*?\n  \};/u)?.[0];
+    const uninstallReceipt = uninstallActions.match(/function resolveImmediateUninstallKey[\s\S]*?\n\}/u)?.[0];
     expect(uninstallReceipt).toContain("readonly scope: string; readonly key: string");
     expect(uninstallReceipt).toContain("sessionStorage.setItem(storageKey, JSON.stringify(immediateUninstallAttempt))");
     expect(allAppSources.replace(uninstallReceipt!, "")).not.toContain("sessionStorage");
@@ -295,29 +317,34 @@ describe("installed app page", () => {
   });
 
   test("uninstall offers 1-confirm seamless immediate removal and a quiet collapsed scheduled option", () => {
-    expect(page).toContain("await deleteCapsule(inst.id, { isCurrent: () => ownsUninstall(operation) });");
-    expect(page).toContain("await cancelCapsuleUninstall(inst.id, uninstallId, scope);");
-    expect(page).not.toContain("dependencyWarning");
-    expect(page).not.toContain("dependencyCheck");
-    expect(page).not.toContain("usedByApps");
-    expect(page).toContain("appUninstallImpactMessage(");
-    expect(page).toContain('t("app.uninstall.scheduleAfter", { days })');
-    expect(page).toContain('"app.uninstall.confirmWithoutGrace" : "app.uninstall.confirmGrace"');
+    expect(uninstallActions).toContain("await deleteCapsule(inst.id, { isCurrent: () => ctx.ownsUninstall(operation) });");
+    expect(uninstallActions).toContain("await cancelCapsuleUninstall(inst.id, uninstallId, scope);");
+    for (const src of [page, danger, uninstallActions, reviewPanel]) {
+      expect(src).not.toContain("dependencyWarning");
+      expect(src).not.toContain("dependencyCheck");
+      expect(src).not.toContain("usedByApps");
+    }
+    expect(danger).toContain("appUninstallImpactMessage(");
+    expect(danger).toContain('t("app.uninstall.scheduleAfter", { days })');
+    expect(uninstallActions).toContain('"app.uninstall.confirmWithoutGrace" : "app.uninstall.confirmGrace"');
     // Both immediate uninstall and scheduled removal confirm as dangerous actions.
-    expect(page.match(/await confirm\(/gu)).toHaveLength(2);
-    expect(page).toContain("danger: true,");
-    expect(page).toContain('class="ap-uninstall-schedule-disclosure"');
+    expect(uninstallActions.match(/await ctx\.confirm\(/gu)).toHaveLength(2);
+    expect(uninstallActions).toContain("danger: true,");
+    expect(danger).toContain('class="ap-uninstall-schedule-disclosure"');
     expect(page).toContain("takosumiHomeToast");
-    expect(page).toContain("<AppUninstallFlow");
-    const now = page.slice(page.indexOf("const confirmAndUninstall = async () =>"), page.indexOf("const matchesUninstallReplacementRows"));
+    expect(reviewPanel).toContain("<AppUninstallFlow");
+    const now = uninstallActions.slice(
+      uninstallActions.indexOf("export async function executeConfirmAndUninstall("),
+      uninstallActions.indexOf("export async function executeCheckReservedRemovalReview("),
+    );
     expect(now).toContain('"uninstall",');
     expect(now).toMatch(/deleteCapsule\(currentInst\.id, \{\s*immediate: true,\s*idempotencyKey: immediateUninstallKey/u);
     expect(now).toContain("isCurrent,");
     expect(now).toContain("restartable: false");
     // Re-reads fresh state after confirm() and routes non-owner ?action=uninstall cleanly to Overview.
-    expect(now).toContain("const currentInst = capsule();");
-    expect(now).toContain("const currentView = app();");
-    expect(now).toContain('navigate(appPageHref(capsuleId(), isOwner() ? "danger" : undefined)');
+    expect(now).toContain("const currentInst = ctx.capsule();");
+    expect(now).toContain("const currentView = ctx.app();");
+    expect(page).toContain('navigate(appPageHref(capsuleId(), isOwner() ? "danger" : undefined)');
     // Seamless 2-step uninstall flow fails closed when policy is not passing and handles indeterminate apply safely.
     expect(uninstallFlow).toContain('latest.status === "waiting_approval" && latest.policyStatus === "pass"');
     expect(uninstallFlow).toContain("isUninstallPolicyBlocked(runLatest())");
@@ -528,5 +555,67 @@ describe("installed app page", () => {
     expect(hasAttentionContent({ app: healthy, reviewRunId: "run_active" })).toBe(true);
     expect(hasAttentionContent({ app: healthy, error: "something failed" })).toBe(true);
     expect(hasAttentionContent({ app: healthy, notice: "saved" })).toBe(true);
+  });
+
+  test("Wave 8C: AppManagePage lazy-splits review & danger controllers under ErrorBoundary, preloads on online intent, and drops control-api barrel & install drag", () => {
+    const appDir = resolve(root, "views/app");
+    const appFiles = readdirSync(appDir).filter((file) => /\.(ts|tsx)$/u.test(file));
+    for (const file of appFiles) {
+      const src = read(`views/app/${file}`);
+      expect({ file, hasBarrel: src.includes('from "../../lib/control-api.ts"') }).toEqual({
+        file,
+        hasBarrel: false,
+      });
+    }
+    expect(page).not.toContain('from "../../lib/control-api-install.ts"');
+    expect(page).not.toContain('from "../../lib/control-api-connections.ts"');
+    expect(page).not.toContain('from "../../lib/app-hosted-resources.ts"');
+    expect(page).not.toContain('from "solid-js/store"');
+    expect(page).not.toContain('from "../../lib/git-revision-plan.ts"');
+    expect(page).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/run-retry\.ts"/mu);
+    expect(page).toContain('const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"));');
+    expect(page).toContain('const loadSecondaryActions = routeModule(() => import("./app-secondary-actions.ts"));');
+    expect(page).toContain('const loadConnectionsApi = routeModule(() => import("../../lib/control-api-connections.ts"));');
+    expect(page).toContain('const loadCreatedSection = routeModule(() => import("./AppCreatedSection.tsx"));');
+    expect(page).toContain('const AppReviewPanel = lazy(routeModule(() => import("./AppReviewPanel.tsx")));');
+    expect(page).toContain("const AppDangerSection = lazy(loadDangerBundle);");
+    expect(page).toContain("function preloadOnline(");
+    expect(page).toContain("const preloadUninstallIntent = () =>");
+    expect(page).toContain("const preloadVersionReviewIntent = () =>");
+    expect(page).toContain("const preloadReviewPanel = () =>");
+    expect(page.match(/<ErrorBoundary\b/gu)?.length).toBeGreaterThanOrEqual(3);
+    expect(reviewPanel.match(/<ErrorBoundary\b/gu)?.length).toBeGreaterThanOrEqual(3);
+    expect(danger.match(/<ErrorBoundary\b/gu)?.length).toBeGreaterThanOrEqual(1);
+    // Shared offline/stale-asset recovery + review close unlock + synchronous #app-review + pane isolation.
+    const lazyError = read("components/LazySectionError.tsx");
+    expect(lazyError).toContain("createOfflineState()");
+    expect(lazyError).toContain("error instanceof OfflineRouteError");
+    expect(lazyError).toContain("failedRouteModule(props.error)");
+    expect(lazyError).toContain("isLikelyStaleAssetError(props.error)");
+    expect(lazyError).toContain("reloadDashboard(props.error)");
+    expect(lazyError).toContain("checkingDashboardAsset(props.error)");
+    expect(lazyError).toContain("cancelDashboardRecovery(props.error)");
+    expect(lazyError).toContain("<Show when={!staleAsset}>");
+    expect(lazyError).toContain("console.error(");
+    expect(lazyError).toContain('t("app.settings.leaveConfirm.title")');
+    expect(page).toContain("<LazySectionError");
+    expect(reviewPanel).toContain("<LazySectionError");
+    expect(danger).toContain("<LazySectionError");
+    expect(page).toContain('id="app-review"');
+    expect(reviewPanel).not.toContain('id="app-review"');
+    expect(page).toContain('<div hidden={!sectionVisible("attention")}>');
+    expect(page).toContain('(waitingForCode() !== "danger" || canShowUninstallAction())');
+    expect(page).toContain("if (ids.size > 0) return JSON.stringify([source, [...ids].sort()]);");
+    expect(page).toContain('document.createElement("canvas")');
+    expect(secondaryActions).not.toContain("executeAddReadableShortcutIcon");
+    expect(secondaryActions).not.toContain("buildSnapshotIds");
+    // wave-a.css stays exclusively inside AppUninstallConnectionRecovery.tsx.
+    for (const file of appFiles) {
+      const src = read(`views/app/${file}`);
+      expect({ file, importsWaveA: src.includes("wave-a.css") }).toEqual({
+        file,
+        importsWaveA: file === "AppUninstallConnectionRecovery.tsx",
+      });
+    }
   });
 });

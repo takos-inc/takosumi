@@ -1,4 +1,4 @@
-import type { CapsuleAppProblem, CapsuleAppView } from "../../lib/control-api.ts";
+import type { CapsuleAppProblem, CapsuleAppView } from "../../lib/control-api-core.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
 import {
   appUninstallConnectionNotice,

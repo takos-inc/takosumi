@@ -4,7 +4,7 @@ import Page from "../account/components/auth/Page.tsx";
 import { Button, Spinner } from "../../components/ui/index.ts";
 import { t } from "../../i18n/index.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
-import { getCapsuleApp } from "../../lib/control-api.ts";
+import { getCapsuleApp } from "../../lib/control-api-apps.ts";
 import { matchesAppPagePath } from "../../lib/app-links.ts";
 import { exactAppScreenUrl, parseAppLaunchRequest, type AppLaunchRequest } from "../../lib/app-launch.ts";
 

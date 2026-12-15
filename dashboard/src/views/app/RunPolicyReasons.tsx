@@ -5,7 +5,8 @@
  * until its policy decision exists.
  */
 import { createEffect, createResource, createSignal, type JSX, onCleanup, Show } from "solid-js";
-import { ControlApiError, getRun } from "../../lib/control-api.ts";
+import { ControlApiError } from "../../lib/control-api-core.ts";
+import { getRun } from "../../lib/control-api-runs.ts";
 import { createLastGoodValue } from "../../lib/resource-read.ts";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
 import { t } from "../../i18n/index.ts";

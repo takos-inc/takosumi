@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { ja } from "../../../../../dashboard/src/i18n/ja.ts";
 import { runFailureShowsHealthyStillRunning } from "../../../../../dashboard/src/lib/run-errors.ts";
 import { parseHttpsVerificationUrl } from "../../../../../dashboard/src/lib/connection-oauth-popup.ts";
 import {
@@ -158,12 +159,13 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
   });
 
   test("Japanese dictionary always uses バージョン and never ヴァージョン", () => {
-    const ja = read("i18n/ja.ts");
-    expect(ja).not.toContain("ヴァージョン");
-    expect(ja).toContain("アプリは稼働中です（このまま開けます）");
-    expect(ja).toContain("この確認を取り下げる");
-    expect(ja).toContain("下書きを破棄");
-    expect(ja).toContain("再接続");
+    const allJa = Object.values(ja).join("\n");
+    expect(allJa).not.toContain("ヴァージョン");
+    expect(allJa).toContain("バージョン");
+    expect(allJa).toContain("アプリは稼働中です（このまま開けます）");
+    expect(allJa).toContain("この確認を取り下げる");
+    expect(allJa).toContain("下書きを破棄");
+    expect(allJa).toContain("再接続");
   });
 
   test("consolidateAttentionProblems never stacks connection_unavailable with generic capsule_error or duplicates connections", () => {

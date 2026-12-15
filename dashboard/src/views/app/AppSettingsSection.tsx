@@ -46,15 +46,17 @@ import {
   Textarea,
 } from "../../components/ui/index.ts";
 import DeferredSettings from "../../components/DeferredSettings.tsx";
+import type {
+  InstallConfig,
+  ProviderBinding,
+  ProviderBindings,
+  ProviderConnection,
+} from "../../lib/control-api-core.ts";
 import {
   createCapsuleConfigurationPlan,
   type AppConnectionChoice,
-  type InstallConfig,
-  type ProviderBinding,
-  type ProviderBindings,
-  type ProviderConnection,
-  testConnection,
-} from "../../lib/control-api.ts";
+} from "../../lib/control-api-apps.ts";
+import { testConnection } from "../../lib/control-api-connections.ts";
 import {
   buildConfigVariablePatch,
   type ConfigVariableRow,

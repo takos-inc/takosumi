@@ -8,6 +8,17 @@ import { dashboardProductName } from "../lib/runtime-capabilities.ts";
 export type Locale = "ja" | "en";
 export type MessageKey = keyof typeof JaDictionary;
 export type Dictionary = Readonly<Record<MessageKey, string>>;
+export type PartialDictionary = Partial<Record<MessageKey, string>>;
+export type PageMessageScope =
+  | "public"
+  | "home"
+  | "account"
+  | "notifications"
+  | "connections"
+  | "app"
+  | "runs"
+  | "install"
+  | "full";
 
 const STORAGE_KEY = "tg_lang";
 
@@ -39,7 +50,7 @@ if (typeof document !== "undefined") document.documentElement.lang = locale();
 /** Install a loaded dictionary and optionally save the visitor's preference. */
 export function applyLocale(
   next: Locale,
-  dictionary: Dictionary | LauncherDictionary,
+  dictionary: Dictionary | LauncherDictionary | PartialDictionary,
   persist: boolean,
 ): void {
   batch(() => {

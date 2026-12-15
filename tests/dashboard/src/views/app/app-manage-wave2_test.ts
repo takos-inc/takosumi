@@ -755,9 +755,12 @@ describe("Wave 2: AppSharingSection loading/error/Retry, unapplied apps, and EN 
 describe("Wave 2: Deduplicated RunPolicyReasons & resilient polling (P2)", () => {
   test("AppManagePage passes showPolicyReasons to InstallExecution instead of mounting duplicate RunPolicyReasons", () => {
     const page = read("views/app/AppManagePage.tsx");
+    const reviewPanel = read("views/app/AppReviewPanel.tsx");
     expect(page).not.toContain('import RunPolicyReasons from "./RunPolicyReasons.tsx"');
     expect(page).not.toContain("<RunPolicyReasons");
-    expect(page).toContain("showPolicyReasons={!policyReasonsOnCard(active().planRunId)}");
+    expect(reviewPanel).not.toContain('import RunPolicyReasons from "./RunPolicyReasons.tsx"');
+    expect(reviewPanel).not.toContain("<RunPolicyReasons");
+    expect(reviewPanel).toContain("showPolicyReasons={!ctrl.policyReasonsOnCard(active().planRunId)}");
   });
 
   test("RunPolicyReasons source wires AbortController, run.loading tracking, and visibilitychange pause/resume", () => {

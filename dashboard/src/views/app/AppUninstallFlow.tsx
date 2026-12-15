@@ -23,15 +23,17 @@ import {
 } from "solid-js";
 import { AlertCircle, ExternalLink, ShieldAlert } from "lucide-solid";
 import {
-  approveRun,
   ControlApiError,
   ControlApiIndeterminateError,
+  type Run,
+} from "../../lib/control-api-core.ts";
+import {
+  approveRun,
   createApplyRun,
   getRun,
   getRunLogs,
   openRunStream,
-  type Run,
-} from "../../lib/control-api.ts";
+} from "../../lib/control-api-runs.ts";
 import { Button, Spinner } from "../../components/ui/index.ts";
 import { createLastGoodValue } from "../../lib/resource-read.ts";
 import { fetchFailedMessage, friendlyError } from "../../lib/error-copy.ts";

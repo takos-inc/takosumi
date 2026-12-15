@@ -37,7 +37,9 @@ import {
 import { locale, t, type MessageKey } from "../../i18n/index.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { appStateSentence } from "../../lib/app-page.ts";
-import { getCapsuleApp, getRun, testConnection } from "../../lib/control-api.ts";
+import { getCapsuleApp } from "../../lib/control-api-apps.ts";
+import { testConnection } from "../../lib/control-api-connections.ts";
+import { getRun } from "../../lib/control-api-runs.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { interfaceLabel } from "../../lib/interface-labels.ts";

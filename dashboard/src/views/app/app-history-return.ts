@@ -1,5 +1,5 @@
 import type { AppOlderHistory } from "../../lib/app-page.ts";
-import type { CapsuleRunPage } from "../../lib/control-api.ts";
+import type { CapsuleRunPage } from "../../lib/control-api-runs.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 

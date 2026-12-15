@@ -56,7 +56,7 @@ import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { createInstallActivityFeed, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { activityReturn, installAttemptId, legacyCapsuleLocator, withoutInstallContext, hasGitInstallEntry } from "./install-attempt-url.ts";
-import { clearLegacyStoreInstallReceipts } from "./install-start-receipt.ts";
+import { clearLegacyStoreInstallReceipts } from "./install-legacy-receipts.ts";
 import {
   gitDraftOrigin,
   gitDraftScope,
@@ -70,6 +70,7 @@ import {
   useInstalledAppTargets,
   useInstallHistoryDraft,
 } from "./install-route.ts";
+import { InstallAttemptRunner } from "./install-runner.ts";
 import { InstallScreen } from "./install-screen.ts";
 import InstallProgressCard, { HomeLinkInInstallHeader } from "./InstallProgressCard.tsx";
 import "./install-view.css";
@@ -242,6 +243,7 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
             const installing = selection.entryDirectInstall?.route === location.pathname + location.search;
             if ((installing || installAttemptId(location.search)) &&
               (typeof navigator === "undefined" || navigator.onLine !== false)) {
+              void InstallAttemptRunner.preload().catch(() => {});
               void InstallScreen.preload().catch(() => {});
             }
             const detail = () => (

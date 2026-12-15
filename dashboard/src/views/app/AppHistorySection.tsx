@@ -5,11 +5,13 @@
  * page ("Show more"). Each event opens the run detail page for the deep dive
  * (failure reason, logs); a policy event names its reasons in place.
  */
-import { createMemo, For, type JSX, Show } from "solid-js";
+import { createEffect, createMemo, For, type JSX, Show, untrack } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { ChevronRight } from "lucide-solid";
 import { Badge, Button, Skeleton } from "../../components/ui/index.ts";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
-import type { AppHistoryEvent, AppHistoryKind } from "../../lib/app-page.ts";
+import type { PublicStateVersion, Run, SourceSnapshot } from "../../lib/control-api-core.ts";
+import { appRunHistory, type AppHistoryEvent, type AppHistoryKind } from "../../lib/app-page.ts";
 import { intlLocale, type MessageKey, t } from "../../i18n/index.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
 
@@ -36,7 +38,14 @@ function failed(kind: AppHistoryKind): boolean {
 }
 
 export default function AppHistorySection(props: {
-  readonly events: readonly AppHistoryEvent[];
+  readonly runs: readonly Run[];
+  readonly stateVersions: readonly PublicStateVersion[];
+  readonly snapshots: readonly SourceSnapshot[];
+  readonly currentVersion?: {
+    readonly stateVersionId?: string;
+    readonly ref: string;
+    readonly commit: string;
+  };
   readonly loading: boolean;
   /** The first page could not be read. */
   readonly failed: boolean;
@@ -50,6 +59,20 @@ export default function AppHistorySection(props: {
   readonly onMore: () => void;
   readonly onOpenRun: (runId: string, event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
 }): JSX.Element {
+  const history = createMemo(() =>
+    appRunHistory({
+      runs: props.runs,
+      stateVersions: props.stateVersions,
+      snapshots: props.snapshots,
+      ...(props.currentVersion ? { current: props.currentVersion } : {}),
+    }),
+  );
+  // Supporting version reads can rename a row after it was focused. Keep
+  // its DOM node for the same Run while updating the text and status.
+  const [historyRows, setHistoryRows] = createStore<{ events: readonly AppHistoryEvent[] }>({
+    events: untrack(history),
+  });
+  createEffect(() => setHistoryRows("events", reconcile(history(), { key: "key" })));
   // Several operations often share a relative date, even the same minute.
   // Use one formatter per list; touch users shouldn't have to hover for a time.
   const clock = createMemo(() => new Intl.DateTimeFormat(intlLocale(), { timeStyle: "medium" }));
@@ -66,7 +89,7 @@ export default function AppHistorySection(props: {
         </Show>
         <Show when={!props.failed}>
           <Show
-            when={props.events.length > 0}
+            when={historyRows.events.length > 0}
             fallback={
               // Older pages may still hold events: "nothing yet" only when
               // the server has nothing more to read.
@@ -74,7 +97,7 @@ export default function AppHistorySection(props: {
             }
           >
             <ol class="ap-history" data-testid="app-history-list">
-              <For each={props.events}>
+              <For each={historyRows.events}>
                 {(event) => {
                   const timestamp = Date.parse(event.at);
                   return (
