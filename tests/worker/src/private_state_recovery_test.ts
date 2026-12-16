@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../core/adapters/storage/artifact-references.ts";
 import { stableStringify } from "../../../core/adapters/source/digest.ts";
-import { createLocalOperatorRecoveryFixture } from "../../helpers/deploy-control/local_operator_recovery_fixture.ts";
+import { createLocalOperatorRecoveryFixture, recoveryApprovalWindow, seedOperatorRecovery } from "../../helpers/deploy-control/local_operator_recovery_fixture.ts";
 import { SqliteFakeD1 } from "../../helpers/deploy-control/sqlite_fake_d1.ts";
 import type { ArtifactStorageUsagePort } from "../../../worker/src/artifact-storage-usage.ts";
 import type { R2Bucket, R2Object, R2ObjectBody, R2PutOptions, D1Database } from "../../../worker/src/bindings.ts";
@@ -45,8 +45,9 @@ class Bucket implements R2Bucket {
   async delete(key: string) { this.deletes++; this.objects.delete(key); }
 }
 
-async function fixture() {
-  const f = await createLocalOperatorRecoveryFixture();
+async function fixture(local?: Awaited<ReturnType<typeof createLocalOperatorRecoveryFixture>>) {
+  const f = local ?? await seedOperatorRecovery();
+  const window = local?.profile ?? recoveryApprovalWindow();
   const bucket = new Bucket();
   const crypto = StateArtifactCrypto.fromEnv({ TAKOSUMI_SECRET_STORE_PASSPHRASE: KEY });
   const artifacts = new R2RecoveryStateArtifactStore({ bucket, crypto,
@@ -56,7 +57,7 @@ async function fixture() {
     approvedOperatorId: "test-qualified-operator", selectedTargetId: "test-selected-target",
     workspaceId: f.seeded.workspace.id, capsuleId: f.seeded.capsule.id, environment: f.seeded.capsule.environment,
     failedApplyRunId: f.failed.id, recoveryRunId: "worker_private_recovery",
-    sourceSnapshotId: f.seeded.snapshot.id, commandTimestamp: f.profile.commandTimestamp, expiresAt: f.profile.expiresAt,
+    sourceSnapshotId: f.seeded.snapshot.id, commandTimestamp: window.commandTimestamp, expiresAt: window.expiresAt,
     plaintextSha256: await digestBytes(STATE) as Digest, custodyEvidenceDigest: ("sha256:" + "c".repeat(64)) as Digest,
   };
   const approvals = new Map<string, unknown>([["stage-proof", stage]]);
@@ -80,8 +81,7 @@ async function fixture() {
     get reads() { return reads; }, get opens() { return opens; }, setNow(value: number) { now = value; } };
 }
 async function use(run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
-  const f = await fixture();
-  try { await run(f); } finally { await rm(f.root, { recursive: true, force: true }); }
+  await run(await fixture());
 }
 
 test("private operator stages immutable bytes and requires a separate qualified commit with exact replay", async () => {
@@ -114,8 +114,11 @@ test("private operator stages immutable bytes and requires a separate qualified 
 });
 
 test("private operator refuses absent or malformed qualified evidence before opening ledger or crypto", async () => {
-  await use(async f => {
-    const mutations = [undefined, f.profile, true, { ...f.stage, format: "other" },
+  // This case specifically needs an authentic, incompatible local profile.
+  const local = await createLocalOperatorRecoveryFixture();
+  try {
+    const f = await fixture(local);
+    const mutations = [undefined, local.profile, true, { ...f.stage, format: "other" },
       { ...f.stage, purpose: "commit-staged-initial-create-state" }, { ...f.stage, role: "admin" },
       { ...f.stage, approvedOperatorId: "" }, { ...f.stage, selectedTargetId: "other" },
       { ...f.stage, expiresAt: new Date(0).toISOString() },
@@ -131,7 +134,9 @@ test("private operator refuses absent or malformed qualified evidence before ope
     await expect(f.operator.stageRecoveryState({ approvalRef: "stage-proof", plaintext: new Uint8Array([1, 2]) })).rejects.toThrow();
     expect(f.opens).toBe(0);
     expect(f.bucket.puts).toBe(0);
-  });
+  } finally {
+    await rm(local.root, { recursive: true, force: true });
+  }
 });
 
 test("private R2 composition refuses an unprepared schema without bootstrap writes", async () => {

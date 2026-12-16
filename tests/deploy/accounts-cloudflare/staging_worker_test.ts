@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createAuthStagingWorker } from "../../../deploy/accounts-cloudflare/src/staging-worker.ts";
 import { AUTH_STAGING_CLIENTS, AUTH_STAGING_COMPATIBILITY_DATE, AUTH_STAGING_ISSUER, AUTH_STAGING_RETRY_CRON, AUTH_STAGING_WORKER } from "../../../deploy/accounts-cloudflare/src/staging-target.ts";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../helpers/isolated_workerd.ts";
 import { resolve } from "node:path";
 import { D1AccountsStore, type D1Database } from "../../../accounts/service/src/d1-store.ts";
 import { createIdentityMergeRetryService, type IdentityMergeRetryScheduledInvocation } from "../../../accounts/service/src/identity-merge-retry.ts";
@@ -196,7 +196,7 @@ test("actual workerd entry refuses production origin and missing protected schem
     if (["TAKOSUMI_ACCOUNTS_DB", "TAKOSUMI_CONTROL_DB"].includes(name)) continue;
     if (typeof value === "string" || typeof value === "object") bindings[name] = value;
   }
-  const runtime = new Miniflare({ script: await build.outputs[0]!.text(), modules: true, compatibilityDate: AUTH_STAGING_COMPATIBILITY_DATE, compatibilityFlags: ["nodejs_compat"], bindings, d1Databases: ["TAKOSUMI_ACCOUNTS_DB", "TAKOSUMI_CONTROL_DB"] });
+  const runtime = await isolatedWorkerRuntime({ script: await build.outputs[0]!.text(), modules: true, compatibilityDate: AUTH_STAGING_COMPATIBILITY_DATE, compatibilityFlags: ["nodejs_compat"], bindings, d1Databases: ["TAKOSUMI_ACCOUNTS_DB", "TAKOSUMI_CONTROL_DB"] }, "database");
   try {
     // Miniflare's Node dispatcher normally installs this original-URL header.
     // Bun's Undici bridge does not apply that dispatcher, so supply the same
@@ -210,7 +210,7 @@ test("actual workerd entry refuses production origin and missing protected schem
 
 
 test("actual scheduled stage factory writes a native durable heartbeat; probes/private retry do not",async()=>{
-  const runtime=new Miniflare({modules:true,script:"export default {fetch(){return new Response('test');}}",compatibilityDate:AUTH_STAGING_COMPATIBILITY_DATE,d1Databases:{ACCOUNTS:"stage-heartbeat-native"}});
+  const runtime=await isolatedWorkerRuntime({modules:true,script:"export default {fetch(){return new Response('test');}}",compatibilityDate:AUTH_STAGING_COMPATIBILITY_DATE,d1Databases:{ACCOUNTS:"stage-heartbeat-native"}}, "database");
   try{
     const native=await runtime.getD1Database("ACCOUNTS");
     for(const migration of (await loadD1AccountsMigrationCatalog()).migrations)await applyD1AccountsMigrationBatch(native,migration,100+migration.version);

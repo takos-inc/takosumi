@@ -57,6 +57,12 @@ function indexRuntime(directory: string) {
     host: "127.0.0.1", port: 0, compatibilityDate: "2026-06-01", cf: false,
     modules: [workerdD1Module("backup-index-native.mjs", ["DB"])],
     d1Databases: { DB: "backup-index-native" }, d1Persist: join(directory, "d1"),
+    // The closed template copies only /d1. Cache and R2 data belong
+    // to this one runtime and are removed with its owned directory.
+    ...(process.env.TAKOSUMI_TEST_D1_TMPDIR === undefined ? {} : {
+      cachePersist: join(directory, "cache"),
+      r2Persist: join(directory, "r2"),
+    }),
     r2Buckets: ["BACKUPS"],
   });
 }

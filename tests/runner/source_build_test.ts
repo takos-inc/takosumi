@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
+import { runnerTestDirectory } from "../helpers/runner_test_directory.ts";
 import { runSourceBuild } from "../../runner/entrypoint.ts";
 import { prepareRuntimeSecretFiles } from "../../runner/lib/runtime_secrets.ts";
 import { prepareProviderCredentialFiles } from "../../runner/lib/credentials.ts";
@@ -408,7 +409,10 @@ setTimeout(() => {}, 120000);
 
 test("another Run's synthetic runtime file blocks source build until cleanup", async () => {
   const root = await mkdtemp(join(tmpdir(), "takosumi-source-build-overlap-"));
-  const workspace = { root: join(root, "other-run") } as RunWorkspace;
+  // This other run creates only its disposable synthetic input. Keep the
+  // actual build output, source tree and marker in the original test root.
+  const other = process.env.TAKOSUMI_TEST_RUNNER_TMPDIR === undefined ? root : runnerTestDirectory();
+  const workspace = { root: join(other, "other-run") } as RunWorkspace;
   const marker = join(root, "build-started");
   const prepared = await prepareRuntimeSecretFiles(
     { env: {} },

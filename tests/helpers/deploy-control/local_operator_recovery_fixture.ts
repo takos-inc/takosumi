@@ -15,12 +15,9 @@ export const OPERATOR_RECOVERY_TEST_SOURCE_ROOT = resolve(import.meta.dir, "../.
 const DIGEST = `sha256:${"a".repeat(64)}` as const;
 const STATE = new TextEncoder().encode('{"version":4,"serial":1,"lineage":"123e4567-e89b-42d3-a456-426614174000","terraform_version":"1.9.0","outputs":{},"resources":[]}');
 
-export async function createLocalOperatorRecoveryFixture(store: OpenTofuControlStore = new InMemoryOpenTofuControlStore()) {
-  // Approval custody cannot use /tmp's world-writable ancestry, even when
-  // the immediate mkdtemp directory is private. Local runs may select NVMe.
-  const root = await mkdtemp(join(process.env.TAKOSUMI_OPERATOR_RECOVERY_TEST_ROOT ?? homedir(), ".takosumi-operator-recovery-test-"));
-  const approvalDirectory = join(root, "approvals");
-  await mkdir(approvalDirectory, { mode: 0o700 });
+// Both recovery adapters start from the same failed Apply. Only a local
+// operator recovery needs a file store and a Unix approval directory.
+export async function seedOperatorRecovery(store: OpenTofuControlStore = new InMemoryOpenTofuControlStore()) {
   const seeded = await seedCapsuleModel(store, { workspaceId: "ws_operator_recovery", capsuleId: "cap_operator_recovery",
     sourceId: "src_operator_recovery", snapshotId: "snap_operator_recovery", installConfigId: "cfg_operator_recovery" });
   const epoch = (await store.getCapsuleExecutionAuthorityEpoch(seeded.capsule.id))!;
@@ -44,6 +41,21 @@ export async function createLocalOperatorRecoveryFixture(store: OpenTofuControlS
     createdAt: 2, updatedAt: 3, startedAt: 2, finishedAt: 3 };
   await store.putPlanRun(plan); await store.putApplyRun(failed);
   await store.patchCapsule(seeded.capsule.id, { status: "error", updatedAt: "2026-06-07T00:00:00.000Z" }, { status: "pending" });
+  return { store, seeded, plan, failed };
+}
+
+export function recoveryApprovalWindow() {
+  const now = Date.now();
+  return { commandTimestamp: new Date(now - 1000).toISOString(), expiresAt: new Date(now + 60_000).toISOString() };
+}
+
+export async function createLocalOperatorRecoveryFixture(store: OpenTofuControlStore = new InMemoryOpenTofuControlStore()) {
+  const { seeded, plan, failed } = await seedOperatorRecovery(store);
+  // Approval custody cannot use /tmp's world-writable ancestry, even when
+  // the immediate mkdtemp directory is private. Local runs may select NVMe.
+  const root = await mkdtemp(join(process.env.TAKOSUMI_OPERATOR_RECOVERY_TEST_ROOT ?? homedir(), ".takosumi-operator-recovery-test-"));
+  const approvalDirectory = join(root, "approvals");
+  await mkdir(approvalDirectory, { mode: 0o700 });
   const artifactStore = createFileOpenTofuStateArtifactStore(join(root, "state"), new PartitionedSecretBoundaryCrypto({
     globalPassphrase: "synthetic-operator-recovery-test-key-at-least-32-bytes",
   }));
@@ -57,7 +69,7 @@ export async function createLocalOperatorRecoveryFixture(store: OpenTofuControlS
     purpose: "commit-staged-initial-create-state", caseId: "case_one", approvedOperatorId: `local-unix-account:${process.getuid!()}`,
     selectedTargetId: "fixture-target", workspaceId: seeded.workspace.id, capsuleId: seeded.capsule.id,
     environment: seeded.capsule.environment, failedApplyRunId: failed.id, recoveryRunId: "recovery_operator_case",
-    commandTimestamp: new Date(Date.now() - 1000).toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    ...recoveryApprovalWindow(),
     artifactHandle: staged.handle, plaintextSha256: staged.artifact.plaintextSha256,
     encryptedDigest: staged.artifact.encryptedDigest, evidenceDigest: staged.artifact.evidenceDigest };
   const path = join(approvalDirectory, "case_one.json");
