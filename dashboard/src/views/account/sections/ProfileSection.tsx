@@ -233,6 +233,9 @@ export default function ProfileSection(props: {
       >
         <Show when={profilePending() || profile()} fallback={
           <div class="acct-profile-retry">
+            <Show when={retryingProfile() || sharedProfile.loading}>
+              <span class="sr-only" role="status">{t("common.loading")}</span>
+            </Show>
             <p class="tg-settings-note" role="alert">{t("account.profile.loadFailed")}</p>
             <Button
               type="button"
