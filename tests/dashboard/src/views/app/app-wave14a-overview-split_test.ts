@@ -18,8 +18,9 @@
  *    already-mounted workspace drafts.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { checkDashboardOverviewImports } from "../../../../../scripts/dashboard-overview-assets.ts";
 import type { CapsuleAppView } from "../../../../../dashboard/src/lib/control-api.ts";
 import { appPrimaryAllowed } from "../../../../../dashboard/src/lib/app-access.ts";
 import { appViewIncomplete } from "../../../../../dashboard/src/lib/app-page.ts";
@@ -720,64 +721,48 @@ describe("Wave 14A: AppManagePage Overview Shell Split & lib/app-page-details.ts
     }
   });
 
-  test("built AppManagePage and AppPage chunks (when present) have zero transitive static imports of all 9 deferred chunks", () => {
-    const assetsDir = resolve(repoRoot, "dashboard/dist/assets");
-    if (!existsSync(assetsDir)) return;
-    const files = readdirSync(assetsDir);
-    const transpiler = new Bun.Transpiler({ loader: "js" });
-
-    const walkStaticImportGraph = (entry: string): string[] => {
-      const visited = new Set<string>();
-      const queue = [entry];
-      while (queue.length > 0) {
-        const current = queue.shift()!;
-        if (visited.has(current)) continue;
-        visited.add(current);
-        const src = readFileSync(resolve(assetsDir, current), "utf8");
-        for (const imp of transpiler.scanImports(src)) {
-          if (imp.kind === "import-statement" && imp.path.startsWith("./") && imp.path.endsWith(".js")) {
-            const target = basename(imp.path);
-            if (!visited.has(target)) queue.push(target);
-          }
-        }
-      }
-      return [...visited].sort();
+  test("the post-build check follows static imports through shared chunks and ignores lazy edges", () => {
+    const chunks = {
+      "AppManagePage-A.js": 'import "./shared-A.js";',
+      "AppPage-B.js": 'import "./shared-A.js";',
+      "shared-A.js": 'import "./AppPage-B.js"; import("./capsule-uninstall-C.js");',
+      "LazySectionError-D.js": "export default true;",
     };
-
-    const bannedChunks = [
-      "AppManageWorkspace-",
-      "app-page-details-",
-      "capsule-uninstall-",
-      "uninstall-replacement-ready-",
-      "connection-verification-",
-      "app-attention-problems-",
-      "run-errors-",
-      "app-history-return-",
-      "uninstall-review-hold-",
-    ];
-
-    for (const pattern of [/^AppManagePage-[\w-]+\.js$/u, /^AppPage-[\w-]+\.js$/u]) {
-      const entry = files.find((name) => pattern.test(name));
-      expect(entry).toBeDefined();
-      if (!entry) continue;
-      const transitiveGraph = walkStaticImportGraph(entry);
-      expect(transitiveGraph.length).toBeGreaterThan(1);
-
-      for (const deferred of bannedChunks) {
-        expect({
-          entry,
-          deferred,
-          importedTransitively: transitiveGraph.some((chunk) => chunk.startsWith(deferred)),
-        }).toEqual({ entry, deferred, importedTransitively: false });
-      }
+    const verify = (source: Record<string, string>) =>
+      checkDashboardOverviewImports(Object.keys(source), (path) => source[path]!);
+    expect(() => verify(chunks)).not.toThrow();
+    for (const name of [
+      "AppManageWorkspace", "app-page-details", "capsule-uninstall",
+      "uninstall-replacement-ready", "connection-verification", "app-attention-problems",
+      "run-errors", "app-history-return", "uninstall-review-hold",
+    ]) {
+      const path = `${name}-C.js`;
+      expect(() => verify({
+        ...chunks,
+        "shared-A.js": `import "./${path}";`,
+        [path]: "export default true;",
+      })).toThrow(/statically imports deferred chunk/u);
     }
+    expect(() => verify({
+      ...chunks, "LazySectionError-D.js": 'export default "takosumi.uninstall-review-hold:";',
+    })).toThrow(/uninstall-review-hold storage/u);
+  });
 
-    // LazySectionError chunk stays separate from uninstall-review-hold.
-    const lazyErrChunk = files.find((name) => /^LazySectionError-[\w-]+\.js$/u.test(name));
-    expect(lazyErrChunk).toBeDefined();
-    if (lazyErrChunk) {
-      const lazyErrSrc = readFileSync(resolve(assetsDir, lazyErrChunk), "utf8");
-      expect(lazyErrSrc).not.toContain("takosumi.uninstall-review-hold:");
+  test("the post-build check requires both app entries, real imports and the isolated error chunk", () => {
+    const chunks = {
+      "AppManagePage-A.js": 'import "./shared.js";',
+      "AppPage-B.js": 'import "./shared.js";',
+      "shared.js": "export default true;",
+      "LazySectionError-C.js": "export default true;",
+    };
+    const verify = (source: Record<string, string>) =>
+      checkDashboardOverviewImports(Object.keys(source), (path) => source[path]!);
+    for (const file of Object.keys(chunks)) {
+      const partial: Record<string, string> = { ...chunks };
+      delete partial[file];
+      expect(() => verify(partial)).toThrow();
     }
+    expect(() => verify({ ...chunks, "AppPage-B.js": "export default true;" })).toThrow(/Incomplete/u);
+    expect(() => verify({ ...chunks, "AppPage-X.js": chunks["AppPage-B.js"] })).toThrow(/found 2/u);
   });
 });
