@@ -5,16 +5,21 @@
 import { For, Show } from "solid-js";
 import { ExternalLink } from "lucide-solid";
 import type {
-  ConnectionUsageBudget,
   ConnectionUsageQuotaItem,
   ConnectionUsageSummary,
-} from "../../../lib/control-api.ts";
+} from "../../../lib/control-api-connections.ts";
 import {
   budgetUsagePercent,
   formatBillingNumber,
   formatUsageAmount,
 } from "../../../lib/billing-format.ts";
+import {
+  budgetHeadline,
+  connectionUsageInlineSummary,
+} from "../../../lib/connection-usage-summary.ts";
 import { formatDate, formatDateTime, t } from "../../../i18n/index.ts";
+
+export { connectionUsageInlineSummary };
 
 function safeHttpsHref(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
@@ -27,49 +32,6 @@ function safeHttpsHref(raw: string | undefined): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-/** Concise one-line headline suitable for a collapsed connection summary row. */
-export function connectionUsageInlineSummary(
-  usage: ConnectionUsageSummary | undefined,
-): string | undefined {
-  if (!usage || usage.status !== "available") return undefined;
-  const budget = usage.budgets?.[0];
-  if (budget && (budget.remaining !== undefined || budget.spent !== undefined)) {
-    return budgetHeadline(budget);
-  }
-  const quota = usage.quotas?.[0];
-  if (quota) {
-    const unit = quota.unit ? ` ${quota.unit}` : "";
-    return `${formatBillingNumber(quota.used)} / ${formatBillingNumber(quota.limit)}${unit}`;
-  }
-  return undefined;
-}
-
-function budgetHeadline(budget: ConnectionUsageBudget): string {
-  if (budget.remaining !== undefined && budget.limit !== undefined) {
-    return t("conn.usage.remainingOf", {
-      remaining: formatUsageAmount(budget.remaining, budget.asset),
-      limit: formatUsageAmount(budget.limit, budget.asset),
-    });
-  }
-  if (budget.remaining !== undefined) {
-    return t("conn.usage.remaining", {
-      amount: formatUsageAmount(budget.remaining, budget.asset),
-    });
-  }
-  if (budget.spent !== undefined) {
-    return t("conn.usage.spent", {
-      amount: formatUsageAmount(budget.spent, budget.asset),
-    });
-  }
-  if (budget.limit !== undefined) {
-    return t("conn.usage.limit", { amount: formatUsageAmount(budget.limit, budget.asset) });
-  }
-  if (budget.activeAllowances !== undefined) {
-    return t("conn.usage.allowances", { count: formatBillingNumber(budget.activeAllowances) });
-  }
-  return t("conn.usage.noValues");
 }
 
 function quotaPercent(item: ConnectionUsageQuotaItem): number | undefined {

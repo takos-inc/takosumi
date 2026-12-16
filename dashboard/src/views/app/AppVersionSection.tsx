@@ -4,7 +4,7 @@
  * previous version, or naming a version. Every change opens the same in-page
  * review before anything is applied.
  */
-import { createEffect, createMemo, createSignal, For, type JSX, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, type JSX, on, Show } from "solid-js";
 import { RefreshCw, RotateCcw } from "lucide-solid";
 import { Button, Checkbox, FormField, Input, Skeleton } from "../../components/ui/index.ts";
 import type {
@@ -35,6 +35,7 @@ export default function AppVersionSection(props: {
   readonly revisionReady: boolean;
   readonly reviewBusy: boolean;
   readonly starting: boolean;
+  readonly startingTarget?: string;
   readonly error?: string;
   readonly notice?: string;
   readonly onUpdate: (ref?: string) => void;
@@ -50,7 +51,35 @@ export default function AppVersionSection(props: {
   const [requestedRef, setRequestedRef] = createSignal("");
   const [showAllPrevious, setShowAllPrevious] = createSignal(false);
   const [autoUpdateOpen, setAutoUpdateOpen] = createSignal(Boolean(props.autoUpdateError));
+  const [requestedAction, setRequestedAction] = createSignal<"update" | "pin">();
   let previousListRef: HTMLUListElement | undefined;
+  let previousDetailsRef: HTMLDetailsElement | undefined;
+  let retryPreviousPending = false;
+  createEffect(() => {
+    if (!props.starting) setRequestedAction(undefined);
+  });
+  const rollbackBusy = (versionId: string) =>
+    props.starting && props.startingTarget === `rollback:${versionId}`;
+  const pinBusy = () =>
+    props.starting &&
+    (props.startingTarget === "pin" ||
+      (props.startingTarget === "update" && requestedAction() === "pin"));
+  const updateBusy = () =>
+    props.starting && props.startingTarget === "update" && requestedAction() !== "pin";
+  createEffect(on(() => props.stateVersionsFailed, (failed, wasFailed) => {
+    if (wasFailed !== true || failed || !retryPreviousPending) return;
+    retryPreviousPending = false;
+    if (typeof document === "undefined") return;
+    queueMicrotask(() => {
+      if (!previousDetailsRef?.isConnected || previousDetailsRef.closest("[hidden]")) return;
+      const focused = document.activeElement;
+      if (focused !== null && focused !== document.body) return;
+      const target =
+        previousListRef?.querySelector<HTMLElement>("button:not([disabled])") ??
+        previousDetailsRef.querySelector<HTMLElement>("summary");
+      target?.focus({ preventScroll: true });
+    });
+  }, { defer: true }));
   const current = () => versionLabel(props.version.current?.ref, props.version.current?.commit);
   const saved = () => props.version.savedReAdoption;
   // Freshness only reflects a newer commit of the same tracked source ref.
@@ -138,9 +167,12 @@ export default function AppVersionSection(props: {
           variant={saved() || updateAvailable() ? "primary" : "secondary"}
           type="button"
           icon={<RefreshCw size={16} />}
-          busy={props.starting}
-          disabled={props.reviewBusy || !props.revisionReady}
-          onClick={() => props.onUpdate(saved()?.ref)}
+          busy={updateBusy()}
+          disabled={(props.reviewBusy && !updateBusy()) || !props.revisionReady}
+          onClick={() => {
+            setRequestedAction("update");
+            props.onUpdate(saved()?.ref);
+          }}
         >
           {saved() || updateAvailable() ? t("app.version.reviewUpdate") : t("app.version.check")}
         </Button>
@@ -167,29 +199,53 @@ export default function AppVersionSection(props: {
         <Checkbox
           name="autoUpdate"
           checked={props.version.autoUpdate === true}
-          disabled={props.autoUpdateBusy || props.autoUpdateReadUnconfirmed}
+          disabled={props.autoUpdateReadUnconfirmed}
+          aria-disabled={props.autoUpdateBusy || props.autoUpdateReadUnconfirmed ? "true" : undefined}
+          aria-busy={props.autoUpdateBusy ? "true" : undefined}
+          onClick={(event) => {
+            if (props.autoUpdateBusy || props.autoUpdateReadUnconfirmed) {
+              event.preventDefault();
+            }
+          }}
           onChange={(event) => {
             const enabled = event.currentTarget.checked;
             event.currentTarget.checked = props.version.autoUpdate === true;
+            if (props.autoUpdateBusy || props.autoUpdateReadUnconfirmed) return;
             props.onAutoUpdate(enabled);
           }}
           label={t("app.version.autoLabel")}
         />
+        <Show when={props.autoUpdateBusy && !props.autoUpdateReadUnconfirmed}>
+          <p class="ap-muted" role="status" data-testid="app-auto-update-saving">
+            {t("conn.registering")}
+          </p>
+        </Show>
         <p class="ap-muted">{t("app.version.autoHint")}</p>
         <Show when={props.autoUpdateError}>
           {(message) => <p class="wa-error" role="alert">{message()}</p>}
         </Show>
         <Show when={props.autoUpdateReadUnconfirmed && props.autoUpdateError}>
-          <Button variant="secondary" type="button" disabled={props.autoUpdateBusy} onClick={props.onCheckAutoUpdate}>
+          <Button
+            variant="secondary"
+            type="button"
+            busy={props.autoUpdateBusy}
+            onClick={props.onCheckAutoUpdate}
+          >
             {t("app.version.autoCheckSaved")}
           </Button>
         </Show>
       </details>
 
-      <details class="ap-subsection ap-version-disclosure" onToggle={(event) => props.onPreviousOpen(event.currentTarget.open)}>
+      <details
+        ref={(el) => {
+          previousDetailsRef = el;
+        }}
+        class="ap-subsection ap-version-disclosure"
+        onToggle={(event) => props.onPreviousOpen(event.currentTarget.open)}
+      >
         <summary><strong>{t("app.version.previousTitle")}</strong></summary>
         <Show
-          when={!props.stateVersionsLoading || props.stateVersions.length > 0}
+          when={!props.stateVersionsLoading || props.stateVersions.length > 0 || props.stateVersionsFailed}
           fallback={<Skeleton variant="row" count={2} />}
         >
           <Show
@@ -197,7 +253,16 @@ export default function AppVersionSection(props: {
             fallback={
               <>
                 <p class="wa-error" role="alert">{t("app.version.previousLoadFailed")}</p>
-                <Button variant="secondary" size="sm" type="button" onClick={props.onRetryStateVersions}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  type="button"
+                  busy={props.stateVersionsLoading}
+                  onClick={() => {
+                    retryPreviousPending = true;
+                    props.onRetryStateVersions();
+                  }}
+                >
                   {t("common.retry")}
                 </Button>
               </>
@@ -234,7 +299,8 @@ export default function AppVersionSection(props: {
                           size="sm"
                           type="button"
                           icon={<RotateCcw size={14} />}
-                          disabled={props.reviewBusy}
+                          busy={rollbackBusy(version.id)}
+                          disabled={props.reviewBusy && !rollbackBusy(version.id)}
                           onClick={() => props.onRollback(version.id)}
                         >
                           {t("app.version.rollback")}
@@ -271,7 +337,9 @@ export default function AppVersionSection(props: {
         class="ap-version-form"
         onSubmit={(event) => {
           event.preventDefault();
+          if (props.reviewBusy || !props.revisionReady) return;
           const ref = requestedRef().trim();
+          if (ref) setRequestedAction("pin");
           if (ref) props.onUpdate(ref);
         }}
       >
@@ -289,7 +357,8 @@ export default function AppVersionSection(props: {
           <Button
             variant="secondary"
             type="submit"
-            disabled={props.reviewBusy || !props.revisionReady || !requestedRef().trim()}
+            busy={pinBusy()}
+            disabled={(props.reviewBusy && !pinBusy()) || !props.revisionReady || !requestedRef().trim()}
           >
             {t("app.version.pinReview")}
           </Button>

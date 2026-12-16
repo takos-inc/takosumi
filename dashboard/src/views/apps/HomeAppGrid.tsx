@@ -52,25 +52,39 @@ export default function HomeAppGrid(props: {
       "grid-template-columns": `repeat(${columns}, minmax(0, 1fr))`,
     };
   };
+  type GridMetrics = { readonly columns: number; readonly pitch: number };
   let frame = 0;
   let measuredWidth = 0;
-  function measure() {
-    frame = 0;
-    if (!grid.isConnected || !grid.clientWidth) return;
-    measuredWidth = window.innerWidth;
+  let cachedMetrics: GridMetrics | undefined;
+  let metricsDirty = true;
+  function computeMetrics(): GridMetrics | undefined {
+    const width = grid.clientWidth;
+    if (!width) return undefined;
     const css = getComputedStyle(grid);
     // Explicit child positions can create implicit CSS tracks during resize.
     // Derive the new column count from available width, never those old tracks.
     const columnSize = css.getPropertyValue("--home-column-min").trim();
     const minimum = columnSize.endsWith("%")
-      ? grid.clientWidth * parseFloat(columnSize) / 100
+      ? width * parseFloat(columnSize) / 100
       : columnSize.endsWith("rem")
         ? parseFloat(columnSize) * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16)
         : parseFloat(columnSize);
     const columnGap = parseFloat(css.columnGap) || 0;
-    const columns = Math.max(1, Math.floor((grid.clientWidth + columnGap) / (minimum + columnGap)));
+    const columns = Math.max(1, Math.floor((width + columnGap) / (minimum + columnGap)));
     const pitch = parseFloat(css.gridAutoRows) + (parseFloat(css.rowGap) || 0);
-    if (!Number.isFinite(pitch) || pitch <= 0) return;
+    if (!Number.isFinite(pitch) || pitch <= 0) return undefined;
+    return { columns, pitch };
+  }
+  function measure(recomputeMetrics = false) {
+    frame = 0;
+    if (!grid.isConnected) return;
+    if (recomputeMetrics || metricsDirty || !cachedMetrics) {
+      measuredWidth = window.innerWidth;
+      cachedMetrics = computeMetrics();
+      metricsDirty = false;
+    }
+    if (!cachedMetrics) return;
+    const { columns, pitch } = cachedMetrics;
     const top = grid.getBoundingClientRect().top;
     const firstRow = Math.max(0, Math.floor(-top / pitch) - 2);
     const lastRow = Math.max(firstRow + 1, Math.ceil((innerHeight - top) / pitch) + 2);
@@ -84,31 +98,37 @@ export default function HomeAppGrid(props: {
       : { start, end, columns });
     if (end >= count()) props.onNearEnd();
   }
-  function schedule() { if (!frame) frame = requestAnimationFrame(measure); }
+  function schedule() { if (!frame) frame = requestAnimationFrame(() => measure(false)); }
+  function scheduleLayout() {
+    metricsDirty = true;
+    schedule();
+  }
   function viewportChanged() {
     // A queued scroll frame can be delayed while the viewport has already
     // changed. Do not leave the old explicit tracks and tile positions on
     // a narrower screen. Keep height-only changes and scrolling coalesced.
+    metricsDirty = true;
     if (window.innerWidth === measuredWidth) return schedule();
     cancelAnimationFrame(frame);
-    measure();
+    measure(true);
   }
   function focusChanged() {
     // Pin synchronously before the one-shot restoration pin is released.
     setFocusedId(grid.querySelector<HTMLElement>("[data-capsule-id]:focus-within")?.dataset.capsuleId);
   }
   onMount(() => {
-    const resize = new ResizeObserver(schedule);
+    const resize = new ResizeObserver(scheduleLayout);
     resize.observe(grid);
-    document.addEventListener("scroll", schedule, true);
+    const scrollOptions: AddEventListenerOptions = { passive: true, capture: true };
+    document.addEventListener("scroll", schedule, scrollOptions);
     globalThis.addEventListener("resize", viewportChanged);
     if (grid.isConnected) {
       cancelAnimationFrame(frame);
-      measure();
-    } else schedule();
+      measure(true);
+    } else scheduleLayout();
     onCleanup(() => {
       resize.disconnect();
-      document.removeEventListener("scroll", schedule, true);
+      document.removeEventListener("scroll", schedule, scrollOptions);
       globalThis.removeEventListener("resize", viewportChanged);
       cancelAnimationFrame(frame);
     });

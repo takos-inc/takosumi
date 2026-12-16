@@ -191,7 +191,7 @@ export default defineConfig(({ isSsrBuild }) => ({
                 // it ahead of `session` stops `/sign-in` from pulling the full
                 // signed-in bootstrap/transport/contract chunk.
                 name: "hosted-login",
-                test: /\/src\/lib\/(?:shared-auth-session-preflight|hosted-browser-login|session-reset)\.ts$/,
+                test: /\/src\/lib\/(?:shared-auth-session-preflight|hosted-browser-login|session-reset|oauth-return-to)\.ts$/,
               },
               {
                 // The signed-in bootstrap loads this entire dependency tree.
@@ -203,9 +203,10 @@ export default defineConfig(({ isSsrBuild }) => ({
               {
                 // Split control-plane API clients by domain so Shell, Account,
                 // Notifications, Connections, Home, and Runs load only what
-                // their screens call.
+                // their screens call. Co-locate tiny zero-dep `random-uuid.ts`
+                // here since every signed-in route already loads core.
                 name: "control-api-core",
-                test: /\/dashboard\/src\/lib\/control-api-core\.ts$/,
+                test: /\/dashboard\/src\/lib\/(?:control-api-core|random-uuid)\.ts$/,
               },
               {
                 name: "control-api-apps-read",
@@ -232,13 +233,6 @@ export default defineConfig(({ isSsrBuild }) => ({
                 test: /\/dashboard\/src\/lib\/control-api-install\.ts$/,
               },
               {
-                // The shell and lists share these small navigation icons.
-                // Keep `LogoMark.tsx` out so public `/legal/*` and `/sign-in`
-                // never pull `lucide-solid` icons or `controls`.
-                name: "navigation-icons",
-                test: /\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?$/,
-              },
-              {
                 // Keep lucide-solid's tiny Icon primitive separate from `controls`
                 // so public routes like `/sign-in` never pull the full shared UI
                 // controls chunk just to render an icon.
@@ -246,16 +240,25 @@ export default defineConfig(({ isSsrBuild }) => ({
                 test: /\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/(?:Icon|defaultAttributes)\.jsx?$/,
               },
               {
+                // Shared signed-in shell helpers, workspace-list, and small
+                // navigation icons. Keep `LogoMark` out so public `/legal/*`
+                // and `/sign-in` never pull `lucide-solid` icons, `controls`,
+                // `session`, or `shell-tools`.
+                name: "shell-tools",
+                test: /(?:\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?$|\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-list|workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog|tab-browse|list-return|ime|account-api-error|resource-read|provider-labels|live-attention))\.tsx?$)/,
+              },
+              {
                 name: "controls",
                 test: /\/(?:node_modules\/lucide-solid\/|src\/components\/ui\/)/,
                 minShareCount: 3,
               },
               {
-                // Pure URL helpers shared by /sign-in, /connections, Home and Store.
-                // Keep separate from install-navigation so /sign-in and /connections
-                // never pull control-api-apps or git-plan-reconcile.
+                // Pure URL/handoff helpers shared by /sign-in, /connections,
+                // Home and Store. Keep separate from install-navigation so
+                // /sign-in and /connections never pull control-api-apps or
+                // git-plan-reconcile.
                 name: "install-return-context",
-                test: /\/src\/lib\/(?:install-return-context|install-link)\.ts$/,
+                test: /\/dashboard\/src\/lib\/(?:install-return-context|install-link|app-handoff)\.ts$/,
               },
               {
                 // Home and Store share these tiny navigation helpers. The
@@ -264,23 +267,18 @@ export default defineConfig(({ isSsrBuild }) => ({
                 test: /\/src\/(?:lib\/install-activity-(?:feed|key|link)|views\/new\/install-attempt-url)\.ts$/,
               },
               {
-                // Store startup reads its directory, labels, sources and client together.
+                // Store startup reads its directory, sources, labels and client together.
                 name: "store-catalogue",
-                test: /\/src\/lib\/tcs-(?:aggregate|client|servers|listing-source|labels)\.ts$/,
+                test: /\/src\/(?:lib\/tcs-(?:aggregate|client|servers|listing-source|labels)|views\/store\/store-labels)\.ts$/,
               },
               {
                 // Home, Store and management choose and render app links together.
                 name: "open-routing",
-                // Keep the client constants alongside their only browser consumer.
-                test: /\/(?:dashboard\/src\/lib\/(?:app-launch-link|open-routing|app-screens|phone-platform)|contract\/interface-client-constants)\.ts$/,
+                test: /(?:\/dashboard\/src\/lib\/(?:app-launch-link|open-routing|phone-platform|open-choice-state|app-screens)|\/contract\/interface-client-constants)\.ts$/,
               },
               {
                 name: "app-identity",
                 test: /\/src\/(?:components\/AppFace\.tsx|lib\/(?:app-face|capsules-ui)\.ts)$/,
-              },
-              {
-                name: "shell-tools",
-                test: /\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog|tab-browse|list-return|ime|account-api-error|resource-read|provider-labels))\.tsx?$/,
               },
             ],
           },

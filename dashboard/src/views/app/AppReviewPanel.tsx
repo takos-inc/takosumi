@@ -1,3 +1,4 @@
+import "./app-page-panes.css";
 import { createResource, ErrorBoundary, type JSX, lazy, onCleanup, onMount, Show, Suspense } from "solid-js";
 import type { DestroyProviderConnectionReplacement } from "takosumi-contract";
 import LazySectionError from "../../components/LazySectionError.tsx";

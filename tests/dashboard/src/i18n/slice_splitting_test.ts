@@ -33,6 +33,8 @@ import { enNotifications } from "../../../../dashboard/src/i18n/notifications/en
 import { jaNotifications } from "../../../../dashboard/src/i18n/notifications/ja.ts";
 import { enPublic } from "../../../../dashboard/src/i18n/public/en.ts";
 import { jaPublic } from "../../../../dashboard/src/i18n/public/ja.ts";
+import { enRuns } from "../../../../dashboard/src/i18n/runs/en.ts";
+import { jaRuns } from "../../../../dashboard/src/i18n/runs/ja.ts";
 import {
   ALL_MESSAGE_SLICES,
   createI18nLoader,
@@ -65,16 +67,164 @@ const SLICES: Readonly<
   notifications: { ja: jaNotifications, en: enNotifications },
   connections: { ja: jaConnections, en: enConnections },
   flow: { ja: jaFlow, en: enFlow },
+  runs: { ja: jaRuns, en: enRuns },
   app: { ja: jaApp, en: enApp },
   install: { ja: jaInstall, en: enInstall },
 };
 
 const IMPORT_RE =
-  /^\s*(?:import|export)\s+(?!type\s)(?:[^"']*?\s+from\s*)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/gm;
+  /^\s*(?:import|export)\s+(?!type\s)(?:([^"']*?)\s+from\s*)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/gm;
 const STATIC_IMPORT_RE =
-  /^\s*(?:import|export)\s+(?!type\s)(?:[^"']*?\s+from\s*)?["']([^"']+)["']/gm;
+  /^\s*(?:import|export)\s+(?!type\s)(?:([^"']*?)\s+from\s*)?["']([^"']+)["']/gm;
 const KEY_LITERAL_RE = /["'`]([A-Za-z][A-Za-z0-9_.-]+)["'`]/gu;
 const KEY_TEMPLATE_PREFIX_RE = /`([A-Za-z][A-Za-z0-9_.-]+\.)\$\{/gu;
+
+// Shared multi-helper modules whose exports belong to distinct route domains.
+// Every key referenced anywhere in each module must appear in its export map
+// (verified by a dedicated test below), and any wildcard/unmapped import falls
+// back to the full file's keys so coverage stays airtight.
+const EXPORT_SCOPED_MODULE_KEYS: Readonly<
+  Record<string, Readonly<Record<string, readonly string[]>>>
+> = {
+  "lib/labels.ts": {
+    capsuleStatusLabel: [
+      "common.unknown",
+      "status.capsule.active",
+      "status.capsule.destroyed",
+      "status.capsule.disabled",
+      "status.capsule.error",
+      "status.capsule.needsAttention",
+      "status.capsule.pending",
+      "status.capsule.stale",
+      "status.capsule.uninstalled",
+    ],
+    runStatusLabel: [
+      "common.unknown",
+      "status.run.cancelled",
+      "status.run.expired",
+      "status.run.failed",
+      "status.run.queued",
+      "status.run.ready_to_deploy",
+      "status.run.running",
+      "status.run.succeeded",
+      "status.run.waiting_approval",
+    ],
+    policyStatusLabel: [
+      "common.unknown",
+      "status.policy.deny",
+      "status.policy.pass",
+      "status.policy.warn",
+    ],
+    diagnosticSeverityLabel: [
+      "common.unknown",
+      "run.diag.severity.error",
+      "run.diag.severity.info",
+      "run.diag.severity.warning",
+    ],
+    connectionStatusLabel: [
+      "common.unknown",
+      "status.connection.error",
+      "status.connection.expired",
+      "status.connection.pending",
+      "status.connection.revoked",
+      "status.connection.verified",
+    ],
+    providerConnectionStatusLabel: [
+      "common.unknown",
+      "status.connection.error",
+      "status.connection.pending",
+      "status.connection.revoked",
+      "status.connection.verified",
+      "status.providerConnection.blocked",
+      "status.providerConnection.expired",
+      "status.providerConnection.needs_setup",
+      "status.providerConnection.ready",
+    ],
+    operationLabel: [
+      "op.apply",
+      "op.artifact",
+      "op.backup",
+      "op.compatibility_check",
+      "op.create",
+      "op.destroy_apply",
+      "op.destroy_plan",
+      "op.drift_check",
+      "op.generic",
+      "op.plan",
+      "op.restore",
+      "op.source_sync",
+      "op.state_recovery",
+      "op.update",
+    ],
+    capsuleTone: [],
+    runTone: [],
+    policyTone: [],
+    connectionTone: [],
+    providerConnectionTone: [],
+  },
+  "lib/app-page.ts": {
+    appStateSentence: [
+      "app.state.sentence.changeWaiting",
+      "app.state.sentence.installReview",
+      "app.state.sentence.installRunning",
+      "app.state.sentence.installing",
+      "app.state.sentence.needsAttention",
+      "app.state.sentence.preparing",
+      "app.state.sentence.ready",
+      "app.state.sentence.stopped",
+      "app.state.sentence.uninstalled",
+      "app.state.sentence.uninstalling",
+      "app.state.sentence.uninstallingNow",
+      "app.state.sentence.unknown",
+      "app.state.sentence.updateAvailable",
+      "app.state.sentence.updatePreparing",
+      "app.state.sentence.updating",
+    ],
+    appPrimaryActionLabel: [
+      "app.action.fixConnection",
+      "app.action.fixInterfaceLink",
+      "app.action.reinstall",
+      "app.action.review",
+      "app.action.viewResources",
+      "app.problem.continueInstall",
+      "app.problem.retry",
+      "app.problem.screenRetry",
+      "app.uninstall.cancel",
+      "app.uninstall.now",
+    ],
+    // Pure data/formatting helpers in lib/app-page.ts that emit no i18n keys.
+    appActionLabel: [],
+    appIsBusy: [],
+    appPageSectionFromHash: [],
+    appRunHistory: [],
+    appViewIncomplete: [],
+    formatRelativeVersion: [],
+    isSettled: [],
+    mergeAppHistoryPages: [],
+    openableAppScreens: [],
+    primaryProblem: [],
+    providerName: [],
+    providerRowLabels: [],
+    repositoryLabel: [],
+    settledValue: [],
+    versionLabel: [],
+  },
+};
+
+function parseImportedSymbols(clause: string | undefined): readonly string[] {
+  if (!clause) return ["*"];
+  const trimmed = clause.trim();
+  const namedMatch = /^\{\s*([\s\S]*?)\s*\}$/u.exec(trimmed);
+  if (!namedMatch) return ["*"];
+  const symbols: string[] = [];
+  for (const part of namedMatch[1]!.split(",")) {
+    const item = part.trim();
+    if (!item || item.startsWith("type ")) continue;
+    const original = item.split(/\s+as\s+/u)[0]?.trim();
+    if (original) symbols.push(original);
+  }
+  return symbols;
+}
 
 function resolveLocalModule(fromFile: string, specifier: string): string | null {
   if (!specifier.startsWith(".")) return null;
@@ -116,6 +266,7 @@ function collectTransitiveKeys(
   const stopAt = new Set(options?.stopAt ?? []);
   const re = includeDynamic ? IMPORT_RE : STATIC_IMPORT_RE;
   const visited = new Set<string>();
+  const importedSymbolsByModule = new Map<string, Set<string>>();
   const queue = entries.map((entry) => resolve(dashboardSrc, entry));
   while (queue.length > 0) {
     const current = queue.shift()!;
@@ -124,11 +275,18 @@ function collectTransitiveKeys(
     visited.add(rel);
     const text = readFileSync(current, "utf8");
     for (const match of text.matchAll(re)) {
-      const specifier = match[1] ?? match[2];
+      const clause = match[1];
+      const specifier = match[2] ?? match[3];
       if (!specifier) continue;
       const target = resolveLocalModule(current, specifier);
       if (!target || !target.startsWith(dashboardSrc)) continue;
       const targetRel = relative(dashboardSrc, target);
+      if (Object.hasOwn(EXPORT_SCOPED_MODULE_KEYS, targetRel)) {
+        const imported = importedSymbolsByModule.get(targetRel) ?? new Set<string>();
+        const symbols = match[3] ? ["*"] : parseImportedSymbols(clause);
+        for (const sym of symbols) imported.add(sym);
+        importedSymbolsByModule.set(targetRel, imported);
+      }
       if (!visited.has(targetRel) && !stopAt.has(targetRel) && !targetRel.startsWith("i18n/")) {
         queue.push(target);
       }
@@ -136,6 +294,20 @@ function collectTransitiveKeys(
   }
   const keys = new Set<string>();
   for (const rel of visited) {
+    const scopedMap = EXPORT_SCOPED_MODULE_KEYS[rel];
+    const imported = importedSymbolsByModule.get(rel);
+    if (
+      scopedMap &&
+      imported &&
+      imported.size > 0 &&
+      !imported.has("*") &&
+      [...imported].every((sym) => Object.hasOwn(scopedMap, sym))
+    ) {
+      for (const sym of imported) {
+        for (const key of scopedMap[sym]!) keys.add(key);
+      }
+      continue;
+    }
     for (const key of extractReferencedKeys(resolve(dashboardSrc, rel))) {
       keys.add(key);
     }
@@ -186,6 +358,7 @@ describe("i18n dictionary slice partitioning", () => {
       "notifications",
       "connections",
       "flow",
+      "runs",
       "app",
       "install",
     ];
@@ -255,6 +428,20 @@ describe("i18n dictionary slice partitioning", () => {
     expect(enBytes).toBeLessThan(8 * 1024);
   });
 
+  test("export-scoped helper maps cover 100% of key literals in each helper module", () => {
+    for (const [rel, exportMap] of Object.entries(EXPORT_SCOPED_MODULE_KEYS)) {
+      const mappedKeys = new Set<string>();
+      for (const keys of Object.values(exportMap)) {
+        for (const key of keys) mappedKeys.add(key);
+      }
+      const actualKeys = extractReferencedKeys(resolve(dashboardSrc, rel));
+      expect({ module: rel, keys: [...mappedKeys].sort() }).toEqual({
+        module: rel,
+        keys: [...actualKeys].sort(),
+      });
+    }
+  });
+
   test("every route's transitive source keys are 100% covered by its loaded scope slices", () => {
     const routeAudits: readonly {
       readonly route: string;
@@ -300,6 +487,7 @@ describe("i18n dictionary slice partitioning", () => {
           "views/account/components/shell/ShellLayout.tsx",
           "views/apps/AppListView.tsx",
           "views/new/InstallView.tsx",
+          "views/new/GitInstallPage.tsx",
           "views/app/AppLaunch.tsx",
           "views/app/AppPage.tsx",
           "components/ErrorBoundary.tsx",
@@ -446,6 +634,7 @@ describe("browser i18n slice loader", () => {
         notifications: makeLoader("ja", "notifications"),
         connections: makeLoader("ja", "connections"),
         flow: makeLoader("ja", "flow"),
+        runs: makeLoader("ja", "runs"),
         app: makeLoader("ja", "app"),
         install: makeLoader("ja", "install"),
       },
@@ -457,6 +646,7 @@ describe("browser i18n slice loader", () => {
         notifications: makeLoader("en", "notifications"),
         connections: makeLoader("en", "connections"),
         flow: makeLoader("en", "flow"),
+        runs: makeLoader("en", "runs"),
         app: makeLoader("en", "app"),
         install: makeLoader("en", "install"),
       },
@@ -546,10 +736,12 @@ describe("browser i18n slice loader", () => {
     expect(resolveInitialScope("/notifications")).toBe("notifications");
     expect(resolveInitialScope("/runs/run_1")).toBe("runs");
     expect(resolveInitialScope("/run-groups/rg_1")).toBe("runs");
-    expect(SCOPE_SLICES.runs).toEqual(["home", "flow"]);
+    expect(SCOPE_SLICES.runs).toEqual(["home", "flow", "runs"]);
     expect(SCOPE_SLICES.account).toEqual(["home", "account"]);
     expect(SCOPE_SLICES.billing).toEqual(["home", "account", "billing"]);
     expect(SCOPE_SLICES.app).toEqual(["home", "connections", "flow", "app"]);
+    expect(SCOPE_SLICES.install).toEqual(["home", "connections", "flow", "install"]);
+    expect(SCOPE_SLICES.notifications).toEqual(["home", "notifications"]);
   });
 
   test("cold public routes load only the public slice and switch languages with only the public slice", async () => {
@@ -746,16 +938,18 @@ describe("browser i18n slice loader", () => {
     expect(h.requested).not.toContain("ja:account");
     expect(h.requested).not.toContain("ja:billing");
     expect(h.requested).not.toContain("ja:notifications");
+    expect(h.requested).not.toContain("ja:runs");
     expect(h.requested).not.toContain("ja:install");
     expect(h.requested).not.toContain("ja:public");
   });
 
-  test("Wave 10C: cold /runs/:id skips app slice and /account loads billing slice lazily on /account/usage", async () => {
-    // 1. Cold /runs/:id loads only home + flow (never app).
+  test("Wave 10C / Wave 12C: cold /runs/:id loads home + flow + runs (skipping app/install), /apps/:id & /new?... skip runs slice, and /account loads billing lazily", async () => {
+    // 1. Cold /runs/:id loads home + flow + runs (never app or install).
     const runsHarness = createHarness({ initialLocale: "ja", pathname: "/runs/run_1" });
     expect(await runsHarness.loader.initializeI18n()).toBe(true);
-    expect(runsHarness.requested).toEqual(["ja:home", "ja:flow"]);
+    expect(runsHarness.requested).toEqual(["ja:home", "ja:flow", "ja:runs"]);
     expect(runsHarness.requested).not.toContain("ja:app");
+    expect(runsHarness.requested).not.toContain("ja:install");
     expect(runsHarness.getDictionary()["run.summary.applySucceeded"]).toBe(
       ja["run.summary.applySucceeded"],
     );
@@ -763,16 +957,37 @@ describe("browser i18n slice loader", () => {
       ja["runGroup.progressStatus"],
     );
     expect(runsHarness.getDictionary()["apps.openApp"]).toBe(ja["apps.openApp"]);
+    expect(runsHarness.getDictionary()["status.policy.pass"]).toBe(ja["status.policy.pass"]);
+    expect(runsHarness.getDictionary()["run.diag.severity.error"]).toBe(
+      ja["run.diag.severity.error"],
+    );
     expect(runsHarness.getDictionary()["app.sharing.title"]).toBeUndefined();
 
     expect(await runsHarness.loader.setLocale("en")).toBe(true);
     expect(runsHarness.requested.filter((x) => x.startsWith("en:")).sort()).toEqual([
       "en:flow",
       "en:home",
+      "en:runs",
     ]);
     expect(runsHarness.getDictionary()["run.summary.applySucceeded"]).toBe(
       en["run.summary.applySucceeded"],
     );
+
+    // 1b. /apps/:id (app scope) and /new?git=... (install scope) never load runs slice.
+    const runsSliceKeys = Object.keys(jaRuns);
+    expect(runsSliceKeys.length).toBe(149);
+    for (const [scope, pathname, search] of [
+      ["app", "/apps/cap_1", ""],
+      ["install", "/new", "?git=https://github.com/example/app"],
+    ] as const) {
+      const h = createHarness({ initialLocale: "ja", pathname, search });
+      expect(await h.loader.initializeI18n()).toBe(true);
+      await h.loader.ensurePageMessages(scope);
+      expect(h.requested).not.toContain("ja:runs");
+      for (const key of runsSliceKeys) {
+        expect(h.getDictionary()[key as keyof typeof ja]).toBeUndefined();
+      }
+    }
 
     // 2. Cold /account/usage and /account/billing preload home + account + billing.
     for (const path of ["/account/usage", "/account/billing"]) {
@@ -846,14 +1061,14 @@ describe("browser i18n slice loader", () => {
 
     // 2. Behavioral loader regression: after loading `"app"` scope on `/apps/cap_1`,
     // invoking `ensurePageMessages("install")` while `window.location.pathname`
-    // is still `"/apps/cap_1"` downloads `"ja:install"` and merges all 163
+    // is still `"/apps/cap_1"` downloads `"ja:install"` and merges all 166
     // `installStore.*` keys.
     const h = createHarness({ initialLocale: "ja", pathname: "/apps/cap_1" });
     expect(await h.loader.initializeI18n()).toBe(true);
     await h.loader.ensurePageMessages("app");
     expect(h.requested).toEqual(["ja:home", "ja:connections", "ja:flow", "ja:app"]);
     const installSliceKeys = Object.keys(jaInstall);
-    expect(installSliceKeys.length).toBe(163);
+    expect(installSliceKeys.length).toBe(166);
     for (const key of installSliceKeys) {
       expect(h.getDictionary()[key as keyof typeof ja]).toBeUndefined();
     }

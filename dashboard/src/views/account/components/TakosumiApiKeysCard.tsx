@@ -93,12 +93,24 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
   let sectionRef: HTMLElement | undefined;
   let createTriggerRef: HTMLButtonElement | undefined;
   let createdCopyRef: HTMLButtonElement | undefined;
+  let formRef: HTMLFormElement | undefined;
   let nameInputRef: HTMLInputElement | undefined;
   const openCreateForm = () => {
     setError(undefined);
     setFormOpen(true);
     setCreated(undefined);
-    requestAnimationFrame(() => nameInputRef?.focus());
+    const focus = () => {
+      if (requests.signal.aborted || !formOpen() || formRef?.contains(document.activeElement)) return;
+      if (nameInputRef?.isConnected) nameInputRef.focus();
+    };
+    queueMicrotask(() => {
+      if (requests.signal.aborted || !formOpen() || formRef?.contains(document.activeElement)) return;
+      if (nameInputRef?.isConnected) {
+        nameInputRef.focus();
+        return;
+      }
+      requestAnimationFrame(focus);
+    });
   };
   const closeCreateForm = () => {
     setError(undefined);
@@ -320,6 +332,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
 
         <Show when={formOpen()}>
           <form
+            ref={formRef}
             class="wc-api-key-create"
             onSubmit={(event) => {
               event.preventDefault();

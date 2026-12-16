@@ -7,6 +7,7 @@ import { enHome } from "./home/en.ts";
 import { enInstall } from "./install/en.ts";
 import { enNotifications } from "./notifications/en.ts";
 import { enPublic } from "./public/en.ts";
+import { enRuns } from "./runs/en.ts";
 import type { ja } from "./ja.ts";
 
 /**
@@ -22,6 +23,7 @@ export const en: Record<keyof typeof ja, string> = {
   ...enNotifications,
   ...enConnections,
   ...enFlow,
+  ...enRuns,
   ...enApp,
   ...enInstall,
 };

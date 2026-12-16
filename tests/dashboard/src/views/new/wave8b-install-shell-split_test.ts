@@ -77,8 +77,8 @@ if (Bun.env.TAKOSUMI_WAVE8B_RUNNER_CLIENT !== "1") {
       // Online-guarded preloading on Install CTA intent and InstallView 1-tap / reopen entry.
       expect(appInstallPage).toContain("void InstallAttemptRunner.preload().catch(() => {});");
       expect(appInstallPage).toContain("void InstallScreen.preload().catch(() => {});");
-      expect(installView).toContain("void InstallAttemptRunner.preload().catch(() => {});");
-      expect(installView).toContain("void InstallScreen.preload().catch(() => {});");
+      expect(installView).toContain('import("./install-runner.ts").then(({ InstallAttemptRunner }) => InstallAttemptRunner.preload())');
+      expect(installView).toContain('import("./install-screen.ts").then(({ InstallScreen }) => InstallScreen.preload())');
 
       // Local ErrorBoundary + Suspense around lazy InstallAttemptRunner keeps Store detail intact on failure.
       expect(appInstallPage).toContain("<ErrorBoundary fallback={runnerErrorFallback}>");

@@ -129,14 +129,14 @@ if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
       expect(appInstallPage).toMatch(/if \(!openSourceFields\(\)\) return;\s*element\.open = true;\s*setOpenSourceFields\(false\);/u);
       expect(appInstallPage).toMatch(/if \(!openPrivateSource\(\)\) return;\s*element\.open = true;\s*setOpenPrivateSource\(false\);/u);
 
-      // Shared .install-status-notice styles live in global views.css so direct /new?... visits style it.
-      const viewsCss = readSource("styles/views.css");
+      // Shared .install-status-notice styles live in signed-in components-app.css (split from views.css in Wave 11B) so direct /new?... visits style it.
+      const componentsAppCss = readSource("styles/components-app.css");
       const appViewsCss = readSource("styles/app-views.css");
-      expect(viewsCss).toContain(".install-status-notice {");
-      expect(viewsCss).toContain(".install-status-notice .tg-btn { min-height: 44px; }");
+      expect(componentsAppCss).toContain(".install-status-notice {");
+      expect(componentsAppCss).toContain(".install-status-notice .tg-btn { min-height: 44px; }");
       expect(appViewsCss).not.toContain(".install-status-notice");
 
-      const gitPage = installView.slice(installView.indexOf("function GitInstallPage("));
+      const gitPage = readSource("views/new/GitInstallPage.tsx");
       expect(gitPage).toContain("novalidate");
       expect(gitPage).toContain('type="url"');
       expect(gitPage).toContain('inputmode="url"');

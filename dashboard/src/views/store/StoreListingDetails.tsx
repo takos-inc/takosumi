@@ -1,4 +1,4 @@
-import { createEffect, createSignal, createUniqueId, For, on, onCleanup, Show } from "solid-js";
+import { batch, createEffect, createSignal, createUniqueId, For, on, onCleanup, Show } from "solid-js";
 import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Play, Star, X } from "lucide-solid";
 import type { TcsLocale } from "../../lib/tcs-aggregate.ts";
 import {
@@ -76,6 +76,10 @@ export function StoreGallery(props: {
 }) {
   const titleId = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
+  let closeBtn: HTMLButtonElement | undefined;
+  let mediaList: HTMLUListElement | undefined;
+  let previousFocus: HTMLElement | null = null;
+  let lastViewedIndex: number | undefined;
   const [selectedIndex, setSelectedIndex] = createSignal<number>();
   const items = () => props.gallery ?? [];
   const count = () => items().length;
@@ -90,19 +94,45 @@ export function StoreGallery(props: {
         ? labels().video
         : `${props.appName} · ${labels().screenshots} ${index + 1}`);
   const open = (index: number) => {
-    setSelectedIndex(index);
-    dialog?.showModal();
+    const total = count();
+    if (total === 0) return;
+    const clamped = Math.max(0, Math.min(index, total - 1));
+    previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    lastViewedIndex = clamped;
+    setSelectedIndex(clamped);
+    if (dialog && !dialog.open) dialog.showModal();
+    queueMicrotask(() => {
+      if (dialog?.open && closeBtn?.isConnected) closeBtn.focus({ preventScroll: true });
+    });
   };
   const step = (delta: -1 | 1) => {
     const total = count();
     const current = selectedIndex();
     if (total <= 1 || current === undefined) return;
-    setSelectedIndex((current + delta + total) % total);
+    const next = (current + delta + total) % total;
+    lastViewedIndex = next;
+    setSelectedIndex(next);
   };
+  createEffect(() => {
+    const total = count();
+    const current = selectedIndex();
+    if (current === undefined) return;
+    if (total === 0) {
+      setSelectedIndex(undefined);
+      if (dialog?.open) dialog.close();
+    } else if (current >= total) {
+      const clamped = total - 1;
+      lastViewedIndex = clamped;
+      setSelectedIndex(clamped);
+    }
+  });
+  onCleanup(() => {
+    if (dialog?.open) dialog.close();
+  });
   return (
     <Show when={count() > 0}>
       <section class="tcs-product-section tcs-product-gallery" aria-label={labels().screenshots}>
-        <ul class="tcs-product-media">
+        <ul ref={mediaList} class="tcs-product-media">
           <For each={items()}>
             {(item, index) => (
               <li>
@@ -130,7 +160,22 @@ export function StoreGallery(props: {
           ref={dialog}
           class="tcs-product-media-dialog"
           aria-labelledby={titleId}
-          onClose={() => setSelectedIndex(undefined)}
+          onClose={() => {
+            const viewed = selectedIndex() ?? lastViewedIndex;
+            setSelectedIndex(undefined);
+            lastViewedIndex = undefined;
+            const fallback = previousFocus;
+            previousFocus = null;
+            const thumb = viewed !== undefined
+              ? mediaList?.querySelectorAll<HTMLButtonElement>("li > button")[viewed]
+              : undefined;
+            const target = thumb?.isConnected ? thumb : fallback?.isConnected ? fallback : undefined;
+            if (target) {
+              queueMicrotask(() => {
+                if (target.isConnected) target.focus({ preventScroll: true });
+              });
+            }
+          }}
           onClick={(event) => {
             if (event.target === dialog) dialog?.close();
           }}
@@ -164,7 +209,12 @@ export function StoreGallery(props: {
               <h2 id={titleId}>{selected()?.kind === "video" ? labels().video : labels().screenshots}</h2>
               <div class="tcs-product-media-dialog-controls">
                 <Show when={count() > 1 && selectedIndex() !== undefined}>
-                  <span class="tcs-product-media-counter" data-testid="store-gallery-counter">
+                  <span
+                    class="tcs-product-media-counter"
+                    data-testid="store-gallery-counter"
+                    aria-live="polite"
+                    aria-atomic="true"
+                  >
                     {selectedIndex()! + 1} / {count()}
                   </span>
                   <button type="button" aria-label={labels().previous} onClick={() => step(-1)}>
@@ -174,7 +224,7 @@ export function StoreGallery(props: {
                     <ChevronRight size={20} aria-hidden="true" />
                   </button>
                 </Show>
-                <button type="button" aria-label={labels().close} onClick={() => dialog?.close()}>
+                <button ref={closeBtn} type="button" aria-label={labels().close} onClick={() => dialog?.close()}>
                   <X size={20} aria-hidden="true" />
                 </button>
               </div>
@@ -231,7 +281,11 @@ export function StoreOfferDetails(props: {
   const [reviews, setReviews] = createSignal<TcsReviewsPage | null>();
   const [loading, setLoading] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
+  const [retrying, setRetrying] = createSignal(false);
   let reviewsPanel: HTMLDetailsElement | undefined;
+  let reviewList: HTMLUListElement | undefined;
+  let reviewActions: HTMLDivElement | undefined;
+  let moreBtn: HTMLButtonElement | undefined;
   let pending: AbortController | undefined;
   onCleanup(() => pending?.abort());
 
@@ -239,24 +293,53 @@ export function StoreOfferDetails(props: {
     pending?.abort();
     const { primaryServer, id } = props.listing;
     if (!primaryServer) return;
+    const previousCount = reviews()?.items.length ?? 0;
+    const hadMoreFocus = Boolean(moreBtn && document.activeElement === moreBtn);
+    const isRetry = failed();
     const request = new AbortController();
     pending = request;
-    setLoading(true);
-    setFailed(false);
+    batch(() => {
+      setLoading(true);
+      setRetrying(isRetry);
+      setFailed(false);
+    });
     try {
       const page = await fetchTcsReviewsPage(primaryServer, id, {
         cursor,
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]),
       });
       if (!request.signal.aborted) {
+        const willRemoveMore = !page?.nextCursor;
+        const firstNewIndex = cursor ? previousCount : 0;
         setReviews((current) => page && cursor && current
           ? { ...page, items: [...current.items, ...page.items] }
           : page);
+        if (hadMoreFocus && willRemoveMore) {
+          queueMicrotask(() => {
+            if (request.signal.aborted) return;
+            const active = document.activeElement;
+            if (active && active !== document.body && active !== document.documentElement) return;
+            const newItem = page && page.items.length > 0
+              ? reviewList?.querySelectorAll<HTMLLIElement>(":scope > li")[firstNewIndex]
+              : undefined;
+            const fallback = reviewActions?.querySelector<HTMLElement>("a, button")
+              ?? reviewsPanel?.querySelector<HTMLElement>("summary");
+            const target = newItem?.isConnected ? newItem : fallback?.isConnected ? fallback : undefined;
+            if (!target) return;
+            if (target === newItem && !target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+            target.focus({ preventScroll: true });
+          });
+        }
       }
     } catch {
       if (!request.signal.aborted) setFailed(true);
     } finally {
-      if (!request.signal.aborted) setLoading(false);
+      if (!request.signal.aborted) {
+        batch(() => {
+          setLoading(false);
+          setRetrying(false);
+        });
+      }
     }
   }
 
@@ -265,9 +348,12 @@ export function StoreOfferDetails(props: {
     () => {
       pending?.abort();
       if (reviewsPanel) reviewsPanel.open = false;
-      setReviews(undefined);
-      setLoading(false);
-      setFailed(false);
+      batch(() => {
+        setReviews(undefined);
+        setLoading(false);
+        setFailed(false);
+        setRetrying(false);
+      });
     },
   ));
 
@@ -299,7 +385,7 @@ export function StoreOfferDetails(props: {
           <Show when={reviews()}>
             {(page) => (
               <Show when={page().items.length > 0}>
-                <ul class="tcs-product-review-list">
+                <ul ref={reviewList} class="tcs-product-review-list">
                   <For each={page().items}>
                     {(review) => (
                       <li>
@@ -320,15 +406,25 @@ export function StoreOfferDetails(props: {
           </Show>
           <Show when={loading()}><p role="status" class="tcs-product-muted">{labels().loading}</p></Show>
           <Show when={failed()}>
-            <p role="status" class="tcs-product-muted">{labels().failed}</p>
+            <p role="alert" class="tcs-product-muted">{labels().failed}</p>
           </Show>
-          <Show when={reviews()?.nextCursor || failed()}>
-            <button class="tcs-product-aux" type="button" disabled={loading()} onClick={() => void load(reviews()?.nextCursor)}>
-              {failed() ? labels().retry : labels().more}
+          <Show when={reviews()?.nextCursor || failed() || retrying()}>
+            <button
+              ref={moreBtn}
+              class="tcs-product-aux"
+              type="button"
+              aria-busy={loading() ? "true" : undefined}
+              aria-disabled={loading() ? "true" : undefined}
+              onClick={() => {
+                if (loading()) return;
+                void load(reviews()?.nextCursor);
+              }}
+            >
+              {failed() || retrying() ? labels().retry : labels().more}
             </button>
           </Show>
           <Show when={reviews() || hasRating()}>
-            <div class="tcs-product-review-actions">
+            <div ref={reviewActions} class="tcs-product-review-actions">
               <Show when={href("reviews")}>
                 {(url) => <a class="tcs-product-aux" href={url()} target="_blank" rel="noopener noreferrer">{labels().write}<ExternalLink size={14} aria-hidden="true" /></a>}
               </Show>

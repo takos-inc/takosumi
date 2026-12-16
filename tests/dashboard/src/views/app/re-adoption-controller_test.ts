@@ -84,7 +84,7 @@ test("actual page failure opens target inputs and explicit form submission reach
     expect(state.review()).toBeUndefined();
     expect(page).toContain("const target = reAdoptionRevisionFromError(cause, forCapsule, capsule()?.sourceId)");
     expect(page).toContain("<AppReAdoptionInputs");
-    expect(page).toContain('onReview={create => startReview("version", "update", create, { restartable: false })}');
+    expect(page).toContain('onReview={create => startReview("version", "update", create, { restartable: false, target: "re_adoption" })}');
     await state.controller.read();
     expect(calls).toHaveLength(1);
     expect(calls[0]!.path).toBe("/api/v1/capsules/capsule_a/install-config-re-adoption-context?revisionPlanId=revision_failed");

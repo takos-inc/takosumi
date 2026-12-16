@@ -2,10 +2,14 @@ import { ControlReadTransportError } from "./control-transport.ts";
 import {
   listProviderConnections,
   listLegacyProviderConnectionsWithSignal,
+  pollTakoformV1DirectLogin,
   startConnectionOAuth,
+  startTakoformV1DirectLogin,
   type ConnectionOAuthSetup,
   type ConnectionScopeHints,
   type ProviderConnection,
+  type TakoformV1DirectLoginPollResponse,
+  type TakoformV1DirectLoginStartResponse,
 } from "./control-api-connections.ts";
 
 /**
@@ -340,4 +344,205 @@ export async function connectProviderWithPopup(input: {
   } finally {
     channel?.close();
   }
+}
+
+export const MAX_TRANSIENT_DIRECT_LOGIN_POLL_FAILURES = 5;
+
+export type DirectLoginReconnectErrorCode = "invalid_url" | "denied" | "expired";
+
+export class DirectLoginReconnectError extends Error {
+  readonly code: DirectLoginReconnectErrorCode;
+
+  constructor(code: DirectLoginReconnectErrorCode, message?: string) {
+    super(message ?? `Direct login reconnect ${code}`);
+    this.name = "DirectLoginReconnectError";
+    this.code = code;
+  }
+}
+
+export function directLoginReconnectErrorKey(
+  code: DirectLoginReconnectErrorCode,
+): "conn.oauth.failed" | "conn.directLogin.denied" | "conn.directLogin.expired" {
+  switch (code) {
+    case "invalid_url":
+      return "conn.oauth.failed";
+    case "denied":
+      return "conn.directLogin.denied";
+    case "expired":
+      return "conn.directLogin.expired";
+  }
+}
+
+export function reconnectErrorKey(
+  error: unknown,
+):
+  | "conn.oauth.cancelled"
+  | "conn.oauth.timeout"
+  | "conn.oauth.retryHint"
+  | "conn.oauth.failed"
+  | "conn.directLogin.denied"
+  | "conn.directLogin.expired"
+  | undefined {
+  if (error instanceof ProviderOAuthPopupError) {
+    return providerOAuthPopupErrorKey(error.code, "reconnect");
+  }
+  if (error instanceof DirectLoginReconnectError) {
+    return directLoginReconnectErrorKey(error.code);
+  }
+  return undefined;
+}
+
+export interface DirectLoginReconnectConfig {
+  readonly presetId?: string;
+  readonly endpoint?: string;
+}
+
+/**
+ * Runs an in-place Takoform v1 Direct Login reconnect: starts the flow with
+ * AbortSignal forwarding, validates the external verification URL strictly
+ * before navigating the popup or exposing the fallback link, waits between
+ * polls with bounded transient retry, and fails closed on timeout/denial.
+ */
+export async function completeDirectLoginReconnect(input: {
+  readonly connection: Pick<ProviderConnection, "id" | "providerSource" | "workspaceId">;
+  readonly config: DirectLoginReconnectConfig;
+  readonly signal: AbortSignal;
+  readonly isCurrent: () => boolean;
+  readonly popup?: Window | null;
+  readonly onStarted?: (
+    started: TakoformV1DirectLoginStartResponse,
+    verificationUrl: string,
+  ) => void;
+}): Promise<boolean> {
+  const started = await startTakoformV1DirectLogin({
+    reconnectConnectionId: input.connection.id,
+    provider: input.connection.providerSource,
+    ...(input.connection.workspaceId ? { workspaceId: input.connection.workspaceId } : {}),
+    ...input.config,
+    signal: input.signal,
+  });
+  if (!input.isCurrent() || input.signal.aborted) {
+    return false;
+  }
+  const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);
+  if (!safeVerificationUrl) {
+    throw new DirectLoginReconnectError("invalid_url");
+  }
+  input.onStarted?.(started, safeVerificationUrl);
+  const popup = input.popup;
+  if (popup && !popup.closed) {
+    try {
+      popup.opener = null;
+      popup.location.replace(safeVerificationUrl);
+    } catch {
+      // Blocked/cross-origin popup: fallback link stays visible below.
+    }
+  }
+  const deadline = Math.min(
+    Date.now() + 10 * 60_000,
+    Date.parse(started.expiresAt) || Date.now() + 10 * 60_000,
+  );
+  const intervalMs = Math.max(1500, (started.pollIntervalSeconds ?? 2) * 1000);
+  let approved = false;
+  let consecutivePollFailures = 0;
+  while (Date.now() < deadline) {
+    if (input.signal.aborted || !input.isCurrent()) return false;
+    await new Promise<void>((resolve, reject) => {
+      if (input.signal.aborted) {
+        reject(input.signal.reason);
+        return;
+      }
+      const abort = () => {
+        clearTimeout(timer);
+        reject(input.signal.reason);
+      };
+      const timer = setTimeout(() => {
+        input.signal.removeEventListener("abort", abort);
+        resolve();
+      }, intervalMs);
+      input.signal.addEventListener("abort", abort, { once: true });
+    });
+    if (input.signal.aborted || !input.isCurrent()) return false;
+    if (Date.now() >= deadline) {
+      throw new DirectLoginReconnectError("expired");
+    }
+    let polled: TakoformV1DirectLoginPollResponse;
+    try {
+      polled = await pollTakoformV1DirectLogin(started.state, input.signal);
+      consecutivePollFailures = 0;
+    } catch (pollError) {
+      if (
+        isTransientPollError(pollError, input.signal) &&
+        consecutivePollFailures + 1 < MAX_TRANSIENT_DIRECT_LOGIN_POLL_FAILURES &&
+        Date.now() < deadline
+      ) {
+        consecutivePollFailures += 1;
+        continue;
+      }
+      throw pollError;
+    }
+    if (input.signal.aborted || !input.isCurrent()) return false;
+    if (polled.status === "approved") {
+      approved = true;
+      break;
+    }
+    if (polled.status === "denied") {
+      throw new DirectLoginReconnectError("denied");
+    }
+    if (polled.status === "expired") {
+      throw new DirectLoginReconnectError("expired");
+    }
+  }
+  if (!approved) {
+    throw new DirectLoginReconnectError("expired");
+  }
+  return true;
+}
+
+/**
+ * Orchestrates either an OAuth helper reconnect or a Direct Login reconnect
+ * in-place for an existing connection. Loaded lazily on reconnect click.
+ */
+export async function reconnectProviderConnection(input: {
+  readonly connection: Pick<ProviderConnection, "id" | "providerSource" | "workspaceId">;
+  readonly helper?: ConnectionOAuthSetup;
+  readonly directLogin?: DirectLoginReconnectConfig;
+  readonly signal: AbortSignal;
+  readonly isCurrent: () => boolean;
+  readonly popup?: Window | null;
+  readonly onOAuthAuthorizationUrl?: (
+    authorizationUrl: string,
+    controls: ConnectionOAuthAuthorizationControls,
+  ) => void;
+  readonly onDirectLoginStarted?: (
+    started: TakoformV1DirectLoginStartResponse,
+    verificationUrl: string,
+  ) => void;
+}): Promise<boolean> {
+  if (input.helper) {
+    await connectProviderWithPopup({
+      helper: input.helper,
+      workspaceId: input.connection.workspaceId,
+      reconnectConnectionId: input.connection.id,
+      signal: input.signal,
+      popup: input.popup,
+      onAuthorizationUrl: (authorizationUrl, controls) => {
+        if (input.isCurrent() && !input.signal.aborted) {
+          input.onOAuthAuthorizationUrl?.(authorizationUrl, controls);
+        }
+      },
+    });
+    return input.isCurrent() && !input.signal.aborted;
+  }
+  if (input.directLogin) {
+    return await completeDirectLoginReconnect({
+      connection: input.connection,
+      config: input.directLogin,
+      signal: input.signal,
+      isCurrent: input.isCurrent,
+      popup: input.popup,
+      onStarted: input.onDirectLoginStarted,
+    });
+  }
+  return false;
 }

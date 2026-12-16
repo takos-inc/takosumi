@@ -5,7 +5,10 @@
  */
 import { apiFetch, qs } from "./http.ts";
 import * as paths from "./paths.ts";
+import { safeOAuthReturnTo } from "../../../lib/oauth-return-to.ts";
 import type { TakosumiAccountsAuthProvidersResponse } from "@takosjp/takosumi-accounts-contract";
+
+export { safeOAuthReturnTo };
 
 const STATE_KEY = "tg_oauth_state";
 const RETURN_KEY = "tg_oauth_return";
@@ -144,20 +147,6 @@ function base64Url(bytes: Uint8Array): string {
     .replace(/=/gu, "")
     .replace(/\+/gu, "-")
     .replace(/\//gu, "_");
-}
-
-export function safeOAuthReturnTo(value: string | null | undefined): string {
-  const raw = value?.trim();
-  if (!raw || raw.startsWith("//") || !raw.startsWith("/")) return "/";
-  if (/[\r\n\0]/.test(raw)) return "/";
-  try {
-    const base = "https://takosumi.invalid";
-    const parsed = new URL(raw, base);
-    if (parsed.origin !== base) return "/";
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
-  } catch {
-    return "/";
-  }
 }
 
 function safeProviderId(value: string | null | undefined): string | null {

@@ -10,7 +10,7 @@ const source = readFileSync(
 );
 const componentsCss = readFileSync(
   new URL(
-    "../../../../dashboard/src/styles/components.css",
+    "../../../../dashboard/src/styles/components-app.css",
     import.meta.url,
   ),
   "utf8",

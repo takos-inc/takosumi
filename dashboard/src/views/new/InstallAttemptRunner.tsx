@@ -65,6 +65,7 @@ import { InstallScreen } from "./install-screen.ts";
 import InstallProgressCard from "./InstallProgressCard.tsx";
 import { useInstallAttempt, type InstallAttempt } from "./use-install-attempt.ts";
 import "./install-browse.css";
+import "./install-app-chrome.css";
 import "./install-view.css";
 
 const AppPhoneSection = lazy(routeModule(() => import("../app/AppPhoneSection.tsx")));
@@ -112,7 +113,8 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     readonly screen: "reading" | "empty" | "unavailable" | "ready";
     readonly url?: string;
   }>();
-  const [copiedHostUrl, setCopiedHostUrl] = createSignal(false);
+  const [copyHostUrlState, setCopyHostUrlState] = createSignal<"idle" | "copied" | "failed">("idle");
+  const copiedHostUrl = () => copyHostUrlState() === "copied";
   let disposed = false;
   let completionRead: AbortController | undefined;
   let copyFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -124,7 +126,7 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
       clearTimeout(copyFeedbackTimer);
       copyFeedbackTimer = undefined;
     }
-    setCopiedHostUrl(false);
+    setCopyHostUrlState("idle");
     setCompleted(undefined);
   };
   createEffect(on(props.attemptId, clearCompletion, { defer: true }));
@@ -136,12 +138,22 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
 
   const copyHostUrl = (url: string) => {
     const value = normalizeTakosumiAppHandoffHostUrl(url) ?? url;
-    void navigator.clipboard?.writeText(value).then(() => {
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (!clipboard?.writeText) {
+      setCopyHostUrlState("failed");
+      return;
+    }
+    void clipboard.writeText(value).then(() => {
       if (disposed) return;
-      setCopiedHostUrl(true);
+      setCopyHostUrlState("copied");
       if (copyFeedbackTimer !== undefined) clearTimeout(copyFeedbackTimer);
-      copyFeedbackTimer = setTimeout(() => setCopiedHostUrl(false), 2500);
-    }).catch(() => {});
+      copyFeedbackTimer = setTimeout(() => {
+        if (!disposed) setCopyHostUrlState("idle");
+      }, 2500);
+    }).catch(() => {
+      if (disposed) return;
+      setCopyHostUrlState("failed");
+    });
   };
 
   /** Where to land once the attempt is gone: the same app, never a new start. */
@@ -345,13 +357,51 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     });
   }, { defer: true }));
 
+  const preparingStatusText = () =>
+    t(props.verifyingInstalled() || props.directInstallPending()
+      ? "installStore.progress.checkingApps"
+      : props.attemptId() && !attempt.isFreshSession() ? "installStore.checkingSavedApp" : "installStore.progress.preparingHuman");
+
+  // Single persistently mounted polite live region announcing install stage transitions.
+  const stageAnnouncement = () => {
+    if (sourceMismatch()) return t("installStore.invalidInstallLink");
+    const done = completed();
+    if (done) return t("installStore.completeTitle");
+    const currentStage = stage();
+    if (currentStage === "starting" || currentStage === "loading" || (currentStage === "candidate" && props.pendingStart() !== undefined)) {
+      return preparingStatusText();
+    }
+    switch (currentStage) {
+      case "candidate":
+        return "";
+      case "reading":
+        return t("installStore.progress.preparingHuman");
+      case "choose_module":
+        return t("installStore.moduleTitle");
+      case "provide_inputs":
+        return t("installStore.sheetTitle");
+      case "review":
+        return t("installStore.reviewTitle");
+      case "paused":
+        return t("installStore.progress.paused");
+      case "retry":
+        return t("installStore.problem.retryTitle");
+      case "invalidated":
+        return t("installStore.problem.expiredTitle");
+      case "discarded":
+        return t("installStore.problem.discardedTitle");
+      case "unavailable":
+        return t("installStore.recoveryUnverified");
+      case "failed":
+        return t("installStore.problem.failedTitle");
+    }
+  };
+
   const preparing = () => (
     <section class="iv-workbench iv-start-progress">
       <InstallProgressCard
         stage="preparing"
-        statusText={t(props.verifyingInstalled() || props.directInstallPending()
-          ? "installStore.progress.checkingApps"
-          : props.attemptId() && !attempt.isFreshSession() ? "installStore.checkingSavedApp" : "installStore.progress.preparingHuman")}
+        statusText={preparingStatusText()}
         accepted={!!attempt.pendingBackgroundId() && !attempt.backgroundReadFailed()}
         testId="install-starting-progress"
         dataProgress="starting"
@@ -361,6 +411,9 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
 
   return (
     <>
+      <span class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="install-stage-status">
+        {stageAnnouncement()}
+      </span>
       <Show when={sourceMismatch() ? undefined : completed()} fallback={
         <Switch>
           <Match when={sourceMismatch()}>
@@ -508,6 +561,19 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
                         {copiedHostUrl() ? t("installStore.copiedHostUrl") : t("installStore.copyHostUrl")}
                       </Button>
                     </div>
+                    <p
+                      class={copyHostUrlState() === "failed" ? "iv-error" : "sr-only"}
+                      role="status"
+                      aria-live="polite"
+                      aria-atomic="true"
+                      data-testid="install-copy-host-url-status"
+                    >
+                      {copyHostUrlState() === "copied"
+                        ? t("app.phone.copied")
+                        : copyHostUrlState() === "failed"
+                          ? t("app.phone.copyFailed")
+                          : ""}
+                    </p>
                   </div>
                 );
               }}
@@ -570,6 +636,12 @@ function AttemptProblem(props: {
   readonly onReinstall: () => void;
 }) {
   const view = () => props.attempt.view();
+  const [discardSource, setDiscardSource] = createSignal<"edit" | "discard">();
+  const discarding = () => props.attempt.mutating() === "discard";
+  createEffect(() => {
+    if (!discarding()) setDiscardSource(undefined);
+  });
+  const canShowDiscard = () => view().canDiscard || discarding();
   const diagnostic = () => props.attempt.response()?.installPlan.diagnostic;
   const code = () => view().invalidated ?? view().retryCode ?? diagnostic()?.code;
   const title = () => {
@@ -613,7 +685,7 @@ function AttemptProblem(props: {
               type="button"
               variant="primary"
               busy={props.attempt.mutating() === "restart"}
-              disabled={view().primaryBlocked}
+              disabled={view().primaryBlocked && props.attempt.mutating() !== "restart"}
               onClick={() => void props.attempt.restart()}
             >
               {t("installStore.problem.restart")}
@@ -630,23 +702,32 @@ function AttemptProblem(props: {
             </Button>
           </Match>
         </Switch>
-        <Show when={view().stage === "failed" && view().canDiscard && isEditablePreInputProblem(code())}>
+        <Show when={view().stage === "failed" && canShowDiscard() && isEditablePreInputProblem(code())}>
           <Button
             type="button"
             variant="secondary"
-            busy={props.attempt.mutating() === "discard"}
-            disabled={props.attempt.mutating() !== undefined}
-            onClick={() => void props.onEditSource(code())}
+            busy={discarding() && discardSource() === "edit"}
+            disabled={props.attempt.mutating() !== undefined && !(discarding() && discardSource() === "edit")}
+            onClick={() => {
+              if (props.attempt.mutating() !== undefined) return;
+              setDiscardSource("edit");
+              void props.onEditSource(code());
+            }}
           >
             {t("installStore.problem.editSource")}
           </Button>
         </Show>
-        <Show when={view().canDiscard}>
+        <Show when={canShowDiscard()}>
           <Button
             type="button"
             variant="ghost"
-            busy={props.attempt.mutating() === "discard"}
-            onClick={() => void props.attempt.discard()}
+            busy={discarding() && discardSource() !== "edit"}
+            disabled={props.attempt.mutating() !== undefined && !(discarding() && discardSource() !== "edit")}
+            onClick={() => {
+              if (props.attempt.mutating() !== undefined) return;
+              setDiscardSource("discard");
+              void props.attempt.discard();
+            }}
           >
             {t("installStore.discard")}
           </Button>

@@ -25,6 +25,7 @@ const sliceLoaders: SliceLoaders = {
     connections: () =>
       import("./connections/ja.ts").then((module) => module.jaConnections),
     flow: () => import("./flow/ja.ts").then((module) => module.jaFlow),
+    runs: () => import("./runs/ja.ts").then((module) => module.jaRuns),
     app: () => import("./app/ja.ts").then((module) => module.jaApp),
     install: () => import("./install/ja.ts").then((module) => module.jaInstall),
   },
@@ -38,6 +39,7 @@ const sliceLoaders: SliceLoaders = {
     connections: () =>
       import("./connections/en.ts").then((module) => module.enConnections),
     flow: () => import("./flow/en.ts").then((module) => module.enFlow),
+    runs: () => import("./runs/en.ts").then((module) => module.enRuns),
     app: () => import("./app/en.ts").then((module) => module.enApp),
     install: () => import("./install/en.ts").then((module) => module.enInstall),
   },

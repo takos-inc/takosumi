@@ -15,6 +15,7 @@ export type MessageSlice =
   | "notifications"
   | "connections"
   | "flow"
+  | "runs"
   | "app"
   | "install";
 
@@ -26,6 +27,7 @@ export const ALL_MESSAGE_SLICES: readonly MessageSlice[] = [
   "notifications",
   "connections",
   "flow",
+  "runs",
   "app",
   "install",
 ];
@@ -40,7 +42,7 @@ export const SCOPE_SLICES: Readonly<
   notifications: ["home", "notifications"],
   connections: ["home", "connections"],
   app: ["home", "connections", "flow", "app"],
-  runs: ["home", "flow"],
+  runs: ["home", "flow", "runs"],
   install: ["home", "connections", "flow", "install"],
   full: ALL_MESSAGE_SLICES,
 };

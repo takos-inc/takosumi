@@ -196,4 +196,16 @@ describe("AccountView", () => {
     expect(profile).toContain('onTouchStart={() => preloadAccountSection("usage")}');
     expect(profile).toContain('<Button variant="secondary" size="sm" type="button" onClick={registerThisDevice}>');
   });
+
+  test("derives heading and document title from Show's current() accessor so suspended i18n transitions stay in sync", () => {
+    const showIndex = source.indexOf('<Show when={section()} fallback={<Navigate href="/account" />}>');
+    expect(showIndex).toBeGreaterThan(-1);
+    const showBlock = source.slice(showIndex);
+    expect(source).toContain("const titleFor = (current: AccountSection) => {");
+    expect(source).not.toContain("const title = () => {");
+    expect(showBlock).toContain("setDocumentTitle(titleFor(current()));");
+    expect(showBlock).toContain('<h1 class="tg-page-title" tabindex="-1" ref={heading}>{titleFor(current())}</h1>');
+    // Nothing inside the <Show> branch reads section() directly and bypasses current().
+    expect(showBlock.slice(showBlock.indexOf("{(current) =>"))).not.toContain("section()");
+  });
 });

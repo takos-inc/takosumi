@@ -10,7 +10,14 @@ import { resolve } from "node:path";
 import { en } from "../../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../../dashboard/src/i18n/ja.ts";
 import { startTakoformV1DirectLogin } from "../../../../../../dashboard/src/lib/control-api-connections.ts";
-import { isTransientPollError } from "../../../../../../dashboard/src/lib/connection-oauth-popup.ts";
+import {
+  completeDirectLoginReconnect,
+  DirectLoginReconnectError,
+  isTransientPollError,
+  ProviderOAuthPopupError,
+  reconnectErrorKey,
+} from "../../../../../../dashboard/src/lib/connection-oauth-popup.ts";
+import { connectionUsageInlineSummary } from "../../../../../../dashboard/src/lib/connection-usage-summary.ts";
 import { isUninstallReplacementReady } from "../../../../../../dashboard/src/lib/uninstall-replacement-ready.ts";
 import { isUninstallReplacementReady as reExportedReplacementReady } from "../../../../../../dashboard/src/lib/capsule-uninstall.ts";
 
@@ -26,6 +33,20 @@ const formSource = readFileSync(
   resolve(
     import.meta.dir,
     "../../../../../../dashboard/src/views/workspace/connections/ConnectionCreateForm.tsx",
+  ),
+  "utf8",
+);
+const popupSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../../dashboard/src/lib/connection-oauth-popup.ts",
+  ),
+  "utf8",
+);
+const usageBlockSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../../dashboard/src/views/workspace/connections/ConnectionUsageBlock.tsx",
   ),
   "utf8",
 );
@@ -174,10 +195,12 @@ describe("ConnectionsTab create-form wiring", () => {
     expect(formSource).toContain("await connectionSaved(connection, false, connection.workspaceId);");
     expect(formSource).toContain("connectProviderWithPopup");
     // ConnectionsTab delegates creating new OAuth connections to ConnectionCreateForm,
-    // and invokes connectProviderWithPopup only with reconnectConnectionId for in-place reconnect.
-    const tabOAuthCalls = source.match(/connectProviderWithPopup\([\s\S]*?\)/g) ?? [];
-    expect(tabOAuthCalls).toHaveLength(1);
-    expect(tabOAuthCalls[0]).toContain("reconnectConnectionId: connection.id");
+    // and invokes lazy reconnectProviderConnection (which passes reconnectConnectionId
+    // to connectProviderWithPopup) for in-place reconnect.
+    expect(source).toContain("oauthPopup.reconnectProviderConnection({");
+    expect(source).not.toContain("connectProviderWithPopup(");
+    const popupReconnectCalls = popupSource.match(/connectProviderWithPopup\([\s\S]*?\)/g) ?? [];
+    expect(popupReconnectCalls.some((call) => call.includes("reconnectConnectionId: input.connection.id"))).toBe(true);
     expect(source).toContain("EXPIRING_SOON_WINDOW_MS");
     expect(source).toContain('t("conn.reconnect.cta")');
   });
@@ -278,10 +301,17 @@ describe("接続 shows which apps use each connection", () => {
 });
 
 describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
-  const accountViewsCss = readFileSync(
+  const connectionsViewsCss = readFileSync(
     resolve(
       import.meta.dir,
-      "../../../../../../dashboard/src/styles/account-views.css",
+      "../../../../../../dashboard/src/styles/connections-views.css",
+    ),
+    "utf8",
+  );
+  const connectionsViewSource = readFileSync(
+    resolve(
+      import.meta.dir,
+      "../../../../../../dashboard/src/views/workspace/ConnectionsView.tsx",
     ),
     "utf8",
   );
@@ -310,8 +340,9 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(formSource).not.toMatch(/\}\s*catch\s*\{\s*if \(!disposed && !controller\.signal\.aborted/u);
     expect(formSource).toContain("detachOAuthPopupWatch = controls.detachPopupWatch");
     expect(formSource).toContain("onClick={() => detachOAuthPopupWatch?.()}");
-    expect(source).toContain("ProviderOAuthPopupError");
-    expect(source).toContain("providerOAuthPopupErrorKey");
+    expect(popupSource).toContain("ProviderOAuthPopupError");
+    expect(popupSource).toContain("providerOAuthPopupErrorKey");
+    expect(source).toContain("oauthPopup?.reconnectErrorKey(error)");
     expect(source).toContain("detachPopupWatch: controls.detachPopupWatch");
     expect(source).toContain("onClick={() => pending().detachPopupWatch()}");
   });
@@ -358,11 +389,17 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(source).toContain('data-testid="direct-login-user-code"');
     expect(source).toContain('t("conn.directLogin.userCodeLabel")');
     expect(source).toContain('t("conn.directLogin.openVerification")');
-    expect(source).toContain('t("conn.directLogin.denied")');
-    expect(source).toContain('t("conn.directLogin.expired")');
-    const reconnectDirectLoginLoop = source.slice(
-      source.indexOf("while (Date.now() < deadline)"),
-      source.indexOf("if (!approved)"),
+    expect(source).toContain("href={pending().verificationUrl}");
+    expect(source).not.toContain("href={pending().started.verificationUrl}");
+    expect(popupSource).toContain('return "conn.directLogin.denied";');
+    expect(popupSource).toContain('return "conn.directLogin.expired";');
+    expect(popupSource).toContain("const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);");
+    expect(popupSource).toContain("popup.location.replace(safeVerificationUrl);");
+    expect(popupSource).toContain("let approved = false;");
+    expect(popupSource).toContain("if (!approved) {");
+    const reconnectDirectLoginLoop = popupSource.slice(
+      popupSource.indexOf("while (Date.now() < deadline)"),
+      popupSource.indexOf("if (!approved)"),
     );
     const delayIdx = reconnectDirectLoginLoop.indexOf("setTimeout(");
     const pollIdx = reconnectDirectLoginLoop.indexOf("pollTakoformV1DirectLogin(");
@@ -380,12 +417,18 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(formSource).toContain("createGenericEnvProvider.clearError()");
   });
 
-  test("account-views.css prevents horizontal overflow at narrow/200% zoom widths and keeps 44px manage-link targets", () => {
-    expect(accountViewsCss).toMatch(/\.conn-detail-body[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
-    expect(accountViewsCss).toMatch(/\.conn-usage-block\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
-    expect(accountViewsCss).toMatch(/\.conn-summary-badges\s*\{[^}]*flex:\s*0 1 auto;[^}]*justify-content:\s*flex-end;[^}]*min-width:\s*0;/u);
-    expect(accountViewsCss).toMatch(/@media \(max-width:\s*720px\)\s*\{[^}]*\.conn-summary-badges > :is\(\.tg-badge, \.conn-usage-inline-pill\)\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/u);
-    expect(accountViewsCss).toMatch(/\.conn-usage-meta a\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*min-height:\s*44px;[^}]*gap:\s*var\(--tg-s-1\);/u);
+  test("connections-views.css prevents horizontal overflow at narrow/200% zoom widths, keeps 44px manage-link targets, and drops wave-c/account-views from /connections", () => {
+    expect(connectionsViewSource).toContain('import "../../styles/connections-views.css";');
+    expect(connectionsViewSource).not.toContain('import "../../styles/wave-c.css";');
+    expect(connectionsViewSource).not.toContain('import "../../styles/account-views.css";');
+    expect(source).toContain('import "../../../styles/connections-views.css";');
+    expect(source).not.toContain('import "../../../styles/wave-c.css";');
+    expect(source).toContain("batch(() => {");
+    expect(connectionsViewsCss).toMatch(/\.conn-detail-body[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
+    expect(connectionsViewsCss).toMatch(/\.conn-usage-block\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(connectionsViewsCss).toMatch(/\.conn-summary-badges\s*\{[^}]*flex:\s*0 1 auto;[^}]*justify-content:\s*flex-end;[^}]*min-width:\s*0;/u);
+    expect(connectionsViewsCss).toMatch(/@media \(max-width:\s*720px\)\s*\{[^}]*\.conn-summary-badges > :is\(\.tg-badge, \.conn-usage-inline-pill\)\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(connectionsViewsCss).toMatch(/\.conn-usage-meta a\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*min-height:\s*44px;[^}]*gap:\s*var\(--tg-s-1\);/u);
   });
 
   test("Wave 6B: ConnectionsTab uses shared-auth probe reuse on initial loads, force-retries catalog, and wires session-fenced SWR return cache", () => {
@@ -467,7 +510,8 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(isTransientPollError({ status: 503 }, aborted.signal)).toBe(false);
 
     // 3. Direct Login loops retry transient poll failures and forward AbortSignal.
-    expect(source).toContain("isTransientPollError(pollError, controller.signal)");
+    expect(popupSource).toContain("isTransientPollError(pollError, input.signal)");
+    expect(popupSource).toContain("signal: input.signal");
     expect(source).toContain("signal: controller.signal");
     expect(formSource).toContain("isTransientPollError(pollError, controller.signal)");
     expect(formSource).toContain("signal: controller.signal");
@@ -512,5 +556,171 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(formSource).not.toContain('from "../../account/lib/api.ts"');
     expect(formSource).toContain('import("../../../lib/connection-oauth-popup.ts")');
     expect(formSource).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-oauth-popup\.ts"/mu);
+  });
+
+  test("Wave 12B slims cold /connections with lazy ConnectionUsageBlock, lazy connection-usage, and extracted Direct Login reconnect", async () => {
+    // 1. Static imports stay slim on cold /connections: inline summary is static, full block + usage fan-out + direct login RPCs are lazy.
+    expect(source).toContain('import { connectionUsageInlineSummary } from "../../../lib/connection-usage-summary.ts";');
+    expect(source).not.toMatch(/^import\s+ConnectionUsageBlock/mu);
+    expect(source).toContain('const ConnectionUsageBlock = lazy(routeModule(() => import("../connections/ConnectionUsageBlock.tsx")));');
+    expect(source).toContain('const loadConnectionUsageModule = routeModule(() => import("../../../lib/connection-usage.ts"));');
+    expect(source).not.toMatch(/^import\s+\{[^}]*\bloadConnectionUsage\b[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-usage\.ts"/mu);
+    expect(source).not.toContain("startTakoformV1DirectLogin");
+    expect(source).not.toContain("pollTakoformV1DirectLogin");
+    expect(source).toContain('<Show when={detailsOpen() && providerUsageById()[id]?.status !== "unsupported" ? providerUsageById()[id] : undefined}>');
+    expect(source).toContain("<UsageBlockLoadError error={error} retry={retry} />");
+    expect(source).toContain("if (!unrequested && !staleAsset) throw props.error;");
+    expect(source).toContain("onPointerEnter={preloadRowUsage}");
+    expect(source).toContain("onFocus={preloadRowUsage}");
+    expect(source).toContain("onTouchStart={preloadRowUsage}");
+
+    // 2. connectionUsageInlineSummary is re-exported by ConnectionUsageBlock and formats budgets/quotas cleanly.
+    expect(usageBlockSource).toContain('from "../../../lib/connection-usage-summary.ts"');
+    expect(usageBlockSource).toContain("export { connectionUsageInlineSummary };");
+    expect(connectionUsageInlineSummary(undefined)).toBeUndefined();
+    expect(connectionUsageInlineSummary({ status: "unavailable" })).toBeUndefined();
+    expect(connectionUsageInlineSummary({
+      status: "available",
+      quotas: [{ key: "req", used: 40, limit: 100, unit: "requests" }],
+    })).toBe("40 / 100 requests");
+    expect(connectionUsageInlineSummary({
+      status: "available",
+      budgets: [{ asset: "USD", remaining: "12.50", limit: "25.00" }],
+    })).toContain("$12.50");
+
+    // 3. reconnectErrorKey maps both OAuth popup and Direct Login typed errors to localized keys.
+    expect(reconnectErrorKey(new ProviderOAuthPopupError("cancelled"))).toBe("conn.oauth.cancelled");
+    expect(reconnectErrorKey(new ProviderOAuthPopupError("failed"))).toBe("conn.oauth.failed");
+    expect(reconnectErrorKey(new ProviderOAuthPopupError("timeout"))).toBe("conn.oauth.timeout");
+    expect(reconnectErrorKey(new DirectLoginReconnectError("invalid_url"))).toBe("conn.oauth.failed");
+    expect(reconnectErrorKey(new DirectLoginReconnectError("denied"))).toBe("conn.directLogin.denied");
+    expect(reconnectErrorKey(new DirectLoginReconnectError("expired"))).toBe("conn.directLogin.expired");
+    expect(reconnectErrorKey(new Error("other"))).toBeUndefined();
+
+    // 4. completeDirectLoginReconnect enforces HTTPS URLs, retries bounded transient poll errors, fails closed on denied/expired/timeout, and honors isCurrent/AbortSignal.
+    const realFetch = globalThis.fetch;
+    const realTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = ((cb: TimerHandler, _ms?: number, ...args: unknown[]) => realTimeout(cb, 0, ...args)) as typeof setTimeout;
+    const connection = { id: "conn_dl_1", providerSource: "registry.opentofu.org/takos-inc/edge" };
+    try {
+      // 4a. Rejects non-HTTPS verificationUrl before touching popup.
+      let popupNavigated = false;
+      globalThis.fetch = (async () => Response.json({
+        state: "st_bad_url",
+        verificationUrl: "javascript:alert(1)",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        pollIntervalSeconds: 2,
+      })) as typeof fetch;
+      const badUrlErr = await completeDirectLoginReconnect({
+        connection,
+        config: { presetId: "fixture" },
+        signal: new AbortController().signal,
+        isCurrent: () => true,
+        popup: {
+          closed: false,
+          opener: {},
+          location: { replace: () => { popupNavigated = true; } },
+        } as unknown as Window,
+      }).catch((err: unknown) => err);
+      expect(badUrlErr).toBeInstanceOf(DirectLoginReconnectError);
+      expect((badUrlErr as DirectLoginReconnectError).code).toBe("invalid_url");
+      expect(popupNavigated).toBe(false);
+
+      // 4b. Survives up to 4 transient poll errors then resolves approved; clears popup.opener and navigates to validated URL.
+      let polls = 0;
+      let navigatedTo = "";
+      const popup = {
+        closed: false,
+        opener: {},
+        location: { replace: (url: string) => { navigatedTo = url; } },
+      };
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path.includes("/start")) {
+          return Response.json({
+            state: "st_transient",
+            userCode: "ABCD-1234",
+            verificationUrl: "https://edge.example.test/verify?code=ABCD-1234",
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            pollIntervalSeconds: 2,
+          });
+        }
+        polls += 1;
+        if (polls <= 4) {
+          return Response.json({ error: { code: "unavailable", message: "retry" } }, { status: 503 });
+        }
+        return Response.json({ status: "approved" });
+      }) as typeof fetch;
+      const ok = await completeDirectLoginReconnect({
+        connection,
+        config: { presetId: "fixture" },
+        signal: new AbortController().signal,
+        isCurrent: () => true,
+        popup: popup as unknown as Window,
+      });
+      expect(ok).toBe(true);
+      expect(polls).toBe(5);
+      expect(popup.opener).toBeNull();
+      expect(navigatedTo).toBe("https://edge.example.test/verify?code=ABCD-1234");
+
+      // 4c. Bounded transient retries stop on the 5th consecutive failure and denied maps cleanly.
+      let failPolls = 0;
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path.includes("/start")) {
+          return Response.json({
+            state: "st_5fail",
+            verificationUrl: "https://edge.example.test/verify",
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            pollIntervalSeconds: 2,
+          });
+        }
+        failPolls += 1;
+        return Response.json({ error: { code: "unavailable", message: "down" } }, { status: 503 });
+      }) as typeof fetch;
+      const exhaustedErr = await completeDirectLoginReconnect({
+        connection,
+        config: { presetId: "fixture" },
+        signal: new AbortController().signal,
+        isCurrent: () => true,
+      }).catch((err: unknown) => err);
+      expect(failPolls).toBe(5);
+      expect(exhaustedErr).toBeInstanceOf(Error);
+
+      // 4d. Denied and stale isCurrent() fail closed / stop cleanly.
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path.includes("/start")) {
+          return Response.json({
+            state: "st_denied",
+            verificationUrl: "https://edge.example.test/verify",
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            pollIntervalSeconds: 2,
+          });
+        }
+        return Response.json({ status: "denied" });
+      }) as typeof fetch;
+      const deniedErr = await completeDirectLoginReconnect({
+        connection,
+        config: { presetId: "fixture" },
+        signal: new AbortController().signal,
+        isCurrent: () => true,
+      }).catch((err: unknown) => err);
+      expect(deniedErr).toBeInstanceOf(DirectLoginReconnectError);
+      expect((deniedErr as DirectLoginReconnectError).code).toBe("denied");
+
+      let current = true;
+      const staleResult = await completeDirectLoginReconnect({
+        connection,
+        config: { presetId: "fixture" },
+        signal: new AbortController().signal,
+        isCurrent: () => current,
+        onStarted: () => { current = false; },
+      });
+      expect(staleResult).toBe(false);
+    } finally {
+      globalThis.fetch = realFetch;
+      globalThis.setTimeout = realTimeout;
+    }
   });
 });

@@ -1,0 +1,35 @@
+/* Direct Git entry form (`/new?entry=git`) and non-PendingStoreApp
+   InstallProgressCard extensions. Split out of `install-browse.css` so bare
+   Store browse (`/new`) only downloads Store + PendingStoreApp framing. */
+
+.iv-page.iv-git-entry { width: min(100%, 38rem); }
+.iv-form { display: grid; gap: var(--tg-s-4); }
+.iv-form > .tg-btn { justify-self: start; margin-top: var(--tg-s-5); }
+.iv-git-entry .iv-form > .tg-btn { margin-top: 0; }
+
+/* InstallProgressCard extensions not rendered by PendingStoreApp. */
+.iv-progress-check {
+  width: 22px;
+  height: 22px;
+  margin-block-start: max(0px, calc(.7em - 11px));
+  flex: none;
+  color: var(--tg-success-text);
+}
+/* This announcement is focused programmatically, never a tab stop.
+   Keep the focus outline on every interactive element. */
+.iv-progress-headline[data-stage-heading][tabindex="-1"]:focus {
+  outline: none;
+}
+.iv-progress-hint {
+  margin: var(--tg-s-1) 0 0;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  line-height: 1.5;
+}
+.iv-progress-actions .iv-action-row {
+  margin-top: 0;
+}
+
+@media (max-width: 39.99rem) {
+  .iv-form > .tg-btn { width: 100%; justify-content: center; }
+}

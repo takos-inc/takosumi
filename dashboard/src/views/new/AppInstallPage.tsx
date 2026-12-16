@@ -90,7 +90,7 @@ import { failedRouteModule } from "../../lib/route-module.ts";
 import { InstallScreen } from "./install-screen.ts";
 import { useTabBrowse } from "../../lib/tab-browse.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
-import InstallProgressCard from "./InstallProgressCard.tsx";
+import InstallProgressCard, { HomeLinkInInstallHeader } from "./InstallProgressCard.tsx";
 import {
   activityPresentation,
   useActivityVisit,
@@ -107,6 +107,7 @@ import {
   useInstallHistoryDraft,
 } from "./install-route.ts";
 import "./install-browse.css";
+import "./install-app-chrome.css";
 import "./install-view.css";
 
 function sourceHostLabel(url: string): string | undefined {
@@ -560,11 +561,27 @@ export default function AppInstallPage(props: {
     const owner = connectionOwner();
     setSourceChoice(id && owner ? { id, owner } : undefined);
   };
-  const retryConnections = () => {
+  const [retryingConnections, setRetryingConnections] = createSignal(false);
+  const retryConnections = (button?: HTMLButtonElement) => {
     const owner = connectionOwner();
     if (!owner || !ownsConnections(owner) || owner.route !== browserCandidateRoute() ||
-      attempt.view().stage !== "candidate" || connections.loading) return;
-    void Promise.resolve(refetchConnections()).catch(() => undefined);
+      attempt.view().stage !== "candidate" || connections.loading || retryingConnections()) return;
+    setRetryingConnections(true);
+    void Promise.resolve(refetchConnections()).catch(() => undefined).finally(() => {
+      if (disposed) return;
+      setRetryingConnections(false);
+      if (!connections.error && button) {
+        queueMicrotask(() => {
+          if (disposed || button.isConnected) return;
+          const active = document.activeElement;
+          if (!active || active === document.body || active === document.documentElement) {
+            const container = document.querySelector<HTMLElement>('[data-testid="install-private-source"]');
+            const target = container?.querySelector<HTMLElement>("select, a, summary");
+            target?.focus({ preventScroll: true });
+          }
+        });
+      }
+    });
   };
 
   const visit = useActivityVisit(location);
@@ -854,10 +871,40 @@ export default function AppInstallPage(props: {
       }}</For>
     </div>
   );
+  const [retryingInstalledApps, setRetryingInstalledApps] = createSignal(false);
+  const retryInstalledApps = async (button?: HTMLButtonElement) => {
+    if (retryingInstalledApps() || installedApps.loading) return;
+    setRetryingInstalledApps(true);
+    try {
+      await refetchInstalledApps();
+    } catch {
+      // Rendered via installedApps.error.
+    } finally {
+      if (!disposed) {
+        setRetryingInstalledApps(false);
+        if (!installedApps.error && !partialInventory() && button) {
+          queueMicrotask(() => {
+            if (disposed || button.isConnected) return;
+            const active = document.activeElement;
+            if (!active || active === document.body || active === document.documentElement) {
+              document.getElementById("iv-app-title")?.focus({ preventScroll: true });
+            }
+          });
+        }
+      }
+    }
+  };
   const RetryInstalledRead = () => (
     <>
       <p class="iv-error" role="alert">{t("installStore.installedReadFailed")}</p>
-      <Button type="button" variant="secondary" onClick={() => void refetchInstalledApps()}>{t("common.retry")}</Button>
+      <Button
+        type="button"
+        variant="secondary"
+        busy={retryingInstalledApps() || installedApps.loading}
+        onClick={(event) => void retryInstalledApps(event.currentTarget)}
+      >
+        {t("common.retry")}
+      </Button>
     </>
   );
   // An unresolved status for this repository (or for an unknown one)
@@ -1055,7 +1102,8 @@ export default function AppInstallPage(props: {
   });
 
   return (
-    <div class="iv-page iv-configure-page" data-install-state={stage()}>
+    <HomeLinkInInstallHeader.Provider value={() => activityReturn(location) === "/"}>
+      <div class="iv-page iv-configure-page" data-install-state={stage()}>
       <Show when={activityReturn(location)} fallback={
         <a class="iv-back-link" href={fromStore() ? "/new" : GIT_INSTALL_ENTRY} onClick={returnToSource}>
           <ArrowLeft size={18} aria-hidden="true" />{t(fromStore() ? "installStore.back" : "installStore.backToGit")}
@@ -1244,7 +1292,7 @@ export default function AppInstallPage(props: {
                   </div>
                 </Show>
                 <Show when={existingApps().length}><ExistingInstances /></Show>
-                <Show when={installedApps.error || partialInventory()}><RetryInstalledRead /></Show>
+                <Show when={installedApps.error || partialInventory() || retryingInstalledApps()}><RetryInstalledRead /></Show>
               </section>
             </Match>
             <Match when={!showRunner() && startingDirect()}>{preparing()}</Match>
@@ -1272,7 +1320,7 @@ export default function AppInstallPage(props: {
                             type="submit"
                             variant="primary"
                             size="lg"
-                            busy={attempt.mutating() === "start" || listing.loading}
+                            busy={attempt.mutating() === "start" || listing.loading || installedApps.loading}
                             disabled={!canStartInstall() || verifyingInstalled()}
                             onPointerEnter={preloadInstallScreen}
                             onFocus={preloadInstallScreen}
@@ -1294,7 +1342,7 @@ export default function AppInstallPage(props: {
                         type={related().length ? "button" : "submit"}
                         variant="ghost"
                         size="sm"
-                        busy={attempt.mutating() === "start"}
+                        busy={attempt.mutating() === "start" || installedApps.loading}
                         disabled={!canStartInstall() || verifyingInstalled()}
                         onPointerEnter={preloadInstallScreen}
                         onFocus={preloadInstallScreen}
@@ -1311,7 +1359,7 @@ export default function AppInstallPage(props: {
                       <p class="iv-start-hint">{t("installStore.installAnotherHint")}</p>
                     </div>
                   </Show>
-                  <Show when={installedApps.error || partialInventory()}>
+                  <Show when={installedApps.error || partialInventory() || retryingInstalledApps()}>
                     <RetryInstalledRead />
                   </Show>
                 </form>
@@ -1432,12 +1480,19 @@ export default function AppInstallPage(props: {
                     <ChevronDown size={16} aria-hidden="true" />
                   </summary>
                   <div class="iv-sub-disclosure-body">
-                    <Show when={connections.loading}>
+                    <Show when={connections.loading && !retryingConnections()}>
                       <p class="iv-muted" role="status">{t("common.loading")}</p>
                     </Show>
-                    <Show when={connections.error && !connections.loading}>
+                    <Show when={connections.error || retryingConnections()}>
                       <p class="iv-error" role="alert">{t("installStore.sourceConnectionsLoadFailed")}</p>
-                      <Button type="button" variant="secondary" onClick={retryConnections}>{t("common.retry")}</Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        busy={retryingConnections() || connections.loading}
+                        onClick={(event) => retryConnections(event.currentTarget)}
+                      >
+                        {t("common.retry")}
+                      </Button>
                     </Show>
                     <Show when={sourceConnections().length > 0}>
                       <FormField label={t("installStore.sourceAuth")}>
@@ -1461,6 +1516,7 @@ export default function AppInstallPage(props: {
           </details>
         </Show>
       </article>
-    </div>
+      </div>
+    </HomeLinkInInstallHeader.Provider>
   );
 }

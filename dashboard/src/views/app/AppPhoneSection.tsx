@@ -31,7 +31,8 @@ import "./app-phone.css";
 import { batch, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, Show } from "solid-js";
 import { Copy, ExternalLink, Share2, Smartphone } from "lucide-solid";
 import { Badge, Button } from "../../components/ui/index.ts";
-import { t, type MessageKey } from "../../i18n/index.ts";
+import { locale, t, type MessageKey } from "../../i18n/index.ts";
+import { isImeComposing } from "../../lib/ime.ts";
 import {
   browserShareEnvironment,
   canShareUrl,
@@ -171,28 +172,54 @@ function PhoneSection(props: {
   const rememberedNativeHere = () => rememberedNativeMatches(remembered(), client());
   const [remember, setRemember] = createSignal(false);
   const [rememberFailed, setRememberFailed] = createSignal(false);
+  const [rememberClearedScreen, setRememberClearedScreen] = createSignal<string>();
   const [confirming, setConfirming] = createSignal(false);
   let confirmLink: HTMLAnchorElement | undefined;
+  let unverifiedTrigger: HTMLButtonElement | undefined;
+  let rememberCheckbox: HTMLInputElement | undefined;
+
+  createEffect(() => {
+    if (remembered()) setRememberClearedScreen(undefined);
+  });
 
   const keep = (choice: "web" | "native") => {
     const identity = props.identity;
     if (!identity || !remember()) return;
     const value = rememberableChoice(choice, client(), platform);
     if (!value) return;
+    setRememberClearedScreen(undefined);
     setRememberFailed(!rememberOpenChoice(identity.capsuleId, identity.interfaceId, value));
   };
   const forget = () => {
     const identity = props.identity;
     if (!identity) return;
-    setRememberFailed(!forgetRememberedOpenChoice(identity.capsuleId, identity.interfaceId));
+    const ok = forgetRememberedOpenChoice(identity.capsuleId, identity.interfaceId);
+    setRememberFailed(!ok);
+    if (ok) {
+      setRememberClearedScreen(screenIdentity());
+      queueMicrotask(() => {
+        if (rememberCheckbox?.isConnected && !rememberCheckbox.disabled) {
+          rememberCheckbox.focus({ preventScroll: true });
+        }
+      });
+    }
   };
   const askToOpenUnverified = () => {
     setConfirming(true);
     queueMicrotask(() => confirmLink?.focus());
   };
+  const cancelUnverifiedConfirm = () => {
+    setConfirming(false);
+    queueMicrotask(() => {
+      if (unverifiedTrigger?.isConnected && !unverifiedTrigger.disabled) {
+        unverifiedTrigger.focus({ preventScroll: true });
+      }
+    });
+  };
 
   const [outcome, setOutcome] = createSignal<ShareOutcome>();
-  const [busy, setBusy] = createSignal(false);
+  const [busyAction, setBusyAction] = createSignal<"share" | "copy">();
+  const busy = () => busyAction() !== undefined;
   let clearTimer: ReturnType<typeof setTimeout> | undefined;
   let screenEpoch = 0;
   onCleanup(() => clearTimeout(clearTimer));
@@ -226,16 +253,26 @@ function PhoneSection(props: {
     setOutcome(next);
     if (next === "copied") clearTimer = setTimeout(() => setOutcome(undefined), COPIED_NOTICE_MS);
   };
-  const run = async (action: () => Promise<ShareOutcome>) => {
+  const rememberCleared = () => rememberClearedScreen() === screenIdentity();
+  createEffect(
+    on(
+      screenIdentity,
+      () => {
+        setRememberClearedScreen(undefined);
+      },
+      { defer: true },
+    ),
+  );
+  const run = async (kind: "share" | "copy", action: () => Promise<ShareOutcome>) => {
     if (busy()) return;
     const epoch = screenEpoch;
-    setBusy(true);
+    setBusyAction(kind);
     setOutcome(undefined);
     try {
       const next = await action();
       if (epoch === screenEpoch) settle(next);
     } finally {
-      setBusy(false);
+      setBusyAction(undefined);
     }
   };
 
@@ -269,8 +306,9 @@ function PhoneSection(props: {
                 variant="secondary"
                 type="button"
                 icon={<Share2 size={16} />}
-                disabled={busy()}
-                onClick={() => void run(() => shareOrCopyUrl(shareData(), env))}
+                busy={busyAction() === "share"}
+                disabled={busy() && busyAction() !== "share"}
+                onClick={() => void run("share", () => shareOrCopyUrl(shareData(), env))}
               >
                 {t("app.phone.share")}
               </Button>
@@ -279,8 +317,9 @@ function PhoneSection(props: {
               variant="secondary"
               type="button"
               icon={<Copy size={16} />}
-              disabled={busy()}
-              onClick={() => void run(() => copyUrl(props.url, env))}
+              busy={busyAction() === "copy"}
+              disabled={busy() && busyAction() !== "copy"}
+              onClick={() => void run("copy", () => copyUrl(props.url, env))}
             >
               {t("app.phone.copy")}
             </Button>
@@ -394,6 +433,9 @@ function PhoneSection(props: {
                       when={value().verified}
                       fallback={
                         <Button
+                          ref={(el: HTMLButtonElement) => {
+                            unverifiedTrigger = el;
+                          }}
                           variant="secondary"
                           type="button"
                           icon={<Smartphone size={16} />}
@@ -421,7 +463,19 @@ function PhoneSection(props: {
               </div>
               <Show when={!value().verified && confirming() ? nativeHref() : undefined}>
                 {(href) => (
-                  <div class="ap-phone-confirm" role="group" aria-labelledby="app-phone-confirm-title" data-testid="app-phone-confirm">
+                  <div
+                    class="ap-phone-confirm"
+                    role="group"
+                    aria-labelledby="app-phone-confirm-title"
+                    data-testid="app-phone-confirm"
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape" && !isImeComposing(event)) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        cancelUnverifiedConfirm();
+                      }
+                    }}
+                  >
                     <p id="app-phone-confirm-title"><strong>{confirmTitle(value())}</strong></p>
                     <p class="ap-muted">{t("app.phone.confirmBody", { host: connectHost() })}</p>
                     <div class="ap-row-actions">
@@ -434,7 +488,7 @@ function PhoneSection(props: {
                       >
                         {t("app.phone.confirmOpen")}
                       </a>
-                      <Button variant="ghost" type="button" onClick={() => setConfirming(false)}>
+                      <Button variant="ghost" type="button" onClick={cancelUnverifiedConfirm}>
                         {t("app.phone.confirmCancel")}
                       </Button>
                     </div>
@@ -512,10 +566,14 @@ function PhoneSection(props: {
             >
               <label class="ap-phone-check">
                 <input
+                  ref={rememberCheckbox}
                   type="checkbox"
                   name="rememberOpenChoice"
                   checked={remember()}
-                  onChange={(event) => setRemember(event.currentTarget.checked)}
+                  onChange={(event) => {
+                    setRemember(event.currentTarget.checked);
+                    setRememberClearedScreen(undefined);
+                  }}
                 />
                 <span>{t("app.phone.remember")}</span>
               </label>
@@ -532,6 +590,11 @@ function PhoneSection(props: {
                       ? t("app.phone.rememberedNative", { name: client()?.name ?? "" })
                       : t("app.phone.rememberedNativeOther")
                   )}
+                </Show>
+                <Show when={!rememberFailed() && !remembered() && rememberCleared()}>
+                  {locale() === "ja"
+                    ? "この端末で覚えていた開き方を消しました。"
+                    : "Forgot the remembered choice on this device."}
                 </Show>
               </p>
               <Show when={!rememberFailed() && remembered()}>

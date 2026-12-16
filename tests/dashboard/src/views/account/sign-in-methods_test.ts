@@ -84,13 +84,19 @@ describe("SignInMethodsCard UX, feedback placement, and focus management", () =>
 
   test("restores keyboard focus on open, cancel, save completion, and uses Toast for status announcements", () => {
     expect(cardSource).toContain("ref={toggleRef}");
+    expect(cardSource).toContain("ref={formRef}");
     expect(cardSource).toContain("ref={usernameRef}");
     expect(cardSource).toContain("ref={currentPasswordRef}");
     expect(cardSource).toContain("ref={newPasswordRef}");
     expect(cardSource).toContain("ref={confirmPasswordRef}");
-    // Opening the form focuses the first mounted input.
+    // Opening the form focuses the first mounted input without stealing focus
+    // if keyboard/autofill/script interaction already moved inside the form.
     expect(cardSource).toMatch(
       /setFormOpen\(true\);\s*focusFirstInput\(\);/u,
+    );
+    expect(cardSource).toContain("queueMicrotask(");
+    expect(cardSource).toContain(
+      "if (controller.signal.aborted || !formOpen() || formRef?.contains(document.activeElement)) return;",
     );
     expect(cardSource).toContain("usernameRef?.isConnected ? usernameRef : undefined");
     expect(cardSource).toContain("currentPasswordRef?.isConnected ? currentPasswordRef : undefined");

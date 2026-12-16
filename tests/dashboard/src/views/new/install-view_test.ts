@@ -12,10 +12,11 @@ const root = resolve(import.meta.dir, "../../../../../");
 const read = (path: string): string =>
   readFileSync(resolve(root, path), "utf8");
 const storeView = read("dashboard/src/views/new/InstallView.tsx");
+const gitView = read("dashboard/src/views/new/GitInstallPage.tsx");
 const appView = read("dashboard/src/views/new/AppInstallPage.tsx");
 const runnerView = read("dashboard/src/views/new/InstallAttemptRunner.tsx");
 const route = read("dashboard/src/views/new/install-route.ts");
-const view = [storeView, route, appView, runnerView].join("\n");
+const view = [storeView, gitView, route, appView, runnerView].join("\n");
 const sheet = read("dashboard/src/views/new/InstallSheet.tsx");
 const controller = read("dashboard/src/views/new/use-install-attempt.ts");
 const state = read("dashboard/src/views/new/install-attempt.ts");
@@ -80,7 +81,7 @@ describe("attempt-driven install page", () => {
   });
 
   test("opening a Store app detail is read-only; direct Install arms in-memory only and clears legacy localStorage ghost receipts", () => {
-    const store = between(storeView, "function StorePage(", "function GitInstallPage(");
+    const store = storeView.slice(storeView.indexOf("function StorePage("));
     expect(storeView).toContain('import("./AppInstallPage.tsx")');
     expect(storeView).not.toContain("useInstallAttempt(");
     expect(appView).not.toContain("useInstallAttempt(");
@@ -315,7 +316,7 @@ describe("attempt-driven install page", () => {
     expect(view).toContain('name="gitUrl"');
     expect(view).toContain("setDocumentTitle(t(\"installStore.fromGit\"))");
     expect(view).toContain("setDocumentTitle(title() || t(\"installStore.title\"))");
-    const gitEntry = storeView.slice(storeView.indexOf("function GitInstallPage("));
+    const gitEntry = gitView.slice(gitView.indexOf("export default function GitInstallPage("));
     expect(gitEntry).toContain('<a class="iv-back-link" href="/new" onClick={props.backToStore}>');
     // Selecting a listing reflects it into the URL so back and share work.
     expect(view).toContain("const target = `/new?${buildNewQuery(listing)}`;");
@@ -416,8 +417,77 @@ describe("attempt-driven install page", () => {
     expect(sheet).toContain('attempt.mutating() === "replan"');
 
     // Task 6: GitInstallPage accepts pasted full /install?... URLs before falling back to raw Git URLs.
-    const gitEntry = storeView.slice(storeView.indexOf("function GitInstallPage("));
+    const gitEntry = gitView.slice(gitView.indexOf("export default function GitInstallPage("));
     expect(gitEntry).toContain("const parsed = parseInstallPrefillFromInput(gitUrl());");
     expect(gitEntry).toContain("installReturnPathFromPrefill(parsed ?? { git: gitUrl() })");
+  });
+
+  test("Wave 12B slims bare /new by lazy-loading GitInstallPage, prefill parser, and install chrome CSS", () => {
+    const browseCss = read("dashboard/src/views/new/install-browse.css");
+    const appChromeCss = read("dashboard/src/views/new/install-app-chrome.css");
+    const progressCard = read("dashboard/src/views/new/InstallProgressCard.tsx");
+
+    // InstallView lazy-loads GitInstallPage and install-link without static pulls of heavy install/handoff modules.
+    expect(storeView).toContain('const GitInstallPage = lazy(routeModule(() => import("./GitInstallPage.tsx")));');
+    expect(storeView).toContain('const loadInstallLink = routeModule(() => import("../../lib/install-link.ts"));');
+    expect(storeView).toContain('import { appPageHref, GIT_INSTALL_ENTRY } from "../../lib/app-url.ts";');
+    for (const forbidden of [
+      'from "../../lib/install-return-context.ts"',
+      'from "../../lib/install-link.ts"',
+      'from "../../lib/app-handoff.ts"',
+      'from "../../lib/app-links.ts"',
+      'from "./InstallProgressCard.tsx"',
+      'from "./install-runner.ts"',
+      'from "./install-screen.ts"',
+      'import "./install-app-chrome.css"',
+    ]) {
+      expect(storeView, `InstallView must not statically import ${forbidden}`).not.toContain(forbidden);
+    }
+
+    // Prefill validation suspends inside AppShell's existing <Suspense> via direct prefillValidation() read
+    // rather than committing an empty <Match when={checkingPrefill()}>{null}</Match>.
+    expect(storeView).toContain("const resolved = prefillValidation();");
+    expect(storeView).toContain('<Show when={prefillStatus() !== "pending"}>');
+    expect(storeView).not.toContain("checkingPrefill");
+    expect(storeView).not.toContain("prefillValidationError");
+
+    // Bare /new stylesheet stays non-empty and retains PendingStoreApp's shared framing & progress rules
+    // (with :where() guards so install-view.css short-landscape rules always win regardless of chunk order),
+    // while Git entry form and non-PendingStoreApp InstallProgressCard extensions live in install-app-chrome.css.
+    expect(storeView).toContain('import "./install-browse.css";');
+    expect(browseCss).toContain(".iv-page {");
+    expect(browseCss).toContain(".iv-git-link {");
+    expect(browseCss).toContain(".iv-progress-card {");
+    expect(browseCss).toContain(".iv-progress-body {");
+    expect(browseCss).toContain(".iv-progress-ring {");
+    expect(browseCss).toContain(".iv-progress-headline {");
+    expect(browseCss).toContain(".iv-configure-page {");
+    expect(browseCss).toContain(".iv-back-link {");
+    expect(browseCss).toContain(":where(.iv-app-surface) {");
+    expect(browseCss).toContain(":where(.iv-app-head) {");
+    expect(browseCss).toContain(":where(.iv-app-icon) {");
+    expect(browseCss).toContain(":where(.iv-app-intro h1) {");
+    expect(browseCss).not.toContain(".iv-page.iv-git-entry");
+    expect(browseCss).not.toContain(".iv-form {");
+    expect(browseCss).not.toContain(".iv-progress-check {");
+    expect(browseCss).not.toContain(".iv-progress-hint {");
+    expect(appChromeCss).toContain(".iv-page.iv-git-entry {");
+    expect(appChromeCss).toContain(".iv-form {");
+    expect(appChromeCss).toContain(".iv-form > .tg-btn {");
+    expect(appChromeCss).toContain(".iv-progress-check {");
+    expect(appChromeCss).toContain(".iv-progress-hint {");
+    expect(appChromeCss).toContain(".iv-progress-actions .iv-action-row {");
+    expect(appChromeCss).not.toContain("white-space: nowrap;");
+    expect(appChromeCss).not.toContain(".iv-progress-card {");
+    expect(appChromeCss).not.toContain(".iv-configure-page {");
+    for (const [name, src] of [
+      ["AppInstallPage.tsx", appView],
+      ["InstallAttemptRunner.tsx", runnerView],
+      ["InstallProgressCard.tsx", progressCard],
+      ["GitInstallPage.tsx", gitView],
+    ] as const) {
+      expect(src, `${name} must import install-app-chrome.css`).toContain('import "./install-app-chrome.css";');
+    }
+    expect(appView).toContain('<HomeLinkInInstallHeader.Provider value={() => activityReturn(location) === "/"}>');
   });
 });

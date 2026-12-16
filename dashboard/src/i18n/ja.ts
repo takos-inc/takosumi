@@ -7,6 +7,7 @@ import { jaHome } from "./home/ja.ts";
 import { jaInstall } from "./install/ja.ts";
 import { jaNotifications } from "./notifications/ja.ts";
 import { jaPublic } from "./public/ja.ts";
+import { jaRuns } from "./runs/ja.ts";
 
 /**
  * Japanese master dictionary. This file owns the key set: `en.ts` is
@@ -33,6 +34,7 @@ export const ja = {
   ...jaNotifications,
   ...jaConnections,
   ...jaFlow,
+  ...jaRuns,
   ...jaApp,
   ...jaInstall,
 } as const;

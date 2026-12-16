@@ -489,7 +489,6 @@ describe("StoreBrowser install UI", () => {
     // and clears browse when neither historyStep nor browseTab is set (preserving verified activity back).
     const storePageBlock = installViewSource.slice(
       installViewSource.indexOf("function StorePage("),
-      installViewSource.indexOf("function GitInstallPage("),
     );
     expect(storePageBlock).toContain("if (tab?.historyStep) {");
     expect(storePageBlock).toContain("} else if (returningFromStoreActivity) {");
@@ -506,7 +505,8 @@ describe("StoreBrowser install UI", () => {
   test("Wave 7C lazy-loads folded display options and fallback drawer with local ErrorBoundaries and JS-only card preload", () => {
     expect(storeBrowserSource).toContain('import("./StoreDisplayOptionsPanel.tsx")');
     expect(storeBrowserSource).toContain('import("./StoreFallbackDrawer.tsx")');
-    expect(storeBrowserSource).not.toContain("openModalDialog");
+    expect(storeBrowserSource).toContain("function FallbackDrawerShell(");
+    expect(storeBrowserSource).toContain("openModalDialog({");
     expect(storeBrowserSource).not.toContain("addTcsServer");
     expect(storeBrowserSource).not.toContain("removeTcsServer");
     expect(storeBrowserSource).not.toContain("prefetchTcsListing");
@@ -545,9 +545,10 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('<div class="tcs-options-row" aria-busy="true">');
     expect(storeBrowserSource).toContain('<Skeleton variant="row" count={2}');
     expect(storeBrowserSource).toContain('<Skeleton variant="row" count={3} />');
-    // Both ErrorBoundary and Suspense fallback drawers auto-focus the dialog surface so Escape works.
-    expect(storeBrowserSource.match(/tabindex="-1"/gu)?.length).toBeGreaterThanOrEqual(2);
-    expect(storeBrowserSource.match(/if \(el\.isConnected\) el\.focus\(\{ preventScroll: true \}\);/gu)?.length).toBe(2);
+    // Both ErrorBoundary and Suspense fallback drawers share FallbackDrawerShell with openModalDialog focus trapping.
+    expect(storeBrowserSource).toContain('tabindex="-1"');
+    expect(storeBrowserSource.match(/<FallbackDrawerShell\b/gu)?.length).toBe(2);
+    expect(storeBrowserSource).toContain("openModalDialog({");
     // Fallback drawer shell rules live in StoreBrowser.css (no duplicates in StoreFallbackDrawer.css).
     for (const selector of [".tcs-overlay {", ".tcs-detail {", ".tcs-detail header {", ".tcs-detail header h2 {", ".tcs-detail section {", ".tcs-detail-actions {", ".tcs-detail-list {"]) {
       expect(storeBrowserCss).toContain(selector);
@@ -557,5 +558,85 @@ describe("StoreBrowser install UI", () => {
     expect(detailsSource).not.toContain("<h3 id={titleId}>");
     expect(detailsCss).toContain(".tcs-product-media-dialog h2 {");
     expect(detailsCss).not.toContain(".tcs-product-media-dialog h3 {");
+  });
+
+  test("Wave 11A: hardens StoreBrowser publisher labels, WeakMap source coordinate keys, drawer dismiss, source input focus, shelf heading scale, and StoreListingDetails lightbox & reviews", () => {
+    const detailsSource = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/store/StoreListingDetails.tsx"),
+      "utf8",
+    );
+    const detailsCss = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/store/StoreListingDetails.css"),
+      "utf8",
+    );
+
+    // publisherLabel never renders "@undefined" when publisher.handle is missing or blank.
+    const publisherBlock = storeBrowserSource.slice(
+      storeBrowserSource.indexOf("const publisherLabel ="),
+      storeBrowserSource.indexOf("const publisherLabel =") + 400,
+    );
+    expect(publisherBlock).toContain("const handle = publisher.handle?.trim();");
+    expect(publisherBlock).toContain('return handle ? (handle.startsWith("@") ? handle : `@${handle}`) : "";');
+    expect(publisherBlock).not.toContain("`@${listing.publisher.handle}`");
+
+    // Installed coordinate lookup memoizes per listing.source via WeakMap.
+    expect(storeBrowserSource).toContain('const listingCoordinateKeys = new WeakMap<TcsListing["source"], string | null>();');
+    expect(storeBrowserSource).toContain("function listingCoordinateKey(listing: TcsListing): string | undefined");
+    const installedForBlock = storeBrowserSource.slice(
+      storeBrowserSource.indexOf("const installedFor ="),
+      storeBrowserSource.indexOf("const spotlight ="),
+    );
+    expect(installedForBlock).toContain("listingCoordinateKey(listing)");
+
+    // configureListing clears local fallback drawer when onSelectListing is absent.
+    const configureBlock = storeBrowserSource.slice(
+      storeBrowserSource.indexOf("const configureListing ="),
+      storeBrowserSource.indexOf("const configureListing =") + 260,
+    );
+    expect(configureBlock).toContain("if (props.onSelectListing) rememberListing(listing);\n    else setSelected(null);");
+
+    // "Configure a source" focuses storeServerUrl input once Display Options mounts and clears pending flag when closed.
+    expect(storeBrowserSource).toContain("const [focusServerInputPending, setFocusServerInputPending] = createSignal(false);");
+    expect(storeBrowserSource).toContain("if (!optionsOpen()) {\n      setFocusServerInputPending(false);\n      return;\n    }");
+    expect(storeBrowserSource).toContain('panel.querySelector<HTMLInputElement>(\'input[name="storeServerUrl"]\')');
+    expect(storeBrowserSource).toContain("setFocusServerInputPending(true);");
+
+    // Shelf h2 heading is visually larger than h3 card title (0.95rem).
+    const shelfHeadingCss = storeBrowserCss.slice(
+      storeBrowserCss.indexOf(".tcs-shelf-heading {"),
+      storeBrowserCss.indexOf("}", storeBrowserCss.indexOf(".tcs-shelf-heading {")) + 1,
+    );
+    expect(shelfHeadingCss).toContain("font-size: 1rem;");
+    expect(shelfHeadingCss).toContain("font-weight: 600;");
+
+    // StoreGallery lightbox: showModal guard, closeBtn focus, last-viewed thumbnail restore, cleanup, reactive clamp, live counter.
+    expect(detailsSource).toContain("if (dialog && !dialog.open) dialog.showModal();");
+    expect(detailsSource).toContain("if (dialog?.open && closeBtn?.isConnected) closeBtn.focus({ preventScroll: true });");
+    expect(detailsSource).toContain("const viewed = selectedIndex() ?? lastViewedIndex;");
+    expect(detailsSource).toContain('mediaList?.querySelectorAll<HTMLButtonElement>("li > button")[viewed]');
+    expect(detailsSource).toContain("onCleanup(() => {\n    if (dialog?.open) dialog.close();\n  });");
+    expect(detailsSource).toContain("else if (current >= total) {\n      const clamped = total - 1;");
+    expect(detailsSource).toContain('aria-live="polite"\n                    aria-atomic="true"');
+
+    // StoreListingDetails.css: responsive header/controls wrap + clamped lightbox button sizing + aria-disabled styling.
+    expect(detailsCss).toMatch(/\.tcs-product-media-dialog header\s*\{[^}]*flex-wrap:\s*wrap;/u);
+    expect(detailsCss).toMatch(/\.tcs-product-media-dialog-controls\s*\{[^}]*flex-wrap:\s*wrap;[^}]*max-width:\s*100%;/u);
+    expect(detailsCss).toMatch(/\.tcs-product-media-dialog h2\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(detailsCss).toContain("width: clamp(44px, 2.75rem, 56px);");
+    expect(detailsCss).toContain("height: clamp(44px, 2.75rem, 56px);");
+    expect(detailsCss).toContain('.tcs-product-aux[aria-disabled="true"]');
+
+    // StoreOfferDetails: aria-busy/aria-disabled click guard, role="alert" on error, retrying retention, focus restoration on final page.
+    const offerBlock = detailsSource.slice(detailsSource.indexOf("export function StoreOfferDetails("));
+    expect(offerBlock).toContain("const [retrying, setRetrying] = createSignal(false);");
+    expect(offerBlock).toContain("<Show when={reviews()?.nextCursor || failed() || retrying()}>");
+    expect(offerBlock).toContain("{failed() || retrying() ? labels().retry : labels().more}");
+    expect(offerBlock).toContain('<p role="alert" class="tcs-product-muted">{labels().failed}</p>');
+    expect(offerBlock).not.toContain("disabled={loading()}");
+    expect(offerBlock).toContain('aria-busy={loading() ? "true" : undefined}');
+    expect(offerBlock).toContain('aria-disabled={loading() ? "true" : undefined}');
+    expect(offerBlock).toContain("if (loading()) return;");
+    expect(offerBlock).toContain("if (hadMoreFocus && willRemoveMore)");
+    expect(offerBlock).toContain('reviewList?.querySelectorAll<HTMLLIElement>(":scope > li")[firstNewIndex]');
   });
 });

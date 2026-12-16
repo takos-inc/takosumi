@@ -414,7 +414,7 @@ describe("installed app page", () => {
     // Continuing a stopped one waits too while another change is under way
     // or waiting for review.
     expect(attention).toContain("const revisionWaits = () => appVersionChangeBusy(app());");
-    expect(attention).toContain("disabled={props.busy || revisionWaits()}");
+    expect(attention).toContain('disabled={(props.busy && props.startingAction !== "continue_revision") || revisionWaits()}');
     // Update, check, choose a version and go back all wait.
     expect(page).toContain("reviewBusy={reviewBusy() || versionChangeBusy(view())}");
     // Settings wait too, and say why: a settings change beside a running or

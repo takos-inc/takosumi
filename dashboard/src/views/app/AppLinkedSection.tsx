@@ -8,6 +8,7 @@ import { appPageHref } from "../../lib/app-links.ts";
 import { decideInterfaceLink, getInterfaceLinkCandidates, revokeInterfaceLink, setInterfaceLink, type InterfaceLinkCandidate } from "../../lib/control-api-apps.ts";
 import { useConfirmDialog, type ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
+import { isImeComposing } from "../../lib/ime.ts";
 import { interfacePermissionList } from "../../lib/interface-labels.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { AppSection } from "./app-ui.tsx";
@@ -54,13 +55,36 @@ export default function AppLinkedSection(props: {
   const [generation, setGeneration] = createSignal(0);
   const [choice, setChoice] = createSignal("");
   const [loading, setLoading] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
+  const [busyActionKey, setBusyActionKey] = createSignal<string>();
+  const busy = () => busyActionKey() !== undefined;
   const [error, setError] = createSignal<string>();
-  const cancelChoosing = () => {
+  const chooseTriggers = new Map<string, HTMLElement>();
+  let choiceContainer: HTMLDivElement | undefined;
+  let confirming = false;
+  const restoreChooseFocus = (key: string | undefined) => {
+    if (!key || typeof document === "undefined") return;
+    const trigger = chooseTriggers.get(key);
+    if (!trigger?.isConnected) return;
+    queueMicrotask(() => {
+      if (!owner.signal.aborted && props.active && trigger.isConnected) {
+        trigger.focus({ preventScroll: true });
+      }
+    });
+  };
+  const cancelChoosing = (options?: { readonly restoreFocus?: boolean }) => {
+    const currentKey = editing();
+    const shouldRestore =
+      options?.restoreFocus === true ||
+      (typeof document !== "undefined" &&
+        currentKey !== undefined &&
+        (document.activeElement === null ||
+          document.activeElement === document.body ||
+          Boolean(choiceContainer?.contains(document.activeElement))));
     abortCandidates();
     setEditing(undefined);
     setLoading(false);
     setCandidateError(undefined);
+    if (shouldRestore) restoreChooseFocus(currentKey);
   };
   createEffect(on(() => props.active, (active) => {
     if (active) {
@@ -107,29 +131,50 @@ export default function AppLinkedSection(props: {
     } finally {
       if (candidateAbort === attempt) {
         candidateAbort = undefined;
-        if (!owner.signal.aborted) setLoading(false);
+        if (!owner.signal.aborted) {
+          setLoading(false);
+          if (attemptCurrent() && typeof document !== "undefined") {
+            queueMicrotask(() => {
+              if (!attemptCurrent() || !choiceContainer?.isConnected) return;
+              const target =
+                choiceContainer.querySelector<HTMLElement>("select:not([disabled])") ??
+                choiceContainer.querySelector<HTMLElement>("button:not([disabled])");
+              target?.focus({ preventScroll: true });
+            });
+          }
+        }
       }
     }
   };
   const changeLink = async (
+    actionKey: string,
     submit: (scope: LinkWriteScope) => Promise<unknown>,
     confirmation?: ConfirmDialogOptions,
   ) => {
-    if (busy()) return;
+    if (busy() || confirming) return;
     const { app, visible, signal } = requestScopes();
     if (!visible.isCurrent()) return;
-    setBusy(true);
+    if (confirmation) {
+      confirming = true;
+      let accepted = false;
+      try {
+        accepted = await confirm({ ...confirmation, signal });
+      } finally {
+        confirming = false;
+      }
+      if (!accepted || !visible.isCurrent() || busy()) return;
+    }
+    setBusyActionKey(actionKey);
+    let succeeded = false;
     try {
-      if (confirmation && !await confirm({ ...confirmation, signal })) return;
-      if (!visible.isCurrent()) return;
       setError(undefined);
       let dispatched = false;
       try {
         await submit({ ...visible, beforeDispatch: () => { dispatched = true; } });
+        succeeded = true;
       } catch (cause) {
         if (visible.isCurrent()) setError(friendlyError(cause, t).message);
       }
-      if (visible.isCurrent()) cancelChoosing();
       // A sent change can affect the same app after the links pane closes.
       if (dispatched && app.isCurrent()) {
         try {
@@ -139,17 +184,18 @@ export default function AppLinkedSection(props: {
         }
       }
     } finally {
-      if (!owner.signal.aborted) setBusy(false);
+      if (!owner.signal.aborted) setBusyActionKey(undefined);
+      if (succeeded && visible.isCurrent()) cancelChoosing();
     }
   };
   const save = (row: CapsuleAppLink) => {
     const interfaceId = choice();
     if (loading() || !interfaceId) return;
     const input = { interfaceId, expectedGeneration: generation() };
-    return changeLink((scope) => setInterfaceLink(row.consumerCapsuleId, row.requirementKey, input, scope));
+    return changeLink(`save:${rowKey(row)}`, (scope) => setInterfaceLink(row.consumerCapsuleId, row.requirementKey, input, scope));
   };
   const revoke = (row: CapsuleAppLink) =>
-    changeLink((scope) => revokeInterfaceLink(row.consumerCapsuleId, row.requirementKey, row.generation, scope), {
+    changeLink(`revoke:${rowKey(row)}`, (scope) => revokeInterfaceLink(row.consumerCapsuleId, row.requirementKey, row.generation, scope), {
       title: t("app.links.revokeTitle"),
       message: props.app.capsuleId === row.consumerCapsuleId
         ? t("app.links.revokeHint")
@@ -163,7 +209,7 @@ export default function AppLinkedSection(props: {
     if (!linkId) return;
     const providerCapsuleId = props.app.capsuleId;
     const permissions = interfacePermissionList(row.permissions);
-    return changeLink((scope) => decideInterfaceLink(providerCapsuleId, linkId, decision, row.generation, scope), decision === "approve"
+    return changeLink(`${decision}:${rowKey(row)}`, (scope) => decideInterfaceLink(providerCapsuleId, linkId, decision, row.generation, scope), decision === "approve"
       ? {
           title: t("app.links.approveTitle"),
           message: t("app.links.approveHint", { name: name(row), permissions }),
@@ -199,6 +245,12 @@ export default function AppLinkedSection(props: {
       if (!owner.signal.aborted) setRetryingLinks(false);
     }
   };
+  const onChoiceKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || isImeComposing(event) || busy()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelChoosing({ restoreFocus: true });
+  };
   const LinkRows = (rowProps: {
     readonly values: () => readonly CapsuleAppLink[];
     readonly incoming: boolean;
@@ -229,24 +281,64 @@ export default function AppLinkedSection(props: {
             </div>
             <Show when={rowProps.incoming && row.state === "pending_approval" && row.canApprove === true && row.linkId}>
               <div class="ap-row-actions" data-testid="app-link-request-actions">
-                <Button type="button" variant="primary" aria-label={t("app.links.approveNamed", { name: accessibleName(row, true, index()), permissions: interfacePermissionList(row.permissions) })} disabled={busy()} onClick={() => void decide(row, "approve")}>{t("app.links.approve")}</Button>
-                <Button type="button" variant="ghost" aria-label={t("app.links.declineNamed", { name: accessibleName(row, true, index()) })} disabled={busy()} onClick={() => void decide(row, "decline")}>{t("app.links.decline")}</Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  aria-label={t("app.links.approveNamed", { name: accessibleName(row, true, index()), permissions: interfacePermissionList(row.permissions) })}
+                  busy={busyActionKey() === `approve:${rowKey(row)}`}
+                  disabled={busy() && busyActionKey() !== `approve:${rowKey(row)}`}
+                  onClick={() => void decide(row, "approve")}
+                >
+                  {t("app.links.approve")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  aria-label={t("app.links.declineNamed", { name: accessibleName(row, true, index()) })}
+                  busy={busyActionKey() === `decline:${rowKey(row)}`}
+                  disabled={busy() && busyActionKey() !== `decline:${rowKey(row)}`}
+                  onClick={() => void decide(row, "decline")}
+                >
+                  {t("app.links.decline")}
+                </Button>
               </div>
             </Show>
             <Show when={row.canManage && !(rowProps.incoming && row.state === "pending_approval" && row.canApprove === true)}>
               <div class="ap-row-actions">
                 <Show when={!rowProps.incoming}>
-                  <Button type="button" variant="secondary" aria-label={t(row.state === "active" ? "app.links.changeNamed" : "app.links.chooseNamed", { name: accessibleName(row, false, index()) })} disabled={busy() || loading()} onClick={() => void startChoosing(row)}>
+                  <Button
+                    ref={(el: HTMLButtonElement) => { chooseTriggers.set(rowKey(row), el); }}
+                    type="button"
+                    variant="secondary"
+                    aria-label={t(row.state === "active" ? "app.links.changeNamed" : "app.links.chooseNamed", { name: accessibleName(row, false, index()) })}
+                    busy={loading() && editing() === rowKey(row)}
+                    disabled={busy() || (loading() && editing() !== rowKey(row))}
+                    onClick={() => void startChoosing(row)}
+                  >
                     {t(row.state === "active" ? "app.links.change" : "app.links.choose")}
                   </Button>
                 </Show>
                 <Show when={row.state === "active" || row.state === "pending_approval"}>
-                  <Button type="button" variant="ghost" aria-label={t("app.links.revokeNamed", { name: accessibleName(row, rowProps.incoming, index()) })} disabled={busy()} onClick={() => void revoke(row)}>{t("app.links.revoke")}</Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    aria-label={t("app.links.revokeNamed", { name: accessibleName(row, rowProps.incoming, index()) })}
+                    busy={busyActionKey() === `revoke:${rowKey(row)}`}
+                    disabled={busy() && busyActionKey() !== `revoke:${rowKey(row)}`}
+                    onClick={() => void revoke(row)}
+                  >
+                    {t("app.links.revoke")}
+                  </Button>
                 </Show>
               </div>
             </Show>
             <Show when={editing() === rowKey(row)}>
-              <div class="ap-linked-choice" data-testid="app-link-choice">
+              <div
+                class="ap-linked-choice"
+                data-testid="app-link-choice"
+                ref={(el) => { choiceContainer = el; }}
+                onKeyDown={onChoiceKeyDown}
+              >
                 <Show when={!loading()} fallback={<Spinner size={18} />}>
                   <Show
                     when={!candidateError()}
@@ -264,11 +356,19 @@ export default function AppLinkedSection(props: {
                         <option value="" disabled>{t("installStore.interfaces.choose")}</option>
                         <For each={candidates()}>{(candidate) => <option value={candidate.interfaceId}>{candidate.providerCapsuleName} · {candidate.interfaceName}</option>}</For>
                       </Select>
-                      <Button type="button" variant="primary" busy={busy()} disabled={!choice() || busy()} onClick={() => void save(row)}>{t("app.links.save")}</Button>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        busy={busyActionKey() === `save:${rowKey(row)}`}
+                        disabled={!choice() || (busy() && busyActionKey() !== `save:${rowKey(row)}`)}
+                        onClick={() => void save(row)}
+                      >
+                        {t("app.links.save")}
+                      </Button>
                     </Show>
                   </Show>
                 </Show>
-                <Button type="button" variant="ghost" disabled={busy()} onClick={cancelChoosing}>{t("common.cancel")}</Button>
+                <Button type="button" variant="ghost" disabled={busy()} onClick={() => cancelChoosing({ restoreFocus: true })}>{t("common.cancel")}</Button>
               </div>
             </Show>
           </li>

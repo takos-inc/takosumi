@@ -195,6 +195,7 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     const returnCtx = readDashboard("lib/install-return-context.ts");
     const appList = readDashboard("views/apps/AppListView.tsx");
     const installView = readDashboard("views/new/InstallView.tsx");
+    const gitInstallPage = readDashboard("views/new/GitInstallPage.tsx");
     const legalView = readDashboard("views/legal/LegalView.tsx");
     const ja = Object.values(jaMessages).join("\n");
     const en = Object.values(enMessages).join("\n");
@@ -205,8 +206,9 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
     expect(appList).toContain("PROVIDER_CONNECTIONS_PATH");
     expect(appList).toContain('t("apps.start.optionConnect")');
     expect(installView).not.toContain("STANDALONE_EXAMPLE_INSTALL");
-    expect(installView).toContain("PROVIDER_CONNECTIONS_PATH");
-    expect(installView).toContain('t("installStore.connectFirst")');
+    expect(gitInstallPage).not.toContain("STANDALONE_EXAMPLE_INSTALL");
+    expect(gitInstallPage).toContain("PROVIDER_CONNECTIONS_PATH");
+    expect(gitInstallPage).toContain('t("installStore.connectFirst")');
 
     // OSS LegalView must stay operator-neutral (no hardcoded Takos Inc. / support@takos.jp)
     // and read optional operator legal info from runtime capabilities.

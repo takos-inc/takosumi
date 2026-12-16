@@ -439,4 +439,92 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
     expect(appShell).toContain('import "../../../../styles/auth-panel.css";');
     expect(appShell).toContain('import "../../../../styles/shell.css";');
   });
+
+  test("Wave 11C decouples UserMenu from eager notifications.ts and open-routing from git-plan-reconcile", async () => {
+    const readSrc = (rel: string) =>
+      readFileSync(resolve(here, "../../../../dashboard/src", rel), "utf8");
+    const liveAttentionMod = await import("../../../../dashboard/src/lib/live-attention.ts");
+    const notificationsMod = await import("../../../../dashboard/src/lib/notifications.ts");
+    const { runControlSessionResets } = await import(
+      "../../../../dashboard/src/lib/control-session-bridge.ts"
+    );
+    const safeLinkContract = await import("../../../../contract/safe-link.ts");
+    const contractRoot = await import("../../../../contract/index.ts");
+    const interfaceDisplayContract = await import("../../../../contract/interface-display.ts");
+
+    // 1. live-attention.ts stays free of notifications.ts/control-api imports and resets with session bridge.
+    const liveAttentionSource = readLib("live-attention.ts");
+    expect(liveAttentionSource).not.toMatch(/from\s+"[^"]*notifications\.ts"/u);
+    expect(liveAttentionSource).not.toMatch(/from\s+"[^"]*control-api/u);
+    expect(notificationsMod.liveAttentionBadgeCount).toBe(
+      liveAttentionMod.liveAttentionBadgeCount,
+    );
+    expect(notificationsMod.syncLiveNeedsAttentionAppsCount).toBe(
+      liveAttentionMod.syncLiveNeedsAttentionAppsCount,
+    );
+    try {
+      liveAttentionMod.syncLiveNeedsAttentionAppsCount(3);
+      expect(liveAttentionMod.liveAttentionBadgeCount()).toBe(3);
+      runControlSessionResets();
+      expect(liveAttentionMod.liveAttentionBadgeCount()).toBeUndefined();
+    } finally {
+      liveAttentionMod.clearLiveAttention();
+    }
+
+    // 2. UserMenu and AppListView read/write live-attention.ts instead of eagerly importing notifications.ts.
+    const userMenuSource = readSrc("views/account/components/auth/UserMenu.tsx");
+    expect(userMenuSource).not.toMatch(
+      /^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/\.\.\/lib\/notifications\.ts"/mu,
+    );
+    expect(userMenuSource).toContain(
+      'import { liveAttentionBadgeCount } from "../../../../lib/live-attention.ts";',
+    );
+    expect(userMenuSource).toContain('import("../../../../lib/notifications.ts")');
+    const appListSource = readSrc("views/apps/AppListView.tsx");
+    expect(appListSource).not.toMatch(/from\s+"[^"]*notifications\.ts"/u);
+    expect(appListSource).toContain(
+      'import { syncLiveNeedsAttentionAppsCount } from "../../lib/live-attention.ts";',
+    );
+
+    // 3. hasCredentialQueryParams lives in zero-dep contract/safe-link.ts and is re-exported by contract root.
+    const safeLinkSource = readFileSync(
+      resolve(here, "../../../../contract/safe-link.ts"),
+      "utf8",
+    );
+    const contractIndexSource = readFileSync(
+      resolve(here, "../../../../contract/index.ts"),
+      "utf8",
+    );
+    expect(safeLinkSource).not.toMatch(/^\s*import\s/mu);
+    expect(contractRoot.hasCredentialQueryParams).toBe(
+      safeLinkContract.hasCredentialQueryParams,
+    );
+    expect(interfaceDisplayContract.hasCredentialQueryParams).toBe(
+      safeLinkContract.hasCredentialQueryParams,
+    );
+    expect(contractIndexSource).toContain(
+      'export { hasCredentialQueryParams, isSafeLinkHref } from "./safe-link.ts";',
+    );
+    expect(contractIndexSource).not.toContain('export * from "./interface-display.ts";');
+    for (const query of [
+      "token=abc",
+      "client_secret=xyz",
+      "X-Amz-Signature=sig",
+      "token=",
+      "tab=apps&page=2",
+    ]) {
+      const params = new URLSearchParams(query);
+      expect(safeLinkContract.hasCredentialQueryParams(params)).toBe(
+        interfaceDisplayContract.hasCredentialQueryParams(params),
+      );
+    }
+
+    // 4. Vite config co-locates live-attention in shell-tools and oauth-return-to in hosted-login.
+    const viteConfig = readFileSync(
+      resolve(here, "../../../../dashboard/vite.config.ts"),
+      "utf8",
+    );
+    expect(viteConfig).toContain("live-attention");
+    expect(viteConfig).toContain("oauth-return-to");
+  });
 });

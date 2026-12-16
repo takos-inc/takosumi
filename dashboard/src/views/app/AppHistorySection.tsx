@@ -5,6 +5,7 @@
  * page ("Show more"). Each event opens the run detail page for the deep dive
  * (failure reason, logs); a policy event names its reasons in place.
  */
+import "./app-page-panes.css";
 import { createEffect, createMemo, For, type JSX, Show, untrack } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { ChevronRight } from "lucide-solid";

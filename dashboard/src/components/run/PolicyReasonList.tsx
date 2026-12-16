@@ -3,6 +3,7 @@
  * approval, as readable lines with the provider or resource type each one
  * names. Shared by the run page, the app page's problems and its history.
  */
+import "./PolicyReasonList.css";
 import { For, type JSX, Show } from "solid-js";
 import type { RunPolicyReason } from "../../lib/control-api.ts";
 import { isApprovalReason, policyReasonLine } from "../../lib/policy-reasons.ts";

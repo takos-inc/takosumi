@@ -9,6 +9,7 @@
  * apart when one provider appears more than once.
  */
 import "../new/install-connections.css";
+import "./app-page-panes.css";
 import {
   createEffect,
   createMemo,

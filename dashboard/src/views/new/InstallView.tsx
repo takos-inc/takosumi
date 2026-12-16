@@ -31,35 +31,20 @@ import Page from "../account/components/auth/Page.tsx";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import AppFace from "../../components/AppFace.tsx";
 import { appMonogramTone } from "../../lib/app-face.ts";
-import { Button, FormField, Input } from "../../components/ui/index.ts";
 import { markStoreEntry, StoreBrowser, type StoreCatalogCache } from "../store/StoreBrowser.tsx";
 import { buildNewQuery } from "../store/store-link.ts";
 import { ensurePageMessages, locale, setDocumentTitle, t } from "../../i18n/index.ts";
-import {
-  GIT_INSTALL_ENTRY,
-  hasInstallPrefillParams,
-  isSafeHttpsGitUrl,
-  parseInstallPrefill,
-  parseInstallPrefillFromInput,
-} from "../../lib/install-link.ts";
-import {
-  installReturnPathFromPrefill,
-  PROVIDER_CONNECTIONS_PATH,
-  providerConnectionsHrefForInstallReturn,
-} from "../../lib/install-return-context.ts";
 import { tcsListingIdentity, type TcsListing } from "../../lib/tcs-client.ts";
-import { appPageHref } from "../../lib/app-links.ts";
+import { appPageHref, GIT_INSTALL_ENTRY } from "../../lib/app-url.ts";
 import { useOpenActivity } from "../../lib/install-activity-link.ts";
 import { useTabBrowse } from "../../lib/tab-browse.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { createInstallActivityFeed, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { routeModule } from "../../lib/route-module.ts";
-import { activityReturn, installAttemptId, legacyCapsuleLocator, withoutInstallContext, hasGitInstallEntry } from "./install-attempt-url.ts";
+import { installAttemptId, legacyCapsuleLocator, withoutInstallContext, hasGitInstallEntry } from "./install-attempt-url.ts";
 import { clearLegacyStoreInstallReceipts } from "./install-legacy-receipts.ts";
 import {
-  gitDraftOrigin,
-  gitDraftScope,
   installPageIdentity,
   relatedStoreInstalls,
   storeBase,
@@ -68,14 +53,20 @@ import {
   type StoreInstalledProjectionHandoff,
   useInstalledAppsSource,
   useInstalledAppTargets,
-  useInstallHistoryDraft,
 } from "./install-route.ts";
-import { InstallAttemptRunner } from "./install-runner.ts";
-import { InstallScreen } from "./install-screen.ts";
-import InstallProgressCard, { HomeLinkInInstallHeader } from "./InstallProgressCard.tsx";
 import "./install-browse.css";
 
 const AppInstallPage = lazy(routeModule(() => import("./AppInstallPage.tsx"), ensurePageMessages));
+const GitInstallPage = lazy(routeModule(() => import("./GitInstallPage.tsx")));
+const loadInstallLink = routeModule(() => import("../../lib/install-link.ts"));
+let cachedParseInstallPrefill:
+  | typeof import("../../lib/install-link.ts")["parseInstallPrefill"]
+  | undefined;
+
+function hasInstallPrefillParams(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return params.has("git") || params.has("source");
+}
 
 /** The most recent selection lets its page render while the detail is read. */
 let pickedListing: TcsListing | undefined;
@@ -125,10 +116,21 @@ function PendingStoreApp(props: {
             <h1>{name()}</h1>
           </div>
         </div>
-        <InstallProgressCard
-          stage="preparing"
-          statusText={t(props.installing ? "installStore.progress.checkingApps" : "common.loading")}
-        />
+        <section
+          class="iv-progress-card"
+          data-testid="install-progress-card"
+          data-progress-stage="preparing"
+          aria-busy="true"
+        >
+          <div class="iv-progress-body" role="status" aria-atomic="true">
+            <span class="iv-progress-ring" aria-hidden="true" />
+            <div>
+              <p class="iv-progress-headline">
+                {t(props.installing ? "installStore.progress.checkingApps" : "common.loading")}
+              </p>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   );
@@ -204,66 +206,94 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
     principalId: props.principalId, accountId: props.accountId,
     workspaceId: currentWorkspaceId() || undefined,
   }), currentSessionCheck, showActivities);
-  const namesApp = () =>
+  const strippedSearch = createMemo(() => withoutInstallContext(location.search));
+  const hasPrefillParams = createMemo(() => hasInstallPrefillParams(strippedSearch()));
+  const directNamesApp = createMemo(() =>
     Boolean(
       installAttemptId(location.search) ||
-        (!hasGitInstallEntry(new URLSearchParams(location.search)) && storeHandoff(location.search)) ||
-        parseInstallPrefill(withoutInstallContext(location.search)),
-    );
+        (!hasGitInstallEntry(new URLSearchParams(location.search)) && storeHandoff(location.search)),
+    ),
+  );
+  const prefillValidationSource = createMemo(() => {
+    if (legacyCapsuleLocator(location.search) || directNamesApp() || !hasPrefillParams()) return false as const;
+    return strippedSearch();
+  });
+  const [prefillValidation] = createResource(
+    () => (cachedParseInstallPrefill ? (false as const) : prefillValidationSource()),
+    async (search) => {
+      const mod = await loadInstallLink();
+      cachedParseInstallPrefill = mod.parseInstallPrefill;
+      return { search, valid: Boolean(mod.parseInstallPrefill(search)) };
+    },
+  );
+  const prefillStatus = createMemo(() => {
+    const search = prefillValidationSource();
+    if (!search) return "none" as const;
+    if (cachedParseInstallPrefill) {
+      return cachedParseInstallPrefill(search) ? ("valid" as const) : ("invalid" as const);
+    }
+    // Read the resource directly so the route shell's <Suspense> stays continuous
+    // (preserving [data-route-pending], footer position, and focus) and
+    // OfflineRouteError/import failures propagate straight to <RouteErrorBoundary>.
+    const resolved = prefillValidation();
+    if (!resolved || resolved.search !== search) return "pending" as const;
+    return resolved.valid ? ("valid" as const) : ("invalid" as const);
+  });
+  const namesApp = () => directNamesApp() || prefillStatus() === "valid";
   const pageIdentity = () => installPageIdentity(location.pathname, location.search);
   return (
-    <Switch fallback={
-      <StorePage
-        catalogCache={catalogCache}
-        openChild={openChild}
-        installActivity={installActivity}
-        rejectedInstallLink={hasInstallPrefillParams(withoutInstallContext(location.search))}
-        principalId={props.principalId}
-        accountId={props.accountId}
-      />
-    }>
-      <Match when={legacyCapsuleLocator(location.search)}>
-        {(capsuleId) => <Navigate href={appPageHref(capsuleId())} />}
-      </Match>
-      <Match when={namesApp()}>
-        {/* The locator and configuration preference can change within one
-          install page. A different link gets a fresh controller. */}
-        <Show keyed when={pageIdentity()}>
-          {(_installLocation) => {
-            // Consume the one-shot click before the Store unmounts. A slow
-            // download or interrupted navigation cannot arm a later visit.
-            const selection = {
-              pickedListing,
-              backToStore: createStoreBack(),
-              entryProjection: pendingStoreInstalledProjection,
-              entryDirectInstall: pendingStoreDirectInstall,
-            };
-            pendingStoreInstalledProjection = undefined;
-            pendingStoreDirectInstall = undefined;
-            const installing = selection.entryDirectInstall?.route === location.pathname + location.search;
-            if ((installing || installAttemptId(location.search)) &&
-              (typeof navigator === "undefined" || navigator.onLine !== false)) {
-              void InstallAttemptRunner.preload().catch(() => {});
-              void InstallScreen.preload().catch(() => {});
-            }
-            const detail = () => (
-              <HomeLinkInInstallHeader.Provider value={() => activityReturn(location) === "/"}>
+    <Show when={prefillStatus() !== "pending"}>
+      <Switch fallback={
+        <StorePage
+          catalogCache={catalogCache}
+          openChild={openChild}
+          installActivity={installActivity}
+          rejectedInstallLink={hasPrefillParams()}
+          principalId={props.principalId}
+          accountId={props.accountId}
+        />
+      }>
+        <Match when={legacyCapsuleLocator(location.search)}>
+          {(capsuleId) => <Navigate href={appPageHref(capsuleId())} />}
+        </Match>
+        <Match when={namesApp()}>
+          {/* The locator and configuration preference can change within one
+            install page. A different link gets a fresh controller. */}
+          <Show keyed when={pageIdentity()}>
+            {(_installLocation) => {
+              // Consume the one-shot click before the Store unmounts. A slow
+              // download or interrupted navigation cannot arm a later visit.
+              const selection = {
+                pickedListing,
+                backToStore: createStoreBack(),
+                entryProjection: pendingStoreInstalledProjection,
+                entryDirectInstall: pendingStoreDirectInstall,
+              };
+              pendingStoreInstalledProjection = undefined;
+              pendingStoreDirectInstall = undefined;
+              const installing = selection.entryDirectInstall?.route === location.pathname + location.search;
+              if ((installing || installAttemptId(location.search)) &&
+                (typeof navigator === "undefined" || navigator.onLine !== false)) {
+                void import("./install-runner.ts").then(({ InstallAttemptRunner }) => InstallAttemptRunner.preload()).catch(() => {});
+                void import("./install-screen.ts").then(({ InstallScreen }) => InstallScreen.preload()).catch(() => {});
+              }
+              const detail = () => (
                 <AppInstallPage principalId={props.principalId} accountId={props.accountId} selection={selection} installActivity={installActivity} />
-              </HomeLinkInInstallHeader.Provider>
-            );
-            const picked = selection.pickedListing;
-            // Commit this history entry immediately. Keeping the Store in a
-            // pending router transition would let a quick Back skip the list.
-            return picked && location.pathname + location.search === `/new?${buildNewQuery(picked)}`
-              ? <Suspense fallback={<PendingStoreApp listing={picked} installing={installing} backToStore={selection.backToStore} />}>{detail()}</Suspense>
-              : detail();
-          }}
-        </Show>
-      </Match>
-      <Match when={`${location.pathname}${location.search}` === GIT_INSTALL_ENTRY}>
-        <GitInstallPage principalId={props.principalId} accountId={props.accountId} backToStore={createStoreBack()} />
-      </Match>
-    </Switch>
+              );
+              const picked = selection.pickedListing;
+              // Commit this history entry immediately. Keeping the Store in a
+              // pending router transition would let a quick Back skip the list.
+              return picked && location.pathname + location.search === `/new?${buildNewQuery(picked)}`
+                ? <Suspense fallback={<PendingStoreApp listing={picked} installing={installing} backToStore={selection.backToStore} />}>{detail()}</Suspense>
+                : detail();
+            }}
+          </Show>
+        </Match>
+        <Match when={`${location.pathname}${location.search}` === GIT_INSTALL_ENTRY}>
+          <GitInstallPage principalId={props.principalId} accountId={props.accountId} backToStore={createStoreBack()} />
+        </Match>
+      </Switch>
+    </Show>
   );
 }
 
@@ -497,6 +527,10 @@ function StorePage(props: {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     void AppInstallPage.preload().catch(() => {});
   };
+  const preloadGitInstall = () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    void GitInstallPage.preload().catch(() => {});
+  };
   // Selecting a listing card opens its read-only detail page.
   const choose = (listing: TcsListing) => openStoreListing(listing, false);
   // Clicking the card's primary Install button arms a 1-tap direct install.
@@ -509,12 +543,20 @@ function StorePage(props: {
     <div class="iv-page iv-browse-page">
       <header class="iv-hero iv-page-heading">
         <h1>{t("installStore.title")}</h1>
-        <a class="iv-git-link" href={GIT_INSTALL_ENTRY} title={t("installStore.gitHint")} onClick={event => {
-          if (!ordinaryClick(event)) return;
-          event.preventDefault();
-          markStoreEntry(props.catalogCache);
-          props.openChild(GIT_INSTALL_ENTRY);
-        }}>
+        <a
+          class="iv-git-link"
+          href={GIT_INSTALL_ENTRY}
+          title={t("installStore.gitHint")}
+          onPointerEnter={preloadGitInstall}
+          onFocus={preloadGitInstall}
+          onTouchStart={preloadGitInstall}
+          onClick={event => {
+            if (!ordinaryClick(event)) return;
+            event.preventDefault();
+            markStoreEntry(props.catalogCache);
+            props.openChild(GIT_INSTALL_ENTRY);
+          }}
+        >
           {t("installStore.fromGit")}
           <ArrowRight size={16} aria-hidden="true" />
         </a>
@@ -546,75 +588,6 @@ function StorePage(props: {
           showSortControl={true}
         />
       </section>
-    </div>
-  );
-}
-
-// Direct Git URL install entry.
-function GitInstallPage(props: {
-  readonly principalId: string;
-  readonly accountId: string;
-  readonly backToStore: (event: MouseEvent) => void;
-}) {
-  const navigate = useNavigate();
-  const location = useLocation();
-  const [gitUrl, setGitUrl] = useInstallHistoryDraft(
-    () => gitDraftScope(props),
-    () => "",
-    (value) => {
-      const parsed = parseInstallPrefillFromInput(value);
-      if (parsed) return parsed.git;
-      return isSafeHttpsGitUrl(value) ? value.trim() : "";
-    },
-  );
-  const [invalid, setInvalid] = createSignal(false);
-  let gitInput: HTMLInputElement | undefined;
-  createEffect(() => {
-    setDocumentTitle(t("installStore.fromGit"));
-  });
-  const connectionsHref = () => {
-    const returnPath = installReturnPathFromPrefill(
-      parseInstallPrefillFromInput(gitUrl()) ?? { git: gitUrl() },
-    );
-    return returnPath
-      ? providerConnectionsHrefForInstallReturn(returnPath)
-      : PROVIDER_CONNECTIONS_PATH;
-  };
-  return (
-    <div class="iv-page iv-browse-page iv-git-entry">
-      <a class="iv-back-link" href="/new" onClick={props.backToStore}>
-        <ArrowLeft size={18} aria-hidden="true" />{t("installStore.back")}
-      </a>
-      <header class="iv-hero iv-page-heading"><h1>{t("installStore.fromGit")}</h1></header>
-      <form class="iv-form" novalidate onSubmit={(event) => {
-        event.preventDefault();
-        const parsed = parseInstallPrefillFromInput(gitUrl());
-        const path = installReturnPathFromPrefill(parsed ?? { git: gitUrl() });
-        if (!path) {
-          setInvalid(true);
-          gitInput?.focus();
-          return;
-        }
-        navigate(path, { state: gitDraftOrigin(location) });
-      }}>
-        <FormField label={t("installStore.sourceUrl")} error={invalid() ? t("installStore.invalidSource") : undefined}>
-          <Input
-            ref={(el) => { gitInput = el; }}
-            type="url"
-            inputmode="url"
-            name="gitUrl"
-            value={gitUrl()}
-            onInput={(event) => { setGitUrl(event.currentTarget.value); setInvalid(false); }}
-            placeholder="https://github.com/example/service.git"
-            autocomplete="off"
-            spellcheck={false}
-          />
-        </FormField>
-        <Button type="submit" variant="primary">{t("installStore.continue")}</Button>
-      </form>
-      <p class="iv-muted iv-git-example">
-        <a href={connectionsHref()}>{t("installStore.connectFirst")}</a>
-      </p>
     </div>
   );
 }
