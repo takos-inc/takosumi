@@ -123,6 +123,9 @@ function nativeControlRuntime(directory: string) {
     modules: [workerdD1Module("accounts-financial-control.mjs")],
     d1Databases: { CONTROL: "accounts-financial-control" },
     d1Persist: join(directory, "d1"),
+    // Cache state belongs to this one workerd. closedD1Template copies
+    // only "d1" and disposes the seed and each case independently.
+    cachePersist: join(directory, "cache"),
   });
 }
 

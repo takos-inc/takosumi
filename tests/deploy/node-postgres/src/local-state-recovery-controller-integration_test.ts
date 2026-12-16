@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import {
   OpenTofuController,
@@ -49,7 +49,7 @@ afterEach(async () => {
 }, 15_000);
 
 test("committed local state recovery flows through Core destroy planning into the HTTP runner", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-recovery-controller-"));
+  const tempDir = await mkdtemp(join(runnerTestDirectory(), "takosumi-local-recovery-controller-"));
   activeTempDir = tempDir;
   // Single-test file: migrate once directly instead of dumping and rebooting a second PGlite instance.
   const client = await PGliteSqlClient.createThroughMigrationVersion(Number.POSITIVE_INFINITY);

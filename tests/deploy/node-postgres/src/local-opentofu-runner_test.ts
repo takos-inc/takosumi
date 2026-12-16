@@ -12,6 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import {
   createFileOpenTofuStateArtifactStore,
@@ -51,8 +52,8 @@ function stopTrackedServer(server: ReturnType<typeof Bun.serve>): void {
   server.stop(true);
 }
 
-async function createTrackedTempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
+async function createTrackedTempDir(prefix: string, parent = tmpdir()): Promise<string> {
+  const dir = await mkdtemp(join(parent, prefix));
   activeTempDirs.add(dir);
   return dir;
 }
@@ -274,6 +275,9 @@ test("local OpenTofu runner executes generic release commands in restored source
 
 test("local OpenTofu runner durably commits and replays exact apply and destroy state", async () => {
   const tempDir = await createTrackedTempDir("takosumi-local-state-");
+  // The source and OpenTofu run directory stay on the normal filesystem.
+  // Only small synthetic receipts may use the separate file-store root.
+  const receipts = await createTrackedTempDir("takosumi-local-receipts-", runnerTestDirectory());
   const runIds = ["plan_create", "apply_create", "plan_destroy", "apply_destroy"].map(
     (prefix) => `${prefix}_${crypto.randomUUID()}`,
   );
@@ -298,7 +302,7 @@ test("local OpenTofu runner durably commits and replays exact apply and destroy 
       ref: "sources/snap_local/source.tar.zst",
       digest: `sha256:${createHash("sha256").update(archiveBytes).digest("hex")}`,
     };
-    const stateArtifactDir = join(tempDir, "state-artifacts");
+    const stateArtifactDir = join(receipts, "state-artifacts");
     const durableStateStore = createFileOpenTofuStateArtifactStore(
       stateArtifactDir,
       TEST_STATE_CRYPTO,
@@ -547,7 +551,7 @@ test("local OpenTofu runner durably commits and replays exact apply and destroy 
   } finally {
     for (const runId of runIds) activeRunIds.delete(runId);
     await Promise.all(runIds.map(removeRunWorkspace));
-    await removeTrackedTempDir(tempDir);
+    await Promise.all([removeTrackedTempDir(tempDir), removeTrackedTempDir(receipts)]);
   }
 });
 
@@ -1420,7 +1424,7 @@ test("local runner restores the exact captured saved Plan and prior state bytes"
 });
 
 test("local provider lockfile store preserves an empty present artifact separately from absence", async () => {
-  const tempDir = await createTrackedTempDir("takosumi-local-lockfile-empty-");
+  const tempDir = await createTrackedTempDir("takosumi-local-lockfile-empty-", runnerTestDirectory());
   try {
     const ref = "local-opentofu://runs/empty_lockfile/provider-lockfile";
     const bytes = new Uint8Array();
@@ -1447,7 +1451,7 @@ test("local provider lockfile store preserves an empty present artifact separate
 });
 
 test("local state store durably keeps recovered state resultless and adopts only an exact retry", async () => {
-  const tempDir = await createTrackedTempDir("takosumi-local-recovery-");
+  const tempDir = await createTrackedTempDir("takosumi-local-recovery-", runnerTestDirectory());
   try {
     const stateRef = "workspaces/workspace_local/capsules/inst_local/environments/production/state-versions/00000001.tfstate.enc";
     const stateBytes = new TextEncoder().encode('{"version":4,"terraform_version":"1.9.8","serial":1,"lineage":"b8d6c5f4-8f27-4d16-8b90-839c7f770001","outputs":{},"resources":[]}');
@@ -1478,7 +1482,7 @@ test("local state store durably keeps recovered state resultless and adopts only
 });
 
 test("local recovery custody follows the persisted root, not the live Workspace id", async () => {
-  const tempDir = await createTrackedTempDir("takosumi-local-recovery-root-");
+  const tempDir = await createTrackedTempDir("takosumi-local-recovery-root-", runnerTestDirectory());
   try {
     const stateBytes = new TextEncoder().encode('{"version":4,"terraform_version":"1.9.8","serial":1,"lineage":"b8d6c5f4-8f27-4d16-8b90-839c7f770002","outputs":{},"resources":[]}');
     const stateDigest = `sha256:${createHash("sha256").update(stateBytes).digest("hex")}`;
@@ -1534,7 +1538,7 @@ test("local recovery readback rejects an oversized occupied v3 file before alloc
 });
 
 test("local recovery reader rejects altered v3 custody metadata and fabricated results", async () => {
-  const tempDir = await createTrackedTempDir("takosumi-local-recovery-tamper-");
+  const tempDir = await createTrackedTempDir("takosumi-local-recovery-tamper-", runnerTestDirectory());
   try {
     const stateRef = "workspaces/workspace_local/capsules/inst_local/environments/production/state-versions/00000001.tfstate.enc";
     const stateBytes = new TextEncoder().encode('{"version":4,"terraform_version":"1.9.8","serial":1,"lineage":"b8d6c5f4-8f27-4d16-8b90-839c7f770001","outputs":{},"resources":[]}');
@@ -1566,7 +1570,7 @@ test("local recovery reader rejects altered v3 custody metadata and fabricated r
 });
 
 test("local HTTP Plan and Destroy Plan consume resultless recovered prior state without provider dispatch", async () => {
-  const tempDir = await createTrackedTempDir("takosumi-local-recovery-plan-");
+  const tempDir = await createTrackedTempDir("takosumi-local-recovery-plan-", runnerTestDirectory());
   const stateRef = "workspaces/workspace_local/capsules/inst_local/environments/production/state-versions/00000001.tfstate.enc";
   const stateBytes = new TextEncoder().encode('{"version":4,"terraform_version":"1.9.8","serial":1,"lineage":"b8d6c5f4-8f27-4d16-8b90-839c7f770001","outputs":{},"resources":[]}');
   const stateDigest = `sha256:${createHash("sha256").update(stateBytes).digest("hex")}`;
@@ -1621,7 +1625,7 @@ test("local HTTP Plan and Destroy Plan consume resultless recovered prior state 
 });
 
 test("local Restore accepts a recovered source only through exact Core source authority", async () => {
-  const tempDir = await createTrackedTempDir("takosumi-local-recovery-restore-");
+  const tempDir = await createTrackedTempDir("takosumi-local-recovery-restore-", runnerTestDirectory());
   try {
     const sourceRef = "workspaces/workspace_local/capsules/inst_local/environments/production/state-versions/00000001.tfstate.enc";
     const targetRef = "workspaces/workspace_local/capsules/inst_local/environments/production/state-versions/00000002.tfstate.enc";

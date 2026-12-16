@@ -7,7 +7,8 @@ import { createD1InterfaceStores } from "../../../../core/domains/interfaces/d1_
 import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { closedD1Template, rethrowAfterCleanup, withD1Cleanup } from "../../../helpers/closed_d1_template.ts";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../../helpers/deploy-control/d1_runtime.ts";
 import { WorkspacesService } from "../../../../core/domains/workspaces/mod.ts";
 import type { D1Database, D1PreparedStatement, D1Result } from "../../../../worker/src/bindings.ts";
 import {
@@ -30,7 +31,7 @@ import {
 } from "../../../helpers/deploy-control/workerd_d1.ts";
 
 function financialRuntime(directory?: string) {
-  return new Miniflare({
+  return isolatedD1Runtime({
     compatibilityDate: "2026-07-17",
     modules: [workerdD1Module("workspace-financial-source-native.mjs")],
     d1Databases: { CONTROL: "workspace-financial-source-native" },
@@ -41,7 +42,7 @@ function financialRuntime(directory?: string) {
 // Only a successfully closed, empty native schema is shared. Member rows,
 // financial originals, triggers altered by a test and live bindings are not.
 const baseline = closedD1Template("financial-source", async directory => {
-  const runtime = financialRuntime(directory);
+  const runtime = await financialRuntime(directory);
   await withD1Cleanup(async () => {
     await runtime.ready;
     const db = workerdD1Database(runtime);
@@ -58,7 +59,7 @@ async function nativeFinancial(start: "empty" | "prepared" = "prepared") {
     await withD1Cleanup(async () => { await runtime?.dispose(); }, async () => { await seed?.close(); });
   }
   try {
-    runtime = financialRuntime(seed?.directory);
+    runtime = await financialRuntime(seed?.directory);
     await runtime.ready;
     const native = workerdD1Database(runtime);
     if (seed) {
@@ -289,10 +290,13 @@ test("retained seq0 enrollment original is exact across memory, PGlite and nativ
 
 test("native D1 historical original uses exact read-only schema and rejects unknown results without bootstrap writes", async () => {
   const f=await nativeFinancial();
-  const coldRuntime=new Miniflare({compatibilityDate:"2026-07-17",
-    modules:[workerdD1Module("workspace-financial-original-cold.mjs")],
-    d1Databases:{CONTROL:"workspace-financial-original-cold"}});
+  let coldRuntime: Miniflare | undefined;
   try {
+    coldRuntime = await isolatedD1Runtime({
+      compatibilityDate:"2026-07-17",
+      modules:[workerdD1Module("workspace-financial-original-cold.mjs")],
+      d1Databases:{CONTROL:"workspace-financial-original-cold"},
+    });
     await coldRuntime.ready;
     const cold=guardedOriginalD1(workerdD1Database(coldRuntime));
     const query={workspaceId:"uncreated_workspace",sourceRef:"uncreated_source",incarnation:"uncreated_inc"};
@@ -320,7 +324,7 @@ test("native D1 historical original uses exact read-only schema and rejects unkn
       await expect(failing.readEnrollmentOriginal(query)).rejects.toMatchObject({code:"unavailable"});
       expect(guarded.counts,mode).toEqual({mutatingPrepares:0,runs:0,batches:0,originalReads:1});
     }
-  } finally {await withD1Cleanup(() => coldRuntime.dispose(), f.close);}
+  } finally {await withD1Cleanup(async () => { await coldRuntime?.dispose(); }, f.close);}
 },30_000);
 
 test("original reader separates positive absence, occupied full keys and unavailable retained rows without writes", async () => {

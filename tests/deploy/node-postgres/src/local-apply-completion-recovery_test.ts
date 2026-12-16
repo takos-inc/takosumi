@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs
 import { spawn, spawnSync } from "node:child_process";
 import { deflateRawSync } from "node:zlib";
 import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import type { OpenTofuApplyJob } from "../../../../core/domains/deploy-control/mod.ts";
 import type { PlanRun } from "@takosumi/internal/deploy-control-api";
@@ -45,6 +46,10 @@ if (Bun.env.TAKOSUMI_COMPLETION_CUSTODY_TEST_CHILD !== "1") {
   test("local completion custody recovery in an owned private Runner root", async () => {
     const root = await mkdtemp(join(tmpdir(), "takosumi-completion-custody-"));
     activeRoots.add(root);
+    // The executable, source and actual Runner workspaces stay on SSD.
+    // Put only small fixture receipts and handoff files in the optional root.
+    const files = await mkdtemp(join(runnerTestDirectory(), "takosumi-completion-files-"));
+    activeRoots.add(files);
     let child: ReturnType<typeof spawn> | undefined;
     let closed: Promise<number | null> | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -54,7 +59,12 @@ if (Bun.env.TAKOSUMI_COMPLETION_CUSTODY_TEST_CHILD !== "1") {
       await mkdir(join(root, "runs"), { mode: 0o700 });
       child = spawn(process.execPath, ["--no-env-file", "test", import.meta.path], {
         detached: true,
-        env: { ...process.env, TAKOSUMI_COMPLETION_CUSTODY_TEST_CHILD: "1", TAKOSUMI_OPENTOFU_RUN_ROOT: join(root, "runs") },
+        env: {
+          ...process.env,
+          TAKOSUMI_COMPLETION_CUSTODY_TEST_CHILD: "1",
+          TAKOSUMI_COMPLETION_CUSTODY_TEST_FILES: files,
+          TAKOSUMI_OPENTOFU_RUN_ROOT: join(root, "runs"),
+        },
         stdio: ["ignore", "pipe", "pipe"],
       });
       if (child.pid) activeChildGroups.add(child.pid);
@@ -93,8 +103,10 @@ if (Bun.env.TAKOSUMI_COMPLETION_CUSTODY_TEST_CHILD !== "1") {
         }
         activeChildGroups.delete(child.pid);
       }
-      activeRoots.delete(root);
-      await rm(root, { recursive: true, force: true });
+      await Promise.all([root, files].map(async (directory) => {
+        await rm(directory, { recursive: true, force: true });
+        activeRoots.delete(directory);
+      }));
     }
   }, 35_000);
 } else {
@@ -108,10 +120,11 @@ const { acquireRunRootOwnership } = await import("../../../../runner/lib/run_roo
 const { ensureCustodyDirectory } = await import("../../../../runner/lib/run_completion.ts");
 const { RUN_ROOT } = await import("../../../../runner/lib/constants.ts");
 const ROOT = join(RUN_ROOT, "..", "fixture");
-const ARTIFACTS = join(ROOT, "artifacts");
-const ENTERED = join(ROOT, "entered");
-const RELEASE = join(ROOT, "release");
-const EFFECTS = join(ROOT, "effects");
+const FILES = Bun.env.TAKOSUMI_COMPLETION_CUSTODY_TEST_FILES ?? ROOT;
+const ARTIFACTS = join(FILES, "artifacts");
+const ENTERED = join(FILES, "entered");
+const RELEASE = join(FILES, "release");
+const EFFECTS = join(FILES, "effects");
 const stateCrypto = () => new PartitionedSecretBoundaryCrypto({ globalPassphrase: "completion-custody-synthetic-passphrase-32-bytes" });
 let runner: ReturnType<typeof Bun.serve>;
 let proxy: ReturnType<typeof Bun.serve>;
@@ -289,7 +302,7 @@ test("completed independent Runner work is adopted from original encrypted dispa
 
 test("legitimate pre-POST epoch takeover survives immutable custody and old epochs cannot adopt", async () => {
   const request = await job("epoch");
-  const backing = createFileOpenTofuStateArtifactStore(join(ROOT, "epoch-artifacts"), stateCrypto());
+  const backing = createFileOpenTofuStateArtifactStore(join(FILES, "epoch-artifacts"), stateCrypto());
   let preparationInterruption = true;
   const node = makeNode({ ...backing,
     commitApplyDispatchCustody: async record => { await backing.commitApplyDispatchCustody!(record); if (preparationInterruption) { preparationInterruption = false; throw new Error("fixture stops before POST"); } },
@@ -317,7 +330,7 @@ test("legitimate pre-POST epoch takeover survives immutable custody and old epoc
 test("normal same-process completed-response loss keeps one provider dispatch", async () => {
   const request = await job("same_process");
   loseCompletedAck = true;
-  const node = makeNode(createFileOpenTofuStateArtifactStore(join(ROOT, "normal-artifacts"), stateCrypto()));
+  const node = makeNode(createFileOpenTofuStateArtifactStore(join(FILES, "normal-artifacts"), stateCrypto()));
   const result = await node.adapter.apply(request);
   expect(result.executionEvidence?.runId).toBe(request.applyRun.id);
   expect((await node.store.read(request.stateScope!.stateRef))?.generation).toBe(1);
