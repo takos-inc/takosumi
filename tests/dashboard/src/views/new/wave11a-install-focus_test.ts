@@ -14,13 +14,13 @@ describe("Wave 11A install flow focus, busy feedback, announcements, and error r
     expect(runner).toContain('<span class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="install-stage-status">');
     expect(runner).toContain("{stageAnnouncement()}");
 
-    // Install completion reading state keeps Spinner's status accessible name alongside visible finalizing copy.
+    // Both completion paths announce the visible finalizing text once.
     const completeSlice = runner.slice(
       runner.indexOf('data-testid="install-complete"'),
       runner.indexOf("function AttemptProblem("),
     );
-    expect(completeSlice).toContain('<span class="iv-complete-reading">');
-    expect(completeSlice).toContain("<Spinner size={18} />");
+    expect(completeSlice.match(/<span class="iv-complete-reading" role="status">/gu)).toHaveLength(2);
+    expect(completeSlice.match(/<span class="iv-complete-reading" role="status">\s*<Spinner size=\{18\} decorative \/>/gu)).toHaveLength(2);
     expect(completeSlice).not.toContain('class="iv-complete-reading-text" aria-hidden="true"');
 
     // copyHostUrl reports copied or failed feedback instead of swallowing errors silently.

@@ -232,11 +232,31 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       await expect(page.getByRole("link", { name: "Group app" })).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Refresh", exact: true })).toHaveCount(0);
       // A definitive refusal retires this group and offers a fresh Home
-      // navigation. Retry belongs to a transient initial read failure.
+      // navigation. The previous group cannot retry in place.
       await expect(page.getByRole("heading", { name: "You don't have access to this run", exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
       const freshHome = page.locator('a[rel~="external"][href="/"]').filter({ hasText: "Back to Home" });
       await expect(freshHome).toBeVisible();
+
+      // Opening the same route afresh permits one new access check.
+      // No member or link reappears while that check is outstanding.
+      await page.reload();
+      await expect(page.getByRole("heading", { name: "You don't have access to this run", exact: true })).toBeVisible();
+      const retryInitial = page.getByRole("button", { name: "Retry", exact: true });
+      await expect(retryInitial).toBeVisible();
+      await expect(rows).toHaveCount(0);
+      const initialRead = Promise.withResolvers<void>();
+      holdGroupRead = initialRead.promise;
+      groupStatus = 200;
+      try {
+        await retryInitial.click();
+        await expect(rows).toHaveCount(0);
+        await expect(page.getByRole("link", { name: "Group app" })).toHaveCount(0);
+      } finally {
+        initialRead.resolve();
+      }
+      await expect(rows).toHaveCount(2);
+      holdGroupRead = undefined;
       groupStatus = 503;
       await page.reload();
       await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();

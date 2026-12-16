@@ -75,7 +75,9 @@ function Inner() {
   const [errorState, setErrorState] = createSignal<{
     readonly scope: ReturnType<typeof readScope>;
     readonly error: unknown;
+    readonly hadAccess: boolean;
   }>();
+  let lastAuthorized: ReturnType<typeof readScope> | undefined;
   const [consecutivePollErrors, setConsecutivePollErrors] = createSignal(0);
   let requestSeq = 0;
   const [group, { refetch }] = createResource<
@@ -102,13 +104,14 @@ function Inner() {
           reuseRecentSharedAuthProbe: !refetching,
         });
         if (isCurrent()) {
+          lastAuthorized = scope;
           setErrorState(undefined);
           setConsecutivePollErrors(0);
         }
         return value;
       } catch (cause) {
         if (isCurrent()) {
-          setErrorState({ scope, error: cause });
+          setErrorState({ scope, error: cause, hadAccess: lastAuthorized === scope });
           if (refetching) setConsecutivePollErrors((count) => count + 1);
         }
         throw cause;
@@ -134,6 +137,9 @@ function Inner() {
     return error instanceof ControlApiError &&
       (error.status === 401 || error.status === 403);
   };
+  // An initial access check may be repeated. Once the screen has shown
+  // members, a later denial retires that view until a fresh navigation.
+  const mayRetryAccess = () => readDenied() && errorState()?.hadAccess === false;
   const readRetired = () => {
     const error = groupError();
     return error instanceof ControlApiError &&
@@ -264,6 +270,7 @@ function Inner() {
   });
   const manualRefresh = async (): Promise<void> => {
     if (manualRefreshing()) return;
+    if (readRetired() && !mayRetryAccess()) return;
     const token = ++manualRefreshToken;
     setConsecutivePollErrors(0);
     setManualRefreshing(true);
@@ -349,7 +356,7 @@ function Inner() {
               message={t(readDenied() ? "run.accessDeniedMessage" : "run.notFoundMessage")}
               action={
                 <div class="wa-title-row">
-                  <Show when={readDenied()}>
+                  <Show when={mayRetryAccess()}>
                     <Button
                       variant="secondary"
                       type="button"
@@ -360,7 +367,7 @@ function Inner() {
                     </Button>
                   </Show>
                   <Button
-                    variant={readDenied() ? "ghost" : "secondary"}
+                    variant={mayRetryAccess() ? "ghost" : "secondary"}
                     href="/"
                     rel={readDenied() ? "external" : undefined}
                   >
