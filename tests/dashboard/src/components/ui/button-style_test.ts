@@ -41,9 +41,15 @@ describe("dashboard button styles", () => {
   });
 
   test("preserves vertical button padding in em units at 200% zoom without collapsing ghost variants", () => {
-    expect(componentsCssSource).toMatch(/\.tg-btn\s*\{[^}]*padding:\s*0\.45em var\(--tg-s-5\);/u);
-    expect(componentsCssSource).toMatch(/\.tg-btn-sm\s*\{[^}]*padding:\s*0\.35em var\(--tg-s-3\);/u);
-    expect(componentsAppCssSource).toMatch(/\.tg-btn-lg\s*\{[^}]*padding:\s*0\.55em var\(--tg-s-6\);/u);
+    expect(componentsCssSource).toMatch(
+      /\.tg-btn\s*\{[^}]*padding:\s*clamp\(4px,\s*0\.25em,\s*6px\) var\(--tg-s-5\);/u,
+    );
+    expect(componentsCssSource).toMatch(
+      /\.tg-btn-sm\s*\{[^}]*padding:\s*clamp\(3px,\s*0\.2em,\s*5px\) var\(--tg-s-3\);/u,
+    );
+    expect(componentsAppCssSource).toMatch(
+      /\.tg-btn-lg\s*\{[^}]*padding:\s*clamp\(5px,\s*0\.3em,\s*8px\) var\(--tg-s-6\);/u,
+    );
     expect(componentsAppCssSource).toMatch(/\.tg-btn-ghost\s*\{[^}]*padding-inline:\s*var\(--tg-s-3\);/u);
     expect(componentsAppCssSource).not.toMatch(/\.tg-btn-ghost\s*\{[^}]*padding:\s*0\s+/u);
   });

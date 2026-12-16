@@ -14,7 +14,7 @@
   justify-content: center;
   gap: var(--tg-s-2);
   min-height: var(--tg-control-height);
-  padding: 0.45em var(--tg-s-5);
+  padding: clamp(4px, 0.25em, 6px) var(--tg-s-5);
   border-radius: var(--tg-r-md);
   font-weight: 600;
   font-size: var(--tg-fs-sm);
@@ -100,7 +100,7 @@
 }
 .tg-btn-sm {
   min-height: var(--tg-control-height);
-  padding: 0.35em var(--tg-s-3);
+  padding: clamp(3px, 0.2em, 5px) var(--tg-s-3);
   font-size: var(--tg-fs-xs);
 }
 .tg-btn-sm svg {

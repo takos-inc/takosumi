@@ -1,5 +1,5 @@
 import "../../styles/wave-a.css";
-import { batch, createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch } from "solid-js";
 import type { DestroyProviderConnectionReplacement, ProviderConnection } from "takosumi-contract";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { Button, FormField, Select } from "../../components/ui/index.ts";
@@ -68,7 +68,7 @@ export default function AppUninstallConnectionRecovery(props: {
   });
   const hasInventory = () =>
     inventory.state === "ready" || (inventory.state === "refreshing" && !inventory.error);
-  const available = () => (hasInventory() ? untrack(() => inventory.latest) : undefined);
+  const available = () => (hasInventory() ? inventory.latest : undefined);
   let openerButton: HTMLButtonElement | undefined;
   let pickerContainer: HTMLDivElement | undefined;
   const unavailableIds = createMemo(() => new Set(props.mode === "unavailable"

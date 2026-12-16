@@ -503,6 +503,8 @@ describe("Wave 12A.7: AppPhoneSection, AppUninstallConnectionRecovery, and AppCr
     );
     expect(recovery).toContain("busy={inventory.loading}\n              onClick={() => void refetch()}");
     expect(recovery).toContain("busy={inventory.loading}\n            disabled={props.disabled || checking()}\n            onClick={refreshConnections}");
+    expect(recovery).not.toContain("untrack(() => inventory.latest)");
+    expect(recovery).toContain("hasInventory() ? inventory.latest : undefined");
   });
 
   test("AppCreatedSection keeps Inventory/Cost error rows mounted with busy during retry and restores focus on recovery", () => {

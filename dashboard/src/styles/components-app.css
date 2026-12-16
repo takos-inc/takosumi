@@ -68,7 +68,7 @@
 }
 .tg-btn-lg {
   min-height: 44px;
-  padding: 0.55em var(--tg-s-6);
+  padding: clamp(5px, 0.3em, 8px) var(--tg-s-6);
   font-size: var(--tg-fs-base);
 }
 .tg-btn-block {
