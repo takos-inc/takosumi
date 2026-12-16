@@ -46,7 +46,8 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
   });
 
   test("Account sections update the browser document title", () => {
-    expect(accountViewSource).toContain("setDocumentTitle(title())");
+    expect(accountViewSource).toMatch(/createEffect\(\(\) => \{\s*setDocumentTitle\(title\(section\(\)\)\);/u);
+    expect(accountViewSource).toMatch(/<h1\b[^>]*>\{title\(current\(\)\)\}<\/h1>/u);
   });
 
   test("mobile touch targets stay at least 44px on wordmark, history detail, and git example links", () => {
