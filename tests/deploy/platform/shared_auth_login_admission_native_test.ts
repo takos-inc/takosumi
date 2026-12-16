@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../helpers/isolated_workerd.ts";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -12,7 +12,7 @@ test("native login gateway consumes actual local RateLimit bindings and refuses 
   const artifact = build.outputs[0];
   if (!artifact) throw new Error("shared login gateway bundle missing");
   for (const configured of [false, true]) {
-    const runtime = new Miniflare({ workers: [
+    const runtime = await isolatedWorkerRuntime({ workers: [
       { name: "gateway", compatibilityDate: "2026-07-17", compatibilityFlags: ["nodejs_compat"],
         modules: [{ type: "ESModule", path: "gateway.mjs", contents: await artifact.text() }],
         bindings: { TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account", TAKOSUMI_SHARED_AUTH_ORIGIN: "https://hosted.staging.example.test", TAKOSUMI_ENVIRONMENT: "staging" },
@@ -26,7 +26,7 @@ test("native login gateway consumes actual local RateLimit bindings and refuses 
         modules: [{ type: "ESModule", path: "rp.mjs", contents: await readFile(resolve(import.meta.dir, "fixtures/shared-auth-rpc-runtime.mjs"), "utf8") }],
         durableObjects: { SESSIONS: "Sessions" },
       },
-    ] });
+    ] }, "durable-object");
     try {
       const gateway = await runtime.getWorker("gateway");
       const response = await gateway.fetch("https://hosted.staging.example.test/auth/oidc/login", { redirect: "manual" });
