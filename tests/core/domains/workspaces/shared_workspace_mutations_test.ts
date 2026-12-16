@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { rethrowAfterCleanup, withD1Cleanup } from "../../../helpers/closed_d1_template.ts";
+import { isolatedD1Runtime } from "../../../helpers/deploy-control/d1_runtime.ts";
 import type { Workspace, WorkspaceMember } from "takosumi-contract/workspaces";
 import { InMemoryOpenTofuControlStore, type OpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 import { SqlOpenTofuControlStore } from "../../../../core/domains/deploy-control/store_sql.ts";
@@ -12,8 +13,8 @@ const time = "2026-10-15T00:00:00.000Z";
 const strict = { requireCurrentMembership: true };
 
 async function adapters() {
-  const postgres = await PGliteSqlClient.create();
-  const runtime = new Miniflare({ compatibilityDate: "2026-07-17", modules: [workerdD1Module("shared-mutations.mjs")], d1Databases: { CONTROL: "shared-mutations-native" } });
+  const runtime = await isolatedD1Runtime({ compatibilityDate: "2026-07-17", modules: [workerdD1Module("shared-mutations.mjs")], d1Databases: { CONTROL: "shared-mutations-native" } });
+  const postgres = await PGliteSqlClient.create().catch((error) => rethrowAfterCleanup(error, () => runtime.dispose()));
   const native = workerdD1Database(runtime);
   const memory = new InMemoryOpenTofuControlStore();
   const rows = [
@@ -21,7 +22,7 @@ async function adapters() {
     { label: "postgres", first: new SqlOpenTofuControlStore({ client: postgres }), second: new SqlOpenTofuControlStore({ client: postgres }) },
     { label: "d1", first: new CloudflareD1OpenTofuControlStore(native), second: new CloudflareD1OpenTofuControlStore(native) },
   ];
-  return { rows, async close() { await runtime.dispose(); await postgres.close(); } };
+  return { rows, async close() { await withD1Cleanup(() => runtime.dispose(), () => postgres.close()); } };
 }
 
 function service(store: OpenTofuControlStore, name: string) {

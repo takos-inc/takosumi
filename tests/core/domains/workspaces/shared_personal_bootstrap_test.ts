@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { rethrowAfterCleanup, withD1Cleanup } from "../../../helpers/closed_d1_template.ts";
+import { isolatedD1Runtime } from "../../../helpers/deploy-control/d1_runtime.ts";
 import type { Workspace, WorkspaceMember } from "takosumi-contract/workspaces";
 import { WorkspacesService } from "../../../../core/domains/workspaces/mod.ts";
 import { InMemoryOpenTofuControlStore, type OpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
@@ -11,12 +12,12 @@ import { workerdD1Database, workerdD1Module } from "../../../helpers/deploy-cont
 const time = "2026-10-15T00:00:00.000Z";
 
 async function adapters() {
-  const postgres = await PGliteSqlClient.create();
-  const runtime = new Miniflare({
+  const runtime = await isolatedD1Runtime({
     compatibilityDate: "2026-07-17",
     modules: [workerdD1Module("shared-personal-bootstrap-d1.mjs")],
     d1Databases: { CONTROL: "shared-personal-bootstrap-native" },
   });
+  const postgres = await PGliteSqlClient.create().catch((error) => rethrowAfterCleanup(error, () => runtime.dispose()));
   const native = workerdD1Database(runtime);
   const memory = new InMemoryOpenTofuControlStore();
   const rows: readonly { label: string; first: OpenTofuControlStore; second: OpenTofuControlStore; removeMember(workspaceId: string, accountId: string): Promise<void> }[] = [
@@ -38,7 +39,7 @@ async function adapters() {
       async removeMember(workspaceId: string, accountId: string) { await database.prepare("delete from workspace_members where workspace_id = ? and account_id = ?").bind(workspaceId, accountId).run(); },
     })),
   ];
-  return { rows, close: async () => { await runtime.dispose(); await postgres.close(); } };
+  return { rows, close: async () => { await withD1Cleanup(() => runtime.dispose(), () => postgres.close()); } };
 }
 
 function service(store: OpenTofuControlStore, prefix: string, ensureDefaultProject?: (workspaceId: string) => Promise<unknown>) {

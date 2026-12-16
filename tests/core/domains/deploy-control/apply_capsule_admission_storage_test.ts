@@ -1,5 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../../helpers/deploy-control/d1_runtime.ts";
 import type { ApplyRun } from "@takosumi/internal/deploy-control-api";
 import type { Capsule } from "takosumi-contract/capsules";
 import {
@@ -181,7 +182,7 @@ test("Apply Capsule admission stores reject every stale Capsule field and missin
 
 test("automatic Apply requires the opt-in at atomic storage admission", async () => {
   const handle: ActiveRuntime = {
-    runtime: new Miniflare({
+    runtime: await isolatedD1Runtime({
       compatibilityDate: "2026-07-17",
       cf: false,
       modules: [workerdD1Module("automatic-apply-admission.mjs")],

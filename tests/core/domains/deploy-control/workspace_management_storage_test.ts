@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../../helpers/deploy-control/d1_runtime.ts";
 
 import type { ApplyRun, PlanRun } from "@takosumi/internal/deploy-control-api";
 import type { BackupRecord } from "takosumi-contract/backups";
@@ -1505,7 +1506,7 @@ test("Postgres and D1 workspace freeze settles only exact state-recovery provena
 });
 
 test("workerd D1 freeze keeps recovery proof scoped to each failed create", async () => {
-  const runtime = new Miniflare({
+  const runtime = await isolatedD1Runtime({
     compatibilityDate: "2026-07-17",
     modules: [workerdD1Module("workspace-freeze-recovery-workerd.mjs")],
     d1Databases: { CONTROL: "workspace-freeze-recovery-workerd" },
