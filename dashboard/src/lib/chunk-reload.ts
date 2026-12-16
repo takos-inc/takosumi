@@ -133,7 +133,9 @@ export function reloadForStaleAsset(value: unknown): boolean {
   // An offline chunk failure cannot be fixed by loading a new document.
   // Preserve the current page so the user can recover once connected again.
   if (window.navigator.onLine === false) return false;
-  if (!isLikelyStaleAssetError(value)) return false;
+  // A failure captured on this route's own modulepreload link is stronger
+  // evidence than a browser-specific import error message.
+  if (!failedRouteModule(value) && !isLikelyStaleAssetError(value)) return false;
   if (recentReload(window.location.href, Date.now())) return false;
   return requestReload(value, true);
 }

@@ -4,6 +4,54 @@ import { resolve } from "node:path";
 import { DISCOVERY_OPTIONS, DISCOVERY_TIMEOUT_MS, PUBLIC_DISCOVERY_PATH } from "./src/lib/public-discovery.ts";
 import { SHELL_ENTRY_PATH } from "./src/lib/shell-entry.ts";
 
+// When a lazy route also needs CSS, Vite starts link downloads in parallel
+// and waits only for styles. A failed JS preload can then be fetched again
+// by import(), bypassing the route's single recheck and cancellation logic.
+// Keep Vite's own links, CSP nonces, CSS handling and preload error path.
+function waitForRoutePreloads(): Plugin {
+  const enqueue = "promise = allSettled(deps.map(";
+  const append = "document.head.appendChild(link);";
+  let applied = false;
+  return {
+    name: "dashboard-route-preload",
+    apply: "build",
+    enforce: "pre",
+    transform: {
+      filter: { id: /vite\/preload-helper\.js$/u },
+      handler(code, id) {
+        if (id !== "\0vite/preload-helper.js") return;
+        // The pinned Vite 8 helper exposes no option for waiting on JS links.
+        // Fail the build if an upgrade invalidates either insertion point.
+        if (code.split(enqueue).length !== 2 || code.split(append).length !== 2) {
+          this.error("Review the dashboard route preload hook for this Vite version");
+        }
+        applied = true;
+        return code.replace(enqueue, `
+          const waitForScripts = deps.some(file => file.endsWith(".css"));
+          ${enqueue}`).replace(append, `
+          if (waitForScripts && !isCss && link.rel === "modulepreload" &&
+              link.relList.supports?.("modulepreload")) {
+            return new Promise((resolve, reject) => {
+              const events = new AbortController();
+              const finish = event => {
+                events.abort();
+                if (event.type === "load") resolve();
+                else reject(new Error("Unable to preload module for " + link.href));
+              };
+              link.addEventListener("load", finish, { signal: events.signal });
+              link.addEventListener("error", finish, { signal: events.signal });
+              document.head.appendChild(link);
+            });
+          }
+          ${append}`);
+      },
+    },
+    generateBundle() {
+      if (!applied) this.error("Dashboard build lacks the route preload hook");
+    },
+  };
+}
+
 // The optional script starts the public discovery read and hints at session
 // code on signed-in routes. It never evaluates the session code or requests
 // account data. The app can start independently if the script is unavailable.
@@ -72,7 +120,7 @@ if (${SHELL_ENTRY_PATH}.test(location.pathname)) {
 // only governs the standalone `bun run build` / `bun run dev` that ships the
 // dashboard inside the Takosumi platform worker (deploy/platform/).
 export default defineConfig(({ isSsrBuild }) => ({
-  plugins: [solid(), !isSsrBuild && startupHints()],
+  plugins: [solid(), !isSsrBuild && startupHints(), !isSsrBuild && waitForRoutePreloads()],
   root: resolve(__dirname),
   resolve: {
     alias: [

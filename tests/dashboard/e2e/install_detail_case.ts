@@ -3404,7 +3404,10 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         release.resolve();
       }
       await expect(planReview(page).getByTestId("install-plan-cost")).toContainText("This app can't run this action.");
-      await expect(allow).toBeDisabled();
+      const blocked = planReview(page).getByRole("button", { name: "Can't apply", exact: true });
+      await expect(blocked).toBeVisible();
+      await expect(blocked).toBeDisabled();
+      await expect(allow).toHaveCount(0);
       expect(f.mutations.filter((mutation) => mutation === attemptPost)).toHaveLength(1);
       expect(f.mutations).not.toContain(applyMutation);
     });
