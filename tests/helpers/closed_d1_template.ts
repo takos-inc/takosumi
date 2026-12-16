@@ -1,6 +1,6 @@
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 interface Template<T> {
   readonly directory: string;
@@ -44,7 +44,12 @@ export function closedD1Template<T>(
   let seed: Template<T> | undefined;
   let closing: Promise<void> | undefined;
   const copies = new Set<Promise<D1FixtureCopy<T>>>();
-  const create = (suffix: string) => mkdtemp(join(tmpdir(), `takosumi-${label}-${suffix}-`));
+  // Keep small, disposable workerd databases separate from the private
+  // filesystem used by process recovery fixtures, CLI state and builds.
+  const scratch = process.env.TAKOSUMI_TEST_D1_TMPDIR ?? tmpdir();
+  if (!isAbsolute(scratch)) throw new Error("D1 test scratch must be an absolute path");
+  const create = (suffix: string) =>
+    mkdtemp(join(scratch, `takosumi-${label}-${suffix}-`));
   const remove = (directory: string) => rm(directory, { recursive: true, force: true });
 
   async function build(): Promise<Template<T>> {
