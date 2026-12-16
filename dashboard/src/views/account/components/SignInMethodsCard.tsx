@@ -48,6 +48,7 @@ export default function SignInMethodsCard(props: {
   const [passkeyError, setPasskeyError] = createSignal<MessageKey>();
   const [passkeySaved, setPasskeySaved] = createSignal(false);
   let toggleRef: HTMLButtonElement | undefined;
+  let formRef: HTMLFormElement | undefined;
   let usernameRef: HTMLInputElement | undefined;
   let currentPasswordRef: HTMLInputElement | undefined;
   let newPasswordRef: HTMLInputElement | undefined;
@@ -56,12 +57,25 @@ export default function SignInMethodsCard(props: {
   const signInHref = "/sign-in?return=%2Faccount";
 
   const focusFirstInput = () => {
-    requestAnimationFrame(() => {
+    const focus = () => {
+      if (controller.signal.aborted || !formOpen() || formRef?.contains(document.activeElement)) return;
       const first =
         (usernameRef?.isConnected ? usernameRef : undefined) ??
         (currentPasswordRef?.isConnected ? currentPasswordRef : undefined) ??
         (newPasswordRef?.isConnected ? newPasswordRef : undefined);
       first?.focus();
+    };
+    queueMicrotask(() => {
+      if (controller.signal.aborted || !formOpen() || formRef?.contains(document.activeElement)) return;
+      if (
+        usernameRef?.isConnected ||
+        currentPasswordRef?.isConnected ||
+        newPasswordRef?.isConnected
+      ) {
+        focus();
+        return;
+      }
+      requestAnimationFrame(focus);
     });
   };
   const restoreToggleFocus = () => {
@@ -231,7 +245,7 @@ export default function SignInMethodsCard(props: {
                       </Button>
                     }
                   >
-                    <form class="password-form" onSubmit={(event) => void submit(event)} aria-label={t(method().hasPassword ? "password.methods.change" : "password.methods.set")}>
+                    <form ref={formRef} class="password-form" onSubmit={(event) => void submit(event)} aria-label={t(method().hasPassword ? "password.methods.change" : "password.methods.set")}>
                       <Show when={!method().hasPassword && !method().username}>
                         <FormField
                           label={t("password.username")}

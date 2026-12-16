@@ -1,4 +1,4 @@
-import { createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
 import type { TcsServerStatus } from "../../lib/tcs-aggregate.ts";
 import type { TcsSort } from "../../lib/tcs-client.ts";
 import { addTcsServer, removeTcsServer } from "../../lib/tcs-servers.ts";
@@ -44,6 +44,23 @@ export default function StoreDisplayOptionsPanel(
   let serversListRef: HTMLUListElement | undefined;
   let serverInputRef: HTMLInputElement | undefined;
   let focusFrame = 0;
+
+  // Key rows by stable server URL (`base`) rather than `TcsServerStatus` object
+  // identity so async status refreshes after removing a custom store keep the
+  // remaining `<li>` and focused remove `<button>` mounted.
+  const statusByBase = createMemo(() => {
+    const map = new Map<string, TcsServerStatus>();
+    for (const st of props.statuses) map.set(st.base, st);
+    return map;
+  });
+  const serverBases = createMemo(
+    () => props.statuses.map((st) => st.base),
+    [],
+    {
+      equals: (prev, next) =>
+        prev.length === next.length && prev.every((base, i) => base === next[i]),
+    },
+  );
 
   onCleanup(() => {
     if (focusFrame) cancelAnimationFrame(focusFrame);
@@ -125,11 +142,15 @@ export default function StoreDisplayOptionsPanel(
               <option value="">{props.labels.allStores}</option>
               {/* Mask the default store as 既定のストア, exactly like the
                   Store sources list — not its raw base URL. */}
-              <For each={props.statuses}>
-                {(st) => (
-                  <option value={st.base}>
-                    {st.isDefault ? props.labels.defaultStore : st.base}
-                  </option>
+              <For each={serverBases()}>
+                {(base) => (
+                  <Show when={statusByBase().get(base)}>
+                    {(st) => (
+                      <option value={base}>
+                        {st().isDefault ? props.labels.defaultStore : base}
+                      </option>
+                    )}
+                  </Show>
                 )}
               </For>
             </select>
@@ -140,36 +161,40 @@ export default function StoreDisplayOptionsPanel(
         <div class="tcs-servers">
           <strong>{props.labels.servers}</strong>
           <ul ref={serversListRef}>
-            <For each={props.statuses}>
-              {(st) => (
-                <li>
-                  <span
-                    class="tcs-dot"
-                    classList={{ ok: st.ok, bad: !st.ok }}
-                    aria-hidden="true"
-                  />
-                  {/* The green dot is color-only; mirror the ok state as
-                      text (the bad state already shows "unreachable"). */}
-                  <Show when={st.ok}>
-                    <span class="sr-only">{props.labels.reachable}</span>
-                  </Show>
-                  <span class="tcs-mono">
-                    {st.isDefault ? props.labels.defaultStore : st.base}
-                  </span>
-                  <Show when={!st.ok}>
-                    <span class="tcs-muted">{props.labels.unreachable}</span>
-                  </Show>
-                  <Show when={!st.isDefault}>
-                    <button
-                      type="button"
-                      class="tcs-btn tcs-sm"
-                      data-remove-store={st.base}
-                      onClick={(e) => onRemoveServer(st.base, e.currentTarget)}
-                    >
-                      {props.labels.remove}
-                    </button>
-                  </Show>
-                </li>
+            <For each={serverBases()}>
+              {(base) => (
+                <Show when={statusByBase().get(base)}>
+                  {(st) => (
+                    <li>
+                      <span
+                        class="tcs-dot"
+                        classList={{ ok: st().ok, bad: !st().ok }}
+                        aria-hidden="true"
+                      />
+                      {/* The green dot is color-only; mirror the ok state as
+                          text (the bad state already shows "unreachable"). */}
+                      <Show when={st().ok}>
+                        <span class="sr-only">{props.labels.reachable}</span>
+                      </Show>
+                      <span class="tcs-mono">
+                        {st().isDefault ? props.labels.defaultStore : base}
+                      </span>
+                      <Show when={!st().ok}>
+                        <span class="tcs-muted">{props.labels.unreachable}</span>
+                      </Show>
+                      <Show when={!st().isDefault}>
+                        <button
+                          type="button"
+                          class="tcs-btn tcs-sm"
+                          data-remove-store={base}
+                          onClick={(e) => onRemoveServer(base, e.currentTarget)}
+                        >
+                          {props.labels.remove}
+                        </button>
+                      </Show>
+                    </li>
+                  )}
+                </Show>
               )}
             </For>
           </ul>

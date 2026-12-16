@@ -134,6 +134,15 @@
   color: var(--tg-fg);
   background: color-mix(in srgb, var(--tg-fg) 6%, transparent);
 }
+/* Keep disabled/busy ghost buttons at full opaque WCAG AA contrast
+   (>= 4.69:1 light / 5.87:1 dark across every surface) instead of inheriting
+   the base 0.55 disabled opacity. */
+.tg-btn-ghost:disabled,
+.tg-btn-ghost[aria-disabled="true"] {
+  opacity: 1;
+  background: transparent;
+  color: var(--tg-fg-muted);
+}
 .tg-btn-danger {
   /* Outline, not filled: destructive actions must not share the filled-red
      look of the primary CTA (保存 / 追加 vs 削除 were indistinguishable). Label

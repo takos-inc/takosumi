@@ -2740,14 +2740,14 @@ test.describe("Takosumi dashboard browser surface", () => {
         if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
         if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes++;
       });
-      await page.route(/\/assets\/(?:InstallView|install-view)-[^/]+\.css$/u, async route => {
+      await page.route(/\/assets\/(?:InstallView|install-browse)-[^/]+\.css$/u, async route => {
         const path = new URL(route.request().url()).pathname;
         const count = (requests.get(path) ?? 0) + 1;
         requests.set(path, count);
-        if (failure === "one" && path.includes("/install-view-")) return route.continue();
+        if (failure === "one" && path.includes("/install-browse-")) return route.continue();
         if (count === 1) return route.abort();
         await release.promise;
-        if (count === 2 && (failure === "persistent" || (failure === "retry" && path.includes("/install-view-")))) {
+        if (count === 2 && (failure === "persistent" || (failure === "retry" && path.includes("/install-browse-")))) {
           return route.abort();
         }
         if (failure === "retry" && count === 3) await retryResponse.promise;

@@ -46,7 +46,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
   });
 
   test("Account sections update the browser document title", () => {
-    expect(accountViewSource).toContain("setDocumentTitle(title())");
+    expect(accountViewSource).toContain("setDocumentTitle(titleFor(current()))");
   });
 
   test("mobile touch targets stay at least 44px on wordmark, history detail, and git example links", () => {
@@ -66,7 +66,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(runViewSource).toContain("function DiagnosticPre(");
     expect(runViewSource).toContain('class="wa-pre-copy"');
     expect(runViewSource).toContain('parts.join(" · ")');
-    expect(apiKeysSource).toContain("requestAnimationFrame(() => nameInputRef?.focus())");
+    expect(apiKeysSource).toContain("if (nameInputRef?.isConnected) nameInputRef.focus();");
     expect(apiKeysSource).toContain("requestAnimationFrame(() => createTriggerRef?.focus())");
     expect(shellCss).toMatch(/\.workspace-switcher-retry\s*\{[^}]*min-height:\s*36px;/u);
     expect(shellCss).toContain(":where(.app-shell) a:where(:not(.tg-btn, .skip-link))");
@@ -315,7 +315,10 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     // Targeted a11y/focus/Suspense fixes.
     expect(storeOptionsSource).toContain("document.activeElement === trigger");
     expect(storeOptionsSource).toContain("requestAnimationFrame(");
-    expect(storeOptionsSource).toContain("data-remove-store={st.base}");
+    expect(storeOptionsSource).toContain("data-remove-store={base}");
+    expect(storeOptionsSource).toContain("<For each={serverBases()}>");
+    expect(storeOptionsSource).not.toContain("<For each={props.statuses}>");
+    expect(storeOptionsSource).toContain("statusByBase().get(base)");
     expect(appSettingsSource).toContain("<Spinner size={18} decorative />");
     expect(runViewSource).not.toMatch(/<Suspense>\s*<PolicyReasonList/u);
     expect(runViewSource).not.toMatch(/<Suspense>\s*<AppPhoneSection/u);

@@ -56,12 +56,15 @@ describe("dashboard button styles", () => {
     expect(buttonSource).toContain("event.stopPropagation();");
   });
 
-  test("guards aria-disabled hover styling on ghost buttons", () => {
+  test("guards aria-disabled hover styling and preserves AA contrast on disabled/busy ghost buttons", () => {
     expect(componentsCssSource).toContain(
       '.tg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"])',
     );
     expect(componentsCssSource).not.toContain(
       ".tg-btn-ghost:hover:not(:disabled) {",
+    );
+    expect(componentsCssSource).toMatch(
+      /\.tg-btn-ghost:disabled,\s*\.tg-btn-ghost\[aria-disabled="true"\]\s*\{[^}]*opacity:\s*1;[^}]*background:\s*transparent;[^}]*color:\s*var\(--tg-fg-muted\);/u,
     );
   });
 });

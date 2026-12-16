@@ -380,5 +380,10 @@ describe("Takosumi API key management", () => {
     expect(component).toMatch(/class="wc-api-key-scope-field"\s+required/u);
     expect(component).toContain("setError(undefined);\n    setFormOpen(true);");
     expect(component).toContain("setError(undefined);\n    setFormOpen(false);");
+    expect(component).toContain("ref={formRef}");
+    expect(component).toContain("queueMicrotask(");
+    expect(component).toContain(
+      "if (requests.signal.aborted || !formOpen() || formRef?.contains(document.activeElement)) return;",
+    );
   });
 });

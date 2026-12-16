@@ -103,75 +103,76 @@ function Inner(props: { readonly session: SessionRecord }) {
     });
     onCleanup(() => cancelAnimationFrame(frame));
   });
-  const title = () => {
-    const current = section();
+  const titleFor = (current: AccountSection) => {
     const label = ACCOUNT_SECTIONS.find((item) => item.id === current)?.labelKey;
     return current !== "me" && label ? t(label) : t("account.title");
   };
-  createEffect(() => {
-    setDocumentTitle(title());
-  });
 
   return (
     <Show when={section()} fallback={<Navigate href="/account" />}>
-      {(current) => (
-        <div class="acct-page tg-settings-page acct-account" ref={content}>
-          <Show when={current() !== "me"}>
-            <div classList={{ "acct-usage-nav": current() === "usage" }}>
-              <A class="tg-settings-back" href="/account">
-                <ArrowLeft size={16} aria-hidden="true" />
-                {t("account.title")}
-              </A>
-              <Show when={current() === "usage"}>
-                <div ref={setBillingActions} class="acct-usage-action" />
-              </Show>
+      {(current) => {
+        createEffect(() => {
+          setDocumentTitle(titleFor(current()));
+        });
+        return (
+          <div class="acct-page tg-settings-page acct-account" ref={content}>
+            <Show when={current() !== "me"}>
+              <div classList={{ "acct-usage-nav": current() === "usage" }}>
+                <A class="tg-settings-back" href="/account">
+                  <ArrowLeft size={16} aria-hidden="true" />
+                  {t("account.title")}
+                </A>
+                <Show when={current() === "usage"}>
+                  <div ref={setBillingActions} class="acct-usage-action" />
+                </Show>
+              </div>
+            </Show>
+            <header class="tg-page-header">
+              <div class="tg-page-header-text">
+                <h1 class="tg-page-title" tabindex="-1" ref={heading}>{titleFor(current())}</h1>
+              </div>
+            </header>
+            <div class="acct-section">
+              <Switch>
+                <Match when={current() === "me"}>
+                  <ProfileSection session={props.session}>
+                    <nav class="tg-settings-group" aria-label={t("account.sectionsLabel")}>
+                      <For each={ACCOUNT_SECTIONS.filter((item) => item.id !== "me")}>
+                        {(item) => {
+                          const Icon = ACCOUNT_LINK_ICONS[item.id as keyof typeof ACCOUNT_LINK_ICONS];
+                          return (
+                            <A
+                              href={item.href}
+                              class="tg-settings-row tg-settings-link"
+                              data-account-section={item.id}
+                              onPointerEnter={() => preloadAccountSection(item.id)}
+                              onFocus={() => preloadAccountSection(item.id)}
+                              onTouchStart={() => preloadAccountSection(item.id)}
+                            >
+                              <span class="tg-settings-symbol"><Icon size={17} aria-hidden="true" /></span>
+                              <span class="tg-settings-label">{t(item.labelKey)}</span>
+                              <ChevronRight size={16} aria-hidden="true" />
+                            </A>
+                          );
+                        }}
+                      </For>
+                    </nav>
+                  </ProfileSection>
+                </Match>
+                <Match when={current() === "usage"}>
+                  <BillingTab actionTarget={billingActions()} />
+                </Match>
+                <Match when={current() === "cli"}>
+                  <TakosumiApiKeysCard subject={props.session.subject} />
+                </Match>
+                <Match when={current() === "devices"}>
+                  <NotificationDevicesCard />
+                </Match>
+              </Switch>
             </div>
-          </Show>
-          <header class="tg-page-header">
-            <div class="tg-page-header-text">
-              <h1 class="tg-page-title" tabindex="-1" ref={heading}>{title()}</h1>
-            </div>
-          </header>
-          <div class="acct-section">
-            <Switch>
-              <Match when={current() === "me"}>
-                <ProfileSection session={props.session}>
-                  <nav class="tg-settings-group" aria-label={t("account.sectionsLabel")}>
-                    <For each={ACCOUNT_SECTIONS.filter((item) => item.id !== "me")}>
-                      {(item) => {
-                        const Icon = ACCOUNT_LINK_ICONS[item.id as keyof typeof ACCOUNT_LINK_ICONS];
-                        return (
-                          <A
-                            href={item.href}
-                            class="tg-settings-row tg-settings-link"
-                            data-account-section={item.id}
-                            onPointerEnter={() => preloadAccountSection(item.id)}
-                            onFocus={() => preloadAccountSection(item.id)}
-                            onTouchStart={() => preloadAccountSection(item.id)}
-                          >
-                            <span class="tg-settings-symbol"><Icon size={17} aria-hidden="true" /></span>
-                            <span class="tg-settings-label">{t(item.labelKey)}</span>
-                            <ChevronRight size={16} aria-hidden="true" />
-                          </A>
-                        );
-                      }}
-                    </For>
-                  </nav>
-                </ProfileSection>
-              </Match>
-              <Match when={current() === "usage"}>
-                <BillingTab actionTarget={billingActions()} />
-              </Match>
-              <Match when={current() === "cli"}>
-                <TakosumiApiKeysCard subject={props.session.subject} />
-              </Match>
-              <Match when={current() === "devices"}>
-                <NotificationDevicesCard />
-              </Match>
-            </Switch>
           </div>
-        </div>
-      )}
+        );
+      }}
     </Show>
   );
 }
