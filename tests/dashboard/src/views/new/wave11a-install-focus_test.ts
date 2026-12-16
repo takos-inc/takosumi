@@ -89,8 +89,21 @@ describe("Wave 11A install flow focus, busy feedback, announcements, and error r
     expect(sheet).toContain("input:not([disabled]):not([type='hidden']), select:not([disabled]), textarea:not([disabled]), button:not([disabled])");
     expect(sheet).toContain('<p class="iv-error" role="alert">{message()}</p>');
     expect(sheet).not.toContain('<p class="iv-muted" role="alert">{message()}</p>');
-    expect(sheet.match(/else if \(adopted === "unavailable"\)/gu)?.length).toBe(2);
-    expect(sheet.match(/attempt\(\)\.error\(\) \?\? t\("common\.fetchFailedGeneric"\)/gu)?.length).toBe(2);
+    const adoption = sheet.slice(sheet.indexOf("const connectionOwner ="), sheet.indexOf("const sameKeys ="));
+    expect(adoption).toContain("sessionIsCurrent() && !locked()");
+    expect(adoption).toContain("attempt() === currentAttempt && plan()?.id === attemptId");
+    expect(adoption).toContain("rows().some((row) => connectionKey(row) === key)");
+    expect(adoption).toMatch(/if \(!isCurrent\(\)\) return;\s*const adopted = await attempt\(\)\.adoptConnection\(requirement, connectionId, isCurrent\);\s*if \(!isCurrent\(\)\) return;/u);
+    expect(adoption).toContain('else if (adopted === "unavailable")');
+    expect(adoption).toContain('attempt().error() ?? t("common.fetchFailedGeneric")');
+    expect(adoption).toContain("await adopt(requirement, connectionId, isCurrent);");
+    const form = sheet.slice(sheet.indexOf("const InlineConnectionForm ="), sheet.indexOf("const choosable ="));
+    expect(form).toContain("const isCurrent = connectionOwner(req);");
+    expect(form).toContain('connection.status === "verified") await adopt(req, connection.id, isCurrent)');
+    expect(form).toContain("verify(req, connectionId, isCurrent)");
+    expect(inlineConnectSlice).toContain("<InlineConnectionForm />");
+    expect(form).not.toContain("onCancel=");
+    expect(form).not.toContain("focusOnMount");
   });
 
   test("InstallProgressCard marks active stages aria-busy and leaves complete non-busy", () => {

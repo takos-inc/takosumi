@@ -2208,6 +2208,81 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
       expect(f.mutations.some((entry) => entry.endsWith("/test"))).toBe(false);
       await expectNothingStored(page, "oauth-chosen.example.net", "opaque-fixture-state");
     });
+    test("a late OAuth adoption never selects or reports an error on a replacement install", async ({ page, context }) => {
+      // The same provider row exists in both attempts. The new one does not
+      // offer the connection the user authorized for the previous attempt.
+      const f = await detailFixture(page, base, true, true, "estimated", { connections: () => [] });
+      await context.route("https://dash.cloudflare.test/**", (route) =>
+        route.fulfill({ contentType: "text/html", body: "<h1>Authorize Cloudflare</h1>" }));
+      await page.goto(sourceUrl);
+      await openInstallSheet(page);
+      const row = connectionRows(page);
+      await row.getByRole("button", { name: "Connect", exact: true }).click();
+      const popupEvent = context.waitForEvent("page");
+      await row.getByRole("button", { name: "Connect Cloudflare", exact: true }).click();
+      const popup = await popupEvent;
+      await expect(popup.getByRole("heading")).toHaveText("Authorize Cloudflare");
+      const previous = f.attempts.latest()!;
+      const previousPath = `/api/v1/install-plans/${previous.id}`;
+      const pending = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<void>();
+      const onSettled = (request: { url: () => string }) => {
+        if (new URL(request.url()).pathname === previousPath) settled.resolve();
+      };
+      page.on("requestfinished", onSettled);
+      page.on("requestfailed", onSettled);
+      await page.route((url) => url.pathname === previousPath, async (route) => {
+        expect(route.request().method()).toBe("GET");
+        pending.resolve();
+        await release.promise;
+        await route.fallback();
+      }, { times: 1 });
+      try {
+        await popup.goto(new URL("/api/v1/connections/oauth/cloudflare/callback?state=opaque-fixture-state&code=fixture", page.url()).toString());
+        await pending.promise;
+        expect(f.attempts.handle({
+          method: "POST", path: "/api/v1/install-plans", idempotencyKey: "new-oauth-attempt-fixture",
+          body: { mode: "attempt", source: previous.source, capsule: { name: "next-oauth-install" } },
+        })?.status).toBe(201);
+        const second = f.attempts.latest()!.id;
+        expect(second).not.toBe(previous.id);
+        // The second tab has already reached the same provider requirement.
+        // Reopening a draft that is still reading its source would show only Continue.
+        const path = `/api/v1/install-plans/${second}`;
+        for (let i = 0; i < 2; i++) {
+          expect(f.attempts.handle({ method: "POST", path: `${path}/reconcile` })?.status).toBe(200);
+        }
+        expect(f.attempts.handle({ method: "GET", path })?.json).toMatchObject({
+          userAction: { kind: "provide_inputs", connections: [{ provider: cloudflare }] },
+        });
+        const writes = [...f.mutations];
+        const nextRead = page.waitForResponse((response) =>
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname === `/api/v1/install-plans/${second}` && response.ok());
+        await page.evaluate((id) => {
+          const url = new URL(location.href);
+          url.searchParams.set("installPlan", id);
+          history.pushState(history.state, "", url);
+          window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+        }, second);
+        await nextRead;
+        await expect(page).toHaveURL((url) => url.searchParams.get("installPlan") === second);
+        await expect(row.getByRole("button", { name: "Connect", exact: true })).toBeVisible();
+        release.resolve();
+        await settled.promise;
+        await expect(row).toContainText("Not connected");
+        await expect(row.getByRole("alert")).toHaveCount(0);
+        await expect(row.locator(".iv-inline-connect")).toHaveCount(0);
+        expect(f.mutations).toEqual(writes);
+        expect(f.attempts.latest()?.options.providerBindings ?? []).toEqual([]);
+        expect(f.mutations).not.toContain(applyMutation);
+      } finally {
+        release.resolve();
+        page.off("requestfinished", onSettled);
+        page.off("requestfailed", onSettled);
+      }
+    });
     test("OAuth failure and cancel leave settings editable and allow retry", async ({ page, context }) => {
       const f = await detailFixture(page, base, true, true);
       await context.route("https://dash.cloudflare.test/**", (route) => route.fulfill({ contentType: "text/html", body: "<h1>Authorize Cloudflare</h1>" }));
@@ -3372,6 +3447,61 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect(page.getByTestId("install-apply-progress")).toBeVisible();
         expect(f.mutations.filter((m) => m === applyMutation)).toHaveLength(1);
         expect(errors).toEqual([]);
+      });
+    }
+    for (const outcome of ["paid", "blocked"] as const) {
+      test(`install cost retry keeps Apply paused until the current Plan is ${outcome}`, async ({ page }) => {
+        // An older Plan's zero must never arm this one. The retry below
+        // answers for the exact current Run after the user has reviewed it.
+        const f = await detailFixture(page, base, false, false, "previous_run");
+        await page.goto(sourceUrl);
+        await openInstallSheet(page);
+        const review = await waitForPlan(page);
+        const costs = review.getByTestId("install-plan-cost");
+        const reload = costs.getByRole("button", { name: "Reload costs", exact: true });
+        const allow = review.getByRole("button", { name: "Install", exact: true });
+        await expect(costs).toContainText("Could not load costs.");
+        await expect(costs).not.toContainText("$0.00");
+        expect(f.mutations).not.toContain(applyMutation);
+        let reads = 0;
+        const release = Promise.withResolvers<void>();
+        await page.route((url) => url.pathname === `/api/v1/runs/${planId}/cost`, async (route) => {
+          reads++;
+          await release.promise;
+          await route.fulfill({ json: { cost: {
+            runId: planId, billingMode: "showback", ratingStatus: "rated",
+            estimatedUsdMicros: 12_500_000, blocked: outcome === "blocked",
+            reasons: outcome === "blocked" ? ["monthly_spending_limit"] : [],
+          } } });
+        });
+        try {
+          await reload.focus();
+          await page.keyboard.press("Enter");
+          await expect.poll(() => reads).toBe(1);
+          await expect(reload).toHaveAttribute("aria-busy", "true");
+          await expect(reload).toBeDisabled();
+          await expect(allow).toBeDisabled();
+          await page.keyboard.press("Enter");
+          expect(reads).toBe(1);
+          expect(f.mutations).not.toContain(applyMutation);
+        } finally {
+          release.resolve();
+        }
+        await expect(reload).toHaveCount(0);
+        expect(reads).toBe(1);
+        expect(f.mutations.filter((m) => m === attemptPost)).toHaveLength(1);
+        expect(f.mutations).not.toContain(applyMutation);
+        if (outcome === "blocked") {
+          await expect(review.getByRole("button", { name: "Can't apply", exact: true })).toBeDisabled();
+          await expect(allow).toHaveCount(0);
+          expect(f.mutations).not.toContain(applyMutation);
+        } else {
+          await expect(costs).toContainText("$12.50");
+          await expect(allow).toBeEnabled();
+          await allow.click();
+          await expect(page.getByTestId("install-apply-progress")).toBeVisible();
+          expect(f.mutations.filter((m) => m === applyMutation)).toHaveLength(1);
+        }
       });
     }
     test("a reopened install waits for its own cost and honors a refusal without usable reasons", async ({ page }) => {

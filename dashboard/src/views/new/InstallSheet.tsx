@@ -692,6 +692,8 @@ export function InstallScreen(props: {
   const [resolvedInPlace, setResolvedInPlace] = createSignal<ReadonlySet<string>>(new Set());
   const currentPlanId = createMemo(() => plan()?.id);
   createEffect(on(currentPlanId, () => {
+    setConnecting(undefined);
+    setRowErrors({});
     setResolvedInPlace(new Set<string>());
   }, { defer: true }));
   const keepProminent = (key: string) => {
@@ -786,29 +788,46 @@ export function InstallScreen(props: {
     setConnecting(key);
   };
 
-  /** A connection saved from the screen is chosen for its row once offered there. */
-  const adopt = async (requirement: GitInstallPlanConnectionRequirement, connectionId: string, isCurrent = () => true) => {
-    const result = await attempt().adoptConnection(requirement, connectionId, isCurrent);
-    if (result === "selected" && isCurrent()) {
+  // Capture the owner when a row opens. Saving a connection can outlive its
+  // form, but a replaced attempt, session or row must never adopt the result.
+  const connectionOwner = (requirement: GitInstallPlanConnectionRequirement) => {
+    const currentAttempt = attempt();
+    const attemptId = plan()?.id;
+    const sessionIsCurrent = currentSessionCheck();
+    const key = connectionKey(requirement);
+    return () => !disposed && sessionIsCurrent() && !locked() &&
+      attemptId !== undefined && attempt() === currentAttempt && plan()?.id === attemptId &&
+      rows().some((row) => connectionKey(row) === key);
+  };
+
+  const adopt = async (
+    requirement: GitInstallPlanConnectionRequirement,
+    connectionId: string,
+    isCurrent: () => boolean,
+  ) => {
+    if (!isCurrent()) return;
+    const adopted = await attempt().adoptConnection(requirement, connectionId, isCurrent);
+    if (!isCurrent()) return;
+    if (adopted === "selected") {
       setRowError(requirement);
       if (connecting() === connectionKey(requirement)) {
         setConnecting(undefined);
         focusToggleIfLost(requirement);
       }
+    } else if (adopted === "not_offered") {
+      setRowError(requirement, t("installStore.connectionNotAllowed"));
+    } else if (adopted === "unavailable") {
+      setRowError(requirement, attempt().error() ?? t("common.fetchFailedGeneric"));
     }
-    return result;
   };
 
-  // Typed credentials are tested once after saving, as on the connections
-  // page; OAuth connections arrive verified and skip the test.
-  const verify = async (requirement: GitInstallPlanConnectionRequirement, connectionId: string) => {
-    const currentAttempt = attempt();
-    const attemptId = plan()?.id;
-    const sessionIsCurrent = currentSessionCheck();
-    const key = connectionKey(requirement);
-    const isCurrent = () => !disposed && sessionIsCurrent() && !locked() &&
-      attemptId !== undefined && attempt() === currentAttempt && plan()?.id === attemptId &&
-      rows().some((row) => connectionKey(row) === key);
+  // Typed credentials are tested once after saving. Verified OAuth
+  // connections go straight to the same guarded adoption step.
+  const verify = async (
+    requirement: GitInstallPlanConnectionRequirement,
+    connectionId: string,
+    isCurrent: () => boolean,
+  ) => {
     if (!isCurrent()) return;
     try {
       const result = await testConnection(connectionId, { isCurrent });
@@ -827,13 +846,7 @@ export function InstallScreen(props: {
       if (isCurrent()) setRowError(requirement, friendlyError(cause, t).message);
       return;
     }
-    const adopted = await adopt(requirement, connectionId, isCurrent);
-    if (!isCurrent()) return;
-    if (adopted === "not_offered") {
-      setRowError(requirement, t("installStore.connectionNotAllowed"));
-    } else if (adopted === "unavailable") {
-      setRowError(requirement, attempt().error() ?? t("common.fetchFailedGeneric"));
-    }
+    await adopt(requirement, connectionId, isCurrent);
   };
 
   // Rows and fields are keyed by identity strings, so a new answer from the
@@ -910,6 +923,21 @@ export function InstallScreen(props: {
     const requirement = () => rowProps.requirement;
     const selected = () => selectedCandidate(requirement());
     const open = () => connecting() === connectionKey(requirement());
+    const InlineConnectionForm = () => {
+      const req = requirement();
+      const isCurrent = connectionOwner(req);
+      return (
+        <ConnectionCreateForm
+          workspaceId={props.workspaceId}
+          initialProviderSource={requirement().provider}
+          restrictToInitialProvider
+          onCreated={async (connection) => {
+            if (connection.status === "verified") await adopt(req, connection.id, isCurrent);
+          }}
+          verifyConnection={(connectionId) => verify(req, connectionId, isCurrent)}
+        />
+      );
+    };
     const choosable = () =>
       !resubmitting() &&
       (requirement().candidates.length > 1 || (requirement().candidates.length === 1 && !selected()));
@@ -1006,25 +1034,7 @@ export function InstallScreen(props: {
             {/* The form reads the setup catalog; suspend here, not the page. */}
             <DeferredSettings open>
               <div>
-                <ConnectionCreateForm
-                  workspaceId={props.workspaceId}
-                  initialProviderSource={requirement().provider}
-                  restrictToInitialProvider
-                  onCreated={async (connection) => {
-                    // A saved OAuth connection is already verified; a typed one
-                    // is tested first (verifyConnection) and adopted there.
-                    if (connection.status === "verified") {
-                      const req = requirement();
-                      const adopted = await adopt(req, connection.id);
-                      if (adopted === "not_offered") {
-                        setRowError(req, t("installStore.connectionNotAllowed"));
-                      } else if (adopted === "unavailable") {
-                        setRowError(req, attempt().error() ?? t("common.fetchFailedGeneric"));
-                      }
-                    }
-                  }}
-                  verifyConnection={(connectionId) => verify(requirement(), connectionId)}
-                />
+                <InlineConnectionForm />
               </div>
             </DeferredSettings>
           </div>
