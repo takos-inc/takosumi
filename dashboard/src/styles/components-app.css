@@ -302,6 +302,7 @@
 }
 .tg-checkbox input {
   flex: none;
+  font-size: inherit;
   width: 1.1em;
   height: 1.1em;
   min-width: 16px;

@@ -213,7 +213,7 @@ export default defineConfig(({ isSsrBuild }) => ({
                 // out so public `/legal/*`, `/sign-in`, and cold signed-in
                 // routes stay free of heavy error-mapping tables.
                 name: "shell-tools",
-                test: /(?:\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?$|\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-list|workspace-state|workspace-labels|error-copy-core|confirm-dialog|tab-browse|list-return|ime|account-api-error|resource-read|provider-labels|live-attention))\.tsx?$)/,
+                test: /(?:\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?$|\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-list|workspace-state|workspace-labels|error-copy-core|confirm-dialog|tab-browse|list-return|account-api-error|resource-read|provider-labels|live-attention))\.tsx?$)/,
               },
               {
                 name: "error-copy",

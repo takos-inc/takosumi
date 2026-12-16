@@ -353,7 +353,7 @@ describe("Wave 15B — Real-Browser CSS Craft (C8A2-02..C8A2-11) & Token Integri
     // C8A2-04 & C8A2-10: 44px targets on phone checkbox, sign-in support, tablet/mobile checkbox, em-scaled checkbox input.
     expect(appPhoneCss).toMatch(/\.ap-phone-check\s*\{[^}]*min-height:\s*var\(--tg-control-height\);/u);
     expect(signInCss).toMatch(/\.sign-in-support a\.link\s*\{[^}]*display:\s*inline-flex;[^}]*min-height:\s*var\(--tg-control-height\);/u);
-    expect(componentsAppCss).toMatch(/\.tg-checkbox input\s*\{[^}]*width:\s*1\.1em;[^}]*height:\s*1\.1em;[^}]*min-width:\s*16px;[^}]*min-height:\s*16px;[^}]*margin-top:\s*0\.15em;/u);
+    expect(componentsAppCss).toMatch(/\.tg-checkbox input\s*\{[^}]*font-size:\s*inherit;[^}]*width:\s*1\.1em;[^}]*height:\s*1\.1em;[^}]*min-width:\s*16px;[^}]*min-height:\s*16px;[^}]*margin-top:\s*0\.15em;/u);
     expect(componentsAppCss).toMatch(/@media \(pointer: coarse\), \(any-pointer: coarse\), \(max-width: 768px\)/u);
 
     // C8A2-05: mobile wrapped button breathing room + short landscape guard.
@@ -365,7 +365,8 @@ describe("Wave 15B — Real-Browser CSS Craft (C8A2-02..C8A2-11) & Token Integri
     expect(waveACss).toMatch(/\.av-run-summary-line:lang\(ja\)\s*\{\s*font-feature-settings:\s*"palt",\s*"ss01",\s*"ss02";\s*hanging-punctuation:\s*first;/u);
 
     // C8A2-07: billing top-up grid, em-based form grid stacking + align-items: end, mobile table scroll + nowrap action, aligned card header icon.
-    expect(accountUsageCss).toContain("minmax(min(100%, 12rem), 1fr)");
+    expect(accountUsageCss).toContain("minmax(min(100%, 14rem), 1fr)");
+    expect(installViewCss).toMatch(/\.iv-meta-strip-item\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
     expect(accountUsageCss).toMatch(/\.wb-billing-form-grid\s*\{[^}]*repeat\(auto-fit,\s*minmax\(min\(100%,\s*15rem\),\s*1fr\)\);[^}]*align-items:\s*end;/u);
     expect(accountUsageCss).toContain("@media (max-width: 48em)");
     expect(accountUsageCss).toMatch(/\.wb-billing-table \.tg-table :is\(\.tg-btn, a\),\s*\.wb-billing-table \.tg-table td:last-child\s*\{\s*white-space:\s*nowrap;/u);
