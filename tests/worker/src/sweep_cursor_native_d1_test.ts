@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { Miniflare } from "miniflare";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createD1TestDirectory, disposeD1TestDirectory } from "../../helpers/closed_d1_template.ts";
 import type { D1Database, D1PreparedStatement, D1Result } from "../../../worker/src/bindings.ts";
 import {
   CloudflareD1OpenTofuControlStore,
@@ -66,7 +65,7 @@ function runtime(root: string): Miniflare {
 }
 
 test("native D1 competing cursor snapshots retry CAS, preserve bounded pages and survive workerd restart", async () => {
-  const root = await mkdtemp(join(tmpdir(), "takosumi-sweep-d1-"));
+  const root = await createD1TestDirectory("sweep-d1");
   let worker: Miniflare | undefined;
   try {
     worker = runtime(root);
@@ -121,7 +120,6 @@ test("native D1 competing cursor snapshots retry CAS, preserve bounded pages and
     expect((await restarted.listCapsulesForScheduledSweep(2)).map((row) => row.id)).toEqual(["cap_6"]);
     expect((await restarted.listCapsulesForScheduledSweep(2)).map((row) => row.id)).toEqual(["cap_0", "cap_1"]);
   } finally {
-    if (worker) await worker.dispose();
-    await rm(root, { recursive: true, force: true });
+    await disposeD1TestDirectory(root, worker);
   }
 }, 30_000);

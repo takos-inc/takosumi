@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createD1TestDirectory, disposeD1TestDirectory, rethrowAfterCleanup } from "../../helpers/closed_d1_template.ts";
 import {
   storedNativeVersion,
   storedObjectReference,
@@ -196,16 +197,32 @@ const worker = (name: string, contents: string) => ({ name, compatibilityDate: "
 
 async function fixture() {
   const built = await buildBundles();
+  const directory = process.env.TAKOSUMI_TEST_D1_TMPDIR === undefined
+    ? undefined
+    : await createD1TestDirectory("stored-service-native");
   const buckets = Object.fromEntries(ROLES.map(role => [BINDINGS[role], "stored-native-" + role]));
-  const runtime = new Miniflare({ workers: [
-    { ...worker("caller", built.caller), r2Buckets: buckets, d1Databases: { DB: "stored-native-fixture" }, serviceBindings: { CUSTODY: { name: "receiver", entrypoint: "Custody" }, INVENTORY: { name: "inventory", entrypoint: "PrivateStoredInventoryWorker" } } },
-    { ...worker("receiver", RECEIVER), r2Buckets: { STATE: buckets.STATE! }, d1Databases: { DB: "stored-native-fixture" } },
-    { ...worker("inventory", built.inventory), r2Buckets: { R2_ARTIFACTS: buckets.ARTIFACTS!, R2_SOURCE: buckets.SOURCE!, R2_BACKUPS: buckets.BACKUPS! }, serviceBindings: {
-      R2_STATE: { name: "receiver", entrypoint: "ShortStatePages" },
-      TAKOSUMI_STORED_INVENTORY_FENCES: { name: "receiver", entrypoint: "Custody" },
-      TAKOSUMI_STORED_OBJECT_OWNERS: { name: "receiver", entrypoint: "Custody" },
-    } },
-  ] });
+  let runtime: Miniflare | undefined;
+  const dispose = () => disposeD1TestDirectory(directory, runtime);
+  try {
+    runtime = new Miniflare({
+      ...(directory ? { d1Persist: join(directory, "d1"), r2Persist: join(directory, "r2") } : {}),
+      workers: [
+        { ...worker("caller", built.caller), r2Buckets: buckets, d1Databases: { DB: "stored-native-fixture" }, serviceBindings: { CUSTODY: { name: "receiver", entrypoint: "Custody" }, INVENTORY: { name: "inventory", entrypoint: "PrivateStoredInventoryWorker" } } },
+        { ...worker("receiver", RECEIVER), r2Buckets: { STATE: buckets.STATE! }, d1Databases: { DB: "stored-native-fixture" } },
+        { ...worker("inventory", built.inventory), r2Buckets: { R2_ARTIFACTS: buckets.ARTIFACTS!, R2_SOURCE: buckets.SOURCE!, R2_BACKUPS: buckets.BACKUPS! }, serviceBindings: {
+          R2_STATE: { name: "receiver", entrypoint: "ShortStatePages" },
+          TAKOSUMI_STORED_INVENTORY_FENCES: { name: "receiver", entrypoint: "Custody" },
+          TAKOSUMI_STORED_OBJECT_OWNERS: { name: "receiver", entrypoint: "Custody" },
+        } },
+      ],
+    });
+    return await initializeStoredFixture(runtime, dispose);
+  } catch (error) {
+    return rethrowAfterCleanup(error, dispose);
+  }
+}
+
+async function initializeStoredFixture(runtime: Miniflare, dispose: () => Promise<void>) {
   const db = await runtime.getD1Database("DB", "caller");
   await db.exec(`
     CREATE TABLE fixture_controls(name TEXT PRIMARY KEY,value TEXT NOT NULL);
@@ -233,7 +250,7 @@ async function fixture() {
   async function snapshot() {
     return await db.prepare("SELECT revision,bytes,version_digest,pending_ref FROM fixture_objects").first<{ revision: number; bytes: string; version_digest: string | null; pending_ref: string | null }>();
   }
-  return { runtime, db, control, seed, request, count, snapshot, dispose: async () => await runtime.dispose() };
+  return { runtime, db, control, seed, request, count, snapshot, dispose };
 }
 
 test("native complete-store wrapper preserves self-host behavior and rejects incomplete/overlapping composition", async () => {

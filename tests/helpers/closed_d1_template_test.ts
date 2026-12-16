@@ -1,7 +1,24 @@
 import { expect, test } from "bun:test";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { closedD1Template, withD1Cleanup } from "./closed_d1_template.ts";
+import { closedD1Template, createD1TestDirectory, disposeD1TestDirectory, withD1Cleanup } from "./closed_d1_template.ts";
+
+test("native fixture cleanup covers failed startup and removes files after failed disposal", async () => {
+  const cold = await createD1TestDirectory("unstarted");
+  await disposeD1TestDirectory(cold, undefined);
+  await expect(readdir(cold)).rejects.toMatchObject({ code: "ENOENT" });
+
+  const open = await createD1TestDirectory("dispose-failure");
+  await writeFile(join(open, "probe"), "live");
+  const failure = new Error("failed workerd disposal");
+  await expect(disposeD1TestDirectory(open, {
+    async dispose() {
+      expect(await readFile(join(open, "probe"), "utf8")).toBe("live");
+      throw failure;
+    },
+  })).rejects.toBe(failure);
+  await expect(readdir(open)).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 test("a rejected D1 schema is discarded and the next callers get separate closed copies", async () => {
   const sources: string[] = [];

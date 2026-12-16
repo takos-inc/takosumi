@@ -32,6 +32,24 @@ export async function withD1Cleanup<T>(run: () => Promise<T>, close: () => Promi
   return result;
 }
 
+/** Create an isolated directory for a small native D1 fixture. */
+export function createD1TestDirectory(label: string): Promise<string> {
+  const scratch = process.env.TAKOSUMI_TEST_D1_TMPDIR ?? tmpdir();
+  if (!isAbsolute(scratch)) throw new Error("D1 test scratch must be an absolute path");
+  return mkdtemp(join(scratch, `takosumi-${label}-`));
+}
+
+/** Remove private files after workerd closes, preserving both failures if necessary. */
+export function disposeD1TestDirectory(
+  directory: string | undefined,
+  worker: { dispose(): Promise<void> } | undefined,
+): Promise<void> {
+  return withD1Cleanup(
+    async () => { await worker?.dispose(); },
+    async () => { if (directory) await rm(directory, { recursive: true, force: true }); },
+  );
+}
+
 /**
  * Build an empty schema with the suite's real workerd implementation.
  * The initializer must dispose Miniflare before returning. Copy only its
@@ -46,10 +64,7 @@ export function closedD1Template<T>(
   const copies = new Set<Promise<D1FixtureCopy<T>>>();
   // Keep small, disposable workerd databases separate from the private
   // filesystem used by process recovery fixtures, CLI state and builds.
-  const scratch = process.env.TAKOSUMI_TEST_D1_TMPDIR ?? tmpdir();
-  if (!isAbsolute(scratch)) throw new Error("D1 test scratch must be an absolute path");
-  const create = (suffix: string) =>
-    mkdtemp(join(scratch, `takosumi-${label}-${suffix}-`));
+  const create = (suffix: string) => createD1TestDirectory(`${label}-${suffix}`);
   const remove = (directory: string) => rm(directory, { recursive: true, force: true });
 
   async function build(): Promise<Template<T>> {
