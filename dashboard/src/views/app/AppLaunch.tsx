@@ -4,9 +4,9 @@ import Page from "../account/components/auth/Page.tsx";
 import { Button, Spinner } from "../../components/ui/index.ts";
 import { t } from "../../i18n/index.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
-import { getCapsuleApp } from "../../lib/control-api-apps.ts";
+import { getCapsuleApp } from "../../lib/control-api-app-view.ts";
 import { ControlApiError } from "../../lib/control-api-error.ts";
-import { friendlyError } from "../../lib/error-copy.ts";
+import { friendlyError } from "../../lib/error-copy-core.ts";
 import { appPageHref, matchesAppPagePath } from "../../lib/app-url.ts";
 import { exactAppScreenUrl, parseAppLaunchRequest, type AppLaunchRequest } from "../../lib/app-launch.ts";
 
@@ -51,6 +51,8 @@ interface Props {
 
 type LaunchState = "loading" | "unavailable" | "invalid" | "changed";
 
+const POST_NAVIGATE_RESET_MS = 8_000;
+
 /** Protected, exact-screen launch. This route only reads; it never mutates app state. */
 function AppLaunch(props: Props) {
   const [state, setState] = createSignal<LaunchState>("loading");
@@ -64,9 +66,24 @@ function AppLaunch(props: Props) {
   let disposed = false;
   let epoch = 0;
   let requestController: AbortController | undefined;
+  let postNavigateResetTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearPostNavigateReset = () => {
+    if (postNavigateResetTimer !== undefined) {
+      clearTimeout(postNavigateResetTimer);
+      postNavigateResetTimer = undefined;
+    }
+  };
+  const schedulePostNavigateReset = () => {
+    clearPostNavigateReset();
+    postNavigateResetTimer = setTimeout(() => {
+      postNavigateResetTimer = undefined;
+      if (!disposed) setRetrying(false);
+    }, POST_NAVIGATE_RESET_MS);
+  };
   onCleanup(() => {
     disposed = true;
     epoch++;
+    clearPostNavigateReset();
     requestController?.abort();
   });
 
@@ -86,11 +103,13 @@ function AppLaunch(props: Props) {
       props.capsuleId === capsuleId;
     const isCurrent = () => ownsView() && routeIsCurrent();
     setRetrying(true);
+    clearPostNavigateReset();
     if (initial) {
       setState("loading");
       setAccessibleApp(false);
       setErrorDetail(undefined);
     }
+    let navigating = false;
     try {
       if (request.kind !== "launch" || !matchesAppPagePath(pathname, capsuleId)) {
         if (ownsView()) {
@@ -124,6 +143,8 @@ function AppLaunch(props: Props) {
       setAccessibleApp(true);
       setErrorDetail(undefined);
       window.location.replace(target);
+      navigating = true;
+      schedulePostNavigateReset();
     } catch (cause) {
       if (isCurrent()) {
         setAccessibleApp(false);
@@ -131,20 +152,34 @@ function AppLaunch(props: Props) {
         setErrorDetail(refusal ? undefined : friendlyError(cause, t).message);
         setState("unavailable");
       }
+      navigating = false;
     } finally {
       // A history or fragment change can retire the read without unmounting
       // this view. Never redirect the old request or leave a spinner behind.
       if (ownsView()) {
         if (!routeIsCurrent()) {
           setAccessibleApp(false);
+          clearPostNavigateReset();
           setErrorDetail(undefined);
           setState("changed");
+          setRetrying(false);
+        } else if (!navigating) {
+          setRetrying(false);
         }
-        setRetrying(false);
       }
     }
   };
 
+  onMount(() => {
+    if (typeof window === "undefined") return;
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      clearPostNavigateReset();
+      setRetrying(false);
+    };
+    window.addEventListener("pageshow", onPageShow);
+    onCleanup(() => window.removeEventListener("pageshow", onPageShow));
+  });
   onMount(() => { void resolve(true); });
 
   return (

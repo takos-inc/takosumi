@@ -45,6 +45,8 @@ export interface TcsServerStatus {
   readonly base: string;
   readonly isDefault: boolean;
   readonly ok: boolean;
+  /** True before the server's first fetch has settled. */
+  readonly pending?: boolean;
   readonly error?: string;
 }
 
@@ -85,7 +87,8 @@ export function initTcsState(
     status: servers.map((s) => ({
       base: s.base,
       isDefault: s.isDefault,
-      ok: true,
+      ok: false,
+      pending: true,
     })),
     done: false,
     loading: false,
@@ -429,7 +432,11 @@ export function retryFailedTcs(
   timeoutMs = PAGE_TIMEOUT_MS,
   onProgress?: (partial: TcsAggregateState) => void,
 ): Promise<TcsAggregateState> {
-  const failed = new Set(state.status.filter((status) => !status.ok).map((status) => status.base));
+  const failed = new Set(
+    state.status
+      .filter((status) => !status.ok && !status.pending)
+      .map((status) => status.base),
+  );
   const targets = state.servers.filter((server) => failed.has(server.base) &&
     Object.hasOwn(state.failedCursors ?? {}, server.base));
   if (targets.length === 0) return Promise.resolve(state);

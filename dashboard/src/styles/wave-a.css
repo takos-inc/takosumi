@@ -269,6 +269,16 @@
 }
 
 /* --- Diagnostics ------------------------------------------------------------ */
+.wa-diags-loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-2);
+}
+/* Reserve the auto-opened failed-run diagnostics height during initial log and
+   lazy-chunk resolution so the expert disclosure and footer do not shift. */
+.wa-diags-loading-open {
+  min-height: 21rem;
+}
 .wa-diags {
   list-style: none;
   margin: 0;
@@ -470,6 +480,10 @@
   font-weight: 700;
   line-height: 1.4;
 }
+.av-run-summary-line:lang(ja) {
+  font-feature-settings: "palt", "ss01", "ss02";
+  hanging-punctuation: first;
+}
 .av-run-summary-sub {
   margin: var(--tg-s-1) 0 0;
   color: var(--tg-fg-muted);
@@ -504,6 +518,11 @@
   margin-top: var(--tg-s-4);
 }
 @media (max-width: 640px) {
+  .tg-page-actions .tg-btn.wa-page-back {
+    min-width: var(--tg-control-height);
+    padding-inline: 0 var(--tg-s-2);
+    justify-content: flex-start;
+  }
   .wa-form-actions .tg-btn {
     flex: 1 1 100%;
     min-width: 0;

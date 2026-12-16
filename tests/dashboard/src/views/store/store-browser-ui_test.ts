@@ -575,9 +575,11 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('<div class="tcs-options-row" aria-busy="true">');
     expect(storeBrowserSource).toContain('<Skeleton variant="row" count={2}');
     expect(storeBrowserStandaloneSource).toContain('<Skeleton variant="row" count={3} />');
-    // Both ErrorBoundary and Suspense fallback drawers share FallbackDrawerShell with openModalDialog focus trapping.
+    // A single outer FallbackDrawerShell owns openModalDialog focus trapping across Suspense,
+    // ErrorBoundary, and the resolved StoreFallbackDrawer (managedModal) to avoid double inerting.
     expect(storeBrowserStandaloneSource).toContain('tabindex="-1"');
-    expect(storeBrowserStandaloneSource.match(/<FallbackDrawerShell\b/gu)?.length).toBe(2);
+    expect(storeBrowserStandaloneSource.match(/<FallbackDrawerShell\b/gu)?.length).toBe(1);
+    expect(storeBrowserStandaloneSource).toContain("managedModal");
     expect(storeBrowserStandaloneSource).toContain("openModalDialog({");
     // Fallback drawer shell rules live in StoreBrowserStandalone.css (neither on bare /new StoreBrowser.css nor duplicated in StoreFallbackDrawer.css).
     for (const selector of [".tcs-overlay {", ".tcs-detail {", ".tcs-detail header {", ".tcs-detail header h2 {", ".tcs-detail section {", ".tcs-detail-actions {", ".tcs-detail-list {"]) {

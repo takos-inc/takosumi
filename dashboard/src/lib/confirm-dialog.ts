@@ -71,6 +71,10 @@ export function useConfirmDialogState() {
   return confirmDialogState;
 }
 
+export function hasPendingConfirm(): boolean {
+  return confirmDialogState().isOpen;
+}
+
 export function useConfirmDialogActions() {
   const handleConfirm = () => {
     setConfirmDialogState((prev) => {

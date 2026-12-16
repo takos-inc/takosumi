@@ -40,7 +40,7 @@ import {
   Skeleton,
   Toast,
 } from "../../components/ui/index.ts";
-import { fetchFailedMessage } from "../../lib/error-copy.ts";
+import { fetchFailedMessage } from "../../lib/error-copy-core.ts";
 import { activityEventHref } from "../../lib/activity-links.ts";
 import {
   activityServiceName,

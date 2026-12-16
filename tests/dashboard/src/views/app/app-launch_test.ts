@@ -52,7 +52,7 @@ describe("AppLaunch retry, manage link authorization, and error surfacing", () =
 
   test("surfaces friendlyError detail for non-403/404 failures while keeping 403/404 refusals opaque", () => {
     expect(source).toContain('import { ControlApiError } from "../../lib/control-api-error.ts";');
-    expect(source).toContain('import { friendlyError } from "../../lib/error-copy.ts";');
+    expect(source).toContain('import { friendlyError } from "../../lib/error-copy-core.ts";');
     expect(source).toContain("const refusal = cause instanceof ControlApiError && (cause.status === 403 || cause.status === 404);");
     expect(source).toContain("setErrorDetail(refusal ? undefined : friendlyError(cause, t).message);");
     expect(source).toContain('<Show when={state() === "unavailable" && errorDetail()}>');

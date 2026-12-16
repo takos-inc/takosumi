@@ -147,14 +147,27 @@ export {
 export { safeInstalledAppIcon } from "./safe-app-icon.ts";
 
 export {
-  getCapsule,
   getCapsuleApp,
+  type CapsuleAppReadOptions,
+} from "./control-api-app-view.ts";
+
+export {
+  listInstalledApps,
+  type InstalledAppsResult,
+} from "./control-api-installed-apps.ts";
+
+export {
+  getInstallConfig,
+  getSource,
+  type GetInstallConfigOptions,
+} from "./control-api-source-read.ts";
+
+export {
+  getCapsule,
   getCapsuleConfigurationContext,
   getStateVersion,
   listCapsuleActivity,
-  listInstalledApps,
   listStateVersions,
-  type CapsuleAppReadOptions,
 } from "./control-api-apps-read.ts";
 
 export {
@@ -215,8 +228,6 @@ export {
   discardGitInstallAttempt,
   findSourceSnapshotsByIds,
   getGitInstallPlan,
-  getInstallConfig,
-  getSource,
   gitPlanReconcileDelayMs,
   isImmutableSourceRevision,
   isRevisionAlreadyCurrent,
@@ -234,7 +245,6 @@ export {
   STORE_VIEW,
   syncSource,
   waitForLatestSourceSnapshot,
-  type GetInstallConfigOptions,
   type GitPlanPollCadence,
   type InstallConfigView,
   type SourceSnapshotWaitProgress,

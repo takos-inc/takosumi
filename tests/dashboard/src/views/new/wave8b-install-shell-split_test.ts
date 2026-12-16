@@ -62,7 +62,7 @@ if (Bun.env.TAKOSUMI_WAVE8B_RUNNER_CLIENT !== "1") {
           'from "../../lib/control-api.ts"',
         );
       }
-      expect(installSheet).toContain('from "../../lib/control-api-apps.ts"');
+      expect(installSheet).toContain('from "../../lib/control-api-app-view.ts"');
       expect(installSheet).toContain('from "../../lib/control-api-connections.ts"');
       expect(installSheet).toContain('from "../../lib/control-api-runs.ts"');
       expect(installExecution).toContain('from "../../lib/control-api-core.ts"');

@@ -49,7 +49,7 @@ import {
   type MessageKey,
   t,
 } from "../../i18n/index.ts";
-import { friendlyError } from "../../lib/error-copy.ts";
+import { friendlyError } from "../../lib/error-copy-core.ts";
 import {
   billingReturnUrl,
   checkoutReturnUrl,
@@ -445,6 +445,7 @@ export default function CommercialBillingPanel(props: Props) {
   const updateAutoRecharge = (
     patch: Partial<CommercialBillingAutoRechargeSettings>,
   ) => {
+    if (settingsBusy()) return;
     const current =
       autoRecharge() ??
       snapshotValue()?.configuration?.credits.autoRecharge.defaultSettings;
@@ -483,7 +484,7 @@ export default function CommercialBillingPanel(props: Props) {
       </Show>
       <Show when={actionError()}>
         {(message) => (
-          <Toast tone="error">
+          <Toast tone="error" onDismiss={() => setActionError(undefined)}>
             {t("billing.commercial.actionError", { message: message() })}
           </Toast>
         )}
@@ -753,12 +754,26 @@ export default function CommercialBillingPanel(props: Props) {
                   <Checkbox
                     label={t("billing.commercial.autoRecharge.enable")}
                     checked={autoRecharge()?.enabled ?? false}
-                    disabled={!data().billing.credits.paymentMethodReady}
-                    onInput={(event) =>
-                      updateAutoRecharge({
-                        enabled: event.currentTarget.checked,
-                      })
+                    disabled={
+                      settingsBusy() ||
+                      (!data().billing.credits.paymentMethodReady &&
+                        autoRecharge()?.enabled !== true &&
+                        serverAutoRecharge()?.enabled !== true)
                     }
+                    onInput={(event) => {
+                      const nextEnabled = event.currentTarget.checked;
+                      if (
+                        nextEnabled &&
+                        !data().billing.credits.paymentMethodReady &&
+                        serverAutoRecharge()?.enabled !== true
+                      ) {
+                        event.currentTarget.checked = false;
+                        return;
+                      }
+                      updateAutoRecharge({
+                        enabled: nextEnabled,
+                      });
+                    }}
                   />
                   <Show when={!data().billing.credits.paymentMethodReady}>
                     <span>
@@ -776,6 +791,7 @@ export default function CommercialBillingPanel(props: Props) {
                       >
                         <Select
                           value={autoRecharge()?.thresholdUsdMicros}
+                          disabled={settingsBusy()}
                           onInput={(event) =>
                             updateAutoRecharge({
                               thresholdUsdMicros: Number(
@@ -808,6 +824,7 @@ export default function CommercialBillingPanel(props: Props) {
                       >
                         <Select
                           value={autoRecharge()?.rechargeUsdMicros}
+                          disabled={settingsBusy()}
                           onInput={(event) =>
                             updateAutoRecharge({
                               rechargeUsdMicros: Number(
@@ -842,6 +859,7 @@ export default function CommercialBillingPanel(props: Props) {
                       >
                         <Select
                           value={autoRecharge()?.monthlyLimitUsdMicros}
+                          disabled={settingsBusy()}
                           onInput={(event) =>
                             updateAutoRecharge({
                               monthlyLimitUsdMicros: Number(

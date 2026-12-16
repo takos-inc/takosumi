@@ -140,7 +140,7 @@ function buildCopy(
           {
             heading: "1. アプリ・接続先の削除とアカウント削除",
             paragraphs: [
-              "各アプリの設定画面からアンインストールを実行すると、確認のうえで管理対象リソースの削除が行われます。接続先認証情報は「接続先」画面からいつでも削除でき、即時に利用できなくなります。",
+              "各アプリの設定画面からアンインストールを実行すると、確認のうえで管理対象リソースの削除が行われます。接続先認証情報は「接続」画面からいつでも削除でき、即時に利用できなくなります。",
               "アカウント自体の完全削除はサポートページ記載の窓口までご依頼ください。有料機能を提供する運用者の環境では、運用者の管理画面と規約に従って更新停止・解約を行ってください。",
             ],
           },
@@ -257,6 +257,26 @@ function buildCopy(
   };
 }
 
+/** Allow only credential-free `https:` or `mailto:` support links. */
+export function safeSupportUrl(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol === "https:") {
+      if (!url.hostname || url.username || url.password) return undefined;
+      return url.href;
+    }
+    if (url.protocol === "mailto:") {
+      if (!url.pathname.trim() || url.username || url.password) return undefined;
+      return url.href;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export default function LegalView(props: Props) {
   const params = useParams();
   // An unknown /legal/<slug> used to silently render the Terms page under the
@@ -268,6 +288,7 @@ export default function LegalView(props: Props) {
   };
   const language = () => (locale().startsWith("ja") ? "ja" : "en");
   const legal = () => runtimeOperatorLegal();
+  const supportHref = () => safeSupportUrl(legal()?.supportUrl);
   const docs = () => buildCopy(language(), legal());
   const copy = () => docs()[page() ?? "terms-of-service"];
   createEffect(() => {
@@ -325,7 +346,7 @@ export default function LegalView(props: Props) {
                   </section>
                 )}
               </For>
-              <Show when={page() === "support" && (legal()?.supportEmail || legal()?.supportUrl)}>
+              <Show when={page() === "support" && (legal()?.supportEmail || supportHref())}>
                 <section class="legal-section" data-testid="legal-operator-contact">
                   <Show when={legal()?.supportEmail}>
                     {(email) => (
@@ -334,10 +355,14 @@ export default function LegalView(props: Props) {
                       </p>
                     )}
                   </Show>
-                  <Show when={legal()?.supportUrl}>
+                  <Show when={supportHref()}>
                     {(url) => (
                       <p>
-                        <a href={url()} target="_blank" rel="noopener noreferrer">
+                        <a
+                          href={url()}
+                          target={url().startsWith("mailto:") ? undefined : "_blank"}
+                          rel={url().startsWith("mailto:") ? undefined : "noopener noreferrer"}
+                        >
                           {url()}
                         </a>
                       </p>

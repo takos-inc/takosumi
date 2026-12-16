@@ -51,6 +51,7 @@ import {
   getStateVersion,
   listStateVersions,
 } from "../../lib/control-api-apps-read.ts";
+import { getInstallConfig } from "../../lib/control-api-source-read.ts";
 import type { CapsuleCurrentResourceInventory } from "../../lib/control-api-apps-manage.ts";
 import type { CapsuleRunPage } from "../../lib/control-api-runs.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
@@ -477,10 +478,7 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
         ? capsule()?.installConfigId ?? null
         : null;
     },
-    async (id) => {
-      const { getInstallConfig } = await loadSecondaryActions();
-      return getInstallConfig(id, { reuseRecentSharedAuthProbe: true });
-    },
+    (id) => getInstallConfig(id, { reuseRecentSharedAuthProbe: true }),
   );
   const installConfigValue = () => {
     const value = settledValue(installConfig);

@@ -136,7 +136,20 @@
   .tg-btn {
     white-space: normal;
     text-align: center;
+    line-height: 1.35;
+  }
+  .tg-btn:not(.tg-btn-sm) {
+    padding-block: var(--tg-s-2);
+  }
+}
+
+/* Keep short landscape viewports (e.g. 640x320 at 200% zoom) compact. */
+@media (max-width: 640px) and (max-height: 420px) {
+  .tg-btn {
     line-height: 1.25;
+  }
+  .tg-btn:not(.tg-btn-sm) {
+    padding-block: clamp(4px, 0.25em, 6px);
   }
 }
 

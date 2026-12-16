@@ -108,6 +108,10 @@
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+.wc-notif-title:lang(ja) {
+  font-feature-settings: "palt", "ss01", "ss02";
+  hanging-punctuation: first;
+}
 .wc-notif-title a {
   display: inline-flex;
   align-items: center;

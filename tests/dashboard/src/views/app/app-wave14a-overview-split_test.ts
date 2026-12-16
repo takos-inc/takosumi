@@ -198,7 +198,7 @@ describe("Wave 14A: AppManagePage Overview Shell Split & lib/app-page-details.ts
     }
 
     // AppManageWorkspace is loaded only via lazy(routeModule(...)) with zero bare import().
-    expect(page).toContain('const loadWorkspace = routeModule(() => import("./AppManageWorkspace.tsx"));');
+    expect(page).toContain('const loadWorkspace = routeModule(() => import("./AppManageWorkspace.tsx"), loadErrorsMessages);');
     expect(page).toContain("const AppManageWorkspace = lazy(loadWorkspace);");
     const runtimeImportCalls = [...page.matchAll(/(?<!typeof )import\(/gu)].length;
     const routeModuleWrapped = [...page.matchAll(/routeModule\(\(\) => import\(/gu)].length;

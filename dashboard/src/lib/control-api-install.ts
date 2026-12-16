@@ -52,7 +52,6 @@ import {
   isAbortError,
   isMissingControlRoute,
   isMutationOutcomeUnknown,
-  isRecord,
   legacyWorkspaceFor404,
   query,
   submitBoundedControlWrite,
@@ -64,12 +63,21 @@ import {
   type SourceSnapshot,
 } from "./control-api-core.ts";
 import { getCapsule, retryTransientControlRead } from "./control-api-apps.ts";
+import {
+  decodeSourceEnvelope,
+  getInstallConfig,
+  getSource,
+  type GetInstallConfigOptions,
+} from "./control-api-source-read.ts";
 import { getRunLogs, getRunWithOptions, planCapsule } from "./control-api-runs.ts";
 
 export {
+  getInstallConfig,
+  getSource,
   gitPlanReconcileDelayMs,
   isRevisionAlreadyCurrent,
   requireReviewableRevisionPlan,
+  type GetInstallConfigOptions,
   type GitPlanPollCadence,
   type SourceSnapshotWaitProgress,
 };
@@ -80,41 +88,6 @@ const IMMUTABLE_SOURCE_REVISION = /^[0-9a-f]{40}$/iu;
 /** True only for an exact 40-hex Git commit. */
 export function isImmutableSourceRevision(value: string): boolean {
   return IMMUTABLE_SOURCE_REVISION.test(value);
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function isSourceResponse(value: unknown): value is Source {
-  if (!isRecord(value)) return false;
-  return (
-    isNonEmptyString(value.id) &&
-    isNonEmptyString(value.workspaceId) &&
-    isNonEmptyString(value.name) &&
-    isNonEmptyString(value.url) &&
-    isNonEmptyString(value.defaultRef) &&
-    isNonEmptyString(value.defaultPath) &&
-    (value.authConnectionId === undefined ||
-      isNonEmptyString(value.authConnectionId)) &&
-    (value.status === "active" ||
-      value.status === "disabled" ||
-      value.status === "error") &&
-    typeof value.autoSync === "boolean" &&
-    isNonEmptyString(value.createdAt) &&
-    isNonEmptyString(value.updatedAt)
-  );
-}
-
-function decodeSourceEnvelope(body: unknown): Source {
-  if (!isRecord(body) || !isSourceResponse(body.source)) {
-    throw new ControlApiError(
-      502,
-      "invalid_source_response",
-      "Source returned an invalid response.",
-    );
-  }
-  return body.source;
 }
 
 // --- Legacy install workspace bootstrap ------------------------------------
@@ -383,37 +356,6 @@ export async function listInstallConfigs(
   );
 }
 
-export type GetInstallConfigOptions = {
-  readonly signal?: AbortSignal;
-  readonly isCurrent?: () => boolean;
-  readonly reuseRecentSharedAuthProbe?: boolean;
-};
-
-export function getInstallConfig(
-  id: string,
-  options?: GetInstallConfigOptions,
-): Promise<InstallConfig>;
-export function getInstallConfig(
-  id: string,
-  options?: object,
-): Promise<InstallConfig>;
-export async function getInstallConfig(
-  id: string,
-  options?: object,
-): Promise<InstallConfig> {
-  const signal = isRecord(options)
-    ? (options.signal as AbortSignal | undefined)
-    : undefined;
-  const isCurrent = isRecord(options) && typeof options.isCurrent === "function"
-    ? options.isCurrent as () => boolean
-    : undefined;
-  const body = await controlFetch<{ installConfig: InstallConfig }>(
-    `${BASE}/capsule-configs/${encodeURIComponent(id)}`,
-    { signal, isCurrent, reuseRecentSharedAuthProbe: isRecord(options) && options.reuseRecentSharedAuthProbe === true },
-  );
-  return body.installConfig;
-}
-
 // --- Sources ---------------------------------------------------------------
 
 export async function listSources(
@@ -423,17 +365,6 @@ export async function listSources(
     `${BASE}/sources${query({ workspaceId: workspaceId })}`,
     (body) => (body.sources as readonly Source[]) ?? [],
   );
-}
-
-export async function getSource(
-  sourceId: string,
-  options: Pick<RequestOpts, "isCurrent" | "signal"> = {},
-): Promise<Source> {
-  const body = await controlFetch<unknown>(
-    `${BASE}/sources/${encodeURIComponent(sourceId)}`,
-    options,
-  );
-  return decodeSourceEnvelope(body);
 }
 
 export async function patchSource(

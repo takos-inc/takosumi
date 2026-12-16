@@ -40,7 +40,7 @@ import {
   type CapsuleAppView,
   ControlApiError,
 } from "../../lib/control-api-core.ts";
-import { friendlyError } from "../../lib/error-copy.ts";
+import { friendlyError } from "../../lib/error-copy-core.ts";
 import { createLastGoodValue } from "../../lib/resource-read.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import type { AppManagementReads } from "./app-management-reads.ts";
@@ -71,8 +71,9 @@ import { currentSessionCheck } from "../account/lib/session.ts";
 import type { AppWorkspaceHandle, AppWorkspacePanes } from "./AppManageWorkspace.tsx";
 
 const loadConnectionsMessages = () => ensurePageMessages("connections");
-const loadWorkspace = routeModule(() => import("./AppManageWorkspace.tsx"));
-const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"));
+const loadErrorsMessages = () => ensurePageMessages("errors");
+const loadWorkspace = routeModule(() => import("./AppManageWorkspace.tsx"), loadErrorsMessages);
+const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"), loadErrorsMessages);
 const loadCreatedSection = routeModule(() => import("./AppCreatedSection.tsx"));
 
 const AppManageWorkspace = lazy(loadWorkspace);
@@ -81,7 +82,7 @@ const AppVersionSection = lazy(routeModule(() => import("./AppVersionSection.tsx
 const AppReAdoptionInputs = lazy(routeModule(() => import("./AppReAdoptionInputs.tsx"), loadConnectionsMessages));
 const AppCreatedSection = lazy(loadCreatedSection);
 const AppHistorySection = lazy(routeModule(() => import("./AppHistorySection.tsx")));
-const AppLinkedSection = lazy(routeModule(() => import("./AppLinkedSection.tsx")));
+const AppLinkedSection = lazy(routeModule(() => import("./AppLinkedSection.tsx"), loadErrorsMessages));
 const AppPhoneSection = lazy(routeModule(() => import("./AppPhoneSection.tsx")));
 const AppSharingSection = lazy(routeModule(() => import("./AppSharingSection.tsx"), loadConnectionsMessages));
 const AppDangerSection = lazy(loadDangerBundle);
@@ -219,6 +220,14 @@ function isCapsuleNotFound(error: unknown): boolean {
   );
 }
 
+/** True when the server explicitly refused management access to this app. */
+function isAppAccessDenied(error: unknown): boolean {
+  return (
+    error instanceof ControlApiError &&
+    error.code === "app_access_denied"
+  );
+}
+
 type PendingOverviewActionInput =
   | { readonly kind: "primary"; readonly view: CapsuleAppView }
   | { readonly kind: "update" }
@@ -304,7 +313,11 @@ export default function AppManagePage(props: AppManageProps & { reads: AppManage
                 <EmptyState
                   headingLevel={1}
                   title={t("app.loadFailedTitle")}
-                  message={friendlyError(error(), t).message}
+                  message={
+                    isAppAccessDenied(error())
+                      ? t("app.accessDenied")
+                      : friendlyError(error(), t).message
+                  }
                   action={
                     <Button
                       variant="secondary"

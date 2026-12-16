@@ -1,18 +1,69 @@
-import { createResource, createSignal, onCleanup, Show } from "solid-js";
+import { createResource, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
+import type { TakosumiAccountsAuthProvidersResponse } from "@takosjp/takosumi-accounts-contract";
 import { Button, FormField, Input, Toast } from "../../../components/ui/index.ts";
-import KVList from "../../../components/ui/KVList.tsx";
 import { type MessageKey, t } from "../../../i18n/index.ts";
+import { isImeComposing } from "../../../lib/ime.ts";
 import { settledOrUndefined } from "../../../lib/resource-read.ts";
+import { routeModule } from "../../../lib/route-module.ts";
+import { ApiError, apiFetch } from "../lib/http.ts";
+import { AUTH_PROVIDERS } from "../lib/paths.ts";
 import { passwordErrorKey, readSignInMethods, setAccountPassword, validNewPassword } from "../lib/password-auth.ts";
 import { currentSessionCheck, refreshSession } from "../lib/session.ts";
 import type { SessionRecord } from "../lib/session.ts";
-import {
-  enrollPasskey,
-  passkeyCreationSupported,
-  passkeyEnrollmentErrorKey,
-  readPasskeyEnrollmentAvailability,
-} from "../lib/passkey-enrollment.ts";
 import "../../../styles/password-auth.css";
+
+const USERNAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{2,31}$/u;
+
+const loadPasskeyEnrollment = routeModule(
+  () => import("../lib/passkey-enrollment.ts"),
+);
+
+function passkeyCreationSupported(scope: typeof globalThis = globalThis): boolean {
+  const candidate = scope as typeof globalThis & {
+    readonly isSecureContext?: boolean;
+    readonly PublicKeyCredential?: unknown;
+    readonly navigator?: Navigator;
+  };
+  return candidate.isSecureContext !== false &&
+    typeof candidate.PublicKeyCredential !== "undefined" &&
+    typeof candidate.navigator?.credentials?.create === "function";
+}
+
+function isPasskeyProviderAdvertised(
+  response: TakosumiAccountsAuthProvidersResponse | undefined,
+): boolean {
+  return Array.isArray(response?.providers) && response.providers.some((provider) =>
+    provider?.id === "passkey" && provider.enabled === true &&
+    typeof provider.protocol === "string" &&
+    provider.protocol.trim().toLowerCase() === "webauthn"
+  );
+}
+
+async function readPasskeyEnrollmentAvailability(
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    const response = await apiFetch<TakosumiAccountsAuthProvidersResponse>(
+      AUTH_PROVIDERS,
+      { auth: false, signal, redirect: "error" },
+    );
+    return isPasskeyProviderAdvertised(response);
+  } catch (error) {
+    // Older account hosts may omit this optional discovery route entirely.
+    if (error instanceof ApiError && error.status === 404) return false;
+    throw error;
+  }
+}
+
+/** Read-only GET failures must not render form-mutation copy ("Check your details"). */
+function methodsReadErrorKey(error: unknown): MessageKey {
+  if (error instanceof ApiError) {
+    if (error.status === 401 || error.status === 403) return "account.passkey.session";
+    if (error.status === 429) return "password.error.rateLimited";
+    if (error.status === 404 || error.status === 503) return "password.error.unavailable";
+  }
+  return "common.fetchFailedGeneric";
+}
 
 export default function SignInMethodsCard(props: {
   readonly session: SessionRecord;
@@ -48,6 +99,7 @@ export default function SignInMethodsCard(props: {
   const [passkeyBusy, setPasskeyBusy] = createSignal(false);
   const [passkeyError, setPasskeyError] = createSignal<MessageKey>();
   const [passkeySaved, setPasskeySaved] = createSignal(false);
+  const proofHintId = createUniqueId();
   let toggleRef: HTMLButtonElement | undefined;
   let formRef: HTMLFormElement | undefined;
   let usernameRef: HTMLInputElement | undefined;
@@ -90,10 +142,14 @@ export default function SignInMethodsCard(props: {
     });
   };
 
-  const usernameFieldError = (showUsername: boolean) =>
-    showUsername && error() === "password.error.usernameUnavailable"
-      ? t("password.error.usernameUnavailable")
-      : undefined;
+  const usernameFieldError = (showUsername: boolean) => {
+    if (!showUsername) return undefined;
+    const key = error();
+    if (key === "password.error.usernameUnavailable" || key === "password.usernameHint") {
+      return t(key);
+    }
+    return undefined;
+  };
   const passwordFieldError = () =>
     error() === "password.error.length" ? t("password.error.length") : undefined;
   const confirmFieldError = () =>
@@ -105,11 +161,17 @@ export default function SignInMethodsCard(props: {
       formOpen() &&
       (key === "password.error.length" ||
         key === "password.error.confirm" ||
-        (showUsername && key === "password.error.usernameUnavailable"))
+        (showUsername &&
+          (key === "password.error.usernameUnavailable" || key === "password.usernameHint")))
     ) {
       return undefined;
     }
     return key;
+  };
+
+  const preloadPasskeyEnrollment = () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    void loadPasskeyEnrollment().catch(() => {});
   };
 
   async function addPasskey() {
@@ -117,13 +179,23 @@ export default function SignInMethodsCard(props: {
     setPasskeyError(undefined);
     setPasskeySaved(false);
     setPasskeyBusy(true);
+    let passkeyMod: typeof import("../lib/passkey-enrollment.ts") | undefined;
     try {
-      const result = await enrollPasskey({ subject: props.session.subject }, controller.signal);
+      passkeyMod = await loadPasskeyEnrollment();
+      if (controller.signal.aborted) return;
+      const result = await passkeyMod.enrollPasskey(
+        { subject: props.session.subject },
+        controller.signal,
+      );
       if (controller.signal.aborted) return;
       if (result.subject !== props.session.subject) throw new Error("Passkey enrollment could not be confirmed");
       setPasskeySaved(true);
     } catch (error) {
-      if (!controller.signal.aborted) setPasskeyError(passkeyEnrollmentErrorKey(error));
+      if (!controller.signal.aborted) {
+        setPasskeyError(
+          passkeyMod ? passkeyMod.passkeyEnrollmentErrorKey(error) : "account.passkey.failed",
+        );
+      }
     } finally {
       if (!controller.signal.aborted) setPasskeyBusy(false);
     }
@@ -139,6 +211,11 @@ export default function SignInMethodsCard(props: {
     const currentPassword = String(fields.get("currentPassword") ?? "");
     setError(undefined);
     setSaved(false);
+    if (usernameRef?.isConnected && !USERNAME_PATTERN.test(username)) {
+      setError("password.usernameHint");
+      usernameRef.focus();
+      return;
+    }
     if (!validNewPassword(password)) {
       setError("password.error.length");
       newPasswordRef?.focus();
@@ -211,15 +288,29 @@ export default function SignInMethodsCard(props: {
       <p class="tg-settings-note">{t("password.methods.body")}</p>
       <div class="acct-sign-in-methods">
         <Show when={methods.error}>
-          <Toast tone="error">{t(passwordErrorKey(methods.error))}</Toast>
-          <Button type="button" busy={methods.loading} onClick={() => void refetch()}>{t("common.retry")}</Button>
+          <Toast tone="error">{t(methodsReadErrorKey(methods.error))}</Toast>
+          <Button
+            type="button"
+            busy={methods.loading}
+            aria-label={`${t("common.retry")}: ${t("password.methods.title")}`}
+            onClick={() => void refetch()}
+          >
+            {t("common.retry")}
+          </Button>
         </Show>
         <Show when={methods.loading && !data()}><p role="status">{t("common.loading")}</p></Show>
         <Show when={passwordInfo()}>
           {(method) => (
             <div class="acct-sign-in-password">
               <Show when={method().username}>
-                {(username) => <KVList items={[{ label: t("password.username"), value: username() }]} />}
+                {(username) => (
+                  <dl class="tg-settings-group acct-identity" style={{ width: "100%" }}>
+                    <div class="tg-settings-row">
+                      <dt class="tg-settings-label">{t("password.username")}</dt>
+                      <dd class="tg-settings-value">{username()}</dd>
+                    </div>
+                  </dl>
+                )}
               </Show>
               <Show when={method().passwordEnabled} fallback={<p class="muted">{t("password.methods.unavailable")}</p>}>
                 <Show when={method().canSetPassword} fallback={<p class="muted">
@@ -246,7 +337,30 @@ export default function SignInMethodsCard(props: {
                       </Button>
                     }
                   >
-                    <form ref={formRef} class="password-form" onSubmit={(event) => void submit(event)} aria-label={t(method().hasPassword ? "password.methods.change" : "password.methods.set")}>
+                    <form
+                      ref={formRef}
+                      class="password-form"
+                      noValidate
+                      onSubmit={(event) => void submit(event)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && isImeComposing(event)) {
+                          event.preventDefault();
+                          return;
+                        }
+                        if (
+                          event.key === "Escape" &&
+                          !event.defaultPrevented &&
+                          !isImeComposing(event) &&
+                          !busy()
+                        ) {
+                          event.preventDefault();
+                          setFormOpen(false);
+                          setError(undefined);
+                          restoreToggleFocus();
+                        }
+                      }}
+                      aria-label={t(method().hasPassword ? "password.methods.change" : "password.methods.set")}
+                    >
                       <Show when={!method().hasPassword && !method().username}>
                         <FormField
                           label={t("password.username")}
@@ -264,9 +378,14 @@ export default function SignInMethodsCard(props: {
                             title={t("password.usernameHint")}
                             required
                             invalid={Boolean(usernameFieldError(true))}
-                            disabled={busy()}
+                            readOnly={busy()}
                             onInput={() => {
-                              if (error() === "password.error.usernameUnavailable") setError(undefined);
+                              if (
+                                error() === "password.error.usernameUnavailable" ||
+                                error() === "password.usernameHint"
+                              ) {
+                                setError(undefined);
+                              }
                             }}
                           />
                         </FormField>
@@ -276,16 +395,20 @@ export default function SignInMethodsCard(props: {
                           <Input
                             ref={currentPasswordRef}
                             aria-label={t("password.currentPassword")}
+                            aria-describedby={proofHintId}
                             name="currentPassword"
                             type="password"
                             autocomplete="current-password"
-                            disabled={busy()}
+                            readOnly={busy()}
                             onInput={() => {
                               if (error() === "password.error.credentials") setError(undefined);
                             }}
                           />
                         </FormField>
-                        <p class="muted">{t("password.methods.proofHint")} <a href={signInHref}>{t("password.methods.reauthenticate")}</a></p>
+                        <p class="tg-field-hint" id={proofHintId}>
+                          {t("password.methods.proofHint")}{" "}
+                          <a href={signInHref}>{t("password.methods.reauthenticate")}</a>
+                        </p>
                       </Show>
                       <FormField
                         label={t("password.newPassword")}
@@ -301,7 +424,7 @@ export default function SignInMethodsCard(props: {
                           autocomplete="new-password"
                           required
                           invalid={Boolean(passwordFieldError())}
-                          disabled={busy()}
+                          readOnly={busy()}
                           onInput={() => {
                             if (error() === "password.error.length" || error() === "password.error.confirm") {
                               setError(undefined);
@@ -322,7 +445,7 @@ export default function SignInMethodsCard(props: {
                           autocomplete="new-password"
                           required
                           invalid={Boolean(confirmFieldError())}
-                          disabled={busy()}
+                          readOnly={busy()}
                           onInput={() => {
                             if (error() === "password.error.confirm") setError(undefined);
                           }}
@@ -371,7 +494,14 @@ export default function SignInMethodsCard(props: {
         </Show>
         <Show when={passkeyAvailable.error}>
           <Toast tone="error">{t("account.passkey.checkFailed")}</Toast>
-          <Button type="button" busy={passkeyAvailable.loading} onClick={() => void refetchPasskey()}>{t("common.retry")}</Button>
+          <Button
+            type="button"
+            busy={passkeyAvailable.loading}
+            aria-label={`${t("common.retry")}: ${t("account.passkey.title")}`}
+            onClick={() => void refetchPasskey()}
+          >
+            {t("common.retry")}
+          </Button>
         </Show>
         <Show when={available() === true}>
           <div class="password-form">
@@ -384,6 +514,9 @@ export default function SignInMethodsCard(props: {
               size="sm"
               disabled={busy()}
               busy={passkeyBusy()}
+              onPointerEnter={preloadPasskeyEnrollment}
+              onFocus={preloadPasskeyEnrollment}
+              onTouchStart={preloadPasskeyEnrollment}
               onClick={() => void addPasskey()}
             >
               {t("account.passkey.add")}

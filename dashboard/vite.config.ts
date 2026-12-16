@@ -123,7 +123,7 @@ export default defineConfig(({ isSsrBuild }) => ({
         // parsers.
         treeshake: {
           moduleSideEffects: (id) =>
-            !/\/dashboard\/src\/lib\/control-api(?:-(?:apps(?:-(?:read|transfers|manage))?|connections|runs|install))?\.ts$/u.test(id) &&
+            !/\/dashboard\/src\/lib\/control-api(?:-(?:apps(?:-(?:read|transfers|manage))?|app-view|source-read|installed-apps(?:-legacy)?|connections|runs|install))?\.ts$/u.test(id) &&
             !/\/contract\/[^/]+\.ts$/u.test(id),
         },
         output: {
@@ -161,6 +161,22 @@ export default defineConfig(({ isSsrBuild }) => ({
                 test: /\/dashboard\/src\/lib\/(?:control-api-core|random-uuid)\.ts$/,
               },
               {
+                name: "control-api-app-view",
+                test: /\/dashboard\/src\/lib\/control-api-app-view\.ts$/,
+              },
+              {
+                name: "control-api-source-read",
+                test: /\/dashboard\/src\/lib\/control-api-source-read\.ts$/,
+              },
+              {
+                name: "control-api-installed-apps",
+                test: /\/dashboard\/src\/lib\/control-api-installed-apps\.ts$/,
+              },
+              {
+                name: "control-api-installed-apps-legacy",
+                test: /\/dashboard\/src\/lib\/control-api-installed-apps-legacy\.ts$/,
+              },
+              {
                 name: "control-api-apps-read",
                 test: /\/dashboard\/src\/lib\/control-api-apps-read\.ts$/,
               },
@@ -193,11 +209,15 @@ export default defineConfig(({ isSsrBuild }) => ({
               },
               {
                 // Shared signed-in shell helpers, workspace-list, and small
-                // navigation icons. Keep `LogoMark` out so public `/legal/*`
-                // and `/sign-in` never pull `lucide-solid` icons, `controls`,
-                // `session`, or `shell-tools`.
+                // navigation icons. Keep `LogoMark` and full `error-copy.ts`
+                // out so public `/legal/*`, `/sign-in`, and cold signed-in
+                // routes stay free of heavy error-mapping tables.
                 name: "shell-tools",
-                test: /(?:\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?$|\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-list|workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog|tab-browse|list-return|ime|account-api-error|resource-read|provider-labels|live-attention))\.tsx?$)/,
+                test: /(?:\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?$|\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-list|workspace-state|workspace-labels|error-copy-core|confirm-dialog|tab-browse|list-return|ime|account-api-error|resource-read|provider-labels|live-attention))\.tsx?$)/,
+              },
+              {
+                name: "error-copy",
+                test: /\/dashboard\/src\/lib\/error-copy\.ts$/,
               },
               {
                 name: "controls",

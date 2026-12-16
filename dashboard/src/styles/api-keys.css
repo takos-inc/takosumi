@@ -46,7 +46,8 @@
   color: var(--tg-code-fg);
   font-family: var(--tg-font-mono);
   font-size: var(--tg-fs-sm);
-  white-space: nowrap;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 .wc-api-key-create {
   display: grid;
@@ -79,6 +80,25 @@
 @media (max-width: 640px) {
   .wc-api-key-create {
     grid-template-columns: 1fr;
+  }
+  .acct-account .acct-row-actions > .tg-btn-ghost,
+  .wc-api-key-actions > .tg-btn-ghost {
+    margin-inline-start: 0;
+    border-color: var(--tg-line-strong);
+    background: var(--tg-bg-elev);
+    color: var(--tg-fg);
+  }
+  .acct-account .acct-row-actions > .tg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]),
+  .wc-api-key-actions > .tg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--tg-bg-subtle);
+  }
+  .acct-account .acct-row-actions > .tg-btn-ghost:disabled,
+  .acct-account .acct-row-actions > .tg-btn-ghost[aria-disabled="true"],
+  .wc-api-key-actions > .tg-btn-ghost:disabled,
+  .wc-api-key-actions > .tg-btn-ghost[aria-disabled="true"] {
+    border-color: var(--tg-line);
+    background: var(--tg-bg-subtle);
+    color: var(--tg-fg-muted);
   }
 }
 

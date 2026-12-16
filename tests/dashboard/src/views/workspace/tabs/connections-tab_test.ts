@@ -559,7 +559,8 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(source).toMatch(/routeModule\(\s*\(\) => import\("\.\.\/\.\.\/\.\.\/lib\/uninstall-replacement-ready\.ts"\),?\s*\)/u);
     expect(source).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/uninstall-replacement-ready\.ts"/mu);
     expect(source).not.toContain('from "../../../lib/capsule-uninstall.ts"');
-    expect(source).toContain('from "../../account/lib/connections.ts"');
+    expect(source).toContain('from "../../account/lib/recipe-presentation-text.ts"');
+    expect(source).not.toContain('from "../../account/lib/connections.ts"');
     expect(source).not.toContain('from "../../account/lib/api.ts"');
     expect(source).toContain('routeModule(() => import("../../../lib/connection-oauth-popup.ts"))');
     expect(source).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-oauth-popup\.ts"/mu);

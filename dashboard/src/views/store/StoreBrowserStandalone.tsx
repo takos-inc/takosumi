@@ -19,8 +19,16 @@ import type { AggregatedTcsListing, TcsLocale } from "../../lib/tcs-aggregate.ts
 import type { TcsListing } from "../../lib/tcs-client.ts";
 import type { InstalledAppSummary } from "takosumi-contract";
 import type { VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  isLikelyStaleAssetError,
+  reloadDashboard,
+  reloadForStaleAsset,
+} from "../../lib/chunk-reload.ts";
 import { openModalDialog } from "../../lib/modal-dialog.ts";
-import { routeModule } from "../../lib/route-module.ts";
+import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
+import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
 import { appPageHref } from "../../lib/app-url.ts";
 import Skeleton from "../../components/ui/Skeleton.tsx";
 import { tcsCategoryLabel } from "./store-labels.ts";
@@ -43,6 +51,11 @@ const STR = {
   loadingAnnounce: { ja: "読み込み中…", en: "Loading…" },
   close: { ja: "閉じる", en: "Close" },
   retry: { ja: "再試行", en: "Retry" },
+  reload: { ja: "再読み込み", en: "Reload" },
+  offline: {
+    ja: "オフラインです。接続が戻ったら再試行してください。",
+    en: "You’re offline. Try again when you’re connected.",
+  },
   detailsLoadFailed: {
     ja: "詳細を読み込めませんでした。",
     en: "Couldn’t load details.",
@@ -71,8 +84,6 @@ function pick(t: { ja: string; en: string }, locale: TcsLocale): string {
 
 function FallbackDrawerShell(props: {
   readonly title: string;
-  readonly closeLabel: string;
-  readonly busy?: boolean;
   readonly onClose: () => void;
   readonly children: JSX.Element;
 }) {
@@ -94,20 +105,88 @@ function FallbackDrawerShell(props: {
         role="dialog"
         aria-modal="true"
         aria-label={props.title}
-        aria-busy={props.busy ? "true" : undefined}
         tabindex="-1"
         ref={surfaceRef}
         onClick={(event) => event.stopPropagation()}
       >
-        <header>
-          <h2>{props.title}</h2>
-          <button type="button" class="tcs-btn tcs-sm" onClick={props.onClose}>
-            {props.closeLabel}
-          </button>
-        </header>
         {props.children}
       </aside>
     </div>
+  );
+}
+
+function FallbackDrawerLoadError(props: {
+  readonly error: unknown;
+  readonly title: string;
+  readonly locale: TcsLocale;
+  readonly onRetry: () => void;
+  readonly onClose: () => void;
+}) {
+  const unrequested = props.error instanceof OfflineRouteError;
+  const staleAsset =
+    !unrequested &&
+    (Boolean(failedRouteModule(props.error)) || isLikelyStaleAssetError(props.error));
+  const offline = createOfflineState();
+  if (staleAsset) {
+    if (!offline()) reloadForStaleAsset(props.error);
+    onCleanup(() => cancelDashboardRecovery(props.error));
+  }
+  const handleRetry = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+    if (offline()) return;
+    const dialog = event.currentTarget.closest<HTMLElement>('[role="dialog"]');
+    const hadFocus = document.activeElement === event.currentTarget;
+    props.onRetry();
+    if (!hadFocus) return;
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const next =
+        dialog?.querySelector<HTMLElement>("button:not([disabled]), a[href]") ?? dialog;
+      next?.focus({ preventScroll: true });
+    });
+  };
+  return (
+    <>
+      <header>
+        <h2>{props.title}</h2>
+        <button type="button" class="tcs-btn tcs-sm" onClick={props.onClose}>
+          {s("close", props.locale)}
+        </button>
+      </header>
+      <p class="tcs-err" role="alert">
+        {s(offline() || unrequested ? "offline" : "detailsLoadFailed", props.locale)}
+      </p>
+      <div class="tcs-detail-actions">
+        <Show
+          when={staleAsset}
+          fallback={
+            <button
+              type="button"
+              class="tcs-btn tcs-sm"
+              disabled={offline()}
+              onClick={handleRetry}
+            >
+              {s("retry", props.locale)}
+            </button>
+          }
+        >
+          <button
+            type="button"
+            class="tcs-btn tcs-sm"
+            disabled={offline()}
+            aria-disabled={offline() || checkingDashboardAsset(props.error) ? "true" : undefined}
+            aria-busy={checkingDashboardAsset(props.error) ? "true" : undefined}
+            onClick={() => {
+              if (!offline() && !checkingDashboardAsset(props.error)) {
+                reloadDashboard(props.error);
+              }
+            }}
+          >
+            {s("reload", props.locale)}
+          </button>
+        </Show>
+      </div>
+    </>
   );
 }
 
@@ -160,15 +239,19 @@ export default function StoreBrowserStandalone(props: StoreBrowserStandaloneProp
     </div>
   );
 
-  const installButton = (listing: TcsListing, prominent = false) => {
+  const installButton = (listing: TcsListing, prominent = false, showInDevelopmentPill = true) => {
     const activities = props.activitiesFor(listing);
     if (activities.length) {
       return <For each={activities}>{activity => props.renderActivityLink(listing, activity, prominent)}</For>;
     }
-    return installButtonWithoutActivity(listing, prominent);
+    return installButtonWithoutActivity(listing, prominent, showInDevelopmentPill);
   };
 
-  const installButtonWithoutActivity = (listing: TcsListing, prominent = false) => {
+  const installButtonWithoutActivity = (
+    listing: TcsListing,
+    prominent = false,
+    showInDevelopmentPill = true,
+  ) => {
     const installed = () => props.installedFor(listing);
     const disabled = () => props.isInDevelopment(listing);
     const verifiedComplete = () => props.installedAppsComplete === true &&
@@ -181,9 +264,11 @@ export default function StoreBrowserStandalone(props: StoreBrowserStandaloneProp
           </div>
         </Match>
         <Match when={disabled()}>
-          <span class="tcs-status-pill" data-testid="tcs-in-development">
-            {s("inDevelopment", props.locale)}
-          </span>
+          <Show when={showInDevelopmentPill}>
+            <span class="tcs-status-pill" data-testid="tcs-in-development">
+              {s("inDevelopment", props.locale)}
+            </span>
+          </Show>
         </Match>
         <Match when={installed().length > 0}>
           <div class="tcs-installed-choice" data-testid="store-installed-choice">
@@ -274,11 +359,6 @@ export default function StoreBrowserStandalone(props: StoreBrowserStandaloneProp
                       </Show>
                     </div>
                   </Show>
-                  <Show when={props.isInDevelopment(listing)}>
-                    <span class="tcs-status-pill" data-testid="tcs-in-development">
-                      {s("inDevelopment", props.locale)}
-                    </span>
-                  </Show>
                 </div>
               </div>
               <Show when={pick(listing.description, props.locale)}>
@@ -299,53 +379,53 @@ export default function StoreBrowserStandalone(props: StoreBrowserStandaloneProp
 
       <Show when={selected()}>
         {(listing) => (
-          <ErrorBoundary
-            fallback={(_error, retry) => (
-              <FallbackDrawerShell
-                title={pick(listing().name, props.locale)}
-                closeLabel={s("close", props.locale)}
-                onClose={() => setSelected(null)}
-              >
-                <p class="tcs-err" role="alert">
-                  {s("detailsLoadFailed", props.locale)}
-                </p>
-                <div class="tcs-detail-actions">
-                  <button type="button" class="tcs-btn tcs-sm" onClick={retry}>
-                    {s("retry", props.locale)}
-                  </button>
-                </div>
-              </FallbackDrawerShell>
-            )}
+          <FallbackDrawerShell
+            title={pick(listing().name, props.locale)}
+            onClose={() => setSelected(null)}
           >
-            <Suspense
-              fallback={
-                <FallbackDrawerShell
+            <ErrorBoundary
+              fallback={(error, retry) => (
+                <FallbackDrawerLoadError
+                  error={error}
                   title={pick(listing().name, props.locale)}
-                  closeLabel={s("close", props.locale)}
-                  busy
+                  locale={props.locale}
+                  onRetry={retry}
                   onClose={() => setSelected(null)}
-                >
-                  <span class="sr-only" role="status">{s("loadingAnnounce", props.locale)}</span>
-                  <section>
-                    <div class="tcs-detail-list">
-                      <Skeleton variant="row" count={3} />
-                    </div>
-                  </section>
-                </FallbackDrawerShell>
-              }
+                />
+              )}
             >
-              <StoreFallbackDrawer
-                locale={props.locale}
-                name={pick(listing().name, props.locale)}
-                description={pick(listing().description, props.locale)}
-                sourceUrl={listing().source.url}
-                inDevelopment={props.isInDevelopment(listing())}
-                icon={props.renderIcon(listing())}
-                actions={installButton(listing(), true)}
-                onClose={() => setSelected(null)}
-              />
-            </Suspense>
-          </ErrorBoundary>
+              <Suspense
+                fallback={
+                  <div aria-busy="true">
+                    <header>
+                      <h2>{pick(listing().name, props.locale)}</h2>
+                      <button type="button" class="tcs-btn tcs-sm" onClick={() => setSelected(null)}>
+                        {s("close", props.locale)}
+                      </button>
+                    </header>
+                    <span class="sr-only" role="status">{s("loadingAnnounce", props.locale)}</span>
+                    <section>
+                      <div class="tcs-detail-list">
+                        <Skeleton variant="row" count={3} />
+                      </div>
+                    </section>
+                  </div>
+                }
+              >
+                <StoreFallbackDrawer
+                  managedModal
+                  locale={props.locale}
+                  name={pick(listing().name, props.locale)}
+                  description={pick(listing().description, props.locale)}
+                  sourceUrl={listing().source.url}
+                  inDevelopment={props.isInDevelopment(listing())}
+                  icon={props.renderIcon(listing())}
+                  actions={installButton(listing(), true, false)}
+                  onClose={() => setSelected(null)}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </FallbackDrawerShell>
         )}
       </Show>
     </>

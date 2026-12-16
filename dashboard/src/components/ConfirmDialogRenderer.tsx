@@ -1,3 +1,4 @@
+import "./ConfirmDialogRenderer.css";
 import { createEffect, createUniqueId, on, onCleanup, Show } from "solid-js";
 import { type Location, useLocation } from "@solidjs/router";
 import { AlertTriangle } from "lucide-solid";
@@ -128,3 +129,5 @@ export function ConfirmDialogRenderer() {
     </Show>
   );
 }
+
+export default ConfirmDialogRenderer;

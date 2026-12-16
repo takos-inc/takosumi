@@ -14,7 +14,8 @@ import {
   Toast,
 } from "../../../components/ui/index.ts";
 import RelativeTime from "./RelativeTime.tsx";
-import { fetchFailedMessage, friendlyError } from "../../../lib/error-copy.ts";
+import { fetchFailedMessage, friendlyError } from "../../../lib/error-copy-core.ts";
+import { isImeComposing } from "../../../lib/ime.ts";
 import { settledOrUndefined } from "../../../lib/resource-read.ts";
 import { formatDate, type MessageKey, t } from "../../../i18n/index.ts";
 import { ApiError } from "../lib/http.ts";
@@ -197,6 +198,7 @@ export default function NotificationDevicesCard() {
                               ref={removeTriggerRef}
                               variant="ghost"
                               size="sm"
+                              aria-label={`${t("account.devices.remove")}: ${pusher.device_display_name}`}
                               disabled={busy()}
                               onClick={openRemoveConfirm}
                             >
@@ -208,11 +210,23 @@ export default function NotificationDevicesCard() {
                             class="acct-confirm"
                             role="group"
                             aria-label={`${t("account.devices.remove")}: ${pusher.device_display_name}`}
+                            onKeyDown={(event) => {
+                              if (
+                                event.key === "Escape" &&
+                                !isImeComposing(event) &&
+                                !busy()
+                              ) {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                cancelRemoveConfirm();
+                              }
+                            }}
                           >
                             <span>{t("account.devices.removeConsequence")}</span>
                             <Button
                               variant="danger"
                               size="sm"
+                              aria-label={`${t("account.devices.removeConfirm")}: ${pusher.device_display_name}`}
                               busy={busy()}
                               onClick={() => void remove(pusher.id)}
                             >

@@ -430,6 +430,9 @@ export function SignInPanel() {
       if (requiresDocumentNavigation(destination)) {
         location.assign(destination);
         navigating = true;
+        if (!disposed) {
+          schedulePostNavigateReset(() => setPasskeyPending(false));
+        }
       } else {
         nav(destination, { replace: true });
       }
@@ -557,6 +560,7 @@ export function SignInPanel() {
             href={sharedSignInHref()}
             target="_self"
             class="sign-in-btn"
+            aria-disabled={sharedSignInPending() ? "true" : undefined}
             aria-busy={sharedSignInPending() ? "true" : undefined}
             onClick={(event) => {
               if (
@@ -618,7 +622,8 @@ export function SignInPanel() {
             type="button"
             class="sign-in-btn"
             data-provider="passkey"
-            disabled={passkeyPending() || passwordPending() || oauthPending()}
+            disabled={passwordPending() || oauthPending()}
+            aria-disabled={passkeyPending() || passwordPending() || oauthPending() ? "true" : undefined}
             aria-busy={passkeyPending() ? "true" : undefined}
             onClick={() => void startPasskey()}
           >
@@ -642,7 +647,8 @@ export function SignInPanel() {
             type="button"
             class="sign-in-btn"
             data-provider={p.id}
-            disabled={!isEnabled(p.id) || passwordPending() || passkeyPending() || oauthPending()}
+            disabled={!isEnabled(p.id) || passwordPending() || passkeyPending() || (oauthPending() && oauthPendingProvider() !== p.id)}
+            aria-disabled={!isEnabled(p.id) || passwordPending() || passkeyPending() || oauthPending() ? "true" : undefined}
             aria-busy={oauthPendingProvider() === p.id ? "true" : undefined}
             onClick={() => select(p.id)}
           >

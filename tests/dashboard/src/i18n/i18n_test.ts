@@ -34,7 +34,7 @@ describe("i18n dictionaries", () => {
       "index.tsx", "views/apps/*.tsx", "views/new/InstallView.tsx", "views/new/GitInstallPage.tsx", "views/app/AppLaunch.tsx", "views/app/AppPage.tsx",
       "views/account/components/{shell,auth}/*.{ts,tsx}",
       "components/{RouteErrorBoundary,ConfirmDialogRenderer,ErrorBoundary,RuntimeDiscovery,StartupStatus}.tsx",
-      "lib/{app-launch-link,home-apps,error-copy}.ts",
+      "lib/{app-launch-link,home-apps,error-copy-core}.ts",
     ];
     const missing = new Set<string>();
     for (const pattern of entrySources) {

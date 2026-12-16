@@ -27,7 +27,7 @@ import {
 import { useBeforeLeave } from "@solidjs/router";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { isImeComposing } from "../../lib/ime.ts";
-import { PlugZap } from "lucide-solid";
+import { PlugZap, X } from "lucide-solid";
 import {
   installExperienceArtifact,
   installExperienceInitialSecret,
@@ -676,7 +676,7 @@ export default function AppSettingsSection(props: {
                         type="button"
                         variant="secondary"
                         size="sm"
-                        icon={<PlugZap size={16} />}
+                        icon={connecting() === index ? <X size={16} /> : <PlugZap size={16} />}
                         aria-expanded={connecting() === index}
                         aria-controls={formId}
                         onClick={() => setConnecting((current) => (current === index ? undefined : index))}

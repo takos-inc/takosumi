@@ -153,20 +153,21 @@ describe("Wave 13C.1: Cold Home & cross-route git-plan-reconcile de-tangle", () 
     expect(installActivityLink).toContain('import { safeInstalledAppIcon } from "./safe-app-icon.ts";');
     expect(installActivityLink).not.toContain('from "./control-api.ts"');
 
-    // home-apps.ts imports safeInstalledAppIcon from safe-app-icon.ts and wraps control-api-apps-read in routeModule.
+    // home-apps.ts imports safeInstalledAppIcon from safe-app-icon.ts and wraps control-api-app-view in routeModule.
     expect(homeApps).toContain('import { safeInstalledAppIcon } from "./safe-app-icon.ts";');
     expect(homeApps).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\/control-api-apps-read\.ts"/mu);
-    expect(homeApps).toContain('const loadAppsReadApi = routeModule(() => import("./control-api-apps-read.ts"));');
-    expect(homeApps).toContain("const { getCapsuleApp } = await loadAppsReadApi();");
+    expect(homeApps).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\/control-api-app-view\.ts"/mu);
+    expect(homeApps).toContain('const loadAppViewApi = routeModule(() => import("./control-api-app-view.ts"));');
+    expect(homeApps).toContain("const { getCapsuleApp } = await loadAppViewApi();");
 
-    // HomeInstallTile.tsx imports safeInstalledAppIcon from safe-app-icon.ts and wraps control-api-apps-read in routeModule.
+    // HomeInstallTile.tsx imports safeInstalledAppIcon from safe-app-icon.ts and wraps control-api-app-view in routeModule.
     expect(homeInstallTile).toContain('import { safeInstalledAppIcon } from "../../lib/safe-app-icon.ts";');
     expect(homeInstallTile).not.toContain('from "../../lib/control-api.ts"');
     expect(homeInstallTile).toContain(
-      'const loadAppsReadApi = routeModule(() => import("../../lib/control-api-apps-read.ts"));',
+      'const loadAppViewApi = routeModule(() => import("../../lib/control-api-app-view.ts"));',
     );
-    expect(homeInstallTile).toContain("void loadAppsReadApi()");
-    expect(homeInstallTile).not.toContain('void import("../../lib/control-api-apps-read.ts")');
+    expect(homeInstallTile).toContain("void loadAppViewApi()");
+    expect(homeInstallTile).not.toContain('void import("../../lib/control-api-app-view.ts")');
 
     // control-api-apps-read.ts wraps git-plan-reconcile.ts in routeModule with pure offline fallback delays.
     expect(appsRead).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\/git-plan-reconcile\.ts"/mu);
@@ -777,6 +778,7 @@ describe("Wave 13C.3 & 13C.4: Synchronous install-handler via zero-dep contract 
         billing: empty("ja", "billing"),
         notifications: empty("ja", "notifications"),
         connections: makeLoader("ja", "connections", jaConnections),
+        errors: empty("ja", "errors"),
         flow: makeLoader("ja", "flow", jaFlow),
         runs: empty("ja", "runs"),
         app: makeLoader("ja", "app", jaApp),
@@ -789,6 +791,7 @@ describe("Wave 13C.3 & 13C.4: Synchronous install-handler via zero-dep contract 
         billing: empty("en", "billing"),
         notifications: empty("en", "notifications"),
         connections: makeLoader("en", "connections", enConnections),
+        errors: empty("en", "errors"),
         flow: makeLoader("en", "flow", enFlow),
         runs: empty("en", "runs"),
         app: makeLoader("en", "app", enApp),

@@ -18,6 +18,7 @@ import {
   createResource,
   createSignal,
   createUniqueId,
+  ErrorBoundary,
   For,
   lazy,
   Match,
@@ -75,13 +76,17 @@ import {
   Skeleton,
   Toast,
 } from "../../../components/ui/index.ts";
-import { friendlyError } from "../../../lib/error-copy.ts";
-import { routeModule } from "../../../lib/route-module.ts";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  isLikelyStaleAssetError,
+  reloadDashboard,
+  reloadForStaleAsset,
+} from "../../../lib/chunk-reload.ts";
+import { friendlyError } from "../../../lib/error-copy-core.ts";
+import { createOfflineState, OfflineRouteError } from "../../../lib/offline.ts";
+import { failedRouteModule, routeModule } from "../../../lib/route-module.ts";
 import RelativeTime from "../../account/components/RelativeTime.tsx";
-
-const CommercialBillingPanel = lazy(
-  routeModule(() => import("../../../components/billing/CommercialBillingPanel.tsx")),
-);
 import {
   quotaBalance,
   remainingRuns,
@@ -89,6 +94,77 @@ import {
   runQuotaDurationLabel,
   type RunQuotaDisplayRow,
 } from "../../account/lib/run-quota.ts";
+
+const CommercialBillingPanel = lazy(
+  routeModule(() => import("../../../components/billing/CommercialBillingPanel.tsx")),
+);
+
+function CommercialBillingLoadError(props: {
+  readonly err: unknown;
+  readonly reset: () => void;
+}) {
+  const unrequested = props.err instanceof OfflineRouteError;
+  const staleAsset =
+    !unrequested &&
+    (Boolean(failedRouteModule(props.err)) || isLikelyStaleAssetError(props.err));
+  const offline = createOfflineState();
+  if (staleAsset) {
+    if (!offline()) reloadForStaleAsset(props.err);
+    onCleanup(() => cancelDashboardRecovery(props.err));
+  }
+  const handleRetry = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+    if (offline()) return;
+    const container = event.currentTarget.closest<HTMLElement>(".acct-stack");
+    const hadFocus = document.activeElement === event.currentTarget;
+    props.reset();
+    if (!hadFocus) return;
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const next =
+        container?.querySelector<HTMLElement>(
+          '.wb-billing-native button:not([disabled]), [data-testid="commercial-billing-load-error"] button:not([disabled])',
+        ) ?? document.getElementById("main");
+      next?.focus({ preventScroll: true });
+    });
+  };
+  return (
+    <div data-testid="commercial-billing-load-error">
+      <Toast tone="error">
+        {offline() || unrequested
+          ? t("errorBoundary.routeOffline")
+          : t("billing.commercial.loadError", {
+              message: friendlyError(props.err, t).message,
+            })}
+        <Show
+          when={staleAsset}
+          fallback={
+            <Button
+              size="sm"
+              variant="secondary"
+              type="button"
+              disabled={offline()}
+              onClick={handleRetry}
+            >
+              {t("common.retry")}
+            </Button>
+          }
+        >
+          <Button
+            size="sm"
+            variant="secondary"
+            type="button"
+            busy={checkingDashboardAsset(props.err)}
+            disabled={offline()}
+            onClick={() => reloadDashboard(props.err)}
+          >
+            {t("errorBoundary.reload")}
+          </Button>
+        </Show>
+      </Toast>
+    </div>
+  );
+}
 
 /** What Takosumi did with legacy workspace usage, by billing mode. */
 const MODE_KEY: Record<string, MessageKey> = {
@@ -464,7 +540,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
     return (
       <li
         class="acct-row tg-card"
-        aria-busy={reading()}
+        aria-busy={reading() ? "true" : undefined}
         ref={element => observeUsage(element, () => void read())}
       >
         <div class="acct-row-main">
@@ -480,7 +556,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
             {(summary) => <ConnectionUsageBlock usage={summary()} timestampInHeading />}
           </Show>
           <Show when={usage()?.status === "unavailable"}>
-            <Button type="button" variant="secondary" size="sm" aria-disabled={reading()}
+            <Button type="button" variant="secondary" size="sm" busy={reading()}
               onClick={event => void read(event.currentTarget)}>
               {reading() ? t("common.loading") : t("conn.usage.retry")}
             </Button>
@@ -742,14 +818,20 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                       hasPlatformExtensionCapability("billing.commercial.v1")
                     }
                   >
-                    <Suspense fallback={<Skeleton variant="card" count={2} />}>
-                      <CommercialBillingPanel
-                        basePath={contribution.href}
-                        workspaceId={workspaceId}
-                        title={label()}
-                        description={description()}
-                      />
-                    </Suspense>
+                    <ErrorBoundary
+                      fallback={(err, reset) => (
+                        <CommercialBillingLoadError err={err} reset={reset} />
+                      )}
+                    >
+                      <Suspense fallback={<Skeleton variant="card" count={2} />}>
+                        <CommercialBillingPanel
+                          basePath={contribution.href}
+                          workspaceId={workspaceId}
+                          title={label()}
+                          description={description()}
+                        />
+                      </Suspense>
+                    </ErrorBoundary>
                   </Match>
                   <Match when={contribution.presentation === "inline-frame"}>
                     <InlinePlatformContribution
@@ -836,7 +918,8 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
               </div>
               <Show when={!props.workspaceId}>
                 <button type="button" class="tg-btn tg-btn-secondary"
-                  aria-busy={usageRead() === "quota"} aria-disabled={usageLoading()}
+                  aria-busy={usageRead() === "quota" ? "true" : undefined}
+                  aria-disabled={usageLoading() ? "true" : undefined}
                   onClick={event => void refreshQuota(event.currentTarget)}>
                   {t(usageRead() === "quota" ? "billing.quota.checking" : "billing.quota.refresh")}
                 </button>
@@ -967,8 +1050,8 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                   <button
                     type="button"
                     class="acct-quota-compact-link"
-                    aria-busy={appNames.loading()}
-                    aria-disabled={appNames.loading()}
+                    aria-busy={appNames.loading() ? "true" : undefined}
+                    aria-disabled={appNames.loading() ? "true" : undefined}
                     onClick={event => void retryNames(event.currentTarget)}
                   >
                     {t(appNames.loading() ? "common.loading" : "billing.usage.retryNames")}
@@ -985,8 +1068,8 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                 <button
                   type="button"
                   class="tg-btn tg-btn-secondary"
-                  aria-disabled={usageLoading()}
-                  aria-busy={usageRead() === "more"}
+                  aria-disabled={usageLoading() ? "true" : undefined}
+                  aria-busy={usageRead() === "more" ? "true" : undefined}
                   onClick={event => void loadMore(event.currentTarget, event.detail === 0)}
                 >
                   {usageRead() === "more" ? t("common.loading") : moreFailed() ? t("common.retry") : t("billing.usage.more")}
@@ -1014,8 +1097,8 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
           <Show when={providerList() === "ready"} fallback={
             <>
               <p class="usage-note" role="alert">{t("billing.providerUsage.failed")}</p>
-              <Button type="button" variant="secondary" size="sm" aria-disabled={providerList() === "retrying"}
-                aria-busy={providerList() === "retrying"} onClick={event => void loadProviderRows(event.currentTarget)}>
+              <Button type="button" variant="secondary" size="sm" busy={providerList() === "retrying"}
+                onClick={event => void loadProviderRows(event.currentTarget)}>
                 {providerList() === "retrying" ? t("common.loading") : t("common.retry")}
               </Button>
             </>

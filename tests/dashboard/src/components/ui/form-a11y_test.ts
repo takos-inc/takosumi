@@ -142,7 +142,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(legalCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.legal-brand,/u);
     expect(storeBrowserCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.tcs-btn,[\s\S]*?min-height:\s*44px;/u);
     expect(accountViewsCss).toMatch(/\.tg-settings-tip > summary\s*\{[^}]*min-width:\s*var\(--tg-control-height\);/u);
-    expect(componentsAppCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.tg-checkbox\s*\{\s*min-height:\s*var\(--tg-control-height\);/u);
+    expect(componentsAppCss).toMatch(/@media \(pointer: coarse\), \(any-pointer: coarse\), \(max-width: 768px\)\s*\{[^@]*\.tg-checkbox\s*\{\s*min-height:\s*var\(--tg-control-height\);/u);
     expect(componentsAppCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.tg-toast-dismiss\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
   });
 
@@ -218,7 +218,8 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(authPanelCss).toMatch(
       /\.sign-in-preview-note\s*\{[^}]*overflow-wrap:\s*anywhere;\s*word-break:\s*auto-phrase;/u,
     );
-    expect(componentsAppCss).toMatch(/\.tg-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap;/u);
+    const confirmDialogCss = read("components/ConfirmDialogRenderer.css");
+    expect(confirmDialogCss).toMatch(/\.tg-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap;/u);
   });
 
   test("Wave 4 shared CSS: page title wrap, toast body gap, notification title clipping & touch target, home search wrap, and narrow connection badges", () => {
@@ -358,7 +359,9 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(componentsCss).not.toContain(".policy-reasons {");
     expect(viewsCss).not.toContain(".install-status-notice");
     expect(componentsAppCss).toContain(".install-status-notice {");
-    expect(componentsAppCss).toMatch(
+    const confirmDialogCss = read("components/ConfirmDialogRenderer.css");
+    expect(componentsAppCss).not.toContain(".tg-confirm-overlay");
+    expect(confirmDialogCss).toMatch(
       /\.tg-confirm-message\s*\{[^}]*overflow-wrap:\s*anywhere;[^}]*word-break:\s*break-word;/u,
     );
     expect(componentsAppCss).toMatch(

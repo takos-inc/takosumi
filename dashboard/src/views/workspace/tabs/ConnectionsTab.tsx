@@ -42,7 +42,7 @@ import { createVisibleUsageObserver } from "../connections/visible-usage.ts";
 import { resolveDirectLoginReconnectConfig } from "../connections/takoform-direct-login.ts";
 import { ArrowLeft, ChevronRight, Plug, Plus, RefreshCw, Search, X } from "lucide-solid";
 import type { CredentialRecipe } from "takosumi-contract";
-import { credentialRecipePresentationText } from "../../account/lib/connections.ts";
+import { credentialRecipePresentationText } from "../../account/lib/recipe-presentation-text.ts";
 import { ActionError, createAction } from "../../account/lib/action.tsx";
 import { currentSessionCheck } from "../../account/lib/session.ts";
 import {
@@ -50,7 +50,7 @@ import {
   providerConnectionTone,
 } from "../../../lib/labels.ts";
 import { useConfirmDialog } from "../../../lib/confirm-dialog.ts";
-import { friendlyError } from "../../../lib/error-copy.ts";
+import { friendlyError } from "../../../lib/error-copy-core.ts";
 import type { InstallReturnContext } from "../../../lib/install-return-context.ts";
 import { appOwnershipAvailable } from "../../../lib/control-api-core.ts";
 import {
@@ -72,7 +72,7 @@ import type {
   ConnectionUsage,
   ConnectionUsageReadOptions,
 } from "../../../lib/connection-usage.ts";
-import { formatDate, formatDateTime, locale, t } from "../../../i18n/index.ts";
+import { ensurePageMessages, formatDate, formatDateTime, locale, t } from "../../../i18n/index.ts";
 import {
   Badge,
   Button,
@@ -110,7 +110,10 @@ type InstallReturnContextModule = typeof import("../../../lib/install-return-con
 type ConnectionUsageSummaryModule = typeof import("../../../lib/connection-usage-summary.ts");
 type UninstallReplacementReadyModule = typeof import("../../../lib/uninstall-replacement-ready.ts");
 
-const ConnectionCreateForm = lazy(routeModule(() => import("../connections/ConnectionCreateForm.tsx")));
+const loadErrorsMessages = () => ensurePageMessages("errors");
+const ConnectionCreateForm = lazy(
+  routeModule(() => import("../connections/ConnectionCreateForm.tsx"), loadErrorsMessages),
+);
 const ConnectionUsageBlock = lazy(routeModule(() => import("../connections/ConnectionUsageBlock.tsx")));
 const loadOAuthPopup = routeModule(() => import("../../../lib/connection-oauth-popup.ts"));
 const loadConnectionUsageModule = routeModule(() => import("../../../lib/connection-usage.ts"));

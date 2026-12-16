@@ -1,6 +1,9 @@
 import { batch, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js";
 import type { InstallActivityStage, VerifiedInstallActivity } from "./install-activity-feed.ts";
-import { appOwnershipAvailable, ControlApiError, getCapsuleApp, getGitInstallPlan, getRunWithOptions } from "./control-api.ts";
+import { appOwnershipAvailable, ControlApiError } from "./control-api-core.ts";
+import { getCapsuleApp } from "./control-api-app-view.ts";
+import { getGitInstallPlan } from "./control-api-install.ts";
+import { getRunWithOptions } from "./control-api-runs.ts";
 import { onSessionStateChange, type SessionState } from "../views/account/lib/session.ts";
 import { useTabBrowse } from "./tab-browse.ts";
 import {

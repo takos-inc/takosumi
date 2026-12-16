@@ -11,7 +11,7 @@ export class ControlApiError extends Error {
     /**
      * True when `message` is only the bare `${status} ${statusText}` HTTP
      * fallback — i.e. the server sent no usable description, so `message`
-     * carries no user-facing meaning. Callers (see `lib/error-copy.ts`
+     * carries no user-facing meaning. Callers (see `lib/error-copy-core.ts`
      * `friendlyError`) treat this as an opaque server failure and show generic
      * reassuring copy instead of leaking the raw status line.
      */

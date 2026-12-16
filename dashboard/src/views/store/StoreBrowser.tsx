@@ -43,8 +43,16 @@ import {
 import { getTcsServers } from "../../lib/tcs-servers.ts";
 import { ChevronRight, Search, SlidersHorizontal, X } from "lucide-solid";
 import { listViewport, onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  isLikelyStaleAssetError,
+  reloadDashboard,
+  reloadForStaleAsset,
+} from "../../lib/chunk-reload.ts";
 import { isImeComposing } from "../../lib/ime.ts";
-import { routeModule } from "../../lib/route-module.ts";
+import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
+import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
 import AppFace from "../../components/AppFace.tsx";
 import Skeleton from "../../components/ui/Skeleton.tsx";
 import { appMonogramTone } from "../../lib/app-face.ts";
@@ -103,6 +111,11 @@ const STR = {
     en: "Some stores could not be reached; results may be incomplete.",
   },
   retry: { ja: "再試行", en: "Retry" },
+  reload: { ja: "再読み込み", en: "Reload" },
+  offline: {
+    ja: "オフラインです。接続が戻ったら再試行してください。",
+    en: "You’re offline. Try again when you’re connected.",
+  },
   displayOptionsLoadFailed: {
     ja: "表示設定を読み込めませんでした。",
     en: "Couldn’t load display options.",
@@ -665,14 +678,14 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     Object.values(agg().failedCursors ?? {}).some(cursor => typeof cursor === "string")
   );
   const loadFailed = createMemo(() =>
-    !agg().loading && agg().status.length > 0 && agg().status.every((status) => !status.ok)
+    !agg().loading && agg().status.length > 0 && agg().status.every((status) => !status.ok && !status.pending)
   );
   // The visible notice and its persistent live region share this state.
   const partialOutage = createMemo(
     () =>
       !agg().loading && !failedPage() &&
       agg().status.some((st) => st.ok) &&
-      agg().status.some((st) => !st.ok),
+      agg().status.some((st) => !st.ok && !st.pending),
   );
 
   // Search is deliberately local. Store discovery only needs the canonical
@@ -1364,25 +1377,77 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       >
         <Show when={optionsLoaded()}>
           <ErrorBoundary
-            fallback={(_error, retry) => {
+            fallback={(error, retry) => {
+              const unrequested = error instanceof OfflineRouteError;
+              const staleAsset =
+                !unrequested &&
+                (Boolean(failedRouteModule(error)) || isLikelyStaleAssetError(error));
+              const offline = createOfflineState();
+              if (staleAsset) {
+                if (!offline()) reloadForStaleAsset(error);
+                onCleanup(() => cancelDashboardRecovery(error));
+              }
               createEffect(
                 on(
                   optionsOpen,
                   (open) => {
-                    if (open) retry();
+                    if (open && !staleAsset && !offline()) retry();
                   },
                   { defer: true },
                 ),
               );
+              const handleRetry = (
+                event: MouseEvent & { currentTarget: HTMLButtonElement },
+              ) => {
+                if (offline()) return;
+                const hadFocus = document.activeElement === event.currentTarget;
+                retry();
+                if (!hadFocus) return;
+                queueMicrotask(() => {
+                  if (disposed) return;
+                  const active = document.activeElement;
+                  if (active && active !== document.body && active !== document.documentElement) return;
+                  const next =
+                    optionsPanelEl?.querySelector<HTMLElement>(
+                      "select:not([disabled]), input:not([disabled]), button:not([disabled])",
+                    ) ?? optionsTriggerEl;
+                  if (next?.isConnected) next.focus({ preventScroll: true });
+                });
+              };
               return (
                 <Show when={optionsOpen()}>
                   <div class="tcs-options-row" data-testid="store-options-error">
                     <p class="tcs-err tcs-compact" role="alert">
-                      {s("displayOptionsLoadFailed", props.locale)}
+                      {s(offline() || unrequested ? "offline" : "displayOptionsLoadFailed", props.locale)}
                     </p>
-                    <button type="button" class="tcs-btn tcs-sm" onClick={retry}>
-                      {s("retry", props.locale)}
-                    </button>
+                    <Show
+                      when={staleAsset}
+                      fallback={
+                        <button
+                          type="button"
+                          class="tcs-btn tcs-sm"
+                          disabled={offline()}
+                          onClick={handleRetry}
+                        >
+                          {s("retry", props.locale)}
+                        </button>
+                      }
+                    >
+                      <button
+                        type="button"
+                        class="tcs-btn tcs-sm"
+                        disabled={offline()}
+                        aria-disabled={offline() || checkingDashboardAsset(error) ? "true" : undefined}
+                        aria-busy={checkingDashboardAsset(error) ? "true" : undefined}
+                        onClick={() => {
+                          if (!offline() && !checkingDashboardAsset(error)) {
+                            reloadDashboard(error);
+                          }
+                        }}
+                      >
+                        {s("reload", props.locale)}
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       class="tcs-btn tcs-sm tcs-quiet"
@@ -1529,14 +1594,71 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           when={Boolean(props.onSelectListing)}
           fallback={
             <ErrorBoundary
-              fallback={(_error, retry) => (
-                <div class="tcs-empty" data-testid="store-standalone-error">
-                  <p class="tcs-err" role="alert">{s("loadFailed", props.locale)}</p>
-                  <button type="button" class="tcs-btn" onClick={retry}>
-                    {s("retry", props.locale)}
-                  </button>
-                </div>
-              )}
+              fallback={(error, retry) => {
+                const unrequested = error instanceof OfflineRouteError;
+                const staleAsset =
+                  !unrequested &&
+                  (Boolean(failedRouteModule(error)) || isLikelyStaleAssetError(error));
+                const offline = createOfflineState();
+                if (staleAsset) {
+                  if (!offline()) reloadForStaleAsset(error);
+                  onCleanup(() => cancelDashboardRecovery(error));
+                }
+                const handleRetry = (
+                  event: MouseEvent & { currentTarget: HTMLButtonElement },
+                ) => {
+                  if (offline()) return;
+                  const root = event.currentTarget.closest<HTMLElement>(".tcs-root");
+                  const hadFocus = document.activeElement === event.currentTarget;
+                  retry();
+                  if (!hadFocus) return;
+                  queueMicrotask(() => {
+                    if (disposed) return;
+                    const active = document.activeElement;
+                    if (active && active !== document.body && active !== document.documentElement) return;
+                    const next =
+                      root?.querySelector<HTMLElement>(
+                        '[data-testid="store-standalone-error"] button:not([disabled]), .tcs-card-open',
+                      ) ?? searchEl;
+                    if (next?.isConnected) next.focus({ preventScroll: true });
+                  });
+                };
+                return (
+                  <div class="tcs-empty" data-testid="store-standalone-error">
+                    <p class="tcs-err" role="alert">
+                      {s(offline() || unrequested ? "offline" : "loadFailed", props.locale)}
+                    </p>
+                    <Show
+                      when={staleAsset}
+                      fallback={
+                        <button
+                          type="button"
+                          class="tcs-btn"
+                          disabled={offline()}
+                          onClick={handleRetry}
+                        >
+                          {s("retry", props.locale)}
+                        </button>
+                      }
+                    >
+                      <button
+                        type="button"
+                        class="tcs-btn"
+                        disabled={offline()}
+                        aria-disabled={offline() || checkingDashboardAsset(error) ? "true" : undefined}
+                        aria-busy={checkingDashboardAsset(error) ? "true" : undefined}
+                        onClick={() => {
+                          if (!offline() && !checkingDashboardAsset(error)) {
+                            reloadDashboard(error);
+                          }
+                        }}
+                      >
+                        {s("reload", props.locale)}
+                      </button>
+                    </Show>
+                  </div>
+                );
+              }}
             >
               <Suspense
                 fallback={
@@ -1632,8 +1754,8 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             ref={pageRetry}
             class="tcs-btn"
             aria-describedby={pageFailureId}
-            aria-disabled={agg().loading}
-            aria-busy={agg().loading}
+            aria-disabled={agg().loading ? "true" : undefined}
+            aria-busy={agg().loading ? "true" : undefined}
             onClick={event => void readFromButton(event, true)}
           >
             {s("retry", props.locale)}
@@ -1646,11 +1768,11 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             type="button"
             class="tcs-btn"
             ref={moreButton}
-            aria-busy={agg().loading}
-            aria-disabled={agg().loading}
+            aria-busy={agg().loading ? "true" : undefined}
+            aria-disabled={agg().loading ? "true" : undefined}
             onClick={event => void readFromButton(event)}
           >
-            {agg().loading ? "…" : s("loadMore", props.locale)}
+            {agg().loading ? s("loadingAnnounce", props.locale) : s("loadMore", props.locale)}
           </button>
         </div>
       </Show>

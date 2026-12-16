@@ -45,7 +45,7 @@ import {
 import {
   getCapsule,
   listCapsuleActivity,
-} from "../../lib/control-api-apps.ts";
+} from "../../lib/control-api-apps-read.ts";
 import {
   approveRun,
   cancelRun,
@@ -118,7 +118,7 @@ import LazySectionError from "../../components/LazySectionError.tsx";
 import { chunkLoadErrorMessage } from "../../lib/chunk-error.ts";
 import { createOfflineState } from "../../lib/offline.ts";
 import { routeModule } from "../../lib/route-module.ts";
-import { fetchFailedMessage } from "../../lib/error-copy.ts";
+import { fetchFailedMessage, friendlyError } from "../../lib/error-copy.ts";
 import { observeRun } from "./run-observation.ts";
 import { createRunApplyRecovery, type ApplyAttempt } from "./run-apply-recovery.ts";
 import type { PendingRestartSnapshot, RestartConfirmationHandle } from "./run-retry-actions.ts";
@@ -1221,7 +1221,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     } catch (cause) {
       if (cause !== leavingReview && ownsApply(attempt)) throw cause;
     }
-  });
+  }, { friendlyError });
   const cancel = createAction(async (attempt: ApplyAttempt) => {
     const current = runLatest();
     if (isRouting() || !ownsApply(attempt) || !current || !canCancelRun(current)) return;
@@ -1236,7 +1236,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     } catch (cause) {
       if (cause !== leavingReview && isCurrent()) throw cause;
     }
-  });
+  }, { friendlyError });
 
   // Whether this plan's deploy approval is still OPEN is not a run-local
   // fact: an apply / destroy_apply explicitly linked by planRunId consumes it
@@ -1355,7 +1355,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     if (!attempt) return;
     const recovered = await recoverApply(attempt);
     if (recovered) await finishApply(recovered, attempt);
-  });
+  }, { friendlyError });
   const deploy = createAction(async (confirmedReview?: boolean) => {
     let applyRun: Run;
     const currentRun = runLatest();
@@ -1392,7 +1392,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
       applyRun = recovered;
     }
     await finishApply(applyRun, attempt);
-  });
+  }, { friendlyError });
 
   const { confirm } = useConfirmDialog();
   const [restartConfirmation, setRestartConfirmation] = createSignal<RestartConfirmationHandle>();
@@ -1467,7 +1467,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
       const chunkMessage = chunkLoadErrorMessage(cause, t);
       throw chunkMessage ? new Error(chunkMessage) : cause;
     }
-  });
+  }, { friendlyError });
 
   const retryPlan = createAction(async () => {
     if (restartFailedInitialPlan.busy()) return;
@@ -1508,7 +1508,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
       const chunkMessage = chunkLoadErrorMessage(cause, t);
       throw chunkMessage ? new Error(chunkMessage) : cause;
     }
-  });
+  }, { friendlyError });
 
   // Reset per-run UI state when the same component navigates to another Run.
   let lastRunId = runId();
@@ -1927,6 +1927,13 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   const preloadProviderResolutionTable = () => preloadOnline(ProviderResolutionTable.preload);
   const preloadRetryActions = () => preloadOnline(loadRunRetryActions);
 
+  createEffect(() => {
+    const status = runLatest()?.status;
+    if (status === "failed" || status === "running") {
+      preloadOnline(RunDiagnosticsSection.preload);
+    }
+  });
+
   return installConsole();
 
   function installConsole() {
@@ -1947,23 +1954,30 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
               </Show>
             </span>
           }
-          subtitle={appName() ? `${appName()}` : undefined}
+          subtitle={
+            appName()
+              ? `${appName()}`
+              : capsuleId() && capsule.loading
+                ? <span aria-hidden="true">{"\u00A0"}</span>
+                : undefined
+          }
           actions={isRunReadUnavailable(run.error) ? undefined : (
             <>
               <Show when={groupReturnPath()}>
-                {(path) => <Button variant="ghost" href={path()}>{t("run.backToGroup")}</Button>}
+                {(path) => <Button class="wa-page-back" variant="ghost" href={path()}>{t("run.backToGroup")}</Button>}
               </Show>
               <Show when={!completedAppActionId()}>
                 <Show
                   when={capsuleId()}
                   fallback={
-                    <Button variant="ghost" href="/">
+                    <Button class="wa-page-back" variant="ghost" href="/">
                       {t("app.backHome")}
                     </Button>
                   }
                 >
                   {(id) => (
                     <Button
+                      class="wa-page-back"
                       variant="ghost"
                       href={appReturnHref(id())}
                       onClick={(event) => returnToHistory(event, id())}
@@ -2574,11 +2588,31 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                           a transient refetch error must keep the diagnostics on
                           screen, not swap them for an error line. */}
                       <Match when={logs.loading && !logData() && !connectionVerificationRequired()}>
-                        <Skeleton variant="row" count={2} />
+                        <div
+                          class={
+                            r().status === "failed"
+                              ? "wa-diags-loading wa-diags-loading-open"
+                              : "wa-diags-loading"
+                          }
+                        >
+                          <Skeleton variant="row" count={2} />
+                        </div>
                       </Match>
                       <Match when={connectionVerificationRequired() || diagnosticRows().length > 0}>
                         <ErrorBoundary fallback={lazySectionFallback}>
-                          <Suspense fallback={<Skeleton variant="row" count={2} />}>
+                          <Suspense
+                            fallback={
+                              <div
+                                class={
+                                  r().status === "failed"
+                                    ? "wa-diags-loading wa-diags-loading-open"
+                                    : "wa-diags-loading"
+                                }
+                              >
+                                <Skeleton variant="row" count={2} />
+                              </div>
+                            }
+                          >
                             <RunDiagnosticsSection
                               runStatus={r().status}
                               accessIssue={runAccessIssue()}

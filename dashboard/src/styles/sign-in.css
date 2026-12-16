@@ -206,10 +206,19 @@
   text-align: center;
 }
 .sign-in-support {
-  margin-top: var(--tg-s-2);
+  margin-top: var(--tg-s-1);
+  margin-bottom: 0;
   font-size: var(--tg-fs-xs);
   color: var(--tg-fg-subtle);
   text-align: center;
+}
+.sign-in-support a.link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--tg-control-height);
+  min-width: var(--tg-control-height);
+  padding-inline: var(--tg-s-2);
 }
 @media (max-width: 520px) {
   .auth-brand {

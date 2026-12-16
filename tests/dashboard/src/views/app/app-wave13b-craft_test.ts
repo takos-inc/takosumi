@@ -169,7 +169,7 @@ describe("Cycle 7 Wave 13B visual craft, responsive polish, and cross-route CSS 
     expect(uiIndex).not.toContain("KVList");
     expect(read("components/billing/CommercialBillingPanel.tsx")).toContain('from "../ui/DataTable.tsx"');
     expect(read("views/runs/RunExpertDetails.tsx")).toContain('from "../../components/ui/KVList.tsx"');
-    expect(read("views/account/components/SignInMethodsCard.tsx")).toContain('from "../../../components/ui/KVList.tsx"');
+    expect(read("views/account/components/SignInMethodsCard.tsx")).not.toContain("KVList");
     const viteConfig = readFileSync(resolve(here, "../../../../../dashboard/vite.config.ts"), "utf8");
     expect(viteConfig).toContain("src\\/components\\/ui\\/(?!DataTable\\.(?:tsx|css)$|KVList\\.(?:tsx|css)$)");
 

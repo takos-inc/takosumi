@@ -20,6 +20,9 @@ import * as controlApi from "../../../../dashboard/src/lib/control-api.ts";
 import * as controlApiCore from "../../../../dashboard/src/lib/control-api-core.ts";
 import * as controlApiApps from "../../../../dashboard/src/lib/control-api-apps.ts";
 import * as controlApiAppsRead from "../../../../dashboard/src/lib/control-api-apps-read.ts";
+import * as controlApiAppView from "../../../../dashboard/src/lib/control-api-app-view.ts";
+import * as controlApiInstalledApps from "../../../../dashboard/src/lib/control-api-installed-apps.ts";
+import * as controlApiSourceRead from "../../../../dashboard/src/lib/control-api-source-read.ts";
 import * as controlApiAppsTransfers from "../../../../dashboard/src/lib/control-api-apps-transfers.ts";
 import * as controlApiAppsManage from "../../../../dashboard/src/lib/control-api-apps-manage.ts";
 import * as controlApiConnections from "../../../../dashboard/src/lib/control-api-connections.ts";
@@ -258,6 +261,7 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       "appsReadCache",
       "BASE",
       "clientRejectionOnDeadline",
+      "decodeSourceEnvelope",
       "fetchAllPages",
       "getAppOwnershipCached",
       "getAppOwnershipEpoch",
@@ -283,6 +287,9 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       ["core", controlApiCore],
       ["apps", controlApiApps],
       ["apps-read", controlApiAppsRead],
+      ["apps-view", controlApiAppView],
+      ["apps-installed", controlApiInstalledApps],
+      ["source-read", controlApiSourceRead],
       ["apps-transfers", controlApiAppsTransfers],
       ["apps-manage", controlApiAppsManage],
       ["connections", controlApiConnections],
@@ -348,8 +355,9 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       "utf8",
     );
 
-    expect(homeApps).toContain('from "./control-api-apps-read.ts"');
+    expect(homeApps).toContain('from "./control-api-app-view.ts"');
     expect(homeApps).not.toContain('from "./control-api-apps.ts"');
+    expect(homeApps).not.toContain('control-api-apps-read.ts');
     expect(transfers).toContain('from "../../lib/control-api-apps-transfers.ts"');
     expect(transfers).not.toContain('from "../../lib/app-page.ts"');
     expect(appList).toContain('import { appPageHref, PROVIDER_CONNECTIONS_PATH } from "../../lib/app-url.ts";');

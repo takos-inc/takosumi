@@ -16,6 +16,7 @@ export type PageMessageScope =
   | "billing"
   | "notifications"
   | "connections"
+  | "errors"
   | "app"
   | "runs"
   | "install"

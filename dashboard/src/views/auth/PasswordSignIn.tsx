@@ -6,6 +6,7 @@ import {
   isLikelyStaleAssetError,
   reloadForStaleAsset,
 } from "../../lib/chunk-reload.ts";
+import { isImeComposing } from "../../lib/ime.ts";
 import { safeOAuthReturnTo } from "../../lib/oauth-return-to.ts";
 import { OfflineRouteError } from "../../lib/offline.ts";
 import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
@@ -80,6 +81,24 @@ export default function PasswordSignIn(props: {
   const [result, setResult] = createSignal<PasswordResult>();
   const controller = new AbortController();
   let staleError: unknown;
+  let postNavigateResetTimer: ReturnType<typeof setTimeout> | undefined;
+  const POST_NAVIGATE_RESET_MS = 2_000;
+  const clearPostNavigateResetTimer = () => {
+    if (postNavigateResetTimer !== undefined) {
+      clearTimeout(postNavigateResetTimer);
+      postNavigateResetTimer = undefined;
+    }
+  };
+  const schedulePostNavigateReset = () => {
+    clearPostNavigateResetTimer();
+    postNavigateResetTimer = setTimeout(() => {
+      postNavigateResetTimer = undefined;
+      if (!controller.signal.aborted) {
+        setBusy(false);
+        props.onPending(false);
+      }
+    }, POST_NAVIGATE_RESET_MS);
+  };
   const clearStaleRecovery = () => {
     if (staleError !== undefined) {
       cancelDashboardRecovery(staleError);
@@ -93,6 +112,7 @@ export default function PasswordSignIn(props: {
   };
   const restorePasswordSignIn = (event: PageTransitionEvent) => {
     if (!event.persisted) return;
+    clearPostNavigateResetTimer();
     clearStaleRecovery();
     setBusy(false);
     setResult(undefined);
@@ -100,6 +120,7 @@ export default function PasswordSignIn(props: {
   };
   onMount(() => window.addEventListener("pageshow", restorePasswordSignIn));
   onCleanup(() => {
+    clearPostNavigateResetTimer();
     clearStaleRecovery();
     controller.abort();
     window.removeEventListener("pageshow", restorePasswordSignIn);
@@ -159,14 +180,30 @@ export default function PasswordSignIn(props: {
         }
       }
     } finally {
-      if (!controller.signal.aborted && !navigating) { setBusy(false); props.onPending(false); }
+      if (!controller.signal.aborted) {
+        if (navigating) {
+          schedulePostNavigateReset();
+        } else {
+          setBusy(false);
+          props.onPending(false);
+        }
+      }
     }
   }
 
   const submitAriaDisabled = () => (props.disabled || busy() ? "true" : undefined);
 
   return (
-    <form class="password-form password-sign-in" onSubmit={(event) => void submit(event)} aria-label={t("password.login")}>
+    <form
+      class="password-form password-sign-in"
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && isImeComposing(event)) {
+          event.preventDefault();
+        }
+      }}
+      onSubmit={(event) => void submit(event)}
+      aria-label={t("password.login")}
+    >
       <h2>{t("password.login")}</h2>
       <Show when={!result()}>
         <div class="tg-field">
@@ -185,7 +222,9 @@ export default function PasswordSignIn(props: {
             autocapitalize="none"
             spellcheck={false}
             required
-            disabled={busy() || props.disabled}
+            readOnly={busy()}
+            disabled={props.disabled}
+            aria-disabled={busy() || props.disabled ? "true" : undefined}
           />
         </div>
         <div class="tg-field">
@@ -202,7 +241,9 @@ export default function PasswordSignIn(props: {
             type="password"
             autocomplete="current-password"
             required
-            disabled={busy() || props.disabled}
+            readOnly={busy()}
+            disabled={props.disabled}
+            aria-disabled={busy() || props.disabled ? "true" : undefined}
           />
         </div>
       </Show>

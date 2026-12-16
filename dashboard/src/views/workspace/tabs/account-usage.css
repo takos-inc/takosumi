@@ -533,19 +533,38 @@
 }
 .wb-billing-form-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  align-items: end;
   gap: var(--tg-s-3);
 }
 .wb-billing-add {
   display: grid;
   gap: var(--tg-s-4);
 }
+.wb-billing-add .tg-card-header {
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+}
 .wb-billing-add .tg-card-header-text {
   flex-basis: 10rem;
 }
+.wb-billing-add .tg-card-header-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 0;
+  color: var(--tg-fg);
+}
+.wb-billing-add .tg-card-header-actions > svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
 .wb-billing-amount-picker {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
   gap: var(--tg-s-2);
 }
 .wb-billing-amount.tg-btn {
@@ -568,6 +587,7 @@
   min-width: 0;
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-xs);
+  overflow-wrap: break-word;
 }
 .wb-billing-amount.tg-btn-primary span {
   color: var(--tg-accent-fg);
@@ -752,7 +772,7 @@
   padding-top: var(--tg-s-4);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 48em) {
   .wb-billing-wallet-main {
     flex-direction: column;
     align-items: stretch;
@@ -775,6 +795,44 @@
   .wb-billing-payment-actions {
     align-items: stretch;
     flex-direction: column;
+  }
+}
+
+@media (max-width: 640px) {
+  .wb-billing-table {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    background:
+      linear-gradient(to right, var(--tg-bg-elev) 30%, transparent),
+      linear-gradient(to left, var(--tg-bg-elev) 30%, transparent) 100% 0,
+      radial-gradient(
+        farthest-side at 0 50%,
+        color-mix(in srgb, var(--tg-fg) 18%, transparent),
+        transparent
+      ),
+      radial-gradient(
+        farthest-side at 100% 50%,
+        color-mix(in srgb, var(--tg-fg) 18%, transparent),
+        transparent
+      ) 100% 0;
+    background-repeat: no-repeat;
+    background-size: 24px 100%, 24px 100%, 10px 100%, 10px 100%;
+    background-attachment: local, local, scroll, scroll;
+  }
+  .wb-billing-table .tg-table {
+    min-width: 24rem;
+  }
+  .wb-billing-transactions-table .tg-table {
+    min-width: 32rem;
+  }
+  .wb-billing-table .tg-table :is(.tg-btn, a),
+  .wb-billing-table .tg-table td:last-child {
+    white-space: nowrap;
+  }
+}
+@media (forced-colors: active) {
+  .wb-billing-table {
+    background: none;
   }
 }
 

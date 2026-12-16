@@ -855,7 +855,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
         : {}),
     });
     await connectionSaved(connection, true);
-  });
+  }, { friendlyError });
 
   // Generic ProviderConnection submit. This is the first-class path for any
   // provider not covered by a guided recipe.
@@ -940,7 +940,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       values: submitValues,
     });
     await connectionSaved(connection, true);
-  });
+  }, { friendlyError });
 
   createEffect(
     on(

@@ -240,7 +240,10 @@ if (Bun.env.TAKOSUMI_WAVE14B_CLIENT !== "1") {
       expect(transfers).not.toContain("useConfirmDialog");
       expect(transfers).not.toContain("appPageHref");
       expect(transfers).toContain(
-        'const IncomingOwnershipTransfersList = lazy(\n  routeModule(() => import("./IncomingOwnershipTransfersList.tsx")),\n);',
+        'const loadErrorsMessages = () => ensurePageMessages("errors");',
+      );
+      expect(transfers).toContain(
+        'const IncomingOwnershipTransfersList = lazy(\n  routeModule(() => import("./IncomingOwnershipTransfersList.tsx"), loadErrorsMessages),\n);',
       );
       expect(transfers).toContain("(loaded) => loaded || (incoming()?.length ?? 0) > 0");
       expect(transfers).toContain("<Show when={hasEverHadIncoming()}>");

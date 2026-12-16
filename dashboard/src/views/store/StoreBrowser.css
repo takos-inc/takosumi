@@ -83,6 +83,10 @@
   pointer-events: none;
 }
 .tcs-search input { min-height: 44px; padding-inline-start: 38px; padding-inline-end: 44px; }
+.tcs-search input:placeholder-shown,
+.tcs-page-list .tcs-search input:placeholder-shown {
+  padding-inline-end: var(--tg-s-3, 12px);
+}
 .tcs-search input::-webkit-search-cancel-button { display: none; }
 .tcs-search-clear {
   position: absolute;
@@ -585,6 +589,14 @@
   background: color-mix(in srgb, var(--tg-warn, #b26a09) 8%, var(--c-panel));
   color: var(--c-fg);
   font-size: var(--tg-fs-sm, 0.88rem);
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.tcs-partial .tcs-btn {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  white-space: nowrap;
 }
 .tcs-inventory { justify-content: space-between; }
 .tcs-inventory span { min-width: 0; overflow-wrap: anywhere; }
@@ -857,6 +869,9 @@
 }
 
 @media (max-width: 420px) {
+  .tcs-partial {
+    flex-wrap: wrap;
+  }
   .tcs-page-list .tcs-card-desc {
     overflow-wrap: break-word;
   }
