@@ -2,7 +2,8 @@
 import { createEffect, createSignal, For, on, onCleanup, Show, type JSX } from "solid-js";
 import type { CapsuleInstallConfigReAdoptionInputContext } from "takosumi-contract";
 import { Button, FormField, Input, Select, Textarea } from "../../components/ui/index.ts";
-import { ControlApiError, getCapsuleInstallConfigReAdoptionContext } from "../../lib/control-api.ts";
+import { ControlApiError } from "../../lib/control-api-core.ts";
+import { getCapsuleInstallConfigReAdoptionContext } from "../../lib/control-api-apps.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { buildReAdoptionInputs, initialReAdoptionDrafts, reAdoptionRevisionFromError, type ReAdoptionInputDraft, type ReAdoptionInputDrafts } from "../../lib/re-adoption-inputs.ts";
 import { createReAdoptionPlanSubmission } from "../../lib/re-adoption-plan.ts";

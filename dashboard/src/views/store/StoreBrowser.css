@@ -565,7 +565,7 @@
 .tcs-root a.tcs-btn.tcs-install-activity[data-stage="review"] {
   background: var(--tg-warn-soft, color-mix(in srgb, var(--tg-warn, #b26a09) 10%, var(--c-panel)));
   border-color: var(--tg-warn-border, color-mix(in srgb, var(--tg-warn, #b26a09) 34%, var(--c-border)));
-  color: var(--tg-warn, #b26a09);
+  color: var(--tg-warn-text, #945506);
 }
 .tcs-root a.tcs-btn.tcs-install-activity[data-stage="failed"] {
   background: var(--tg-danger-soft, color-mix(in srgb, var(--c-err) 10%, var(--c-panel)));
@@ -581,7 +581,7 @@
   .tcs-root a.tcs-btn.tcs-install-activity[data-stage="review"]:hover {
     background: color-mix(in srgb, var(--tg-warn, #b26a09) 16%, var(--c-panel));
     border-color: color-mix(in srgb, var(--tg-warn, #b26a09) 48%, var(--c-border));
-    color: var(--tg-warn, #b26a09);
+    color: var(--tg-warn-text, #945506);
   }
   .tcs-root a.tcs-btn.tcs-install-activity[data-stage="failed"]:hover {
     background: color-mix(in srgb, var(--c-err) 16%, var(--c-panel));
@@ -1191,7 +1191,7 @@
 /* Touch targets (WCAG 2.5.8 / M37): coarse pointers get a >=44px tap size on the
    store's compact buttons, chips, and selects; fine pointers keep dense sizing.
    Kept at the bottom so coarse-pointer minimums always beat narrow-width rules. */
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 640px) {
   .tcs-btn,
   .tcs-btn.tcs-sm,
   .tcs-active-chip,

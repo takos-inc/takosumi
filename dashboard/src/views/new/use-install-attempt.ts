@@ -31,20 +31,26 @@ import type {
   PatchGitInstallPlanRequest,
 } from "takosumi-contract";
 import {
+  ControlApiError,
+  isMissingControlRoute,
+  resetAppOwnershipCache,
+} from "../../lib/control-api-core.ts";
+import {
+  gitPlanReconcileDelayMs,
+  isImmutableSourceRevision,
+} from "../../lib/control-api-install.ts";
+// Mocked in tests/dashboard/fixtures/install-attempt-controller.ts via the
+// side-effect-free control-api.ts barrel (tree-shaken by Vite to core/install/connections).
+import {
   answerGitInstallAttempt,
   appOwnershipAvailable,
-  ControlApiError,
   createGitInstallAttempt,
   discardGitInstallAttempt,
   getGitInstallPlan,
-  listConnections,
-  gitPlanReconcileDelayMs,
-  isImmutableSourceRevision,
-  isMissingControlRoute,
   legacyInstallWorkspaceId,
+  listConnections,
   reconcileGitInstallPlan,
   resolveStableSourceTag,
-  resetAppOwnershipCache,
 } from "../../lib/control-api.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { friendlyError } from "../../lib/error-copy.ts";

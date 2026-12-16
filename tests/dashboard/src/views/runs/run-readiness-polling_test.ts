@@ -118,7 +118,7 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
   const pollingBlock = between(
     runViewSource,
     "  const readinessReadRefused = () =>",
-    "  const inputs = createMemo(() =>",
+    "  const changes = createMemo(() =>",
   );
   const returnContextBlock = between(
     runViewSource,

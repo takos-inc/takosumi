@@ -430,13 +430,42 @@ function mappedControlApiMessage(
   return quotaCode ? formatQuotaErrorMessage(err, key, t) : t(key);
 }
 
+const DYNAMIC_IMPORT_ERROR_PATTERNS = [
+  "Failed to fetch dynamically imported module",
+  "error loading dynamically imported module",
+  "Importing a module script failed",
+  "Expected a JavaScript-or-Wasm module script",
+  'MIME type of "text/html"',
+  "ChunkLoadError",
+];
+
+function isDynamicImportErrorMessage(message: string): boolean {
+  return (
+    DYNAMIC_IMPORT_ERROR_PATTERNS.some((pattern) => message.includes(pattern)) ||
+    /\/assets\/[^ \n?]+\.js(?:\?|$)/u.test(message)
+  );
+}
+
 export function friendlyError(
   err: unknown,
   t: FriendlyErrorTranslate,
 ): FriendlyError {
   const mapped = mappedControlApiMessage(err, t);
   if (mapped !== undefined) return { message: mapped };
+  if (err instanceof Error && err.name === "OfflineRouteError") {
+    return { message: t("errorBoundary.routeOffline") };
+  }
   const raw = extract(err);
+  if (
+    !(err instanceof ControlApiError) &&
+    !(err instanceof ApiError) &&
+    isDynamicImportErrorMessage(raw.message)
+  ) {
+    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+    return {
+      message: t(offline ? "errorBoundary.routeOffline" : "errorBoundary.routeInterrupted"),
+    };
+  }
   if (isOpaque(raw)) {
     const detail =
       raw.message &&

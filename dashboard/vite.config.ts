@@ -115,6 +115,14 @@ export default defineConfig(({ isSsrBuild }) => ({
     // independently lazy. The embedded and SSR builds own their own graph.
     ...(!isSsrBuild && {
       rolldownOptions: {
+        // The backward-compatible `control-api.ts` barrel and its domain
+        // siblings (other than `control-api-core.ts`, which registers the
+        // session reset callback) have no module-evaluation side effects, so
+        // routes that only import core/connections/runs never pull other domains.
+        treeshake: {
+          moduleSideEffects: (id) =>
+            !/\/dashboard\/src\/lib\/control-api(?:-(?:apps|connections|runs|install))?\.ts$/u.test(id),
+        },
         output: {
           codeSplitting: {
             includeDependenciesRecursively: false,
@@ -134,6 +142,29 @@ export default defineConfig(({ isSsrBuild }) => ({
                 includeDependenciesRecursively: true,
               },
               {
+                // Split control-plane API clients by domain so Shell, Account,
+                // Notifications, Connections, Home, and Runs load only what
+                // their screens call.
+                name: "control-api-core",
+                test: /\/dashboard\/src\/lib\/control-api-core\.ts$/,
+              },
+              {
+                name: "control-api-apps",
+                test: /\/dashboard\/src\/lib\/control-api-apps\.ts$/,
+              },
+              {
+                name: "control-api-connections",
+                test: /\/dashboard\/src\/lib\/control-api-connections\.ts$/,
+              },
+              {
+                name: "control-api-runs",
+                test: /\/dashboard\/src\/lib\/control-api-runs\.ts$/,
+              },
+              {
+                name: "control-api-install",
+                test: /\/dashboard\/src\/lib\/control-api-install\.ts$/,
+              },
+              {
                 // The shell and lists share these small navigation assets.
                 name: "navigation-icons",
                 test: /\/(?:node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?|src\/views\/account\/components\/brand\/LogoMark\.tsx)$/,
@@ -144,10 +175,17 @@ export default defineConfig(({ isSsrBuild }) => ({
                 minShareCount: 3,
               },
               {
+                // Pure URL helpers shared by /sign-in, /connections, Home and Store.
+                // Keep separate from install-navigation so /sign-in and /connections
+                // never pull control-api-apps or git-plan-reconcile.
+                name: "install-return-context",
+                test: /\/src\/lib\/(?:install-return-context|install-link)\.ts$/,
+              },
+              {
                 // Home and Store share these tiny navigation helpers. The
                 // authenticated status reader stays a separate lazy import.
                 name: "install-navigation",
-                test: /\/src\/lib\/(?:install-activity-(?:feed|key|link)|install-return-context|list-return)\.ts$/,
+                test: /\/src\/(?:lib\/install-activity-(?:feed|key|link)|views\/new\/install-attempt-url)\.ts$/,
               },
               {
                 // Store startup reads its directory, sources and client together.
@@ -157,8 +195,7 @@ export default defineConfig(({ isSsrBuild }) => ({
               {
                 // Home, Store and management choose and render app links together.
                 name: "open-routing",
-                test: /\/dashboard\/src\/lib\/app-launch-link\.ts$/,
-                includeDependenciesRecursively: true,
+                test: /\/dashboard\/src\/lib\/(?:app-launch-link|open-routing|phone-platform)\.ts$/,
               },
               {
                 name: "app-identity",
@@ -166,7 +203,7 @@ export default defineConfig(({ isSsrBuild }) => ({
               },
               {
                 name: "shell-tools",
-                test: /\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog|tab-browse|ime|account-api-error|resource-read|provider-labels))\.tsx?$/,
+                test: /\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog|tab-browse|list-return|ime|account-api-error|resource-read|provider-labels))\.tsx?$/,
               },
             ],
           },

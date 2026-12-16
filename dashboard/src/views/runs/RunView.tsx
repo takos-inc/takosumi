@@ -23,7 +23,6 @@ import {
   createResource,
   createSignal,
   ErrorBoundary,
-  For,
   lazy,
   Match,
   onCleanup,
@@ -34,52 +33,48 @@ import {
 } from "solid-js";
 import { useIsRouting, useLocation, useNavigate, useParams } from "@solidjs/router";
 import { Activity, Check, Copy, ExternalLink } from "lucide-solid";
-import { redactString } from "takosumi-contract/redaction";
 import Page from "../account/components/auth/Page.tsx";
 import { currentSessionCheck, type SessionRecord } from "../account/lib/session.ts";
 import {
-  abandonUnappliedCapsule,
-  approveRun,
   ControlApiError,
   ControlApiIndeterminateError,
+  type ProviderConnection,
+  type Run,
+  type RunDiagnostic,
+  type RunLogs,
+} from "../../lib/control-api-core.ts";
+import {
+  getCapsule,
+  listCapsuleActivity,
+} from "../../lib/control-api-apps.ts";
+import {
+  listProviderConnectionsWithSignal,
+  listReleaseOwnedProviderConnectionsWithSignal,
+} from "../../lib/control-api-connections.ts";
+import {
+  approveRun,
   cancelRun,
   createApplyRun,
-  getCapsule,
-  getInstallConfig,
   getRun,
   getRunCostInfo,
   getRunLogs,
-  getSource,
-  listCapsuleActivity,
-  listProviderConnectionsWithSignal,
-  listReleaseOwnedProviderConnectionsWithSignal,
   listPlanApplyRunsWithDeadline,
   matchesReviewedApplyRun,
-  type ProviderConnection,
-  type ProviderResolution,
-  type Run,
-  type RunAuditEvent,
-  type RunDiagnostic,
-  type RunLogs,
-} from "../../lib/control-api.ts";
-import { readRunCost, runCostDisplayState } from "../../lib/run-cost.ts";
+} from "../../lib/control-api-runs.ts";
+import { readRunCost, runCostDisplayHasContent, runCostDisplayState } from "../../lib/run-cost.ts";
 import { committedStateVersionIdForApply, readAppliedRunStateVersion } from "../../lib/applied-run-state-version.ts";
 import { isActionablePlanResource } from "../../lib/run-plan-resources.ts";
-import { readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import {
   createRunProviderConnectionRequestLoader,
   providerConnectionIdsFromResolutions,
   providerResolutionNeedsAttention,
   providerResolutionRows,
-  type ProviderResolutionRow,
 } from "../../lib/run-provider-connections.ts";
 import { createAction } from "../account/lib/action.tsx";
 import {
   changeCountsForRun,
   changeCountsKnownForRun,
   changesFromLogs,
-  connectionNamesFromLogs,
-  inputNamesFromLogs,
   isTerminalRunStatus,
   runHasChangeSummary,
 } from "../../lib/run-logs.ts";
@@ -92,7 +87,6 @@ import {
 import { canCancelRun } from "../../lib/run-cancel.ts";
 import { isUninstallReviewHeld } from "../../lib/uninstall-review-hold.ts";
 import { initialPlanRetryReport } from "../../lib/initial-plan-retry.ts";
-import { defaultRetryPlanApi, retryPlanForRun } from "../../lib/run-retry.ts";
 import type { RevisionPlanAttemptStore } from "../../lib/revision-plan-attempt.ts";
 import {
   stateVersionReadinessAfterApply,
@@ -105,10 +99,7 @@ import {
   appHandoffProductLabel,
 } from "../../lib/app-handoff.ts";
 import {
-  diagnosticSeverityLabel,
   operationLabel,
-  policyStatusLabel,
-  policyTone,
   runStatusLabel,
   runTone,
 } from "../../lib/labels.ts";
@@ -119,39 +110,31 @@ import {
   runFailureHint,
   runFailureShowsHealthyStillRunning,
 } from "../../lib/run-errors.ts";
-import { clearInstallConfigListCache } from "../../lib/install-config-list.ts";
-import { installReturnPathFromPrefill } from "../../lib/install-return-context.ts";
 import { createCompletedRunLaunch } from "./run-completed-launch.ts";
 import {
-  formatDateTime,
-  formatEpochDateTime,
   locale,
   setDocumentTitle,
   t,
 } from "../../i18n/index.ts";
 import {
-  Badge,
   Button,
   Card,
   CardHeader,
   EmptyState,
-  KVList,
-  type KVItem,
   PageHeader,
   Skeleton,
   StatusBadge,
-  type Tone,
 } from "../../components/ui/index.ts";
-import CostSummary from "../../components/run/CostSummary.tsx";
-import PlanResourceList from "../../components/run/PlanResourceList.tsx";
-import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
 import { appPageHref } from "../../lib/app-links.ts";
 import { forgetAppHistoryReturn, historyReturnKey, readAppHistoryReturn } from "../app/app-history-return.ts";
 import { runGroupReturnHref } from "../../lib/run-group-links.ts";
+import LazySectionError from "../../components/LazySectionError.tsx";
+import { chunkLoadErrorMessage } from "../../lib/chunk-error.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { fetchFailedMessage } from "../../lib/error-copy.ts";
 import { observeRun } from "./run-observation.ts";
 import { createRunApplyRecovery, type ApplyAttempt } from "./run-apply-recovery.ts";
+import type { PendingRestartSnapshot, RestartConfirmationHandle } from "./run-retry-actions.ts";
 import {
   createLastGoodValue,
   latestOrUndefined,
@@ -166,12 +149,44 @@ const READINESS_UNAVAILABLE_MAX_RETRIES = Math.floor(
   READINESS_UNAVAILABLE_WAIT_MS / RELEASE_ACTIVATION_POLL_MS,
 );
 
-// Most runs have no launcher. Fetch phone and QR support only for the
-// confirmed launch URL, independently of the Run summary and logs.
+// Most runs have no launcher, no policy blocks, no diagnostics, or never open
+// folded reference details. Load each conditional surface only when needed.
 const AppPhoneSection = lazy(routeModule(() => import("../app/AppPhoneSection.tsx")));
+const CostSummary = lazy(routeModule(() => import("../../components/run/CostSummary.tsx")));
+const PlanResourceList = lazy(routeModule(() => import("../../components/run/PlanResourceList.tsx")));
+const PolicyReasonList = lazy(routeModule(() => import("../../components/run/PolicyReasonList.tsx")));
+const loadRunExpertDetails = () => import("./RunExpertDetails.tsx");
+const loadRunRetryActions = routeModule(() => import("./run-retry-actions.ts"));
+const loadInstallConfigList = routeModule(() => import("../../lib/install-config-list.ts"));
+const ProviderResolutionTable = lazy(
+  routeModule(() =>
+    loadRunExpertDetails().then((mod) => ({ default: mod.ProviderResolutionTable })),
+  ),
+);
+const RunChangesDetails = lazy(
+  routeModule(() =>
+    loadRunExpertDetails().then((mod) => ({ default: mod.RunChangesDetails })),
+  ),
+);
+const RunDiagnosticsSection = lazy(routeModule(() => import("./RunDiagnosticsSection.tsx")));
+const RunExpertDetails = lazy(routeModule(loadRunExpertDetails));
+
+function preloadOnline(load: () => Promise<unknown>): void {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  void load().catch(() => {});
+}
 
 export default function RunView() {
-  return <Page>{(session) => <Inner session={session()} />}</Page>;
+  const params = useParams();
+  return (
+    <Page>
+      {(session) => (
+        <Show when={params.id ?? ""} keyed>
+          {(_runId) => <Inner session={session()} />}
+        </Show>
+      )}
+    </Page>
+  );
 }
 
 function isSucceededApplyRun(run: Run | undefined): boolean {
@@ -190,54 +205,6 @@ function isRunReadDenied(error: unknown): boolean {
 
 function isRunReadUnavailable(error: unknown): boolean {
   return isRunReadDenied(error) || isRunNotFound(error);
-}
-
-function diagnosticDisplayText(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  const redacted = redactString(value);
-  return redacted.length > 4_000 ? `${redacted.slice(0, 4_000)}...` : redacted;
-}
-
-const CORE_PLAN_TIMING_FIELDS = [
-  "preClaimPreparationMs",
-  "claimMs",
-  "resolveRunEnvironmentMs",
-  "providerBindingResolutionMs",
-  "credentialMintMs",
-  "brokerBindingResolutionMs",
-  "brokerPrePolicyMs",
-  "brokerRuntimeInputsMs",
-  "vaultMintMs",
-  "credentialValidationMs",
-  "postMintPolicyAuditMs",
-  "dispatchPreparationMs",
-  "renewalOutsideRunnerMs",
-  "runnerPlanMs",
-] as const;
-
-function corePlanTimingDetail(diagnostic: RunDiagnostic): string | undefined {
-  if (diagnostic.code !== "core_plan_elapsed_timings" || diagnostic.severity !== "info" ||
-    diagnostic.message !== "core Plan elapsed timings (ms)" || !diagnostic.detail ||
-    diagnostic.detail.length > 4_000) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(diagnostic.detail);
-  } catch {
-    return undefined;
-  }
-  if (!parsed || typeof parsed !== "object" || Object.keys(parsed).length !== CORE_PLAN_TIMING_FIELDS.length) {
-    return undefined;
-  }
-  // Rebuild the documented, numeric-only projection. All other details use
-  // ordinary diagnostic redaction, including malformed timings.
-  const fields = parsed as Record<string, unknown>;
-  const durations: Record<string, number> = {};
-  for (const key of CORE_PLAN_TIMING_FIELDS) {
-    const duration = fields[key];
-    if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 0) return undefined;
-    durations[key] = duration;
-  }
-  return JSON.stringify(durations);
 }
 
 type AccessIssueKind =
@@ -304,39 +271,6 @@ function accessIssueSummary(issue: AccessIssueKind): {
   }
 }
 
-function accessIssueDiagnostic(issue: AccessIssueKind): {
-  readonly title: string;
-  readonly short: string;
-  readonly detail: string;
-} {
-  switch (issue) {
-    case "connection_verification":
-      return {
-        title: t("run.diagnostics.connectionVerificationRequired"),
-        short: t("run.diagnostics.connectionVerificationShort"),
-        detail: t("run.diagnostics.connectionVerificationDetail"),
-      };
-    case "connection_setup":
-      return {
-        title: t("run.diagnostics.connectionSetupRequired"),
-        short: t("run.diagnostics.connectionSetupShort"),
-        detail: t("run.diagnostics.connectionSetupDetail"),
-      };
-    case "connection_changed":
-      return {
-        title: t("run.diagnostics.connectionChanged"),
-        short: t("run.diagnostics.connectionChangedShort"),
-        detail: t("run.diagnostics.connectionChangedDetail"),
-      };
-    case "credential_service":
-      return {
-        title: t("run.diagnostics.credentialServiceIssue"),
-        short: t("run.diagnostics.credentialServiceShort"),
-        detail: t("run.diagnostics.credentialServiceDetail"),
-      };
-  }
-}
-
 function DiagnosticPre(props: { readonly text: string }) {
   const [copied, setCopied] = createSignal(false);
   let disposed = false;
@@ -383,163 +317,6 @@ function DiagnosticPre(props: { readonly text: string }) {
   );
 }
 
-function DiagnosticRow(props: { diagnostic: RunDiagnostic }) {
-  const accessIssue = () => accessIssueFromErrorCode(props.diagnostic.code);
-  const message = () =>
-    accessIssue()
-      ? accessIssueDiagnostic(accessIssue()!).short
-      : (diagnosticDisplayText(props.diagnostic.message) ??
-        t("run.diagnostics.logs"));
-  const detail = () =>
-    accessIssue()
-      ? accessIssueDiagnostic(accessIssue()!).detail
-      : corePlanTimingDetail(props.diagnostic) ?? diagnosticDisplayText(props.diagnostic.detail);
-  // A raw (code-less) runner error keeps its own newlines — the .wa-diag-msg
-  // span flattens them into flowing prose. Render multi-line raw text in a
-  // <pre> (THEME's .wa-pre applies white-space: pre-wrap). Classified issues
-  // stay a tidy one-line span. Provider-connection causes are selected only by
-  // the diagnostic's stable code and receive friendly copy above.
-  const rawMultilineMessage = () =>
-    !accessIssue() && /\n/u.test(message());
-  return (
-    <li class={`wa-diag wa-diag-${props.diagnostic.severity}`}>
-      <span class="wa-diag-sev">
-        {diagnosticSeverityLabel(props.diagnostic.severity)}
-      </span>
-      <Show
-        when={rawMultilineMessage()}
-        fallback={<span class="wa-diag-msg">{message()}</span>}
-      >
-        <DiagnosticPre text={message()} />
-      </Show>
-      <Show when={detail()}>
-        {(text) => <DiagnosticPre text={text()} />}
-      </Show>
-    </li>
-  );
-}
-
-function AuditEventRow(props: { event: RunAuditEvent }) {
-  const eventType = () =>
-    String(
-      props.event.type ?? props.event.action ?? props.event.message ?? "event",
-    );
-  const at = () => {
-    const raw = props.event.at ?? props.event.createdAt;
-    if (typeof raw === "number") return formatEpochDateTime(raw);
-    if (typeof raw === "string") return formatDateTime(raw);
-    return "";
-  };
-  const detail = () => {
-    const raw = props.event.detail ?? props.event.data ?? props.event.metadata;
-    if (raw === undefined) return "";
-    try {
-      return JSON.stringify(raw, null, 2);
-    } catch {
-      return String(raw);
-    }
-  };
-
-  return (
-    <li class="wa-audit-row">
-      <div class="wa-audit-head">
-        <code>{eventType()}</code>
-        <Show when={at()}>
-          {(value) => <span class="muted">{value()}</span>}
-        </Show>
-      </div>
-      <Show when={detail()}>
-        {(value) => (
-          <details class="wb-inline-details">
-            <summary>{t("run.audit.detail")}</summary>
-            <pre class="wa-pre">{value()}</pre>
-          </details>
-        )}
-      </Show>
-    </li>
-  );
-}
-
-function NameList(props: { readonly names: readonly string[] }) {
-  return (
-    <ul class="wa-list">
-      <For each={props.names}>
-        {(n) => (
-          <li>
-            <code>{n}</code>
-          </li>
-        )}
-      </For>
-    </ul>
-  );
-}
-
-function providerResolutionStatusLabel(
-  status: ProviderResolution["status"],
-): string {
-  switch (status) {
-    case "resolved_provider_connection":
-      return t("run.connections.statusResolved");
-    case "blocked_missing_connection":
-      return t("run.connections.statusMissing");
-    case "blocked_policy":
-      return t("run.connections.statusBlocked");
-  }
-}
-
-function providerResolutionTone(status: ProviderResolution["status"]): Tone {
-  switch (status) {
-    case "resolved_provider_connection":
-      return "ok";
-    case "blocked_missing_connection":
-      return "warn";
-    case "blocked_policy":
-      return "danger";
-  }
-}
-
-function providerDisplayName(provider: string): string {
-  return readableProviderSourceLabel(provider);
-}
-
-function ProviderResolutionTable(props: {
-  readonly rows: readonly ProviderResolutionRow[];
-}) {
-  return (
-    <div class="wa-provider-resolution-list">
-      <For each={props.rows}>
-        {(row) => (
-          <div class="wa-provider-resolution-row">
-            <div>
-              <span class="wa-provider-resolution-label">
-                {t("run.connections.provider")}
-              </span>
-              <span>{providerDisplayName(row.provider)}</span>
-            </div>
-            <div>
-              <span class="wa-provider-resolution-label">
-                {t("run.connections.connection")}
-              </span>
-              <span>{row.connectionName ?? "-"}</span>
-            </div>
-            <div>
-              <span class="wa-provider-resolution-label">
-                {t("run.connections.status")}
-              </span>
-              <Badge tone={providerResolutionTone(row.status)}>
-                {providerResolutionStatusLabel(row.status)}
-              </Badge>
-              <Show when={row.blockedReason}>
-                {(reason) => <p class="muted">{reason()}</p>}
-              </Show>
-            </div>
-          </div>
-        )}
-      </For>
-    </div>
-  );
-}
-
 function Inner(props: { readonly session: SessionRecord }) {
   const params = useParams();
   const routeLocation = useLocation();
@@ -558,11 +335,6 @@ function Inner(props: { readonly session: SessionRecord }) {
   let runEpoch = 0;
   const revisionRetryAttempts: RevisionPlanAttemptStore = new Map();
   const rollbackAttemptKeys = new Map<string, string>();
-  const retryApi = defaultRetryPlanApi(revisionRetryAttempts, rollbackAttemptKeys, () => [
-    props.session.subject,
-    props.session.primaryAccountId ?? props.session.subject,
-    runId(),
-  ]);
   const applyRecovery = createRunApplyRecovery(ownsApply);
   onCleanup(() => {
     disposed = true;
@@ -780,6 +552,19 @@ function Inner(props: { readonly session: SessionRecord }) {
         currentCapsule.sourceId,
     );
   });
+  const failedPlanNeedsCapsuleRetry = createMemo(() => {
+    const r = runLatest();
+    return Boolean(
+      r &&
+        r.capsuleId &&
+        r.type === "plan" &&
+        isTerminalRunStatus(r.status) &&
+        r.status !== "succeeded" &&
+        !runApplyRequiresRecovery(r) &&
+        Boolean(capsule.error) &&
+        capsuleLatest()?.id !== r.capsuleId,
+    );
+  });
   const ordinaryRetryAllowed = createMemo(() => {
     const r = runLatest();
     if (runApplyRequiresRecovery(r)) return false;
@@ -926,7 +711,9 @@ function Inner(props: { readonly session: SessionRecord }) {
   ): void => {
     if (!workspaceId) return;
     clearCapsuleListCache(workspaceId);
-    clearInstallConfigListCache(workspaceId);
+    void loadInstallConfigList()
+      .then(({ clearInstallConfigListCache }) => clearInstallConfigListCache(workspaceId))
+      .catch(() => {});
   };
 
   createEffect(() => {
@@ -1041,12 +828,18 @@ function Inner(props: { readonly session: SessionRecord }) {
     onCleanup(() => clearTimeout(timer));
   });
 
-  const inputs = createMemo(() =>
-    inputNamesFromLogs(logData()?.auditEvents ?? []),
-  );
   const changes = createMemo(() =>
     changesFromLogs(logData()?.auditEvents ?? []),
   );
+  const changesByAction = createMemo(() => {
+    const grouped: Record<"create" | "update" | "delete", ReturnType<typeof changes>[number][]> = {
+      create: [],
+      update: [],
+      delete: [],
+    };
+    for (const item of changes()) grouped[item.action].push(item);
+    return grouped;
+  });
   const planResources = createMemo(() => runLatest()?.planResources ?? []);
   const changeCounts = createMemo(() =>
     changeCountsForRun(runLatest(), logData()?.auditEvents ?? []),
@@ -1074,9 +867,6 @@ function Inner(props: { readonly session: SessionRecord }) {
     }
     return true;
   });
-  const connections = createMemo(() =>
-    connectionNamesFromLogs(logData()?.auditEvents ?? []),
-  );
   const providerConnectionsById = createMemo(
     () =>
       // `.error` first: reading an errored resource throws, which would take the
@@ -1086,7 +876,7 @@ function Inner(props: { readonly session: SessionRecord }) {
       new Map(
         (providerConnectionsForRun.error
           ? []
-          : (providerConnectionsForRun() ?? [])
+          : (readyOrUndefined(providerConnectionsForRun) ?? [])
         ).map((connection) => [connection.id, connection]),
       ),
   );
@@ -1116,6 +906,9 @@ function Inner(props: { readonly session: SessionRecord }) {
   const [applied, setApplied] = createSignal(false);
   const [needsConfirm, setNeedsConfirm] = createSignal(false);
   const [stalePlanId, setStalePlanId] = createSignal<string>();
+  const [changesDetailsOpen, setChangesDetailsOpen] = createSignal(false);
+  const [expertDetailsOpen, setExpertDetailsOpen] = createSignal(false);
+  const [providerAttentionOpen, setProviderAttentionOpen] = createSignal(false);
   const stalePlan = () => runId() === stalePlanId();
   const { unconfirmed: unconfirmedApply, checking: checkingApply, recover: recoverApply } = applyRecovery;
   function ownsApply({ plan, epoch }: ApplyAttempt): boolean {
@@ -1318,7 +1111,8 @@ function Inner(props: { readonly session: SessionRecord }) {
   });
 
   const { confirm } = useConfirmDialog();
-  const [restartConfirmation, setRestartConfirmation] = createSignal<{
+  const [restartConfirmation, setRestartConfirmation] = createSignal<RestartConfirmationHandle>();
+  const [decisionConfirmation, setDecisionConfirmation] = createSignal<{
     readonly controller: AbortController;
     readonly isCurrent: () => boolean;
   }>();
@@ -1326,13 +1120,15 @@ function Inner(props: { readonly session: SessionRecord }) {
     const pending = restartConfirmation();
     if (pending && !pending.isCurrent()) pending.controller.abort();
   });
-  onCleanup(() => restartConfirmation()?.controller.abort());
-  let pendingRestart: {
-    readonly path: string;
-    readonly sourceId: string;
-    readonly installConfigId: string;
-    readonly isCurrent: () => boolean;
-  } | undefined;
+  createEffect(() => {
+    const pending = decisionConfirmation();
+    if (pending && !pending.isCurrent()) pending.controller.abort();
+  });
+  onCleanup(() => {
+    restartConfirmation()?.controller.abort();
+    decisionConfirmation()?.controller.abort();
+  });
+  let pendingRestart: PendingRestartSnapshot | undefined;
 
   const restartFailedInitialPlan = createAction(async () => {
     const currentRun = runLatest();
@@ -1356,80 +1152,30 @@ function Inner(props: { readonly session: SessionRecord }) {
     if (!canContinue()) return;
 
     try {
-      // The old Run and immutable snapshot remain in history. The server
-      // atomically checks that only the never-applied app is abandoned.
-      const currentCapsule = await getCapsule(instId, { isCurrent, cache: "no-store" });
+      const { runRestartFailedInitialPlan } = await loadRunRetryActions();
       if (!canContinue()) return;
-      if (
-        currentCapsule.id !== instId ||
-        currentCapsule.workspaceId !== currentRun.workspaceId ||
-        currentCapsule.currentStateGeneration !== 0 ||
-        currentCapsule.currentStateVersionId ||
-        !currentCapsule.sourceId
-      ) {
-        throw new Error(t("run.restartLatestSourceUnavailable"));
-      }
-      // A completed abandonment can retire its source before the browser
-      // receives the response. Retry with the prefill from this Run and session.
-      let restartPath: string | undefined;
-      if (currentCapsule.status === "destroyed" && pendingRestart?.isCurrent() &&
-        pendingRestart.sourceId === currentCapsule.sourceId &&
-        pendingRestart.installConfigId === currentCapsule.installConfigId) {
-        restartPath = pendingRestart.path;
-      } else {
-        const [source, installConfig] = await Promise.all([
-          getSource(currentCapsule.sourceId, { isCurrent }),
-          getInstallConfig(currentCapsule.installConfigId, { isCurrent }),
-        ]);
-        if (!canContinue()) return;
-        restartPath = installReturnPathFromPrefill({
-          git: source.url,
-          sourcePath: source.defaultPath,
-          ...(installConfig.modulePath ? { path: installConfig.modulePath } : {}),
-          name: currentCapsule.name,
-        });
-      }
-      if (!restartPath) {
-        throw new Error(t("run.restartLatestSourceUnavailable"));
-      }
-
-      const pending = { controller: new AbortController(), isCurrent: canContinue };
-      setRestartConfirmation(pending);
-      const accepted = await confirm({
-        title: t("run.restartLatestSourceConfirm.title"),
-        message: t("run.restartLatestSourceConfirm.message", { name: currentCapsule.name }),
-        confirmText: t("run.restartLatestSource"),
-        cancelText: t("common.cancel"),
-        danger: true,
-        signal: pending.controller.signal,
-      });
-      if (restartConfirmation() === pending) setRestartConfirmation(undefined);
-      if (!accepted || !canContinue()) return;
-
-      // After a dropped response the server may report alreadyDeleted; the
-      // destroyed projection is still required before navigation.
-      const restart = { path: restartPath, sourceId: currentCapsule.sourceId,
-        installConfigId: currentCapsule.installConfigId, isCurrent };
-      const abandoned = await abandonUnappliedCapsule({
-        id: currentCapsule.id,
-        workspaceId: currentCapsule.workspaceId,
-      }, {
+      await runRestartFailedInitialPlan({
+        currentRun,
+        instId,
         isCurrent,
-        beforeDispatch: () => {
-          guardRunDispatch();
-          pendingRestart = restart;
-        },
+        canContinue,
+        isRouting,
+        guardRunDispatch,
+        leavingReview,
+        getPendingRestart: () => pendingRestart,
+        setPendingRestart: (next) => { pendingRestart = next; },
+        getRestartConfirmation: restartConfirmation,
+        setRestartConfirmation,
+        confirm,
+        clearWorkspaceProjectionCaches,
+        appHandoff,
+        withAppHistoryOrigin,
+        navigate,
       });
-      if (!isCurrent()) return;
-      if (!abandoned) {
-        throw new Error(t("run.restartLatestSourceUnavailable"));
-      }
-      clearWorkspaceProjectionCaches(currentCapsule.workspaceId);
-      if (isRouting()) return;
-      pendingRestart = undefined;
-      navigate(withAppHistoryOrigin(appendAppHandoff(restartPath, appHandoff()) ?? restartPath));
     } catch (cause) {
-      if (cause !== leavingReview && isCurrent()) throw cause;
+      if (cause === leavingReview || !canContinue()) return;
+      const chunkMessage = chunkLoadErrorMessage(cause, t);
+      throw chunkMessage ? new Error(chunkMessage) : cause;
     }
   });
 
@@ -1444,17 +1190,27 @@ function Inner(props: { readonly session: SessionRecord }) {
       props.session.subject === subject && props.session.primaryAccountId === primaryAccountId;
     if (!isCurrent()) return;
     try {
-      const capsule = await getCapsule(instId, { isCurrent });
+      const { runRetryPlan } = await loadRunRetryActions();
       if (!isCurrent()) return;
-      const newRunId = await retryPlanForRun(currentRun, capsule, retryApi, isCurrent);
-      if (newRunId && isCurrent()) {
-        navigate(
-          withAppHistoryOrigin(appendAppHandoff(`/runs/${newRunId}`, appHandoff()) ??
-            `/runs/${newRunId}`),
-        );
-      }
+      await runRetryPlan({
+        currentRun,
+        instId,
+        isCurrent,
+        revisionRetryAttempts,
+        rollbackAttemptKeys,
+        rollbackScope: () => [
+          props.session.subject,
+          props.session.primaryAccountId ?? props.session.subject,
+          runId(),
+        ],
+        appHandoff,
+        withAppHistoryOrigin,
+        navigate,
+      });
     } catch (cause) {
-      if (isCurrent()) throw cause;
+      if (!isCurrent()) return;
+      const chunkMessage = chunkLoadErrorMessage(cause, t);
+      throw chunkMessage ? new Error(chunkMessage) : cause;
     }
   });
 
@@ -1472,15 +1228,22 @@ function Inner(props: { readonly session: SessionRecord }) {
     revisionRetryAttempts.clear();
     rollbackAttemptKeys.clear();
     applyRecovery.reset();
-    deploy.clearError();
-    recheckApply.clearError();
-    retryPlan.clearError();
-    restartFailedInitialPlan.clearError();
-    approve.clearError();
-    cancel.clearError();
+    restartConfirmation()?.controller.abort();
+    setRestartConfirmation(undefined);
+    decisionConfirmation()?.controller.abort();
+    setDecisionConfirmation(undefined);
+    deploy.reset();
+    recheckApply.reset();
+    retryPlan.reset();
+    restartFailedInitialPlan.reset();
+    approve.reset();
+    cancel.reset();
     setApplied(false);
     setNeedsConfirm(false);
     setStalePlanId(undefined);
+    setChangesDetailsOpen(false);
+    setExpertDetailsOpen(false);
+    setProviderAttentionOpen(false);
   });
 
   const confirmApprove = async (): Promise<void> => {
@@ -1493,6 +1256,15 @@ function Inner(props: { readonly session: SessionRecord }) {
       return;
     }
     const name = appName();
+    const pending = {
+      controller: new AbortController(),
+      isCurrent: () =>
+        !isRouting() &&
+        ownsApply(attempt) &&
+        canApproveCurrentRun(runLatest()) &&
+        !heldUninstallApp(r),
+    };
+    setDecisionConfirmation(pending);
     const ok = await confirm({
       title: t("run.approveConfirm.destroyTitle"),
       message: name
@@ -1501,7 +1273,9 @@ function Inner(props: { readonly session: SessionRecord }) {
       confirmText: t("run.approve"),
       cancelText: t("common.cancel"),
       danger: true,
+      signal: pending.controller.signal,
     });
+    if (decisionConfirmation() === pending) setDecisionConfirmation(undefined);
     if (!ok || !ownsApply(attempt) || !canApproveCurrentRun(runLatest()) || approve.busy() || heldUninstallApp(r)) return;
     await approve.run(attempt);
   };
@@ -1512,6 +1286,14 @@ function Inner(props: { readonly session: SessionRecord }) {
     if (!ownsApply(attempt)) return;
     const operation = operationLabel(r?.type);
     const name = appName();
+    const pending = {
+      controller: new AbortController(),
+      isCurrent: () => {
+        const current = runLatest();
+        return !isRouting() && ownsApply(attempt) && current !== undefined && canCancelRun(current);
+      },
+    };
+    setDecisionConfirmation(pending);
     const ok = await confirm({
       title: t("run.cancelConfirm.title"),
       message: name
@@ -1520,7 +1302,9 @@ function Inner(props: { readonly session: SessionRecord }) {
       confirmText: t("run.cancelConfirm.cta"),
       cancelText: t("run.cancelConfirm.keep"),
       danger: true,
+      signal: pending.controller.signal,
     });
+    if (decisionConfirmation() === pending) setDecisionConfirmation(undefined);
     const current = runLatest();
     if (!ok || !ownsApply(attempt) || !current || !canCancelRun(current) || cancel.busy()) return;
     await cancel.run(attempt);
@@ -1806,80 +1590,6 @@ function Inner(props: { readonly session: SessionRecord }) {
         prev.retry === next.retry),
   });
 
-  const supportDetailItems = (r: Run): readonly KVItem[] => {
-    const out: KVItem[] = [
-      { label: t("run.details.type"), value: operationLabel(r.type) },
-      {
-        label: t("run.details.policy"),
-        value: r.policyStatus ? (
-          <StatusBadge
-            status={r.policyStatus}
-            label={policyStatusLabel}
-            tone={policyTone}
-          />
-        ) : (
-          <span class="muted">-</span>
-        ),
-      },
-    ];
-    out.push({
-      label: t("run.details.created"),
-      value: formatDateTime(r.createdAt),
-    });
-    out.push({
-      label: t("run.details.started"),
-      value: formatDateTime(r.startedAt),
-    });
-    out.push({
-      label: t("run.details.finished"),
-      value: formatDateTime(r.finishedAt),
-    });
-    if (r.errorCode) {
-      out.push({
-        label: t("run.details.error"),
-        value: <code>{r.errorCode}</code>,
-      });
-    }
-    return out;
-  };
-
-  const debugDetailItems = (r: Run): readonly KVItem[] => {
-    const out: KVItem[] = [
-      { label: t("run.details.runId"), value: <code>{r.id}</code> },
-    ];
-    if (r.capsuleId) {
-      out.push({
-        label: t("run.details.capsule"),
-        value: <code>{r.capsuleId}</code>,
-      });
-    }
-    if (r.sourceSnapshotId) {
-      out.push({
-        label: t("run.details.sourceSnapshot"),
-        value: <code>{r.sourceSnapshotId}</code>,
-      });
-    }
-    if (r.dependencySnapshotId) {
-      out.push({
-        label: t("run.details.dependencySnapshot"),
-        value: <code>{r.dependencySnapshotId}</code>,
-      });
-    }
-    if (r.baseStateGeneration !== undefined) {
-      out.push({
-        label: t("run.details.baseGeneration"),
-        value: <code>{r.baseStateGeneration}</code>,
-      });
-    }
-    if (r.planDigest) {
-      out.push({
-        label: t("run.details.planDigest"),
-        value: <code>{r.planDigest}</code>,
-      });
-    }
-    return out;
-  };
-
   const pageTitle = () => {
     const r = runLatest();
     if (!r) return t("run.title.other");
@@ -1889,6 +1599,21 @@ function Inner(props: { readonly session: SessionRecord }) {
     if (r.type === "plan") return t("run.title.plan");
     return t("run.title.other");
   };
+
+  const lazySectionFallback = (error: unknown, retry: () => void) => (
+    <LazySectionError
+      error={error}
+      retry={retry}
+      testId="run-lazy-error"
+      class="wa-stack"
+      messageClass="wa-error"
+      actionsClass="wa-form-actions"
+      logLabel="[dashboard] Run section render error"
+    />
+  );
+  const preloadExpertDetails = () => preloadOnline(RunExpertDetails.preload);
+  const preloadProviderResolutionTable = () => preloadOnline(ProviderResolutionTable.preload);
+  const preloadRetryActions = () => preloadOnline(loadRunRetryActions);
 
   return installConsole();
 
@@ -2055,7 +1780,13 @@ function Inner(props: { readonly session: SessionRecord }) {
                   </Show>
                   {/* Why a policy stopped this plan or made it wait for an
                       approval: structured codes, never the recorded prose. */}
-                  <PolicyReasonList reasons={r().policyReasons ?? []} />
+                  <Show when={(r().policyReasons ?? []).length > 0}>
+                    <ErrorBoundary fallback={lazySectionFallback}>
+                      <Suspense>
+                        <PolicyReasonList reasons={r().policyReasons ?? []} />
+                      </Suspense>
+                    </ErrorBoundary>
+                  </Show>
 
                   {/* cost (backend values only). A failed read is an explicit
                       unknown-cost line, never silence; a rated-zero or
@@ -2066,12 +1797,17 @@ function Inner(props: { readonly session: SessionRecord }) {
                   <Show
                     when={(() => {
                       const read = isDeployableRun(r()) ? costRead() : undefined;
-                      return read ? runCostDisplayState(read) : undefined;
+                      const state = read ? runCostDisplayState(read) : undefined;
+                      return state && runCostDisplayHasContent(state) ? state : undefined;
                     })()}
                   >
                     {(state) => (
                       <>
-                        <CostSummary state={state()} />
+                        <ErrorBoundary fallback={lazySectionFallback}>
+                          <Suspense fallback={<p class="wa-cost-line" role="status">{t("run.cost.loading")}</p>}>
+                            <CostSummary state={state()} />
+                          </Suspense>
+                        </ErrorBoundary>
                         <Show when={state().kind === "unavailable"}>
                           <Button variant="secondary" size="sm" type="button" onClick={() => void refetchCost()}>
                             {t("run.cost.retry")}
@@ -2148,6 +1884,9 @@ function Inner(props: { readonly session: SessionRecord }) {
                         variant="secondary"
                         type="button"
                         busy={restartFailedInitialPlan.busy()}
+                        onPointerEnter={preloadRetryActions}
+                        onFocus={preloadRetryActions}
+                        onTouchStart={preloadRetryActions}
                         onClick={() => void restartFailedInitialPlan.run()}
                       >
                         {t("run.restartLatestSource")}
@@ -2171,6 +1910,9 @@ function Inner(props: { readonly session: SessionRecord }) {
                         variant="secondary"
                         type="button"
                         busy={retryPlan.busy()}
+                        onPointerEnter={preloadRetryActions}
+                        onFocus={preloadRetryActions}
+                        onTouchStart={preloadRetryActions}
                         onClick={() => void retryPlan.run()}
                       >
                         {t("run.retryPlan")}
@@ -2281,6 +2023,24 @@ function Inner(props: { readonly session: SessionRecord }) {
                     </div>
                   </Show>
 
+                  <Show when={failedPlanNeedsCapsuleRetry()}>
+                    <div class="wa-stack" data-testid="run-capsule-retry">
+                      <p class="wa-error" role="alert">
+                        {fetchFailedMessage(capsule.error, t)}
+                      </p>
+                      <div class="wa-form-actions">
+                        <Button
+                          variant="secondary"
+                          type="button"
+                          busy={capsule.loading}
+                          onClick={() => void refetchCapsule()}
+                        >
+                          {t("common.retry")}
+                        </Button>
+                      </div>
+                    </div>
+                  </Show>
+
                   <Show when={approve.error()}>
                     {(m) => (
                       <p class="wa-error" role="alert">
@@ -2381,46 +2141,26 @@ function Inner(props: { readonly session: SessionRecord }) {
                       </div>
                     </Show>
                     <Show when={changes().length > 0}>
-                      <details class="wb-disclosure">
-                        <summary>{t("common.details")}</summary>
-                        <div class="wa-change-grid">
-                          <For each={["create", "update", "delete"] as const}>
-                            {(action) => (
-                              <div class="wa-change-col">
-                                <h4>
-                                  {t(
-                                    `run.changes.${action}` as Parameters<
-                                      typeof t
-                                    >[0],
-                                  )}
-                                </h4>
-                                <Show
-                                  when={
-                                    changes().filter((c) => c.action === action)
-                                      .length > 0
-                                  }
-                                  fallback={
-                                    <p class="muted">{t("common.none")}</p>
-                                  }
-                                >
-                                  <ul>
-                                    <For
-                                      each={changes().filter(
-                                        (c) => c.action === action,
-                                      )}
-                                    >
-                                      {(item) => (
-                                        <li>
-                                          <code>{item.label}</code>
-                                        </li>
-                                      )}
-                                    </For>
-                                  </ul>
-                                </Show>
-                              </div>
-                            )}
-                          </For>
-                        </div>
+                      <details
+                        class="wb-disclosure"
+                        onToggle={(event) => {
+                          if (event.currentTarget.open) setChangesDetailsOpen(true);
+                        }}
+                      >
+                        <summary
+                          onPointerEnter={preloadExpertDetails}
+                          onFocus={preloadExpertDetails}
+                          onTouchStart={preloadExpertDetails}
+                        >
+                          {t("common.details")}
+                        </summary>
+                        <Show when={changesDetailsOpen()}>
+                          <ErrorBoundary fallback={lazySectionFallback}>
+                            <Suspense fallback={<Skeleton variant="row" count={2} />}>
+                              <RunChangesDetails changesByAction={changesByAction()} />
+                            </Suspense>
+                          </ErrorBoundary>
+                        </Show>
                       </details>
                     </Show>
                   </Card>
@@ -2429,7 +2169,11 @@ function Inner(props: { readonly session: SessionRecord }) {
                 {/* ===== change detail — surfaced by default, not buried ===== */}
                 <Show when={planResources().some(isActionablePlanResource)}>
                   <Card>
-                    <PlanResourceList resources={planResources()} />
+                    <ErrorBoundary fallback={lazySectionFallback}>
+                      <Suspense fallback={<Skeleton variant="row" count={2} />}>
+                        <PlanResourceList resources={planResources()} />
+                      </Suspense>
+                    </ErrorBoundary>
                   </Card>
                 </Show>
 
@@ -2458,14 +2202,31 @@ function Inner(props: { readonly session: SessionRecord }) {
                 </Show>
 
                 <Show when={providerRowsNeedingAttention().length > 0}>
-                  <details class="wb-disclosure">
-                    <summary>{t("run.connections.reviewTitle")}</summary>
-                    <Card>
-                      <p class="wa-notice">{t("run.connections.reviewBody")}</p>
-                      <ProviderResolutionTable
-                        rows={providerRowsNeedingAttention()}
-                      />
-                    </Card>
+                  <details
+                    class="wb-disclosure"
+                    onToggle={(event) => {
+                      if (event.currentTarget.open) setProviderAttentionOpen(true);
+                    }}
+                  >
+                    <summary
+                      onPointerEnter={preloadProviderResolutionTable}
+                      onFocus={preloadProviderResolutionTable}
+                      onTouchStart={preloadProviderResolutionTable}
+                    >
+                      {t("run.connections.reviewTitle")}
+                    </summary>
+                    <Show when={providerAttentionOpen()}>
+                      <Card>
+                        <p class="wa-notice">{t("run.connections.reviewBody")}</p>
+                        <ErrorBoundary fallback={lazySectionFallback}>
+                          <Suspense fallback={<Skeleton variant="row" count={2} />}>
+                            <ProviderResolutionTable
+                              rows={providerRowsNeedingAttention()}
+                            />
+                          </Suspense>
+                        </ErrorBoundary>
+                      </Card>
+                    </Show>
                   </details>
                 </Show>
 
@@ -2473,117 +2234,77 @@ function Inner(props: { readonly session: SessionRecord }) {
                 <Show when={showDiagnosticsPanel()}>
                   <Card>
                     <CardHeader title={t("run.diagnostics.logs")} />
-                    <Show when={connectionVerificationRequired()}>
-                      <div class="wa-stack">
-                        <p class="wa-notice">
-                          {accessIssueDiagnostic(runAccessIssue()!).title}
-                        </p>
-                      </div>
-                    </Show>
                     <Switch>
                       {/* Prefer last-good diagnostics: only skeleton / show the
                           fetch-failed line on the INITIAL load (no snapshot) —
                           a transient refetch error must keep the diagnostics on
                           screen, not swap them for an error line. */}
-                      <Match when={logs.loading && !logData()}>
+                      <Match when={logs.loading && !logData() && !connectionVerificationRequired()}>
                         <Skeleton variant="row" count={2} />
                       </Match>
-                      <Match when={diagnosticRows().length > 0}>
-                        <Show
-                          when={
-                            r().status === "failed" &&
-                            !connectionVerificationRequired()
-                          }
-                        >
-                          <p class="wa-error">{t("run.diagnostics.failed")}</p>
-                        </Show>
-                        <details
-                          class="wb-disclosure"
-                          open={r().status === "running" || r().status === "failed"}
-                        >
-                          <summary>
-                            {t("run.diagnostics.logs")}{" "}
-                            <Badge tone="muted">
-                              {diagnosticRows().length}
-                            </Badge>
-                          </summary>
-                          <ul class="wa-diags">
-                            <For each={diagnosticRows()}>
-                              {(d) => <DiagnosticRow diagnostic={d} />}
-                            </For>
-                          </ul>
-                        </details>
+                      <Match when={connectionVerificationRequired() || diagnosticRows().length > 0}>
+                        <ErrorBoundary fallback={lazySectionFallback}>
+                          <Suspense fallback={<Skeleton variant="row" count={2} />}>
+                            <RunDiagnosticsSection
+                              runStatus={r().status}
+                              accessIssue={runAccessIssue()}
+                              diagnostics={diagnosticRows()}
+                              logsInitialLoading={logs.loading && !logData()}
+                              logsLoading={logs.loading}
+                              logsError={logs.error}
+                              hasLogData={Boolean(logData())}
+                              onRetryLogs={() => void refetchLogs()}
+                              classifyCode={accessIssueFromErrorCode}
+                              Pre={DiagnosticPre}
+                            />
+                          </Suspense>
+                        </ErrorBoundary>
                       </Match>
                       <Match when={logs.error && !logData()}>
-                        <p class="wa-error">
+                        <p class="wa-error" role="alert">
                           {fetchFailedMessage(logs.error, t)}
                         </p>
+                        <div class="wa-form-actions">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            type="button"
+                            busy={logs.loading}
+                            onClick={() => void refetchLogs()}
+                          >
+                            {t("common.retry")}
+                          </Button>
+                        </div>
                       </Match>
                     </Switch>
                   </Card>
                 </Show>
 
                 {/* ===== expert details (folded) ===== */}
-                <details class="wb-disclosure">
-                  <summary>{t("run.details.title")}</summary>
-                  <div class="wa-stack">
-                    <Card>
-                      <KVList items={supportDetailItems(r())} />
-                    </Card>
-                    <details class="wb-disclosure">
-                      <summary>{t("run.details.debug")}</summary>
-                      <Card>
-                        <KVList items={debugDetailItems(r())} />
-                      </Card>
-                    </details>
-                    <Card>
-                      <CardHeader title={t("run.inputs.title")} />
-                      <Show
-                        when={inputs().length > 0}
-                        fallback={<p class="muted">{t("run.inputs.empty")}</p>}
-                      >
-                        <NameList names={inputs()} />
-                      </Show>
-                    </Card>
-                    <Card>
-                      <CardHeader title={t("run.connections.title")} />
-                      <Show
-                        when={
-                          connections().length > 0 || providerRows().length > 0
-                        }
-                        fallback={
-                          <p class="muted">{t("run.connections.empty")}</p>
-                        }
-                      >
-                        <Show
-                          when={providerRows().length > 0}
-                          fallback={<NameList names={connections()} />}
-                        >
-                          <ProviderResolutionTable rows={providerRows()} />
-                        </Show>
-                      </Show>
-                    </Card>
-                    <details class="wb-disclosure">
-                      <summary>
-                        {t("run.audit.title")}{" "}
-                        <Badge tone="muted">
-                          {(logData()?.auditEvents ?? []).length}
-                        </Badge>
-                      </summary>
-                      <Card>
-                        <Show
-                          when={(logData()?.auditEvents ?? []).length > 0}
-                          fallback={<p class="muted">{t("run.audit.empty")}</p>}
-                        >
-                          <ul class="wa-audit">
-                            <For each={logData()?.auditEvents ?? []}>
-                              {(event) => <AuditEventRow event={event} />}
-                            </For>
-                          </ul>
-                        </Show>
-                      </Card>
-                    </details>
-                  </div>
+                <details
+                  class="wb-disclosure"
+                  onToggle={(event) => {
+                    if (event.currentTarget.open) setExpertDetailsOpen(true);
+                  }}
+                >
+                  <summary
+                    onPointerEnter={preloadExpertDetails}
+                    onFocus={preloadExpertDetails}
+                    onTouchStart={preloadExpertDetails}
+                  >
+                    {t("run.details.title")}
+                  </summary>
+                  <Show when={expertDetailsOpen()}>
+                    <ErrorBoundary fallback={lazySectionFallback}>
+                      <Suspense fallback={<Card><Skeleton variant="row" count={3} /></Card>}>
+                        <RunExpertDetails
+                          run={r()}
+                          providerRows={providerRows()}
+                          auditEvents={logData()?.auditEvents ?? []}
+                        />
+                      </Suspense>
+                    </ErrorBoundary>
+                  </Show>
                 </details>
 
                 {/* A late QR card must not move the recorded changes or the

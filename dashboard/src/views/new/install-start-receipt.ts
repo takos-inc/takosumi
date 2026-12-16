@@ -1,7 +1,9 @@
 import type { CreateGitInstallAttemptRequest } from "takosumi-contract";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { isImmutableSourceRevision } from "../../lib/control-api.ts";
+import { isImmutableSourceRevision } from "../../lib/control-api-install.ts";
+
+export { clearLegacyStoreInstallReceipts } from "./install-legacy-receipts.ts";
 
 export interface ResolvedStoreVersion {
   readonly tag: string;
@@ -19,26 +21,6 @@ function receiptKey(intent: readonly unknown[], kind = "install-start"): string 
   const input = new TextEncoder().encode(JSON.stringify(intent));
   // Self-hosted HTTP sites can use sessionStorage without having crypto.subtle.
   return `takosumi.${kind}:${bytesToHex(sha256(input))}`;
-}
-
-const LEGACY_STORE_INSTALL_KEY_RE = /^takosumi\.store-install(?:-index)?:[a-f0-9]{64}$/u;
-
-/**
- * Remove legacy Store resume receipts written by earlier dashboard builds so
- * stale browser state never hijacks Store cards or reopen flows.
- */
-export function clearLegacyStoreInstallReceipts(storage?: Storage): void {
-  try {
-    const target = storage ?? window.localStorage;
-    const keys: string[] = [];
-    for (let i = 0; i < target.length; i += 1) {
-      const key = target.key(i);
-      if (key && LEGACY_STORE_INSTALL_KEY_RE.test(key)) keys.push(key);
-    }
-    for (const key of keys) target.removeItem(key);
-  } catch {
-    // Storage access is optional (e.g. private browsing or restricted iframes).
-  }
 }
 
 /** The receipt matches an exact intent without storing the Git URL or input. */

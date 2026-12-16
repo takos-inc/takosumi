@@ -356,4 +356,21 @@ describe("Notifications", () => {
       setLocale(previousLocale);
     }
   });
+
+  test("Wave 7A: parallel cold load, inline refresh-error recovery, header refresh, and non-suspending ownership reads", () => {
+    // Non-suspending reads via readyOrUndefined(personalApps) in both views.
+    expect(notificationsSource).toContain("readyOrUndefined(personalApps)");
+    expect(notificationsSource).not.toContain("personalApps()");
+    expect(userMenuSource).toContain("readyOrUndefined(personalApps)");
+    expect(userMenuSource).not.toContain("personalApps()");
+
+    // Cold load starts feed refresh in parallel instead of waiting for appOwnershipAvailable().
+    expect(notificationsSource).toContain(
+      '() => (personalApps.error ? null : (selectedWorkspaceId() ?? ""))',
+    );
+    // Header refresh button and inline refresh-error banner with Retry.
+    expect(notificationsSource).toContain('t("common.refresh")');
+    expect(notificationsSource).toContain('data-testid="notif-refresh-error"');
+    expect(notificationsSource).toContain("const refreshError = () =>");
+  });
 });

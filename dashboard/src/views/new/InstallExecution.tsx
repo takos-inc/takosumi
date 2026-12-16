@@ -13,24 +13,28 @@ import {
 import { Portal } from "solid-js/web";
 import { AlertCircle, ChevronDown, ExternalLink, ShieldAlert } from "lucide-solid";
 import {
-  approveRun,
   ControlApiError,
   ControlApiIndeterminateError,
-  createApplyRun,
+  type Run,
+} from "../../lib/control-api-core.ts";
+import {
   getCapsule,
-  getRun,
-  getRunCostInfo,
-  getRunLogs,
   getStateVersion,
   listCapsuleActivity,
   listStateVersions,
+} from "../../lib/control-api-apps.ts";
+import {
+  approveRun,
+  createApplyRun,
+  getRun,
+  getRunCostInfo,
+  getRunLogs,
   openRunStream,
-  type Run,
-} from "../../lib/control-api.ts";
+} from "../../lib/control-api-runs.ts";
 import { type MessageKey, t } from "../../i18n/index.ts";
 import { Badge, Button, Checkbox, Spinner } from "../../components/ui/index.ts";
 import { fetchFailedMessage, friendlyError } from "../../lib/error-copy.ts";
-import { createLastGoodValue } from "../../lib/resource-read.ts";
+import { createLastGoodValue, readyOrUndefined } from "../../lib/resource-read.ts";
 import { committedStateVersionIdForApply, readAppliedRunStateVersion } from "../../lib/applied-run-state-version.ts";
 import {
   formatUsdMicros,
@@ -972,7 +976,7 @@ export default function InstallExecution(props: Props) {
     const latest = runLatest();
     return isReviewRun(latest?.type) && latest?.status === "succeeded" ? latest.id : undefined;
   };
-  const [planCost] = createResource(reviewedPlanRunId, (id) => {
+  const [planCost, { refetch: refetchPlanCost }] = createResource(reviewedPlanRunId, (id) => {
     const scope = readScope();
     return readRunCost(() => getRunCostInfo(id, {
       isCurrent: () => ownsRead(scope) && reviewedPlanRunId() === id,
@@ -982,7 +986,7 @@ export default function InstallExecution(props: Props) {
     // Never show the previous Plan's cost while the current one loads.
     if (planCost.loading) return undefined;
     if (planCost.error) return { kind: "unavailable" };
-    const read = planCost();
+    const read = readyOrUndefined(planCost);
     if (read?.status === "loaded" && read.cost.runId !== reviewedPlanRunId()) return undefined;
     return read ? runCostDisplayState(read) : undefined;
   };
@@ -996,7 +1000,7 @@ export default function InstallExecution(props: Props) {
   };
   const costIsBlocked = () => {
     const state = costState();
-    return state && state.kind !== "unavailable" && state.cost.blocked;
+    return Boolean(state && state.kind !== "unavailable" && state.cost.blocked);
   };
   // A manual confirmation also waits for the current Plan's cost decision.
   // An unavailable estimate requires review. A refusal keeps Apply disabled.
@@ -1335,6 +1339,16 @@ export default function InstallExecution(props: Props) {
                         <>
                           <CostSummary state={state()} />
                           <Show when={costLine(state())}>{(line) => <p class="iv-muted">{line()}</p>}</Show>
+                          <Show when={state().kind === "unavailable"}>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              type="button"
+                              onClick={() => void refetchPlanCost()}
+                            >
+                              {t("run.cost.retry")}
+                            </Button>
+                          </Show>
                         </>
                       )}
                     </Show>
@@ -1405,7 +1419,9 @@ export default function InstallExecution(props: Props) {
                       aria-describedby={props.blockedReason ? props.blockedReasonId ?? "iv-plan-outdated" : undefined}
                       onClick={() => void install()}
                     >
-                      {t(props.backgroundReview && isInstall() ? "installStore.progress.installReviewed" : copy().allow)}
+                      {!isRemoval() && costIsBlocked()
+                        ? t("run.deployBlocked")
+                        : t(props.backgroundReview && isInstall() ? "installStore.progress.installReviewed" : copy().allow)}
                     </Button>
                     {discardButton()}
                     <Show when={(props.purpose ?? "install") !== "install"}>

@@ -30,6 +30,7 @@ import {
 import { isImeComposing } from "../../../../lib/ime.ts";
 import { dashboardDocsHref } from "../../../../lib/runtime-capabilities.ts";
 import { appOwnershipAvailable } from "../../../../lib/control-api.ts";
+import { readyOrUndefined } from "../../../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../../../lib/workspace-state.ts";
 import {
   attentionCount,
@@ -67,8 +68,9 @@ export default function UserMenu() {
     () => (open() ? true : null),
     () => appOwnershipAvailable(),
   );
-  const appNotifications = () => !personalApps.error && personalApps() === true;
-  const legacyNotifications = () => !personalApps.error && personalApps() === false;
+  const personalAppsReady = () => readyOrUndefined(personalApps);
+  const appNotifications = () => !personalApps.error && personalAppsReady() === true;
+  const legacyNotifications = () => !personalApps.error && personalAppsReady() === false;
   createEffect(() => {
     if (!open()) return;
     if (appNotifications()) {

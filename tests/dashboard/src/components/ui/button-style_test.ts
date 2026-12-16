@@ -24,6 +24,15 @@ describe("dashboard button styles", () => {
     );
   });
 
+  test("gives disabled danger buttons a high-contrast neutral surface and guards aria-disabled hover", () => {
+    expect(componentsCssSource).toMatch(
+      /\.tg-btn-secondary:disabled,\s*\.tg-btn-secondary\[aria-disabled="true"\],\s*\.tg-btn-danger:disabled,\s*\.tg-btn-danger\[aria-disabled="true"\]\s*\{[^}]*background:\s*var\(--tg-bg-subtle\);[^}]*color:\s*var\(--tg-fg-muted\);[^}]*opacity:\s*1;/u,
+    );
+    expect(componentsCssSource).toContain(
+      '.tg-btn-danger:hover:not(:disabled):not([aria-disabled="true"])',
+    );
+  });
+
   // Link-buttons render caller-supplied URLs (the app-handoff return_uri comes
   // from a query parameter), so the anchor must never carry a `javascript:`
   // href. There is no DOM harness for dashboard components, so the guard is

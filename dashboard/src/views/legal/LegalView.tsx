@@ -4,7 +4,7 @@
  * (`TAKOSUMI_OPERATOR_NAME`, `TAKOSUMI_SUPPORT_EMAIL`, `TAKOSUMI_SUPPORT_URL`)
  * or host `legal.*` extension contributions, never hardcoded in OSS Core.
  */
-import "../../styles/app-views.css";
+import "../../styles/legal.css";
 import { A, useParams } from "@solidjs/router";
 import { createEffect, For, Show } from "solid-js";
 import type { TakosumiOperatorLegalInfo } from "takosumi-contract";

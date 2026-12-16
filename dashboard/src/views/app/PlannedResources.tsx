@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js";
 import { Badge } from "../../components/ui/index.ts";
-import type { CapsuleCompatibilityResource } from "../../lib/control-api.ts";
+import type { CapsuleCompatibilityResource } from "../../lib/control-api-core.ts";
 import { t } from "../../i18n/index.ts";
 
 /**

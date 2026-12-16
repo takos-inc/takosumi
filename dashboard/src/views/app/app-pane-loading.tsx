@@ -34,12 +34,18 @@ export function createAppPaneLoading(
     const section = activeSection();
     return section && !untrack(() => paneLoaded(section)) && navigator.onLine === false ? undefined : section;
   });
-  const [paneCode] = createResource(
-    () => {
+  const paneRequest = createMemo<{ readonly load: PaneLoader; readonly attempt: number } | undefined>(
+    (previous) => {
+      const attempt = paneAttempt();
       const section = requestedSection();
-      return section && appPanePreloads[section];
+      const load = section && appPanePreloads[section];
+      if (!load || untrack(() => loadedPanes().has(load))) return undefined;
+      return previous?.load === load && previous.attempt === attempt ? previous : { load, attempt };
     },
-    async (load) => {
+  );
+  const [paneCode] = createResource(
+    paneRequest,
+    async ({ load }) => {
       await load();
       // Remember only code readiness. A late import must not select a pane,
       // steal focus, or dispose the drafts already mounted in other panes.
@@ -51,8 +57,12 @@ export function createAppPaneLoading(
     const section = activeSection();
     return section && !paneLoaded(section) ? section : undefined;
   };
-  const paneFailure = (): "offline" | "interrupted" | undefined => !requestedSection() || paneCode.error instanceof OfflineRouteError
-    ? "offline" : paneCode.error ? "interrupted" : undefined;
+  const paneFailure = (): "offline" | "interrupted" | undefined => {
+    if (!requestedSection()) return "offline";
+    if (paneCode.loading) return undefined;
+    if (paneCode.error instanceof OfflineRouteError) return "offline";
+    return paneCode.error ? "interrupted" : undefined;
+  };
   const paneStatus = (section: AppPageSection, loading: JSX.Element) => (
     <Show when={paneFailure()} keyed fallback={loading}>
       {(issue) => (

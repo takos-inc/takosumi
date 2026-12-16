@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import { recoverApplyRun } from "../../lib/apply-run-recovery.ts";
-import type { Run } from "../../lib/control-api.ts";
+import type { Run } from "../../lib/control-api-core.ts";
 
 export interface ApplyAttempt {
   readonly plan: Run;

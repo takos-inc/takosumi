@@ -14,6 +14,10 @@ const shellCssSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/styles/shell.css"),
   "utf8",
 );
+const signInCssSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/styles/sign-in.css"),
+  "utf8",
+);
 const passwordAuthCssSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/styles/password-auth.css"),
   "utf8",
@@ -238,8 +242,14 @@ describe("SignInView disabled OAuth guidance", () => {
       "border: 1px dashed var(--tg-line-strong)",
     );
     expect(shellCssSource).not.toContain("repeating-linear-gradient");
+    expect(signInCssSource).toMatch(
+      /\.auth-theme-switcher\s*\{[^}]*display:\s*inline-flex;/,
+    );
+    expect(signInCssSource).not.toMatch(
+      /\.auth-theme-switcher\s*\{[^}]*display:\s*none;/,
+    );
     expect(shellCssSource).not.toMatch(
-      /\.auth-theme-switcher\s*\{[\s\S]*?display:\s*none;/,
+      /\.auth-theme-switcher\s*\{[^}]*display:\s*none;/,
     );
   });
 

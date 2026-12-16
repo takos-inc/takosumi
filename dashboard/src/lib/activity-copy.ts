@@ -389,6 +389,9 @@ export function activityServiceName(
   if (recorded) return recorded;
   const capsuleId =
     metaString(metadata, "capsuleId") ??
+    (event.targetType === "interface_link"
+      ? metaString(metadata, "providerCapsuleId")
+      : undefined) ??
     (event.targetType === "capsule" && event.targetId
       ? event.targetId
       : undefined);

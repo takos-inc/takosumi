@@ -1,8 +1,10 @@
 import { createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
 import {
-  type CapsuleAppReadOptions, type CapsuleAppView, ControlApiError, getCapsuleApp,
-  getCapsuleConfigurationContext, resetAppOwnershipCache,
-} from "../../lib/control-api.ts";
+  type CapsuleAppView, ControlApiError, resetAppOwnershipCache,
+} from "../../lib/control-api-core.ts";
+import {
+  type CapsuleAppReadOptions, getCapsuleApp, getCapsuleConfigurationContext,
+} from "../../lib/control-api-apps.ts";
 import { createLastGoodValue, readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { forgetAppHistory } from "./app-history-return.ts";

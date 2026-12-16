@@ -1,5 +1,5 @@
 import { createEffect, onCleanup, untrack } from "solid-js";
-import type { Run } from "../../lib/control-api.ts";
+import type { Run } from "../../lib/control-api-core.ts";
 
 const TERMINAL = new Set<Run["status"]>([
   "succeeded",

@@ -81,7 +81,7 @@
   color: var(--tg-accent-fg);
   -webkit-text-fill-color: var(--tg-accent-fg);
 }
-.tg-btn-primary:hover:not(:disabled) {
+.tg-btn-primary:hover:not(:disabled):not([aria-disabled="true"]) {
   color: var(--tg-accent-fg);
   -webkit-text-fill-color: var(--tg-accent-fg);
   /* Darken (not brighten) on hover so the white label keeps AA contrast. */
@@ -106,11 +106,24 @@
   border-color: var(--tg-line-strong);
   box-shadow: var(--tg-shadow-xs);
 }
-.tg-btn-secondary:hover:not(:disabled) {
+.tg-btn-secondary:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: var(--tg-line-strong);
   color: var(--tg-fg);
   background: var(--tg-bg-subtle);
   box-shadow: var(--tg-shadow-xs);
+}
+/* Solid neutral disabled state so disabled secondary and danger buttons clear
+   WCAG AA text contrast (>= 5.04:1 light / 6.62:1 dark) instead of washed-out
+   opacity. */
+.tg-btn-secondary:disabled,
+.tg-btn-secondary[aria-disabled="true"],
+.tg-btn-danger:disabled,
+.tg-btn-danger[aria-disabled="true"] {
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg-muted);
+  border-color: var(--tg-line);
+  box-shadow: none;
+  opacity: 1;
 }
 .tg-btn-ghost {
   background: transparent;
@@ -131,7 +144,7 @@
   border-color: color-mix(in srgb, var(--tg-danger) 55%, var(--tg-line-strong));
   box-shadow: var(--tg-shadow-xs);
 }
-.tg-btn-danger:hover:not(:disabled) {
+.tg-btn-danger:hover:not(:disabled):not([aria-disabled="true"]) {
   background: color-mix(in srgb, var(--tg-danger) 12%, transparent);
   color: var(--tg-danger-text);
   border-color: var(--tg-danger);
@@ -213,16 +226,6 @@
   letter-spacing: 0;
   margin: 0;
 }
-/* In-card load-failure: message + a retry control, stacked. */
-.tg-card-error {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--tg-s-3);
-}
-.tg-card-error p {
-  margin: 0;
-}
 .tg-card-subtitle {
   margin: 4px 0 0;
   color: var(--tg-fg-muted);
@@ -291,37 +294,6 @@
   color: var(--tg-fg-subtle);
   border-color: var(--tg-line);
 }
-/* ----- Segmented control (refined toggle group; quiet, not accent-filled) - */
-.tg-segmented {
-  display: inline-flex;
-  width: fit-content;
-  max-width: 100%;
-  align-self: flex-start;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1);
-  padding: var(--tg-s-1);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-subtle);
-}
-.tg-segmented .tg-btn,
-.tg-segmented .tg-btn:hover:not(:disabled) {
-  min-height: 32px;
-  border: 0;
-  box-shadow: none;
-  background: transparent;
-  color: var(--tg-fg-muted);
-  font-weight: 600;
-}
-.tg-segmented .tg-btn:hover:not(:disabled) {
-  color: var(--tg-fg);
-}
-.tg-segmented .tg-btn-primary,
-.tg-segmented .tg-btn-primary:hover:not(:disabled) {
-  background: var(--tg-bg-elev);
-  color: var(--tg-fg);
-  box-shadow: var(--tg-shadow-sm);
-}
 
 /* ----- Form fields ----- */
 .tg-field {
@@ -338,7 +310,7 @@
   gap: 4px;
 }
 .tg-field-required {
-  color: var(--tg-danger);
+  color: var(--tg-danger-text);
 }
 .tg-field-hint {
   font-size: var(--tg-fs-xs);
@@ -346,7 +318,7 @@
 }
 .tg-field-error {
   font-size: var(--tg-fs-xs);
-  color: var(--tg-danger);
+  color: var(--tg-danger-text);
 }
 .tg-input,
 .tg-select,
@@ -696,82 +668,6 @@
   background: var(--tg-danger-soft);
   border-color: var(--tg-danger-border);
 }
-/* ----- Buttons (legacy .btn taxonomy) ----- */
-.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-  min-height: 36px;
-  padding: 0.52em 0.95em;
-  border-radius: var(--tg-r-md);
-  font-weight: 600;
-  font-size: var(--tg-fs-sm);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--tg-fg);
-  transition:
-    background 120ms ease,
-    border-color 120ms ease,
-    color 120ms ease;
-  white-space: nowrap;
-  font-family: var(--tg-font-display);
-  cursor: pointer;
-  text-decoration: none;
-}
-.btn:hover:not(:disabled) {
-  text-decoration: none;
-}
-.btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-.btn-primary {
-  background: var(--tg-accent-grad);
-  color: var(--tg-accent-fg);
-  border-color: transparent;
-  box-shadow: var(--tg-accent-btn-shadow);
-}
-.btn-primary:hover:not(:disabled) {
-  color: var(--tg-accent-fg);
-  background: var(--tg-accent-emphasis-hover);
-}
-.btn-secondary {
-  background: transparent;
-  color: var(--tg-fg);
-  border-color: var(--tg-line-strong);
-}
-.btn-secondary:hover:not(:disabled) {
-  border-color: var(--tg-line-strong);
-  color: var(--tg-fg);
-  background: var(--tg-bg-subtle);
-}
-.btn-danger {
-  /* Outline treatment — see .tg-btn-danger (label uses AA-safe danger-text). */
-  background: transparent;
-  color: var(--tg-danger-text);
-  border: 1px solid
-    color-mix(in srgb, var(--tg-danger) 55%, var(--tg-line-strong));
-  padding: 0.6em 1.2em;
-  border-radius: var(--tg-r-md);
-  font-weight: 600;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-  box-shadow: var(--tg-shadow-xs);
-  transition:
-    background var(--tg-dur) var(--tg-ease),
-    border-color var(--tg-dur) var(--tg-ease);
-}
-.btn-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--tg-danger) 12%, transparent);
-  color: var(--tg-danger-text);
-  border-color: var(--tg-danger);
-}
-.btn-danger:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
 /* ----- Wordmark ----- */
 .wordmark {
   display: inline-flex;
@@ -792,47 +688,6 @@ a.wordmark {
 .wordmark-text {
   font-size: var(--tg-fs-lg);
   letter-spacing: 0;
-}
-.wordmark-sub {
-  font-size: var(--tg-fs-xs);
-  color: var(--tg-fg-muted);
-  font-weight: 500;
-  letter-spacing: 0;
-  text-transform: uppercase;
-}
-/* ----- Page chrome ----- */
-.account-nav {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: var(--tg-s-3);
-}
-.account-nav a {
-  display: block;
-  padding: var(--tg-s-5);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-elev);
-  color: var(--tg-fg);
-  font-weight: 600;
-  font-size: var(--tg-fs-base);
-  transition:
-    border-color var(--tg-dur) var(--tg-ease),
-    background var(--tg-dur) var(--tg-ease),
-    color var(--tg-dur) var(--tg-ease);
-}
-.account-nav a:hover {
-  border-color: var(--tg-line-strong);
-  background: var(--tg-bg-subtle);
-  color: var(--tg-accent-text);
-}
-/* ----- Detail nav (tabs) ----- */
-.detail-nav {
-  display: flex;
-  gap: var(--tg-s-2);
-  margin-top: var(--tg-s-4);
-  border-bottom: 1px solid var(--tg-line);
-  padding-bottom: 0;
-  flex-wrap: wrap;
 }
 /* ----- Confirm dialog overlay (ConfirmDialogRenderer) ----- */
 .tg-confirm-overlay {
@@ -907,8 +762,8 @@ a.wordmark {
   margin-top: 0.25rem;
 }
 
-/* Keep the shared target size in compact action rows on touch devices too. */
-@media (pointer: coarse) {
+/* Keep the shared target size in compact action rows on touch/mobile viewports too. */
+@media (pointer: coarse), (max-width: 640px) {
   .tg-btn-sm,
   .tg-checkbox {
     min-height: var(--tg-control-height);

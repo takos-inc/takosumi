@@ -10,7 +10,7 @@ import { Button, Checkbox, FormField, Input, Skeleton } from "../../components/u
 import type {
   CapsuleAppVersion,
   PublicStateVersion,
-} from "../../lib/control-api.ts";
+} from "../../lib/control-api-core.ts";
 import { repositoryLabel, versionLabel } from "../../lib/app-page.ts";
 import { t } from "../../i18n/index.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";

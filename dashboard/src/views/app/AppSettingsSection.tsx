@@ -16,11 +16,11 @@ import {
   For,
   Index,
   type JSX,
+  lazy,
   Match,
   on,
   onCleanup,
   Show,
-  Suspense,
   Switch,
 } from "solid-js";
 import { useBeforeLeave } from "@solidjs/router";
@@ -45,15 +45,18 @@ import {
   Spinner,
   Textarea,
 } from "../../components/ui/index.ts";
+import DeferredSettings from "../../components/DeferredSettings.tsx";
+import type {
+  InstallConfig,
+  ProviderBinding,
+  ProviderBindings,
+  ProviderConnection,
+} from "../../lib/control-api-core.ts";
 import {
   createCapsuleConfigurationPlan,
   type AppConnectionChoice,
-  type InstallConfig,
-  type ProviderBinding,
-  type ProviderBindings,
-  type ProviderConnection,
-  testConnection,
-} from "../../lib/control-api.ts";
+} from "../../lib/control-api-apps.ts";
+import { testConnection } from "../../lib/control-api-connections.ts";
 import {
   buildConfigVariablePatch,
   type ConfigVariableRow,
@@ -68,8 +71,15 @@ import { isSameAppPaneNavigation } from "../../lib/app-links.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
+import { routeModule } from "../../lib/route-module.ts";
 import { locale, t } from "../../i18n/index.ts";
-import ConnectionCreateForm from "../workspace/connections/ConnectionCreateForm.tsx";
+
+// Inline connection setup is only opened when a user clicks Connect /
+// Connect another. Keep its setup catalog and OAuth/token editor out of
+// the Settings chunk until requested.
+const ConnectionCreateForm = lazy(
+  routeModule(() => import("../workspace/connections/ConnectionCreateForm.tsx")),
+);
 
 function providerTail(provider: string): string {
   const normalized = provider.toLowerCase().trim();
@@ -192,7 +202,10 @@ export default function AppSettingsSection(props: {
   readonly bindingsFailed: boolean;
   readonly onRetryReads: () => void;
   readonly connections: readonly ProviderConnection[];
+  readonly connectionsLoading?: boolean;
+  readonly connectionsFailed?: boolean;
   readonly onConnectionsChanged: () => void;
+  readonly onReloadDraft?: () => void;
   readonly reviewBusy: boolean;
   /** Another change is under way or waiting for review, so settings wait. */
   readonly changeWaits?: boolean;
@@ -271,6 +284,7 @@ export default function AppSettingsSection(props: {
     return Boolean(base && current && dirty() && draftConflicts(base.read, current));
   });
   const loadDraft = (read: SettingsRead, seed: number) => {
+    configurationAttempt = undefined;
     setVariableRows([...configRowsFromInstallConfig(read.config, locale())]);
     cancelAllVariableCompositions();
     setRows([...(read.bindings ?? [])]);
@@ -294,11 +308,21 @@ export default function AppSettingsSection(props: {
       setDraftBase({ read, seed });
     }
   }));
+  const connectionPane = () => props.pane === "connections";
+  const ownerConnectionsLoading = () =>
+    !props.member && Boolean(props.connectionsLoading);
+  const ownerConnectionsFailed = () =>
+    !props.member && Boolean(props.connectionsFailed) && !props.connectionsLoading;
+  const ownerConnectionsUnavailable = () =>
+    ownerConnectionsLoading() || ownerConnectionsFailed();
   const hasSettingsReadError = () =>
     (!props.installConfigLoading && !configCurrent()) ||
     (!props.authorityLoading && (props.authorityFailed || !props.authorityGuard));
   const readPending = () =>
-    props.installConfigLoading || props.authorityLoading || props.bindingsLoading;
+    props.installConfigLoading ||
+    props.authorityLoading ||
+    props.bindingsLoading ||
+    (ownerConnectionsLoading() && (connectionPane() || rows().length > 0));
   useBeforeLeave((event) => {
     if (disposed || event.defaultPrevented) return;
     // Composition text is transient. Drop it before either allowing an
@@ -449,6 +473,7 @@ export default function AppSettingsSection(props: {
     setFormError(undefined);
     const read = currentRead();
     if (!read?.bindings || conflicts() || props.accessKnown === false || props.reviewBusy || !dirty()) return;
+    if (rows().length > 0 && ownerConnectionsUnavailable()) return;
     const { config, guard } = read;
     const bindings = props.member && !bindingsDirty()
       ? { bindings: rows() } : reviewedBindings(rows(), props.connections, props.memberConnectionChoices);
@@ -510,7 +535,6 @@ export default function AppSettingsSection(props: {
     if (canRetryUnconfirmedReview() && configurationAttempt) props.onReview(configurationAttempt.create);
   };
 
-  const connectionPane = () => props.pane === "connections";
   return (
     <>
       {/* Kept as a sibling outside <form class="ap-settings-form"> so inline
@@ -519,7 +543,7 @@ export default function AppSettingsSection(props: {
       <fieldset
         class="ap-settings-fields"
         hidden={!connectionPane()}
-        disabled={!connectionPane() || !currentRead()?.bindings || conflicts() || props.starting}
+        disabled={!connectionPane() || !currentRead()?.bindings || conflicts() || props.starting || ownerConnectionsUnavailable()}
         data-testid="app-connections"
       >
         <Show when={draftBase()?.read.bindings}>
@@ -532,20 +556,38 @@ export default function AppSettingsSection(props: {
                 const choices = () => connectionChoices(row().provider, props.connections, props.memberConnectionChoices);
                 const selected = () => choices().find((c) => c.id === row().connectionId);
                 const bound = () => selected() || (props.member && row().connectionId);
+                const connectionState = () =>
+                  ownerConnectionsLoading()
+                    ? "loading"
+                    : ownerConnectionsFailed()
+                      ? "error"
+                      : bound()
+                        ? "connected"
+                        : "missing";
                 const formId = `app-connect-${index}`;
                 return (
                   <article
                     class="iv-connection-row"
                     data-testid="app-connection-row"
                     data-provider-source={row().provider}
-                    data-connection-state={bound() ? "connected" : "missing"}
+                    data-connection-state={connectionState()}
                   >
                     <div class="iv-connection-head">
                       <strong>{rowLabels()[index]}</strong>
-                      <Badge tone={bound() ? "ok" : "warn"}>
-                        {bound() ? t("app.settings.connected") : t("app.settings.notConnected")}
-                      </Badge>
+                      <Show
+                        when={!ownerConnectionsUnavailable()}
+                        fallback={
+                          <Show when={ownerConnectionsLoading()}>
+                            <Badge tone="muted">{t("common.loading")}</Badge>
+                          </Show>
+                        }
+                      >
+                        <Badge tone={bound() ? "ok" : "warn"}>
+                          {bound() ? t("app.settings.connected") : t("app.settings.notConnected")}
+                        </Badge>
+                      </Show>
                     </div>
+                    <Show when={!ownerConnectionsUnavailable()}>
                     <Show when={props.accessKnown !== false && (!props.member || props.memberConnectionChoices !== undefined)} fallback={<p class="ap-muted">{t("app.sharing.ownerConnectionsOnly")}</p>}>
                     <FormField label={t("app.settings.connectionLabel")}>
                       <Select
@@ -584,6 +626,7 @@ export default function AppSettingsSection(props: {
                       </Button>
                     </div>
                     </Show>
+                    </Show>
                     <Show when={connectionMessages()[index]}>
                       {(message) => <p class="ap-muted" role="alert">{message()}</p>}
                     </Show>
@@ -591,7 +634,7 @@ export default function AppSettingsSection(props: {
                       <div class="iv-inline-connect" id={formId}>
                         {/* The form reads the setup catalog; suspend here,
                             not the whole page. */}
-                        <Suspense fallback={<div role="status"><Spinner size={18} decorative />{t("common.loading")}</div>}>
+                        <DeferredSettings open>
                           <ConnectionCreateForm
                             workspaceId={props.workspaceId}
                             initialProviderSource={row().provider}
@@ -599,7 +642,7 @@ export default function AppSettingsSection(props: {
                             onCreated={(connection) => adoptConnection(index, connection.id)}
                             verifyConnection={(connectionId) => verifyConnection(index, connectionId)}
                           />
-                        </Suspense>
+                        </DeferredSettings>
                       </div>
                     </Show>
                   </article>
@@ -655,13 +698,16 @@ export default function AppSettingsSection(props: {
         <Show when={props.changeWaits}>
           <p class="ap-muted" role="status" data-settings-waits>{t("app.settings.changeWaits")}</p>
         </Show>
-        <Show when={hasSettingsReadError() || props.bindingsFailed}>
+        <Show when={hasSettingsReadError() || props.bindingsFailed || (rows().length > 0 && ownerConnectionsFailed())}>
           <div class="ap-settings-read-state">
             <Show when={hasSettingsReadError()}>
               <p class="wa-error" role="alert" data-settings-read-error="config">{t("app.settings.configLoadFailed")}</p>
             </Show>
             <Show when={props.bindingsFailed}>
               <p class="wa-error" role="alert" data-settings-read-error="bindings">{t("app.settings.connectionsLoadFailed")}</p>
+            </Show>
+            <Show when={rows().length > 0 && ownerConnectionsFailed()}>
+              <p class="wa-error" role="alert" data-settings-read-error="connections">{t("conn.list.error")}</p>
             </Show>
             <Button type="button" variant="secondary" onClick={props.onRetryReads}>
               {t("common.retry")}
@@ -677,14 +723,17 @@ export default function AppSettingsSection(props: {
               disabled={!currentRead()?.bindings}
               onClick={() => {
                 const read = currentRead();
-                if (read?.bindings) loadDraft(read, props.seed);
+                if (read?.bindings) {
+                  loadDraft(read, props.seed);
+                  props.onReloadDraft?.();
+                }
               }}
             >
               {t("app.settings.reloadDraft")}
             </Button>
           </div>
         </Show>
-        <Show when={readPending() && !hasSettingsReadError() && !props.bindingsFailed}>
+        <Show when={readPending() && !hasSettingsReadError() && !props.bindingsFailed && !(rows().length > 0 && ownerConnectionsFailed())}>
           <div class="ap-settings-read-state" role="status">
             <span><Spinner size={18} /> {t("common.loading")}</span>
           </div>
@@ -705,7 +754,7 @@ export default function AppSettingsSection(props: {
               variant="primary"
               type="submit"
               busy={props.starting}
-              disabled={props.reviewBusy || composingVariables().size > 0}
+              disabled={props.reviewBusy || composingVariables().size > 0 || (rows().length > 0 && ownerConnectionsUnavailable())}
             >
               {t("app.settings.review")}
             </Button>
@@ -753,46 +802,60 @@ function VariableRows(props: {
   readonly editor: VariableEditor;
 }) {
   // Keep the focused input mounted when editing replaces a row object.
+  // Render the field hint below `.ap-variable-row` so `align-items: end`
+  // aligns Reset with the input control rather than beneath multi-line hints.
   return (
     <div class="ap-variables">
       <Index each={props.rows}>
-        {(row) => (
-          <div class="ap-variable-row">
-            <FormField
-              label={row().storeField ? row().label : row().name}
-              hint={variableRowHint(row())}
-              required={row().required}
-              as={row().type === "boolean" ? "group" : "label"}
-            >
-              <ConfigVariableInput row={row()} editor={props.editor} />
-            </FormField>
-            <Button
-              variant="ghost"
-              size="sm"
-              type="button"
-              aria-label={
-                row().storeField
-                  ? row().resetToDefault
-                    ? t("app.config.undoResetAria", { name: row().label })
-                    : t("app.config.resetAria", { name: row().label })
-                  : t("app.config.removeAria", { name: row().name })
-              }
-              onClick={() => props.onReset(row().id)}
-            >
-              {row().storeField
-                ? row().resetToDefault
-                  ? t("app.config.undoReset")
-                  : t("app.config.reset")
-                : t("app.config.remove")}
-            </Button>
-          </div>
-        )}
+        {(row) => {
+          const hint = () => variableRowHint(row());
+          const hintId = () => (hint() ? `${configControlId(row())}-hint` : undefined);
+          return (
+            <div class="tg-field">
+              <div class="ap-variable-row">
+                <FormField
+                  label={row().storeField ? row().label : row().name}
+                  required={row().required}
+                  as={row().type === "boolean" ? "group" : "label"}
+                >
+                  <ConfigVariableInput row={row()} editor={props.editor} describedBy={hintId()} />
+                </FormField>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  type="button"
+                  aria-label={
+                    row().storeField
+                      ? row().resetToDefault
+                        ? t("app.config.undoResetAria", { name: row().label })
+                        : t("app.config.resetAria", { name: row().label })
+                      : t("app.config.removeAria", { name: row().name })
+                  }
+                  onClick={() => props.onReset(row().id)}
+                >
+                  {row().storeField
+                    ? row().resetToDefault
+                      ? t("app.config.undoReset")
+                      : t("app.config.reset")
+                    : t("app.config.remove")}
+                </Button>
+              </div>
+              <Show when={hint()}>
+                {(text) => <span class="tg-field-hint" id={hintId()}>{text()}</span>}
+              </Show>
+            </div>
+          );
+        }}
       </Index>
     </div>
   );
 }
 
-function ConfigVariableInput(props: { readonly row: ConfigVariableRow; readonly editor: VariableEditor }) {
+function ConfigVariableInput(props: {
+  readonly row: ConfigVariableRow;
+  readonly editor: VariableEditor;
+  readonly describedBy?: string;
+}) {
   let inputElement: HTMLInputElement | HTMLTextAreaElement | undefined;
   createEffect(on(() => props.row.id, (key) => {
     onCleanup(() => props.editor.cancel(key));
@@ -814,6 +877,7 @@ function ConfigVariableInput(props: { readonly row: ConfigVariableRow; readonly 
         <Checkbox
           id={id()}
           name={name()}
+          aria-describedby={props.describedBy}
           checked={props.row.value === "true"}
           onChange={(event) => setValue(event.currentTarget.checked ? "true" : "false")}
           label={t("app.config.enabled")}
@@ -825,6 +889,7 @@ function ConfigVariableInput(props: { readonly row: ConfigVariableRow; readonly 
           id={id()}
           name={name()}
           rows={4}
+          aria-describedby={props.describedBy}
           value={props.row.value}
           placeholder={props.row.placeholder}
           onInput={(event) => setValue(event.currentTarget.value)}
@@ -838,6 +903,7 @@ function ConfigVariableInput(props: { readonly row: ConfigVariableRow; readonly 
           name={name()}
           type="number"
           step="any"
+          aria-describedby={props.describedBy}
           value={props.row.value}
           placeholder={props.row.placeholder}
           onInput={(event) => setValue(event.currentTarget.value)}
@@ -849,6 +915,7 @@ function ConfigVariableInput(props: { readonly row: ConfigVariableRow; readonly 
           id={id()}
           name={name()}
           type={props.row.secret ? "password" : "text"}
+          aria-describedby={props.describedBy}
           value={props.row.value}
           placeholder={props.row.placeholder}
           onInput={(event) => setValue(event.currentTarget.value)}

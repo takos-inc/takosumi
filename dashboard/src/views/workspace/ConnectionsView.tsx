@@ -6,7 +6,7 @@ import { Plus } from "lucide-solid";
 import Page from "../account/components/auth/Page.tsx";
 import { Button, PageHeader } from "../../components/ui/index.ts";
 import { t } from "../../i18n/index.ts";
-import ConnectionsTab from "./tabs/ConnectionsTab.tsx";
+import ConnectionsTab, { preloadConnectionCreateForm } from "./tabs/ConnectionsTab.tsx";
 
 export default function ConnectionsView() {
   const [createFormOpen, setCreateFormOpen] = createSignal(false);
@@ -28,6 +28,9 @@ export default function ConnectionsView() {
                   data-add-connection
                   aria-label={t("conn.add.open")}
                   title={t("conn.add.open")}
+                  onPointerEnter={preloadConnectionCreateForm}
+                  onFocus={preloadConnectionCreateForm}
+                  onTouchStart={preloadConnectionCreateForm}
                   onClick={() => setCreateFormOpen(true)}
                 >
                   <span class="conn-add-label">{t("conn.add.open")}</span>

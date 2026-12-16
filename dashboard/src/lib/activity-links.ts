@@ -18,7 +18,21 @@ export function activityEventHref(event: ActivityEvent): string | undefined {
     return `/run-groups/${encodeURIComponent(event.targetId)}`;
   }
   if (event.targetType === "capsule") {
-    return appPageHref(event.targetId);
+    return appPageHref(
+      event.targetId,
+      event.action === "app.ownership_transfer_created" ? "sharing" : undefined,
+    );
+  }
+  if (event.targetType === "interface_link") {
+    const providerCapsuleId = event.metadata?.providerCapsuleId;
+    const capsuleId =
+      typeof providerCapsuleId === "string" && providerCapsuleId.trim().length > 0
+        ? providerCapsuleId.trim()
+        : typeof event.metadata?.capsuleId === "string" &&
+            event.metadata.capsuleId.trim().length > 0
+          ? event.metadata.capsuleId.trim()
+          : undefined;
+    return capsuleId ? appPageHref(capsuleId, "links") : undefined;
   }
   if (event.targetType === "connection") {
     return "/connections";
@@ -30,6 +44,12 @@ export function activityEventHref(event: ActivityEvent): string | undefined {
     return typeof capsuleId === "string" && capsuleId
       ? appPageHref(capsuleId)
       : "/";
+  }
+  if (event.action === "app.ownership_transfer_created") {
+    const capsuleId = event.metadata?.capsuleId;
+    return typeof capsuleId === "string" && capsuleId.trim().length > 0
+      ? appPageHref(capsuleId.trim(), "sharing")
+      : undefined;
   }
   return undefined;
 }

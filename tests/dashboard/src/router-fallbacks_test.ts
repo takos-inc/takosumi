@@ -196,6 +196,12 @@ describe("dashboard router fallbacks (FATAL FIX 3)", () => {
       /import\s*\{[^}]*\bNavigate\b[^}]*\}\s*from\s*"@solidjs\/router"/,
     );
   });
+
+  test("startup entry lazy-loads /install and legacy app URL helpers instead of importing them statically", () => {
+    expect(source).toContain('await import("./lib/install-route.ts")');
+    expect(source).toContain('await import("./lib/app-url.ts")');
+    expect(source).not.toMatch(/^import\b.*from\s*"\.\/lib\/(?:app-handoff|install-link|app-links|app-url)\.ts"/mu);
+  });
 });
 
 describe("older app URLs resolve to the canonical app page", () => {

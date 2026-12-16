@@ -3537,6 +3537,53 @@ test("Dashboard notifications keep fetched Activity when Capsule-name lookup tim
   expect(Date.now() - startedAt).toBeLessThan(2_000);
 });
 
+test("Dashboard notifications keep providerCapsuleId and resolve provider app names for interface_link events", async () => {
+  const fixture = operationsFixture();
+  const operations = {
+    ...fixture.operations,
+    capsules: {
+      ...fixture.operations.capsules,
+      getCapsulesByIds: async (ids: readonly string[]) =>
+        ids.includes("cap_provider")
+          ? [{ id: "cap_provider", workspaceId: workspace.id, name: "Billing API" }]
+          : [],
+    },
+    activity: {
+      list: async () => [],
+      listAcrossWorkspaces: async () => [
+        {
+          id: "act_link_req",
+          workspaceId: workspace.id,
+          action: "interface_link.approval_requested",
+          targetType: "interface_link",
+          targetId: "lnk_1",
+          metadata: {
+            providerCapsuleId: "cap_provider",
+            secretToken: "must-not-leak",
+          },
+          createdAt: "2026-07-20T00:00:00.000Z",
+        },
+      ],
+    },
+  } as unknown as ControlPlaneOperations;
+  const request = new Request(
+    `https://app.example.test/api/v1/dashboard/bootstrap?includeNotifications=true&workspaceId=${workspace.id}`,
+  );
+  const response = await handleDashboard(
+    context(operations, request),
+    ["dashboard", "bootstrap"],
+    "GET",
+  );
+
+  expect(response?.status).toBe(200);
+  const body = await response?.json();
+  expect(body.notifications).toHaveLength(1);
+  expect(body.notifications[0].event.metadata).toEqual({
+    providerCapsuleId: "cap_provider",
+    capsuleName: "Billing API",
+  });
+});
+
 test("Workspace authorization uses one exact membership lookup instead of scanning the roster", async () => {
   const fixture = operationsFixture();
   let exactLookups = 0;

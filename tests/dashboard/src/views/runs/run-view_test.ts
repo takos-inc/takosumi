@@ -11,6 +11,20 @@ const source = readFileSync(
   ),
   "utf8",
 );
+const diagnosticsSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../dashboard/src/views/runs/RunDiagnosticsSection.tsx",
+  ),
+  "utf8",
+);
+const retryActionsSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../dashboard/src/views/runs/run-retry-actions.ts",
+  ),
+  "utf8",
+);
 const planResourceListSource = readFileSync(
   resolve(
     import.meta.dir,
@@ -147,16 +161,17 @@ describe("RunView", () => {
   test("try again re-plans through the shared retry selector", () => {
     // Behavior lives in lib/run-retry.ts (tests/dashboard/src/views/runs/
     // run-retry_test.ts); the run page and the app page both call it.
-    expect(source).toContain("defaultRetryPlanApi(revisionRetryAttempts, rollbackAttemptKeys,");
+    expect(source).toContain('import("./run-retry-actions.ts")');
+    expect(retryActionsSource).toContain("defaultRetryPlanApi(revisionRetryAttempts, rollbackAttemptKeys,");
     expect(source).toContain("rollbackAttemptKeys.clear();");
-    expect(source).toContain("retryPlanForRun(currentRun, capsule, retryApi, isCurrent)");
-    expect(source).toContain("const capsule = await getCapsule(instId, { isCurrent });");
+    expect(retryActionsSource).toContain("retryPlanForRun(currentRun, capsule, retryApi, isCurrent)");
+    expect(retryActionsSource).toContain("const capsule = await getCapsule(instId, { isCurrent });");
   });
 
   test("a failed first-install Plan abandons its stale snapshot before rebuilding from latest source", () => {
-    const restart = source.slice(
-      source.indexOf("const restartFailedInitialPlan"),
-      source.indexOf("const retryPlan"),
+    const restart = retryActionsSource.slice(
+      retryActionsSource.indexOf("export async function runRestartFailedInitialPlan"),
+      retryActionsSource.indexOf("export async function runRetryPlan"),
     );
     expect(restart).toContain('currentRun.type !== "plan"');
     expect(restart).toContain("currentCapsule.currentStateGeneration !== 0");
@@ -175,7 +190,7 @@ describe("RunView", () => {
       restart.indexOf("await abandonUnappliedCapsule"),
     );
     expect(restart.indexOf("await abandonUnappliedCapsule")).toBeLessThan(
-      restart.indexOf("navigate("),
+      restart.indexOf("input.navigate("),
     );
     expect(source).toContain("ordinaryRetryAllowed()");
     expect(source).toContain("capsuleLatest()?.id !== r.capsuleId");
@@ -255,12 +270,12 @@ describe("RunView", () => {
 
   test("appHandoff is reactive across SPA run transitions", () => {
     expect(source).toContain(
-      "const appHandoff = createMemo(() => appHandoffFromSearch(routeLocation.search));",
+      'const appHandoff = createMemo(() => appHandoffFromSearch(routeLocation.search));',
     );
-    expect(source).not.toContain("typeof location === \"undefined\" ? \"\" : location.search");
+    expect(source).not.toContain('typeof location === "undefined" ? "" : location.search');
     expect(source).toContain("appendAppHandoff(path, appHandoff())");
-    expect(source).toContain("appendAppHandoff(restartPath, appHandoff())");
-    expect(source).toContain("appendAppHandoff(`/runs/${newRunId}`, appHandoff())");
+    expect(retryActionsSource).toContain("appendAppHandoff(restartPath, input.appHandoff())");
+    expect(retryActionsSource).toContain("appendAppHandoff(`/runs/${newRunId}`, input.appHandoff())");
     expect(source).toContain("createAppHandoffConnectHref(appHandoff(), completedRunLaunchUrl(),");
     expect(source).toContain("appHandoff()!.product");
     expect(source).toContain("<Show when={!appHandoff() &&");
@@ -297,9 +312,9 @@ describe("RunView", () => {
   });
 
   test("missing diagnostic message falls back to localized copy instead of hardcoded English", () => {
-    const diagnosticRow = source.slice(
-      source.indexOf("function DiagnosticRow("),
-      source.indexOf("function AuditEventRow("),
+    const diagnosticRow = diagnosticsSource.slice(
+      diagnosticsSource.indexOf("function DiagnosticRow("),
+      diagnosticsSource.indexOf("export default function RunDiagnosticsSection("),
     );
     expect(diagnosticRow).not.toContain('?? "diagnostic"');
     expect(diagnosticRow).toContain(
@@ -309,6 +324,40 @@ describe("RunView", () => {
     expect(ja["run.diagnostics.logs"]).toBe("診断ログ");
     expect(ja["run.diagnostics.logs"]).not.toMatch(/diagnostic/iu);
     expect(en["run.diagnostics.logs"]).toBe("Diagnostic logs");
+  });
+
+  test("Wave 8C: RunView lazy-loads heavy conditional sections under ErrorBoundary + Suspense, narrows control-api, and memoizes changesByAction", () => {
+    const completedLaunchSource = readFileSync(
+      resolve(
+        import.meta.dir,
+        "../../../../../dashboard/src/views/runs/run-completed-launch.ts",
+      ),
+      "utf8",
+    );
+    expect(source).not.toContain('from "../../lib/control-api.ts"');
+    expect(source).not.toContain('from "../../lib/control-api-install.ts"');
+    expect(source).not.toContain('from "../../lib/run-retry.ts"');
+    expect(source).not.toContain('from "takosumi-contract/redaction"');
+    expect(source).toContain('const PlanResourceList = lazy(routeModule(() => import("../../components/run/PlanResourceList.tsx")));');
+    expect(source).toContain('const PolicyReasonList = lazy(routeModule(() => import("../../components/run/PolicyReasonList.tsx")));');
+    expect(source).toContain('const CostSummary = lazy(routeModule(() => import("../../components/run/CostSummary.tsx")));');
+    expect(source).toContain('const loadRunExpertDetails = () => import("./RunExpertDetails.tsx");');
+    expect(source).toContain('const loadRunRetryActions = routeModule(() => import("./run-retry-actions.ts"));');
+    expect(source).toContain('const loadInstallConfigList = routeModule(() => import("../../lib/install-config-list.ts"));');
+    expect(completedLaunchSource).toContain('const loadUiSurfaceInterfaces = routeModule(() => import("../../lib/ui-surface-interfaces.ts"));');
+    expect(source).toContain('const RunDiagnosticsSection = lazy(routeModule(() => import("./RunDiagnosticsSection.tsx")));');
+    expect(source).toContain('const RunExpertDetails = lazy(routeModule(loadRunExpertDetails));');
+    expect(source).toContain('const ProviderResolutionTable = lazy(');
+    expect(source).toContain('loadRunExpertDetails().then((mod) => ({ default: mod.ProviderResolutionTable }))');
+    expect(source).toContain('const RunChangesDetails = lazy(');
+    expect(source).toContain('loadRunExpertDetails().then((mod) => ({ default: mod.RunChangesDetails }))');
+    expect(source).toContain("<LazySectionError");
+    expect(source).toContain("chunkLoadErrorMessage(cause, t)");
+    expect(source).toContain("const changesByAction = createMemo(");
+    expect(source).not.toContain("changes().filter((c) => c.action === action)");
+    expect(source.match(/<ErrorBoundary\b/gu)?.length).toBeGreaterThanOrEqual(8);
+    expect(source).toContain("function DiagnosticPre(");
+    expect(source).toContain("getRunLogs(");
   });
 
   test("PlanResourceList suppresses its top divider when mounted as the first child of a Card", () => {

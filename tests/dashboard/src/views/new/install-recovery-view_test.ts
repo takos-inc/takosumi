@@ -25,7 +25,7 @@ test("reopening an attempt from its URL is a read-only GET", () => {
     controller.indexOf("/** One PATCH;"),
   );
   expect(resume).toContain("drive();");
-  expect(read("dashboard/src/views/new/AppInstallPage.tsx")).toContain("onClick={() => props.attempt.resume()}");
+  expect(read("dashboard/src/views/new/InstallAttemptRunner.tsx")).toContain("onClick={() => props.attempt.resume()}");
 });
 
 test("an unfinished install continues in place from its saved settings, never through a revision Plan", () => {

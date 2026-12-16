@@ -660,9 +660,19 @@ function dashboardActivityCapsuleId(event: ActivityEvent): string | undefined {
   if (typeof value === "string" && value.trim().length > 0) {
     return value.trim();
   }
-  return event.targetType === "capsule" && event.targetId.trim().length > 0
-    ? event.targetId.trim()
-    : undefined;
+  if (event.targetType === "capsule" && event.targetId.trim().length > 0) {
+    return event.targetId.trim();
+  }
+  if (event.targetType === "interface_link") {
+    const providerCapsuleId = event.metadata.providerCapsuleId;
+    if (
+      typeof providerCapsuleId === "string" &&
+      providerCapsuleId.trim().length > 0
+    ) {
+      return providerCapsuleId.trim();
+    }
+  }
+  return undefined;
 }
 
 function dashboardActivityCapsuleName(
@@ -706,6 +716,7 @@ function compactDashboardActivityMetadata(
 const DASHBOARD_ACTIVITY_METADATA_KEYS = [
   "capsuleId",
   "capsuleName",
+  "providerCapsuleId",
   "name",
   "environment",
   "provider",

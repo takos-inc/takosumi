@@ -1,5 +1,5 @@
 /* @refresh reload */
-import { type Component, lazy, onMount, untrack } from "solid-js";
+import { type Component, lazy, onCleanup, onMount, untrack } from "solid-js";
 import { Dynamic, render } from "solid-js/web";
 import {
   Navigate,
@@ -15,10 +15,13 @@ import { isAppLaunchEntry, SHELL_ENTRY_PATH } from "./lib/shell-entry.ts";
 import { AppManagePage } from "./views/app/lazy-management.ts";
 import { installStaleAssetReload } from "./lib/chunk-reload.ts";
 import { initializeTakosumiRuntimeCapabilities } from "./lib/runtime-capabilities.ts";
-import { ensurePageMessages, initializeI18n } from "./i18n/index.ts";
-import { installHandoffTarget } from "./lib/app-handoff.ts";
-import { parseInstallPrefill } from "./lib/install-link.ts";
-import { resolveLegacyAppUrl } from "./lib/app-links.ts";
+import {
+  ensurePageMessages,
+  initializeI18n,
+  type PageMessageScope,
+  setPageMessageLocation,
+  withPageMessageScope,
+} from "./i18n/index.ts";
 import ErrorBoundary from "./components/ErrorBoundary.tsx";
 import { retainBootStatus, StartupFailure } from "./components/StartupStatus.tsx";
 import RuntimeDiscovery from "./components/RuntimeDiscovery.tsx";
@@ -40,46 +43,59 @@ import "./styles/views.css";
 
 installStaleAssetReload();
 
-// Home and Store browsing share a small entry dictionary. Other routes
-// load their copy alongside their code, before rendering the destination.
-function page<T extends Component>(load: () => Promise<{ default: T }>) {
-  return lazy(routeModule(load, ensurePageMessages));
+// Public and Home/Store entries start with small slices. Other routes load
+// their domain dictionary slice(s) alongside their code, before rendering.
+function page<T extends Component>(
+  load: () => Promise<{ default: T }>,
+  scope: PageMessageScope,
+) {
+  return lazy(routeModule(load, () => ensurePageMessages(scope)));
 }
 
 // --- auth (public) ----------------------------------------------------------
-const SignInView = page(() => import("./views/auth/SignInView.tsx"));
-const SignInCallbackView = page(() =>
-  import("./views/auth/SignInView.tsx").then((m) => ({
-    default: m.SignInCallbackView,
-  })),
+const SignInView = page(() => import("./views/auth/SignInView.tsx"), "public");
+const SignInCallbackView = page(
+  () =>
+    import("./views/auth/SignInView.tsx").then((m) => ({
+      default: m.SignInCallbackView,
+    })),
+  "public",
 );
-const LegalView = page(() => import("./views/legal/LegalView.tsx"));
-const NotFoundView = page(() => import("./views/NotFoundView.tsx"));
+const LegalView = page(() => import("./views/legal/LegalView.tsx"), "public");
+const NotFoundView = page(() => import("./views/NotFoundView.tsx"), "public");
 
 // --- Signed-in surface ---------------------------------------------------------
 // Every authenticated screen nests under ShellLayout (AuthGuard + AppShell) —
 // views no longer wrap themselves in the chrome. The primary destinations are
 // the primary destinations in views/account/components/shell/nav.ts.
 const ShellLayout = lazy(
-  routeModule(() => import("./views/account/components/shell/ShellLayout.tsx")),
+  routeModule(
+    () => import("./views/account/components/shell/ShellLayout.tsx"),
+    () => ensurePageMessages("home"),
+  ),
 );
 const AppListView = lazy(routeModule(() => import("./views/apps/AppListView.tsx")));
 const AppManagement = lazy(routeModule(() => import("./views/app/AppPage.tsx")));
 const AppShortcut = lazy(routeModule(() => import("./views/app/AppLaunch.tsx")));
 const InstallView = lazy(routeModule(() => import("./views/new/InstallView.tsx")));
-const RunView = page(() => import("./views/runs/RunView.tsx"));
-const RunGroupView = page(() => import("./views/runs/RunGroupView.tsx"));
+const InstallDetailView = page(() => import("./views/new/InstallView.tsx"), "install");
+const RunView = page(() => import("./views/runs/RunView.tsx"), "runs");
+const RunGroupView = page(() => import("./views/runs/RunGroupView.tsx"), "runs");
 const NotificationsView = page(
   () => import("./views/notifications/NotificationsView.tsx"),
+  "notifications",
 );
-const ConnectionsView = page(() => import("./views/workspace/ConnectionsView.tsx"));
+const ConnectionsView = page(
+  () => import("./views/workspace/ConnectionsView.tsx"),
+  "connections",
+);
 const AccountView = page(async () => {
   const account = await import("./views/account/AccountView.tsx");
   if (window.location.pathname === entryPath && document.visibilityState === "visible") {
     account.preloadAccountSection(entryPath);
   }
   return account;
-});
+}, "account");
 
 // A shortcut only needs the verified launch target. Keep management code,
 // styles and the full dictionary out of its startup and intent preloads.
@@ -91,7 +107,9 @@ function preloadAppPage({ location, intent }: RoutePreloadFuncArgs) {
   void screen.preload().catch(() => {});
   // On a cold start reserve the network for the session and small entry.
   // In-app intent can already warm the entry and the full view at once.
-  if (screen === AppManagement && intent !== "initial") void AppManagePage.preload().catch(() => {});
+  if (screen === AppManagement && intent !== "initial") {
+    void withPageMessageScope("app", () => AppManagePage.preload()).catch(() => {});
+  }
 }
 function AppPage() {
   const location = useLocation();
@@ -127,50 +145,64 @@ function RedirectWithQuery(props: { readonly to: string }) {
   return <Navigate href={`${props.to}${loc.search}`} />;
 }
 
-function InstallEntryRoute() {
-  const location = useLocation();
-  const params = new URLSearchParams(location.search);
-  const handoff = params.get("handoff");
-  if (handoff !== null) {
-    // Protocol-handler path (`web+takosumi:install?…` → `/install?handoff=<…>`).
-    // Build a fresh query from the decoded, whitelisted scheme fields so outer
-    // parameters cannot turn a handoff into an automatic install.
-    return <Navigate href={installHandoffTarget(handoff)} />;
-  }
-  // A standalone Store can identify its listing without changing how this
-  // external Git link chooses a version or a source credential.
-  const catalog = new URLSearchParams(location.hash.slice(1));
-  const bases = catalog.getAll("tcsBase");
-  const listings = catalog.getAll("tcsListing");
-  if (bases.length === 1 && listings.length === 1 && catalog.size === 2 &&
-    params.has("git") && parseInstallPrefill(location.search)) {
-    params.set("entry", "git");
-    params.set("tcsBase", bases[0]!);
-    params.set("tcsListing", listings[0]!);
-    return <Navigate href={`/new?${params}`} />;
-  }
-  return <Navigate href={`/new${location.search}`} />;
-}
+const InstallEntryRoute = lazy(
+  routeModule(async () => {
+    const { resolveInstallEntryTarget } = await import("./lib/install-route.ts");
+    return {
+      default: function InstallEntryRouteInner() {
+        const location = useLocation();
+        return <Navigate href={resolveInstallEntryTarget(location)} />;
+      },
+    };
+  }),
+);
 
 /**
  * Older app-page paths (`/workloads/:id[/:tab]`, `/services/…`,
  * `/capsules/…`, `/apps/:id/:tab`) -> the canonical `/apps/:id`, with the old
  * tab as the section fragment the page scrolls to.
  */
-function RedirectLegacyAppPage() {
-  const location = useLocation();
-  return <Navigate href={resolveLegacyAppUrl(location.pathname) ?? "/"} />;
-}
+const RedirectLegacyAppPage = lazy(
+  routeModule(async () => {
+    const { resolveLegacyAppUrl } = await import("./lib/app-url.ts");
+    return {
+      default: function RedirectLegacyAppPageInner() {
+        const location = useLocation();
+        return <Navigate href={resolveLegacyAppUrl(location.pathname) ?? "/"} />;
+      },
+    };
+  }),
+);
+
+const LegacyNewRoute = lazy(
+  routeModule(async () => {
+    const { resolveLegacyAppUrl } = await import("./lib/app-url.ts");
+    return {
+      default: function LegacyNewRouteInner() {
+        const location = useLocation();
+        const appPage = resolveLegacyAppUrl("/new", untrack(() => location.search));
+        return appPage ? <Navigate href={appPage} /> : <InstallView />;
+      },
+    };
+  }),
+);
 
 /**
  * The store and install page. An old `/new?capsule=<id>` link — that locator
  * alone — opens the app's own page instead. Only the URL this route was
  * entered with counts: the install page's own in-page navigation keeps it.
+ * Entering with query params from another route (e.g. `/apps/:id` ->
+ * `/new?git=...` or `/install` -> `/new?...`) mounts the `"install"`-scoped
+ * wrapper so the install dictionary loads before `AppInstallPage` renders,
+ * while bare `/new` keeps `<InstallView />` mounted across Store -> listing
+ * clicks so the catalog state stays intact.
  */
 function NewRoute() {
   const location = useLocation();
-  const appPage = resolveLegacyAppUrl("/new", untrack(() => location.search));
-  return appPage ? <Navigate href={appPage} /> : <InstallView />;
+  const initialSearch = untrack(() => location.search);
+  const hasLegacyCapsule = new URLSearchParams(initialSearch).has("capsule");
+  if (hasLegacyCapsule) return <LegacyNewRoute />;
+  return initialSearch ? <InstallDetailView /> : <InstallView />;
 }
 Object.assign(NewRoute, {
   preload: () => {
@@ -205,6 +237,13 @@ function RedirectLegacyWorkspaceSettingsTab() {
 }
 
 function ReadyShellLayout(props: RouteSectionProps) {
+  const location = useLocation();
+  onCleanup(
+    setPageMessageLocation(() => ({
+      pathname: untrack(() => location.pathname),
+      search: untrack(() => location.search),
+    })),
+  );
   return <RuntimeDiscovery retainInitialStatus><ShellLayout {...props} /></RuntimeDiscovery>;
 }
 
@@ -394,7 +433,7 @@ if (signedInEntry) {
   const shellReady = preload(() => ShellLayout.preload()).catch(() => {});
   const entryScreen = {
     "": AppListView,
-    new: InstallView,
+    new: window.location.search ? InstallDetailView : InstallView,
     connections: ConnectionsView,
     notifications: NotificationsView,
     account: AccountView,
@@ -412,7 +451,7 @@ if (signedInEntry) {
     if (screen) void preload(() => screen.preload()).catch(() => {});
     // Start just the dictionary alongside a management entry. Downloading
     // every pane dependency here can queue the very access reads it needs.
-    if (screen === AppManagement && !isAppLaunchEntry(window.location)) void ensurePageMessages().catch(() => {});
+    if (screen === AppManagement && !isAppLaunchEntry(window.location)) void ensurePageMessages("app").catch(() => {});
   });
 }
 

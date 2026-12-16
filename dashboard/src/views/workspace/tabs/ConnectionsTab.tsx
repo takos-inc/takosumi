@@ -53,6 +53,7 @@ import {
   installReturnPathFromReturnParam,
   type InstallReturnContext,
 } from "../../../lib/install-return-context.ts";
+import { appOwnershipAvailable } from "../../../lib/control-api-core.ts";
 import {
   type ConnectionOAuthSetup,
   type ConnectionSetupCatalog,
@@ -60,14 +61,13 @@ import {
   type ProviderConnection,
   type TakoformV1DirectLoginStartResponse,
   connectionSetupCatalog,
-  appOwnershipAvailable,
   getConnectionUsage,
   listProviderConnections,
   pollTakoformV1DirectLogin,
   revokeConnection,
   startTakoformV1DirectLogin,
   testConnection,
-} from "../../../lib/control-api.ts";
+} from "../../../lib/control-api-connections.ts";
 import {
   connectProviderWithPopup,
   parseHttpsVerificationUrl,
@@ -101,7 +101,7 @@ import {
   readConnectionListReturn,
   rememberConnectionListReturn,
 } from "../connections/connection-details-state.ts";
-import { appPageHref, uninstallReturnHref } from "../../../lib/app-links.ts";
+import { appPageHref, uninstallReturnHref } from "../../../lib/app-url.ts";
 import { isUninstallReplacementReady } from "../../../lib/capsule-uninstall.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
@@ -114,6 +114,13 @@ import {
 import { isImeComposing } from "../../../lib/ime.ts";
 
 const ConnectionCreateForm = lazy(routeModule(() => import("../connections/ConnectionCreateForm.tsx")));
+
+const preloadCreateForm = () => {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  void ConnectionCreateForm.preload().catch(() => {});
+};
+
+export { preloadCreateForm as preloadConnectionCreateForm };
 
 const INSTALL_RETURN_STORAGE_KEY = "takosumi.dashboard.installReturn";
 const PERSONAL_CONNECTION_USAGE_SOURCE = "personal";
@@ -533,7 +540,7 @@ export default function ConnectionsTab(props: {
   const hasProviderConnections = () => providerConnectionRows().length > 0;
   const normalizeConnectionSearch = (value: string) => value.normalize("NFKC").toLocaleLowerCase(locale());
   const searchTerm = () => normalizeConnectionSearch(connectionSearch().trim());
-  const visibleConnectionRows = () => {
+  const visibleConnectionRows = createMemo(() => {
     const query = searchTerm();
     const rows = providerConnectionRows();
     if (!query) return rows;
@@ -548,7 +555,7 @@ export default function ConnectionsTab(props: {
         .filter((label): label is string => Boolean(label))
         .some((label) => normalizeConnectionSearch(label).includes(query));
     });
-  };
+  });
   // Keep the focused clear/Escape target mounted if a refreshed list shrinks.
   createEffect(() => {
     if (!props.embedded && providerConnectionRows().length >= MIN_CONNECTIONS_FOR_SEARCH) {
@@ -1422,7 +1429,7 @@ export default function ConnectionsTab(props: {
   const connectionById = createMemo(() =>
     new Map(providerConnectionRows().map((connection) => [connection.id, connection])),
   );
-  const connectionIds = () => visibleConnectionRows().map((connection) => connection.id);
+  const connectionIds = createMemo(() => visibleConnectionRows().map((connection) => connection.id));
   // A test refreshes the data. Key the rows by ID so it doesn't collapse an
   // open disclosure or replace its controls with new DOM elements.
   const providerConnectionList = () => (
@@ -1762,6 +1769,9 @@ export default function ConnectionsTab(props: {
             type="button"
             icon={<Plus size={16} />}
             data-add-connection
+            onPointerEnter={preloadCreateForm}
+            onFocus={preloadCreateForm}
+            onTouchStart={preloadCreateForm}
             onClick={openCreateForm}
           >
             {t("conn.add.open")}
@@ -1860,6 +1870,9 @@ export default function ConnectionsTab(props: {
               type="button"
               icon={<Plus size={16} />}
               data-add-connection
+              onPointerEnter={preloadCreateForm}
+              onFocus={preloadCreateForm}
+              onTouchStart={preloadCreateForm}
               onClick={openCreateForm}
             >
               {t("conn.add.open")}

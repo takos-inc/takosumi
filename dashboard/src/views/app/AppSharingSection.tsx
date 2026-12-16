@@ -1,12 +1,16 @@
-import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { useNavigate } from "@solidjs/router";
 import { Button, Checkbox, FormField, Input, Select, Spinner, Toast } from "../../components/ui/index.ts";
+import { isSettled, settledValue } from "../../lib/app-page.ts";
+import { resetAppOwnershipCache, type AppRole } from "../../lib/control-api-core.ts";
 import {
   acceptAppOwnershipTransfer, cancelAppOwnershipTransfer,
   getAppMembers, inviteAppMember, removeAppMember, transferAppOwnership,
-  listAppOwnershipTransfers, listIncomingOwnershipTransfers, resetAppOwnershipCache,
-  type AppMembers, type AppOwnershipTransfer, type AppRole,
-} from "../../lib/control-api.ts";
+  listAppOwnershipTransfers, listIncomingOwnershipTransfers,
+  type AppMembers, type AppOwnershipTransfer,
+} from "../../lib/control-api-apps.ts";
+import { clearDashboardBootstrapCache } from "../../lib/dashboard-bootstrap.ts";
+import { refreshNotificationFeed } from "../../lib/notifications.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { locale, t } from "../../i18n/index.ts";
@@ -61,8 +65,18 @@ export default function AppSharingSection(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const [notice, setNotice] = createSignal<string>();
-  const members = () => sharing.error ? undefined : sharing();
-  const pendingTransfers = () => transfers.error ? [] : transfers() ?? [];
+  const members = () => (sharing.error ? undefined : settledValue(sharing));
+  const transfersValue = () => (transfers.error ? undefined : settledValue(transfers));
+  const pendingTransfers = () => transfersValue() ?? [];
+  const activeMembers = createMemo(() =>
+    (members()?.members ?? []).filter((member) => member.status === "active"),
+  );
+  createEffect(() => {
+    const selected = recipient();
+    if (selected && !activeMembers().some((member) => member.accountId === selected)) {
+      setRecipient("");
+    }
+  });
   createEffect(() => {
     if (!sharing.loading) props.onAvailability?.(Boolean(sharing.error || members()));
   });
@@ -153,7 +167,7 @@ export default function AppSharingSection(props: {
           <Show when={transfers.error}>
             <Toast tone="error">{friendlyError(transfers.error, t).message}<Button variant="secondary" onClick={() => void refetchTransfers()}>{t("common.retry")}</Button></Toast>
           </Show>
-          <Show when={!transfers.error && !transfers.loading && transfers() === undefined}>
+          <Show when={!transfers.error && !transfers.loading && isSettled(transfers) && transfersValue() === undefined}>
             <p class="muted">{t("app.sharing.transfersUnavailable")}</p>
           </Show>
           <For each={pendingTransfers()}>{(transfer) => <div role="status">
@@ -176,25 +190,29 @@ export default function AppSharingSection(props: {
               })}>{t("app.sharing.cancelTransfer")}</Button>
             </Show>
           </div>}</For>
-          <Show when={owner() && !transfers.error && !transfers.loading && transfers() !== undefined && pendingTransfers().length === 0}>
-            <form class="ap-sharing-form" onSubmit={(event) => { event.preventDefault(); if (!owner() || !recipient()) return; void action(async (scope) => {
-              const recipientId = recipient();
+          <Show when={owner() && !transfers.error && !transfers.loading && transfersValue() !== undefined && pendingTransfers().length === 0}>
+            <form class="ap-sharing-form" onSubmit={(event) => { event.preventDefault(); const recipientId = recipient(); if (!owner() || !recipientId || !activeMembers().some((member) => member.accountId === recipientId)) return; void action(async (scope) => {
               if (!await confirmChange(scope, t("app.sharing.transfer"), t("app.sharing.transferConfirm"))) return false;
               await transferAppOwnership(props.capsuleId, recipientId, scope);
-              if (scope.isCurrent()) await refetchTransfers(scope);
+              if (!scope.isCurrent()) return false;
+              setRecipient("");
+              await refetchTransfers(scope);
             }); }}>
               <FormField label={t("app.sharing.transferRecipient")}><Select name="transfer-recipient" value={recipient()} onChange={(event) => setRecipient(event.currentTarget.value)}>
                 <option value="">{t("app.sharing.chooseRecipient")}</option>
-                <For each={group().members.filter((member) => member.status === "active")}>{(member) => <option value={member.accountId}>{member.displayName}</option>}</For>
+                <For each={activeMembers()}>{(member) => <option value={member.accountId}>{member.displayName}</option>}</For>
               </Select></FormField>
-              <Button type="submit" variant="secondary" disabled={!recipient() || busy()}>{t("app.sharing.transfer")}</Button>
+              <Button type="submit" variant="secondary" disabled={!recipient() || !activeMembers().some((member) => member.accountId === recipient()) || busy()}>{t("app.sharing.transfer")}</Button>
             </form>
           </Show>
           <Show when={props.role === "member"}>
             <Button type="button" variant="secondary" disabled={busy() || !props.accountId} onClick={() => void action(async (scope) => {
               const accountId = props.accountId;
               if (!accountId || !await confirmChange(scope, t("app.sharing.leave"), t("app.sharing.leaveConfirm"))) return false;
-              await removeAppMember(props.capsuleId, accountId, scope); resetAppOwnershipCache();
+              await removeAppMember(props.capsuleId, accountId, scope);
+              resetAppOwnershipCache();
+              clearDashboardBootstrapCache();
+              void refreshNotificationFeed({ force: true }).catch(() => {});
               if (scope.isCurrent()) navigate("/", { replace: true });
             })}>{t("app.sharing.leave")}</Button>
           </Show>

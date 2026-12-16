@@ -115,7 +115,7 @@
   width: fit-content;
   cursor: pointer;
 }
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 640px) {
   .wc-inline-details > summary,
   .wc-conn-test-detail > summary {
     min-width: var(--tg-control-height);
@@ -211,11 +211,14 @@
   overflow-wrap: anywhere;
 }
 .wc-notif-title a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 640px) {
   .wc-notif-title a {
     display: inline-flex;
     align-items: center;
@@ -274,7 +277,7 @@
   color: var(--tg-fg);
 }
 .wc-notif-live-fallback .wc-notif-summary svg {
-  color: var(--tg-warn);
+  color: var(--tg-warn-text);
 }
 .wc-notif-live-body {
   margin: 0;

@@ -120,14 +120,20 @@ export default function NotificationsView() {
         // the SAME count from this feed (attentionCount, scoped to
         // the current Workspace).
         const [personalApps, { refetch: refetchAppOwnership }] = createResource(() => appOwnershipAvailable());
-        const legacyNotifications = () => !personalApps.error && personalApps() === false;
+        const personalAppsReady = () => readyOrUndefined(personalApps);
+        const legacyNotifications = createMemo(() => !personalApps.error && personalAppsReady() === false);
         const selectedWorkspaceId = () =>
           legacyNotifications() ? currentWorkspaceId() || undefined : undefined;
+        // Start the feed refresh immediately in parallel with app-ownership
+        // probing so cold loads save a sequential round-trip; legacy hosts
+        // with a selected Workspace refine the scope once ownership settles.
         const [refreshed, { refetch: refetchFeed }] = createResource(
-          () => !personalApps.error && personalApps() !== undefined
-            ? { selectedWorkspaceId: selectedWorkspaceId() }
-            : null,
-          (scope) => refreshNotificationFeed({ force: true, ...scope }),
+          () => (personalApps.error ? null : (selectedWorkspaceId() ?? "")),
+          (workspaceId) =>
+            refreshNotificationFeed({
+              force: true,
+              ...(workspaceId ? { selectedWorkspaceId: workspaceId } : {}),
+            }),
         );
         const feed = () => notificationFeed();
         const serviceNameFor = (event: ActivityEvent): string | undefined =>
@@ -145,14 +151,22 @@ export default function NotificationsView() {
             ? workspaceName(workspace)
             : workspaceName({ displayName: "", handle: entry.workspaceHandle });
         };
-        // Skeleton / error only before the FIRST snapshot exists; afterwards a
-        // failed background refresh silently keeps the last-known entries
-        // (mirrors the menu count's behaviour).
+        // Skeleton / full-page error only before the FIRST snapshot exists;
+        // afterwards keep rendering the last-known entries and show an inline
+        // refresh alert so the user knows the feed may be stale and can retry.
         const loading = () => feed() === undefined && (personalApps.loading || refreshed.loading);
         const error = () =>
           feed() === undefined
             ? ((personalApps.error ?? refreshed.error) as ControlApiError | undefined)
             : undefined;
+        const refreshError = () =>
+          feed() !== undefined
+            ? ((personalApps.error ?? refreshed.error) as ControlApiError | undefined)
+            : undefined;
+        const retryNotifications = () => {
+          if (personalApps.error) void refetchAppOwnership();
+          else void refetchFeed();
+        };
         const seenBefore = () => readAcknowledgedAt();
         const failureCount = () =>
           attentionCount(feed(), selectedWorkspaceId());
@@ -177,16 +191,27 @@ export default function NotificationsView() {
             <PageHeader
               title={t("notif.title")}
               actions={
-                <Show when={failureCount() > 0}>
+                <>
+                  <Show when={failureCount() > 0}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      type="button"
+                      onClick={markAllRead}
+                    >
+                      {t("notif.markAllRead")}
+                    </Button>
+                  </Show>
                   <Button
-                    variant="secondary"
+                    variant="ghost"
                     size="sm"
                     type="button"
-                    onClick={markAllRead}
+                    busy={personalApps.loading || refreshed.loading}
+                    onClick={retryNotifications}
                   >
-                    {t("notif.markAllRead")}
+                    {t("common.refresh")}
                   </Button>
-                </Show>
+                </>
               }
             />
             <p class="sr-only" role="status" aria-live="polite">
@@ -207,11 +232,7 @@ export default function NotificationsView() {
                     size="sm"
                     type="button"
                     busy={personalApps.loading || refreshed.loading}
-                    onClick={() =>
-                      personalApps.error
-                        ? void refetchAppOwnership()
-                        : void refetchFeed()
-                    }
+                    onClick={retryNotifications}
                   >
                     {t("common.retry")}
                   </Button>
@@ -219,16 +240,34 @@ export default function NotificationsView() {
               </Match>
               <Match when={feed()}>
                 {(list) => (
-                  <Show
-                    when={list().length > 0 || showLiveAttentionBanner()}
-                    fallback={
-                      <EmptyState
-                        icon={<Bell />}
-                        title={t("notif.empty.title")}
-                      />
-                    }
-                  >
-                    <div class="wc-stack-sm">
+                  <div class="wc-stack-sm">
+                    <Show when={refreshError()}>
+                      {(err) => (
+                        <div data-testid="notif-refresh-error">
+                          <Toast tone="error">
+                            {fetchFailedMessage(err(), t)}
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              type="button"
+                              busy={personalApps.loading || refreshed.loading}
+                              onClick={retryNotifications}
+                            >
+                              {t("common.retry")}
+                            </Button>
+                          </Toast>
+                        </div>
+                      )}
+                    </Show>
+                    <Show
+                      when={list().length > 0 || showLiveAttentionBanner()}
+                      fallback={
+                        <EmptyState
+                          icon={<Bell />}
+                          title={t("notif.empty.title")}
+                        />
+                      }
+                    >
                       <Show when={showFeedAttentionBanner()}>
                         <p class="wc-notif-summary">
                           <AlertTriangle aria-hidden="true" />
@@ -274,8 +313,8 @@ export default function NotificationsView() {
                           </For>
                         </ul>
                       </Show>
-                    </div>
-                  </Show>
+                    </Show>
+                  </div>
                 )}
               </Match>
             </Switch>

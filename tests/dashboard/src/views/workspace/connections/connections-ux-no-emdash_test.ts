@@ -202,4 +202,18 @@ describe("Provider-first connection setup and OAuth / Direct Login prioritizatio
     expect(tab).toContain('data-testid="conn-method-meta"');
     expect(stripComments(tab)).not.toContain("\u2014");
   });
+
+  test("ConnectionsTab preloads ConnectionCreateForm on online trigger intent and memoizes visibleConnectionRows", () => {
+    const tab = readFileSync(
+      resolve(dashboardSrcDir, "views/workspace/tabs/ConnectionsTab.tsx"),
+      "utf8",
+    );
+    expect(tab).toContain('const preloadCreateForm = () => {');
+    expect(tab).toContain('if (typeof navigator !== "undefined" && navigator.onLine === false) return;');
+    expect(tab).toContain("void ConnectionCreateForm.preload().catch(() => {});");
+    expect(tab).toContain("onPointerEnter={preloadCreateForm}");
+    expect(tab).toContain("onFocus={preloadCreateForm}");
+    expect(tab).toContain("onTouchStart={preloadCreateForm}");
+    expect(tab).toContain("const visibleConnectionRows = createMemo(() =>");
+  });
 });

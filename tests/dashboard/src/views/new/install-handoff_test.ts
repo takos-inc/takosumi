@@ -20,15 +20,17 @@ describe("TASK-0146 M-14: mobile App Handoff preservation across install flow", 
   const executionSource = read("dashboard/src/views/new/InstallExecution.tsx");
   const sheetSource = read("dashboard/src/views/new/InstallSheet.tsx");
   const pageSource = read("dashboard/src/views/new/AppInstallPage.tsx");
+  const runnerSource = read("dashboard/src/views/new/InstallAttemptRunner.tsx");
   const viewSource = read("dashboard/src/views/new/InstallView.tsx");
   const installLinkDoc = read("docs/getting-started/install-link.md");
 
-  test("M-14(1): every /runs/<id> link in InstallExecution, InstallSheet, AppInstallPage, and InstallView preserves App Handoff", () => {
+  test("M-14(1): every /runs/<id> link in InstallExecution, InstallSheet, InstallAttemptRunner, AppInstallPage, and InstallView preserves App Handoff", () => {
     // No bare `/runs/...` href templates bypass appendAppHandoff anywhere under views/new.
     for (const [name, source] of [
       ["InstallExecution.tsx", executionSource],
       ["InstallSheet.tsx", sheetSource],
       ["AppInstallPage.tsx", pageSource],
+      ["InstallAttemptRunner.tsx", runnerSource],
       ["InstallView.tsx", viewSource],
     ] as const) {
       expect(
@@ -49,9 +51,10 @@ describe("TASK-0146 M-14: mobile App Handoff preservation across install flow", 
     expect(sheetSource).toContain("href={runDetailsHref(runId(), props.handoff)}");
     expect(sheetSource).toContain("href={runDetailsHref(id(), props.handoff)}");
 
-    // AppInstallPage passes handoff() into InstallScreen and AttemptProblem and wraps AttemptProblem's /runs/ link.
-    expect(pageSource).toContain("handoff={handoff()}");
-    expect(pageSource).toContain("appendAppHandoff(path(), props.handoff) ?? path()");
+    // AppInstallPage forwards handoff into the lazy runner; the runner preserves it through the screen and problem link.
+    expect(pageSource).toContain("handoff={handoff}");
+    expect(runnerSource).toContain("handoff={props.handoff()}");
+    expect(runnerSource).toContain("appendAppHandoff(path(), props.handoff) ?? path()");
 
     // Verify exact URL transformation with and without handoff_nonce.
     const handoff = appHandoffFromSearch(
@@ -89,11 +92,11 @@ describe("TASK-0146 M-14: mobile App Handoff preservation across install flow", 
       "props.onDone(props.action.capsuleId, managementOnly, completedRunId);",
     );
 
-    // AppInstallPage persists runId on InstallCompletionTarget only from runId or a complete backgroundInstall.
-    expect(pageSource).toContain("readonly runId?: string;");
-    expect(pageSource).toContain('current.backgroundInstall?.stage === "complete"');
-    expect(pageSource).not.toContain("runId ?? current.backgroundInstall?.applyRunId");
-    expect(pageSource).toContain("...(done().runId ? { runId: done().runId } : {})");
+    // The lazy runner persists runId only from live completion or a complete backgroundInstall.
+    expect(runnerSource).toContain("readonly runId?: string;");
+    expect(runnerSource).toContain('current.backgroundInstall?.stage === "complete"');
+    expect(runnerSource).not.toContain("runId ?? current.backgroundInstall?.applyRunId");
+    expect(runnerSource).toContain("...(done().runId ? { runId: done().runId } : {})");
 
     // Existing-app connect shortcut continues to omit runId per docs/reference/app-handoff.md.
     const existingBlock = pageSource.slice(

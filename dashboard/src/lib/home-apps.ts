@@ -1,12 +1,9 @@
 import { batch, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js";
 import { sortHomeApps } from "./home-launcher.ts";
-import { getCapsuleApp, listHomeAppsPage, resetAppOwnershipCache, safeInstalledAppIcon, type AccessibleApp } from "./control-api.ts";
+import { listHomeAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api-core.ts";
+import { getCapsuleApp, safeInstalledAppIcon } from "./control-api-apps.ts";
 import { currentWorkspaceId, selectAvailableWorkspaceId, setCurrentWorkspaceId } from "./workspace-state.ts";
-import { listWorkspacesCached } from "./workspace-list.ts";
-import { listCapsulesCached } from "./capsule-list.ts";
-import { isVisibleServiceCapsule } from "./capsules-ui.ts";
-import { type AppState, appState, openableScreens } from "./app-page.ts";
-import { listAuthorizedUiSurfaces } from "./ui-surface-interfaces.ts";
+import { openableScreens, type AppState } from "./app-screens.ts";
 import { locale } from "../i18n/index.ts";
 
 /** Home read model and compatibility adapter for older Takosumi servers. */
@@ -95,6 +92,20 @@ async function loadHome(workspaceId: string, q: string, signal: AbortSignal): Pr
   const first = await listHomeAppsPage(undefined, signal, q);
   const scope = { workspaceId, requestedQuery: q };
   if (first) return { ...first, ...scope, ...homeRows(first) };
+  const [
+    { listWorkspacesCached },
+    { listCapsulesCached },
+    { isVisibleServiceCapsule },
+    { appState },
+    { listAuthorizedUiSurfaces },
+  ] = await Promise.all([
+    import("./workspace-list.ts"),
+    import("./capsule-list.ts"),
+    import("./capsules-ui.ts"),
+    import("./app-page.ts"),
+    import("./ui-surface-interfaces.ts"),
+  ]);
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
   const workspaces = await listWorkspacesCached();
   if (signal.aborted) throw new DOMException("Aborted", "AbortError");
   const id = selectAvailableWorkspaceId(workspaceId, workspaces);

@@ -1,0 +1,317 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { CapsuleAppScreen } from "takosumi-contract";
+import * as appLinks from "../../../../dashboard/src/lib/app-links.ts";
+import * as appUrl from "../../../../dashboard/src/lib/app-url.ts";
+import { openableScreens as appPageOpenableScreens } from "../../../../dashboard/src/lib/app-page.ts";
+import { openableScreens } from "../../../../dashboard/src/lib/app-screens.ts";
+import { resolveInstallEntryTarget } from "../../../../dashboard/src/lib/install-route.ts";
+import * as controlApi from "../../../../dashboard/src/lib/control-api.ts";
+import * as controlApiCore from "../../../../dashboard/src/lib/control-api-core.ts";
+import * as controlApiApps from "../../../../dashboard/src/lib/control-api-apps.ts";
+import * as controlApiConnections from "../../../../dashboard/src/lib/control-api-connections.ts";
+import * as controlApiRuns from "../../../../dashboard/src/lib/control-api-runs.ts";
+import * as controlApiInstall from "../../../../dashboard/src/lib/control-api-install.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const readLib = (name: string) =>
+  readFileSync(resolve(here, "../../../../dashboard/src/lib", name), "utf8");
+
+describe("Wave 7C bundle-splitting helpers and domain control-api parity", () => {
+  test("app-url.ts keeps 100% behavioral parity with app-links.ts", () => {
+    expect(appUrl.GIT_INSTALL_ENTRY).toBe("/new?entry=git");
+    expect(appUrl.APP_PAGE_SECTIONS).toEqual(appLinks.APP_PAGE_SECTIONS);
+    for (const id of ["cap_a", "cap a/b", "cap-1"]) {
+      expect(appUrl.appPageHref(id)).toBe(appLinks.appPageHref(id));
+      expect(appUrl.appPageHref(id, "settings")).toBe(appLinks.appPageHref(id, "settings"));
+      expect(appUrl.uninstallConnectionsHref(id)).toBe(appLinks.uninstallConnectionsHref(id));
+      expect(appUrl.matchesAppPagePath(`/apps/${encodeURIComponent(id)}`, id)).toBe(
+        appLinks.matchesAppPagePath(`/apps/${encodeURIComponent(id)}`, id),
+      );
+    }
+    for (const search of [
+      "?uninstallApp=cap_a",
+      "?uninstallApp=cap_a&other=1",
+      "?uninstallApp=cap%20a%2Fb",
+      "?uninstallApp=cap-1",
+      "?uninstallApp=cap_a&uninstallApp=cap_b",
+      "?other=1",
+      "",
+    ]) {
+      expect(appUrl.uninstallReturnHref(search)).toBe(appLinks.uninstallReturnHref(search));
+    }
+    expect(appUrl.uninstallReturnHref("?uninstallApp=cap_a")).toBe("/apps/cap_a");
+    expect(appUrl.uninstallReturnHref("?uninstallApp=cap%20a%2Fb")).toBeUndefined();
+    expect(appUrl.uninstallReturnHref("?uninstallApp=cap_a&uninstallApp=cap_b")).toBeUndefined();
+    for (const hash of ["", "#settings", "#history", "#unknown"]) {
+      expect(appUrl.appPageSectionFromHash(hash)).toBe(appLinks.appPageSectionFromHash(hash));
+    }
+    for (const [pathname, search, hash] of [
+      ["/apps/cap_a", "", "#settings"],
+      ["/apps/cap_a", "?x=1", "#danger"],
+      ["/workloads/cap_a/deploys", "", ""],
+      ["/new", "?capsule=cap_a", ""],
+      ["/new", "?capsule=cap_a&git=https%3A%2F%2Fgithub.com%2Fo%2Fr", ""],
+    ] as const) {
+      expect(appUrl.appPathForSignIn({ pathname, search, hash })).toBe(
+        appLinks.appPathForSignIn({ pathname, search, hash }),
+      );
+      expect(appUrl.resolveLegacyAppUrl(pathname, search)).toBe(
+        appLinks.resolveLegacyAppUrl(pathname, search),
+      );
+    }
+    for (const [capsuleId, from, to, expected] of [
+      [
+        "cap_1",
+        { pathname: "/apps/cap_1", search: "", hash: "" },
+        { pathname: "/apps/cap_1", search: "", hash: "#settings" },
+        true,
+      ],
+      [
+        "cap_1",
+        { pathname: "/apps/cap_1", search: "?from=list", hash: "#settings" },
+        { pathname: "/apps/cap_1", search: "?from=list", hash: "#history" },
+        true,
+      ],
+      [
+        "cap_1",
+        { pathname: "/apps/cap_1", search: "", hash: "#danger" },
+        { pathname: "/apps/cap_1", search: "", hash: "" },
+        true,
+      ],
+      [
+        "cap_1",
+        { pathname: "/apps/cap_1", search: "", hash: "#settings" },
+        { pathname: "/apps/cap_1", search: "", hash: "#settings" },
+        false,
+      ],
+      [
+        "cap_1",
+        { pathname: "/apps/cap_1", search: "", hash: "" },
+        { pathname: "/apps/cap_2", search: "", hash: "#settings" },
+        false,
+      ],
+      [
+        "cap_1",
+        { pathname: "/apps/cap_1", search: "", hash: "" },
+        { pathname: "/apps/cap_1", search: "?x=1", hash: "#settings" },
+        false,
+      ],
+      [
+        "cap_1",
+        { pathname: "/apps/cap_1", search: "", hash: "" },
+        { pathname: "/apps/cap_1", search: "", hash: "#unknown" },
+        false,
+      ],
+      [
+        "cap_other",
+        { pathname: "/apps/cap_1", search: "", hash: "" },
+        { pathname: "/apps/cap_1", search: "", hash: "#settings" },
+        false,
+      ],
+    ] as const) {
+      const actual = appUrl.isSameAppPaneNavigation(capsuleId, from, to);
+      expect(actual).toBe(expected);
+      expect(actual).toBe(appLinks.isSameAppPaneNavigation(capsuleId, from, to));
+    }
+    expect(appUrl.legacyInstallLocatorCapsuleId("?capsule=cap_1")).toBe(
+      appLinks.legacyInstallLocatorCapsuleId("?capsule=cap_1"),
+    );
+  });
+
+  test("app-screens.ts openableScreens keeps 100% parity with app-page.ts", () => {
+    const clients = {
+      preferred: "native" as const,
+      ios: {
+        verified: true,
+        trustedClientId: "example-ios",
+        target: { host: "app.example.test" },
+        name: "Example iOS",
+        universalLink: "https://app.example.test/open",
+        storeUrl: "https://apps.apple.com/app/id123456789",
+      },
+      android: {
+        verified: false,
+        package: "test.example.app",
+        target: { package: "test.example.app", host: "app.example.test" },
+        appLink: "https://app.example.test/open",
+        storeUrl: "https://play.google.com/store/apps/details?id=test.example.app",
+      },
+    };
+    const raw: readonly CapsuleAppScreen[] = [
+      {
+        interfaceId: "ifc_web",
+        name: "web",
+        title: "Web App",
+        icon: { kind: "image", url: "https://cdn.example.test/icon.png" },
+        url: "https://app.example.test",
+        clients,
+      },
+      {
+        interfaceId: "ifc_glyph",
+        name: "admin",
+        title: "Admin",
+        icon: { kind: "glyph", glyph: "★" },
+        url: "http://localhost:3000/dash",
+      },
+      {
+        interfaceId: "ifc_minimal",
+        name: "minimal",
+        url: "https://minimal.example.test/view",
+      },
+      {
+        interfaceId: "ifc_js",
+        name: "js",
+        title: "Bad JS",
+        url: "javascript:alert(1)",
+      },
+      {
+        interfaceId: "ifc_data",
+        name: "data",
+        url: "data:text/html,<script>alert(1)</script>",
+      },
+      {
+        interfaceId: "ifc_rel",
+        name: "rel",
+        url: "/relative/screen",
+      },
+      {
+        interfaceId: "ifc_crlf",
+        name: "crlf",
+        url: "https://app.example.test/\r\nSet-Cookie: a=b",
+      },
+      {
+        interfaceId: "ifc_empty",
+        name: "empty",
+        url: "   ",
+      },
+      {
+        interfaceId: "ifc_malformed",
+        name: "malformed",
+        url: "https://[invalid",
+      },
+    ];
+    const actual = openableScreens(raw);
+    expect(actual).toEqual(appPageOpenableScreens(raw));
+    expect(actual).toEqual([
+      {
+        name: "Web App",
+        icon: "https://cdn.example.test/icon.png",
+        url: "https://app.example.test",
+        interfaceId: "ifc_web",
+        clients,
+      },
+      {
+        name: "Admin",
+        icon: "★",
+        url: "http://localhost:3000/dash",
+        interfaceId: "ifc_glyph",
+      },
+      {
+        url: "https://minimal.example.test/view",
+        interfaceId: "ifc_minimal",
+      },
+    ]);
+    expect(openableScreens([])).toEqual([]);
+  });
+
+  test("lib/install-route.ts resolves /install handoff, Store hash, and plain passthrough routes", () => {
+    expect(
+      resolveInstallEntryTarget({
+        search: "?git=https%3A%2F%2Fgithub.com%2Fo%2Fr",
+        hash: "",
+      }),
+    ).toBe("/new?git=https%3A%2F%2Fgithub.com%2Fo%2Fr");
+
+    expect(
+      resolveInstallEntryTarget({
+        search: "?git=https%3A%2F%2Fgithub.com%2Fo%2Fr",
+        hash: "#tcsBase=https%3A%2F%2Fstore.example.test&tcsListing=tako%2Fapp",
+      }),
+    ).toBe("/new?git=https%3A%2F%2Fgithub.com%2Fo%2Fr&entry=git&tcsBase=https%3A%2F%2Fstore.example.test&tcsListing=tako%2Fapp");
+
+    expect(
+      resolveInstallEntryTarget({
+        search: "?tcsBase=https%3A%2F%2Fstore.example.test&tcsListing=tako%2Fapp",
+        hash: "#install",
+      }),
+    ).toBe("/new?tcsBase=https%3A%2F%2Fstore.example.test&tcsListing=tako%2Fapp");
+  });
+
+  test("control-api.ts re-exports every runtime symbol from its 5 domain modules and preserves all 7 notifyConnectionMutated hooks", () => {
+    const internalOnly = new Set([
+      "appsReadCache",
+      "BASE",
+      "clientRejectionOnDeadline",
+      "fetchAllPages",
+      "getAppOwnershipCached",
+      "getAppOwnershipEpoch",
+      "isAbortError",
+      "isMutationOutcomeUnknown",
+      "isNonEmptyString",
+      "isRecord",
+      "legacyWorkspaceFor404",
+      "normalizeAppsRouteError",
+      "normalizedWorkspaceId",
+      "query",
+      "readCachedAppsPage",
+      "retryTransientControlRead",
+      "setAppOwnershipResolved",
+      "submitBoundedControlWrite",
+      "withAppReadScope",
+      "withAppReadSignal",
+    ]);
+
+    for (const [label, mod] of [
+      ["core", controlApiCore],
+      ["apps", controlApiApps],
+      ["connections", controlApiConnections],
+      ["runs", controlApiRuns],
+      ["install", controlApiInstall],
+    ] as const) {
+      for (const [key, value] of Object.entries(mod)) {
+        if (internalOnly.has(key)) continue;
+        expect(
+          (controlApi as Record<string, unknown>)[key],
+          `control-api.ts must re-export ${label}.${key}`,
+        ).toBe(value);
+      }
+    }
+
+    const connectionsSource = readLib("control-api-connections.ts");
+    const writeFns = [
+      "createConnection",
+      "createSourceHttpsTokenConnection",
+      "testConnection",
+      "revokeConnection",
+      "startConnectionOAuth",
+      "startTakoformV1DirectLogin",
+      "pollTakoformV1DirectLogin",
+    ] as const;
+    for (const fn of writeFns) {
+      const start = connectionsSource.indexOf(`export async function ${fn}(`);
+      expect(start, `expected ${fn} in control-api-connections.ts`).toBeGreaterThan(-1);
+      const nextExport = connectionsSource.indexOf("\nexport ", start + 1);
+      const body = connectionsSource.slice(start, nextExport === -1 ? undefined : nextExport);
+      expect(body, `${fn} must call notifyConnectionMutated()`).toContain("notifyConnectionMutated()");
+    }
+
+    // Core, connections, and runs remain free of runtime takosumi-contract imports.
+    for (const name of ["control-api-core.ts", "control-api-connections.ts", "control-api-runs.ts"]) {
+      expect(readLib(name)).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"takosumi-contract/mu);
+    }
+  });
+
+  test("ConnectionsView preloads ConnectionCreateForm on header Add connection intent", () => {
+    const view = readFileSync(
+      resolve(here, "../../../../dashboard/src/views/workspace/ConnectionsView.tsx"),
+      "utf8",
+    );
+    expect(view).toContain("preloadConnectionCreateForm");
+    expect(view).toContain("onPointerEnter={preloadConnectionCreateForm}");
+    expect(view).toContain("onFocus={preloadConnectionCreateForm}");
+    expect(view).toContain("onTouchStart={preloadConnectionCreateForm}");
+  });
+});

@@ -1,3 +1,4 @@
+import "../../styles/wave-a.css";
 import { batch, createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import type { DestroyProviderConnectionReplacement, ProviderConnection } from "takosumi-contract";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
@@ -5,7 +6,8 @@ import { Button, FormField, Select } from "../../components/ui/index.ts";
 import { t } from "../../i18n/index.ts";
 import { uninstallConnectionsHref } from "../../lib/app-links.ts";
 import { providerName } from "../../lib/app-page.ts";
-import { getCapsuleProviderBindingSet, listProviderConnectionsWithSignal, type CapsuleAppView } from "../../lib/control-api.ts";
+import { getCapsuleProviderBindingSet, type CapsuleAppView } from "../../lib/control-api-core.ts";
+import { listProviderConnectionsWithSignal } from "../../lib/control-api-connections.ts";
 import { providerConnectionDisplayName } from "../../lib/provider-connections.ts";
 import { appUninstallRecoveryConnections, isUninstallReplacementReady, readUninstallPreflight } from "../../lib/capsule-uninstall.ts";
 import { verifiedCloudflareAccountId } from "../../../../providers/cloudflare/connection-verification.ts";
