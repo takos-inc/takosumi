@@ -310,6 +310,19 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
   ) => Promise<T>;
 
   test("createScopedAbortSignal aborts signals on scope change, disposal, and stale scope queries", () => {
+    // A Run can close during its very first pending request, before a
+    // suspended page has flushed user effects.
+    const early = createRoot((dispose) => {
+      const first = { id: "pending" };
+      const signalFor = createScopedAbortSignal(() => first);
+      const signal = signalFor(first);
+      expect(signal.aborted).toBe(false);
+      expect(signalFor(first)).toBe(signal);
+      dispose();
+      return signal;
+    });
+    expect(early.aborted).toBe(true);
+
     const res = createRoot((dispose) => {
       const [scope, setScope] = createSignal<{ readonly id: string }>({ id: "run_1" });
       const signalFor = createScopedAbortSignal(scope);

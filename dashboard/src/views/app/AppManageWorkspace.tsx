@@ -883,40 +883,23 @@ export default function AppManageWorkspace(props: AppManageWorkspaceProps): JSX.
     };
   };
 
-  // For an opened pane, focus its heading. Returning restores the menu row
-  // that opened it; a deep link with no visible row falls back to the title.
+  // The workspace owns pane headings. The outer page restores Overview focus.
   createEffect(on([
     activeSection,
     () => Boolean(capsule() && app()),
     focusPaneReady,
-  ], ([section, ready, codeReady], previous) => {
-    if (!ready || !codeReady || (!section && !previous?.[0])) return;
-    let restoreFrame = 0;
+  ], ([section, ready, codeReady]) => {
+    if (!section || !ready || !codeReady) return;
     const frame = requestAnimationFrame(() => {
-      if (section) {
-        if (section === "history" && restoredFocus && restoredFocus === historyReturnKey(location.state)) return;
-        const heading = document.getElementById(`${APP_PAGE_SECTIONS[section]}-title`) ??
-          document.querySelector<HTMLElement>("[data-testid=app-section-back]") ??
-          document.getElementById("ap-app-title");
-        heading?.focus({ preventScroll: true });
-        window.scrollTo({ top: 0, behavior: "instant" });
-      } else {
-        const row = document.querySelector<HTMLElement>(`[data-app-section-link="${previous?.[0]}"]`) ??
-          document.getElementById("ap-app-title");
-        // Restore the focused row into view, including at short mobile heights.
-        const disclosure = row?.closest<HTMLDetailsElement>("details");
-        if (disclosure && !disclosure.open) {
-          disclosure.open = true;
-          restoreFrame = requestAnimationFrame(() => row?.focus());
-        } else {
-          row?.focus();
-        }
-      }
+      if (!ownsPage() || activeSection() !== section) return;
+      if (section === "history" && restoredFocus && restoredFocus === historyReturnKey(location.state)) return;
+      const heading = document.getElementById(`${APP_PAGE_SECTIONS[section]}-title`) ??
+        document.querySelector<HTMLElement>("[data-testid=app-section-back]") ??
+        document.getElementById("ap-app-title");
+      heading?.focus({ preventScroll: true });
+      window.scrollTo({ top: 0, behavior: "instant" });
     });
-    onCleanup(() => {
-      cancelAnimationFrame(frame);
-      cancelAnimationFrame(restoreFrame);
-    });
+    onCleanup(() => cancelAnimationFrame(frame));
   }));
 
   const clearCaches = () => {

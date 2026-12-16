@@ -3201,13 +3201,15 @@ export function registerInstallDetailCases(mode: string, base: (page: Page, prov
         await expect.poll(() => f.mutations.filter((mutation) => mutation === applyMutation).length).toBe(1);
         f.finish();
         const complete = page.getByTestId("install-complete");
-        const spinner = complete.getByRole("status", { name: "Loading…" });
-        await expect(spinner).toBeVisible();
+        const reading = complete.getByRole("status").filter({ hasText: "Almost ready to open…" });
+        await expect(reading).toBeVisible();
+        await expect(reading).toHaveText("Almost ready to open…");
+        await expect(reading.getByRole("status")).toHaveCount(0);
         await started.promise;
         const mutations = [...f.mutations];
         const cancelled = page.waitForEvent("requestfailed", (request) => isScreenRead(new URL(request.url())));
         await page.clock.fastForward(30_000);
-        await expect(spinner).toHaveCount(0);
+        await expect(reading).toHaveCount(0);
         await cancelled;
         await expect(complete.getByRole("link", { name: "Manage app", exact: true })).toHaveAttribute("href", `/apps/${capId}`);
         await expect(complete.getByRole("link", { name: "Open", exact: true })).toHaveCount(0);

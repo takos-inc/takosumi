@@ -200,7 +200,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         await holdGroupRead;
         return route.fulfill(groupStatus === 200
           ? { json: { runGroup: { id: groupId, workspaceId: "ws_alpha", type: "workspace_update", status: "succeeded" }, runs: [plan, apply] } }
-          : { status: 403, json: { error: { code: "app_access_denied" } } });
+          : { status: groupStatus, json: { error: { code: groupStatus === 403 ? "app_access_denied" : "unavailable" } } });
       });
       await page.route("**/api/v1/workspaces/ws_alpha/capsules**", (route) => route.fulfill({ json: {
         capsules: [{ id: capsuleId, workspaceId: "ws_alpha", name: "Group app", status: "active" }],
@@ -231,6 +231,17 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
       await expect(rows).toHaveCount(0);
       await expect(page.getByRole("link", { name: "Group app" })).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Refresh", exact: true })).toHaveCount(0);
+      // A definitive refusal retires this group and offers a fresh Home
+      // navigation. Retry belongs to a transient initial read failure.
+      await expect(page.getByRole("heading", { name: "You don't have access to this run", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
+      const freshHome = page.locator('a[rel~="external"][href="/"]').filter({ hasText: "Back to Home" });
+      await expect(freshHome).toBeVisible();
+      groupStatus = 503;
+      await page.reload();
+      await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+      await expect(rows).toHaveCount(0);
+      await expect(page.getByRole("link", { name: "Group app" })).toHaveCount(0);
       let releaseRead!: () => void;
       holdGroupRead = new Promise<void>((resolve) => { releaseRead = resolve; });
       groupStatus = 200;
@@ -681,6 +692,16 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           window.fetch = async (...args) => {
             const response = await fetch(...args);
             if (response.status === 401 && new URL(response.url).pathname === path) {
+              // Hold the received response before the caller processes it.
+              // Holding the network route instead can lose the response when
+              // the departing view aborts its request.
+              const signal = args[1]?.signal ?? (args[0] instanceof Request ? args[0].signal : undefined);
+              const released = new Promise<void>((resolve) => {
+                window.addEventListener("release-retired-run-response", () => resolve(), { once: true });
+              });
+              document.documentElement.dataset.retiredRunReadBuffered = "true";
+              await released;
+              document.documentElement.dataset.retiredRunReadAborted = String(signal?.aborted);
               requestAnimationFrame(() => requestAnimationFrame(() => {
                 document.documentElement.dataset.retiredRunReadSettled = "true";
               }));
@@ -688,8 +709,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
             return response;
           };
         }, heldPath);
-        let release!: () => void;
-        const held = new Promise<void>((resolve) => { release = resolve; });
+        const release = () => page.evaluate(() => { window.dispatchEvent(new Event("release-retired-run-response")); });
         let requested = false;
         const writes: string[] = [];
         await page.route("**/api/v1/**", async (route) => {
@@ -697,7 +717,6 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
           if (route.request().method() !== "GET") writes.push(pathname);
           if (pathname === heldPath) {
             requested = true;
-            await held;
             return route.fulfill({ status: 401, json: { error: "invalid_token" } });
           }
           if (pathname === firstPath || pathname === nextPath) {
@@ -728,6 +747,7 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         try {
           await page.goto(`/runs/${first}`);
           await expect.poll(() => requested).toBe(true);
+          await page.waitForFunction(() => document.documentElement.dataset.retiredRunReadBuffered === "true");
           if (read === "logs") {
             await expect(page.getByRole("heading", { name: /^Review changes/ })).toBeVisible();
           }
@@ -741,15 +761,16 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
             page.waitForRequest((request) => request.isNavigationRequest() && new URL(request.url()).pathname === "/sign-in").then(() => "redirected"),
             page.waitForFunction(() => document.documentElement.dataset.retiredRunReadSettled === "true").then(() => "stayed"),
           ]);
-          release();
+          await release();
           expect(await settled).toBe("stayed");
+          await expect(page.locator("html")).toHaveAttribute("data-retired-run-read-aborted", "true");
           await expect(page).toHaveURL((url) => url.pathname === `/runs/${next}`);
           if (read === "capsule") {
             await expect(page.getByText("Replacement Store app", { exact: true })).toBeVisible();
           }
           expect(writes).toEqual([]);
         } finally {
-          release();
+          if (!page.isClosed()) await release();
         }
       });
     }

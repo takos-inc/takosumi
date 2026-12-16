@@ -2,6 +2,7 @@ import {
   type Accessor,
   createEffect,
   createMemo,
+  createRenderEffect,
   createSignal,
   onCleanup,
   type Resource,
@@ -30,7 +31,9 @@ export function createScopedAbortSignal<Scope extends object>(
     }
     return controller;
   };
-  createEffect(() => {
+  // The initial resource starts while the page can still be suspended.
+  // Own its controller synchronously so an early navigation cancels it too.
+  createRenderEffect(() => {
     const scope = readScope();
     const controller = controllerFor(scope);
     activeController = controller;

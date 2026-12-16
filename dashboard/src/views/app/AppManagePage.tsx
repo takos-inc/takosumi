@@ -43,6 +43,7 @@ import {
 import { friendlyError } from "../../lib/error-copy.ts";
 import { createLastGoodValue } from "../../lib/resource-read.ts";
 import { routeModule } from "../../lib/route-module.ts";
+import { OfflineRouteError } from "../../lib/offline.ts";
 import type { AppManagementReads } from "./app-management-reads.ts";
 import type { PaneLoaders } from "./app-pane-loading.tsx";
 import { capsuleDisplayName } from "../../lib/capsules-ui.ts";
@@ -490,6 +491,33 @@ function AppManageContent({ page: props, reads, homeLink }: {
       setWorkspaceActivated(true);
     }
   });
+  // The Overview owns its rows even when the first pane was opened
+  // offline and the management workspace never mounted.
+  createEffect(on([activeSection, capsuleId], ([section, id], previous) => {
+    const from = previous?.[0];
+    if (section || !from || previous?.[1] !== id) return;
+    const current = () => ownsPage() && capsuleId() === id && !activeSection();
+    let secondFrame = 0;
+    const frame = requestAnimationFrame(() => {
+      if (!current()) return;
+      const row = document.querySelector<HTMLElement>(`[data-app-section-link="${from}"]`) ??
+        document.getElementById("ap-app-title");
+      const disclosure = row?.closest<HTMLDetailsElement>("details");
+      if (disclosure && !disclosure.open) {
+        disclosure.open = true;
+        secondFrame = requestAnimationFrame(() => {
+          if (current() && row?.isConnected) row.focus();
+        });
+      } else {
+        row?.focus();
+      }
+    });
+    onCleanup(() => {
+      cancelAnimationFrame(frame);
+      cancelAnimationFrame(secondFrame);
+    });
+  }));
+
   // Returning to a healthy Overview after an offline/failed workspace load
   // clears the failed boundary so the next pane click retries cleanly.
   // Selecting any management section (or chooser) after reconnecting recovers
@@ -1200,10 +1228,13 @@ function AppManageContent({ page: props, reads, homeLink }: {
                       <LazySectionError
                         error={error}
                         retry={() => {
+                          if (!ownsPage()) return;
                           setWorkspaceLoadFailed(false);
                           retry();
                         }}
-                        testId="app-lazy-panel-error"
+                        testId={activeSection() && error instanceof OfflineRouteError
+                          ? "app-pane-interrupted"
+                          : "app-lazy-panel-error"}
                         logLabel="[dashboard] App workspace render error"
                         hasDraft={hasSettingsDraft}
                         current={ownsPage}

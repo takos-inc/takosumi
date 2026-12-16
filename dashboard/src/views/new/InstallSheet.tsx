@@ -50,6 +50,7 @@ import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import DeferredSettings from "../../components/DeferredSettings.tsx";
 import { routeModule } from "../../lib/route-module.ts";
+import { settledOrUndefined } from "../../lib/resource-read.ts";
 import { PlannedResources } from "../app/PlannedResources.tsx";
 import InstallProgressCard from "./InstallProgressCard.tsx";
 import {
@@ -461,20 +462,21 @@ function PlanReview(props: {
   );
   const [entry, { refetch }] = createResource(
     binding,
-    async ([capsuleId, planRunId]) => {
+    async (owner) => {
+      const [capsuleId, planRunId] = owner;
       const epoch = ++readEpoch;
-      const current = () => !disposed && epoch === readEpoch &&
+      const current = () => !disposed && epoch === readEpoch && binding() === owner &&
         props.action.capsuleId === capsuleId && props.action.planRunId === planRunId;
       const app = await getCapsuleApp(capsuleId, { isCurrent: current });
       if (!current()) throw new Error(t("installStore.recoveryUnverified"));
       if (app.applied || app.status === "destroyed") {
         const existing = app.applied && app.state === "installed" ? "complete" : "manage";
-        return { app, verified: true, existing };
+        return { owner, app, verified: true, existing };
       }
       const latest = app.progress.run ?? app.latestRun;
       const receiptId = props.attempt.response()?.backgroundInstall?.applyRunId;
       const candidateId = receiptId ?? latest?.id ?? app.progress.review?.runId;
-      if (!candidateId || candidateId === planRunId) return { app, verified: !app.progress.revisionPreparing };
+      if (!candidateId || candidateId === planRunId) return { owner, app, verified: !app.progress.revisionPreparing };
       const candidate = await getRun(candidateId, { isCurrent: current });
       if (!current() || candidate.id !== candidateId || candidate.capsuleId !== capsuleId ||
         candidate.workspaceId !== app.workspaceId) {
@@ -507,6 +509,7 @@ function PlanReview(props: {
           retryNewer
         ) {
           return {
+            owner,
             app,
             verified: true,
             initialRunId: retryCandidate.id,
@@ -514,13 +517,19 @@ function PlanReview(props: {
         }
       }
       return {
+        owner,
         app,
         verified: receiptVerified,
         initialRunId: candidate.id,
       };
     },
   );
-  const resolved = () => entry.error ? undefined : entry.latest;
+  // Reading .latest before the first response suspends the entire sheet.
+  // Retain a retry notice only for the exact binding that produced it.
+  const resolved = () => {
+    const value = settledOrUndefined(entry);
+    return value?.owner === binding() ? value : undefined;
+  };
   createEffect(() => {
     if (fresh()) {
       releaseHold?.();

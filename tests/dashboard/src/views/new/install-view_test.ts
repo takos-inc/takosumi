@@ -221,6 +221,9 @@ describe("attempt-driven install page", () => {
     expect(review).toContain("fresh() ? false as const");
     expect(review).toContain("when={!entry.loading || (resolved() !== undefined && !resolved()?.verified && !resolved()?.existing)}");
     expect(review).toContain("when={resolved()?.verified}");
+    expect(review).toContain("const value = settledOrUndefined(entry);");
+    expect(review).toContain("value?.owner === binding() ? value : undefined");
+    expect(review).not.toContain("entry.latest");
     expect(review).toContain('app.applied && app.state === "installed" ? "complete" : "manage"');
     const complete = between(review, 'if (value.existing === "complete") {', 'const block =');
     expect(complete).toContain('app.primaryAction === "view_resources" && app.screens.length === 0');

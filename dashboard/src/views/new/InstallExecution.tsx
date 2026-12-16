@@ -742,6 +742,12 @@ export default function InstallExecution(props: Props) {
           if (state === "ready" || state === "activation_failed") {
             return { kind: "state", value: state };
           }
+          // A successful read has replaced the old failure even when the
+          // Apply is still settling. Keep the retry control until this point,
+          // then show progress without submitting another Apply.
+          if (!signal.aborted && activeReadinessController === controller && readinessKey() === key) {
+            setRetryingReadiness((held) => held?.key === key ? undefined : held);
+          }
           await sleepWithSignal(READINESS_POLL_INTERVAL_MS, signal);
         }
         throwReadAbort(signal);

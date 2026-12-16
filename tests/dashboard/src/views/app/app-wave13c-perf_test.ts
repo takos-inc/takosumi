@@ -546,8 +546,13 @@ describe("Wave 13C.2: /apps/:id transitive JS de-tangle and Auditor R fixes", ()
 
     // 1. Destroyed-app unavailable fragment falls back focus to #ap-app-title.
     expect(workspace).toContain(
-      'const heading = document.getElementById(`${APP_PAGE_SECTIONS[section]}-title`) ??\n          document.querySelector<HTMLElement>("[data-testid=app-section-back]") ??\n          document.getElementById("ap-app-title");',
+      'const heading = document.getElementById(`${APP_PAGE_SECTIONS[section]}-title`) ??\n        document.querySelector<HTMLElement>("[data-testid=app-section-back]") ??\n        document.getElementById("ap-app-title");',
     );
+
+    // The overview shell also owns return focus before the workspace loads.
+    expect(page).toContain('document.querySelector<HTMLElement>(`[data-app-section-link="${from}"]`)');
+    expect(page).toContain("if (current() && row?.isConnected) row.focus();");
+    expect(workspace).toContain("if (!ownsPage() || activeSection() !== section) return;");
 
     // 2. Working poll adds visibilitychange + online check + !appView.loading + ownsPage().
     const pollSlice = between(
