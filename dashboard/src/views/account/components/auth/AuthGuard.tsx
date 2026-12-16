@@ -29,7 +29,7 @@ import {
   canStartHostedBrowserLoginDirectly,
   startHostedBrowserLogin,
 } from "../../../../lib/hosted-browser-login.ts";
-import { appPathForSignIn } from "../../../../lib/app-links.ts";
+import { appPathForSignIn } from "../../../../lib/app-url.ts";
 
 interface Props {
   children: (session: Accessor<SessionRecord>) => JSX.Element;

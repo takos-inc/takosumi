@@ -9,12 +9,13 @@ import RouteErrorBoundary from "../../../../components/RouteErrorBoundary.tsx";
 import { Spinner } from "../../../../components/ui/index.ts";
 import { t, type MessageKey } from "../../../../i18n/index.ts";
 import { GIT_INSTALL_ENTRY } from "../../../../lib/app-url.ts";
-// Dashboard design system (tokens → base → components → shell → views). Imported once
-// here so every screen wrapped in <AppShell> gets the styles even when the
-// dashboard is consumed via the in-process takos-web alias.
+// Dashboard design system (tokens → base → components → auth-panel → shell → views).
+// Imported once here so every screen wrapped in <AppShell> gets the styles even
+// when the dashboard is consumed via the in-process takos-web alias.
 import "../../../../styles/tokens.css";
 import "../../../../styles/base.css";
 import "../../../../styles/components.css";
+import "../../../../styles/auth-panel.css";
 import "../../../../styles/shell.css";
 import "../../../../styles/views.css";
 

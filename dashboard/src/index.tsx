@@ -32,13 +32,14 @@ import "./lib/theme.ts";
 
 // Takosumi dashboard design system:
 //   tokens (app palette) → base (reset/body/a11y) → components
-//   (shared + ui/* classes) → shell (app chrome + auth) → views (per-view rules).
-// Imported once here so the tokens are present on the public `/sign-in` screens
-// that render before any AppShell-wrapped screen mounts.
+//   (shared + ui/* classes) → auth-panel (public/recovery framing) → views (per-view rules).
+// Imported once here so the tokens and auth-panel framing are present on the
+// public `/sign-in` screens that render before any AppShell-wrapped screen
+// mounts. Signed-in chrome (`shell.css`) loads with `AppShell.tsx`.
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/components.css";
-import "./styles/shell.css";
+import "./styles/auth-panel.css";
 import "./styles/views.css";
 
 installStaleAssetReload();
@@ -55,10 +56,7 @@ function page<T extends Component>(
 // --- auth (public) ----------------------------------------------------------
 const SignInView = page(() => import("./views/auth/SignInView.tsx"), "public");
 const SignInCallbackView = page(
-  () =>
-    import("./views/auth/SignInView.tsx").then((m) => ({
-      default: m.SignInCallbackView,
-    })),
+  () => import("./views/auth/SignInCallbackView.tsx"),
   "public",
 );
 const LegalView = page(() => import("./views/legal/LegalView.tsx"), "public");

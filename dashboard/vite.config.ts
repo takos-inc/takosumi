@@ -138,6 +138,14 @@ export default defineConfig(({ isSsrBuild }) => ({
                 includeDependenciesRecursively: true,
               },
               {
+                // Lightweight Hosted login preflight and session-reset registry
+                // shared by public `/sign-in` and signed-in `session`. Keeping
+                // it ahead of `session` stops `/sign-in` from pulling the full
+                // signed-in bootstrap/transport/contract chunk.
+                name: "hosted-login",
+                test: /\/src\/lib\/(?:shared-auth-session-preflight|hosted-browser-login|session-reset)\.ts$/,
+              },
+              {
                 // The signed-in bootstrap loads this entire dependency tree.
                 // Keep it separate from the public entry and lazy screens.
                 name: "session",
@@ -181,6 +189,13 @@ export default defineConfig(({ isSsrBuild }) => ({
                 // never pull `lucide-solid` icons or `controls`.
                 name: "navigation-icons",
                 test: /\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?$/,
+              },
+              {
+                // Keep lucide-solid's tiny Icon primitive separate from `controls`
+                // so public routes like `/sign-in` never pull the full shared UI
+                // controls chunk just to render an icon.
+                name: "lucide-icon",
+                test: /\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/(?:Icon|defaultAttributes)\.jsx?$/,
               },
               {
                 name: "controls",

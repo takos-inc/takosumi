@@ -5,7 +5,7 @@ import ts from "typescript";
 import * as sessionModule from "../../../../../../../dashboard/src/views/account/lib/session.ts";
 import * as preflightModule from "../../../../../../../dashboard/src/lib/shared-auth-session-preflight.ts";
 import * as hostedBrowserLoginModule from "../../../../../../../dashboard/src/lib/hosted-browser-login.ts";
-import * as appLinksModule from "../../../../../../../dashboard/src/lib/app-links.ts";
+import * as appUrlModule from "../../../../../../../dashboard/src/lib/app-url.ts";
 
 const source = readFileSync(
   new URL(
@@ -154,7 +154,7 @@ async function compileAuthGuardForTest(
     "../../../../components/ui/Button.tsx": "__button",
     "../../../../lib/shared-auth-session-preflight.ts": "__preflight",
     "../../../../lib/hosted-browser-login.ts": "__hostedLogin",
-    "../../../../lib/app-links.ts": "__appLinks",
+    "../../../../lib/app-url.ts": "__appUrl",
   };
   const rewritten = compiled.code
     .replaceAll(
@@ -199,7 +199,7 @@ async function compileAuthGuardForTest(
     "__button",
     "__preflight",
     "__hostedLogin",
-    "__appLinks",
+    "__appUrl",
     `${rewritten}\nreturn AuthGuard;`,
   )(
     solidWeb,
@@ -210,7 +210,7 @@ async function compileAuthGuardForTest(
     Button,
     preflightModule,
     hostedBrowserLoginModule,
-    appLinksModule,
+    appUrlModule,
   ) as (props: {
     children: (session: () => sessionModule.SessionRecord) => unknown;
   }) => unknown;

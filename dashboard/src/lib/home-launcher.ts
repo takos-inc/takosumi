@@ -8,7 +8,7 @@
  * app page. The tiles that cannot be used yet "wait": they are drawn muted
  * with a status mark and sorted after the usable ones.
  */
-import { type AppState, appStateRank } from "./app-page.ts";
+import { type AppState, appStateRank } from "./app-screens.ts";
 
 export interface HomeLauncherApp {
   readonly state: AppState;

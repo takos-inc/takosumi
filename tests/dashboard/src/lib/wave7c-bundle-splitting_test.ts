@@ -6,8 +6,15 @@ import type { CapsuleAppScreen } from "takosumi-contract";
 import * as appLinks from "../../../../dashboard/src/lib/app-links.ts";
 import * as appUrl from "../../../../dashboard/src/lib/app-url.ts";
 import { PROVIDER_CONNECTIONS_PATH as returnContextConnectionsPath } from "../../../../dashboard/src/lib/install-return-context.ts";
-import { openableScreens as appPageOpenableScreens } from "../../../../dashboard/src/lib/app-page.ts";
-import { openableScreens } from "../../../../dashboard/src/lib/app-screens.ts";
+import {
+  appStateRank as appPageAppStateRank,
+  openableScreens as appPageOpenableScreens,
+} from "../../../../dashboard/src/lib/app-page.ts";
+import {
+  type AppState,
+  appStateRank,
+  openableScreens,
+} from "../../../../dashboard/src/lib/app-screens.ts";
 import { resolveInstallEntryTarget } from "../../../../dashboard/src/lib/install-route.ts";
 import * as controlApi from "../../../../dashboard/src/lib/control-api.ts";
 import * as controlApiCore from "../../../../dashboard/src/lib/control-api-core.ts";
@@ -362,5 +369,74 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
     expect(view).toContain("onPointerEnter={preloadConnectionCreateForm}");
     expect(view).toContain("onFocus={preloadConnectionCreateForm}");
     expect(view).toContain("onTouchStart={preloadConnectionCreateForm}");
+  });
+
+  test("Wave 10B splits auth-panel.css from shell.css and removes app-page/app-links drag from Home and ShellLayout", () => {
+    const readSrc = (rel: string) =>
+      readFileSync(resolve(here, "../../../../dashboard/src", rel), "utf8");
+
+    // 1. appStateRank parity between zero-dep app-screens.ts and app-page.ts re-export.
+    const states: readonly AppState[] = [
+      "needs_attention",
+      "update_available",
+      "installing",
+      "uninstalling",
+      "stopped",
+      "ready",
+    ];
+    expect(appPageAppStateRank).toBe(appStateRank);
+    expect(states.map((state) => appStateRank(state))).toEqual([0, 1, 2, 3, 4, 5]);
+    for (const state of states) {
+      expect(appStateRank(state)).toBe(appPageAppStateRank(state));
+    }
+    const homeLauncher = readLib("home-launcher.ts");
+    expect(homeLauncher).toContain('import { type AppState, appStateRank } from "./app-screens.ts";');
+    expect(homeLauncher).not.toContain("./app-page.ts");
+
+    // 2. appPathForSignIn parity between zero-dep app-url.ts and app-links.ts re-export.
+    expect(appLinks.appPathForSignIn).toBe(appUrl.appPathForSignIn);
+    expect(readLib("app-url.ts")).not.toMatch(/^\s*import\s/mu);
+    for (const loc of [
+      { pathname: "/apps/cap_1", search: "", hash: "#settings" },
+      { pathname: "/Apps/cap_1/", search: "?from=list", hash: "#danger" },
+      { pathname: "/apps/cap_1", search: "", hash: "#unknown" },
+      { pathname: "/apps/cap_1/extra", search: "", hash: "#settings" },
+      { pathname: "/new", search: "?entry=git", hash: "#settings" },
+      { pathname: "/", search: "", hash: "" },
+    ] as const) {
+      expect(appUrl.appPathForSignIn(loc)).toBe(appLinks.appPathForSignIn(loc));
+    }
+    const authGuard = readSrc("views/account/components/auth/AuthGuard.tsx");
+    const accountHttp = readSrc("views/account/lib/http.ts");
+    expect(authGuard).toContain('import { appPathForSignIn } from "../../../../lib/app-url.ts";');
+    expect(authGuard).not.toContain("app-links.ts");
+    expect(accountHttp).toContain('import { appPathForSignIn } from "../../../lib/app-url.ts";');
+    expect(accountHttp).not.toContain("app-links.ts");
+
+    // 3. auth-panel.css / shell.css and sign-in.css / password-auth.css splits.
+    const authPanelCss = readSrc("styles/auth-panel.css");
+    const shellCss = readSrc("styles/shell.css");
+    const signInCss = readSrc("styles/sign-in.css");
+    const passwordAuthCss = readSrc("styles/password-auth.css");
+    const appShell = readSrc("views/account/components/shell/AppShell.tsx");
+
+    expect(authPanelCss).toContain(".auth-page {");
+    expect(authPanelCss).toContain(".auth-flow {");
+    expect(authPanelCss).toContain(".auth-loading {");
+    expect(authPanelCss).toContain(".sign-in-panel {");
+    expect(authPanelCss).toContain(".sign-in-btn {");
+    expect(authPanelCss).toContain(".sign-in-error {");
+    expect(shellCss).not.toContain(".auth-flow {");
+    expect(shellCss).not.toContain(".auth-loading {");
+    expect(shellCss).not.toContain(".sign-in-panel {");
+    expect(shellCss).not.toContain(".sign-in-btn {");
+    expect(shellCss).not.toContain(".sign-in-error {");
+    expect(shellCss).toContain(".app-shell-content .auth-page {");
+    expect(signInCss).toContain(".sign-in-checking {");
+    expect(signInCss).toContain('.sign-in-title[tabindex="-1"]:focus-visible');
+    expect(passwordAuthCss).not.toContain(".sign-in-checking");
+    expect(passwordAuthCss).not.toContain(".sign-in-title");
+    expect(appShell).toContain('import "../../../../styles/auth-panel.css";');
+    expect(appShell).toContain('import "../../../../styles/shell.css";');
   });
 });

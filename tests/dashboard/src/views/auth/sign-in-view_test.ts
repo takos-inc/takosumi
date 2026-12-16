@@ -4,10 +4,34 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { en } from "../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../dashboard/src/i18n/ja.ts";
+import {
+  clearPlatformContributionsCache,
+  loadPlatformContributions,
+} from "../../../../../dashboard/src/lib/platform-contributions.ts";
+import {
+  clearSession,
+  registerSessionReset,
+} from "../../../../../dashboard/src/views/account/lib/session.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const signInViewSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/auth/SignInView.tsx"),
+  "utf8",
+);
+const signInCallbackViewSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/auth/SignInCallbackView.tsx"),
+  "utf8",
+);
+const indexSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/index.tsx"),
+  "utf8",
+);
+const viteConfigSource = readFileSync(
+  resolve(here, "../../../../../dashboard/vite.config.ts"),
+  "utf8",
+);
+const authPanelCssSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/styles/auth-panel.css"),
   "utf8",
 );
 const shellCssSource = readFileSync(
@@ -16,10 +40,6 @@ const shellCssSource = readFileSync(
 );
 const signInCssSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/styles/sign-in.css"),
-  "utf8",
-);
-const passwordAuthCssSource = readFileSync(
-  resolve(here, "../../../../../dashboard/src/styles/password-auth.css"),
   "utf8",
 );
 const runtimeCapabilitiesSource = readFileSync(
@@ -68,9 +88,9 @@ describe("SignInView disabled OAuth guidance", () => {
   });
 
   test("uses retry-oriented OAuth callback failure copy instead of protocol details", () => {
-    expect(signInViewSource).toContain("signInErrorMessage");
-    expect(signInViewSource).toContain('"auth.retryableCallbackFailure"');
-    expect(signInViewSource).toContain(
+    expect(signInCallbackViewSource).toContain("signInErrorMessage");
+    expect(signInCallbackViewSource).toContain('"auth.retryableCallbackFailure"');
+    expect(signInCallbackViewSource).toContain(
       '"auth.retryableCallbackFailureWithDetail"',
     );
     expect(en["auth.retryableCallbackFailure"]).not.toMatch(
@@ -143,7 +163,8 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(signInViewSource).not.toContain('"/sign-in?manual=1"');
     // The only path into the upstream round-trip is the provider button.
     expect(signInViewSource).toContain("const select = (p: Provider)");
-    expect(signInViewSource).toContain("rpc.auth.startUpstreamOAuth(p)");
+    expect(signInViewSource).toContain('routeModule(() => import("../account/lib/auth.ts"))');
+    expect(signInViewSource).toContain("auth.startUpstreamOAuth(p)");
   });
 
   test("uses document navigation when returning to the server-owned OIDC authorize route", () => {
@@ -151,8 +172,12 @@ describe("SignInView disabled OAuth guidance", () => {
       "function requiresDocumentNavigation(returnTo: string): boolean",
     );
     expect(signInViewSource).toContain('returnTo.startsWith("/oauth/")');
-    expect(signInViewSource).toContain("location.assign(returnTo);");
-    expect(signInViewSource).toContain("nav(returnTo, { replace: true });");
+    expect(signInCallbackViewSource).toContain(
+      "function requiresDocumentNavigation(returnTo: string): boolean",
+    );
+    expect(signInCallbackViewSource).toContain('returnTo.startsWith("/oauth/")');
+    expect(signInCallbackViewSource).toContain("location.assign(returnTo);");
+    expect(signInCallbackViewSource).toContain("nav(returnTo, { replace: true });");
   });
 
   test("keeps legal policy links native and outside SPA interception with provider-neutral OSS fallbacks", () => {
@@ -234,18 +259,25 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(signInViewSource).toMatch(
       /<div class="auth-flow">[\s\S]*<SignInPanel \/>[\s\S]*<ThemeSwitcher \/>[\s\S]*<\/div>/,
     );
-    expect(shellCssSource).toContain("justify-content: center;");
-    expect(shellCssSource).toContain("width: min(100%, 416px);");
-    expect(shellCssSource).toContain("translateY(clamp(10px, 4svh, 36px))");
-    expect(shellCssSource).toContain("background: transparent;");
-    expect(shellCssSource).not.toContain(
+    expect(authPanelCssSource).toContain("justify-content: center;");
+    expect(authPanelCssSource).toContain("width: min(100%, 416px);");
+    expect(authPanelCssSource).toContain("translateY(clamp(10px, 4svh, 36px))");
+    expect(signInCssSource).toContain("background: transparent;");
+    expect(authPanelCssSource).not.toContain(
       "border: 1px dashed var(--tg-line-strong)",
     );
-    expect(shellCssSource).not.toContain("repeating-linear-gradient");
+    expect(authPanelCssSource).not.toContain("repeating-linear-gradient");
+    expect(signInCssSource).not.toContain(
+      "border: 1px dashed var(--tg-line-strong)",
+    );
+    expect(signInCssSource).not.toContain("repeating-linear-gradient");
     expect(signInCssSource).toMatch(
       /\.auth-theme-switcher\s*\{[^}]*display:\s*inline-flex;/,
     );
     expect(signInCssSource).not.toMatch(
+      /\.auth-theme-switcher\s*\{[^}]*display:\s*none;/,
+    );
+    expect(authPanelCssSource).not.toMatch(
       /\.auth-theme-switcher\s*\{[^}]*display:\s*none;/,
     );
     expect(shellCssSource).not.toMatch(
@@ -256,7 +288,13 @@ describe("SignInView disabled OAuth guidance", () => {
   test("a sign-in that cannot start says why instead of doing nothing", () => {
     // Plain-HTTP LAN self-host has no crypto.subtle for PKCE; the click used
     // to be a silent no-op.
-    expect(signInViewSource).toContain("rpc.auth.startUpstreamOAuth(p).catch(");
+    const selectBlock = signInViewSource.slice(
+      signInViewSource.indexOf("const select = (p: Provider)"),
+      signInViewSource.indexOf("const returnParam ="),
+    );
+    expect(selectBlock).toContain("loadAuthModule()");
+    expect(selectBlock).toContain("auth.startUpstreamOAuth(p)");
+    expect(selectBlock).toContain(".catch((error) => {");
     expect(signInViewSource).toContain('t("auth.startInsecureContext")');
     expect(signInViewSource).toMatch(
       /<p class="sign-in-error" role="alert">\s*\{message\(\)\}/,
@@ -264,9 +302,10 @@ describe("SignInView disabled OAuth guidance", () => {
   });
 
   test("shows a stable-height provider-checking state, mirrors it to the polite status region, and moves Retry focus to the panel heading", () => {
-    expect(signInViewSource).toContain('<Spinner decorative size={16} />');
+    expect(signInViewSource).toContain('<SignInSpinner size={16} />');
+    expect(signInViewSource).toContain('<span class="tg-spinner" aria-hidden="true">');
     expect(signInViewSource).toMatch(
-      /<div class="sign-in-buttons">\s*<Show when=\{!providersLoaded\(\)\}>\s*<p class="sign-in-checking">\s*<Spinner decorative size=\{16\} \/>\s*\{t\("auth\.providerChecking"\)\}\s*<\/p>\s*<\/Show>/u,
+      /<div class="sign-in-buttons">\s*<Show when=\{!providersLoaded\(\)\}>\s*<p class="sign-in-checking">\s*<SignInSpinner size=\{16\} \/>\s*\{t\("auth\.providerChecking"\)\}\s*<\/p>\s*<\/Show>/u,
     );
     // Persistent polite status region announces loading as well as notices.
     const statusRegion = signInViewSource.slice(
@@ -290,17 +329,17 @@ describe("SignInView disabled OAuth guidance", () => {
     );
     expect(signInViewSource.match(/class="sign-in-retry" onClick=\{retryProviderCheck\}/gu)).toHaveLength(2);
     // `.sign-in-checking` reserves the same 68px height as `.sign-in-btn` to avoid CLS.
-    expect(shellCssSource).toMatch(/\.sign-in-btn\s*\{[^}]*min-height:\s*68px;/u);
-    expect(passwordAuthCssSource).toMatch(/\.sign-in-checking\s*\{[^}]*min-height:\s*68px;/u);
+    expect(authPanelCssSource).toMatch(/\.sign-in-btn\s*\{[^}]*min-height:\s*68px;/u);
+    expect(signInCssSource).toMatch(/\.sign-in-checking\s*\{[^}]*min-height:\s*68px;/u);
     expect(en["auth.providerChecking"].length).toBeGreaterThan(0);
     expect(ja["auth.providerChecking"].length).toBeGreaterThan(0);
   });
 
   test("OAuth callback preserves the return URL across early returns, session refresh errors, and null sessions", () => {
-    const callbackSource = signInViewSource.slice(
-      signInViewSource.indexOf("export function SignInCallbackView()"),
+    const callbackSource = signInCallbackViewSource.slice(
+      signInCallbackViewSource.indexOf("export function SignInCallbackView()"),
     );
-    expect(callbackSource).toContain("let intendedReturn = rpc.auth.recallOAuthReturnTo();");
+    expect(callbackSource).toContain("let intendedReturn = recallOAuthReturnTo();");
     expect(callbackSource).toContain("setRetryHref(retryHrefFor(intendedReturn));");
     expect(callbackSource).toContain("export function retryHrefFor(returnTo: string): string");
     expect(callbackSource).toContain("safeOAuthReturnTo(returnTo)");
@@ -347,9 +386,10 @@ describe("SignInView disabled OAuth guidance", () => {
     );
     expect(sharedButtonBlock).toContain('navigationMode: "assign"');
     expect(sharedButtonBlock).toContain("fallbackHref: sharedSignInHref()");
+    const restoreStart = signInViewSource.indexOf("const restoreSignInChoices");
     const pageshowBlock = signInViewSource.slice(
-      signInViewSource.indexOf("const restoreSignInChoices"),
-      signInViewSource.indexOf("onCleanup(() =>"),
+      restoreStart,
+      signInViewSource.indexOf("onCleanup(() =>", restoreStart),
     );
     expect(pageshowBlock).toContain("if (!event.persisted) return;");
     expect(pageshowBlock).toContain("setSharedSignInPending(false);");
@@ -366,12 +406,140 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(signInViewSource).toContain("const [oauthPendingProvider, setOauthPendingProvider] = createSignal<Provider | undefined>(undefined);");
     expect(signInViewSource).toContain('aria-busy={passkeyPending() ? "true" : undefined}');
     expect(signInViewSource).toContain('aria-busy={oauthPendingProvider() === p.id ? "true" : undefined}');
-    expect(signInViewSource.match(/<Spinner decorative size=\{18\} \/>/gu)?.length).toBe(3);
+    expect(signInViewSource.match(/<SignInSpinner size=\{18\} \/>/gu)?.length).toBe(3);
 
     expect(passwordSignInSource).toMatch(
       /if \(!session \|\| session\.subject !== value\.subject\) \{\s*setResult\(undefined\);\s*setError\("auth\.passkeySessionFailed"\);\s*return false;\s*\}/u,
     );
     expect(passwordSignInSource).toContain("<Show when={result() && error()}>");
     expect(passwordSignInSource).toContain('{t("auth.signIn")}');
+  });
+
+  test("Wave 10A: SignInView decouples public /sign-in from session, controls, api/http, PasswordSignIn, passkey, and SignInCallbackView", async () => {
+    // Zero static runtime imports of heavy signed-in/auth/UI bundles on `/sign-in`.
+    expect(signInViewSource).not.toContain('from "../account/lib/api.ts"');
+    expect(signInViewSource).not.toContain('from "../account/lib/http.ts"');
+    expect(signInViewSource).not.toContain('from "../account/lib/session.ts"');
+    expect(signInViewSource).not.toContain('from "../account/lib/auth.ts"');
+    expect(signInViewSource).not.toContain('from "./PasswordSignIn.tsx"');
+    expect(signInViewSource).not.toContain('from "../../components/ui/index.ts"');
+    expect(signInViewSource).not.toContain('import "../../styles/password-auth.css"');
+    expect(signInViewSource).not.toContain("function SignInCallbackView");
+    expect(signInViewSource).not.toContain("export { SignInCallbackView");
+    // Only type-only import from passkey-sign-in.ts (runtime loaded on click).
+    expect(signInViewSource).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\/passkey-sign-in\.ts"/mu);
+    expect(signInViewSource).toContain('const PasswordSignIn = lazy(routeModule(() => import("./PasswordSignIn.tsx")));');
+    expect(signInViewSource).toContain('<Show when={password()?.enabled}>');
+    expect(signInViewSource).toContain("<ErrorBoundary");
+    expect(signInViewSource).toContain("<Suspense");
+    expect(signInViewSource).toContain('const AUTH_PROVIDERS_PATH = "/api/v1/auth/providers";');
+    expect(signInViewSource).toContain('credentials: "include"');
+
+    // Router splits callback route and loads auth-panel.css instead of shell.css at startup.
+    expect(indexSource).toContain('import "./styles/auth-panel.css";');
+    expect(indexSource).not.toContain('import "./styles/shell.css";');
+    expect(indexSource).toContain('() => import("./views/auth/SignInCallbackView.tsx")');
+
+    // Vite places hosted-login ahead of session and lucide-icon ahead of controls.
+    expect(viteConfigSource.indexOf('name: "hosted-login"')).toBeGreaterThan(-1);
+    expect(viteConfigSource.indexOf('name: "hosted-login"')).toBeLessThan(
+      viteConfigSource.indexOf('name: "session"'),
+    );
+    expect(viteConfigSource.indexOf('name: "lucide-icon"')).toBeGreaterThan(-1);
+    expect(viteConfigSource.indexOf('name: "lucide-icon"')).toBeLessThan(
+      viteConfigSource.indexOf('name: "controls"'),
+    );
+
+    // Session reset registry clears platform contributions cache on clearSession().
+    const realFetch = globalThis.fetch;
+    let resetCalls = 0;
+    const unsubscribe = registerSessionReset(() => {
+      resetCalls += 1;
+    });
+    let fetchCount = 0;
+    try {
+      clearPlatformContributionsCache();
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "DELETE") return new Response(null, { status: 204 });
+        if (String(input) === "/__takosumi/platform/contributions") {
+          fetchCount += 1;
+          return Response.json({
+            kind: "takosumi.platform-extension-contributions@v1",
+            generatedAt: "2026-12-16T00:00:00.000Z",
+            contributions: [
+              { id: `c_${fetchCount}`, slot: "legal.terms", href: "/legal/terms", label: "Terms" },
+            ],
+          });
+        }
+        throw new Error(`unexpected fetch: ${String(input)}`);
+      }) as typeof fetch;
+
+      expect((await loadPlatformContributions())?.contributions[0]?.id).toBe("c_1");
+      expect((await loadPlatformContributions())?.contributions[0]?.id).toBe("c_1");
+      expect(fetchCount).toBe(1);
+
+      clearSession();
+      expect(resetCalls).toBe(1);
+      expect((await loadPlatformContributions())?.contributions[0]?.id).toBe("c_2");
+      expect(fetchCount).toBe(2);
+    } finally {
+      unsubscribe();
+      clearPlatformContributionsCache();
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  test("Wave 10A: PasswordSignInLoadError rethrows unexpected errors before hooks and recovers stale/offline route modules", () => {
+    const loadErrorBlock = signInViewSource.slice(
+      signInViewSource.indexOf("function PasswordSignInLoadError("),
+      signInViewSource.indexOf("function passkeyBrowserAvailable("),
+    );
+    expect(loadErrorBlock).toContain("const unrequested = props.err instanceof OfflineRouteError;");
+    expect(loadErrorBlock).toContain("Boolean(failedRouteModule(props.err)) || isLikelyStaleAssetError(props.err)");
+    expect(loadErrorBlock).toContain("if (!unrequested && !staleAsset) throw props.err;");
+    // Unexpected errors must rethrow BEFORE reactive hooks/listeners are registered.
+    expect(loadErrorBlock.indexOf("if (!unrequested && !staleAsset) throw props.err;")).toBeLessThan(
+      loadErrorBlock.indexOf("createOfflineState()"),
+    );
+    expect(loadErrorBlock).toContain('console.error("[dashboard] Password sign-in load error", props.err);');
+    expect(loadErrorBlock).toContain("if (!offline()) reloadForStaleAsset(props.err);");
+    expect(loadErrorBlock).toContain("onCleanup(() => cancelDashboardRecovery(props.err));");
+    expect(loadErrorBlock).toContain('"errorBoundary.offlineTitle"');
+    expect(loadErrorBlock).toContain('"errorBoundary.routeReconnected"');
+    expect(loadErrorBlock).toContain('t("errorBoundary.title")');
+    expect(loadErrorBlock).toContain('"errorBoundary.routeOffline"');
+    expect(loadErrorBlock).toContain('"errorBoundary.body"');
+    expect(loadErrorBlock).toContain('t("errorBoundary.reload")');
+    expect(loadErrorBlock).toContain("onClick={() => reloadDashboard(props.err)}");
+    expect(loadErrorBlock).toContain("disabled={offline() || checkingDashboardAsset(props.err)}");
+    expect(loadErrorBlock).toContain('aria-busy={checkingDashboardAsset(props.err) ? "true" : undefined}');
+    expect(loadErrorBlock).toContain('t("errorBoundary.tryAgain")');
+    expect(loadErrorBlock).toContain("disabled={offline()}");
+    expect(loadErrorBlock).toContain("onClick={() => props.reset()}");
+    expect(loadErrorBlock).not.toContain("errorBoundary.routeInterrupted");
+
+    // Dynamic routeModule loaders in select() and startPasskey() also classify
+    // OfflineRouteError / stale-asset failures and cancel recovery on cleanup.
+    const selectBlock = signInViewSource.slice(
+      signInViewSource.indexOf("const select = (p: Provider)"),
+      signInViewSource.indexOf("const returnParam ="),
+    );
+    const passkeyBlock = signInViewSource.slice(
+      signInViewSource.indexOf("const startPasskey = async () =>"),
+      signInViewSource.indexOf("const sharedSignInHref ="),
+    );
+    expect(selectBlock).toContain("error instanceof OfflineRouteError");
+    expect(selectBlock).toContain("Boolean(failedRouteModule(error)) ||");
+    expect(selectBlock).toContain("isLikelyStaleAssetError(error)");
+    expect(selectBlock).toContain("triggerStaleRecovery(error);");
+    expect(selectBlock).toContain('"errorBoundary.routeOffline"');
+    expect(selectBlock).toContain('"errorBoundary.body"');
+    expect(passkeyBlock).toContain("error instanceof OfflineRouteError");
+    expect(passkeyBlock).toContain("Boolean(failedRouteModule(error)) ||");
+    expect(passkeyBlock).toContain("isLikelyStaleAssetError(error)");
+    expect(passkeyBlock).toContain("triggerStaleRecovery(error);");
+    expect(passkeyBlock).toContain('"errorBoundary.routeOffline"');
+    expect(passkeyBlock).toContain('"errorBoundary.body"');
+    expect(signInViewSource).toContain("cancelDashboardRecovery(staleError);");
   });
 });

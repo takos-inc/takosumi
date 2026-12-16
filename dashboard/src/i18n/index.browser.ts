@@ -19,6 +19,7 @@ const sliceLoaders: SliceLoaders = {
     public: () => import("./public/ja.ts").then((module) => module.jaPublic),
     home: () => import("./home/ja.ts").then((module) => module.jaHome),
     account: () => import("./account/ja.ts").then((module) => module.jaAccount),
+    billing: () => import("./billing/ja.ts").then((module) => module.jaBilling),
     notifications: () =>
       import("./notifications/ja.ts").then((module) => module.jaNotifications),
     connections: () =>
@@ -31,6 +32,7 @@ const sliceLoaders: SliceLoaders = {
     public: () => import("./public/en.ts").then((module) => module.enPublic),
     home: () => import("./home/en.ts").then((module) => module.enHome),
     account: () => import("./account/en.ts").then((module) => module.enAccount),
+    billing: () => import("./billing/en.ts").then((module) => module.enBilling),
     notifications: () =>
       import("./notifications/en.ts").then((module) => module.enNotifications),
     connections: () =>

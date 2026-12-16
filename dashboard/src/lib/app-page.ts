@@ -29,6 +29,7 @@ import { isSafeLinkHref } from "takosumi-contract";
 import type { MessageKey } from "../i18n/index.ts";
 import { effectiveCapsuleStatus } from "./capsules-ui.ts";
 import { readableProviderSourceLabel } from "./provider-labels.ts";
+import { type AppState, appStateRank } from "./app-screens.ts";
 
 /**
  * The loaded value of a supporting read, kept while it refreshes, without
@@ -49,14 +50,7 @@ export function settledValue<T>(resource: Resource<T>): T | undefined {
 
 // --- app state ---------------------------------------------------------------
 
-/** What a person needs to know about an installed app at a glance. */
-export type AppState =
-  | "installing"
-  | "ready"
-  | "update_available"
-  | "needs_attention"
-  | "uninstalling"
-  | "stopped";
+export { type AppState, appStateRank };
 
 /**
  * One state per app, derived from the Capsule projection only so Home can
@@ -95,24 +89,6 @@ export function appState(
   if (status === "disabled") return "stopped";
   if (status === "stale") return "update_available";
   return "ready";
-}
-
-/** Home order: what needs the person first, then alphabetical. */
-export function appStateRank(state: AppState): number {
-  switch (state) {
-    case "needs_attention":
-      return 0;
-    case "update_available":
-      return 1;
-    case "installing":
-      return 2;
-    case "uninstalling":
-      return 3;
-    case "stopped":
-      return 4;
-    case "ready":
-      return 5;
-  }
 }
 
 // --- versions ------------------------------------------------------------------
