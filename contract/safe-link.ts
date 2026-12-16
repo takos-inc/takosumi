@@ -1,9 +1,12 @@
 /**
- * Pure, dependency-free anchor `href` safety check.
+ * Pure, dependency-free link safety checks (`isSafeLinkHref` and
+ * `hasCredentialQueryParams`).
  *
- * Kept separate from `app-handoff.ts` so UI primitives (such as `Button`) can
- * import `isSafeLinkHref` from `takosumi-contract` without pulling handoff
- * URL builders or `sources.ts` into shared control chunks.
+ * Kept separate from `app-handoff.ts` and `interface-display.ts` so UI
+ * primitives (`Button`), `open-routing.ts`, `app-launch.ts`, and
+ * `control-api-apps-read.ts` can import these checks from `takosumi-contract`
+ * without pulling handoff builders, `sources.ts`, or `interface-display.ts`
+ * into shared control or route chunks.
  */
 
 /**
@@ -42,4 +45,47 @@ export function isSafeLinkHref(value: unknown): boolean {
     // the script-capable schemes above.
     return !/^[a-z][a-z0-9+.-]*:/i.test(raw);
   }
+}
+
+const CREDENTIAL_QUERY_NAMES: ReadonlySet<string> = /*#__PURE__*/ new Set([
+  "accesskey",
+  "accesstoken",
+  "apikey",
+  "auth",
+  "authorization",
+  "bearertoken",
+  "clientsecret",
+  "cookie",
+  "credential",
+  "credentials",
+  "credentialvalue",
+  "jwt",
+  "passwd",
+  "password",
+  "privatekey",
+  "proxyauthorization",
+  "refreshtoken",
+  "secret",
+  "session",
+  "sessionid",
+  "sessiontoken",
+  "sig",
+  "signature",
+  "signingkey",
+  "token",
+  "xamzcredential",
+  "xamzsecuritytoken",
+  "xamzsignature",
+  "xgoogcredential",
+  "xgoogsignature",
+  "xapikey",
+]);
+
+/** True when a query string carries a credential-named parameter. */
+export function hasCredentialQueryParams(parameters: URLSearchParams): boolean {
+  for (const [name, value] of parameters) {
+    const normalizedName = name.toLowerCase().replace(/[^a-z0-9]/gu, "");
+    if (value.trim() && CREDENTIAL_QUERY_NAMES.has(normalizedName)) return true;
+  }
+  return false;
 }

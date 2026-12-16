@@ -278,10 +278,17 @@ describe("接続 shows which apps use each connection", () => {
 });
 
 describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
-  const accountViewsCss = readFileSync(
+  const connectionsViewsCss = readFileSync(
     resolve(
       import.meta.dir,
-      "../../../../../../dashboard/src/styles/account-views.css",
+      "../../../../../../dashboard/src/styles/connections-views.css",
+    ),
+    "utf8",
+  );
+  const connectionsViewSource = readFileSync(
+    resolve(
+      import.meta.dir,
+      "../../../../../../dashboard/src/views/workspace/ConnectionsView.tsx",
     ),
     "utf8",
   );
@@ -380,12 +387,18 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(formSource).toContain("createGenericEnvProvider.clearError()");
   });
 
-  test("account-views.css prevents horizontal overflow at narrow/200% zoom widths and keeps 44px manage-link targets", () => {
-    expect(accountViewsCss).toMatch(/\.conn-detail-body[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
-    expect(accountViewsCss).toMatch(/\.conn-usage-block\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
-    expect(accountViewsCss).toMatch(/\.conn-summary-badges\s*\{[^}]*flex:\s*0 1 auto;[^}]*justify-content:\s*flex-end;[^}]*min-width:\s*0;/u);
-    expect(accountViewsCss).toMatch(/@media \(max-width:\s*720px\)\s*\{[^}]*\.conn-summary-badges > :is\(\.tg-badge, \.conn-usage-inline-pill\)\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/u);
-    expect(accountViewsCss).toMatch(/\.conn-usage-meta a\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*min-height:\s*44px;[^}]*gap:\s*var\(--tg-s-1\);/u);
+  test("connections-views.css prevents horizontal overflow at narrow/200% zoom widths, keeps 44px manage-link targets, and drops wave-c/account-views from /connections", () => {
+    expect(connectionsViewSource).toContain('import "../../styles/connections-views.css";');
+    expect(connectionsViewSource).not.toContain('import "../../styles/wave-c.css";');
+    expect(connectionsViewSource).not.toContain('import "../../styles/account-views.css";');
+    expect(source).toContain('import "../../../styles/connections-views.css";');
+    expect(source).not.toContain('import "../../../styles/wave-c.css";');
+    expect(source).toContain("batch(() => {");
+    expect(connectionsViewsCss).toMatch(/\.conn-detail-body[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
+    expect(connectionsViewsCss).toMatch(/\.conn-usage-block\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(connectionsViewsCss).toMatch(/\.conn-summary-badges\s*\{[^}]*flex:\s*0 1 auto;[^}]*justify-content:\s*flex-end;[^}]*min-width:\s*0;/u);
+    expect(connectionsViewsCss).toMatch(/@media \(max-width:\s*720px\)\s*\{[^}]*\.conn-summary-badges > :is\(\.tg-badge, \.conn-usage-inline-pill\)\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(connectionsViewsCss).toMatch(/\.conn-usage-meta a\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*min-height:\s*44px;[^}]*gap:\s*var\(--tg-s-1\);/u);
   });
 
   test("Wave 6B: ConnectionsTab uses shared-auth probe reuse on initial loads, force-retries catalog, and wires session-fenced SWR return cache", () => {

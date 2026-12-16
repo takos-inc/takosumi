@@ -10,6 +10,9 @@ const read = (rel: string) =>
 const formSource = read("components/ui/Form.tsx");
 const spinnerSource = read("components/ui/Spinner.tsx");
 const componentsCss = read("styles/components.css");
+const componentsAppCss = read("styles/components-app.css");
+const connectionsViewsCss = read("styles/connections-views.css");
+const passwordAuthCss = read("styles/password-auth.css");
 const appPageCss = read("views/app/app-page.css");
 const installBrowseCss = read("views/new/install-browse.css");
 const installViewCss = read("views/new/install-view.css");
@@ -50,7 +53,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
   });
 
   test("mobile touch targets stay at least 44px on wordmark, history detail, and git example links", () => {
-    expect(componentsCss).toContain("a.wordmark {\n  min-height: var(--tg-control-height);\n}");
+    expect(componentsAppCss).toContain("a.wordmark {\n  min-height: var(--tg-control-height);\n}");
     expect(appPageCss).toMatch(/\.ap-history-link\s*\{[^}]*min-height:\s*44px;/u);
     expect(installBrowseCss).toMatch(/\.iv-git-example a\s*\{[^}]*min-height:\s*44px;/u);
     expect(installViewCss).toMatch(/\.iv-app-detail\s+p\.iv-app-badge\s*\{[^}]*max-width:\s*100%;/u);
@@ -138,8 +141,8 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(legalCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.legal-brand,/u);
     expect(storeBrowserCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.tcs-btn,[\s\S]*?min-height:\s*44px;/u);
     expect(accountViewsCss).toMatch(/\.tg-settings-tip > summary\s*\{[^}]*min-width:\s*var\(--tg-control-height\);/u);
-    expect(componentsCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.tg-checkbox\s*\{\s*min-height:\s*var\(--tg-control-height\);/u);
-    expect(componentsCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.tg-toast-dismiss\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
+    expect(componentsAppCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.tg-checkbox\s*\{\s*min-height:\s*var\(--tg-control-height\);/u);
+    expect(componentsAppCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.tg-toast-dismiss\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
   });
 
   test("Wave 4: inline confirm focus/labels, empty-state cancel, nested main guard, reactive notifications ack, shared IME helper, touch targets, and CSS tokens", () => {
@@ -192,7 +195,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     // Disclosure summaries and skip link reach 44px on touch; undefined tokens are fixed.
     expect(baseCss).toMatch(/\.skip-link\s*\{[^}]*min-height:\s*var\(--tg-control-height\);/u);
     expect(waveBCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.wb-disclosure > summary,\s*\.wb-inline-details > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
-    expect(waveCCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.wc-conn-test-detail > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
+    expect(connectionsViewsCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.wc-conn-test-detail > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
     expect(waveBCss).not.toContain("var(--tg-bg-elevated)");
     expect(waveBCss).toContain(".wb-billing-amount.tg-btn-primary span");
     expect(appViewsCss).not.toContain("var(--tg-fs-md)");
@@ -212,20 +215,19 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(authPanelCss).toMatch(
       /\.sign-in-preview-note\s*\{[^}]*overflow-wrap:\s*anywhere;\s*word-break:\s*auto-phrase;/u,
     );
-    expect(componentsCss).toMatch(/\.tg-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap;/u);
+    expect(componentsAppCss).toMatch(/\.tg-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap;/u);
   });
 
   test("Wave 4 shared CSS: page title wrap, toast body gap, notification title clipping & touch target, home search wrap, and narrow connection badges", () => {
     const waveCCss = read("styles/wave-c.css");
     const appViewsCss = read("styles/app-views.css");
-    const accountViewsCss = read("styles/account-views.css");
 
     // PageHeader titles/subtitles wrap unbroken IDs instead of overflowing horizontally.
-    expect(componentsCss).toMatch(/\.tg-page-title\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
-    expect(componentsCss).toMatch(/\.tg-page-subtitle\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(componentsAppCss).toMatch(/\.tg-page-title\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(componentsAppCss).toMatch(/\.tg-page-subtitle\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
 
     // Toast body separates text and inline action buttons with flex-wrap + gap.
-    expect(componentsCss).toMatch(
+    expect(componentsAppCss).toMatch(
       /\.tg-toast-body\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;[^}]*align-items:\s*center;[^}]*gap:\s*var\(--tg-s-2\)\s+var\(--tg-s-3\);/u,
     );
 
@@ -248,10 +250,10 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
 
     // Narrow connection rows drop summary badges onto their own flex-wrap row
     // so short expiry/status pills avoid mid-word breaks while staying within card width.
-    expect(accountViewsCss).toMatch(
+    expect(connectionsViewsCss).toMatch(
       /@media \(max-width:\s*420px\)\s*\{[^@]*\.conn-details > summary\.tg-settings-row\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+16px;/u,
     );
-    expect(accountViewsCss).toMatch(
+    expect(connectionsViewsCss).toMatch(
       /@media \(max-width:\s*420px\)\s*\{[^@]*\.conn-details > summary \.conn-summary-badges\s*\{[^}]*grid-column:\s*1;[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;/u,
     );
   });
@@ -322,5 +324,59 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(appSettingsSource).toContain("<Spinner size={18} decorative />");
     expect(runViewSource).not.toMatch(/<Suspense>\s*<PolicyReasonList/u);
     expect(runViewSource).not.toMatch(/<Suspense>\s*<AppPhoneSection/u);
+  });
+
+  test("Wave 11B: startup/app CSS split, inline confirm stacking, ConfirmDialog wrap, billing craft, and Japanese devices copy", () => {
+    const accountViewsCss = read("styles/account-views.css");
+    const viewsCss = read("styles/views.css");
+    const waveBCss = read("styles/wave-b.css");
+    const appShellSource = read("views/account/components/shell/AppShell.tsx");
+    const policyReasonListSource = read("components/run/PolicyReasonList.tsx");
+    const policyReasonListCss = read("components/run/PolicyReasonList.css");
+    const jaAccountSource = read("i18n/account/ja.ts");
+
+    // 1. Account inline confirm stacks vertically instead of crushing .acct-row-main.
+    expect(accountViewsCss).toMatch(
+      /\.acct-row:has\(\.acct-confirm\)\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*stretch;/u,
+    );
+    expect(accountViewsCss).toMatch(
+      /\.acct-row-actions\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*flex-wrap:\s*wrap;/u,
+    );
+    expect(accountViewsCss).toMatch(
+      /\.acct-confirm\s*\{[^}]*flex-wrap:\s*wrap;[^}]*justify-content:\s*flex-start;[^}]*max-width:\s*100%;/u,
+    );
+
+    // 2. Signed-in-only component CSS lives in components-app.css (imported by AppShell),
+    // while public /sign-in password fields are self-contained in password-auth.css.
+    expect(appShellSource).toContain('import "../../../../styles/components-app.css";');
+    expect(componentsCss).not.toContain(".tg-confirm-overlay");
+    expect(componentsCss).not.toContain(".tg-table-wrap");
+    expect(componentsCss).not.toContain(".tg-card {");
+    expect(componentsCss).not.toContain(".policy-reasons {");
+    expect(viewsCss).not.toContain(".install-status-notice");
+    expect(componentsAppCss).toContain(".install-status-notice {");
+    expect(componentsAppCss).toMatch(
+      /\.tg-confirm-message\s*\{[^}]*overflow-wrap:\s*anywhere;[^}]*word-break:\s*break-word;/u,
+    );
+    expect(componentsAppCss).toMatch(
+      /\.tg-card-header-text\s*\{[^}]*flex:\s*1 1 14rem;[^}]*min-width:\s*0;/u,
+    );
+    expect(passwordAuthCss).toContain(".tg-field {");
+    expect(passwordAuthCss).toContain(".tg-input {");
+    expect(passwordAuthCss).toContain(".tg-input:focus-visible");
+    expect(passwordAuthCss).toContain(".tg-input-invalid");
+    expect(passwordAuthCss).toContain(".tg-input:disabled");
+
+    // 3. PolicyReasonList owns its own CSS.
+    expect(policyReasonListSource).toContain('import "./PolicyReasonList.css";');
+    expect(policyReasonListCss).toContain(".policy-reasons {");
+
+    // 4. CommercialBillingPanel auto-recharge icon does not squish and ledger cells wrap cleanly.
+    expect(waveBCss).toMatch(/\.wb-billing-auto-summary svg\s*\{\s*flex-shrink:\s*0;\s*\}/u);
+    expect(waveBCss).toMatch(/\.wb-billing-cell-stack\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(waveBCss).toContain(".wb-billing-transactions-table .tg-table");
+
+    // 5. Japanese /account/devices copy uses natural Japanese instead of raw English "instance".
+    expect(jaAccountSource).not.toContain("このinstance");
   });
 });

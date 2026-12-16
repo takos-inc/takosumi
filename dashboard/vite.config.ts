@@ -143,7 +143,7 @@ export default defineConfig(({ isSsrBuild }) => ({
                 // it ahead of `session` stops `/sign-in` from pulling the full
                 // signed-in bootstrap/transport/contract chunk.
                 name: "hosted-login",
-                test: /\/src\/lib\/(?:shared-auth-session-preflight|hosted-browser-login|session-reset)\.ts$/,
+                test: /\/src\/lib\/(?:shared-auth-session-preflight|hosted-browser-login|session-reset|oauth-return-to)\.ts$/,
               },
               {
                 // The signed-in bootstrap loads this entire dependency tree.
@@ -197,7 +197,7 @@ export default defineConfig(({ isSsrBuild }) => ({
                 // and `/sign-in` never pull `lucide-solid` icons, `controls`,
                 // `session`, or `shell-tools`.
                 name: "shell-tools",
-                test: /(?:\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?$|\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-list|workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog|tab-browse|list-return|ime|account-api-error|resource-read|provider-labels))\.tsx?$)/,
+                test: /(?:\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?$|\/src\/(?:views\/account\/components\/auth\/(?:Page|AuthGuard)|lib\/(?:workspace-list|workspace-state|workspace-labels|error-copy|modal-dialog|modal-inert|confirm-dialog|tab-browse|list-return|ime|account-api-error|resource-read|provider-labels|live-attention))\.tsx?$)/,
               },
               {
                 name: "controls",

@@ -1,5 +1,6 @@
 import "../../styles/app-views.css";
 import {
+  batch,
   createMemo,
   createSelector,
   createEffect,
@@ -11,7 +12,9 @@ import {
   onCleanup,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { useBeforeLeave, useIsRouting, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import { ExternalLink, Inbox, MoreVertical, Plus, Search, Settings2, Trash2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
@@ -34,7 +37,7 @@ import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
-import { syncLiveNeedsAttentionAppsCount } from "../../lib/notifications.ts";
+import { syncLiveNeedsAttentionAppsCount } from "../../lib/live-attention.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { createInstallActivityFeed, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 
@@ -112,6 +115,124 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
   const { home, firstPage, cursor, pageCount, apps, names, installFace, query, setQuery, term, matches,
     setVisible, screens, loadingMore, moreFailed, failedScreens, retryVisible, refresh, loadNext,
     searching, searchComplete } = createHomeLibrary(initialQuery);
+  type ScreenEntry = ReturnType<typeof screens> extends Map<string, infer V> ? V : never;
+  type ScreenDetail = NonNullable<ScreenEntry["detail"]>;
+  // Bridge the home library's screen Map into a keyed store so each arriving
+  // readScreen updates only that single tile in O(1) instead of re-spreading every tile.
+  const [screenDetails, setScreenDetails] = createStore<Record<string, ScreenDetail | undefined>>({});
+  const [retryingHome, setRetryingHome] = createSignal(false);
+  const [retryingScreens, setRetryingScreens] = createSignal(false);
+  const [retryingScreenIds, setRetryingScreenIds] = createSignal<ReadonlySet<string>>(new Set());
+  const [retryingMore, setRetryingMore] = createSignal(false);
+  let currentVisibleApps: readonly HomeApp[] = [];
+  let prevScreens = new Map<string, ScreenEntry>();
+  const screenRetryBaseline = new Map<string, ScreenEntry>();
+  createEffect(() => {
+    const current = screens();
+    const previous = prevScreens;
+    prevScreens = current;
+    batch(() => {
+      for (const id of previous.keys()) {
+        if (!current.has(id)) setScreenDetails(id, undefined);
+      }
+      for (const [id, entry] of current) {
+        if (previous.get(id) !== entry) {
+          setScreenDetails(id, entry.detail === undefined ? undefined : reconcile(entry.detail));
+        }
+      }
+      const retrying = untrack(() => retryingScreenIds());
+      if (retrying.size > 0) {
+        if (current.size === 0) {
+          screenRetryBaseline.clear();
+          setRetryingScreenIds(new Set<string>());
+        } else {
+          const next = new Set(retrying);
+          for (const id of retrying) {
+            const entry = current.get(id);
+            if (!entry || entry !== screenRetryBaseline.get(id)) {
+              next.delete(id);
+              screenRetryBaseline.delete(id);
+            }
+          }
+          if (next.size !== retrying.size) setRetryingScreenIds(next);
+        }
+      }
+    });
+  });
+  createEffect(() => {
+    if (!failedScreens() && retryingScreenIds().size > 0) {
+      screenRetryBaseline.clear();
+      setRetryingScreenIds(new Set<string>());
+    }
+  });
+  const handleVisibleApps = (items: readonly HomeApp[]) => {
+    currentVisibleApps = items;
+    if (retryingScreenIds().size > 0) {
+      const visibleIds = new Set(items.map((item) => item.id));
+      const next = new Set([...retryingScreenIds()].filter((id) => visibleIds.has(id)));
+      if (next.size !== retryingScreenIds().size) setRetryingScreenIds(next);
+    }
+    setVisible(items);
+  };
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
+  const retryHome = async (button?: HTMLButtonElement) => {
+    if (retryingHome() || home.loading) return;
+    setRetryingHome(true);
+    try {
+      await refresh();
+    } finally {
+      if (!disposed) {
+        setRetryingHome(false);
+        if (!home.error && button) {
+          queueMicrotask(() => {
+            if (disposed || button.isConnected) return;
+            const active = document.activeElement;
+            if (!active || active === document.body || active === document.documentElement) {
+              const heading = library?.querySelector<HTMLElement>("h1");
+              if (heading) {
+                if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+                heading.focus({ preventScroll: true });
+              }
+            }
+          });
+        }
+      }
+    }
+  };
+  const retryIncompleteScreens = async () => {
+    if (retryingScreens() || retryingScreenIds().size > 0 || home.loading) return;
+    if (firstPage()?.surfacesFailed || currentVisibleApps.some((app) => app.screensFailed)) {
+      setRetryingScreens(true);
+      try {
+        await refresh();
+      } finally {
+        if (!disposed) setRetryingScreens(false);
+      }
+      return;
+    }
+    const map = screens();
+    const pendingIds = new Set<string>();
+    screenRetryBaseline.clear();
+    for (const app of currentVisibleApps) {
+      const entry = map.get(app.id);
+      if (entry?.failed) {
+        pendingIds.add(app.id);
+        screenRetryBaseline.set(app.id, entry);
+      }
+    }
+    if (pendingIds.size > 0) setRetryingScreenIds(pendingIds);
+    retryVisible();
+  };
+  const retryMore = async () => {
+    if (retryingMore() || loadingMore() || home.loading) return;
+    setRetryingMore(true);
+    try {
+      await loadNext();
+    } finally {
+      if (!disposed) setRetryingMore(false);
+    }
+  };
   if (browse) createEffect(() => { browse.memory.homeQuery = query(); });
   const installActivity = createInstallActivityFeed(() => ({
     principalId: props.principalId,
@@ -274,8 +395,53 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     onCleanup(() => cancelAnimationFrame(frame));
   });
   const managing = createMemo(() => searchParams.manage === "1");
+  let manageToggle: HTMLButtonElement | undefined;
+  createEffect(() => {
+    if (!managing()) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
+      const target = event.target;
+      const active = document.activeElement;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        (target instanceof Element && target.closest(".user-menu, .user-menu-pop")) ||
+        (active instanceof Element && active.closest(".user-menu, .user-menu-pop"))
+      ) {
+        return;
+      }
+      const main = library?.closest("main");
+      const inHomeScope = (node: EventTarget | null) =>
+        !node ||
+        node === document ||
+        node === window ||
+        node === document.body ||
+        node === document.documentElement ||
+        (main != null && node === main) ||
+        (node instanceof Node && Boolean(library?.contains(node)));
+      if (!inHomeScope(target) || !inHomeScope(active)) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open], .av-tile-context-menu, .user-menu-pop')) return;
+      event.preventDefault();
+      setSearchParams({ manage: undefined }, { replace: true, scroll: false });
+      queueMicrotask(() => {
+        if (manageToggle?.isConnected && !manageToggle.disabled) {
+          manageToggle.focus({ preventScroll: true });
+        } else {
+          library?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+        }
+      });
+    };
+    document.addEventListener("keydown", onKeyDown);
+    onCleanup(() => document.removeEventListener("keydown", onKeyDown));
+  });
   const loadingFirstPage = () => {
-    if (!home.loading || firstPage()) return false;
+    if (!home.loading || firstPage() || retryingHome()) return false;
     // During a route transition, keep the previous screen in the shell until
     // Home has a result. In-place search and recovery still own their UI.
     if (routing() && !term()) home();
@@ -322,7 +488,8 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     const done = installCompletedToast();
     if (!done) return undefined;
     const base = apps().find((app) => app.id === done.capsuleId);
-    const resolved = base ? { ...base, ...screens().get(base.id)?.detail } : undefined;
+    const detail = base ? screenDetails[base.id] : undefined;
+    const resolved = base ? (detail ? { ...base, ...detail } : base) : undefined;
     const name = names().get(done.capsuleId) ?? done.fallbackName;
     if (!name) return undefined;
     const surface = resolved && homeAppOpens(resolved) ? resolved.surfaces[0] : undefined;
@@ -419,12 +586,13 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
             </div>
           )}
         </Show>
-        <Show when={showSearch() || home.error}>
+        <Show when={showSearch() || home.error || retryingHome()}>
           <div class="av-section-head">
             <h1 id={titleId} tabindex="-1">{t(managing() ? "apps.chooseToManage" : "apps.sectionYours")}</h1>
             <Show when={showSearch()}>
               <div class="av-home-toolbar">
                 <button
+                  ref={manageToggle}
                   disabled={!managing() && !apps().length}
                   type="button"
                   class="av-home-manage-toggle"
@@ -478,7 +646,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                   }
                 }}
               />
-              <Show when={query() && !home.error}>
+              <Show when={query()}>
                 <button type="button" aria-label={t("apps.clearSearch")} onClick={clearSearch}>
                   <X size={18} aria-hidden="true" />
                 </button>
@@ -508,16 +676,16 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
           </div>
         </Show>
         <Switch>
-          <Match when={loadingFirstPage() || (searching() && !firstPage())}><HomeLauncherSkeleton /></Match>
-          <Match when={home.error}>
+          <Match when={home.error || retryingHome()}>
             <Toast tone="error">
               {t("common.fetchFailedGeneric")}
-              <Button variant="secondary" size="sm" type="button" onClick={() => void refresh()}>{t("common.retry")}</Button>
+              <Button variant="secondary" size="sm" type="button" busy={retryingHome() || home.loading} onClick={(event) => void retryHome(event.currentTarget)}>{t("common.retry")}</Button>
               <Show when={term()}>
                 <Button variant="secondary" size="sm" type="button" onClick={clearSearch}>{t("apps.clearSearch")}</Button>
               </Show>
             </Toast>
           </Match>
+          <Match when={loadingFirstPage() || (searching() && !firstPage())}><HomeLauncherSkeleton /></Match>
           <Match when={firstPage()}>
             <Show when={hasLibraryContent()} fallback={
               <Show when={home.loading} fallback={
@@ -530,16 +698,16 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                   <RetryInstallStatus progress={installActivity} />
                 </div>
               </Show>
-              <Show when={firstPage()?.surfacesFailed || failedScreens()}>
+              <Show when={firstPage()?.surfacesFailed || failedScreens() || retryingScreens() || retryingScreenIds().size > 0}>
                 <Toast tone="error">
                   {t("apps.listIncomplete")}
-                  <Button variant="secondary" size="sm" type="button" onClick={() => firstPage()?.surfacesFailed ? void refresh() : retryVisible()}>{t("common.retry")}</Button>
+                  <Button variant="secondary" size="sm" type="button" busy={retryingScreens() || retryingScreenIds().size > 0 || home.loading} onClick={() => void retryIncompleteScreens()}>{t("common.retry")}</Button>
                 </Toast>
               </Show>
-              <Show when={moreFailed()}>
+              <Show when={moreFailed() || retryingMore()}>
                 <Toast tone="error">
                   {t("apps.moreFailed")}
-                  <Button variant="secondary" size="sm" type="button" onClick={() => void loadNext()}>{t("common.retry")}</Button>
+                  <Button variant="secondary" size="sm" type="button" busy={retryingMore() || loadingMore()} onClick={() => void retryMore()}>{t("common.retry")}</Button>
                 </Toast>
               </Show>
               <Show when={term() && !matches().length && !installations().length && searchComplete() &&
@@ -559,11 +727,18 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
               <HomeAppGrid
                 apps={matches()} installations={installations()} labelId={titleId}
                 restoreId={restoreFocus()?.capsuleId}
-                onVisible={setVisible}
+                onVisible={handleVisibleApps}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
-                render={(app, position) => <HomeAppTile managing={managing} opening={openingTile(app().id)} position={position} name={names().get(app().id) ?? app().name}
-                  app={{ ...app(), ...screens().get(app().id)?.detail }}
-                  onNavigate={(event) => rememberHomeFocus(event, app().id)} />}
+                render={(app, position) => {
+                  const mergedApp = createMemo(() => {
+                    const base = app();
+                    const detail = screenDetails[base.id];
+                    return detail ? { ...base, ...detail } : base;
+                  });
+                  return <HomeAppTile managing={managing} opening={openingTile(app().id)} position={position} name={names().get(app().id) ?? app().name}
+                    app={mergedApp()}
+                    onNavigate={(event) => rememberHomeFocus(event, app().id)} />;
+                }}
               />
               <Show when={loadingMore() || searching()}><p class="av-home-loading" role="status">{t("common.loading")}</p></Show>
             </Show>
@@ -763,6 +938,9 @@ function HomeAppTile(props: {
     }, 500);
   };
 
+  createEffect(() => {
+    if (manageMode()) setContextMenuOpen(false);
+  });
   createEffect(() => {
     if (!contextMenuOpen()) return;
     const closeOutside = (event: Event) => {

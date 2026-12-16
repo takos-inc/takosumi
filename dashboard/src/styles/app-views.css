@@ -90,10 +90,45 @@
 .av-incoming-transfers {
   margin-block-start: var(--tg-s-5);
   scroll-margin-top: calc(var(--tg-topbar-h) + var(--tg-s-4));
+  display: grid;
+  gap: var(--tg-s-2);
 }
 .av-incoming-transfers > h2 {
   font-size: var(--tg-fs-base);
-  margin: 0 0 var(--tg-s-2);
+  margin: 0;
+}
+.av-transfer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tg-s-3);
+  min-width: 0;
+}
+.av-transfer-main {
+  flex: 1 1 14rem;
+  min-width: 0;
+  display: grid;
+  gap: var(--tg-s-1);
+}
+.av-transfer-title {
+  margin: 0;
+  font-weight: 650;
+  color: var(--tg-fg);
+  overflow-wrap: anywhere;
+}
+.av-transfer-copy {
+  margin: 0;
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
+  overflow-wrap: anywhere;
+}
+.av-transfer-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2);
 }
 /* ===== app launcher (home) =====
  * A phone-home-screen grid: each app is one tappable icon tile (icon + name),
@@ -805,6 +840,9 @@
   outline-offset: 2px;
 }
 @media (max-width: 640px) {
+  .av-transfer-row { flex-direction: column; align-items: stretch; }
+  .av-transfer-main { flex: 0 1 auto; }
+  .av-transfer-actions, .av-transfer-actions .tg-btn { width: 100%; }
   .av-home-search { max-width: none; }
   .av-home-toolbar { gap: var(--tg-s-1); margin-inline-start: auto; }
   .av-home-manage-toggle {
@@ -836,6 +874,9 @@
   .av-launcher { --home-column-min: 88px; }
 }
 @container dashboard-shell (width < 18rem) {
+  .av-transfer-row { flex-direction: column; align-items: stretch; }
+  .av-transfer-main { flex: 0 1 auto; }
+  .av-transfer-actions, .av-transfer-actions .tg-btn { width: 100%; }
   .av-section-head h1 { font-size: var(--tg-fs-lg); }
   .av-launcher { --home-column-min: 46%; }
   /* The face stops growing at 80px. Keep space for two lines of name,

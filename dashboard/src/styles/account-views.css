@@ -1,13 +1,7 @@
-/* Connection and account settings. Workspace-managed lists keep their existing treatment. */
+/* Account settings (profile, CLI API keys, notification devices, billing/usage).
+ * Shared .tg-settings-* primitives live in styles/components-app.css; Connections
+ * rules live in styles/connections-views.css. */
 
-.acct-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-4);
-  max-width: 880px;
-  width: 100%;
-  margin-inline: auto;
-}
 .acct-section {
   display: flex;
   flex-direction: column;
@@ -25,7 +19,7 @@
   line-height: 1.5;
 }
 
-/* Lists of people, keys, usage, connections. */
+/* Lists of people, keys, usage, devices. */
 .acct-list-section {
   display: flex;
   flex-direction: column;
@@ -36,8 +30,7 @@
   font-size: var(--tg-fs-base);
   font-weight: 700;
 }
-.acct-list,
-.conn-list {
+.acct-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -45,65 +38,20 @@
   flex-direction: column;
   gap: var(--tg-s-2);
 }
-.conn-search {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-  min-height: var(--tg-control-height);
-  padding-inline: var(--tg-s-3);
-  border: 1px solid var(--tg-line-control);
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg-muted);
-}
-.conn-search:focus-within {
-  border-color: var(--tg-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--tg-accent) 24%, transparent);
-}
-.conn-search input {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: calc(var(--tg-control-height) - 2px);
-  padding: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--tg-fg);
-  font: inherit;
-}
-.conn-search input::placeholder { color: var(--tg-fg-muted); }
-.conn-search button {
-  display: grid;
-  place-items: center;
-  flex: 0 0 var(--tg-control-height);
-  width: var(--tg-control-height);
-  height: var(--tg-control-height);
-  margin-inline-end: calc(var(--tg-s-3) * -1);
-  /* The clear target spans the border without increasing the row height. */
-  margin-block: -1px;
-  border: 0;
-  border-radius: var(--tg-r-md);
-  background: transparent;
-  color: var(--tg-fg-muted);
-  cursor: pointer;
-}
-.conn-search input::-webkit-search-cancel-button { display: none; }
-.conn-search button:hover { background: var(--tg-bg-hi); color: var(--tg-fg); }
-.conn-search button:focus-visible {
-  outline: 2px solid var(--tg-accent);
-  outline-offset: -2px;
-}
-.conn-search-empty {
-  margin: 0;
-  padding: var(--tg-s-4);
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-}
 .acct-row {
   display: flex;
   align-items: center;
   gap: var(--tg-s-3);
   padding: var(--tg-s-3) var(--tg-s-4);
+  min-width: 0;
+}
+/* Stack the row vertically whenever an inline destructive confirm opens so the
+   consequence prompt and action buttons never crush .acct-row-main or clip
+   Cancel off-screen at 200% zoom or desktop settings width. */
+.acct-row:has(.acct-confirm) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--tg-s-3);
 }
 .acct-row-main {
   flex: 1 1 auto;
@@ -126,15 +74,18 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--tg-s-1) var(--tg-s-3);
+  min-width: 0;
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
   font-variant-numeric: tabular-nums;
 }
 .acct-row-actions {
   flex: none;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: var(--tg-s-2);
 }
 .acct-row-actions .tg-select {
@@ -150,28 +101,21 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  justify-content: flex-start;
   gap: var(--tg-s-2);
+  min-width: 0;
+  max-width: 100%;
   font-size: var(--tg-fs-sm);
+  overflow-wrap: break-word;
+}
+.acct-confirm > span,
+.acct-confirm-msg {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
 }
 
-/* Grouped settings use one surface for all related rows. */
-.tg-settings-page {
-  width: min(100%, 42rem);
-  margin-inline: auto;
-}
-.tg-settings-page .tg-page-header {
-  margin-bottom: 0;
-}
-/* Keep the title and first row stationary when the list reveals Add. */
-.connections-page .tg-page-header {
-  min-height: var(--tg-control-height);
-  align-items: center;
-}
-.tg-settings-page .tg-page-title {
-  font-size: var(--tg-page-heading);
-  line-height: 1.2;
-  overflow-wrap: anywhere;
-}
+/* Account-only settings sections, back links, lists, and disclosures. */
 .tg-settings-section {
   display: grid;
   gap: var(--tg-s-2);
@@ -184,7 +128,6 @@
   font-size: var(--tg-fs-sm);
   font-weight: 650;
 }
-.tg-settings-group,
 .tg-settings-page .acct-list {
   display: flex;
   flex-direction: column;
@@ -197,19 +140,8 @@
   border-radius: var(--tg-r-lg);
   background: var(--tg-bg-elev);
 }
-.tg-settings-group > :not(:first-child),
 .tg-settings-page .acct-list > :not(:first-child) {
   border-top: 1px solid var(--tg-line);
-}
-.tg-settings-group > :first-child,
-.tg-settings-list-item:first-child .tg-settings-row {
-  border-start-start-radius: var(--tg-r-lg);
-  border-start-end-radius: var(--tg-r-lg);
-}
-.tg-settings-group > :last-child,
-.tg-settings-list-item:last-child:not(:has(details[open])) .tg-settings-row {
-  border-end-start-radius: var(--tg-r-lg);
-  border-end-end-radius: var(--tg-r-lg);
 }
 .tg-settings-page .acct-list > .acct-row {
   background: transparent;
@@ -243,91 +175,6 @@
 .tg-settings-page .acct-confirm {
   flex-wrap: wrap;
 }
-.tg-settings-page :is(.tg-btn, .tg-input, .tg-select) {
-  min-height: 44px;
-}
-.tg-settings-row {
-  min-height: 52px;
-  margin: 0;
-  width: 100%;
-  min-width: 0;
-  display: flex;
-  gap: var(--tg-s-3);
-  align-items: center;
-  padding: var(--tg-s-2) var(--tg-s-4);
-  color: var(--tg-fg);
-}
-.tg-settings-row-wrap {
-  flex-wrap: wrap;
-  justify-content: space-between;
-}
-.tg-settings-label {
-  min-width: 0;
-  flex: 1 1 auto;
-  font-weight: 620;
-  overflow-wrap: anywhere;
-}
-.tg-settings-value {
-  min-width: 0;
-  flex: 0 1 auto;
-  margin: 0;
-  color: var(--tg-fg-muted);
-  text-align: end;
-  font-size: var(--tg-fs-sm);
-  overflow-wrap: anywhere;
-}
-.tg-settings-row-text {
-  display: grid;
-  flex: 1 1 auto;
-  gap: var(--tg-s-1);
-  min-width: 0;
-}
-.tg-settings-note {
-  margin: 0;
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.tg-settings-section > .tg-settings-note {
-  padding-inline: var(--tg-s-4);
-}
-.tg-settings-link {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  text-align: start;
-  text-decoration: none;
-  cursor: pointer;
-  transition:
-    background var(--tg-dur) var(--tg-ease),
-    color var(--tg-dur) var(--tg-ease);
-}
-.tg-settings-link:hover,
-.tg-settings-link:focus-visible {
-  color: var(--tg-fg);
-  background: var(--tg-bg-subtle);
-}
-.tg-settings-link:focus-visible,
-.tg-settings-back:focus-visible {
-  outline: 2px solid var(--tg-accent);
-  outline-offset: -2px;
-}
-.tg-settings-link > svg {
-  flex: none;
-  color: var(--tg-fg-muted);
-}
-.tg-settings-symbol {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-hi);
-  color: var(--tg-fg);
-}
 .tg-settings-back {
   display: flex;
   width: fit-content;
@@ -340,6 +187,10 @@
 .tg-settings-back:hover {
   color: var(--tg-fg);
 }
+.tg-settings-back:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: -2px;
+}
 .tg-settings-select.tg-select {
   flex: 0 1 auto;
   width: auto;
@@ -350,29 +201,19 @@
   text-align: end;
   color: var(--tg-fg-muted);
 }
-.tg-settings-actions,
 .tg-settings-section-head {
   display: flex;
   flex-wrap: wrap;
   gap: var(--tg-s-2);
   align-items: center;
-}
-.tg-settings-section-head {
   justify-content: space-between;
 }
 .tg-settings-section-head > p {
   flex: 1 1 16rem;
 }
-.tg-settings-tip > summary,
-.conn-details > summary {
+.tg-settings-tip > summary {
   cursor: pointer;
   list-style: none;
-}
-.tg-settings-tip > summary::-webkit-details-marker,
-.conn-details > summary::-webkit-details-marker {
-  display: none;
-}
-.tg-settings-tip > summary {
   display: flex;
   align-items: center;
   width: fit-content;
@@ -381,6 +222,9 @@
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
 }
+.tg-settings-tip > summary::-webkit-details-marker {
+  display: none;
+}
 .tg-settings-tip > summary::before {
   content: "›";
   margin-inline-end: var(--tg-s-2);
@@ -388,6 +232,7 @@
 .tg-settings-tip[open] > summary::before {
   transform: rotate(90deg);
 }
+
 /* Personal settings use quiet dividers, with the controls carrying the affordance. */
 .acct-account {
   gap: var(--tg-s-3);
@@ -621,49 +466,8 @@
     grid-column: 1 / -1;
   }
 }
-.conn-add-action {
-  display: flex;
-  justify-content: flex-end;
-}
-.conn-details[open] > summary .conn-chevron {
-  transform: rotate(90deg);
-}
-.conn-details[open] > summary {
-  border-bottom: 1px solid var(--tg-line);
-}
-.conn-detail-body,
-.conn-row-feedback {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--tg-s-3);
-  padding: var(--tg-s-3) var(--tg-s-4);
-}
-.conn-row-feedback {
-  padding-top: 0;
-}
-.conn-create-settings {
-  display: grid;
-  gap: var(--tg-s-4);
-}
-.conn-create-settings .wc-guided {
-  min-width: 0;
-}
-.conn-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1) var(--tg-s-3);
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-}
-.conn-summary-badges {
-  display: flex;
-  flex: 0 1 auto;
-  justify-content: flex-end;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1);
-  min-width: 0;
-}
+
+/* Base layout for ConnectionUsageBlock, shared with BillingTab (/account/usage). */
 .conn-usage-block {
   display: grid;
   min-width: 0;
@@ -723,57 +527,7 @@
 .usage-at-limit .conn-usage-bar-fill {
   background: var(--tg-warn);
 }
-.conn-usage-inline-pill {
-  min-width: 0;
-  font-size: var(--tg-fs-xs);
-  color: var(--tg-fg-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.conn-usage-state,
-.conn-apps {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2);
-  font-size: var(--tg-fs-sm);
-}
-.conn-apps-label {
-  color: var(--tg-fg-subtle);
-  font-weight: 600;
-}
-.conn-apps-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1) var(--tg-s-2);
-}
-.conn-apps-list a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  overflow-wrap: anywhere;
-  padding: var(--tg-s-1) var(--tg-s-2);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg);
-  font-weight: 600;
-  text-decoration: none;
-}
-.conn-apps-list a:hover {
-  border-color: var(--tg-line-strong);
-}
-@media (max-width: 720px) {
-  .conn-summary-badges > :is(.tg-badge, .conn-usage-inline-pill) {
-    white-space: normal;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    max-width: 100%;
-  }
-}
+
 @media (max-width: 640px) {
   .acct-row {
     flex-direction: column;
@@ -785,96 +539,7 @@
   .acct-row-actions > .tg-btn-ghost {
     margin-inline-start: calc(var(--tg-s-3) * -1);
   }
-  .tg-settings-row {
-    gap: var(--tg-s-2);
-    padding-inline: var(--tg-s-3);
-  }
-  .tg-settings-page .tg-page-header {
-    align-items: center;
-  }
-  .tg-settings-page .tg-page-actions {
-    width: auto;
-    margin-inline-start: auto;
-  }
-  /* Use Home's compact add action when the translated title and button
-     would otherwise wrap onto two separate rows. */
-  @container dashboard-shell (width < 21rem) {
-    .connections-page .tg-page-actions [data-add-connection] {
-      width: var(--tg-control-height);
-      height: var(--tg-control-height);
-      padding: 0;
-      border-radius: var(--tg-r-full);
-    }
-    .connections-page .conn-add-label { display: none; }
-  }
-  @container dashboard-shell (width < 18rem) {
-    .connections-page .tg-page-title { font-size: var(--tg-fs-lg); }
-  }
-  /* Align the name and provider with their status and usage. Repeating
-     the same plug icon on every phone row leaves too little room for names. */
-  .conn-details > summary.tg-settings-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) fit-content(44%) 16px;
-    row-gap: var(--tg-s-1);
-    padding-block: var(--tg-s-3);
-  }
-  .conn-details > summary .tg-settings-symbol { display: none; }
-  .conn-details > summary .tg-settings-row-text { gap: 0; }
-  .conn-details > summary .conn-summary-badges {
-    display: grid;
-    justify-items: end;
-    gap: 0;
-    min-width: 0;
-    text-align: end;
-  }
-  .conn-summary-badges > :is(.tg-badge, .conn-usage-inline-pill) {
-    white-space: normal;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    max-width: 100%;
-  }
-  .conn-summary-badges .conn-usage-inline-pill { order: 1; }
-  .conn-summary-badges .tg-badge:not(.tg-badge-muted) { padding-inline: 0; }
-  .conn-details > summary .conn-chevron {
-    grid-column: 3;
-    grid-row: 1;
-    align-self: center;
-  }
-  @container dashboard-shell (width < 17rem) {
-    .conn-details > summary.tg-settings-row { grid-template-columns: minmax(0, 1fr) 16px; }
-    .conn-details > summary .conn-summary-badges {
-      grid-column: 1;
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: flex-start;
-      align-items: center;
-      gap: var(--tg-s-1) var(--tg-s-3);
-      text-align: start;
-    }
-    .conn-details > summary .conn-chevron { grid-column: 2; grid-row: 1 / span 2; }
-  }
   .tg-settings-page .acct-confirm .tg-btn {
     flex: 0 1 auto;
-  }
-  .conn-details > summary > .tg-badge {
-    flex: none;
-  }
-}
-@media (max-width: 420px) {
-  .conn-details > summary.tg-settings-row {
-    grid-template-columns: minmax(0, 1fr) 16px;
-  }
-  .conn-details > summary .conn-summary-badges {
-    grid-column: 1;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-start;
-    align-items: center;
-    gap: var(--tg-s-1) var(--tg-s-3);
-    text-align: start;
-  }
-  .conn-details > summary .conn-chevron {
-    grid-column: 2;
-    grid-row: 1 / span 2;
   }
 }

@@ -1,6 +1,5 @@
 /** Personal cloud connections are a primary destination. */
-import "../../styles/wave-c.css";
-import "../../styles/account-views.css";
+import "../../styles/connections-views.css";
 import { createSignal, Show } from "solid-js";
 import { Plus } from "lucide-solid";
 import Page from "../account/components/auth/Page.tsx";

@@ -25,6 +25,7 @@ export interface InstallProgressCardProps {
 /** The service reports phases, not a percentage or a remaining time. */
 export default function InstallProgressCard(props: InstallProgressCardProps) {
   const hasHomeLink = useContext(HomeLinkInInstallHeader);
+  const active = () => props.stage !== "complete";
   return (
     <section
       class="iv-progress-card"
@@ -32,6 +33,7 @@ export default function InstallProgressCard(props: InstallProgressCardProps) {
       data-testid={props.testId ?? "install-progress-card"}
       data-progress-stage={props.stage}
       data-progress={props.dataProgress}
+      aria-busy={active() ? "true" : undefined}
     >
       <div class="iv-progress-body" role="status" aria-atomic="true">
         <Show when={props.stage === "complete"} fallback={<span class="iv-progress-ring" aria-hidden="true" />}>

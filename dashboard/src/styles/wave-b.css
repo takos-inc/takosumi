@@ -164,6 +164,9 @@
   display: grid;
   gap: var(--tg-s-4);
 }
+.wb-billing-add .tg-card-header-text {
+  flex-basis: 10rem;
+}
 .wb-billing-amount-picker {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
@@ -228,6 +231,13 @@
   background: color-mix(in srgb, var(--tg-success) 8%, var(--tg-bg-subtle));
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
+}
+.wb-billing-auto-summary svg {
+  flex-shrink: 0;
+}
+.wb-billing-auto-summary > span {
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 .wb-billing-auto-body > .tg-btn {
   justify-self: start;
@@ -306,10 +316,57 @@
   display: grid;
   gap: 2px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .wb-billing-cell-stack small {
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-xs);
+  overflow-wrap: anywhere;
+}
+/* Fit 6-column billing ledgers cleanly inside the 42rem settings card on desktop
+   (zero clipped AMOUNT column) while scrolling smoothly on 320px viewports. */
+.wb-billing-table {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.wb-billing-table .tg-table {
+  width: 100%;
+  font-size: var(--tg-fs-xs);
+}
+.wb-billing-transactions-table .tg-table {
+  min-width: 32rem;
+}
+.wb-billing-table .tg-table th,
+.wb-billing-table .tg-table td {
+  padding: var(--tg-s-2);
+  vertical-align: top;
+}
+.wb-billing-table .tg-table th:first-child,
+.wb-billing-table .tg-table td:first-child {
+  padding-inline-start: var(--tg-s-3);
+}
+.wb-billing-table .tg-table th:last-child,
+.wb-billing-table .tg-table td:last-child {
+  padding-inline-end: var(--tg-s-3);
+}
+.wb-billing-table .tg-table th {
+  overflow-wrap: break-word;
+}
+.wb-billing-col-time {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.wb-billing-col-resource,
+.wb-billing-col-operation {
+  overflow-wrap: anywhere;
+}
+.wb-billing-col-quantity {
+  overflow-wrap: break-word;
+}
+.wb-billing-col-status,
+.wb-billing-col-amount {
+  white-space: nowrap;
 }
 .wb-billing-payment-actions {
   display: flex;

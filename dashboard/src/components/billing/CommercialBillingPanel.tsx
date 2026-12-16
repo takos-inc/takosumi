@@ -290,10 +290,12 @@ export default function CommercialBillingPanel(props: Props) {
   >(() => [
     {
       header: t("billing.commercial.transaction.time"),
+      class: "wb-billing-col-time",
       cell: (transaction) => formatDateTime(transaction.acceptedAt),
     },
     {
       header: t("billing.commercial.transaction.status"),
+      class: "wb-billing-col-status",
       cell: (transaction) => (
         <Badge tone={transactionTone(transaction)}>
           {transactionStatusLabel(transaction)}
@@ -302,6 +304,7 @@ export default function CommercialBillingPanel(props: Props) {
     },
     {
       header: t("billing.commercial.transaction.resource"),
+      class: "wb-billing-col-resource",
       cell: (transaction) => (
         <span class="wb-billing-cell-stack">
           <span>{transaction.resourceId}</span>
@@ -311,6 +314,7 @@ export default function CommercialBillingPanel(props: Props) {
     },
     {
       header: t("billing.commercial.transaction.operation"),
+      class: "wb-billing-col-operation",
       cell: (transaction) => (
         <span class="wb-billing-cell-stack">
           <span>{transaction.operation}</span>
@@ -320,11 +324,13 @@ export default function CommercialBillingPanel(props: Props) {
     },
     {
       header: t("billing.commercial.transaction.quantity"),
+      class: "wb-billing-col-quantity",
       cell: (transaction) => `${transaction.quantity} ${transaction.unit}`,
     },
     {
       header: t("billing.commercial.transaction.amount"),
       align: "right",
+      class: "wb-billing-col-amount",
       cell: (transaction) => formatTransactionAmount(transaction),
     },
   ]);
@@ -914,6 +920,7 @@ export default function CommercialBillingPanel(props: Props) {
                 <Show when={transactions.opened()}>
                   <div class="wb-billing-history-body">
                     <DataTable
+                      class="wb-billing-table wb-billing-transactions-table"
                       columns={transactionColumns()}
                       rows={transactions.items()}
                       loading={transactions.loading()}
@@ -1012,6 +1019,7 @@ export default function CommercialBillingPanel(props: Props) {
                   </div>
                   <p>{t("billing.commercial.payment.subtitle")}</p>
                   <DataTable
+                    class="wb-billing-table"
                     columns={paymentColumns()}
                     rows={data().billing.payments}
                     rowKey={(payment) => payment.id}

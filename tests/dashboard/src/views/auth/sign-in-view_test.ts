@@ -542,4 +542,147 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(passkeyBlock).toContain('"errorBoundary.body"');
     expect(signInViewSource).toContain("cancelDashboardRecovery(staleError);");
   });
+
+  test("Wave 11C: PasswordSignIn decouples from controls/session/http/auth and SignInView defers installReturnContext on bare /sign-in", async () => {
+    const passwordSignInSource = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/auth/PasswordSignIn.tsx"),
+      "utf8",
+    );
+    const oauthReturnToSource = readFileSync(
+      resolve(here, "../../../../../dashboard/src/lib/oauth-return-to.ts"),
+      "utf8",
+    );
+    const oauthReturnTo = await import(
+      "../../../../../dashboard/src/lib/oauth-return-to.ts"
+    );
+    const accountAuth = await import(
+      "../../../../../dashboard/src/views/account/lib/auth.ts"
+    );
+
+    // 1. oauth-return-to.ts is pure/zero-dep and re-exported identically from auth.ts.
+    expect(oauthReturnToSource).not.toMatch(/^\s*import\s/mu);
+    expect(accountAuth.safeOAuthReturnTo).toBe(oauthReturnTo.safeOAuthReturnTo);
+    expect(oauthReturnTo.safeOAuthReturnTo("/account?from=password#profile")).toBe(
+      "/account?from=password#profile",
+    );
+    expect(oauthReturnTo.safeOAuthReturnTo("//evil.example/x")).toBe("/");
+
+    // 2. PasswordSignIn has zero static runtime imports of heavy signed-in/UI/API modules.
+    expect(passwordSignInSource).not.toContain('from "../../components/ui/');
+    expect(passwordSignInSource).not.toContain('from "../account/lib/auth.ts"');
+    expect(passwordSignInSource).not.toContain('from "../account/lib/session.ts"');
+    expect(passwordSignInSource).not.toContain('from "../account/lib/password-auth.ts"');
+    expect(passwordSignInSource).not.toContain('from "../account/lib/http.ts"');
+    expect(passwordSignInSource).not.toContain('from "lucide-solid"');
+    expect(passwordSignInSource).not.toContain("control-api");
+    expect(passwordSignInSource).toContain('from "../../lib/oauth-return-to.ts"');
+    expect(passwordSignInSource).toContain('routeModule(\n  () => import("../account/lib/session.ts")');
+
+    // Semantic HTML, ARIA, CSS classes, and generic error handling match PasswordAuth E2E contracts.
+    expect(passwordSignInSource).toContain('<div class="tg-field">');
+    expect(passwordSignInSource).toContain('<label class="tg-field-label" for={usernameId}>');
+    expect(passwordSignInSource).toContain('<label class="tg-field-label" for={passwordId}>');
+    expect(passwordSignInSource).toContain('<span class="tg-field-required" aria-hidden="true">*</span>');
+    expect(passwordSignInSource).toContain('class="tg-input"');
+    expect(passwordSignInSource).toContain('aria-label={t("password.username")}');
+    expect(passwordSignInSource).toContain('aria-label={t("password.password")}');
+    expect(passwordSignInSource).toContain('aria-required="true"');
+    expect(passwordSignInSource).toContain('class="tg-btn tg-btn-primary"');
+    expect(passwordSignInSource).toContain('class="tg-btn tg-btn-secondary"');
+    expect(passwordSignInSource).toContain('class="tg-btn-spinner"');
+    expect(passwordSignInSource).toContain('aria-busy={busy() ? "true" : undefined}');
+    expect(passwordSignInSource).toContain('aria-disabled={submitAriaDisabled()}');
+    expect(passwordSignInSource).toContain('<p class="sign-in-error" role="alert">');
+    expect(passwordSignInSource).not.toContain("error_description");
+    expect(passwordSignInSource).toContain("OfflineRouteError");
+    expect(passwordSignInSource).toContain("failedRouteModule(error)");
+    expect(passwordSignInSource).toContain("isLikelyStaleAssetError(error)");
+
+    // Execute PasswordSignIn's local fetch + status mapper directly against synthetic HTTP responses.
+    const helperStart = passwordSignInSource.indexOf("const PASSWORD_LOGIN_PATH =");
+    const helperEnd = passwordSignInSource.indexOf("export default function PasswordSignIn");
+    const helperSnippet = passwordSignInSource
+      .slice(helperStart, helperEnd)
+      .replace(/const loadSessionModule = routeModule\([\s\S]*?\);\n*/u, "");
+    const { authenticateWithPassword, passwordErrorKey } = new Function(
+      `${new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(helperSnippet)}\nreturn { authenticateWithPassword, passwordErrorKey };`,
+    )() as {
+      authenticateWithPassword: (
+        u: string,
+        p: string,
+        signal?: AbortSignal,
+      ) => Promise<{ readonly subject: string }>;
+      passwordErrorKey: (error: unknown) => string;
+    };
+
+    const realFetch = globalThis.fetch;
+    try {
+      let lastRequest: { url: string; init?: RequestInit } | undefined;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        lastRequest = { url: String(input), init };
+        return Response.json({ subject: "sub_pw_1" });
+      }) as typeof fetch;
+      expect(await authenticateWithPassword("  alice  ", "secret-phrase")).toEqual({
+        subject: "sub_pw_1",
+      });
+      expect(lastRequest?.url).toBe("/api/v1/auth/password/login");
+      expect(lastRequest?.init?.method).toBe("POST");
+      expect(lastRequest?.init?.credentials).toBe("include");
+      expect(JSON.parse(String(lastRequest?.init?.body))).toEqual({
+        username: "alice",
+        password: "secret-phrase",
+      });
+
+      for (const [status, expectedKey] of [
+        [429, "password.error.rateLimited"],
+        [404, "password.error.unavailable"],
+        [503, "password.error.unavailable"],
+        [401, "password.error.credentials"],
+        [403, "password.error.credentials"],
+        [500, "password.error.failed"],
+      ] as const) {
+        globalThis.fetch = (async () =>
+          Response.json(
+            { error: "invalid_credentials", error_description: "private detail" },
+            { status },
+          )) as typeof fetch;
+        let thrown: unknown;
+        try {
+          await authenticateWithPassword("alice", "wrong");
+        } catch (err) {
+          thrown = err;
+        }
+        expect(passwordErrorKey(thrown)).toBe(expectedKey);
+      }
+
+      // Missing subject fails closed to password.error.failed.
+      globalThis.fetch = (async () => Response.json({ subject: "" })) as typeof fetch;
+      let missingSubErr: unknown;
+      try {
+        await authenticateWithPassword("alice", "secret");
+      } catch (err) {
+        missingSubErr = err;
+      }
+      expect(passwordErrorKey(missingSubErr)).toBe("password.error.failed");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+
+    // 3. SignInView defers install-return-context.ts behind a non-suspending /new? check.
+    expect(signInViewSource).not.toMatch(
+      /^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/install-return-context\.ts"/mu,
+    );
+    expect(signInViewSource).toContain(
+      'import type { InstallReturnContext } from "../../lib/install-return-context.ts";',
+    );
+    expect(signInViewSource).toMatch(
+      /import\(\s*"\.\.\/\.\.\/lib\/install-return-context\.ts"\s*,?\s*\)/u,
+    );
+    expect(signInViewSource).toContain('safe.startsWith("/new?")');
+    expect(signInViewSource).toContain('pendingInstallResource.state === "ready"');
+    expect(signInViewSource).toContain("untrack(() => pendingInstallResource.latest)");
+    expect(signInViewSource).not.toContain("resource-read.ts");
+    expect(signInViewSource).toContain('from "../../lib/oauth-return-to.ts"');
+    expect(viteConfigSource).toContain("oauth-return-to");
+  });
 });

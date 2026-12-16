@@ -8,6 +8,10 @@ const componentsCssSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/styles/components.css"),
   "utf8",
 );
+const componentsAppCssSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/styles/components-app.css"),
+  "utf8",
+);
 const buttonSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/components/ui/Button.tsx"),
   "utf8",
@@ -24,13 +28,24 @@ describe("dashboard button styles", () => {
     );
   });
 
-  test("gives disabled danger buttons a high-contrast neutral surface and guards aria-disabled hover", () => {
+  test("gives disabled secondary and danger buttons a high-contrast neutral surface and guards aria-disabled hover", () => {
     expect(componentsCssSource).toMatch(
-      /\.tg-btn-secondary:disabled,\s*\.tg-btn-secondary\[aria-disabled="true"\],\s*\.tg-btn-danger:disabled,\s*\.tg-btn-danger\[aria-disabled="true"\]\s*\{[^}]*background:\s*var\(--tg-bg-subtle\);[^}]*color:\s*var\(--tg-fg-muted\);[^}]*opacity:\s*1;/u,
+      /\.tg-btn-secondary:disabled,\s*\.tg-btn-secondary\[aria-disabled="true"\]\s*\{[^}]*background:\s*var\(--tg-bg-subtle\);[^}]*color:\s*var\(--tg-fg-muted\);[^}]*opacity:\s*1;/u,
     );
-    expect(componentsCssSource).toContain(
+    expect(componentsAppCssSource).toMatch(
+      /\.tg-btn-danger:disabled,\s*\.tg-btn-danger\[aria-disabled="true"\]\s*\{[^}]*background:\s*var\(--tg-bg-subtle\);[^}]*color:\s*var\(--tg-fg-muted\);[^}]*opacity:\s*1;/u,
+    );
+    expect(componentsAppCssSource).toContain(
       '.tg-btn-danger:hover:not(:disabled):not([aria-disabled="true"])',
     );
+  });
+
+  test("preserves vertical button padding in em units at 200% zoom without collapsing ghost variants", () => {
+    expect(componentsCssSource).toMatch(/\.tg-btn\s*\{[^}]*padding:\s*0\.45em var\(--tg-s-5\);/u);
+    expect(componentsCssSource).toMatch(/\.tg-btn-sm\s*\{[^}]*padding:\s*0\.35em var\(--tg-s-3\);/u);
+    expect(componentsAppCssSource).toMatch(/\.tg-btn-lg\s*\{[^}]*padding:\s*0\.55em var\(--tg-s-6\);/u);
+    expect(componentsAppCssSource).toMatch(/\.tg-btn-ghost\s*\{[^}]*padding-inline:\s*var\(--tg-s-3\);/u);
+    expect(componentsAppCssSource).not.toMatch(/\.tg-btn-ghost\s*\{[^}]*padding:\s*0\s+/u);
   });
 
   // Link-buttons render caller-supplied URLs (the app-handoff return_uri comes
@@ -57,13 +72,13 @@ describe("dashboard button styles", () => {
   });
 
   test("guards aria-disabled hover styling and preserves AA contrast on disabled/busy ghost buttons", () => {
-    expect(componentsCssSource).toContain(
+    expect(componentsAppCssSource).toContain(
       '.tg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"])',
     );
-    expect(componentsCssSource).not.toContain(
+    expect(componentsAppCssSource).not.toContain(
       ".tg-btn-ghost:hover:not(:disabled) {",
     );
-    expect(componentsCssSource).toMatch(
+    expect(componentsAppCssSource).toMatch(
       /\.tg-btn-ghost:disabled,\s*\.tg-btn-ghost\[aria-disabled="true"\]\s*\{[^}]*opacity:\s*1;[^}]*background:\s*transparent;[^}]*color:\s*var\(--tg-fg-muted\);/u,
     );
   });

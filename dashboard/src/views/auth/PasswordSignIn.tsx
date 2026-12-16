@@ -1,11 +1,71 @@
-import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createSignal, createUniqueId, onCleanup, onMount, Show } from "solid-js";
 import { useNavigate } from "@solidjs/router";
-import { Button, FormField, Input } from "../../components/ui/index.ts";
 import { type MessageKey, t } from "../../i18n/index.ts";
-import { safeOAuthReturnTo } from "../account/lib/auth.ts";
-import { refreshSession } from "../account/lib/session.ts";
-import { authenticateWithPassword, passwordErrorKey, type PasswordResult } from "../account/lib/password-auth.ts";
+import {
+  cancelDashboardRecovery,
+  isLikelyStaleAssetError,
+  reloadForStaleAsset,
+} from "../../lib/chunk-reload.ts";
+import { safeOAuthReturnTo } from "../../lib/oauth-return-to.ts";
+import { OfflineRouteError } from "../../lib/offline.ts";
+import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
 import "../../styles/password-auth.css";
+
+const PASSWORD_LOGIN_PATH = "/api/v1/auth/password/login";
+
+const loadSessionModule = routeModule(
+  () => import("../account/lib/session.ts"),
+);
+
+interface PasswordResult {
+  readonly subject: string;
+}
+
+class PasswordLoginStatusError extends Error {
+  constructor(readonly status: number) {
+    super(`Password sign-in failed (${status}).`);
+  }
+}
+
+async function authenticateWithPassword(
+  username: string,
+  password: string,
+  signal?: AbortSignal,
+): Promise<PasswordResult> {
+  const res = await fetch(PASSWORD_LOGIN_PATH, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json",
+    },
+    body: JSON.stringify({ username: username.trim(), password }),
+    signal,
+  });
+  if (!res.ok) throw new PasswordLoginStatusError(res.status);
+  const ct = res.headers.get("content-type") ?? "";
+  const data = ct.includes("application/json")
+    ? ((await res.json().catch(() => undefined)) as unknown)
+    : undefined;
+  const subject =
+    typeof data === "object" && data !== null
+      ? (data as { readonly subject?: unknown }).subject
+      : undefined;
+  if (typeof subject !== "string" || !subject) {
+    throw new Error("Invalid authentication response");
+  }
+  return { subject };
+}
+
+/** Never render server messages that could disclose an account or proof details. */
+function passwordErrorKey(error: unknown): MessageKey {
+  if (error instanceof PasswordLoginStatusError) {
+    if (error.status === 429) return "password.error.rateLimited";
+    if (error.status === 404 || error.status === 503) return "password.error.unavailable";
+    if (error.status === 401 || error.status === 403) return "password.error.credentials";
+  }
+  return "password.error.failed";
+}
 
 export default function PasswordSignIn(props: {
   readonly returnTo?: string;
@@ -13,23 +73,41 @@ export default function PasswordSignIn(props: {
   readonly onPending: (pending: boolean) => void;
 }) {
   const nav = useNavigate();
+  const usernameId = createUniqueId();
+  const passwordId = createUniqueId();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<MessageKey>();
   const [result, setResult] = createSignal<PasswordResult>();
   const controller = new AbortController();
+  let staleError: unknown;
+  const clearStaleRecovery = () => {
+    if (staleError !== undefined) {
+      cancelDashboardRecovery(staleError);
+      staleError = undefined;
+    }
+  };
+  const triggerStaleRecovery = (err: unknown) => {
+    clearStaleRecovery();
+    staleError = err;
+    reloadForStaleAsset(err);
+  };
   const restorePasswordSignIn = (event: PageTransitionEvent) => {
     if (!event.persisted) return;
+    clearStaleRecovery();
     setBusy(false);
     setResult(undefined);
     props.onPending(false);
   };
   onMount(() => window.addEventListener("pageshow", restorePasswordSignIn));
   onCleanup(() => {
+    clearStaleRecovery();
     controller.abort();
     window.removeEventListener("pageshow", restorePasswordSignIn);
   });
 
   async function finish(value: PasswordResult) {
+    const { refreshSession } = await loadSessionModule();
+    if (controller.signal.aborted) return false;
     const session = await refreshSession();
     if (controller.signal.aborted) return false;
     if (!session || session.subject !== value.subject) {
@@ -63,36 +141,118 @@ export default function PasswordSignIn(props: {
       setResult(value);
       navigating = await finish(value);
     } catch (error) {
-      if (!controller.signal.aborted) setError(passwordErrorKey(error));
+      if (!controller.signal.aborted) {
+        if (error instanceof OfflineRouteError) {
+          setError("errorBoundary.routeOffline");
+        } else if (
+          Boolean(failedRouteModule(error)) ||
+          isLikelyStaleAssetError(error)
+        ) {
+          triggerStaleRecovery(error);
+          setError(
+            typeof navigator !== "undefined" && navigator.onLine === false
+              ? "errorBoundary.routeOffline"
+              : "errorBoundary.body",
+          );
+        } else {
+          setError(passwordErrorKey(error));
+        }
+      }
     } finally {
       if (!controller.signal.aborted && !navigating) { setBusy(false); props.onPending(false); }
     }
   }
 
-  return <form class="password-form password-sign-in" onSubmit={(event) => void submit(event)} aria-label={t("password.login")}>
-    <h2>{t("password.login")}</h2>
-    <Show when={!result()}>
-      <FormField label={t("password.username")} required>
-        <Input aria-label={t("password.username")} name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck={false} required disabled={busy() || props.disabled} />
-      </FormField>
-      <FormField label={t("password.password")} required>
-        <Input aria-label={t("password.password")} name="password" type="password" autocomplete="current-password" required disabled={busy() || props.disabled} />
-      </FormField>
-    </Show>
-    <Button type="submit" variant="primary" disabled={props.disabled} busy={busy()}>{t(result() ? "password.continue" : "password.login")}</Button>
-    <Show when={result() && error()}>
-      <Button
-        type="button"
-        variant="secondary"
-        disabled={busy() || props.disabled}
-        onClick={() => {
-          setResult(undefined);
-          setError(undefined);
+  const submitAriaDisabled = () => (props.disabled || busy() ? "true" : undefined);
+
+  return (
+    <form class="password-form password-sign-in" onSubmit={(event) => void submit(event)} aria-label={t("password.login")}>
+      <h2>{t("password.login")}</h2>
+      <Show when={!result()}>
+        <div class="tg-field">
+          <label class="tg-field-label" for={usernameId}>
+            {t("password.username")}
+            <span class="tg-field-required" aria-hidden="true">*</span>
+          </label>
+          <input
+            id={usernameId}
+            class="tg-input"
+            aria-label={t("password.username")}
+            aria-required="true"
+            name="username"
+            type="text"
+            autocomplete="username"
+            autocapitalize="none"
+            spellcheck={false}
+            required
+            disabled={busy() || props.disabled}
+          />
+        </div>
+        <div class="tg-field">
+          <label class="tg-field-label" for={passwordId}>
+            {t("password.password")}
+            <span class="tg-field-required" aria-hidden="true">*</span>
+          </label>
+          <input
+            id={passwordId}
+            class="tg-input"
+            aria-label={t("password.password")}
+            aria-required="true"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+            disabled={busy() || props.disabled}
+          />
+        </div>
+      </Show>
+      <button
+        type="submit"
+        class="tg-btn tg-btn-primary"
+        disabled={props.disabled}
+        aria-disabled={submitAriaDisabled()}
+        aria-busy={busy() ? "true" : undefined}
+        onClick={(event) => {
+          if (props.disabled || busy()) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
         }}
       >
-        {t("auth.signIn")}
-      </Button>
-    </Show>
-    <Show when={error()}><p class="sign-in-error" role="alert">{t(error()!)}</p></Show>
-  </form>;
+        <Show when={busy()}>
+          <span class="tg-btn-spinner" aria-hidden="true">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+            </svg>
+          </span>
+        </Show>
+        {t(result() ? "password.continue" : "password.login")}
+      </button>
+      <Show when={result() && error()}>
+        <button
+          type="button"
+          class="tg-btn tg-btn-secondary"
+          disabled={busy() || props.disabled}
+          aria-disabled={busy() || props.disabled ? "true" : undefined}
+          onClick={() => {
+            setResult(undefined);
+            setError(undefined);
+          }}
+        >
+          {t("auth.signIn")}
+        </button>
+      </Show>
+      <Show when={error()}><p class="sign-in-error" role="alert">{t(error()!)}</p></Show>
+    </form>
+  );
 }

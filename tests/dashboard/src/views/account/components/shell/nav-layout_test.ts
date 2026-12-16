@@ -227,6 +227,11 @@ describe("dashboard shell navigation layout", () => {
     expect(userMenuSource).not.toContain("WorkspaceSwitcher");
     expect(userMenuSource).not.toContain("aria-haspopup");
     expect(userMenuSource).toContain("onSessionChange");
+    expect(userMenuSource).not.toMatch(
+      /^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/\.\.\/lib\/notifications\.ts"/mu,
+    );
+    expect(userMenuSource).toContain('import("../../../../lib/notifications.ts")');
+    expect(userMenuSource).toContain('from "../../../../lib/live-attention.ts"');
   });
 
   test("operator extension pages are listed on アカウント without Cloud code in OSS", () => {

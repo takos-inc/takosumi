@@ -304,7 +304,7 @@
 .iv-module-option { width: 100%; min-height: 2.75rem; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--tg-s-3); padding: var(--tg-s-3); border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
 .iv-module-option[aria-pressed="true"] { background: var(--tg-accent-soft); border-color: var(--tg-accent); }
 .iv-module-option:active { background: var(--tg-bg-subtle); }
-.iv-module-options:disabled .iv-module-option { cursor: wait; opacity: 0.65; }
+.iv-module-options:disabled .iv-module-option, .iv-module-options[aria-busy="true"] .iv-module-option, .iv-module-option[aria-disabled="true"] { cursor: wait; opacity: 0.65; }
 @media (hover: hover) { .iv-module-option:hover { background: var(--tg-bg-subtle); } }
 .iv-module-option:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
 .iv-module-mark { width: 1rem; height: 1rem; border: 1px solid var(--tg-line-strong); border-radius: 50%; }

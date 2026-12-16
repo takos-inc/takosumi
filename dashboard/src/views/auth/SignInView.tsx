@@ -20,6 +20,7 @@ import {
   onMount,
   Show,
   Suspense,
+  untrack,
 } from "solid-js";
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import { ArrowRight, KeyRound, LogIn, Monitor, Moon, Sun } from "lucide-solid";
@@ -34,7 +35,8 @@ import {
   reloadDashboard,
   reloadForStaleAsset,
 } from "../../lib/chunk-reload.ts";
-import { installReturnContext } from "../../lib/install-return-context.ts";
+import type { InstallReturnContext } from "../../lib/install-return-context.ts";
+import { safeOAuthReturnTo } from "../../lib/oauth-return-to.ts";
 import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
 import { probeInitialSharedAuthSession } from "../../lib/shared-auth-session-preflight.ts";
@@ -407,12 +409,10 @@ export function SignInPanel() {
     let navigating = false;
     let passkeyModule: typeof import("./passkey-sign-in.ts") | undefined;
     try {
-      const [loadedPasskey, { refreshSession }, { safeOAuthReturnTo }] =
-        await Promise.all([
-          loadPasskeyModule(),
-          loadSessionModule(),
-          loadAuthModule(),
-        ]);
+      const [loadedPasskey, { refreshSession }] = await Promise.all([
+        loadPasskeyModule(),
+        loadSessionModule(),
+      ]);
       passkeyModule = loadedPasskey;
       if (controller.signal.aborted) return;
       const destination = safeOAuthReturnTo(returnParam());
@@ -467,7 +467,34 @@ export function SignInPanel() {
     }
   };
   const sharedSignInHref = () => hostedLoginPath(returnParam());
-  const pendingInstall = () => installReturnContext(returnParam());
+  const installReturnTarget = () => {
+    const raw = returnParam();
+    if (!raw) return undefined;
+    const safe = safeOAuthReturnTo(raw);
+    return safe.startsWith("/new?") ? safe : undefined;
+  };
+  const [pendingInstallResource] = createResource(
+    installReturnTarget,
+    async (safePath): Promise<InstallReturnContext | undefined> => {
+      try {
+        const { installReturnContext } = await import(
+          "../../lib/install-return-context.ts"
+        );
+        return installReturnContext(safePath);
+      } catch {
+        return undefined;
+      }
+    },
+  );
+  // Read `.state` and `.error` before `.latest` so an async install-context
+  // chunk never suspends `/sign-in` (without pulling `shell-tools`'s helper).
+  const pendingInstall = (): InstallReturnContext | undefined => {
+    if (!installReturnTarget()) return undefined;
+    return pendingInstallResource.state === "ready" &&
+      !pendingInstallResource.error
+      ? untrack(() => pendingInstallResource.latest)
+      : undefined;
+  };
   const pendingInstallDetails = () => {
     const ctx = pendingInstall();
     if (!ctx) return "";

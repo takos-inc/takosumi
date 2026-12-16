@@ -19,7 +19,20 @@ import {
   registerControlSessionReset,
   registerNotificationSubjectConsumer,
 } from "./control-session-bridge.ts";
+import {
+  clearLiveAttention,
+  liveAttentionBadgeCount,
+  setLiveAttentionSummary,
+  syncLiveNeedsAttentionAppsCount,
+  type LiveAttentionSummary,
+} from "./live-attention.ts";
 import { clearDashboardBootstrapCache, fetchDashboardBootstrap } from "./dashboard-bootstrap.ts";
+
+export {
+  liveAttentionBadgeCount,
+  syncLiveNeedsAttentionAppsCount,
+  type LiveAttentionSummary,
+};
 
 /** Max events fetched per Workspace and rendered in the merged feed. */
 export const NOTIF_PER_WORKSPACE_LIMIT = 50;
@@ -271,39 +284,12 @@ const workspaceFeedInflight = new Map<string, InflightFeedRequest>();
 let requestedWorkspaceId = "";
 let notificationEpoch = 0;
 
-export interface LiveAttentionSummary {
-  readonly needsAttentionApps: number;
-  readonly pendingApprovals: number;
-}
-
-const [liveAttention, setLiveAttention] = createSignal<LiveAttentionSummary | undefined>(undefined);
-
-/** Live menu count from actual needs_attention apps + pending approvals. */
-export function liveAttentionBadgeCount(): number | undefined {
-  const current = liveAttention();
-  return current ? current.needsAttentionApps + current.pendingApprovals : undefined;
-}
-
-/** Update the live needs_attention app count immediately when Home loads apps. */
-export function syncLiveNeedsAttentionAppsCount(needsAttentionApps: number): void {
-  const count = Math.max(0, needsAttentionApps);
-  const previous = untrack(liveAttention);
-  // When the server did not provide `liveAttention` (older hosts or minimal mocks)
-  // and Home reports 0 apps needing attention, keep `liveAttention` undefined so
-  // The menu preserves its legacy `attentionCount` fallback.
-  if (previous === undefined && count === 0) return;
-  setLiveAttention({
-    needsAttentionApps: count,
-    pendingApprovals: previous?.pendingApprovals ?? 0,
-  });
-}
-
 /** Discard the previous session's snapshots and fence its pending reads. */
 export function clearNotificationFeeds(): void {
   notificationEpoch++;
   clearDashboardBootstrapCache();
   setSharedFeed(undefined);
-  setLiveAttention(undefined);
+  clearLiveAttention();
   currentNotificationSubject = undefined;
   serverAcknowledgedAt = 0;
   sharedFeedFetchedAt = 0;
@@ -545,7 +531,7 @@ export async function refreshNotificationFeed(
         syncServerNotificationAcknowledgedAt(bootstrap.notificationsAcknowledgedAt);
       }
       if (bootstrap.liveAttention) {
-        setLiveAttention(bootstrap.liveAttention);
+        setLiveAttentionSummary(bootstrap.liveAttention);
       }
     }
     return entries;

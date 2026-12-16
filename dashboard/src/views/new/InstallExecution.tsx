@@ -1047,6 +1047,7 @@ export default function InstallExecution(props: Props) {
 
   const [discarding, setDiscarding] = createSignal(false);
   const discard = async () => {
+    if (discarding() || applying()) return;
     setDiscarding(true);
     try {
       await props.onDiscard?.();
@@ -1061,7 +1062,7 @@ export default function InstallExecution(props: Props) {
         type="button"
         variant="ghost"
         busy={discarding()}
-        disabled={applying() || discarding()}
+        disabled={applying()}
         onClick={() => void discard()}
       >
         {props.purpose && props.purpose !== "install" ? t("app.review.cancel") : t("installStore.discard")}
@@ -1184,8 +1185,104 @@ export default function InstallExecution(props: Props) {
     return Boolean(runCostDisplayHasContent(state) || costLine(state));
   };
 
+  let reviewTitleRef: HTMLHeadingElement | undefined;
+  let costRetryBtnRef: HTMLButtonElement | undefined;
+  const [retryingPlanCostFor, setRetryingPlanCostFor] = createSignal<string>();
+  const displayCostState = (): RunCostDisplayState | undefined => {
+    const state = costState();
+    if (state) return state;
+    const planId = reviewedPlanRunId();
+    return planId && retryingPlanCostFor() === planId ? { kind: "unavailable" } : undefined;
+  };
+  const reloadPlanCost = async (button?: HTMLButtonElement) => {
+    const planId = reviewedPlanRunId();
+    if (!planId || planCost.loading || retryingPlanCostFor() === planId) return;
+    const hadFocus = Boolean(button && document.activeElement === button);
+    setRetryingPlanCostFor(planId);
+    try {
+      await refetchPlanCost();
+    } catch {
+      // Rendered as unavailable cost state.
+    } finally {
+      if (!disposed && retryingPlanCostFor() === planId) setRetryingPlanCostFor(undefined);
+    }
+    if (!hadFocus || disposed) return;
+    queueMicrotask(() => {
+      if (disposed) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const target = costRetryBtnRef?.isConnected ? costRetryBtnRef : reviewTitleRef;
+      target?.focus({ preventScroll: true });
+    });
+  };
+  const showVisibleReviewHead = () => {
+    const current = runLatest();
+    return Boolean(current && !(isInstall() && (planReady() || isApplyRun(current.type))));
+  };
+  const reviewHeadingText = () => {
+    const current = runLatest();
+    if (current) return executionTitle(current);
+    return run.error ? t("run.loadFailedTitle") : t(copy().loading);
+  };
+  const reviewFocusState = createMemo(() => {
+    if (run.error && !runLatest()) return "load-error";
+    const current = runLatest();
+    if (!current || autoApplyingTransition()) return "loading";
+    if (failed()) return `failed:${current.id}`;
+    if (current.type === "apply" && (readinessFailure() || readinessPaused() || readinessState() === "activation_failed")) {
+      return `readiness:${current.id}:${readinessPaused() ? "paused" : readinessFailure() ? "error" : "activation_failed"}`;
+    }
+    if (isReviewRun(current.type) && current.status === "succeeded" && !planReady()) {
+      return `blocked:${current.id}`;
+    }
+    if (current.status === "waiting_approval") return `approval:${current.id}`;
+    if (planReady()) return `review:${current.id}`;
+    return "running";
+  });
+  createEffect(on(reviewFocusState, (next, prev) => {
+    if (next === prev || next === "loading" || next === "running") return;
+    queueMicrotask(() => {
+      if (disposed || !reviewTitleRef?.isConnected) return;
+      const active = document.activeElement;
+      if (!active || active === document.body || active === document.documentElement) {
+        reviewTitleRef.focus({ preventScroll: true });
+      }
+    });
+  }));
+
   return (
     <section class="iv-execution" aria-labelledby="iv-review-title">
+      <div classList={{ "iv-review-head": true, "iv-visually-hidden": !showVisibleReviewHead() }}>
+        <div>
+          <h2 ref={reviewTitleRef} id="iv-review-title" tabindex="-1">
+            {reviewHeadingText()}
+          </h2>
+          <Show when={showVisibleReviewHead() ? runLatest() : undefined}>
+            {(current) => (
+              <p>
+                {isApplyRun(current().type)
+                  ? t(copy().applyingHint)
+                  : t(copy().hint)}
+              </p>
+            )}
+          </Show>
+        </div>
+        <Show when={showVisibleReviewHead() ? runLatest() : undefined}>
+          {(current) => (
+            <Badge
+              tone={installRunStatusTone(
+                current().type,
+                current().status,
+                readinessState(),
+              )}
+            >
+              {isReviewRun(current().type) && current().status === "succeeded"
+                ? t("installStore.reviewReady")
+                : runStatusLabel(current().status)}
+            </Badge>
+          )}
+        </Show>
+      </div>
       <Show when={autoApplyingTransition()}>
         {placeStatus(
           <InstallProgressCard
@@ -1246,34 +1343,6 @@ export default function InstallExecution(props: Props) {
       <Show when={runLatest()}>
         {(current) => (
           <>
-            <div classList={{ "iv-review-head": true, "iv-visually-hidden": isInstall() && (planReady() || isApplyRun(current().type)) }}>
-              <div>
-                <h2 id="iv-review-title">
-                  {executionTitle(current())}
-                </h2>
-                <Show when={!isInstall() || (!planReady() && !isApplyRun(current().type))}>
-                  <p>
-                    {isApplyRun(current().type)
-                      ? t(copy().applyingHint)
-                      : t(copy().hint)}
-                  </p>
-                </Show>
-              </div>
-              <Show when={!isInstall() || (!planReady() && !isApplyRun(current().type))}>
-                <Badge
-                  tone={installRunStatusTone(
-                    current().type,
-                    current().status,
-                    readinessState(),
-                  )}
-                >
-                  {isReviewRun(current().type) && current().status === "succeeded"
-                    ? t("installStore.reviewReady")
-                    : runStatusLabel(current().status)}
-                </Badge>
-              </Show>
-            </div>
-
             <Show when={props.showPolicyReasons && isReviewRun(current().type) ? current().policyReasons : undefined}>
               {(reasons) => <PolicyReasonList reasons={reasons()} />}
             </Show>
@@ -1323,17 +1392,19 @@ export default function InstallExecution(props: Props) {
                 <Show when={showInstallCostBlock()}>
                   <section classList={{ "iv-cost-fact": isInstall(), "iv-sheet-block": !isInstall() }} data-testid="install-plan-cost" aria-labelledby="iv-cost-title">
                     <h3 classList={{ "iv-visually-hidden": isInstall() }} id="iv-cost-title">{t("installStore.costTitle")}</h3>
-                    <Show when={costState()} fallback={isInstall() ? <p class="iv-muted">{t("installStore.costChecking")}</p> : <Spinner size={16} />}>
+                    <Show when={displayCostState()} fallback={isInstall() ? <p class="iv-muted">{t("installStore.costChecking")}</p> : <Spinner size={16} />}>
                       {(state) => (
                         <>
                           <CostSummary state={state()} />
                           <Show when={costLine(state())}>{(line) => <p class="iv-muted">{line()}</p>}</Show>
                           <Show when={state().kind === "unavailable"}>
                             <Button
+                              ref={costRetryBtnRef}
                               variant="secondary"
                               size="sm"
                               type="button"
-                              onClick={() => void refetchPlanCost()}
+                              busy={planCost.loading || retryingPlanCostFor() === reviewedPlanRunId()}
+                              onClick={(event) => void reloadPlanCost(event.currentTarget)}
                             >
                               {t("run.cost.retry")}
                             </Button>
@@ -1519,7 +1590,6 @@ export default function InstallExecution(props: Props) {
                       type="button"
                       variant="primary"
                       busy={restarting()}
-                      disabled={restarting()}
                       onClick={() => void (canRestart() ? restartWithLatestSource() : retryFailedInstall())}
                     >
                       {canRestart() ? (props.restartLabel ?? t("installStore.restartWithLatestSource")) : t("installStore.retryInstall")}
@@ -1530,7 +1600,6 @@ export default function InstallExecution(props: Props) {
                       type="button"
                       variant="primary"
                       busy={restarting()}
-                      disabled={restarting()}
                       onClick={() => void restartWithLatestSource()}
                     >
                       {props.restartLabel ?? t("app.review.retry")}
@@ -1610,7 +1679,7 @@ export default function InstallExecution(props: Props) {
                       history show what happened. */}
                   <Show when={applyUnconfirmed() || stalePlan()}>{closeButton()}</Show>
                   <Show when={applyUnconfirmed() && recoverableApply()}>
-                    <Button type="button" variant="secondary" busy={checkingApply()} disabled={applying() || checkingApply()} onClick={() => void recheckApply()}>
+                    <Button type="button" variant="secondary" busy={checkingApply()} disabled={applying()} onClick={() => void recheckApply()}>
                       {t("common.retry")}
                     </Button>
                   </Show>

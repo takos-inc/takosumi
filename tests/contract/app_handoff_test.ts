@@ -282,9 +282,10 @@ describe("Takosumi App Handoff contract", () => {
     ).toBe("/new");
   });
 
-  test("safe-link module stays dependency-free and shares identical isSafeLinkHref with app-handoff and contract root", async () => {
+  test("safe-link module stays dependency-free and shares identical isSafeLinkHref and hasCredentialQueryParams with contract root", async () => {
     const safeLink = await import("../../contract/safe-link.ts");
     const root = await import("../../contract/index.ts");
+    const interfaceDisplay = await import("../../contract/interface-display.ts");
     const source = await Bun.file(
       new URL("../../contract/safe-link.ts", import.meta.url),
     ).text();
@@ -292,5 +293,22 @@ describe("Takosumi App Handoff contract", () => {
     expect(source).not.toMatch(/^\s*import\s/mu);
     expect(safeLink.isSafeLinkHref).toBe(isSafeLinkHref);
     expect(root.isSafeLinkHref).toBe(safeLink.isSafeLinkHref);
+    expect(root.hasCredentialQueryParams).toBe(safeLink.hasCredentialQueryParams);
+    expect(interfaceDisplay.hasCredentialQueryParams).toBe(
+      safeLink.hasCredentialQueryParams,
+    );
+    for (const query of [
+      "token=abc",
+      "client_secret=123",
+      "proxy-authorization=x",
+      "x_api_key=k",
+      "token=   ",
+      "view=home&sort=name",
+    ]) {
+      const params = new URLSearchParams(query);
+      expect(safeLink.hasCredentialQueryParams(params)).toBe(
+        interfaceDisplay.hasCredentialQueryParams(params),
+      );
+    }
   });
 });

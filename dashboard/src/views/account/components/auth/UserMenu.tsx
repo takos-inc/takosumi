@@ -32,14 +32,30 @@ import { dashboardDocsHref } from "../../../../lib/runtime-capabilities.ts";
 import { appOwnershipAvailable } from "../../../../lib/control-api.ts";
 import { readyOrUndefined } from "../../../../lib/resource-read.ts";
 import { currentWorkspaceId } from "../../../../lib/workspace-state.ts";
-import {
-  attentionCount,
-  liveAttentionBadgeCount,
-  notificationFeed,
-  refreshNotificationFeed,
-  refreshWorkspaceNotificationFeed,
-  workspaceNotificationFeed,
-} from "../../../../lib/notifications.ts";
+import { liveAttentionBadgeCount } from "../../../../lib/live-attention.ts";
+
+type NotificationsModule = typeof import("../../../../lib/notifications.ts");
+let cachedNotificationsModule: NotificationsModule | undefined;
+let inflightNotificationsModule: Promise<NotificationsModule> | undefined;
+
+function loadNotificationsModule(): Promise<NotificationsModule> {
+  if (cachedNotificationsModule) {
+    return Promise.resolve(cachedNotificationsModule);
+  }
+  if (!inflightNotificationsModule) {
+    inflightNotificationsModule = import("../../../../lib/notifications.ts").then(
+      (mod) => {
+        cachedNotificationsModule = mod;
+        return mod;
+      },
+      (error) => {
+        inflightNotificationsModule = undefined;
+        throw error;
+      },
+    );
+  }
+  return inflightNotificationsModule;
+}
 
 // The Takos embedded shell keeps its external docs site; the standalone
 // dashboard links same-origin `/docs/` (the platform worker serves docs on the
@@ -62,17 +78,31 @@ export default function UserMenu() {
   let containerRef: HTMLDivElement | undefined;
   let triggerRef: HTMLButtonElement | undefined;
 
-  // Ownership detection and feed refresh begin only after the person opens
-  // the menu. Ordinary page navigation does not pay for a notification read.
+  // Ownership detection and notification module/feed loading begin only after
+  // the person opens the menu. Ordinary page navigation does not pay for
+  // notification code or API reads.
   const [personalApps] = createResource(
     () => (open() ? true : null),
     () => appOwnershipAvailable(),
+  );
+  const [notificationsMod, setNotificationsMod] = createSignal(
+    cachedNotificationsModule,
   );
   const personalAppsReady = () => readyOrUndefined(personalApps);
   const appNotifications = () => !personalApps.error && personalAppsReady() === true;
   const legacyNotifications = () => !personalApps.error && personalAppsReady() === false;
   createEffect(() => {
+    if (!open() || notificationsMod()) return;
+    void loadNotificationsModule()
+      .then((mod) => setNotificationsMod(() => mod))
+      .catch(() => {});
+  });
+  createEffect(() => {
     if (!open()) return;
+    const notifications = notificationsMod();
+    if (!notifications) return;
+    const { refreshNotificationFeed, refreshWorkspaceNotificationFeed } =
+      notifications;
     if (appNotifications()) {
       void refreshNotificationFeed().catch(() => {});
       return;
@@ -85,12 +115,18 @@ export default function UserMenu() {
   const badge = createMemo(() => {
     if (appNotifications()) {
       const live = liveAttentionBadgeCount();
-      return live !== undefined ? live : attentionCount(notificationFeed());
+      if (live !== undefined) return live;
+      const notifications = notificationsMod();
+      if (!notifications) return 0;
+      const { attentionCount, notificationFeed } = notifications;
+      return attentionCount(notificationFeed());
     }
     const workspaceId = legacyNotifications() ? currentWorkspaceId() : "";
-    return workspaceId
-      ? attentionCount(workspaceNotificationFeed(workspaceId), workspaceId)
-      : 0;
+    if (!workspaceId) return 0;
+    const notifications = notificationsMod();
+    if (!notifications) return 0;
+    const { attentionCount, workspaceNotificationFeed } = notifications;
+    return attentionCount(workspaceNotificationFeed(workspaceId), workspaceId);
   });
 
   onMount(() => {

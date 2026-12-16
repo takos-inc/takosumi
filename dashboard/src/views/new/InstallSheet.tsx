@@ -132,7 +132,7 @@ function StopButton(props: { readonly attempt: InstallAttempt }) {
       type="button"
       variant="ghost"
       busy={props.attempt.mutating() === "discard"}
-      disabled={!props.attempt.view().canDiscard}
+      disabled={!props.attempt.view().canDiscard && props.attempt.mutating() !== "discard"}
       onClick={() => void props.attempt.discard()}
     >
       {t("installStore.discard")}
@@ -308,13 +308,15 @@ function ModuleChoice(props: { readonly attempt: InstallAttempt; readonly action
   return (
     <section class="iv-sheet-block" data-testid="install-module-chooser" aria-labelledby="iv-module-title">
       <h3 id="iv-module-title">{t("installStore.moduleTitle")}</h3>
-      <fieldset class="iv-module-options" aria-describedby="iv-module-hint" disabled={busy()}>
+      <fieldset class="iv-module-options" aria-describedby="iv-module-hint" aria-busy={busy() ? "true" : undefined}>
         <legend class="iv-visually-hidden">{t("installStore.moduleTitle")}</legend>
         <p id="iv-module-hint" class="iv-muted">{t("installStore.moduleHint")}</p>
         <For each={props.action.modules}>
           {(module) => (
             <button type="button" class="iv-module-option" data-module-path={module.path}
-              aria-pressed={draft() === module.path} disabled={busy()}
+              aria-pressed={draft() === module.path}
+              aria-busy={busy() && draft() === module.path ? "true" : undefined}
+              aria-disabled={busy() ? "true" : undefined}
               onClick={() => void choose(module.path)}>
               <span class="iv-module-mark" aria-hidden="true" />
               <span>
@@ -613,7 +615,7 @@ function PlanReview(props: {
             <Show when={resolved()?.verified} fallback={
               placeStatus(<div class="iv-error" role="alert" data-testid="install-review-unverified">
                 <p>{t("installStore.recoveryUnverifiedHint")}</p>
-                <Button type="button" variant="secondary" onClick={() => void refetch()}>{t("common.retry")}</Button>
+                <Button type="button" variant="secondary" busy={entry.loading} onClick={() => void refetch()}>{t("common.retry")}</Button>
                 <Show when={resolved()?.initialRunId}>{(id) =>
                   <Button href={`/runs/${encodeURIComponent(id())}`} variant="ghost">{t("installStore.runDetails")}</Button>
                 }</Show>
@@ -678,8 +680,10 @@ export function InstallScreen(props: {
     setResolvedInPlace((current) => current.has(key) ? current : new Set(current).add(key));
   };
 
+  const formIdForKey = (key: string) =>
+    `install-connect-${key.replace(/[^A-Za-z0-9_-]/gu, "-")}`;
   const formId = (requirement: GitInstallPlanConnectionRequirement) =>
-    `install-connect-${connectionKey(requirement).replace(/[^A-Za-z0-9_-]/gu, "-")}`;
+    formIdForKey(connectionKey(requirement));
 
   const setRowError = (requirement: GitInstallPlanConnectionRequirement, message?: string) =>
     setRowErrors((current) => {
@@ -692,11 +696,65 @@ export function InstallScreen(props: {
   /** Closing a row's form returns focus that fell to the page to its toggle. */
   const focusToggleIfLost = (requirement: GitInstallPlanConnectionRequirement) =>
     queueMicrotask(() => {
-      if (document.activeElement && document.activeElement !== document.body) return;
+      if (disposed) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
       document
         .querySelector<HTMLElement>(`[aria-controls="${formId(requirement)}"]`)
         ?.focus({ preventScroll: true });
     });
+
+  // Opening a row's inline connection form moves focus to its first interactive
+  // control once mounted, without stealing focus if the person moved elsewhere.
+  createEffect(on(connecting, (key) => {
+    if (!key) return;
+    const id = formIdForKey(key);
+    let observer: MutationObserver | undefined;
+    let frame: number | undefined;
+    let cancelled = false;
+    const tryFocus = (): boolean => {
+      if (cancelled || disposed || connecting() !== key) return true;
+      const panel = document.getElementById(id);
+      if (!panel?.isConnected) return false;
+      const toggle = document.querySelector<HTMLElement>(`[aria-controls="${id}"]`);
+      const active = document.activeElement;
+      if (
+        active &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        active !== toggle
+      ) {
+        return true;
+      }
+      const target = panel.querySelector<HTMLElement>(
+        "input:not([disabled]):not([type='hidden']), select:not([disabled]), textarea:not([disabled]), button:not([disabled])",
+      );
+      if (!target) return false;
+      target.focus({ preventScroll: true });
+      return true;
+    };
+    queueMicrotask(() => {
+      if (cancelled || disposed || connecting() !== key) return;
+      if (tryFocus()) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        if (cancelled || disposed || connecting() !== key) return;
+        if (tryFocus()) return;
+        const panel = document.getElementById(id);
+        if (panel && typeof MutationObserver !== "undefined") {
+          observer = new MutationObserver(() => {
+            if (tryFocus()) observer?.disconnect();
+          });
+          observer.observe(panel, { childList: true, subtree: true });
+        }
+      });
+    });
+    onCleanup(() => {
+      cancelled = true;
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      observer?.disconnect();
+    });
+  }));
 
   const toggleConnect = (requirement: GitInstallPlanConnectionRequirement) => {
     const key = connectionKey(requirement);
@@ -750,8 +808,12 @@ export function InstallScreen(props: {
       if (isCurrent()) setRowError(requirement, friendlyError(cause, t).message);
       return;
     }
-    if ((await adopt(requirement, connectionId, isCurrent)) === "not_offered" && isCurrent()) {
+    const adopted = await adopt(requirement, connectionId, isCurrent);
+    if (!isCurrent()) return;
+    if (adopted === "not_offered") {
       setRowError(requirement, t("installStore.connectionNotAllowed"));
+    } else if (adopted === "unavailable") {
+      setRowError(requirement, attempt().error() ?? t("common.fetchFailedGeneric"));
     }
   };
 
@@ -907,10 +969,21 @@ export function InstallScreen(props: {
           </div>
         </Show>
         <Show when={rowErrors()[connectionKey(requirement())]}>
-          {(message) => <p class="iv-muted" role="alert">{message()}</p>}
+          {(message) => <p class="iv-error" role="alert">{message()}</p>}
         </Show>
         <Show when={open()}>
-          <div class="iv-inline-connect" id={formId(requirement())}>
+          <div
+            class="iv-inline-connect"
+            id={formId(requirement())}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !event.defaultPrevented && !isImeComposing(event)) {
+                event.preventDefault();
+                event.stopPropagation();
+                setConnecting(undefined);
+                focusToggleIfLost(requirement());
+              }
+            }}
+          >
             {/* The form reads the setup catalog; suspend here, not the page. */}
             <DeferredSettings open>
               <div>
@@ -922,8 +995,12 @@ export function InstallScreen(props: {
                     // A saved OAuth connection is already verified; a typed one
                     // is tested first (verifyConnection) and adopted there.
                     if (connection.status === "verified") {
-                      if ((await adopt(requirement(), connection.id)) === "not_offered") {
-                        setRowError(requirement(), t("installStore.connectionNotAllowed"));
+                      const req = requirement();
+                      const adopted = await adopt(req, connection.id);
+                      if (adopted === "not_offered") {
+                        setRowError(req, t("installStore.connectionNotAllowed"));
+                      } else if (adopted === "unavailable") {
+                        setRowError(req, attempt().error() ?? t("common.fetchFailedGeneric"));
                       }
                     }
                   }}

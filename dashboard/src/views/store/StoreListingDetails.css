@@ -164,8 +164,12 @@
 
 .tcs-product-media-dialog-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--tg-s-2);
+  flex: 0 0 auto;
+  max-width: 100%;
+  margin-inline-start: auto;
 }
 
 .tcs-product-media-counter {
@@ -182,21 +186,27 @@
 
 .tcs-product-media-dialog header {
   display: flex;
-  gap: var(--tg-s-4);
+  flex-wrap: wrap;
+  gap: var(--tg-s-2) var(--tg-s-4);
   align-items: center;
   justify-content: space-between;
   margin-bottom: var(--tg-s-2);
 }
 
 .tcs-product-media-dialog h2 {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
   font-size: var(--tg-fs-base);
+  overflow-wrap: anywhere;
 }
 
 .tcs-product-media-dialog button {
   display: grid;
-  width: 2.75rem;
-  min-height: 2.75rem;
+  min-width: 44px;
+  min-height: 44px;
+  width: clamp(44px, 2.75rem, 56px);
+  height: clamp(44px, 2.75rem, 56px);
   place-items: center;
   border: 1px solid var(--tg-line);
   background: var(--tg-bg-subtle);
@@ -255,6 +265,8 @@
   white-space: nowrap;
 }
 
-.tcs-product-aux:disabled {
+.tcs-product-aux:disabled,
+.tcs-product-aux[aria-disabled="true"] {
   opacity: 0.6;
+  cursor: wait;
 }

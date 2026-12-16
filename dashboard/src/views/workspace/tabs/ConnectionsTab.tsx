@@ -20,8 +20,9 @@
  * may also include a safe `return=/new?...` target so users can create a
  * connection, then jump back to the install.
  */
-import "../../../styles/wave-c.css";
+import "../../../styles/connections-views.css";
 import {
+  batch,
   createEffect,
   createMemo,
   createResource,
@@ -622,15 +623,17 @@ export default function ConnectionsTab(props: {
     const workspaceId = connectionListWorkspaceId();
     const requestId = Symbol(connection.id);
     providerUsageRequestById.set(connection.id, requestId);
-    setProviderUsageById((prev) =>
-      retryButton && prev[connection.id]?.status === "unavailable"
-        ? prev
-        : { ...prev, [connection.id]: undefined },
-    );
-    setProviderUsageReadStateById((prev) => ({
-      ...prev,
-      [connection.id]: { revision, status: "loading", retrying: Boolean(retryButton) },
-    }));
+    batch(() => {
+      setProviderUsageById((prev) =>
+        retryButton && prev[connection.id]?.status === "unavailable"
+          ? prev
+          : { ...prev, [connection.id]: undefined },
+      );
+      setProviderUsageReadStateById((prev) => ({
+        ...prev,
+        [connection.id]: { revision, status: "loading", retrying: Boolean(retryButton) },
+      }));
+    });
     const sessionIsCurrent = currentSessionCheck();
     const isCurrent = () => !disposed &&
       sessionIsCurrent() &&
@@ -654,14 +657,16 @@ export default function ConnectionsTab(props: {
         ) {
           retryButton.closest("details")?.querySelector("summary")?.focus({ preventScroll: true });
         }
-        setProviderUsageById((prev) => ({ ...prev, [connection.id]: summary }));
-        setProviderUsageReadStateById((prev) => ({
-          ...prev,
-          [connection.id]:
-            summary.status === "unavailable"
-              ? { revision, status: "unavailable" }
-              : undefined,
-        }));
+        batch(() => {
+          setProviderUsageById((prev) => ({ ...prev, [connection.id]: summary }));
+          setProviderUsageReadStateById((prev) => ({
+            ...prev,
+            [connection.id]:
+              summary.status === "unavailable"
+                ? { revision, status: "unavailable" }
+                : undefined,
+          }));
+        });
       })
       .catch(() => {
         if (!isCurrent()) return;
@@ -686,15 +691,17 @@ export default function ConnectionsTab(props: {
       }
     }
     if (removedIds.length > 0) {
-      setProviderUsageById((prev) => {
-        const next = { ...prev };
-        for (const id of removedIds) delete next[id];
-        return next;
-      });
-      setProviderUsageReadStateById((prev) => {
-        const next = { ...prev };
-        for (const id of removedIds) delete next[id];
-        return next;
+      batch(() => {
+        setProviderUsageById((prev) => {
+          const next = { ...prev };
+          for (const id of removedIds) delete next[id];
+          return next;
+        });
+        setProviderUsageReadStateById((prev) => {
+          const next = { ...prev };
+          for (const id of removedIds) delete next[id];
+          return next;
+        });
       });
     }
   });

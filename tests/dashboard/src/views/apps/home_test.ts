@@ -105,4 +105,64 @@ describe("Home", () => {
     expect(menuButtonBlock).toContain("aria-expanded={contextMenuOpen()}");
     expect(menuButtonBlock).toContain("aria-controls={contextMenuOpen() ? contextMenuId : undefined}");
   });
+
+  test("Wave 11A: Manage mode closes tile menus, supports Escape exit, keeps search clear visible on error, adds Retry busy guards, and bridges per-tile screen updates", () => {
+    const homeGrid = readFileSync(resolve(root, "views/apps/HomeAppGrid.tsx"), "utf8");
+
+    // Turning on Manage mode immediately closes any open tile context menu.
+    expect(appList).toContain("if (manageMode()) setContextMenuOpen(false);");
+
+    // Escape exits Manage mode when no input, dialog/alertdialog, user menu, or tile context menu owns Escape,
+    // returning focus to the Manage toggle (or h1 fallback).
+    const escapeBlock = appList.slice(
+      appList.indexOf("if (!managing()) return;"),
+      appList.indexOf("const loadingFirstPage ="),
+    );
+    expect(escapeBlock).toContain('event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)');
+    expect(escapeBlock).toContain("target instanceof HTMLInputElement");
+    expect(escapeBlock).toContain("target instanceof HTMLTextAreaElement");
+    expect(escapeBlock).toContain("target instanceof HTMLSelectElement");
+    expect(escapeBlock).toContain("target.isContentEditable");
+    expect(escapeBlock).toContain('target.closest(".user-menu, .user-menu-pop")');
+    expect(escapeBlock).toContain('active.closest(".user-menu, .user-menu-pop")');
+    expect(escapeBlock).toContain("if (!inHomeScope(target) || !inHomeScope(active)) return;");
+    expect(escapeBlock).toContain('document.querySelector(\'[role="dialog"], [role="alertdialog"], dialog[open], .av-tile-context-menu, .user-menu-pop\')');
+    expect(escapeBlock).toContain("setSearchParams({ manage: undefined }, { replace: true, scroll: false })");
+    expect(escapeBlock).toContain("manageToggle.focus({ preventScroll: true })");
+
+    // Search clear button stays visible whenever query() is non-empty, even during home.error.
+    expect(appList).toContain("<Show when={query()}>");
+    expect(appList).not.toContain("<Show when={query() && !home.error}>");
+
+    // Home Retry buttons keep busy state and re-entry guards without unmounting mid-flight.
+    expect(appList).toContain("<Match when={home.error || retryingHome()}>");
+    expect(appList).toContain("busy={retryingHome() || home.loading}");
+    expect(appList).toContain("if (retryingHome() || home.loading) return;");
+    expect(appList).toContain("busy={retryingScreens() || retryingScreenIds().size > 0 || home.loading}");
+    expect(appList).toContain("if (retryingScreens() || retryingScreenIds().size > 0 || home.loading) return;");
+    expect(appList).toContain("<Show when={moreFailed() || retryingMore()}>");
+    expect(appList).toContain("busy={retryingMore() || loadingMore()}");
+    expect(appList).toContain("if (retryingMore() || loadingMore() || home.loading) return;");
+
+    // Per-tile keyed store bridge avoids re-spreading every tile on each arriving readScreen
+    // and untracks retryingScreenIds inside the screens() sync effect.
+    expect(appList).toContain('import { createStore, reconcile } from "solid-js/store";');
+    expect(appList).toContain("const [screenDetails, setScreenDetails] = createStore<Record<string, ScreenDetail | undefined>>({});");
+    expect(appList).toContain("const retrying = untrack(() => retryingScreenIds());");
+    expect(appList).toContain("const detail = screenDetails[base.id];");
+
+    // HomeAppGrid caches computed style metrics outside the scroll hot path and listens passively.
+    expect(homeGrid).toContain("let cachedMetrics: GridMetrics | undefined;");
+    expect(homeGrid).toContain("let metricsDirty = true;");
+    expect(homeGrid).toContain("function computeMetrics(): GridMetrics | undefined");
+    const measureBlock = homeGrid.slice(
+      homeGrid.indexOf("function measure("),
+      homeGrid.indexOf("function schedule()"),
+    );
+    expect(measureBlock).not.toContain("getComputedStyle");
+    expect(measureBlock).toContain("grid.getBoundingClientRect().top");
+    expect(homeGrid).toContain("const scrollOptions: AddEventListenerOptions = { passive: true, capture: true };");
+    expect(homeGrid).toContain('document.addEventListener("scroll", schedule, scrollOptions);');
+    expect(homeGrid).toContain('document.removeEventListener("scroll", schedule, scrollOptions);');
+  });
 });

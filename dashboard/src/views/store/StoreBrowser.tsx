@@ -5,6 +5,7 @@
  * installing; each host injects the single add flow it wants to open.
  */
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -20,6 +21,7 @@ import {
   Suspense,
   Switch,
   type Component,
+  type JSX,
 } from "solid-js";
 import {
   filterTcsItems,
@@ -44,6 +46,7 @@ import {
 import { getTcsServers } from "../../lib/tcs-servers.ts";
 import { ChevronRight, Search, SlidersHorizontal, X } from "lucide-solid";
 import { listViewport, onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
+import { openModalDialog } from "../../lib/modal-dialog.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import AppFace from "../../components/AppFace.tsx";
@@ -270,6 +273,58 @@ function listingIcon(listing: TcsListing, locale: TcsLocale) {
       name={pick(listing.name, locale)}
       iconUrl={listing.iconUrl}
     />
+  );
+}
+
+const listingCoordinateKeys = new WeakMap<TcsListing["source"], string | null>();
+function listingCoordinateKey(listing: TcsListing): string | undefined {
+  const source = listing.source;
+  const cached = listingCoordinateKeys.get(source);
+  if (cached !== undefined) return cached ?? undefined;
+  const computed = installedSourceCoordinateKey(source.url, source.path ?? ".");
+  listingCoordinateKeys.set(source, computed ?? null);
+  return computed;
+}
+
+function FallbackDrawerShell(props: {
+  readonly title: string;
+  readonly closeLabel: string;
+  readonly busy?: boolean;
+  readonly onClose: () => void;
+  readonly children: JSX.Element;
+}) {
+  let overlayRef: HTMLDivElement | undefined;
+  let surfaceRef: HTMLElement | undefined;
+  onMount(() =>
+    onCleanup(
+      openModalDialog({
+        overlay: () => overlayRef,
+        surface: () => surfaceRef,
+        onDismiss: props.onClose,
+      }),
+    ),
+  );
+  return (
+    <div class="tcs-overlay" ref={overlayRef} onClick={props.onClose}>
+      <aside
+        class="tcs-detail"
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.title}
+        aria-busy={props.busy ? "true" : undefined}
+        tabindex="-1"
+        ref={surfaceRef}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header>
+          <h2>{props.title}</h2>
+          <button type="button" class="tcs-btn tcs-sm" onClick={props.onClose}>
+            {props.closeLabel}
+          </button>
+        </header>
+        {props.children}
+      </aside>
+    </div>
   );
 }
 
@@ -519,6 +574,44 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   let moreButton: HTMLButtonElement | undefined;
   const pageFailureId = createUniqueId();
   let optionsTriggerEl: HTMLButtonElement | undefined;
+  let optionsPanelEl: HTMLDivElement | undefined;
+  const [focusServerInputPending, setFocusServerInputPending] = createSignal(false);
+  createEffect(() => {
+    if (!optionsOpen()) {
+      setFocusServerInputPending(false);
+      return;
+    }
+    if (!focusServerInputPending() || !optionsPanelEl) return;
+    const panel = optionsPanelEl;
+    const tryFocus = (): boolean => {
+      const input = panel.querySelector<HTMLInputElement>('input[name="storeServerUrl"]');
+      if (!input || !input.isConnected || panel.hidden) return false;
+      input.focus();
+      setFocusServerInputPending(false);
+      return true;
+    };
+    let observer: MutationObserver | undefined;
+    let stopInteraction: (() => void) | undefined;
+    const frame = requestAnimationFrame(() => {
+      if (disposed || !focusServerInputPending() || !optionsOpen()) return;
+      if (tryFocus()) return;
+      stopInteraction = onListInteraction(() => setFocusServerInputPending(false));
+      if (typeof MutationObserver !== "undefined") {
+        observer = new MutationObserver(() => {
+          if (tryFocus()) {
+            observer?.disconnect();
+            stopInteraction?.();
+          }
+        });
+        observer.observe(panel, { childList: true, subtree: true });
+      }
+    });
+    onCleanup(() => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      stopInteraction?.();
+    });
+  });
   const clearSearch = () => {
     searchComposing = false;
     setSearchInput("");
@@ -659,6 +752,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   };
   const configureListing = (listing: TcsListing) => {
     if (props.onSelectListing) rememberListing(listing);
+    else setSelected(null);
     sendListingEvent(listing, "install_start");
     props.onConfigure(listing);
   };
@@ -736,12 +830,15 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const publisherLabel = (listing: TcsListing): string => {
     const publisher = listing.publisher;
     if (!publisher) return "";
-    return publisher.displayName?.trim() || `@${publisher.handle}`;
+    const displayName = publisher.displayName?.trim();
+    if (displayName) return displayName;
+    const handle = publisher.handle?.trim();
+    return handle ? (handle.startsWith("@") ? handle : `@${handle}`) : "";
   };
 
   const installedBySource = createMemo(() => indexInstalledAppsBySource(props.installedApps ?? []));
   const installedFor = (listing: TcsListing) => {
-    const key = installedSourceCoordinateKey(listing.source.url, listing.source.path ?? ".");
+    const key = listingCoordinateKey(listing);
     return key ? (installedBySource().get(key) ?? []) : [];
   };
   const activitiesFor = (listing: TcsListing) => {
@@ -1065,7 +1162,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       nowMs: rankingNow(),
       useServerOrder: true,
       isInstalled: (listing) => {
-        const key = installedSourceCoordinateKey(listing.source.url, listing.source.path ?? ".");
+        const key = listingCoordinateKey(listing);
         return Boolean(key && bySource.has(key));
       },
       minReadyCount: 6,
@@ -1377,6 +1474,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       </p>
 
       <div
+        ref={optionsPanelEl}
         id={displayOptionsId}
         class="tcs-options-panel"
         hidden={!optionsOpen()}
@@ -1511,7 +1609,12 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                           <button
                             type="button"
                             class="tcs-btn"
-                            onClick={() => setOptionsOpen(true)}
+                            onClick={() => {
+                              batch(() => {
+                                setOptionsOpen(true);
+                                setFocusServerInputPending(true);
+                              });
+                            }}
                           >
                             {s("noStoreCta", props.locale)}
                           </button>
@@ -1700,97 +1803,37 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         {(listing) => (
           <ErrorBoundary
             fallback={(_error, retry) => (
-              <div
-                class="tcs-overlay"
-                onClick={() => setSelected(null)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape" && !isImeComposing(event)) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setSelected(null);
-                  }
-                }}
+              <FallbackDrawerShell
+                title={pick(listing().name, props.locale)}
+                closeLabel={s("close", props.locale)}
+                onClose={() => setSelected(null)}
               >
-                <aside
-                  class="tcs-detail"
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label={pick(listing().name, props.locale)}
-                  tabindex="-1"
-                  ref={(el) => {
-                    queueMicrotask(() => {
-                      if (el.isConnected) el.focus({ preventScroll: true });
-                    });
-                  }}
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  <header>
-                    <h2>{pick(listing().name, props.locale)}</h2>
-                    <button
-                      type="button"
-                      class="tcs-btn tcs-sm"
-                      onClick={() => setSelected(null)}
-                    >
-                      {s("close", props.locale)}
-                    </button>
-                  </header>
-                  <p class="tcs-err" role="alert">
-                    {s("detailsLoadFailed", props.locale)}
-                  </p>
-                  <div class="tcs-detail-actions">
-                    <button type="button" class="tcs-btn tcs-sm" onClick={retry}>
-                      {s("retry", props.locale)}
-                    </button>
-                  </div>
-                </aside>
-              </div>
+                <p class="tcs-err" role="alert">
+                  {s("detailsLoadFailed", props.locale)}
+                </p>
+                <div class="tcs-detail-actions">
+                  <button type="button" class="tcs-btn tcs-sm" onClick={retry}>
+                    {s("retry", props.locale)}
+                  </button>
+                </div>
+              </FallbackDrawerShell>
             )}
           >
             <Suspense
               fallback={
-                <div
-                  class="tcs-overlay"
-                  onClick={() => setSelected(null)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape" && !isImeComposing(event)) {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      setSelected(null);
-                    }
-                  }}
+                <FallbackDrawerShell
+                  title={pick(listing().name, props.locale)}
+                  closeLabel={s("close", props.locale)}
+                  busy
+                  onClose={() => setSelected(null)}
                 >
-                  <aside
-                    class="tcs-detail"
-                    role="dialog"
-                    aria-modal="true"
-                    aria-label={pick(listing().name, props.locale)}
-                    aria-busy="true"
-                    tabindex="-1"
-                    ref={(el) => {
-                      queueMicrotask(() => {
-                        if (el.isConnected) el.focus({ preventScroll: true });
-                      });
-                    }}
-                    onClick={(event) => event.stopPropagation()}
-                  >
-                    <header>
-                      <h2>{pick(listing().name, props.locale)}</h2>
-                      <button
-                        type="button"
-                        class="tcs-btn tcs-sm"
-                        onClick={() => setSelected(null)}
-                      >
-                        {s("close", props.locale)}
-                      </button>
-                    </header>
-                    <span class="sr-only" role="status">{s("loadingAnnounce", props.locale)}</span>
-                    <section>
-                      <div class="tcs-detail-list">
-                        <Skeleton variant="row" count={3} />
-                      </div>
-                    </section>
-                  </aside>
-                </div>
+                  <span class="sr-only" role="status">{s("loadingAnnounce", props.locale)}</span>
+                  <section>
+                    <div class="tcs-detail-list">
+                      <Skeleton variant="row" count={3} />
+                    </div>
+                  </section>
+                </FallbackDrawerShell>
               }
             >
               <StoreFallbackDrawer
