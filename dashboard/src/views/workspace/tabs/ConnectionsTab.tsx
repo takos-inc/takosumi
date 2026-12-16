@@ -50,13 +50,7 @@ import {
 } from "../../../lib/labels.ts";
 import { useConfirmDialog } from "../../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../../lib/error-copy.ts";
-import {
-  INSTALL_RETURN_QUERY_PARAM,
-  installReturnContext,
-  installReturnPathFromContext,
-  installReturnPathFromReturnParam,
-  type InstallReturnContext,
-} from "../../../lib/install-return-context.ts";
+import type { InstallReturnContext } from "../../../lib/install-return-context.ts";
 import { appOwnershipAvailable } from "../../../lib/control-api-core.ts";
 import {
   type ConnectionOAuthSetup,
@@ -95,14 +89,12 @@ import {
 import { createOfflineState, OfflineRouteError } from "../../../lib/offline.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
 import { failedRouteModule, routeModule } from "../../../lib/route-module.ts";
-import { connectionUsageInlineSummary } from "../../../lib/connection-usage-summary.ts";
 import {
   CONNECTION_LIST_RETURN_STATE_KEY,
   readConnectionListReturn,
   rememberConnectionListReturn,
 } from "../connections/connection-details-state.ts";
 import { appPageHref, uninstallReturnHref } from "../../../lib/app-url.ts";
-import { isUninstallReplacementReady } from "../../../lib/uninstall-replacement-ready.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
 import {
@@ -113,10 +105,27 @@ import {
 } from "../../../lib/list-return-cache.ts";
 import { isImeComposing } from "../../../lib/ime.ts";
 
+type InstallReturnContextModule = typeof import("../../../lib/install-return-context.ts");
+type ConnectionUsageSummaryModule = typeof import("../../../lib/connection-usage-summary.ts");
+type UninstallReplacementReadyModule = typeof import("../../../lib/uninstall-replacement-ready.ts");
+
 const ConnectionCreateForm = lazy(routeModule(() => import("../connections/ConnectionCreateForm.tsx")));
 const ConnectionUsageBlock = lazy(routeModule(() => import("../connections/ConnectionUsageBlock.tsx")));
 const loadOAuthPopup = routeModule(() => import("../../../lib/connection-oauth-popup.ts"));
 const loadConnectionUsageModule = routeModule(() => import("../../../lib/connection-usage.ts"));
+const loadConnectionUsageSummaryModule = routeModule(
+  () => import("../../../lib/connection-usage-summary.ts"),
+);
+const loadInstallReturnContextModule = routeModule(
+  () => import("../../../lib/install-return-context.ts"),
+);
+const loadUninstallReplacementReadyModule = routeModule(
+  () => import("../../../lib/uninstall-replacement-ready.ts"),
+);
+
+let cachedInstallReturnContextModule: InstallReturnContextModule | undefined;
+let cachedConnectionUsageSummaryModule: ConnectionUsageSummaryModule | undefined;
+let cachedUninstallReplacementReadyModule: UninstallReplacementReadyModule | undefined;
 
 const preloadCreateForm = () => {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
@@ -130,6 +139,7 @@ const preloadUsageBlock = () => {
 
 export { preloadCreateForm as preloadConnectionCreateForm };
 
+const INSTALL_RETURN_QUERY_PARAM = "return";
 const INSTALL_RETURN_STORAGE_KEY = "takosumi.dashboard.installReturn";
 const PERSONAL_CONNECTION_USAGE_SOURCE = "personal";
 const EXPIRING_SOON_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -389,26 +399,157 @@ export default function ConnectionsTab(props: {
     createSignal(false);
   const [reverifiedUninstallConnectionIds, setReverifiedUninstallConnectionIds] =
     createSignal<ReadonlySet<string>>(new Set());
+  const offline = createOfflineState();
   const currentUninstallReturn = () => props.embedded ? undefined : uninstallReturnHref(location.search);
   const uninstallReturn = currentUninstallReturn();
   const inUninstallReturnContext = () => uninstallReturn !== undefined &&
     currentUninstallReturn() === uninstallReturn;
-  const installReturn = createMemo(() =>
-    props.embedded || currentUninstallReturn()
-      ? undefined
-      : currentInstallReturnContext(location.search),
-  );
+  const [uninstallReplacementReadyModule, setUninstallReplacementReadyModule] =
+    createSignal<UninstallReplacementReadyModule | undefined>(
+      cachedUninstallReplacementReadyModule,
+    );
+  let uninstallReplacementLoadPromise:
+    | Promise<UninstallReplacementReadyModule | undefined>
+    | undefined;
+  createEffect(() => {
+    if (!inUninstallReturnContext() || uninstallReplacementReadyModule()) return;
+    if (cachedUninstallReplacementReadyModule) {
+      setUninstallReplacementReadyModule(() => cachedUninstallReplacementReadyModule);
+      return;
+    }
+    if (offline()) return;
+    // Also retry a prior transient failure once the user verifies or creates a connection.
+    void reverifiedUninstallConnectionIds();
+    void lastCreatedConnectionId();
+    if (uninstallReplacementLoadPromise) return;
+    const sessionIsCurrent = currentSessionCheck();
+    const pending = loadUninstallReplacementReadyModule().then(
+      (mod) => {
+        if (uninstallReplacementLoadPromise === pending) {
+          uninstallReplacementLoadPromise = undefined;
+        }
+        cachedUninstallReplacementReadyModule = mod;
+        if (!disposed && !requests.signal.aborted && sessionIsCurrent()) {
+          setUninstallReplacementReadyModule(() => mod);
+        }
+        return mod;
+      },
+      () => {
+        if (uninstallReplacementLoadPromise === pending) {
+          uninstallReplacementLoadPromise = undefined;
+        }
+        return undefined;
+      },
+    );
+    uninstallReplacementLoadPromise = pending;
+  });
+  const [installReturnModule, setInstallReturnModule] =
+    createSignal<InstallReturnContextModule | undefined>(
+      cachedInstallReturnContextModule,
+    );
+  const [installReturnLoadFailed, setInstallReturnLoadFailed] = createSignal(false);
+  let installReturnLoadPromise:
+    | Promise<InstallReturnContextModule | undefined>
+    | undefined;
+  const installReturnSearch = createMemo(() => {
+    if (props.embedded || currentUninstallReturn()) return undefined;
+    const search = location.search;
+    return mayHaveInstallReturnContext(search) ? search : undefined;
+  });
+  const installReturnPending = () =>
+    Boolean(installReturnSearch()) &&
+    !installReturnModule() &&
+    !installReturnLoadFailed();
+  const resolvedInstallReturn = createMemo(() => {
+    const search = installReturnSearch();
+    const mod = installReturnModule();
+    return search && mod ? currentInstallReturnContext(search, mod) : undefined;
+  });
+  const installReturn = () => resolvedInstallReturn()?.context;
   const initialCreateOpen = Boolean(
     (!hasOAuthConnectedReturn && (installReturn() || uninstallReturn)) ||
       props.embedded,
   );
   const [internalCreateFormOpen, setInternalCreateFormOpen] = createSignal(initialCreateOpen);
+  const [autoOpenedInstallReturn, setAutoOpenedInstallReturn] = createSignal(initialCreateOpen);
+  let userToggledCreateForm = false;
   if (initialCreateOpen) {
     props.onCreateFormOpenChange?.(true);
   }
   const createFormOpen = () =>
     props.createFormOpen !== undefined ? props.createFormOpen : internalCreateFormOpen();
+  const autoOpenInstallReturnIfReady = () => {
+    if (
+      hasOAuthConnectedReturn ||
+      props.embedded ||
+      userToggledCreateForm ||
+      autoOpenedInstallReturn() ||
+      createFormOpen() ||
+      !installReturn()
+    ) {
+      return;
+    }
+    setAutoOpenedInstallReturn(true);
+    setInternalCreateFormOpen(true);
+    props.onCreateFormOpenChange?.(true);
+  };
+  createEffect(() => {
+    if (!installReturnSearch()) {
+      setInstallReturnLoadFailed(false);
+      return;
+    }
+    if (installReturnModule()) return;
+    if (cachedInstallReturnContextModule) {
+      const mod = cachedInstallReturnContextModule;
+      batch(() => {
+        setInstallReturnLoadFailed(false);
+        setInstallReturnModule(() => mod);
+        autoOpenInstallReturnIfReady();
+      });
+      return;
+    }
+    if (offline()) {
+      setInstallReturnLoadFailed(true);
+      return;
+    }
+    if (!hasOAuthConnectedReturn) {
+      preloadCreateForm();
+    }
+    if (installReturnLoadPromise) return;
+    const sessionIsCurrent = currentSessionCheck();
+    setInstallReturnLoadFailed(false);
+    const pending = loadInstallReturnContextModule().then(
+      (mod) => {
+        if (installReturnLoadPromise === pending) {
+          installReturnLoadPromise = undefined;
+        }
+        cachedInstallReturnContextModule = mod;
+        if (!disposed && !requests.signal.aborted && sessionIsCurrent()) {
+          batch(() => {
+            setInstallReturnLoadFailed(false);
+            setInstallReturnModule(() => mod);
+            autoOpenInstallReturnIfReady();
+          });
+        }
+        return mod;
+      },
+      () => {
+        if (installReturnLoadPromise === pending) {
+          installReturnLoadPromise = undefined;
+        }
+        if (!disposed && !requests.signal.aborted && sessionIsCurrent()) {
+          setInstallReturnLoadFailed(true);
+        }
+        return undefined;
+      },
+    );
+    installReturnLoadPromise = pending;
+  });
+  createEffect(() => {
+    autoOpenInstallReturnIfReady();
+  });
   const setCreateFormOpen = (open: boolean) => {
+    userToggledCreateForm = true;
     setInternalCreateFormOpen(open);
     props.onCreateFormOpenChange?.(open);
   };
@@ -606,6 +747,10 @@ export default function ConnectionsTab(props: {
   };
 
   // Provider-reported live usage/headroom keyed by connection id (non-embedded only).
+  const [usageSummaryModule, setUsageSummaryModule] =
+    createSignal<ConnectionUsageSummaryModule | undefined>(
+      cachedConnectionUsageSummaryModule,
+    );
   const [providerUsageById, setProviderUsageById] = createSignal<
     Record<string, ConnectionUsageSummary | undefined>
   >({});
@@ -661,8 +806,18 @@ export default function ConnectionsTab(props: {
       isCurrent,
       reuseRecentSharedAuthProbe: !retryButton,
     })
-      .then((summary) => {
-        if (!isCurrent()) return;
+      .then(async (summary) => {
+        if (requests.signal.aborted || !isCurrent()) return;
+        if (summary.status === "available" && !usageSummaryModule()) {
+          try {
+            const mod = await loadConnectionUsageSummaryModule();
+            cachedConnectionUsageSummaryModule = mod;
+            if (requests.signal.aborted || !isCurrent()) return;
+            setUsageSummaryModule(() => mod);
+          } catch {
+            if (requests.signal.aborted || !isCurrent()) return;
+          }
+        }
         providerUsageRequestById.delete(connection.id);
         // Move focus only if the retry control that will disappear still owns it.
         if (
@@ -774,10 +929,7 @@ export default function ConnectionsTab(props: {
     await refreshConnections(isCurrent);
     if (isCurrent()) closeCreateForm();
   };
-  const installReturnHref = () => {
-    const ctx = installReturn();
-    return ctx ? installReturnPathFromContext(ctx) : undefined;
-  };
+  const installReturnHref = () => resolvedInstallReturn()?.href;
 
   // ----- one-time URL result banner (OAuth backend callback) ---------------
   const [oauthNotice, setOauthNotice] = createSignal<
@@ -1034,10 +1186,12 @@ export default function ConnectionsTab(props: {
     // The router retains this component when only the search changes. Keep
     // the verified result attached to the original app's return context.
     if (!inUninstallReturnContext() || providerConnections.state !== "ready") return;
+    const readyCheck = uninstallReplacementReadyModule()?.isUninstallReplacementReady;
+    if (!readyCheck) return;
     const ready = (id: string | null | undefined) => {
       if (!id || testBusy(id) || testError(id)) return false;
       const connection = providerConnectionForConnectionId(id);
-      return connection !== undefined && isUninstallReplacementReady(connection);
+      return connection !== undefined && readyCheck(connection);
     };
     if ([...reverifiedUninstallConnectionIds()].some(ready) ||
       (resolvedLastCreatedConnectionName() && ready(lastCreatedConnectionId()))) return uninstallReturn;
@@ -1473,7 +1627,7 @@ export default function ConnectionsTab(props: {
                         </Show>
                       </span>
                       <span class="conn-summary-badges">
-                        <Show when={connectionUsageInlineSummary(providerUsageById()[id])}>
+                        <Show when={usageSummaryModule()?.connectionUsageInlineSummary(providerUsageById()[id])}>
                           {(summaryText) => (
                             <span class="conn-usage-inline-pill" data-testid="conn-usage-inline">
                               {summaryText()}
@@ -1844,7 +1998,7 @@ export default function ConnectionsTab(props: {
         <DeferredSettings open={createFormOpen()} onClose={canCloseForm() ? closeCreateForm : undefined}>
           <ConnectionCreateForm
             open={createFormOpen()}
-            focusOnMount={!initialCreateOpen}
+            focusOnMount={!autoOpenedInstallReturn()}
             settingsAppearance={!props.embedded}
             workspaceId={workspaceId()}
             setupCatalog={credentialRecipes}
@@ -1877,7 +2031,8 @@ export default function ConnectionsTab(props: {
           !providerConnections.loading &&
           !providerConnections.error &&
           !hasProviderConnections() &&
-          !createFormOpen()
+          !createFormOpen() &&
+          !(!hasOAuthConnectedReturn && installReturnPending())
         }
       >
         <EmptyState
@@ -1939,16 +2094,38 @@ export default function ConnectionsTab(props: {
   );
 }
 
+function mayHaveInstallReturnContext(search: string): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(search);
+  const explicitReturn = params.get(INSTALL_RETURN_QUERY_PARAM)?.trim();
+  if (explicitReturn && explicitReturn.startsWith("/") && !explicitReturn.startsWith("//")) {
+    return true;
+  }
+  if (!params.has("connected") && !params.has("connection_error")) {
+    clearStoredInstallReturn();
+    return false;
+  }
+  const storedReturn = readStoredInstallReturn()?.trim();
+  if (!storedReturn) {
+    clearStoredInstallReturn();
+    return false;
+  }
+  return true;
+}
+
 function currentInstallReturnContext(
   search: string,
-): InstallReturnContext | undefined {
+  mod: InstallReturnContextModule,
+): { readonly context: InstallReturnContext; readonly href: string } | undefined {
   if (typeof window === "undefined") return undefined;
   const params = new URLSearchParams(search);
   const explicitReturn = params.get(INSTALL_RETURN_QUERY_PARAM);
-  const explicitReturnPath = installReturnPathFromReturnParam(explicitReturn);
+  const explicitReturnPath = mod.installReturnPathFromReturnParam(explicitReturn);
   if (explicitReturnPath) {
     storeInstallReturn(explicitReturnPath);
-    return installReturnContext(explicitReturnPath);
+    const context = mod.installReturnContext(explicitReturnPath);
+    const href = context ? mod.installReturnPathFromContext(context) : undefined;
+    return context && href ? { context, href } : undefined;
   }
 
   if (!params.has("connected") && !params.has("connection_error")) {
@@ -1957,12 +2134,14 @@ function currentInstallReturnContext(
   }
 
   const storedReturn = readStoredInstallReturn();
-  const storedReturnPath = installReturnPathFromReturnParam(storedReturn);
+  const storedReturnPath = mod.installReturnPathFromReturnParam(storedReturn);
   if (!storedReturnPath) {
     clearStoredInstallReturn();
     return undefined;
   }
-  return installReturnContext(storedReturnPath);
+  const context = mod.installReturnContext(storedReturnPath);
+  const href = context ? mod.installReturnPathFromContext(context) : undefined;
+  return context && href ? { context, href } : undefined;
 }
 
 function storeInstallReturn(returnPath: string): void {

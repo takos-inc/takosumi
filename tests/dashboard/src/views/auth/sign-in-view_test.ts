@@ -680,7 +680,8 @@ describe("SignInView disabled OAuth guidance", () => {
     );
     expect(signInViewSource).toContain('safe.startsWith("/new?")');
     expect(signInViewSource).toContain('pendingInstallResource.state === "ready"');
-    expect(signInViewSource).toContain("untrack(() => pendingInstallResource.latest)");
+    expect(signInViewSource).toContain("pendingInstallResource.latest");
+    expect(signInViewSource).not.toContain("untrack(() => pendingInstallResource.latest)");
     expect(signInViewSource).not.toContain("resource-read.ts");
     expect(signInViewSource).toContain('from "../../lib/oauth-return-to.ts"');
     expect(viteConfigSource).toContain("oauth-return-to");

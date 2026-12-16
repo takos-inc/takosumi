@@ -45,6 +45,9 @@ describe("dashboard button styles", () => {
       /\.tg-btn\s*\{[^}]*padding:\s*clamp\(4px,\s*0\.25em,\s*6px\) var\(--tg-s-5\);/u,
     );
     expect(componentsCssSource).toMatch(
+      /\.tg-btn\s*\{[^}]*text-wrap:\s*balance;/u,
+    );
+    expect(componentsCssSource).toMatch(
       /\.tg-btn-sm\s*\{[^}]*padding:\s*clamp\(3px,\s*0\.2em,\s*5px\) var\(--tg-s-3\);/u,
     );
     expect(componentsAppCssSource).toMatch(

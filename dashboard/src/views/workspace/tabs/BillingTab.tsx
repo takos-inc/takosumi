@@ -9,7 +9,8 @@
  * remains the sole owner of prices, payment processing, tax policy, and
  * billing records.
  */
-import "../../../styles/wave-b.css";
+import "../../../styles/settings-surface.css";
+import "../connections/ConnectionUsageBlock.css";
 import "./account-usage.css";
 import { groupLoadedUsage, rollingSlotTime, usageDateRange, usageEstimate } from "./usage-summary.ts";
 import {

@@ -1,20 +1,5 @@
-// Provider connections list, inline connection setup, and uninstall impact.
+// Provider connections list and inline connection setup.
 export const jaConnections = {
-  "app.links.uninstallImpact": "{apps} は {name} の機能を使えなくなります（アプリ自体は残ります）",
-  "app.uninstall.banner": "{name} は {date} にアンインストールされます。それまではデータが残り、取り消せます。",
-  "app.uninstall.bannerAuthorizationBlocked": "予約時の権限を確認できなかったため、{name} の自動アンインストールが停止しました。",
-  "app.uninstall.bannerBlocked": "{name} の自動のアンインストールを止めました。安全に取り除けることを確かめられなかったためです。取り消すか、今すぐアンインストールしてください。",
-  "app.uninstall.bannerConnection": "{name} のアンインストールにはクラウド接続の復旧が必要です。",
-  "app.uninstall.bannerConnectionRemoved": "{name} のアンインストールは保留中です。",
-  "app.uninstall.bannerDestroying": "{name} をアンインストールしています。",
-  "app.uninstall.bannerDue": "{name} の猶予期間が終わりました。まもなくアンインストールします。",
-  "app.uninstall.bannerFailed": "{name} のアンインストールが完了しませんでした。",
-  "app.uninstall.connectionRemoved": "このアプリの削除に使っていたクラウド接続が失われています。",
-  "app.uninstall.connectionUnavailable": "このアプリのクラウド接続が使える状態になるまで、リソースは残ります。",
-  "app.uninstall.exportExported": "アンインストールの前にデータを書き出しました。",
-  "app.uninstall.exportExportedLedgerOnly": "アンインストールの前に、アプリの設定と状態を書き出しました。このアプリは自身のデータの書き出しに対応していません。",
-  "app.uninstall.exportFailed": "アンインストール前のデータの書き出しに失敗しました。アンインストールはそのまま進みます。",
-  "app.uninstall.exportSkipped": "このサーバーではデータを書き出せないため、書き出しは行っていません。",
   "conn.add.displayName": "接続の名前（任意）",
   "conn.add.displayNameHint": "同じクラウドに複数つなぐときの見分けに使います。",
   "conn.add.displayNamePlaceholder": "例: 本番用",

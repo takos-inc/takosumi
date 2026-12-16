@@ -129,6 +129,27 @@ export default function UserMenu() {
     return attentionCount(workspaceNotificationFeed(workspaceId), workspaceId);
   });
 
+  const closeMenu = (restoreFocus = false) => {
+    setOpen(false);
+    setSignOutUnavailable(false);
+    if (restoreFocus) triggerRef?.focus();
+  };
+
+  const toggleMenu = () => {
+    if (signingOut()) return;
+    if (open()) {
+      closeMenu();
+      return;
+    }
+    setSignOutUnavailable(false);
+    setOpen(true);
+  };
+
+  const selectLocale = (next: "ja" | "en") => {
+    if (localeLoadState() === "loading") return;
+    void setLocale(next);
+  };
+
   onMount(() => {
     // The first readSession() often returns null while /session/me is still
     // inflight; subscribe so displayName/email fill in once it resolves.
@@ -137,17 +158,18 @@ export default function UserMenu() {
     const onDocClick = (e: MouseEvent) => {
       if (!containerRef) return;
       if (containerRef.contains(e.target as Node)) return;
-      if (!open()) return;
+      if (!open() || signingOut()) return;
       // Check before closing: removing the popup drops focus to <body> when
       // the click landed on a non-focusable surface.
       const focusWasInside = containerRef.contains(document.activeElement);
-      setOpen(false);
-      if (focusWasInside) triggerRef?.focus();
+      closeMenu(focusWasInside);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !isImeComposing(e) && open()) {
-        setOpen(false);
-        triggerRef?.focus();
+        e.preventDefault();
+        e.stopPropagation();
+        if (signingOut()) return;
+        closeMenu(true);
       }
     };
     document.addEventListener("click", onDocClick);
@@ -181,8 +203,7 @@ export default function UserMenu() {
       setSignOutUnavailable(true);
       return;
     }
-    setSignOutUnavailable(false);
-    setOpen(false);
+    closeMenu();
     nav("/sign-in", { replace: true });
   };
 
@@ -191,9 +212,9 @@ export default function UserMenu() {
       class="user-menu"
       ref={containerRef}
       onFocusOut={(e) => {
-        if (!open() || !containerRef) return;
+        if (!open() || signingOut() || !containerRef) return;
         const next = e.relatedTarget as Node | null;
-        if (next && !containerRef.contains(next)) setOpen(false);
+        if (next && !containerRef.contains(next)) closeMenu();
       }}
     >
       <button
@@ -205,7 +226,7 @@ export default function UserMenu() {
         aria-expanded={open()}
         aria-controls={open() ? menuId : undefined}
         ref={triggerRef}
-        onClick={() => setOpen(!open())}
+        onClick={toggleMenu}
       >
         <span class="topbar-user-label">{t("shell.menu")}</span>
         <Menu class="topbar-user-icon" size={20} aria-hidden="true" />
@@ -232,7 +253,7 @@ export default function UserMenu() {
                 ? t("shell.notificationsAria", { n: badge() })
                 : t("nav.notifications")
             }
-            onClick={() => setOpen(false)}
+            onClick={() => closeMenu(location.pathname === "/notifications")}
           >
             <Bell size={16} aria-hidden="true" />
             {t("nav.notifications")}
@@ -245,7 +266,13 @@ export default function UserMenu() {
           <a
             class="user-menu-item"
             href="/account"
-            onClick={() => setOpen(false)}
+            aria-current={
+              location.pathname === "/account" ||
+              location.pathname.startsWith("/account/")
+                ? "page"
+                : undefined
+            }
+            onClick={() => closeMenu(location.pathname === "/account")}
           >
             <UserCircle2 size={16} aria-hidden="true" /> {t("nav.account")}
           </a>
@@ -254,7 +281,7 @@ export default function UserMenu() {
             href={dashboardDocsHref()}
             target="_blank"
             rel="external noopener"
-            onClick={() => setOpen(false)}
+            onClick={() => closeMenu(true)}
           >
             <HelpCircle size={16} aria-hidden="true" /> {t("nav.docs")}
           </a>
@@ -271,7 +298,8 @@ export default function UserMenu() {
               classList={{ active: locale() === "ja" }}
               lang="ja"
               aria-pressed={locale() === "ja"}
-              onClick={() => void setLocale("ja")}
+              aria-disabled={localeLoadState() === "loading" ? "true" : undefined}
+              onClick={() => selectLocale("ja")}
             >
               日本語
             </button>
@@ -281,7 +309,8 @@ export default function UserMenu() {
               classList={{ active: locale() === "en" }}
               lang="en"
               aria-pressed={locale() === "en"}
-              onClick={() => void setLocale("en")}
+              aria-disabled={localeLoadState() === "loading" ? "true" : undefined}
+              onClick={() => selectLocale("en")}
             >
               English
             </button>
@@ -314,7 +343,13 @@ export default function UserMenu() {
           <Show when={signOutUnavailable()}>
             <p role="alert">{t("account.signOut.unavailable")}</p>
           </Show>
-          <button class="user-menu-item" type="button" disabled={signingOut()} onClick={signOut}>
+          <button
+            class="user-menu-item"
+            type="button"
+            aria-disabled={signingOut() ? "true" : undefined}
+            aria-busy={signingOut() ? "true" : undefined}
+            onClick={signOut}
+          >
             <LogOut size={16} aria-hidden="true" /> {t("shell.signOut")}
           </button>
         </div>

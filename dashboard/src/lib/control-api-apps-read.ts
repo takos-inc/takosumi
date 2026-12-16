@@ -8,7 +8,6 @@
  */
 
 import {
-  hasCredentialQueryParams,
   INSTALLED_APP_PROJECTION,
   installedAppSourceIsMatchable,
   installedAppSourceUrl,
@@ -26,11 +25,9 @@ import {
   type RequestOpts,
 } from "./control-transport.ts";
 import { isKnownSharedAuthRouteAbsent } from "./shared-auth-session-preflight.ts";
-import {
-  gitPlanReconcileDelayMs,
-  resolveGitPlanPollCadence,
-  type ResolvedGitPlanPollCadence,
-} from "./git-plan-reconcile.ts";
+import { routeModule } from "./route-module.ts";
+import { safeInstalledAppIcon } from "./safe-app-icon.ts";
+import type { ResolvedGitPlanPollCadence } from "./git-plan-reconcile.ts";
 import {
   appsReadCache,
   BASE,
@@ -52,6 +49,30 @@ import {
   type ResourceFetcherInfoCompatibility,
 } from "./control-api-core.ts";
 
+export { safeInstalledAppIcon };
+
+const loadGitPlanReconcile = routeModule(() => import("./git-plan-reconcile.ts"));
+const loadControlApiInstall = routeModule(() => import("./control-api-install.ts"));
+const FALLBACK_TRANSIENT_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
+
+function fallbackTransientRetryDelayMs(attempt: number): number {
+  return FALLBACK_TRANSIENT_RETRY_DELAYS_MS[
+    Math.min(Math.max(0, attempt - 1), FALLBACK_TRANSIENT_RETRY_DELAYS_MS.length - 1)
+  ]!;
+}
+
+function defaultTransientPollCadence(): ResolvedGitPlanPollCadence {
+  return {
+    minDelayMs: 250,
+    maxDelayMs: 2_000,
+    jitter: Math.random,
+    wait: (milliseconds: number) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, milliseconds);
+      }),
+  };
+}
+
 /** Retry a read without repeating the write that prompted it. The caller owns the deadline. */
 export async function retryTransientControlRead<T>(
   scope: ControlReadScope,
@@ -72,12 +93,23 @@ export async function retryTransientControlRead<T>(
         : failure instanceof TypeError;
       if (!transient || attempt === maxReads) throw failure;
     }
-    await cadence.wait(gitPlanReconcileDelayMs({
-      stalledRounds: attempt,
-      minDelayMs: cadence.minDelayMs,
-      maxDelayMs: cadence.maxDelayMs,
-      jitter: cadence.jitter(),
-    }));
+    let delayMs: number;
+    try {
+      const { gitPlanReconcileDelayMs } = await loadGitPlanReconcile();
+      delayMs = gitPlanReconcileDelayMs({
+        stalledRounds: attempt,
+        minDelayMs: cadence.minDelayMs,
+        maxDelayMs: cadence.maxDelayMs,
+        jitter: cadence.jitter(),
+      });
+    } catch {
+      // Offline or chunk fetch failure must never poison the ES module cache or
+      // abort transient read recovery.
+      delayMs = fallbackTransientRetryDelayMs(attempt);
+    }
+    throwIfAborted(scope.signal);
+    throwIfReadRetired(scope);
+    await cadence.wait(delayMs);
   }
 }
 
@@ -140,6 +172,55 @@ export async function getCapsule(
   return body.capsule;
 }
 
+/**
+ * Reads the Capsule and its exact deployment-intent CAS guard from one server
+ * snapshot. Settings must echo this guard into the single Configuration Plan
+ * request; separate GETs could accidentally combine different authorities.
+ */
+export async function getCapsuleConfigurationContext(
+  id: string,
+  options: Pick<RequestOpts, "signal" | "isCurrent" | "cache" | "reuseRecentSharedAuthProbe"> = {},
+): Promise<{
+  readonly capsule: Capsule;
+  readonly authorityGuard: string;
+  readonly configurationPlanResumable?: true;
+}> {
+  let responseStatus: number | undefined;
+  const body = await withControlDeadline("App settings read", options, (scope) => controlFetch<{
+    capsule: Capsule;
+    installConfigReAdoption: {
+      readonly authorityGuard: string;
+      readonly configurationPlanResumable?: true;
+    };
+  }>(`${BASE}/capsules/${encodeURIComponent(id)}`, {
+    ...scope, reuseRecentSharedAuthProbe: options.reuseRecentSharedAuthProbe,
+    onResponseStatus: (status) => {
+      if (status === 403 || status === 404) responseStatus = status;
+    },
+  })).catch((failure: unknown) => {
+    throwIfReadRetired(options);
+    throw clientRejectionOnDeadline(responseStatus, failure) ?? failure;
+  });
+  if (
+    !isCapsuleResponse(body.capsule) ||
+    typeof body.installConfigReAdoption?.authorityGuard !== "string" ||
+    body.installConfigReAdoption.authorityGuard.length === 0
+  ) {
+    throw new ControlApiError(
+      502,
+      "invalid_capsule_authority_response",
+      "Capsule authority read returned an invalid response.",
+    );
+  }
+  return {
+    capsule: body.capsule,
+    authorityGuard: body.installConfigReAdoption.authorityGuard,
+    ...(body.installConfigReAdoption.configurationPlanResumable === true
+      ? { configurationPlanResumable: true }
+      : {}),
+  };
+}
+
 /** Activity already authorized for one app, including a shared app. */
 export async function listCapsuleActivity(
   capsuleId: string,
@@ -176,17 +257,6 @@ const INSTALLED_APP_STATES = /*#__PURE__*/ new Set([
   "installing", "installed", "updating", "needs_attention", "stopped",
   "uninstall_scheduled", "uninstalling", "uninstalled", "update_available",
 ]);
-
-export function safeInstalledAppIcon(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password &&
-      !hasCredentialQueryParams(url.searchParams) ? url.toString() : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 type StoreInstalledApp = InstalledAppSummary & { readonly updateAvailable?: true };
 
@@ -361,7 +431,7 @@ async function listLegacyInstalledApps(
   }
 
   if (apps.length === 0) return { installedApps: [], complete };
-  const { getInstallConfig, getSource } = await import("./control-api-install.ts");
+  const { getInstallConfig, getSource } = await loadControlApiInstall();
   throwIfReadRetired(scope);
 
   const rows: (StoreInstalledApp | undefined)[] = new Array(apps.length);
@@ -464,11 +534,23 @@ export async function getCapsuleApp(
     cache: options.cache,
     isCurrent: options.isCurrent,
   };
-  const body = await withControlDeadline("App read", baseScope, (scope) =>
-    options.retryTransient
-      ? retryTransientControlRead(scope, () => read({ ...scope, cache: "no-store" }), resolveGitPlanPollCadence(undefined))
-      : read(scope, options.reuseRecentSharedAuthProbe),
-  ).catch((failure: unknown) => {
+  const body = await withControlDeadline("App read", baseScope, async (scope) => {
+    if (!options.retryTransient) return await read(scope, options.reuseRecentSharedAuthProbe);
+    let cadence: ResolvedGitPlanPollCadence;
+    try {
+      const { resolveGitPlanPollCadence } = await loadGitPlanReconcile();
+      cadence = resolveGitPlanPollCadence(undefined);
+    } catch {
+      cadence = defaultTransientPollCadence();
+    }
+    throwIfAborted(scope.signal);
+    throwIfReadRetired(scope);
+    return await retryTransientControlRead(
+      scope,
+      () => read({ ...scope, cache: "no-store" }),
+      cadence,
+    );
+  }).catch((failure: unknown) => {
     throwIfReadRetired({ signal: undefined, ...options });
     throw clientRejectionOnDeadline(responseStatus, failure) ?? failure;
   });

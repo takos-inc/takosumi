@@ -6,6 +6,11 @@ export {
 } from "./api-surface.ts";
 export * from "./capabilities.ts";
 export * from "./app-handoff.ts";
+export {
+  TAKOSUMI_APP_HANDOFF_PUBLIC_PATH,
+  TAKOSUMI_APP_INSTALL_HANDLER_TEMPLATE,
+  TAKOSUMI_APP_INSTALL_SCHEME,
+} from "./app-handoff-constants.ts";
 export { hasCredentialQueryParams, isSafeLinkHref } from "./safe-link.ts";
 export * from "./mobile.ts";
 export * from "./public-session-control.ts";

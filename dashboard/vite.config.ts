@@ -249,7 +249,7 @@ export default defineConfig(({ isSsrBuild }) => ({
               },
               {
                 name: "controls",
-                test: /\/(?:node_modules\/lucide-solid\/|src\/components\/ui\/)/,
+                test: /\/(?:node_modules\/lucide-solid\/|src\/components\/ui\/(?!DataTable\.(?:tsx|css)$|KVList\.(?:tsx|css)$))/,
                 minShareCount: 3,
               },
               {

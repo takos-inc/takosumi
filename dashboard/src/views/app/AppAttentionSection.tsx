@@ -9,6 +9,7 @@
  * - Never leak raw backend snake_case codes on the banner face; technical
  *   details stay inside a subtle collapsed link/disclosure.
  */
+import "./app-page-panes.css";
 import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js";
 import { ExternalLink } from "lucide-solid";
 import type { DestroyProviderConnectionReplacement } from "takosumi-contract";

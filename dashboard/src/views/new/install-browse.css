@@ -7,6 +7,7 @@
 .iv-hero { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--tg-s-4); margin-bottom: var(--tg-s-7); }
 .iv-hero h1 { min-width: 0; margin: 0; overflow-wrap: anywhere; letter-spacing: -0.025em; font-size: clamp(2rem, 7vw, 3.75rem); line-height: 0.96; }
 .iv-hero p, .iv-error p { margin: var(--tg-s-2) 0 0; color: var(--tg-fg-muted); }
+.iv-error p:first-child { margin-top: 0; }
 .iv-catalogue { border: 1px solid var(--tg-line); border-radius: var(--tg-r-lg); background: var(--tg-bg-elev); box-shadow: none; padding: var(--tg-s-5); }
 .iv-git-example { margin: var(--tg-s-4) 0 0; }
 .iv-git-example a {
@@ -19,6 +20,7 @@
 }
 .iv-page .tg-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .iv-error { display: flex; gap: var(--tg-s-3); width: min(100%, 46rem); margin: 0 auto var(--tg-s-4); padding: var(--tg-s-4); border: 1px solid var(--tg-danger-border); border-radius: var(--tg-r-lg); background: var(--tg-danger-soft); color: var(--tg-fg); }
+.iv-browse-page > .iv-error { width: 100%; max-width: none; margin: 0 0 var(--tg-s-4); }
 .iv-muted { color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); line-height: 1.6; }
 
 /* The Store heading and its direct Git entry. */
@@ -108,8 +110,14 @@
 .iv-app-tone-site { background: var(--tg-k-site-bg); color: var(--tg-k-site-fg); }
 .iv-app-tone-storage { background: var(--tg-k-storage-bg); color: var(--tg-k-storage-fg); }
 .iv-app-tone-default { background: var(--tg-k-default-bg); color: var(--tg-k-default-fg); }
-.iv-app-intro { display: grid; min-width: 0; gap: 4px; }
+.iv-app-intro { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 4px; }
 :where(.iv-app-intro h1) { margin: 0; font-size: clamp(1.55rem, 3.2vw, 2.05rem); font-weight: 720; line-height: 1.15; letter-spacing: -0.028em; overflow-wrap: anywhere; }
+@media (min-width: 48rem) {
+  .iv-app-intro h1 {
+    max-width: none;
+    text-wrap: pretty;
+  }
+}
 
 .iv-page .iv-error { min-width: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
 .iv-page .iv-error > div { min-width: 0; }

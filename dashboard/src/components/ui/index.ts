@@ -13,7 +13,5 @@ export { default as PageHeader } from "./PageHeader.tsx";
 export { default as EmptyState } from "./EmptyState.tsx";
 export { default as Skeleton } from "./Skeleton.tsx";
 export { default as Spinner } from "./Spinner.tsx";
-export { default as KVList, type KVItem } from "./KVList.tsx";
 export { default as Toast } from "./Toast.tsx";
 export { default as Tabs, type TabItem } from "./Tabs.tsx";
-export { default as DataTable, type Column } from "./DataTable.tsx";

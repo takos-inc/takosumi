@@ -53,12 +53,16 @@
     background-color var(--tg-dur, 140ms) var(--tg-ease, ease),
     border-color var(--tg-dur, 140ms) var(--tg-ease, ease);
 }
+.tcs-search input::placeholder {
+  color: var(--tg-fg-subtle, var(--c-muted));
+  opacity: 1;
+}
 .tcs-page-list .tcs-search input {
   background: var(--c-panel);
   border-color: var(--tg-line-control, var(--tg-line-strong));
   border-radius: 12px;
   padding-inline-start: 40px;
-  padding-inline-end: 42px;
+  padding-inline-end: 44px;
 }
 .tcs-page-list .tcs-search input:hover {
   border-color: var(--tg-line-strong, var(--c-border));
@@ -82,13 +86,15 @@
 .tcs-search input::-webkit-search-cancel-button { display: none; }
 .tcs-search-clear {
   position: absolute;
-  inset-inline-end: 2px;
+  inset-inline-end: 0;
   top: 50%;
   transform: translateY(-50%);
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
   border: 0;
   border-radius: 10px;
   background: transparent;
@@ -206,7 +212,9 @@
   }
 }
 .tcs-btn.tcs-sm {
-  padding: var(--tg-s-1, 4px) var(--tg-s-2, 8px);
+  min-width: 44px;
+  min-height: 44px;
+  padding: var(--tg-s-1, 4px) var(--tg-s-3, 12px);
   font-size: var(--tg-fs-xs, 0.78rem);
 }
 .tcs-btn.tcs-primary {
@@ -334,13 +342,6 @@
   letter-spacing: -0.015em;
   overflow-wrap: break-word;
 }
-.tcs-card-sub {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--tg-s-1, 4px) var(--tg-s-2, 8px);
-  min-width: 0;
-}
 .tcs-card-cat {
   display: inline-flex;
   align-items: center;
@@ -356,20 +357,23 @@
   text-align: left;
   color: inherit;
   font: inherit;
-  display: block;
-  width: 100%;
+  display: inline;
+  width: auto;
+  max-width: 100%;
   padding: 0;
   cursor: pointer;
   min-width: 0;
 }
 .tcs-card-open-name {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: auto-phrase;
 }
 .tcs-card-detail-cue {
+  display: inline-block;
+  vertical-align: -0.18em;
+  margin-inline-start: 0.2em;
   flex: none;
-  align-self: flex-start;
-  margin-top: 0.2em;
   color: var(--c-muted);
 }
 .tcs-card-desc {
@@ -382,12 +386,6 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-}
-.tcs-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1, 4px);
-  margin-top: auto;
 }
 .tcs-card-actions {
   display: flex;
@@ -536,20 +534,6 @@
 .tcs-card-dev {
   white-space: nowrap;
 }
-.tcs-card-actions .tcs-btn {
-  min-height: 36px;
-  min-width: 112px;
-}
-/* Card-level install: outlined accent in standalone drawer mode; calm elevated
-   neutral pill in the Store page list (filled accent reserved for detail CTA). */
-.tcs-btn.tcs-install {
-  background: transparent;
-  border-color: var(--c-accent);
-  color: var(--tg-accent-text, var(--c-accent));
-}
-.tcs-btn.tcs-install:hover:not(:disabled) {
-  background: var(--tg-accent-soft, var(--c-panel2));
-}
 /* Publisher byline alongside the category tag. */
 .tcs-card-by {
   margin: 0;
@@ -558,13 +542,6 @@
   overflow-wrap: break-word;
 }
 
-.tcs-tag {
-  background: var(--c-panel2);
-  border-radius: var(--tg-r-sm, 6px);
-  padding: 0 var(--tg-s-2, 8px);
-  font-size: var(--tg-fs-xs, 0.78rem);
-  color: var(--c-muted);
-}
 .tcs-status-pill {
   display: inline-flex;
   align-items: center;
@@ -637,73 +614,6 @@
   margin: 0;
 }
 
-/* Fallback drawer shell rendered directly by StoreBrowser's ErrorBoundary and
-   Suspense fallbacks before the lazy StoreFallbackDrawer chunk loads. */
-.tcs-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.55);
-  display: flex;
-  justify-content: flex-end;
-  /* Modal layer: must cover the sticky top bar (--tg-z-header: 100). */
-  z-index: var(--tg-z-overlay, 1000);
-}
-.tcs-detail {
-  width: min(460px, 100%);
-  height: 100%;
-  overflow-y: auto;
-  background: var(--tg-bg, #f6f7f9);
-  border-left: 1px solid var(--c-border);
-  padding: var(--tg-s-4, 16px) var(--tg-s-4, 16px) var(--tg-s-8, 64px);
-}
-.tcs-detail header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: var(--tg-s-3, 12px);
-}
-.tcs-detail header h2 {
-  margin: var(--tg-s-1, 4px) 0 0;
-  /* Retagged h3 → h2 for heading order; keep the old h3 size. */
-  font-size: 1.17em;
-  overflow-wrap: anywhere;
-}
-.tcs-detail section {
-  margin-top: 18px;
-  border-top: 1px solid var(--c-border);
-  padding-top: 14px;
-}
-.tcs-detail-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-}
-.tcs-detail-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-2, 8px);
-  margin: 0 0 var(--tg-s-2, 8px);
-}
-
-@media (max-width: 520px) {
-  .tcs-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .tcs-card {
-    min-height: 0;
-  }
-
-  .tcs-root:not(.tcs-page-list) .tcs-card-actions .tcs-btn {
-    width: 100%;
-  }
-
-  .tcs-detail {
-    width: 100%;
-    border-left: 0;
-  }
-}
-
 /* Skeleton tiles while the store loads (matches .tcs-card footprint). */
 .tcs-card-skeleton {
   min-height: 204px;
@@ -723,32 +633,6 @@
   to {
     background-position: -200% 0;
   }
-}
-
-.tcs-installed-choice {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-  min-width: 0;
-  width: 100%;
-}
-.tcs-installed-label {
-  width: 100%;
-  color: var(--c-muted);
-  font-size: var(--tg-fs-xs, 0.78rem);
-  font-weight: 600;
-}
-.tcs-installed-choice a {
-  text-decoration: none;
-  overflow-wrap: anywhere;
-}
-.tcs-installed-hint {
-  flex-basis: 100%;
-  margin: 0;
-  color: var(--c-muted);
-  font-size: var(--tg-fs-xs, 0.78rem);
-  line-height: 1.6;
 }
 
 /* ===== Calm, flat hairline store shelves & cards (host page mode) ===== */
@@ -865,13 +749,12 @@
   font-weight: 620;
   letter-spacing: -0.015em;
   line-height: 1.3;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: auto-phrase;
 }
 
 .tcs-page-list .tcs-card-open {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--tg-s-1, 4px);
+  display: inline;
   width: auto;
   max-width: 100%;
 }
@@ -916,11 +799,17 @@
 }
 
 .tcs-page-list .tcs-card-skeleton {
-  min-height: 82px;
+  min-height: 96px;
   background: var(--c-panel);
   border: 1px solid var(--c-border);
   border-radius: var(--tg-r-lg, 14px);
   animation: none;
+}
+
+@media (max-width: 840px) {
+  .tcs-page-list .tcs-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 720px) {
@@ -967,6 +856,12 @@
   }
 }
 
+@media (max-width: 420px) {
+  .tcs-page-list .tcs-card-desc {
+    overflow-wrap: break-word;
+  }
+}
+
 @media (max-width: 380px) {
   .tcs-page-list .tcs-controls {
     gap: var(--tg-s-2, 8px);
@@ -976,7 +871,7 @@
   }
   .tcs-page-list .tcs-search input {
     padding-inline-start: 34px;
-    padding-inline-end: 36px;
+    padding-inline-end: 44px;
     font-size: 0.88rem;
   }
   .tcs-page-list .tcs-controls .tcs-display-options {
@@ -1000,6 +895,18 @@
     inset-inline-end: 8px;
   }
   .tcs-page-list .tcs-search { min-width: min(60%, 10rem); }
+}
+@media (max-width: 360px) {
+  .tcs-page-list .tcs-card-top {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 10px 12px;
+  }
+  .tcs-page-list .tcs-card-actions {
+    grid-column: 2;
+    justify-self: start;
+    margin-top: 2px;
+  }
 }
 @media (max-width: 359px) {
   .tcs-page-list .tcs-card-top {

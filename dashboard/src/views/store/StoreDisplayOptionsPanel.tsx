@@ -1,27 +1,38 @@
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
-import type { TcsServerStatus } from "../../lib/tcs-aggregate.ts";
+import type { TcsLocale, TcsServerStatus } from "../../lib/tcs-aggregate.ts";
 import type { TcsSort } from "../../lib/tcs-client.ts";
 import { addTcsServer, removeTcsServer } from "../../lib/tcs-servers.ts";
 import "./StoreDisplayOptionsPanel.css";
 
-export interface StoreDisplayOptionsLabels {
-  readonly sortLabel: string;
-  readonly sortRecommended: string;
-  readonly sortUpdated: string;
-  readonly sortCreated: string;
-  readonly storeFilter: string;
-  readonly allStores: string;
-  readonly defaultStore: string;
-  readonly servers: string;
-  readonly reachable: string;
-  readonly unreachable: string;
-  readonly remove: string;
-  readonly serverPlaceholder: string;
-  readonly addServer: string;
-  readonly invalidServer: string;
+const STR = {
+  sortLabel: { ja: "並び順", en: "Sort" },
+  sortRecommended: { ja: "おすすめ順", en: "Recommended" },
+  sortUpdated: { ja: "更新順", en: "Recently updated" },
+  sortCreated: { ja: "作成順", en: "Recently added" },
+  storeFilter: { ja: "表示ストア", en: "Store" },
+  allStores: { ja: "すべてのストア", en: "All stores" },
+  defaultStore: { ja: "既定のストア", en: "Default store" },
+  servers: { ja: "ストア取得元", en: "Store sources" },
+  reachable: { ja: "接続済み", en: "Connected" },
+  unreachable: { ja: "接続不可", en: "Unreachable" },
+  remove: { ja: "削除", en: "Remove" },
+  serverPlaceholder: {
+    ja: "https://store.example.com",
+    en: "https://store.example.com",
+  },
+  addServer: { ja: "追加", en: "Add" },
+  invalidServer: {
+    ja: "http(s):// で始まる URL を入力してください。",
+    en: "Enter a URL that starts with http(s)://.",
+  },
+} as const;
+
+function s(key: keyof typeof STR, locale: TcsLocale): string {
+  return STR[key][locale];
 }
 
 export interface StoreDisplayOptionsPanelProps {
+  readonly locale: TcsLocale;
   readonly showSortControl: boolean;
   readonly showSourceControls: boolean;
   readonly storeChoicesCount: number;
@@ -31,7 +42,6 @@ export interface StoreDisplayOptionsPanelProps {
   readonly onSort: (sort: TcsSort) => void;
   readonly onActiveStoreChange: (base: string) => void;
   readonly onServersChanged: () => void;
-  readonly labels: StoreDisplayOptionsLabels;
 }
 
 export default function StoreDisplayOptionsPanel(
@@ -117,29 +127,29 @@ export default function StoreDisplayOptionsPanel(
       <div class="tcs-options-row">
         <Show when={props.showSortControl}>
           <label class="tcs-select-label">
-            <span>{props.labels.sortLabel}</span>
+            <span>{s("sortLabel", props.locale)}</span>
             <select
               name="storeSort"
               class="tcs-sort"
               value={props.sort}
               onChange={(e) => props.onSort(e.currentTarget.value as TcsSort)}
             >
-              <option value="recommended">{props.labels.sortRecommended}</option>
-              <option value="updated">{props.labels.sortUpdated}</option>
-              <option value="created">{props.labels.sortCreated}</option>
+              <option value="recommended">{s("sortRecommended", props.locale)}</option>
+              <option value="updated">{s("sortUpdated", props.locale)}</option>
+              <option value="created">{s("sortCreated", props.locale)}</option>
             </select>
           </label>
         </Show>
         <Show when={props.storeChoicesCount > 1}>
           <label class="tcs-select-label">
-            <span>{props.labels.storeFilter}</span>
+            <span>{s("storeFilter", props.locale)}</span>
             <select
               name="storeSource"
               class="tcs-sort"
               value={props.activeStore}
               onChange={(e) => props.onActiveStoreChange(e.currentTarget.value)}
             >
-              <option value="">{props.labels.allStores}</option>
+              <option value="">{s("allStores", props.locale)}</option>
               {/* Mask the default store as 既定のストア, exactly like the
                   Store sources list — not its raw base URL. */}
               <For each={serverBases()}>
@@ -147,7 +157,7 @@ export default function StoreDisplayOptionsPanel(
                   <Show when={statusByBase().get(base)}>
                     {(st) => (
                       <option value={base}>
-                        {st().isDefault ? props.labels.defaultStore : base}
+                        {st().isDefault ? s("defaultStore", props.locale) : base}
                       </option>
                     )}
                   </Show>
@@ -159,7 +169,7 @@ export default function StoreDisplayOptionsPanel(
       </div>
       <Show when={props.showSourceControls}>
         <div class="tcs-servers">
-          <strong>{props.labels.servers}</strong>
+          <strong>{s("servers", props.locale)}</strong>
           <ul ref={serversListRef}>
             <For each={serverBases()}>
               {(base) => (
@@ -174,13 +184,13 @@ export default function StoreDisplayOptionsPanel(
                       {/* The green dot is color-only; mirror the ok state as
                           text (the bad state already shows "unreachable"). */}
                       <Show when={st().ok}>
-                        <span class="sr-only">{props.labels.reachable}</span>
+                        <span class="sr-only">{s("reachable", props.locale)}</span>
                       </Show>
                       <span class="tcs-mono">
-                        {st().isDefault ? props.labels.defaultStore : base}
+                        {st().isDefault ? s("defaultStore", props.locale) : base}
                       </span>
                       <Show when={!st().ok}>
-                        <span class="tcs-muted">{props.labels.unreachable}</span>
+                        <span class="tcs-muted">{s("unreachable", props.locale)}</span>
                       </Show>
                       <Show when={!st().isDefault}>
                         <button
@@ -189,7 +199,7 @@ export default function StoreDisplayOptionsPanel(
                           data-remove-store={base}
                           onClick={(e) => onRemoveServer(base, e.currentTarget)}
                         >
-                          {props.labels.remove}
+                          {s("remove", props.locale)}
                         </button>
                       </Show>
                     </li>
@@ -208,18 +218,18 @@ export default function StoreDisplayOptionsPanel(
                 setServerDraft(e.currentTarget.value);
                 setServerError(false);
               }}
-              placeholder={props.labels.serverPlaceholder}
-              aria-label={props.labels.serverPlaceholder}
+              placeholder={s("serverPlaceholder", props.locale)}
+              aria-label={s("serverPlaceholder", props.locale)}
               aria-invalid={serverError() ? "true" : undefined}
               aria-describedby={serverError() ? serverErrorId : undefined}
             />
             <button type="submit" class="tcs-btn tcs-sm">
-              {props.labels.addServer}
+              {s("addServer", props.locale)}
             </button>
           </form>
           <Show when={serverError()}>
             <p class="tcs-err" role="alert" id={serverErrorId}>
-              {props.labels.invalidServer}
+              {s("invalidServer", props.locale)}
             </p>
           </Show>
         </div>

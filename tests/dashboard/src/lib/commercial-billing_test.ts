@@ -46,8 +46,11 @@ const commercialBillingTransactionsSource = readFileSync(
   ),
   "utf8",
 );
-const waveBCssSource = readFileSync(
-  resolve(import.meta.dir, "../../../../dashboard/src/styles/wave-b.css"),
+const accountUsageCssSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../dashboard/src/views/workspace/tabs/account-usage.css",
+  ),
   "utf8",
 );
 
@@ -735,13 +738,13 @@ test("CommercialBillingPanel formats sub-cent transaction amounts accurately, sh
   );
 });
 
-test("wave-b.css constrains billing grids, disclosure summaries, focus rings, and stacked cells", () => {
+test("account-usage.css constrains billing grids, disclosure summaries, focus rings, and stacked cells", () => {
   const section = (selector: string) => {
-    const start = waveBCssSource.indexOf(selector);
+    const start = accountUsageCssSource.indexOf(selector);
     expect(start).toBeGreaterThanOrEqual(0);
-    const end = waveBCssSource.indexOf("}", start);
+    const end = accountUsageCssSource.indexOf("}", start);
     expect(end).toBeGreaterThan(start);
-    return waveBCssSource.slice(start, end + 1);
+    return accountUsageCssSource.slice(start, end + 1);
   };
 
   expect(section(".wb-billing-native {")).toContain(

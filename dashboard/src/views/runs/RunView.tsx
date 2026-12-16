@@ -28,7 +28,6 @@ import {
   Show,
   Suspense,
   Switch,
-  untrack,
 } from "solid-js";
 import { useIsRouting, useLocation, useNavigate, useParams } from "@solidjs/router";
 import { Activity, Check, Copy, ExternalLink } from "lucide-solid";
@@ -38,6 +37,7 @@ import {
   ControlApiError,
   ControlApiIndeterminateError,
   type ProviderConnection,
+  type PublicStateVersion,
   type Run,
   type RunDiagnostic,
   type RunLogs,
@@ -46,10 +46,6 @@ import {
   getCapsule,
   listCapsuleActivity,
 } from "../../lib/control-api-apps.ts";
-import {
-  listProviderConnectionsWithSignal,
-  listReleaseOwnedProviderConnectionsWithSignal,
-} from "../../lib/control-api-connections.ts";
 import {
   approveRun,
   cancelRun,
@@ -60,11 +56,8 @@ import {
   listPlanApplyRunsWithDeadline,
   matchesReviewedApplyRun,
 } from "../../lib/control-api-runs.ts";
-import { readRunCost, runCostDisplayHasContent, runCostDisplayState } from "../../lib/run-cost.ts";
-import { committedStateVersionIdForApply, readAppliedRunStateVersion } from "../../lib/applied-run-state-version.ts";
-import { isActionablePlanResource } from "../../lib/run-plan-resources.ts";
+import type { RunCostDisplayState, RunCostRead } from "../../lib/run-cost.ts";
 import {
-  createRunProviderConnectionRequestLoader,
   providerConnectionIdsFromResolutions,
   providerResolutionNeedsAttention,
   providerResolutionRows,
@@ -92,17 +85,11 @@ import {
   type StateVersionReadiness,
 } from "../../lib/capsules-ui.ts";
 import {
-  appendAppHandoff,
-  createAppHandoffConnectHref,
-  appHandoffFromSearch,
-  appHandoffProductLabel,
-} from "../../lib/app-handoff.ts";
-import {
   operationLabel,
   runStatusLabel,
   runTone,
 } from "../../lib/labels.ts";
-import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
+import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import {
   runApplyRequiresRecovery,
@@ -124,24 +111,28 @@ import {
   Skeleton,
   StatusBadge,
 } from "../../components/ui/index.ts";
-import { appPageHref } from "../../lib/app-links.ts";
+import { appPageHref } from "../../lib/app-url.ts";
 import { forgetAppHistoryReturn, historyReturnKey, readAppHistoryReturn } from "../app/app-history-return.ts";
 import { runGroupReturnHref } from "../../lib/run-group-links.ts";
 import LazySectionError from "../../components/LazySectionError.tsx";
 import { chunkLoadErrorMessage } from "../../lib/chunk-error.ts";
+import { createOfflineState } from "../../lib/offline.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { fetchFailedMessage } from "../../lib/error-copy.ts";
-import { observeRun } from "./run-observation.ts";
+import { createScopedAbortSignal, observeRun } from "./run-observation.ts";
 import { createRunApplyRecovery, type ApplyAttempt } from "./run-apply-recovery.ts";
 import type { PendingRestartSnapshot, RestartConfirmationHandle } from "./run-retry-actions.ts";
 import {
   createLastGoodValue,
-  latestOrUndefined,
   readyOrUndefined,
+  settledOrUndefined,
 } from "../../lib/resource-read.ts";
 
 const APPLY_REQUEST_TIMEOUT_MS = 45_000;
 const REVIEW_STATE_READ_TIMEOUT_MS = 5_000;
+const LIVE_LOGS_POLL_MS = 3_000;
+const LIVE_LOGS_POLL_MAX_MS = 30_000;
+const MAX_LIVE_LOGS_POLL_FAILURES = 4;
 const RELEASE_ACTIVATION_POLL_MS = 3_000;
 const READINESS_UNAVAILABLE_WAIT_MS = 30_000;
 const READINESS_UNAVAILABLE_MAX_RETRIES = Math.floor(
@@ -157,6 +148,42 @@ const PolicyReasonList = lazy(routeModule(() => import("../../components/run/Pol
 const loadRunExpertDetails = () => import("./RunExpertDetails.tsx");
 const loadRunRetryActions = routeModule(() => import("./run-retry-actions.ts"));
 const loadInstallConfigList = routeModule(() => import("../../lib/install-config-list.ts"));
+type AppHandoffModule = typeof import("../../lib/app-handoff.ts");
+const loadAppHandoffModule = routeModule(() => import("../../lib/app-handoff.ts"));
+const loadControlApiConnections = routeModule(
+  () => import("../../lib/control-api-connections.ts"),
+);
+const loadAppliedRunStateVersion = routeModule(
+  () => import("../../lib/applied-run-state-version.ts"),
+);
+const loadRunCost = routeModule(() => import("../../lib/run-cost.ts"));
+let cachedAppHandoffModule: AppHandoffModule | undefined;
+const EMPTY_PROVIDER_CONNECTIONS: readonly ProviderConnection[] = [];
+
+/** Cheap pre-screen so plain `/runs/:id` visits never download `app-handoff.ts`. */
+function hasAppHandoffSearchParams(search: string): boolean {
+  if (!search) return false;
+  const params = new URLSearchParams(search);
+  return params.has("product") && params.has("return_uri");
+}
+
+/** Pure receipt check matching `applied-run-state-version.ts` without eager chunk pull. */
+function committedStateVersionIdForApply(run: Run | undefined): string | undefined {
+  const evidence = run?.executionEvidence;
+  if (
+    run?.type !== "apply" ||
+    run.status !== "succeeded" ||
+    !run.planRunId ||
+    evidence?.action !== "apply" ||
+    evidence.outcome !== "committed" ||
+    evidence.runId !== run.id ||
+    evidence.planRunId !== run.planRunId
+  ) {
+    return undefined;
+  }
+  const id = evidence.commit?.stateVersionId;
+  return typeof id === "string" && id.trim().length > 0 ? id : undefined;
+}
 const ProviderResolutionTable = lazy(
   routeModule(() =>
     loadRunExpertDetails().then((mod) => ({ default: mod.ProviderResolutionTable })),
@@ -271,25 +298,36 @@ function accessIssueSummary(issue: AccessIssueKind): {
 }
 
 function DiagnosticPre(props: { readonly text: string }) {
-  const [copied, setCopied] = createSignal(false);
+  const [copyState, setCopyState] = createSignal<"idle" | "copied" | "failed">("idle");
   let disposed = false;
   let resetTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => {
     disposed = true;
     if (resetTimer !== undefined) clearTimeout(resetTimer);
   });
+  const scheduleReset = () => {
+    if (resetTimer !== undefined) clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      if (!disposed) setCopyState("idle");
+    }, 2_000);
+  };
   const copy = async () => {
-    if (typeof navigator === "undefined" || !navigator.clipboard) return;
+    if (typeof navigator === "undefined" || !navigator.clipboard) {
+      setCopyState("failed");
+      scheduleReset();
+      return;
+    }
     try {
       await navigator.clipboard.writeText(props.text);
       if (disposed) return;
-      setCopied(true);
-      if (resetTimer !== undefined) clearTimeout(resetTimer);
-      resetTimer = setTimeout(() => {
-        if (!disposed) setCopied(false);
-      }, 2_000);
+      setCopyState("copied");
+      scheduleReset();
     } catch {
-      // Clipboard may be unavailable in restricted contexts; leave text selectable.
+      // Clipboard may be unavailable in restricted contexts; leave text selectable
+      // and announce failure politely instead of silent no-op.
+      if (disposed) return;
+      setCopyState("failed");
+      scheduleReset();
     }
   };
   return (
@@ -300,15 +338,19 @@ function DiagnosticPre(props: { readonly text: string }) {
           class="wa-pre-copy"
           onClick={() => void copy()}
         >
-          <Show when={copied()} fallback={<Copy size={14} aria-hidden="true" />}>
+          <Show when={copyState() === "copied"} fallback={<Copy size={14} aria-hidden="true" />}>
             <Check size={14} aria-hidden="true" />
           </Show>
           <span>
-            {copied() ? t("account.apiKeys.copied") : t("account.apiKeys.copy")}
+            {copyState() === "copied" ? t("account.apiKeys.copied") : t("account.apiKeys.copy")}
           </span>
         </button>
-        <span class="sr-only" aria-live="polite">
-          {copied() ? t("account.apiKeys.copied") : ""}
+        <span class="sr-only" role="status" aria-live="polite">
+          {copyState() === "copied"
+            ? t("account.apiKeys.copied")
+            : copyState() === "failed"
+              ? t("error.generic")
+              : ""}
         </span>
       </div>
       <pre class="wa-pre">{props.text}</pre>
@@ -332,6 +374,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   });
   let disposed = false;
   let runEpoch = 0;
+  const [logPollFailures, setLogPollFailures] = createSignal(0);
   const revisionRetryAttempts: RevisionPlanAttemptStore = new Map();
   const rollbackAttemptKeys = new Map<string, string>();
   const applyRecovery = createRunApplyRecovery(ownsApply);
@@ -339,7 +382,64 @@ function Inner(props: { readonly session: SessionRecord }) {
     disposed = true;
     applyRecovery.abort();
   });
-  const appHandoff = createMemo(() => appHandoffFromSearch(routeLocation.search));
+  const offline = createOfflineState();
+  const [appHandoffModule, setAppHandoffModule] = createSignal<
+    AppHandoffModule | undefined
+  >(cachedAppHandoffModule);
+  const [appHandoffLoadFailed, setAppHandoffLoadFailed] = createSignal(false);
+  let appHandoffLoadPromise: Promise<AppHandoffModule | undefined> | undefined;
+  const hasHandoffSearch = createMemo(() =>
+    hasAppHandoffSearchParams(routeLocation.search),
+  );
+  const appHandoffPending = () =>
+    hasHandoffSearch() && !appHandoffModule() && !appHandoffLoadFailed();
+  const ensureAppHandoffModule = (): Promise<AppHandoffModule | undefined> => {
+    const existing = cachedAppHandoffModule;
+    if (existing) {
+      if (!disposed && currentSessionCheck()()) {
+        batch(() => {
+          setAppHandoffLoadFailed(false);
+          setAppHandoffModule(() => existing);
+        });
+      }
+      return Promise.resolve(existing);
+    }
+    if (appHandoffLoadPromise) return appHandoffLoadPromise;
+    const isCurrentSession = currentSessionCheck();
+    setAppHandoffLoadFailed(false);
+    const pending = loadAppHandoffModule().then(
+      (mod) => {
+        if (appHandoffLoadPromise === pending) appHandoffLoadPromise = undefined;
+        cachedAppHandoffModule = mod;
+        if (!disposed && isCurrentSession()) {
+          batch(() => {
+            setAppHandoffLoadFailed(false);
+            setAppHandoffModule(() => mod);
+          });
+        }
+        return mod;
+      },
+      () => {
+        if (appHandoffLoadPromise === pending) appHandoffLoadPromise = undefined;
+        if (!disposed && isCurrentSession()) setAppHandoffLoadFailed(true);
+        return undefined;
+      },
+    );
+    appHandoffLoadPromise = pending;
+    return pending;
+  };
+  createEffect(() => {
+    if (!hasHandoffSearch()) {
+      setAppHandoffLoadFailed(false);
+      return;
+    }
+    if (appHandoffModule() || offline()) return;
+    void ensureAppHandoffModule();
+  });
+  const appHandoff = createMemo(() => {
+    if (!hasHandoffSearch()) return undefined;
+    return appHandoffModule()?.appHandoffFromSearch(routeLocation.search);
+  });
   // App history passes one local, literal origin hint. The return target is
   // always derived from this authorized Run's Capsule ID, never from query data.
   const fromAppHistory = () => {
@@ -355,9 +455,13 @@ function Inner(props: { readonly session: SessionRecord }) {
   const appReturnHref = (id: string) => appPageHref(id, fromAppHistory() ? "history" : undefined);
   const appReturnLabel = () => t(fromAppHistory() ? "run.backToAppHistory" : "run.backToApp");
   const readScope = createMemo(() => ({ id: runId() }));
+  const scopedSignal = createScopedAbortSignal(readScope);
   const readOptions = (scope = readScope()) => {
     const isCurrentSession = currentSessionCheck();
-    return { isCurrent: () => !disposed && readScope() === scope && isCurrentSession() };
+    return {
+      signal: scopedSignal(scope),
+      isCurrent: () => !disposed && readScope() === scope && isCurrentSession(),
+    };
   };
   const [run, { refetch: refetchRun, mutate: mutateRun }] = createResource<Run, ReturnType<typeof readScope>>(
     readScope,
@@ -405,12 +509,23 @@ function Inner(props: { readonly session: SessionRecord }) {
     ReturnType<typeof readScope>
   >(
     readScope,
-    async (scope, { refetching }) => ({
-      scope,
-      logs: await getRunLogs(scope.id, {
-        ...readOptions(scope), reuseRecentSharedAuthProbe: !refetching,
-      }),
-    }),
+    async (scope, { refetching }) => {
+      try {
+        const result = {
+          scope,
+          logs: await getRunLogs(scope.id, {
+            ...readOptions(scope), reuseRecentSharedAuthProbe: !refetching,
+          }),
+        };
+        if (readScope() === scope) setLogPollFailures(0);
+        return result;
+      } catch (cause) {
+        if (readScope() === scope && refetching) {
+          setLogPollFailures((count) => count + 1);
+        }
+        throw cause;
+      }
+    },
   );
   // Logs are supporting detail. Read .latest in an effect so a slow initial
   // log request never suspends the Run screen itself.
@@ -436,19 +551,63 @@ function Inner(props: { readonly session: SessionRecord }) {
     return previous?.run === scope && previous.type === current.type ? previous : { run: scope, type: current.type };
   });
   // A failed cost read is unavailable and is never treated as free.
-  const [cost, { refetch: refetchCost }] = createResource(costScope, async (scope) => {
+  const [cost, { refetch: refetchCost }] = createResource<
+    {
+      readonly scope: NonNullable<ReturnType<typeof costScope>>;
+      readonly read: RunCostRead;
+      readonly display?: RunCostDisplayState;
+    },
+    NonNullable<ReturnType<typeof costScope>>
+  >(costScope, async (scope) => {
     const options = readOptions(scope.run);
+    const isCurrent = () => options.isCurrent() && costScope() === scope;
+    let runCost: typeof import("../../lib/run-cost.ts");
+    try {
+      runCost = await loadRunCost();
+    } catch {
+      if (options.signal.aborted || !isCurrent()) {
+        throw (
+          options.signal.reason ??
+          new DOMException("The operation was aborted", "AbortError")
+        );
+      }
+      return {
+        scope,
+        read: { status: "unavailable" },
+        display: { kind: "unavailable" },
+      };
+    }
+    if (options.signal.aborted || !isCurrent()) {
+      throw (
+        options.signal.reason ??
+        new DOMException("The operation was aborted", "AbortError")
+      );
+    }
+    const read = await runCost.readRunCost(() => getRunCostInfo(scope.run.id, {
+      ...options, isCurrent,
+    }), scope.run.id);
+    if (options.signal.aborted || !isCurrent()) {
+      throw (
+        options.signal.reason ??
+        new DOMException("The operation was aborted", "AbortError")
+      );
+    }
+    const state = runCost.runCostDisplayState(read);
     return {
       scope,
-      read: await readRunCost(() => getRunCostInfo(scope.run.id, {
-        ...options, isCurrent: () => options.isCurrent() && costScope() === scope,
-      }), scope.run.id),
+      read,
+      display: runCost.runCostDisplayHasContent(state) ? state : undefined,
     };
   });
   const costRead = () => {
-    const value = readyOrUndefined(cost);
+    const value = settledOrUndefined(cost);
     const scope = costScope();
     return scope && value?.scope === scope ? value.read : undefined;
+  };
+  const costDisplay = () => {
+    const value = settledOrUndefined(cost);
+    const scope = costScope();
+    return scope && value?.scope === scope ? value.display : undefined;
   };
   const costBlocked = () => {
     const read = costRead();
@@ -473,24 +632,87 @@ function Inner(props: { readonly session: SessionRecord }) {
       referencedConnectionIds,
     });
   });
-  const providerConnectionRequestLoader =
-    createRunProviderConnectionRequestLoader({
-      releaseOwned: listReleaseOwnedProviderConnectionsWithSignal,
-      workspace: listProviderConnectionsWithSignal,
-    });
-  onCleanup(() => providerConnectionRequestLoader.abort());
+  let activeProviderConnectionsController: AbortController | undefined;
+  onCleanup(() => {
+    activeProviderConnectionsController?.abort();
+    activeProviderConnectionsController = undefined;
+  });
   const [providerConnectionsForRun, { refetch: refetchProviderConnections }] =
     createResource<readonly ProviderConnection[], string>(
       providerConnectionRequest,
-      (request: string) => {
+      async (request: string) => {
+        activeProviderConnectionsController?.abort();
         const parsed = JSON.parse(request) as {
           readonly workspaceId: string;
           readonly referencedConnectionIds: readonly string[];
         };
-        return providerConnectionRequestLoader.load(
-          parsed.workspaceId,
-          parsed.referencedConnectionIds,
+        const workspaceId = parsed.workspaceId.trim();
+        const referencedIds = new Set(
+          parsed.referencedConnectionIds.filter(
+            (id): id is string => typeof id === "string" && id.length > 0,
+          ),
         );
+        if (!workspaceId || referencedIds.size === 0) {
+          activeProviderConnectionsController = undefined;
+          return EMPTY_PROVIDER_CONNECTIONS;
+        }
+        const controller = new AbortController();
+        activeProviderConnectionsController = controller;
+        const scope = readScope();
+        const { signal: scopeSignal, isCurrent } = readOptions(scope);
+        const signal =
+          typeof AbortSignal.any === "function"
+            ? AbortSignal.any([scopeSignal, controller.signal])
+            : controller.signal;
+        const throwIfStale = () => {
+          if (signal.aborted || !isCurrent()) {
+            throw (
+              signal.reason ??
+              new DOMException("The operation was aborted", "AbortError")
+            );
+          }
+        };
+        try {
+          const {
+            listProviderConnectionsWithSignal,
+            listReleaseOwnedProviderConnectionsWithSignal,
+          } = await loadControlApiConnections();
+          throwIfStale();
+          const releaseOwned =
+            await listReleaseOwnedProviderConnectionsWithSignal(
+              workspaceId,
+              signal,
+            );
+          throwIfStale();
+          const releaseById = new Map<string, ProviderConnection>();
+          for (const connection of releaseOwned) {
+            if (referencedIds.has(connection.id)) {
+              releaseById.set(connection.id, connection);
+            }
+          }
+          if ([...referencedIds].every((id) => releaseById.has(id))) {
+            return [...releaseById.values()];
+          }
+          const workspaceConnections = await listProviderConnectionsWithSignal(
+            workspaceId,
+            signal,
+          );
+          throwIfStale();
+          const merged = new Map<string, ProviderConnection>();
+          for (const connection of workspaceConnections) {
+            if (referencedIds.has(connection.id)) {
+              merged.set(connection.id, connection);
+            }
+          }
+          for (const connection of releaseById.values()) {
+            merged.set(connection.id, connection);
+          }
+          return [...merged.values()];
+        } finally {
+          if (activeProviderConnectionsController === controller) {
+            activeProviderConnectionsController = undefined;
+          }
+        }
       },
     );
   // The owning app, for the plain-language summary sentence + back link.
@@ -501,22 +723,26 @@ function Inner(props: { readonly session: SessionRecord }) {
       const id = capsuleId();
       return id ? { id, scope: readScope() } : null;
     },
-    async ({ id, scope }) => ({
-      scope,
-      value: await getCapsule(id, {
-        ...readOptions(scope),
-        // A Plan also uses this read to check the base state before approval.
-        reuseRecentSharedAuthProbe: isSucceededApplyRun(runLatest()),
-        cache: "no-store", signal: AbortSignal.timeout(REVIEW_STATE_READ_TIMEOUT_MS),
-      }),
-    }),
+    async ({ id, scope }) => {
+      const options = readOptions(scope);
+      const timeoutSignal = AbortSignal.timeout(REVIEW_STATE_READ_TIMEOUT_MS);
+      const signal = typeof AbortSignal.any === "function"
+        ? AbortSignal.any([options.signal, timeoutSignal])
+        : timeoutSignal;
+      return {
+        scope,
+        value: await getCapsule(id, {
+          ...options,
+          // A Plan also uses this read to check the base state before approval.
+          reuseRecentSharedAuthProbe: isSucceededApplyRun(runLatest()),
+          cache: "no-store",
+          signal,
+        }),
+      };
+    },
   );
   const capsuleLatest = () => {
-    const state = capsule.state;
-    const current =
-      state === "ready" || (state === "refreshing" && !capsule.error)
-        ? untrack(() => latestOrUndefined(capsule))
-        : undefined;
+    const current = settledOrUndefined(capsule);
     return current?.scope === readScope() && current.value.id === capsuleId() ? current.value : undefined;
   };
   const reviewState = (r: Run): "ready" | "checking" | "unavailable" | "changed" => {
@@ -595,16 +821,24 @@ function Inner(props: { readonly session: SessionRecord }) {
     return JSON.stringify([id, r.id, r.workspaceId, r.environment, committedStateVersionIdForApply(r)]);
   });
   const [stateVersions, { refetch: refetchStateVersions }] = createResource<
-    Awaited<ReturnType<typeof readAppliedRunStateVersion>>, string
+    PublicStateVersion | undefined, string
   >(
     appliedRunStateVersionKey,
     async (key, { refetching }) => {
       const [capsuleId, runId, workspaceId, environment, stateVersionId] = JSON.parse(key) as
         [string, string, string, string | null, string | null];
+      const options = { ...readOptions(), reuseRecentSharedAuthProbe: !refetching };
+      const { readAppliedRunStateVersion } = await loadAppliedRunStateVersion();
+      if (options.signal.aborted || !options.isCurrent()) {
+        throw (
+          options.signal.reason ??
+          new DOMException("The operation was aborted", "AbortError")
+        );
+      }
       return await readAppliedRunStateVersion({
         capsuleId, runId, workspaceId, environment: environment ?? undefined,
         stateVersionId: stateVersionId ?? undefined,
-      }, undefined, { ...readOptions(), reuseRecentSharedAuthProbe: !refetching });
+      }, undefined, options);
     },
   );
   const completedRunStateVersion = createMemo(() => {
@@ -709,7 +943,7 @@ function Inner(props: { readonly session: SessionRecord }) {
     workspaceId: string | undefined,
   ): void => {
     if (!workspaceId) return;
-    clearCapsuleListCache(workspaceId);
+    clearLoadedCapsuleListCache(workspaceId);
     void loadInstallConfigList()
       .then(({ clearInstallConfigListCache }) => clearInstallConfigListCache(workspaceId))
       .catch(() => {});
@@ -746,6 +980,7 @@ function Inner(props: { readonly session: SessionRecord }) {
     clearWorkspaceProjectionCaches(r.workspaceId);
   });
 
+  const [sseActive, setSseActive] = createSignal(false);
   const pageVisible = observeRun({
     readScope,
     readOptions,
@@ -754,17 +989,25 @@ function Inner(props: { readonly session: SessionRecord }) {
     mutateRun,
     refetchRun,
     refetchLogs,
+    onSseActive: setSseActive,
   });
 
-  // Stream live OpenTofu progress lines while the Run is actively executing,
-  // even when SSE holds the status channel open without status transitions.
+  // Stream live OpenTofu progress lines while the Run is actively executing
+  // and SSE holds the status channel open without status transitions (when
+  // SSE is inactive, observeRun's fallback poll already refreshes logs).
   createEffect(() => {
+    void logs.state;
     const current = runLatest();
-    if (!current || current.status !== "running" || !pageVisible()) return;
-    const timer = setInterval(() => {
+    if (!current || current.status !== "running" || !pageVisible() || !sseActive()) return;
+    if (logs.loading) return;
+    const failures = logPollFailures();
+    if (failures >= MAX_LIVE_LOGS_POLL_FAILURES) return;
+    const delay = Math.min(LIVE_LOGS_POLL_MS * 2 ** failures, LIVE_LOGS_POLL_MAX_MS);
+    const timer = setTimeout(() => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       if (!logs.loading) void refetchLogs();
-    }, 3_000);
-    onCleanup(() => clearInterval(timer));
+    }, delay);
+    onCleanup(() => clearTimeout(timer));
   });
 
   const readinessReadRefused = () =>
@@ -782,10 +1025,12 @@ function Inner(props: { readonly session: SessionRecord }) {
   const retryCompletedRunReadiness = () => {
     unavailablePollStartedAt = undefined;
     unavailablePollAttempts = 0;
+    let pending: Promise<unknown> | undefined;
     batch(() => {
       setReadinessRetryEpoch((epoch) => epoch + 1);
-      void refetchCompletedRunReadiness();
+      pending = refetchCompletedRunReadiness();
     });
+    return pending;
   };
 
   createEffect(() => {
@@ -931,9 +1176,39 @@ function Inner(props: { readonly session: SessionRecord }) {
       r.id,
     ]) ? r.capsuleId : undefined;
 
+  const [reloadingLaunchSurfaces, setReloadingLaunchSurfaces] = createSignal(false);
+  let launchReloadToken = 0;
+  const reloadCompletedRunUiSurfaces = async (): Promise<void> => {
+    if (reloadingLaunchSurfaces()) return;
+    const token = ++launchReloadToken;
+    setReloadingLaunchSurfaces(true);
+    try {
+      await refetchCompletedRunUiSurfaces();
+    } catch {
+      // Notice remains shown while incomplete/errored.
+    } finally {
+      if (!disposed && launchReloadToken === token) setReloadingLaunchSurfaces(false);
+    }
+  };
+  const [retryingSummary, setRetryingSummary] = createSignal<(() => unknown) | undefined>();
+  let summaryRetryToken = 0;
+  const runSummaryRetry = async (retry: () => unknown): Promise<void> => {
+    if (retryingSummary()) return;
+    const token = ++summaryRetryToken;
+    setRetryingSummary(() => retry);
+    try {
+      await retry();
+    } catch {
+      // Rendered via summary() / resource error state.
+    } finally {
+      if (!disposed && summaryRetryToken === token) setRetryingSummary(undefined);
+    }
+  };
+
   const approve = createAction(async (attempt: ApplyAttempt) => {
     const current = runLatest();
     if (isRouting() || !ownsApply(attempt) || !canApproveCurrentRun(current) || heldUninstallApp(current)) return;
+    if (cancel.busy()) return;
     try {
       const approved = await approveRun(attempt.plan, {
         isCurrent: () => ownsApply(attempt),
@@ -949,6 +1224,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   const cancel = createAction(async (attempt: ApplyAttempt) => {
     const current = runLatest();
     if (isRouting() || !ownsApply(attempt) || !current || !canCancelRun(current)) return;
+    if (approve.busy()) return;
     const { isCurrent: ownsRead } = readOptions();
     const isCurrent = () => ownsRead() && ownsApply(attempt);
     try {
@@ -1002,7 +1278,10 @@ function Inner(props: { readonly session: SessionRecord }) {
   };
   const applyRunHref = (id: string): string => {
     const path = `/runs/${encodeURIComponent(id)}`;
-    const withHandoff = appendAppHandoff(path, appHandoff()) ?? path;
+    const handoff = appHandoff();
+    const withHandoff =
+      (handoff ? appHandoffModule()?.appendAppHandoff(path, handoff) : undefined) ??
+      path;
     return withRunGroupOrigin(withAppHistoryOrigin(withHandoff));
   };
   const linkedApplyHref = (plan: Run): string | undefined => {
@@ -1017,6 +1296,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   // button is withheld — don't show a "ready to deploy" line during this
   // window (a settled 確認中 progress line instead of ready-copy-with-no-button).
   const deployApprovalResolving = (r: Run): boolean =>
+    Boolean(r.capsuleId) &&
     isDeployApprovalCandidate(r) &&
     !applied() &&
     !siblingRuns.error &&
@@ -1060,6 +1340,10 @@ function Inner(props: { readonly session: SessionRecord }) {
     if (isRouting()) return;
     const applyRunId = applyRun.id;
     if (typeof applyRunId === "string" && applyRunId && applyRunId !== attempt.plan.id) {
+      if (hasHandoffSearch() && !appHandoffModule()) {
+        await ensureAppHandoffModule();
+        if (!ownsApply(attempt) || isRouting()) return;
+      }
       navigate(applyRunHref(applyRunId));
       return;
     }
@@ -1130,6 +1414,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   let pendingRestart: PendingRestartSnapshot | undefined;
 
   const restartFailedInitialPlan = createAction(async () => {
+    if (retryPlan.busy()) return;
     const currentRun = runLatest();
     const instId = currentRun?.capsuleId;
     if (
@@ -1145,13 +1430,18 @@ function Inner(props: { readonly session: SessionRecord }) {
     const attempt = { plan: currentRun, epoch: runEpoch };
     const { subject, primaryAccountId } = props.session;
     const sessionIsCurrent = currentSessionCheck();
-    const isCurrent = () => ownsApply(attempt) && sessionIsCurrent() &&
+    const isCurrent = () => ownsApply(attempt) && sessionIsCurrent() && !retryPlan.busy() &&
       props.session.subject === subject && props.session.primaryAccountId === primaryAccountId;
     const canContinue = () => !isRouting() && isCurrent();
     if (!canContinue()) return;
 
     try {
-      const { runRestartFailedInitialPlan } = await loadRunRetryActions();
+      const [{ runRestartFailedInitialPlan }] = await Promise.all([
+        loadRunRetryActions(),
+        hasHandoffSearch() && !appHandoffModule()
+          ? ensureAppHandoffModule()
+          : undefined,
+      ]);
       if (!canContinue()) return;
       await runRestartFailedInitialPlan({
         currentRun,
@@ -1179,17 +1469,23 @@ function Inner(props: { readonly session: SessionRecord }) {
   });
 
   const retryPlan = createAction(async () => {
+    if (restartFailedInitialPlan.busy()) return;
     const currentRun = runLatest();
     const instId = currentRun?.capsuleId;
     if (!currentRun || !instId) return;
     const attempt = { plan: currentRun, epoch: runEpoch };
     const { subject, primaryAccountId } = props.session;
     // The router keeps the Run mounted while the destination loads.
-    const isCurrent = () => !isRouting() && ownsApply(attempt) &&
+    const isCurrent = () => !isRouting() && ownsApply(attempt) && !restartFailedInitialPlan.busy() &&
       props.session.subject === subject && props.session.primaryAccountId === primaryAccountId;
     if (!isCurrent()) return;
     try {
-      const { runRetryPlan } = await loadRunRetryActions();
+      const [{ runRetryPlan }] = await Promise.all([
+        loadRunRetryActions(),
+        hasHandoffSearch() && !appHandoffModule()
+          ? ensureAppHandoffModule()
+          : undefined,
+      ]);
       if (!isCurrent()) return;
       await runRetryPlan({
         currentRun,
@@ -1243,11 +1539,17 @@ function Inner(props: { readonly session: SessionRecord }) {
     setChangesDetailsOpen(false);
     setExpertDetailsOpen(false);
     setProviderAttentionOpen(false);
+    setLogPollFailures(0);
+    launchReloadToken += 1;
+    setReloadingLaunchSurfaces(false);
+    summaryRetryToken += 1;
+    setRetryingSummary(undefined);
   });
 
   const confirmApprove = async (): Promise<void> => {
     const r = runLatest();
     if (isRouting() || !r || !canApproveCurrentRun(r) || approve.busy() || heldUninstallApp(r)) return;
+    if (cancel.busy()) return;
     const attempt = { plan: r, epoch: runEpoch };
     if (!ownsApply(attempt)) return;
     if (r.type !== "destroy_plan") {
@@ -1261,6 +1563,7 @@ function Inner(props: { readonly session: SessionRecord }) {
         !isRouting() &&
         ownsApply(attempt) &&
         canApproveCurrentRun(runLatest()) &&
+        !cancel.busy() &&
         !heldUninstallApp(r),
     };
     setDecisionConfirmation(pending);
@@ -1276,11 +1579,12 @@ function Inner(props: { readonly session: SessionRecord }) {
     });
     if (decisionConfirmation() === pending) setDecisionConfirmation(undefined);
     if (!ok || !ownsApply(attempt) || !canApproveCurrentRun(runLatest()) || approve.busy() || heldUninstallApp(r)) return;
+    if (cancel.busy()) return;
     await approve.run(attempt);
   };
   const confirmCancel = async (): Promise<void> => {
     const r = runLatest();
-    if (isRouting() || !r || !canCancelRun(r) || cancel.busy()) return;
+    if (isRouting() || !r || !canCancelRun(r) || cancel.busy() || approve.busy()) return;
     const attempt = { plan: r, epoch: runEpoch };
     if (!ownsApply(attempt)) return;
     const operation = operationLabel(r?.type);
@@ -1289,7 +1593,7 @@ function Inner(props: { readonly session: SessionRecord }) {
       controller: new AbortController(),
       isCurrent: () => {
         const current = runLatest();
-        return !isRouting() && ownsApply(attempt) && current !== undefined && canCancelRun(current);
+        return !isRouting() && ownsApply(attempt) && current !== undefined && canCancelRun(current) && !approve.busy();
       },
     };
     setDecisionConfirmation(pending);
@@ -1305,7 +1609,7 @@ function Inner(props: { readonly session: SessionRecord }) {
     });
     if (decisionConfirmation() === pending) setDecisionConfirmation(undefined);
     const current = runLatest();
-    if (!ok || !ownsApply(attempt) || !current || !canCancelRun(current) || cancel.busy()) return;
+    if (!ok || !ownsApply(attempt) || !current || !canCancelRun(current) || cancel.busy() || approve.busy()) return;
     await cancel.run(attempt);
   };
   // Only the states the run API's cancel route actually accepts: a `running`
@@ -1317,11 +1621,19 @@ function Inner(props: { readonly session: SessionRecord }) {
     return r !== undefined && canCancelRun(r);
   };
 
-  const appConnectHref = () =>
-    createAppHandoffConnectHref(appHandoff(), completedRunLaunchUrl(), {
-      runId: runLatest()?.id,
-      capsuleId: runLatest()?.capsuleId,
-    });
+  const appConnectHref = () => {
+    const handoff = appHandoff();
+    return handoff
+      ? appHandoffModule()?.createAppHandoffConnectHref(
+          handoff,
+          completedRunLaunchUrl(),
+          {
+            runId: runLatest()?.id,
+            capsuleId: runLatest()?.capsuleId,
+          },
+        )
+      : undefined;
+  };
 
   // --- summary layer ---------------------------------------------------------
 
@@ -1690,6 +2002,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                     <Button
                       variant="secondary"
                       type="button"
+                      busy={run.loading}
                       onClick={() => void refetchRun()}
                     >
                       {t("common.retry")}
@@ -1724,10 +2037,16 @@ function Inner(props: { readonly session: SessionRecord }) {
                     {t("run.refreshFailed")}
                   </p>
                 </Show>
-                <Show when={completedRunLaunchNotice()}>
+                <Show when={completedRunLaunchNotice() || reloadingLaunchSurfaces()}>
                   <p class="wa-notice" role="alert">
                     {t("app.incomplete.screens")}
-                    <Button variant="secondary" size="sm" type="button" onClick={() => void refetchCompletedRunUiSurfaces()}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      type="button"
+                      busy={reloadingLaunchSurfaces()}
+                      onClick={() => void reloadCompletedRunUiSurfaces()}
+                    >
                       {t("app.open.reload")}
                     </Button>
                   </p>
@@ -1770,9 +2089,14 @@ function Inner(props: { readonly session: SessionRecord }) {
                       </div>
                     )}
                   </Show>
-                  <Show when={summary()?.retry}>
+                  <Show when={summary()?.retry ?? retryingSummary()}>
                     {(retry) => (
-                      <Button variant="secondary" type="button" onClick={() => void retry()()}>
+                      <Button
+                        variant="secondary"
+                        type="button"
+                        busy={Boolean(retryingSummary())}
+                        onClick={() => void runSummaryRetry(retry())}
+                      >
                         {t("common.retry")}
                       </Button>
                     )}
@@ -1790,16 +2114,10 @@ function Inner(props: { readonly session: SessionRecord }) {
                   {/* cost (backend values only). A failed read is an explicit
                       unknown-cost line, never silence; a rated-zero or
                       billing-disabled cost renders nothing unless blocked. */}
-                  <Show when={isDeployableRun(r()) && cost.loading}>
+                  <Show when={isDeployableRun(r()) && cost.loading && !costRead()}>
                     <p class="wa-cost-line" role="status">{t("run.cost.loading")}</p>
                   </Show>
-                  <Show
-                    when={(() => {
-                      const read = isDeployableRun(r()) ? costRead() : undefined;
-                      const state = read ? runCostDisplayState(read) : undefined;
-                      return state && runCostDisplayHasContent(state) ? state : undefined;
-                    })()}
-                  >
+                  <Show when={isDeployableRun(r()) ? costDisplay() : undefined}>
                     {(state) => (
                       <>
                         <ErrorBoundary fallback={lazySectionFallback}>
@@ -1808,7 +2126,13 @@ function Inner(props: { readonly session: SessionRecord }) {
                           </Suspense>
                         </ErrorBoundary>
                         <Show when={state().kind === "unavailable"}>
-                          <Button variant="secondary" size="sm" type="button" onClick={() => void refetchCost()}>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            type="button"
+                            busy={cost.loading}
+                            onClick={() => void refetchCost()}
+                          >
                             {t("run.cost.retry")}
                           </Button>
                         </Show>
@@ -1836,6 +2160,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                           r().type === "destroy_plan" ? "danger" : "primary"
                         }
                         type="button"
+                        disabled={cancel.busy()}
                         busy={approve.busy()}
                         onClick={() => void confirmApprove()}
                       >
@@ -1863,7 +2188,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                           r().type === "destroy_plan" ? "danger" : "primary"
                         }
                         type="button"
-                        disabled={deploy.busy() || !canApplyWithCost()}
+                        disabled={!canApplyWithCost()}
                         busy={deploy.busy()}
                         onClick={() => void deploy.run(undefined)}
                       >
@@ -1882,6 +2207,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                       <Button
                         variant="secondary"
                         type="button"
+                        disabled={retryPlan.busy()}
                         busy={restartFailedInitialPlan.busy()}
                         onPointerEnter={preloadRetryActions}
                         onFocus={preloadRetryActions}
@@ -1908,6 +2234,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                       <Button
                         variant="secondary"
                         type="button"
+                        disabled={restartFailedInitialPlan.busy()}
                         busy={retryPlan.busy()}
                         onPointerEnter={preloadRetryActions}
                         onFocus={preloadRetryActions}
@@ -1922,6 +2249,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                       <Button
                         variant="ghost"
                         type="button"
+                        disabled={approve.busy()}
                         busy={cancel.busy()}
                         onClick={() => void confirmCancel()}
                       >
@@ -1949,9 +2277,10 @@ function Inner(props: { readonly session: SessionRecord }) {
                             {(href) => (
                               <Button variant="secondary" href={href()}>
                                 {t("run.appHandoff.open", {
-                                  app: appHandoffProductLabel(
-                                    appHandoff()!.product,
-                                  ),
+                                  app:
+                                    appHandoffModule()?.appHandoffProductLabel(
+                                      appHandoff()!.product,
+                                    ) ?? appHandoff()!.product,
                                 })}
                               </Button>
                             )}
@@ -2009,7 +2338,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                       <Button
                         variant="danger"
                         type="button"
-                        disabled={deploy.busy() || !canApplyWithCost()}
+                        disabled={!canApplyWithCost()}
                         busy={deploy.busy()}
                         onClick={() => void deploy.run(true)}
                       >
@@ -2052,8 +2381,8 @@ function Inner(props: { readonly session: SessionRecord }) {
                     <Button
                       variant="secondary"
                       type="button"
-                      disabled={deploy.busy() || checkingApply() || recheckApply.busy()}
-                      busy={checkingApply()}
+                      disabled={deploy.busy()}
+                      busy={checkingApply() || recheckApply.busy()}
                       onClick={() => void recheckApply.run()}
                     >
                       {t("common.retry")}
@@ -2166,7 +2495,11 @@ function Inner(props: { readonly session: SessionRecord }) {
                 </Show>
 
                 {/* ===== change detail — surfaced by default, not buried ===== */}
-                <Show when={planResources().some(isActionablePlanResource)}>
+                <Show
+                  when={planResources().some((resource) =>
+                    resource.actions.some((action) => action !== "no-op"),
+                  )}
+                >
                   <Card>
                     <ErrorBoundary fallback={lazySectionFallback}>
                       <Suspense fallback={<Skeleton variant="row" count={2} />}>
@@ -2191,6 +2524,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                           variant="secondary"
                           size="sm"
                           type="button"
+                          busy={providerConnectionsForRun.loading}
                           onClick={() => void refetchProviderConnections()}
                         >
                           {t("common.retry")}
@@ -2252,7 +2586,10 @@ function Inner(props: { readonly session: SessionRecord }) {
                               logsLoading={logs.loading}
                               logsError={logs.error}
                               hasLogData={Boolean(logData())}
-                              onRetryLogs={() => void refetchLogs()}
+                              onRetryLogs={() => {
+                                setLogPollFailures(0);
+                                void refetchLogs();
+                              }}
                               classifyCode={accessIssueFromErrorCode}
                               Pre={DiagnosticPre}
                             />
@@ -2269,7 +2606,10 @@ function Inner(props: { readonly session: SessionRecord }) {
                             size="sm"
                             type="button"
                             busy={logs.loading}
-                            onClick={() => void refetchLogs()}
+                            onClick={() => {
+                              setLogPollFailures(0);
+                              void refetchLogs();
+                            }}
                           >
                             {t("common.retry")}
                           </Button>
@@ -2308,24 +2648,26 @@ function Inner(props: { readonly session: SessionRecord }) {
 
                 {/* A late QR card must not move the recorded changes or the
                     reference disclosure while the person is reading them. */}
-                <Show when={!appHandoff() && r().status === "succeeded" && r().type === "apply" && completedRunLaunchUrl()}>
-                  {(url) => (
-                    <ErrorBoundary fallback={() => {
-                      const id = capsuleId();
-                      return id ? (
-                        <a class="tg-btn tg-btn-secondary" href={appPageHref(id, "phone")} rel="external">
-                          {t("app.phone.title")}
-                        </a>
-                      ) : null;
-                    }}>
-                      <Suspense fallback={<Skeleton variant="row" count={2} />}>
-                        <AppPhoneSection
-                          url={url()}
-                          appName={completedRunLaunchName() ?? appName() ?? ""}
-                        />
-                      </Suspense>
-                    </ErrorBoundary>
-                  )}
+                <Show when={!appHandoffPending()}>
+                  <Show when={!appHandoff() && r().status === "succeeded" && r().type === "apply" && completedRunLaunchUrl()}>
+                    {(url) => (
+                      <ErrorBoundary fallback={() => {
+                        const id = capsuleId();
+                        return id ? (
+                          <a class="tg-btn tg-btn-secondary" href={appPageHref(id, "phone")} rel="external">
+                            {t("app.phone.title")}
+                          </a>
+                        ) : null;
+                      }}>
+                        <Suspense fallback={<Skeleton variant="row" count={2} />}>
+                          <AppPhoneSection
+                            url={url()}
+                            appName={completedRunLaunchName() ?? appName() ?? ""}
+                          />
+                        </Suspense>
+                      </ErrorBoundary>
+                    )}
+                  </Show>
                 </Show>
               </div>
             )}

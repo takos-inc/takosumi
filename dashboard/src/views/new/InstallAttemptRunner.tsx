@@ -59,7 +59,7 @@ import {
   returnedInstallInputs,
   type InstallInputReturn,
 } from "./install-input-return.ts";
-import { installHistoryState } from "./install-route.ts";
+import { installHistoryState } from "./install-draft-history.ts";
 import type { InstallRunnerHandle, InstallStartRequest } from "./install-runner.ts";
 import { InstallScreen } from "./install-screen.ts";
 import InstallProgressCard from "./InstallProgressCard.tsx";
@@ -119,9 +119,11 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
   let completionRead: AbortController | undefined;
   let copyFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
 
+  const [reloadingCompletionScreen, setReloadingCompletionScreen] = createSignal(false);
   const clearCompletion = () => {
     completionRead?.abort();
     completionRead = undefined;
+    setReloadingCompletionScreen(false);
     if (copyFeedbackTimer !== undefined) {
       clearTimeout(copyFeedbackTimer);
       copyFeedbackTimer = undefined;
@@ -239,7 +241,11 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     });
   });
 
-  const readCompletionScreen = async (target: InstallCompletionTarget, tries: number) => {
+  const readCompletionScreen = async (
+    target: InstallCompletionTarget,
+    tries: number,
+    preserveUnavailable = false,
+  ) => {
     const ownsTarget = () => {
       const current = attempt.response();
       return !disposed && !sourceMismatch() && props.attemptId() === target.attemptId &&
@@ -250,7 +256,8 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
     completionRead?.abort();
     const controller = new AbortController();
     completionRead = controller;
-    setCompleted({ ...target, screen: "reading" });
+    if (preserveUnavailable) setReloadingCompletionScreen(true);
+    else setCompleted({ ...target, screen: "reading" });
     const isCurrent = () => completionRead === controller && ownsTarget();
     const isReading = () => isCurrent() && !controller.signal.aborted;
     let outcome: "empty" | "unavailable" = "unavailable";
@@ -293,7 +300,10 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
       setCompleted({ ...target, screen: outcome });
     } finally {
       clearTimeout(deadline);
-      if (completionRead === controller) completionRead = undefined;
+      if (completionRead === controller) {
+        completionRead = undefined;
+        setReloadingCompletionScreen(false);
+      }
     }
   };
 
@@ -328,7 +338,9 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
 
   const reloadCompletionScreen = () => {
     const done = completed();
-    if (done?.screen === "unavailable") void readCompletionScreen(done, 1);
+    if (done?.screen === "unavailable" && !reloadingCompletionScreen()) {
+      void readCompletionScreen(done, 1, true);
+    }
   };
 
   const stage = () => attempt.view().stage;
@@ -484,9 +496,9 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
                         when={done().url}
                         fallback={
                           <Show when={done().screen === "reading"}>
-                            <span class="iv-complete-reading">
-                              <Spinner size={18} />
-                              <span class="iv-complete-reading-text" aria-hidden="true">
+                            <span class="iv-complete-reading" role="status">
+                              <Spinner size={18} decorative />
+                              <span class="iv-complete-reading-text">
                                 {t("installStore.progress.finalizingHuman")}
                               </span>
                             </span>
@@ -513,9 +525,9 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
                       capsuleId: done().capsuleId,
                     })} fallback={
                       <Show when={done().screen === "reading"}>
-                        <span class="iv-complete-reading">
-                          <Spinner size={18} />
-                          <span class="iv-complete-reading-text" aria-hidden="true">
+                        <span class="iv-complete-reading" role="status">
+                          <Spinner size={18} decorative />
+                          <span class="iv-complete-reading-text">
                             {t("installStore.progress.finalizingHuman")}
                           </span>
                         </span>
@@ -529,7 +541,12 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
                     </Show>
                   </Show>
                   <Show when={done().screen === "unavailable"}>
-                    <Button type="button" variant="secondary" onClick={reloadCompletionScreen}>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      busy={reloadingCompletionScreen()}
+                      onClick={reloadCompletionScreen}
+                    >
                       {t("app.open.reload")}
                     </Button>
                   </Show>
@@ -670,13 +687,36 @@ function AttemptProblem(props: {
         <h2 data-stage-heading tabindex="-1">{title()}</h2>
         <p>{props.attempt.error() || text()}</p>
         <Show when={!props.attempt.error() && attemptProblemKey(code()) === "installStore.problem.generic" && diagnostic()?.message}>
-          {(message) => <p class="iv-muted">{message()}</p>}
+          {(message) => (
+            <details class="iv-disclosure">
+              <summary>
+                <span>{t("common.details")}</span>
+                <ChevronDown size={16} aria-hidden="true" />
+              </summary>
+              <p class="iv-muted">{message()}</p>
+            </details>
+          )}
         </Show>
       </div>
       <div class="iv-action-row">
         <Switch>
           <Match when={view().primary === "retry"}>
-            <Button type="button" variant="primary" disabled={view().primaryBlocked} onClick={() => props.attempt.resume()}>
+            <Button
+              type="button"
+              variant="primary"
+              busy={
+                props.attempt.driving() ||
+                props.attempt.mutating() === "continue" ||
+                props.attempt.mutating() === "replan"
+              }
+              disabled={
+                view().primaryBlocked &&
+                !props.attempt.driving() &&
+                props.attempt.mutating() !== "continue" &&
+                props.attempt.mutating() !== "replan"
+              }
+              onClick={() => props.attempt.resume()}
+            >
               {t("installStore.problem.retry")}
             </Button>
           </Match>

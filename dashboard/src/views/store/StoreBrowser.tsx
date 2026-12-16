@@ -13,15 +13,12 @@ import {
   ErrorBoundary,
   For,
   lazy,
-  Match,
   on,
   onCleanup,
   onMount,
   Show,
   Suspense,
-  Switch,
   type Component,
-  type JSX,
 } from "solid-js";
 import {
   filterTcsItems,
@@ -46,7 +43,6 @@ import {
 import { getTcsServers } from "../../lib/tcs-servers.ts";
 import { ChevronRight, Search, SlidersHorizontal, X } from "lucide-solid";
 import { listViewport, onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
-import { openModalDialog } from "../../lib/modal-dialog.ts";
 import { isImeComposing } from "../../lib/ime.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import AppFace from "../../components/AppFace.tsx";
@@ -70,15 +66,11 @@ import "./StoreBrowser.css";
 const StoreDisplayOptionsPanel = lazy(
   routeModule(() => import("./StoreDisplayOptionsPanel.tsx")),
 );
-const StoreFallbackDrawer = lazy(
-  routeModule(() => import("./StoreFallbackDrawer.tsx")),
+const StoreBrowserStandalone = lazy(
+  routeModule(() => import("./StoreBrowserStandalone.tsx")),
 );
 
 const STR = {
-  tagline: {
-    ja: "インストールできるアプリを探す",
-    en: "Find apps to install",
-  },
   search: { ja: "アプリを検索…", en: "Search apps…" },
   clearSearch: { ja: "検索をクリア", en: "Clear search" },
   clearFilters: { ja: "絞り込みを解除", en: "Clear filters" },
@@ -92,7 +84,6 @@ const STR = {
   sortUpdated: { ja: "更新順", en: "Recently updated" },
   sortCreated: { ja: "作成順", en: "Recently added" },
   storeFilter: { ja: "表示ストア", en: "Store" },
-  allStores: { ja: "すべてのストア", en: "All stores" },
   loadMore: { ja: "さらに読み込む", en: "Load more" },
   pageFailed: {
     ja: "一覧の続きを読み込めませんでした。",
@@ -111,33 +102,14 @@ const STR = {
     ja: "一部のストアに接続できませんでした。表示が不完全な可能性があります。",
     en: "Some stores could not be reached; results may be incomplete.",
   },
-  invalidServer: {
-    ja: "http(s):// で始まる URL を入力してください。",
-    en: "Enter a URL that starts with http(s)://.",
-  },
   retry: { ja: "再試行", en: "Retry" },
   displayOptionsLoadFailed: {
     ja: "表示設定を読み込めませんでした。",
     en: "Couldn’t load display options.",
   },
-  detailsLoadFailed: {
-    ja: "詳細を読み込めませんでした。",
-    en: "Couldn’t load details.",
-  },
   sortLabel: { ja: "並び順", en: "Sort" },
   displayOptions: { ja: "表示設定", en: "Display options" },
-  servers: { ja: "ストア取得元", en: "Store sources" },
-  serversAdvanced: { ja: "詳細", en: "Advanced" },
-  addServer: { ja: "追加", en: "Add" },
-  serverPlaceholder: {
-    ja: "https://store.example.com",
-    en: "https://store.example.com",
-  },
   defaultStore: { ja: "既定のストア", en: "Default store" },
-  remove: { ja: "削除", en: "Remove" },
-  unreachable: { ja: "接続不可", en: "Unreachable" },
-  reachable: { ja: "接続済み", en: "Connected" },
-  alsoOn: { ja: "他にもあり", en: "also elsewhere" },
   noStore: {
     ja: "ストアの取得元が設定されていません。",
     en: "No store source is configured.",
@@ -149,11 +121,6 @@ const STR = {
   checkingInventory: { ja: "インストール状況を確認中…", en: "Checking installed apps…" },
   installedUnknown: { ja: "インストール状況を確認できません", en: "Install status unavailable" },
   installedIncomplete: { ja: "一部のアプリのインストール状況を確認できません", en: "Some install statuses are unavailable" },
-  installedPartial: { ja: "確認できた範囲では{count}件インストール済み", en: "At least {count} installed" },
-  installedUnknownHint: {
-    ja: "既存アプリとの一致を確認できませんでした。続ける前にアプリ一覧を確認してください。",
-    en: "Existing apps could not be checked. Review your apps before continuing.",
-  },
   loadingAnnounce: { ja: "読み込み中…", en: "Loading…" },
   resultsAnnounce: {
     ja: "{n} 件のアプリが見つかりました",
@@ -161,15 +128,6 @@ const STR = {
     en: "Apps found: {n}",
   },
   close: { ja: "閉じる", en: "Close" },
-  source: { ja: "取得元の詳細", en: "Source details" },
-  technicalDetails: {
-    ja: "取得元",
-    en: "Source",
-  },
-  sourceLocation: { ja: "取得元", en: "Source" },
-  openRepo: { ja: "取得元を開く", en: "Open source" },
-  installed: { ja: "インストール済み", en: "Installed" },
-  installedCount: { ja: "{count}件インストール済み", en: "{count} installed" },
   choose: { ja: "選ぶ", en: "Choose" },
   progressCount: { ja: "インストール状況（{count}件）", en: "{count} installations" },
   attentionCount: { ja: "{count}件中{attention}件が要確認", en: "{attention} of {count} need attention" },
@@ -187,11 +145,6 @@ const STR = {
   activityInstalling: { ja: "インストール中", en: "Installing" },
   activityRefreshing: { ja: "更新中", en: "Refreshing" },
   activityFailed: { ja: "要確認", en: "Check status" },
-  installAnother: { ja: "もう1つ入れる", en: "Install another" },
-  installAnotherHint: {
-    ja: "別のアプリとして新しくインストールします。データや設定は共有されません。",
-    en: "This installs a separate app. Its data and settings are not shared.",
-  },
 } as const;
 
 function s(key: keyof typeof STR, locale: TcsLocale): string {
@@ -286,48 +239,6 @@ function listingCoordinateKey(listing: TcsListing): string | undefined {
   return computed;
 }
 
-function FallbackDrawerShell(props: {
-  readonly title: string;
-  readonly closeLabel: string;
-  readonly busy?: boolean;
-  readonly onClose: () => void;
-  readonly children: JSX.Element;
-}) {
-  let overlayRef: HTMLDivElement | undefined;
-  let surfaceRef: HTMLElement | undefined;
-  onMount(() =>
-    onCleanup(
-      openModalDialog({
-        overlay: () => overlayRef,
-        surface: () => surfaceRef,
-        onDismiss: props.onClose,
-      }),
-    ),
-  );
-  return (
-    <div class="tcs-overlay" ref={overlayRef} onClick={props.onClose}>
-      <aside
-        class="tcs-detail"
-        role="dialog"
-        aria-modal="true"
-        aria-label={props.title}
-        aria-busy={props.busy ? "true" : undefined}
-        tabindex="-1"
-        ref={surfaceRef}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <header>
-          <h2>{props.title}</h2>
-          <button type="button" class="tcs-btn tcs-sm" onClick={props.onClose}>
-            {props.closeLabel}
-          </button>
-        </header>
-        {props.children}
-      </aside>
-    </div>
-  );
-}
-
 const SHELF_CATEGORY_ORDER = [
   "workspace",
   "social",
@@ -355,6 +266,11 @@ interface StoreShelf {
 // Back can follow fresh cursors to a result the user already paged to, but
 // must never walk an unbounded catalogue or trust a stale listing.
 const MAX_RETURN_PAGES = 3;
+// Briefly coalesce multi-server and cold-inventory responses on initial /new
+// load so Spotlight, shelves, and the footer settle in one layout pass (<0.05 CLS)
+// without stalling behind a slow or unreachable secondary store.
+const INITIAL_BATCH_COALESCE_MS = 250;
+const INITIAL_INVENTORY_COALESCE_MS = 250;
 
 const EMPTY: TcsAggregateState = {
   servers: [],
@@ -442,9 +358,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const [activeStore, setActiveStore] = createSignal(props.catalogCache?.browse?.store ?? "");
   const [agg, setAgg] = createSignal<TcsAggregateState>(EMPTY);
   const [catalogStarted, setCatalogStarted] = createSignal(false);
-  const [selected, setSelected] = createSignal<AggregatedTcsListing | null>(
-    null,
-  );
   const [optionsOpen, setOptionsOpen] = createSignal(false);
   const displayOptionsId = createUniqueId();
   const showSourceControls = () => props.showSourceControls ?? true;
@@ -465,6 +378,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   let disposed = false;
   let reqToken = 0;
   let loadedPages = 0;
+  let cancelInitialCoalesce: (() => void) | undefined;
   const returnTarget = props.catalogCache?.browse?.focusListing;
   let stopListening: (() => void) | undefined;
   function finishReturn() {
@@ -478,6 +392,8 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   onCleanup(() => {
     disposed = true;
     reqToken++;
+    cancelInitialCoalesce?.();
+    cancelInitialCoalesce = undefined;
     stopListening?.();
   });
   const cacheKey = (state: TcsAggregateState) => JSON.stringify([state.sort, state.servers]);
@@ -491,11 +407,45 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   async function loadPage(base: TcsAggregateState, returnPages = 1, retry = false) {
     const token = ++reqToken;
+    cancelInitialCoalesce?.();
+    cancelInitialCoalesce = undefined;
     const deadline = performance.now() + PAGE_TIMEOUT_MS;
     const read = retry ? retryFailedTcs : loadMoreTcs;
-    let next = await read(base, undefined, (partial) => {
-      if (token === reqToken) publishPage(partial);
-    });
+    const coalesceInitial = base.items.length === 0 && !retry;
+    let pendingPartial: TcsAggregateState | undefined;
+    let coalesceTimer: number | undefined;
+    const clearCoalesce = () => {
+      if (coalesceTimer !== undefined) {
+        window.clearTimeout(coalesceTimer);
+        coalesceTimer = undefined;
+      }
+      pendingPartial = undefined;
+      if (cancelInitialCoalesce === clearCoalesce) cancelInitialCoalesce = undefined;
+    };
+    if (coalesceInitial) cancelInitialCoalesce = clearCoalesce;
+    let next: TcsAggregateState;
+    try {
+      next = await read(base, undefined, (partial) => {
+        if (token !== reqToken) return;
+        if (!coalesceInitial) {
+          publishPage(partial);
+          return;
+        }
+        pendingPartial = partial;
+        if (coalesceTimer === undefined) {
+          coalesceTimer = window.setTimeout(() => {
+            coalesceTimer = undefined;
+            if (token === reqToken && pendingPartial) {
+              const ready = pendingPartial;
+              pendingPartial = undefined;
+              publishPage(ready);
+            }
+          }, INITIAL_BATCH_COALESCE_MS);
+        }
+      });
+    } finally {
+      clearCoalesce();
+    }
     if (token !== reqToken) return;
     if (!retry) loadedPages++;
     // Share the first page's deadline. Keep the last successful page and its
@@ -731,10 +681,33 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const displayed = createMemo(() =>
     filterTcsItems(storeScopedItems(), searchInput()),
   );
+  const [inventoryGraceDone, setInventoryGraceDone] = createSignal(false);
+  createEffect(() => {
+    if (inventoryGraceDone()) return;
+    if (
+      !props.onSelectListing ||
+      !props.installedAppsLoading ||
+      props.catalogCache?.spotlightInstalledHint?.isCurrent()
+    ) {
+      setInventoryGraceDone(true);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setInventoryGraceDone(true),
+      INITIAL_INVENTORY_COALESCE_MS,
+    );
+    onCleanup(() => window.clearTimeout(timer));
+  });
+  const waitingInitialInventory = () => displayed().length > 0 && !inventoryGraceDone();
+  const initialCatalogPending = () =>
+    (!catalogStarted() && (props.loadRemoteOnMount ?? true)) ||
+    (agg().loading && agg().items.length === 0) ||
+    waitingInitialInventory();
   const catalogAnnouncement = () => {
     if (!catalogStarted()) return "";
     const state = agg();
     if (state.loading) return s("loadingAnnounce", props.locale);
+    if (waitingInitialInventory()) return s("loadingAnnounce", props.locale);
     if (failedPage()) return s("pageFailed", props.locale);
     if (loadFailed()) return s("loadFailed", props.locale);
     const count = displayed().length;
@@ -752,7 +725,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   };
   const configureListing = (listing: TcsListing) => {
     if (props.onSelectListing) rememberListing(listing);
-    else setSelected(null);
     sendListingEvent(listing, "install_start");
     props.onConfigure(listing);
   };
@@ -800,13 +772,12 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       props.onSelectListing(listing);
     } else {
       sendListingEvent(listing, "view");
-      setSelected(listing);
     }
   };
   createEffect(() => {
     if (!returnTarget || props.catalogCache?.browse?.focusListing !== returnTarget || !catalogStarted()) return;
     // Wait for fresh pages to settle before choosing the card or search field.
-    if (agg().loading) return;
+    if (agg().loading || waitingInitialInventory()) return;
     const frame = requestAnimationFrame(() => {
       const browse = props.catalogCache?.browse;
       if (browse?.focusListing !== returnTarget) return;
@@ -857,11 +828,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     return s(attention ? "attentionCount" : "progressCount", props.locale)
       .replace("{count}", String(activities.length)).replace("{attention}", String(attention));
   };
-  const installedLabel = (count: number) => count === 1
-    ? s("installed", props.locale)
-    : s("installedCount", props.locale).replace("{count}", String(count));
-  const installedPartialLabel = (count: number) =>
-    s("installedPartial", props.locale).replace("{count}", String(count));
   // Ordinary background reads leave the list still. A failed check keeps
   // its one recovery control through a retry, until the inventory is complete.
   const showInventoryNotice = createMemo<boolean>((shown) => props.installedAppsLoading
@@ -899,15 +865,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         {s("retry", props.locale)}
       </button>
     </Show>
-  );
-  const unknownInstalledStatus = () => (
-    <div class="tcs-installed-choice" data-testid="store-installed-unknown">
-      <p class="tcs-installed-label" role={props.installedAppsError ? "alert" : "status"}>
-        {s("installedUnknown", props.locale)}
-      </p>
-      <p class="tcs-installed-hint">{s("installedUnknownHint", props.locale)}</p>
-      {retryInstalledApps()}
-    </div>
   );
   const isInDevelopment = (listing: TcsListing): boolean =>
     listing.badges?.includes("in_development") === true;
@@ -1042,96 +999,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
     );
   };
 
-  const installButton = (listing: TcsListing, prominent = false) => {
-    const activities = activitiesFor(listing);
-    if (activities.length) {
-      return <For each={activities}>{activity => activityLink(listing, activity, prominent)}</For>;
-    }
-    return installButtonWithoutActivity(listing, prominent);
-  };
-
-  const installButtonWithoutActivity = (listing: TcsListing, prominent = false) => {
-    const installed = () => installedFor(listing);
-    const disabled = () => isInDevelopment(listing);
-    const verifiedComplete = () => props.installedAppsComplete === true &&
-      !props.installedAppsLoading && !props.installedAppsError;
-    return (
-      <Switch fallback={unknownInstalledStatus()}>
-        <Match when={props.installedAppsLoading}>
-          <div class="tcs-installed-choice" data-testid="store-installed-loading" role="status">
-            <span class="tcs-installed-label">{s("loadingAnnounce", props.locale)}</span>
-          </div>
-        </Match>
-        <Match when={disabled()}>
-          <span class="tcs-status-pill" data-testid="tcs-in-development">
-            {s("inDevelopment", props.locale)}
-          </span>
-        </Match>
-        <Match when={installed().length > 0}>
-          <div class="tcs-installed-choice" data-testid="store-installed-choice">
-            <span class="tcs-installed-label">{verifiedComplete()
-              ? installedLabel(installed().length)
-              : installedPartialLabel(installed().length)}</span>
-            <Show when={!verifiedComplete()}>
-              <p class="tcs-installed-hint">{s("installedUnknownHint", props.locale)}</p>
-            </Show>
-            <For each={installed()}>{(app) => {
-              const multiple = () => installed().length > 1;
-              const label = () => multiple() ? app.name : pick(app.displayName ?? listing.name, props.locale);
-              const target = () => openAnchorFor(app);
-              return (
-                <>
-                  <Show when={target()}>{(anchor) => (
-                    <a class="tcs-btn tcs-primary" {...anchor()} aria-label={s("openAria", props.locale).replace("{name}", label())}>
-                      {s("open", props.locale)}<Show when={multiple()}> · {label()}</Show>
-                    </a>
-                  )}</Show>
-                  <a
-                    class={target() ? "tcs-btn tcs-quiet" : "tcs-btn tcs-primary"}
-                    href={appPageHref(app.capsuleId)}
-                    aria-label={s("manageAria", props.locale).replace("{name}", label())}
-                  >
-                    {s("manage", props.locale)}<Show when={multiple()}> · {label()}</Show>
-                  </a>
-                </>
-              );
-            }}</For>
-            <Show when={verifiedComplete()}>
-              <button
-                type="button"
-                class="tcs-btn"
-                aria-label={`${s("installAnother", props.locale)}: ${pick(listing.name, props.locale)}`}
-                onClick={() => configureListing(listing)}
-              >
-                {s("installAnother", props.locale)}
-              </button>
-              <p class="tcs-installed-hint">{s("installAnotherHint", props.locale)}</p>
-            </Show>
-            <Show when={!verifiedComplete()}>
-              {retryInstalledApps()}
-            </Show>
-          </div>
-        </Match>
-        <Match when={verifiedComplete()}>
-          <button
-            type="button"
-            class={prominent ? "tcs-btn tcs-primary" : "tcs-btn tcs-install"}
-            aria-label={s("installAria", props.locale).replace(
-              "{name}",
-              pick(listing.name, props.locale),
-            )}
-            onPointerEnter={preloadListing}
-            onFocus={preloadListing}
-            onTouchStart={preloadListing}
-            onClick={() => configureListing(listing)}
-          >
-            {s("install", props.locale)}
-          </button>
-        </Match>
-      </Switch>
-    );
-  };
-
   const isBrowsingRecommendedDiscovery = () =>
     Boolean(props.onSelectListing) &&
     !searchInput().trim() &&
@@ -1246,7 +1113,11 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   let focusedOpenCard: { readonly key: string; readonly button: HTMLButtonElement } | undefined;
 
-  const renderCardTitle = (listing: AggregatedTcsListing, level: 2 | 3) => {
+  const renderCardTitle = (
+    listing: AggregatedTcsListing,
+    level: 2 | 3,
+    onSelect: (listing: AggregatedTcsListing) => void = selectListing,
+  ) => {
     const key = listingKey(listing);
     let title: HTMLButtonElement;
     onCleanup(() => {
@@ -1288,7 +1159,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         onBlur={() => {
           if (focusedOpenCard?.button === title) focusedOpenCard = undefined;
         }}
-        onClick={() => selectListing(listing)}
+        onClick={() => onSelect(listing)}
       >
         <span class="tcs-card-open-name">{pick(listing.name, props.locale)}</span>
         <ChevronRight class="tcs-card-detail-cue" size={16} aria-hidden="true" />
@@ -1348,7 +1219,11 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   };
 
   return (
-    <div class="tcs-root" classList={{ "tcs-page-list": Boolean(props.onSelectListing) }}>
+    <div
+      class="tcs-root"
+      classList={{ "tcs-page-list": Boolean(props.onSelectListing) }}
+      data-tcs-initial-load={initialCatalogPending() ? "" : undefined}
+    >
       <div class="tcs-controls">
         <form class="tcs-search" role="search" aria-label={s("search", props.locale)} onSubmit={onSearch}>
           <Search size={17} aria-hidden="true" />
@@ -1532,6 +1407,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
               }
             >
               <StoreDisplayOptionsPanel
+                locale={props.locale}
                 showSortControl={showSortControl()}
                 showSourceControls={showSourceControls()}
                 storeChoicesCount={storeChoices().length}
@@ -1541,22 +1417,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
                 onSort={onSort}
                 onActiveStoreChange={setActiveStore}
                 onServersChanged={() => void rebuild()}
-                labels={{
-                  sortLabel: s("sortLabel", props.locale),
-                  sortRecommended: s("sortRecommended", props.locale),
-                  sortUpdated: s("sortUpdated", props.locale),
-                  sortCreated: s("sortCreated", props.locale),
-                  storeFilter: s("storeFilter", props.locale),
-                  allStores: s("allStores", props.locale),
-                  defaultStore: s("defaultStore", props.locale),
-                  servers: s("servers", props.locale),
-                  reachable: s("reachable", props.locale),
-                  unreachable: s("unreachable", props.locale),
-                  remove: s("remove", props.locale),
-                  serverPlaceholder: s("serverPlaceholder", props.locale),
-                  addServer: s("addServer", props.locale),
-                  invalidServer: s("invalidServer", props.locale),
-                }}
               />
             </Suspense>
           </ErrorBoundary>
@@ -1589,13 +1449,13 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       </Show>
 
       <Show
-        when={displayed().length > 0 || failedPage()}
+        when={(displayed().length > 0 && inventoryGraceDone()) || failedPage()}
         fallback={
           <Show
             when={loadFailed()}
             fallback={
               <Show
-                when={agg().loading}
+                when={agg().loading || waitingInitialInventory()}
                 fallback={
                   <Show
                     when={agg().status.length > 0}
@@ -1668,50 +1528,46 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
         <Show
           when={Boolean(props.onSelectListing)}
           fallback={
-            <div class="tcs-grid">
-              <For each={displayed()}>
-                {(listing) => (
-                  <div class="tcs-card" data-tcs-listing-id={listing.id}>
-                    <div class="tcs-card-top">
-                      {listingIcon(listing, props.locale)}
-                      <div class="tcs-card-main">
-                        {renderCardTitle(listing, 2)}
-                        <Show when={listing.category || publisherLabel(listing)}>
-                          <div class="tcs-card-sub">
-                            <Show when={listing.category}>
-                              {(category) => (
-                                <span class="tcs-tag tcs-card-cat">
-                                  {tcsCategoryLabel(category(), props.locale)}
-                                </span>
-                              )}
-                            </Show>
-                            <Show when={publisherLabel(listing)}>
-                              {(publisher) => <p class="tcs-card-by">{publisher()}</p>}
-                            </Show>
-                          </div>
-                        </Show>
-                        <Show when={isInDevelopment(listing)}>
-                          <span class="tcs-status-pill" data-testid="tcs-in-development">
-                            {s("inDevelopment", props.locale)}
-                          </span>
-                        </Show>
-                      </div>
-                    </div>
-                    <Show when={pick(listing.description, props.locale)}>
-                      {(description) => <p class="tcs-card-desc">{description()}</p>}
-                    </Show>
-                    <Show when={listing.seenOn.length > 1}>
-                      <div class="tcs-card-meta">
-                        <span class="tcs-tag tcs-muted">
-                          +{listing.seenOn.length - 1} {s("alsoOn", props.locale)}
-                        </span>
-                      </div>
-                    </Show>
-                    <div class="tcs-card-actions">{installButton(listing)}</div>
+            <ErrorBoundary
+              fallback={(_error, retry) => (
+                <div class="tcs-empty" data-testid="store-standalone-error">
+                  <p class="tcs-err" role="alert">{s("loadFailed", props.locale)}</p>
+                  <button type="button" class="tcs-btn" onClick={retry}>
+                    {s("retry", props.locale)}
+                  </button>
+                </div>
+              )}
+            >
+              <Suspense
+                fallback={
+                  <div class="tcs-grid" aria-hidden="true">
+                    <For each={[0, 1, 2, 3, 4, 5]}>
+                      {() => <div class="tcs-card tcs-card-skeleton" />}
+                    </For>
                   </div>
-                )}
-              </For>
-            </div>
+                }
+              >
+                <StoreBrowserStandalone
+                  locale={props.locale}
+                  displayed={displayed()}
+                  installedAppsLoading={props.installedAppsLoading}
+                  installedAppsError={props.installedAppsError}
+                  installedAppsComplete={props.installedAppsComplete}
+                  installedFor={installedFor}
+                  activitiesFor={activitiesFor}
+                  openAnchorFor={openAnchorFor}
+                  isInDevelopment={isInDevelopment}
+                  publisherLabel={publisherLabel}
+                  renderIcon={(listing) => listingIcon(listing, props.locale)}
+                  renderCardTitle={(listing, onSelect) => renderCardTitle(listing, 2, onSelect)}
+                  renderActivityLink={activityLink}
+                  renderRetryInstalledApps={retryInstalledApps}
+                  onPreloadListing={preloadListing}
+                  onSelectListing={selectListing}
+                  onConfigureListing={configureListing}
+                />
+              </Suspense>
+            </ErrorBoundary>
           }
         >
           <Show when={searchInput().trim()}>
@@ -1784,7 +1640,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           </button>
         </div>
       </Show>
-      <Show when={!agg().done}>
+      <Show when={!agg().done && !initialCatalogPending()}>
         <div class="tcs-loadmore">
           <button
             type="button"
@@ -1797,65 +1653,6 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
             {agg().loading ? "…" : s("loadMore", props.locale)}
           </button>
         </div>
-      </Show>
-
-      <Show when={selected()}>
-        {(listing) => (
-          <ErrorBoundary
-            fallback={(_error, retry) => (
-              <FallbackDrawerShell
-                title={pick(listing().name, props.locale)}
-                closeLabel={s("close", props.locale)}
-                onClose={() => setSelected(null)}
-              >
-                <p class="tcs-err" role="alert">
-                  {s("detailsLoadFailed", props.locale)}
-                </p>
-                <div class="tcs-detail-actions">
-                  <button type="button" class="tcs-btn tcs-sm" onClick={retry}>
-                    {s("retry", props.locale)}
-                  </button>
-                </div>
-              </FallbackDrawerShell>
-            )}
-          >
-            <Suspense
-              fallback={
-                <FallbackDrawerShell
-                  title={pick(listing().name, props.locale)}
-                  closeLabel={s("close", props.locale)}
-                  busy
-                  onClose={() => setSelected(null)}
-                >
-                  <span class="sr-only" role="status">{s("loadingAnnounce", props.locale)}</span>
-                  <section>
-                    <div class="tcs-detail-list">
-                      <Skeleton variant="row" count={3} />
-                    </div>
-                  </section>
-                </FallbackDrawerShell>
-              }
-            >
-              <StoreFallbackDrawer
-                name={pick(listing().name, props.locale)}
-                description={pick(listing().description, props.locale)}
-                sourceUrl={listing().source.url}
-                inDevelopment={isInDevelopment(listing())}
-                icon={listingIcon(listing(), props.locale)}
-                actions={installButton(listing(), true)}
-                labels={{
-                  inDevelopment: s("inDevelopment", props.locale),
-                  close: s("close", props.locale),
-                  technicalDetails: s("technicalDetails", props.locale),
-                  source: s("source", props.locale),
-                  sourceLocation: s("sourceLocation", props.locale),
-                  openRepo: s("openRepo", props.locale),
-                }}
-                onClose={() => setSelected(null)}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        )}
       </Show>
     </div>
   );

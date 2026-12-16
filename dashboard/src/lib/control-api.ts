@@ -144,14 +144,16 @@ export {
   type WorkspaceType,
 } from "./control-api-core.ts";
 
+export { safeInstalledAppIcon } from "./safe-app-icon.ts";
+
 export {
   getCapsule,
   getCapsuleApp,
+  getCapsuleConfigurationContext,
   getStateVersion,
   listCapsuleActivity,
   listInstalledApps,
   listStateVersions,
-  safeInstalledAppIcon,
   type CapsuleAppReadOptions,
 } from "./control-api-apps-read.ts";
 
@@ -177,7 +179,6 @@ export {
   getAppConnectionChoices,
   getAppConnectionLabels,
   getAppMembers,
-  getCapsuleConfigurationContext,
   getCapsuleInstallConfigReAdoptionContext,
   getCapsuleUsageSummary,
   getCurrentResourceInventory,

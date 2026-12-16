@@ -30,15 +30,17 @@ test("reopening an attempt from its URL is a read-only GET", () => {
 
 test("an unfinished install continues in place from its saved settings, never through a revision Plan", () => {
   const page = read("dashboard/src/views/app/AppManagePage.tsx");
+  const workspace = read("dashboard/src/views/app/AppManageWorkspace.tsx");
   // Version and settings changes exist only for an applied app.
   expect(page).toContain("const managed = () => applied() && !destroyed();");
-  expect(page).toContain("const revisionReady = () => {");
-  expect(page).toContain("return managed() && typeof ref === \"string\"");
+  expect(workspace).toContain("const revisionReady = () => {");
+  expect(workspace).toContain("return managed() && typeof ref === \"string\"");
   // Continuing plans the app as configured and opens the in-page install
   // review; the old `/new?capsule=` locator now redirects to the app page.
-  const continueInstall = page.slice(page.indexOf("const continueInstall = () =>"), page.indexOf("const continueRevision ="));
+  const continueInstall = workspace.slice(workspace.indexOf("const continueInstall = () =>"), workspace.indexOf("const continueRevision ="));
   expect(continueInstall).toContain('"install",');
-  expect(continueInstall).toContain("extractRunId(await planCapsule(capsuleId()))");
+  expect(continueInstall).toContain("extractRunId(await planCapsule(capsuleId(), { isCurrent }))");
   expect(page).not.toContain("/new?capsule=");
+  expect(workspace).not.toContain("/new?capsule=");
   expect(read("dashboard/src/lib/app-page.ts")).toContain('return "app.problem.continueInstall";');
 });

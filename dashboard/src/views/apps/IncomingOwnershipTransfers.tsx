@@ -1,11 +1,15 @@
-import { createEffect, createResource, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, lazy, onCleanup, Show, Suspense } from "solid-js";
 import { Button, Toast } from "../../components/ui/index.ts";
-import { appPageHref } from "../../lib/app-url.ts";
-import { acceptAppOwnershipTransfer, listIncomingOwnershipTransfers } from "../../lib/control-api-apps-transfers.ts";
-import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
+import { listIncomingOwnershipTransfers } from "../../lib/control-api-apps-transfers.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
+import { settledOrUndefined } from "../../lib/resource-read.ts";
+import { routeModule } from "../../lib/route-module.ts";
 import { t } from "../../i18n/index.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
+
+const IncomingOwnershipTransfersList = lazy(
+  routeModule(() => import("./IncomingOwnershipTransfersList.tsx")),
+);
 
 /** Recipients can discover and accept a transfer without already being a member. */
 export default function IncomingOwnershipTransfers(props: {
@@ -21,111 +25,58 @@ export default function IncomingOwnershipTransfers(props: {
   onCleanup(() => controller.abort());
   const [transfers, { refetch }] = createResource(() => listIncomingOwnershipTransfers(owner));
   // Solid's latest accessor can suspend until the first response. Ownership
-  // notices should never hold back the app list.
-  const incoming = () => {
-    const state = transfers.state;
-    return state === "ready" || state === "refreshing"
-      ? untrack(() => transfers.latest)
-      : undefined;
-  };
+  // notices should never hold back the app list or flash stale rows during retry.
+  const incoming = () => settledOrUndefined(transfers);
   createEffect(() => props.onPending((incoming()?.length ?? 0) > 0));
-  const [busyTransferId, setBusyTransferId] = createSignal<string>();
+  const hasEverHadIncoming = createMemo<boolean>(
+    (loaded) => loaded || (incoming()?.length ?? 0) > 0,
+    false,
+  );
   const [error, setError] = createSignal<string>();
-  const [accepted, setAccepted] = createSignal<{ readonly capsuleId: string; readonly name: string }>();
-  let sectionRef: HTMLElement | undefined;
-  const { confirm } = useConfirmDialog();
-  return <>
-    <Show when={transfers.error}>
-      <Toast tone="error">
-        {friendlyError(transfers.error, t).message}
-        <Button variant="secondary" type="button" busy={transfers.loading} onClick={() => { setError(undefined); void refetch(); }}>{t("common.retry")}</Button>
-      </Toast>
-    </Show>
-    <Show when={error()}>
-      {(message) => (
-        <Toast tone="error" onDismiss={() => setError(undefined)}>
-          {message()}
+
+  return (
+    <>
+      <Show when={transfers.error}>
+        <Toast tone="error">
+          {friendlyError(transfers.error, t).message}
+          <Button variant="secondary" type="button" busy={transfers.loading} onClick={() => { setError(undefined); void refetch(); }}>{t("common.retry")}</Button>
         </Toast>
-      )}
-    </Show>
-    <Show when={accepted()}>
-      {(transfer) => (
-        <div class="av-home-toast" data-testid="incoming-transfer-accepted-toast">
-          <Toast tone="success" onDismiss={() => setAccepted(undefined)}>
-            <span>{`${t("app.sharing.incomingApp")}: ${transfer().name}`}</span>
-            <Button variant="secondary" size="sm" href={appPageHref(transfer().capsuleId)}>
-              {t("apps.manage")}
-            </Button>
+      </Show>
+      <Show when={error()}>
+        {(message) => (
+          <Toast tone="error" onDismiss={() => setError(undefined)}>
+            {message()}
           </Toast>
-        </div>
-      )}
-    </Show>
-    <Show when={(incoming()?.length ?? 0) > 0}>
-      <section ref={sectionRef} id={props.id} class="av-incoming-transfers" tabindex="-1" aria-label={t("app.sharing.incomingApp")}>
-        <h2>{t("app.sharing.incomingApp")}</h2>
-        <For each={incoming()}>{(transfer) => {
-          const appName = () => props.appNames?.get(transfer.capsuleId) ?? transfer.capsuleId;
-          const isRowBusy = () => busyTransferId() === transfer.transferId;
-          const isOtherBusy = () => busyTransferId() !== undefined && busyTransferId() !== transfer.transferId;
-          return <div class="av-transfer-row tg-card">
-            <div class="av-transfer-main">
-              <p class="av-transfer-title">{appName()}</p>
-              <p class="av-transfer-copy">{t("app.sharing.incoming")}</p>
-            </div>
-            <div class="av-transfer-actions">
-              <Button variant="secondary" type="button" busy={isRowBusy()} disabled={isOtherBusy()} onClick={async (event) => {
-                if (busyTransferId() !== undefined || !isCurrent()) return;
-                const clickedButton = event.currentTarget;
-                const acceptButtons = [...(sectionRef?.querySelectorAll<HTMLButtonElement>(".av-transfer-actions button") ?? [])];
-                const clickedIndex = acceptButtons.indexOf(clickedButton);
-                const resolvedName = appName();
-                if (!await confirm({ title: t("app.sharing.acceptTransfer"), message: `${resolvedName}: ${t("app.sharing.acceptConfirm")}`,
-                  confirmText: t("app.sharing.acceptTransfer"), cancelText: t("common.cancel"), danger: true, signal: owner.signal }) || !isCurrent()) return;
-                setBusyTransferId(transfer.transferId);
-                setError(undefined);
-                setAccepted(undefined);
-                let acceptedSuccess = false;
-                try {
-                  await acceptAppOwnershipTransfer(transfer.transferId, owner);
-                  if (!isCurrent()) return;
-                  await refetch();
-                  if (isCurrent()) await props.onChanged();
-                  if (isCurrent()) {
-                    setAccepted({
-                      capsuleId: transfer.capsuleId,
-                      name: props.appNames?.get(transfer.capsuleId) ?? resolvedName,
-                    });
-                    acceptedSuccess = true;
-                  }
-                } catch (cause) {
-                  if (isCurrent()) setError(friendlyError(cause, t).message);
-                } finally {
-                  if (isCurrent()) setBusyTransferId(undefined);
-                }
-                if (acceptedSuccess && isCurrent()) {
-                  queueMicrotask(() => {
-                    if (!isCurrent() || clickedButton.isConnected) return;
-                    const active = document.activeElement;
-                    if (active && active !== document.body && active !== document.documentElement) return;
-                    const remaining = [...(sectionRef?.querySelectorAll<HTMLButtonElement>(".av-transfer-actions button") ?? [])]
-                      .filter((btn) => btn.isConnected && btn !== clickedButton);
-                    const nextButton = clickedIndex >= 0
-                      ? remaining[Math.min(clickedIndex, remaining.length - 1)]
-                      : remaining[0];
-                    const homeHeading = document.querySelector<HTMLElement>('[data-testid="home-apps"] h1');
-                    const target = nextButton ?? homeHeading;
-                    if (!target?.isConnected) return;
-                    if (target === homeHeading && !target.hasAttribute("tabindex")) {
-                      target.setAttribute("tabindex", "-1");
-                    }
-                    target.focus({ preventScroll: true });
-                  });
-                }
-              }}>{t("app.sharing.acceptTransfer")}</Button>
-            </div>
-          </div>;
-        }}</For>
-      </section>
-    </Show>
-  </>;
+        )}
+      </Show>
+      <Show when={hasEverHadIncoming()}>
+        <ErrorBoundary
+          fallback={(cause, retry) => (
+            <Toast tone="error">
+              {friendlyError(cause, t).message}
+              <Button variant="secondary" type="button" onClick={retry}>{t("common.retry")}</Button>
+            </Toast>
+          )}
+        >
+          <Suspense
+            fallback={
+              <Show when={(incoming()?.length ?? 0) > 0}>
+                <section id={props.id} class="av-incoming-transfers" tabindex="-1" aria-label={t("app.sharing.incomingApp")} aria-busy="true" />
+              </Show>
+            }
+          >
+            <IncomingOwnershipTransfersList
+              id={props.id}
+              incoming={incoming() ?? []}
+              appNames={props.appNames}
+              owner={owner}
+              onError={setError}
+              onRefetch={refetch}
+              onChanged={props.onChanged}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      </Show>
+    </>
+  );
 }

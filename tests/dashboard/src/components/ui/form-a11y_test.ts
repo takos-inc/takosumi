@@ -158,6 +158,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     const notificationsViewSource = read("views/notifications/NotificationsView.tsx");
     const baseCss = read("styles/base.css");
     const waveBCss = read("styles/wave-b.css");
+    const accountUsageCss = read("views/workspace/tabs/account-usage.css");
     const waveCCss = read("styles/wave-c.css");
     const appViewsCss = read("styles/app-views.css");
 
@@ -199,7 +200,8 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(waveBCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.wb-disclosure > summary,\s*\.wb-inline-details > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
     expect(connectionsViewsCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.wc-conn-test-detail > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
     expect(waveBCss).not.toContain("var(--tg-bg-elevated)");
-    expect(waveBCss).toContain(".wb-billing-amount.tg-btn-primary span");
+    expect(accountUsageCss).not.toContain("var(--tg-bg-elevated)");
+    expect(accountUsageCss).toContain(".wb-billing-amount.tg-btn-primary span");
     expect(appViewsCss).not.toContain("var(--tg-fs-md)");
   });
 
@@ -305,7 +307,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(baseCss).toContain("transform: translateY(calc(-120% - var(--tg-s-2)));");
     expect(baseCss).toContain("transform: translateY(0);");
     expect(tokensCss).toContain("--tg-mobile-tab-h: max(60px, 3.75rem);");
-    expect(signInCss).toMatch(/\.auth-theme-btn\s*\{[^}]*width:\s*36px;\s*height:\s*36px;/u);
+    expect(signInCss).toMatch(/\.auth-theme-btn\s*\{[^}]*width:\s*40px;\s*height:\s*40px;/u);
     expect(appViewsCss).toContain("--home-column-min: 10rem;");
     expect(appViewsCss).toMatch(/\.av-tile\s*\{[^}]*max-width:\s*12\.5rem;/u);
     expect(appViewsCss).toMatch(
@@ -331,7 +333,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
   test("Wave 11B: startup/app CSS split, inline confirm stacking, ConfirmDialog wrap, billing craft, and Japanese devices copy", () => {
     const accountViewsCss = read("styles/account-views.css");
     const viewsCss = read("styles/views.css");
-    const waveBCss = read("styles/wave-b.css");
+    const accountUsageCss = read("views/workspace/tabs/account-usage.css");
     const appShellSource = read("views/account/components/shell/AppShell.tsx");
     const policyReasonListSource = read("components/run/PolicyReasonList.tsx");
     const policyReasonListCss = read("components/run/PolicyReasonList.css");
@@ -374,9 +376,9 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(policyReasonListCss).toContain(".policy-reasons {");
 
     // 4. CommercialBillingPanel auto-recharge icon does not squish and ledger cells wrap cleanly.
-    expect(waveBCss).toMatch(/\.wb-billing-auto-summary svg\s*\{\s*flex-shrink:\s*0;\s*\}/u);
-    expect(waveBCss).toMatch(/\.wb-billing-cell-stack\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
-    expect(waveBCss).toContain(".wb-billing-transactions-table .tg-table");
+    expect(accountUsageCss).toMatch(/\.wb-billing-auto-summary svg\s*\{\s*flex-shrink:\s*0;\s*\}/u);
+    expect(accountUsageCss).toMatch(/\.wb-billing-cell-stack\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(accountUsageCss).toContain(".wb-billing-transactions-table .tg-table");
 
     // 5. Japanese /account/devices copy uses natural Japanese instead of raw English "instance".
     expect(jaAccountSource).not.toContain("このinstance");

@@ -1,12 +1,15 @@
 import { createEffect, createMemo, createSignal, mapArray, on, onCleanup, Show, type Accessor, type JSX } from "solid-js";
 import { AlertCircle, AlertTriangle } from "lucide-solid";
-import { getCapsuleApp, safeInstalledAppIcon } from "../../lib/control-api.ts";
+import { safeInstalledAppIcon } from "../../lib/safe-app-icon.ts";
+import { routeModule } from "../../lib/route-module.ts";
 import { useOpenActivity } from "../../lib/install-activity-link.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { installActivityLabel, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { locale } from "../../i18n/index.ts";
 import AppFace from "../../components/AppFace.tsx";
 import { listViewport, restoreListFocus } from "../../lib/list-return.ts";
+
+const loadAppsReadApi = routeModule(() => import("../../lib/control-api-apps-read.ts"));
 
 interface InstallFace {
   readonly laterPage?: boolean;
@@ -47,13 +50,19 @@ export function createInstallTiles(
         request = controller;
         const sessionIsCurrent = currentSessionCheck();
         const isCurrent = () => !controller.signal.aborted && sessionIsCurrent() && target() === identity;
-        void getCapsuleApp(identity.capsuleId, {
-          workspaceId: identity.workspaceId, signal: controller.signal, isCurrent,
-        }).then((app) => {
-          if (!isCurrent() || app.applied !== false || !app.viewerRole) return;
-          const name = app.displayName?.[locale()];
-          setExtra({ label: typeof name === "string" ? name.trim() : undefined, iconUrl: safeInstalledAppIcon(app.iconUrl) });
-        }).catch(() => { /* The verified receipt remains usable without the optional appearance. */ });
+        void loadAppsReadApi()
+          .then(({ getCapsuleApp }) => {
+            if (!isCurrent()) return undefined;
+            return getCapsuleApp(identity.capsuleId, {
+              workspaceId: identity.workspaceId, signal: controller.signal, isCurrent,
+            });
+          })
+          .then((app) => {
+            if (!app || !isCurrent() || app.applied !== false || !app.viewerRole) return;
+            const name = app.displayName?.[locale()];
+            setExtra({ label: typeof name === "string" ? name.trim() : undefined, iconUrl: safeInstalledAppIcon(app.iconUrl) });
+          })
+          .catch(() => { /* The verified receipt remains usable without the optional appearance. */ });
       });
     }));
     return () => {

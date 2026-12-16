@@ -11,7 +11,7 @@ import { Show } from "solid-js";
 import { useLocation, useParams } from "@solidjs/router";
 import Page from "../account/components/auth/Page.tsx";
 import { t } from "../../i18n/index.ts";
-import { appPageSectionFromHash, matchesAppPagePath } from "../../lib/app-links.ts";
+import { appPageSectionFromHash, matchesAppPagePath } from "../../lib/app-url.ts";
 import { parseOpenChooserQuery } from "../../lib/open-routing.ts";
 import { createAppManagementReads } from "./app-management-reads.ts";
 import { AppManagePage } from "./lazy-management.ts";

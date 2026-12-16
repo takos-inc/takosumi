@@ -19,6 +19,7 @@ import { consolidateAttentionProblems } from "../../../../../dashboard/src/views
 const root = resolve(import.meta.dir, "../../../../../dashboard/src");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 const page = read("views/app/AppManagePage.tsx");
+const workspace = read("views/app/AppManageWorkspace.tsx");
 const attention = read("views/app/AppAttentionSection.tsx");
 const version = read("views/app/AppVersionSection.tsx");
 const settings = read("views/app/AppSettingsSection.tsx");
@@ -37,6 +38,7 @@ const secondaryActions = read("views/app/app-secondary-actions.ts");
 const execution = read("views/new/InstallExecution.tsx");
 const allAppSources = [
   page,
+  workspace,
   attention,
   version,
   settings,
@@ -59,19 +61,25 @@ describe("installed app page", () => {
   });
 
   test("overview shows attention before flat consumer navigation and preserves its behavior sections", () => {
-    const order = [
+    const shellOrder = [
       'data-testid="app-header"',
-      "<AppAttentionSection",
+      "ws().renderTop()",
       'data-testid="app-management"',
+      "<AppManageWorkspace",
+    ].map((marker) => page.indexOf(marker));
+    expect(shellOrder.every((index) => index > 0)).toBe(true);
+    expect([...shellOrder].sort((a, b) => a - b)).toEqual(shellOrder);
+    const workspaceOrder = [
+      "<AppAttentionSection",
       "<AppVersionSection",
       "<AppSettingsSection",
       "<AppLinkedSection",
       "<AppCreatedSection",
       "<AppHistorySection",
       'id="danger"',
-    ].map((marker) => page.indexOf(marker));
-    expect(order.every((index) => index > 0)).toBe(true);
-    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    ].map((marker) => workspace.indexOf(marker));
+    expect(workspaceOrder.every((index) => index > 0)).toBe(true);
+    expect([...workspaceOrder].sort((a, b) => a - b)).toEqual(workspaceOrder);
     // Flat overview: never hide core controls behind a collapsed "その他の管理" disclosure.
     expect(page).not.toContain('t("app.jump.more")');
     expect(page).not.toContain('class="ap-management-more"');
@@ -89,8 +97,8 @@ describe("installed app page", () => {
     // Section fragments the URL may name exist on the page.
     expect(attention).toContain('id="attention"');
     expect(version).toContain('id="version"');
-    expect(page).toContain('const settingsPane = () => activeSection() === "connections" ? "connections" : "settings"');
-    expect(page).toContain('id={settingsPane()}');
+    expect(workspace).toContain('const settingsPane = () => activeSection() === "connections" ? "connections" : "settings"');
+    expect(workspace).toContain('id={settingsPane()}');
     expect(linked).toContain('id="links"');
     expect(created).toContain('id="created"');
     expect(history).toContain('id="history"');
@@ -123,7 +131,7 @@ describe("installed app page", () => {
     for (const retired of ["getWorkspaceGraph", "linkedApps"]) {
       expect({ retired, found: allAppSources.includes(retired) }).toEqual({ retired, found: false });
     }
-    expect(page).toContain("<AppLinkedSection");
+    expect(workspace).toContain("<AppLinkedSection");
     expect(linked).toContain("props.app.links.uses");
     expect(linked).toContain("props.app.links.usedBy");
     expect(linked).toContain('testId="app-linked"');
@@ -145,7 +153,7 @@ describe("installed app page", () => {
     expect(reads).toContain("getCapsuleApp(id, options)");
     expect(reads).toContain("const options = readOptions(id, refetching)");
     expect(reads).toContain("(options.isCurrent?.() ?? true)");
-    expect(page).toMatch(/listCapsuleRuns\(id, \{\s+limit: APP_HISTORY_PAGE_SIZE, types: APP_HISTORY_RUN_TYPES,/u);
+    expect(workspace).toMatch(/listCapsuleRuns\(id, \{\s+limit: APP_HISTORY_PAGE_SIZE, types: APP_HISTORY_RUN_TYPES,/u);
     expect(page).toContain("data-app-state={view().state}");
     expect(page).toContain("t(appStateSentence(view()))");
     // No Workspace-wide window decides anything on this page any more.
@@ -164,9 +172,9 @@ describe("installed app page", () => {
   });
 
   test("history pages through the app's own Runs with Show more", () => {
-    expect(page).toContain("const historyCursor = () =>");
-    expect(page).toMatch(/cursor,\s+types: APP_HISTORY_RUN_TYPES,/u);
-    expect(page).toContain("hasMore={historyCursor() !== undefined}");
+    expect(workspace).toContain("const historyCursor = () =>");
+    expect(workspace).toMatch(/cursor,\s+types: APP_HISTORY_RUN_TYPES,/u);
+    expect(workspace).toContain("hasMore={historyCursor() !== undefined}");
     expect(history).toContain('t("app.history.more")');
     expect(history).toContain("<PolicyReasonList reasons={reasons()} title={false}");
   });
@@ -175,7 +183,7 @@ describe("installed app page", () => {
     expect(page).toContain('appViewIncomplete(view(), "screens")');
     expect(page).toContain('t("app.incomplete.screens")');
     expect(page).toContain('appViewIncomplete(view(), "display")');
-    expect(page).toContain('versionIncomplete={appViewIncomplete(view(), "version")}');
+    expect(workspace).toContain('versionIncomplete={appViewIncomplete(view(), "version")}');
     expect(version).toContain('t("app.incomplete.version")');
     expect(attention).toContain('appViewIncomplete(app(), "screen_problems")');
   });
@@ -191,7 +199,7 @@ describe("installed app page", () => {
     const checkReservedReview = uninstallActions.match(/export async function executeCheckReservedRemovalReview\([\s\S]*?\): Promise<void> \{[\s\S]*?\n\}/u)?.[0];
     expect(checkReservedReview).toContain('getRun(receipt.planRunId, { cache: "no-store", isCurrent })');
     expect(checkReservedReview).toContain('input.navigate(`/runs/${encodeURIComponent(run.id)}`)');
-    const reviewAndManageSources = [page, reviewPanel, danger, uninstallActions, secondaryActions].join("\n");
+    const reviewAndManageSources = [page, workspace, reviewPanel, danger, uninstallActions, secondaryActions].join("\n");
     expect(
       reviewAndManageSources.replace(heldRemovalDetails!, "").replace(checkReservedReview!, ""),
     ).not.toMatch(/navigate\(`\/runs\//u);
@@ -215,8 +223,8 @@ describe("installed app page", () => {
 
   test("every primary action the server names maps to an in-page flow", () => {
     // The mapping itself is lib/app-page.ts appPrimaryStep (behavior-tested);
-    // the page runs one handler per step.
-    const run = page.slice(page.indexOf("const runPrimary = (view: CapsuleAppView) =>"), page.indexOf("const primaryOpenInPlace"));
+    // the workspace runs one handler per step.
+    const run = workspace.slice(workspace.indexOf("const runPrimary = (view: CapsuleAppView) =>"), workspace.indexOf("const primaryOpenInPlace"));
     expect(run).toContain("const step = appPrimaryStep(view);");
     for (const kind of [
       "show_created",
@@ -238,24 +246,24 @@ describe("installed app page", () => {
     // while another action is primary (an app needing attention may still
     // serve its last successful version), except while it is removed.
     expect(page).toMatch(/<OpenAppButton\s+surfaces=\{screens\(\)\}\s+appName=\{displayName\(\)\}\s+variant="secondary"/u);
-    const secondary = page.slice(page.indexOf("const secondaryScreens = "), page.indexOf("const updateAvailable = "));
+    const secondary = page.slice(page.indexOf("const secondaryScreens = "), page.indexOf("const sectionVisible = "));
     expect(secondary).toContain('view.primaryAction !== "open" && screens().length > 0');
     expect(secondary).toContain('view.state !== "uninstalling" && view.state !== "uninstalled"');
     expect(page).toContain('<Match when={view().primaryAction === "reinstall"}>');
     expect(page).toContain("href={reinstallLink(view())}");
     // App settings can change the binding only outside a scheduled uninstall.
-    const fixConnection = page.slice(page.indexOf("const fixConnection = () =>"), page.indexOf("// --- uninstall"));
+    const fixConnection = workspace.slice(workspace.indexOf("const fixConnection = () =>"), workspace.indexOf("// --- uninstall"));
     expect(fixConnection).toContain('if (managed() && !app()?.uninstall.scheduled) openSection("connections");');
     expect(fixConnection).toContain('else navigate("/connections");');
     // In-progress work the server reports is followed in place, never applied.
-    expect(page).toContain("auto: true,");
-    expect(page).toContain("dismissedRuns.has(target.runId)");
+    expect(workspace).toContain("auto: true,");
+    expect(workspace).toContain("dismissedRuns.has(target.runId)");
   });
 
   test("version changes keep one idempotency key per requested ref", () => {
-    expect(page).toContain("defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, undefined, revisionAttemptScope)");
-    expect(page).toContain("versionPlanApi.planRevision(capsuleId(), ref, isCurrent)");
-    expect(page).toContain("planRollbackFromHistory(stateVersionId, isCurrent, capsule()?.currentStateVersionId)");
+    expect(workspace).toContain("defaultRetryPlanApi(revisionAttempts, rollbackAttemptKeys, undefined, revisionAttemptScope)");
+    expect(workspace).toContain("versionPlanApi.planRevision(capsuleId(), ref, isCurrent)");
+    expect(workspace).toContain("planRollbackFromHistory(stateVersionId, isCurrent, capsule()?.currentStateVersionId)");
     expect(version).toContain('t("app.version.rollback")');
     expect(version).toContain('t("app.version.pinReview")');
     expect(version).toContain("props.version.autoUpdate === true");
@@ -311,15 +319,15 @@ describe("installed app page", () => {
     expect(attention).toContain("isAppRemovalRun(problem.runType)");
     expect(attention).toContain("<For each={secondaryKeys()}>");
     // Screen recovery retries the exact failure the server named.
-    expect(page).toContain("const failure = problem?.screenFailure;");
-    expect(page).toContain("retryCapsuleInterfaceMaterializationFailure(forApp, failure.id, {");
+    expect(workspace).toContain("const failure = problem?.screenFailure;");
+    expect(workspace).toContain("retryCapsuleInterfaceMaterializationFailure(forApp, failure.id, {");
     expect(attention).toContain("appUninstallBanner(app(), props.displayName)");
   });
 
   test("uninstall offers 1-confirm seamless immediate removal and a quiet collapsed scheduled option", () => {
     expect(uninstallActions).toContain("await deleteCapsule(inst.id, { isCurrent: () => ctx.ownsUninstall(operation) });");
     expect(uninstallActions).toContain("await cancelCapsuleUninstall(inst.id, uninstallId, scope);");
-    for (const src of [page, danger, uninstallActions, reviewPanel]) {
+    for (const src of [page, workspace, danger, uninstallActions, reviewPanel]) {
       expect(src).not.toContain("dependencyWarning");
       expect(src).not.toContain("dependencyCheck");
       expect(src).not.toContain("usedByApps");
@@ -331,7 +339,7 @@ describe("installed app page", () => {
     expect(uninstallActions.match(/await ctx\.confirm\(/gu)).toHaveLength(2);
     expect(uninstallActions).toContain("danger: true,");
     expect(danger).toContain('class="ap-uninstall-schedule-disclosure"');
-    expect(page).toContain("takosumiHomeToast");
+    expect(workspace).toContain("takosumiHomeToast");
     expect(reviewPanel).toContain("<AppUninstallFlow");
     const now = uninstallActions.slice(
       uninstallActions.indexOf("export async function executeConfirmAndUninstall("),
@@ -344,7 +352,7 @@ describe("installed app page", () => {
     // Re-reads fresh state after confirm() and routes non-owner ?action=uninstall cleanly to Overview.
     expect(now).toContain("const currentInst = ctx.capsule();");
     expect(now).toContain("const currentView = ctx.app();");
-    expect(page).toContain('navigate(appPageHref(capsuleId(), isOwner() ? "danger" : undefined)');
+    expect(workspace).toContain('navigate(appPageHref(capsuleId(), isOwner() ? "danger" : undefined)');
     // Seamless 2-step uninstall flow fails closed when policy is not passing and handles indeterminate apply safely.
     expect(uninstallFlow).toContain('latest.status === "waiting_approval" && latest.policyStatus === "pass"');
     expect(uninstallFlow).toContain("isUninstallPolicyBlocked(runLatest())");
@@ -386,12 +394,12 @@ describe("installed app page", () => {
     expect(create).toContain(".filter((row) => !row.deleted)");
     expect(create).toContain("dirty: false, resetToDefault: false");
     // An unapplied settings review re-reads the form from what the app runs.
-    expect(page).toContain('if (active.section === "settings") setSettingsSeed((value) => value + 1);');
+    expect(workspace).toContain('if (active.section === "settings") setSettingsSeed((value) => value + 1);');
     expect(settings).toContain("[currentRead, () => props.seed]");
   });
 
   test("continuing an install advances the attempt that owns the app instead of planning beside it", () => {
-    const continueInstall = page.slice(page.indexOf("const continueInstall = () =>"), page.indexOf("const continueRevision ="));
+    const continueInstall = workspace.slice(workspace.indexOf("const continueInstall = () =>"), workspace.indexOf("const continueRevision ="));
     expect(continueInstall).toContain("const attempt = app()?.progress.installPlanId;");
     expect(continueInstall).toContain("await advanceGitInstallPlan(attempt, { isCurrent, expectedCapsuleId: capsuleId() })");
     // An install that waits for the person continues on its own install page,
@@ -399,11 +407,14 @@ describe("installed app page", () => {
     expect(continueInstall).toContain("navigate(installAttemptHref(attempt));");
     expect(continueInstall).toContain("advanced.installPlan.createdBy !== props.principalId");
     expect(continueInstall).toContain('throw new Error(t("app.problem.installNeedsInput"));');
-    expect(continueInstall).toContain("if (!attempt) return extractRunId(await planCapsule(capsuleId()));");
+    expect(continueInstall).toContain("if (!attempt) {");
+    expect(continueInstall).toContain(
+      "return extractRunId(await planCapsule(capsuleId(), { isCurrent }));",
+    );
   });
 
   test("a stalled version change is continued through its own coordinator; updates wait while one is under way", () => {
-    const continueRevision = page.slice(page.indexOf("const continueRevision = (revisionPlanId: string) =>"), page.indexOf("const screenRecoveryScope ="));
+    const continueRevision = workspace.slice(workspace.indexOf("const continueRevision = (revisionPlanId: string) =>"), workspace.indexOf("const screenRecoveryScope ="));
     // A continued revision that settles without a Plan (for example already
     // current) reports its own diagnostic, not a generic "not started".
     expect(continueRevision).toContain("const response = await advanceGitRevisionPlan(revisionPlanId, { isCurrent, expectedCapsuleId: forCapsule });");
@@ -416,11 +427,11 @@ describe("installed app page", () => {
     expect(attention).toContain("const revisionWaits = () => appVersionChangeBusy(app());");
     expect(attention).toContain('disabled={(props.busy && props.startingAction !== "continue_revision") || revisionWaits()}');
     // Update, check, choose a version and go back all wait.
-    expect(page).toContain("reviewBusy={reviewBusy() || versionChangeBusy(view())}");
+    expect(workspace).toContain("reviewBusy={reviewBusy() || versionChangeBusy(view())}");
     // Settings wait too, and say why: a settings change beside a running or
     // pending version change would make that change fail when applied.
-    expect(page.split("reviewBusy={reviewBusy() || versionChangeBusy(view())}").length).toBe(3);
-    expect(page).toContain("changeWaits={!reviewBusy() && versionChangeBusy(view())}");
+    expect(workspace.split("reviewBusy={reviewBusy() || versionChangeBusy(view())}").length).toBe(3);
+    expect(workspace).toContain("changeWaits={!reviewBusy() && versionChangeBusy(view())}");
     expect(settings).toContain('t("app.settings.changeWaits")');
     expect(page).toContain('view.state === "installed" && !versionChangeBusy(view);');
     // An attempt waiting for input says whose input it needs.
@@ -431,37 +442,42 @@ describe("installed app page", () => {
   });
 
   test("a re-plan of the installed version is labelled as such, not as a retry of the failed change", () => {
-    expect(page).toContain('return preview?.kind === "installed" && !preview.recorded');
-    expect(page).toContain('if (!primaryProblem(view)?.runId) return "app.problem.retryInstalled";');
+    expect(workspace).toContain('return preview?.kind === "installed" && !preview.recorded');
+    expect(workspace).toContain('if (!primaryProblem(view)?.runId) return "app.problem.retryInstalled";');
     expect(attention).toContain('!problem.runId && app().applied ? "app.problem.retryInstalled" : "app.problem.retry"');
   });
 
   test("try again repeats the failed change the way the run page does, or the installed version as configured", () => {
-    expect(page).toContain("const fresh = await getCapsule(run.capsuleId, { isCurrent });");
-    expect(page).toContain("return await retryPlanForRun(run, fresh, retryApi, isCurrent);");
+    expect(workspace).toContain("const fresh = await getCapsule(run.capsuleId, { isCurrent });");
+    expect(workspace).toContain("return await retryPlanForRun(run, fresh, retryApi, isCurrent);");
     // A version change keeps this page's per-ref idempotency key.
-    expect(page).toContain("planRevision: (_capsuleId, ref, isCurrent) => createRevisionRun(ref, isCurrent),");
+    expect(workspace).toContain("planRevision: (_capsuleId, ref, isCurrent) => createRevisionRun(ref, isCurrent),");
     // A problem that names no run re-plans the installed version (never the
     // Source's default ref); only an unapplied app plans its saved settings.
-    expect(page).toContain("if (!applied()) return extractRunId(await planCapsule(capsuleId()));");
-    expect(page).toContain("return extractRunId(await versionPlanApi.planRollback(installed, isCurrent));");
-    expect(page).toContain('const purpose: ReviewPurpose = removal ? "uninstall" : applied() ? "apply" : "install";');
+    expect(workspace).toContain("if (!applied()) {");
+    expect(workspace).toContain(
+      "return extractRunId(await planCapsule(capsuleId(), { isCurrent }));",
+    );
+    expect(workspace).toContain("return extractRunId(await versionPlanApi.planRollback(installed, isCurrent));");
+    expect(workspace).toContain('const purpose: ReviewPurpose = removal ? "uninstall" : applied() ? "apply" : "install";');
     // The installed ref never falls back to the Source's default ref.
-    expect(page).toContain("const currentRef = () => appInstalledRef(app(), capsule());");
+    expect(workspace).toContain("const currentRef = () => appInstalledRef(app(), capsule());");
     expect(page).not.toContain("version.repository?.defaultRef");
+    expect(workspace).not.toContain("version.repository?.defaultRef");
   });
 
   test("another app never shows this app's review, notices or reads", () => {
     // The route mounts a fresh page per app.
     expect(route).toContain("<Show when={params.id ?? \"\"} keyed>");
-    // Defense in depth inside the page.
-    expect(page).toContain("const forCapsule = capsuleId();");
-    expect(page).toContain("const isCurrent = () => ownsPage() && reviewScopeEpoch === forEpoch && capsuleId() === forCapsule &&");
+    // Defense in depth inside the page & workspace.
+    expect(workspace).toContain("const forCapsule = capsuleId();");
+    expect(workspace).toContain("const isCurrent = () => ownsPage() && reviewScopeEpoch === forEpoch && capsuleId() === forCapsule &&");
     expect(page).toContain("const ownsPage = () => !disposed && (props.routeIsCurrent?.() ?? true)");
-    expect(page).toContain("if (!isCurrent()) return;");
-    const guard = page.indexOf("() => [capsuleId(), props.accountId, props.principalId] as const,");
+    expect(workspace).toContain("const ownsPage = () => !disposed && (props.routeIsCurrent?.() ?? true)");
+    expect(workspace).toContain("if (!isCurrent()) return;");
+    const guard = workspace.indexOf("() => [capsuleId(), props.accountId, props.principalId] as const,");
     expect(guard).toBeGreaterThan(-1);
-    const reset = page.slice(guard, page.indexOf("{ defer: true }", guard));
+    const reset = workspace.slice(guard, workspace.indexOf("{ defer: true }", guard));
     for (const signal of [
       "setReview(undefined)",
       "setStarting(undefined)",
@@ -475,8 +491,8 @@ describe("installed app page", () => {
   });
 
   test("settings read from the configuration the app runs, and an app without bindings can still change settings", () => {
-    expect(page).toContain("bindings={isSettled(bindingSet) ? (settledValue(bindingSet)?.bindings ?? []) : undefined}");
-    expect(page).toContain("capsuleInstallConfigId={inst().installConfigId}");
+    expect(workspace).toContain("bindings={isSettled(bindingSet) ? (settledValue(bindingSet)?.bindings ?? []) : undefined}");
+    expect(workspace).toContain("capsuleInstallConfigId={inst().installConfigId}");
     expect(settings).toContain("props.installConfig.id === props.capsuleInstallConfigId");
     expect(settings).toContain("!props.installConfigLoading &&");
     expect(settings).toContain("!props.changeWaits && props.accessKnown !== false");
@@ -487,28 +503,30 @@ describe("installed app page", () => {
   test("Wave 6B: attention and recovery sections are lazy-loaded only when needed, management rows intent-preload, and history initial load reuses recent shared auth probe", () => {
     expect(page).not.toContain('import AppAttentionSection from "./AppAttentionSection.tsx"');
     expect(page).not.toContain('import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx"');
-    expect(page).toContain('const AppAttentionSection = lazy(routeModule(() => import("./AppAttentionSection.tsx")));');
-    expect(page).toContain('const AppUninstallConnectionRecovery = lazy(routeModule(() => import("./AppUninstallConnectionRecovery.tsx")));');
-    expect(page).toContain("export function hasAttentionContent(");
-    expect(page).toContain("<Show when={showAttention()}>");
-    expect(page).toContain("AppAttentionSection.preload()");
-    expect(page).toContain("AppUninstallConnectionRecovery.preload()");
+    expect(workspace).not.toContain('import AppAttentionSection from "./AppAttentionSection.tsx"');
+    expect(workspace).not.toContain('import AppUninstallConnectionRecovery from "./AppUninstallConnectionRecovery.tsx"');
+    expect(workspace).toContain('const AppAttentionSection = lazy(routeModule(() => import("./AppAttentionSection.tsx")));');
+    expect(workspace).toContain('const AppUninstallConnectionRecovery = lazy(routeModule(() => import("./AppUninstallConnectionRecovery.tsx")));');
+    expect(workspace).toContain("export function hasAttentionContent(");
+    expect(workspace).toContain("<Show when={showAttention()}>");
+    expect(workspace).toContain("AppAttentionSection.preload()");
+    expect(workspace).toContain("AppUninstallConnectionRecovery.preload()");
     expect(page).toContain("onPreload={() => preloadAppPane(section)}");
-    expect(page).toContain("reuseRecentSharedAuthProbe: !refetching,");
+    expect(workspace).toContain("reuseRecentSharedAuthProbe: !refetching,");
     expect(ui).toContain("readonly onPreload?: () => void;");
     expect(ui).toContain("onPointerEnter={preload}");
     expect(ui).toContain("onFocus={preload}");
     expect(ui).toContain("onTouchStart={preload}");
 
     // Behavioral check on the actual hasAttentionContent predicate: healthy apps stay false.
-    const fnStart = page.indexOf("export function hasAttentionContent(");
-    const fnEnd = page.indexOf("\n/** True only for a genuine", fnStart);
+    const fnStart = workspace.indexOf("export function hasAttentionContent(");
+    const fnEnd = workspace.indexOf("\nfunction scrollToSection(", fnStart);
     expect(fnStart).toBeGreaterThan(0);
     expect(fnEnd).toBeGreaterThan(fnStart);
     const transpiled = new Bun.Transpiler({
       loader: "ts",
       target: "bun",
-    }).transformSync(page.slice(fnStart, fnEnd).replace("export function", "function"));
+    }).transformSync(workspace.slice(fnStart, fnEnd).replace("export function", "function"));
     const hasAttentionContent = new Function(
       "appUninstallFailure",
       "consolidateAttentionProblems",
@@ -557,7 +575,7 @@ describe("installed app page", () => {
     expect(hasAttentionContent({ app: healthy, notice: "saved" })).toBe(true);
   });
 
-  test("Wave 8C: AppManagePage lazy-splits review & danger controllers under ErrorBoundary, preloads on online intent, and drops control-api barrel & install drag", () => {
+  test("Wave 8C: AppManagePage & AppManageWorkspace lazy-split review & danger controllers under ErrorBoundary, preload on online intent, and drop control-api barrel & install drag", () => {
     const appDir = resolve(root, "views/app");
     const appFiles = readdirSync(appDir).filter((file) => /\.(ts|tsx)$/u.test(file));
     for (const file of appFiles) {
@@ -567,23 +585,25 @@ describe("installed app page", () => {
         hasBarrel: false,
       });
     }
-    expect(page).not.toContain('from "../../lib/control-api-install.ts"');
-    expect(page).not.toContain('from "../../lib/control-api-connections.ts"');
-    expect(page).not.toContain('from "../../lib/app-hosted-resources.ts"');
-    expect(page).not.toContain('from "solid-js/store"');
-    expect(page).not.toContain('from "../../lib/git-revision-plan.ts"');
-    expect(page).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/run-retry\.ts"/mu);
+    for (const src of [page, workspace]) {
+      expect(src).not.toContain('from "../../lib/control-api-install.ts"');
+      expect(src).not.toContain('from "../../lib/control-api-connections.ts"');
+      expect(src).not.toContain('from "../../lib/app-hosted-resources.ts"');
+      expect(src).not.toContain('from "solid-js/store"');
+      expect(src).not.toContain('from "../../lib/git-revision-plan.ts"');
+      expect(src).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/run-retry\.ts"/mu);
+    }
     expect(page).toContain('const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"));');
-    expect(page).toContain('const loadSecondaryActions = routeModule(() => import("./app-secondary-actions.ts"));');
-    expect(page).toContain('const loadConnectionsApi = routeModule(() => import("../../lib/control-api-connections.ts"));');
+    expect(workspace).toContain('const loadSecondaryActions = routeModule(() => import("./app-secondary-actions.ts"));');
+    expect(workspace).toContain('const loadConnectionsApi = routeModule(() => import("../../lib/control-api-connections.ts"));');
     expect(page).toContain('const loadCreatedSection = routeModule(() => import("./AppCreatedSection.tsx"));');
-    expect(page).toContain('const AppReviewPanel = lazy(routeModule(() => import("./AppReviewPanel.tsx")));');
+    expect(workspace).toContain('const AppReviewPanel = lazy(routeModule(() => import("./AppReviewPanel.tsx")));');
     expect(page).toContain("const AppDangerSection = lazy(loadDangerBundle);");
     expect(page).toContain("function preloadOnline(");
     expect(page).toContain("const preloadUninstallIntent = () =>");
     expect(page).toContain("const preloadVersionReviewIntent = () =>");
-    expect(page).toContain("const preloadReviewPanel = () =>");
-    expect(page.match(/<ErrorBoundary\b/gu)?.length).toBeGreaterThanOrEqual(3);
+    expect(page.match(/<ErrorBoundary\b/gu)?.length).toBeGreaterThanOrEqual(1);
+    expect(workspace.match(/<ErrorBoundary\b/gu)?.length).toBeGreaterThanOrEqual(3);
     expect(reviewPanel.match(/<ErrorBoundary\b/gu)?.length).toBeGreaterThanOrEqual(3);
     expect(danger.match(/<ErrorBoundary\b/gu)?.length).toBeGreaterThanOrEqual(1);
     // Shared offline/stale-asset recovery + review close unlock + synchronous #app-review + pane isolation.
@@ -600,13 +620,14 @@ describe("installed app page", () => {
     expect(lazyError).toContain("console.error(");
     expect(lazyError).toContain('t("app.settings.leaveConfirm.title")');
     expect(page).toContain("<LazySectionError");
+    expect(workspace).toContain("<LazySectionError");
     expect(reviewPanel).toContain("<LazySectionError");
     expect(danger).toContain("<LazySectionError");
-    expect(page).toContain('id="app-review"');
+    expect(workspace).toContain('id="app-review"');
     expect(reviewPanel).not.toContain('id="app-review"');
-    expect(page).toContain('<div hidden={!sectionVisible("attention")}>');
-    expect(page).toContain('(waitingForCode() !== "danger" || canShowUninstallAction())');
-    expect(page).toContain("if (ids.size > 0) return JSON.stringify([source, [...ids].sort()]);");
+    expect(workspace).toContain('<div hidden={!sectionVisible("attention")}>');
+    expect(workspace).toContain('(waitingForCode() !== "danger" || canShowUninstallAction())');
+    expect(workspace).toContain("if (ids.size > 0) return JSON.stringify([source, [...ids].sort()]);");
     expect(page).toContain('document.createElement("canvas")');
     expect(secondaryActions).not.toContain("executeAddReadableShortcutIcon");
     expect(secondaryActions).not.toContain("buildSnapshotIds");

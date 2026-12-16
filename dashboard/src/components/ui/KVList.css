@@ -1,0 +1,20 @@
+/* KVList styles extracted from components-app.css so routes without KV lists
+   never download definition-list grid rules. */
+
+.tg-kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--tg-s-3) var(--tg-s-5);
+  margin: 0;
+}
+.tg-kv dt {
+  color: var(--tg-fg-subtle);
+  font-size: var(--tg-fs-sm);
+  font-weight: 600;
+}
+.tg-kv dd {
+  margin: 0;
+  color: var(--tg-fg);
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}

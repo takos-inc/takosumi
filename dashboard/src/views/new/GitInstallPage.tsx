@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from "@solidjs/router";
 import { ArrowLeft } from "lucide-solid";
 import { Button, FormField, Input } from "../../components/ui/index.ts";
 import { setDocumentTitle, t } from "../../i18n/index.ts";
+import { isImeComposing } from "../../lib/ime.ts";
 import {
   isSafeHttpsGitUrl,
   parseInstallPrefillFromInput,
@@ -18,7 +19,7 @@ import {
   gitDraftOrigin,
   gitDraftScope,
   useInstallHistoryDraft,
-} from "./install-route.ts";
+} from "./install-draft-history.ts";
 import "./install-browse.css";
 import "./install-app-chrome.css";
 
@@ -57,7 +58,15 @@ export default function GitInstallPage(props: {
         <ArrowLeft size={18} aria-hidden="true" />{t("installStore.back")}
       </a>
       <header class="iv-hero iv-page-heading"><h1>{t("installStore.fromGit")}</h1></header>
-      <form class="iv-form" novalidate onSubmit={(event) => {
+      <form
+        class="iv-form"
+        novalidate
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && isImeComposing(event)) {
+            event.preventDefault();
+          }
+        }}
+        onSubmit={(event) => {
         event.preventDefault();
         const parsed = parseInstallPrefillFromInput(gitUrl());
         const path = installReturnPathFromPrefill(parsed ?? { git: gitUrl() });

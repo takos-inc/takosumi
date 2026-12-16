@@ -7,28 +7,30 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
-  APP_HISTORY_RUN_TYPES,
-  appCostState,
   appInstalledRef,
   appPrimaryActionLabel,
   appPrimaryStep,
-  appVersionChangeBusy,
-  appRunHistory,
   appState,
   appStateRank,
   appStateSentence,
+  appVersionChangeBusy,
   appViewIncomplete,
-  groupInventoryResources,
-  mergeAppHistoryPages,
   openableScreens,
   primaryProblem,
+  versionLabel,
+} from "../../../../../dashboard/src/lib/app-page.ts";
+import {
+  APP_HISTORY_RUN_TYPES,
+  appCostState,
+  appRunHistory,
+  groupInventoryResources,
+  mergeAppHistoryPages,
   providerRowLabels,
   repositoryLabel,
   resourceTypeLabel,
   reviewPurposeForRun,
   stateVersionLabels,
-  versionLabel,
-} from "../../../../../dashboard/src/lib/app-page.ts";
+} from "../../../../../dashboard/src/lib/app-page-details.ts";
 import { appendAppHistory, historyReturnOlder } from "../../../../../dashboard/src/views/app/app-history-return.ts";
 import { planResourceName } from "../../../../../dashboard/src/lib/run-plan-resources.ts";
 import type {

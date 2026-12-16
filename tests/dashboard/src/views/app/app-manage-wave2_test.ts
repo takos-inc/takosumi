@@ -46,11 +46,11 @@ const flushMicrotasks = async (turns = 4) => {
 };
 
 describe("Wave 2: App History return restoration (P1)", () => {
-  test("AppManagePage derives historyOwner from appRole() rather than readyOrUndefined(role)", () => {
-    const page = read("views/app/AppManagePage.tsx");
-    const block = page.slice(
-      page.indexOf("const historyOwner = () =>"),
-      page.indexOf("let historyTap:"),
+  test("AppManageWorkspace derives historyOwner from appRole() rather than readyOrUndefined(role)", () => {
+    const workspace = read("views/app/AppManageWorkspace.tsx");
+    const block = workspace.slice(
+      workspace.indexOf("const historyOwner = () =>"),
+      workspace.indexOf("const openHistoryRun ="),
     );
     expect(block).toContain("const currentRole = appRole();");
     expect(block).not.toContain("readyOrUndefined(role)");
@@ -145,15 +145,16 @@ describe("Wave 2: App History return restoration (P1)", () => {
 });
 
 describe("Wave 2: Hidden in-page review surface (P1)", () => {
-  test("AppManagePage computes hiddenReview, renders calm callout strip with jump-back button, and marks overview row", () => {
+  test("AppManagePage & AppManageWorkspace compute hiddenReview, render calm callout strip with jump-back button, and mark overview row", () => {
     const page = read("views/app/AppManagePage.tsx");
-    expect(page).toContain("const hiddenReview = createMemo(() => {");
-    expect(page).toContain('data-testid="app-hidden-review"');
-    expect(page).toContain('class="ap-callout ap-callout-info"');
-    expect(page).toContain("openSection(pending().section)");
-    expect(page).toContain('t("app.review.openInSectionTitle"');
-    expect(page).toContain('t("app.review.openInSectionBody")');
-    expect(page).toContain('t("app.review.openInSectionCta")');
+    const workspace = read("views/app/AppManageWorkspace.tsx");
+    expect(workspace).toContain("const hiddenReview = createMemo(() => {");
+    expect(workspace).toContain('data-testid="app-hidden-review"');
+    expect(workspace).toContain('class="ap-callout ap-callout-info"');
+    expect(workspace).toContain("openSection(pending().section)");
+    expect(workspace).toContain('t("app.review.openInSectionTitle"');
+    expect(workspace).toContain('t("app.review.openInSectionBody")');
+    expect(workspace).toContain('t("app.review.openInSectionCta")');
     expect(page).toContain('review()?.section === "version"');
     expect(page).toContain('review()?.section === "settings"');
     expect(page).toContain('t("app.review.openBadge")');
@@ -220,22 +221,22 @@ describe("Wave 2: Hidden in-page review surface (P1)", () => {
 });
 
 describe("Wave 2: Eliminate redundant network storms on AppManagePage (P1)", () => {
-  test("AppManagePage uses visited-first memoized sectionVisited, primitive resource keys, refetchHosted, and single refreshAll", () => {
-    const page = read("views/app/AppManagePage.tsx");
-    expect(page).toContain("visited().capsuleId === capsuleId() && visited().sections.has(section)");
-    const memoBlock = page.slice(page.indexOf("const visitedSectionMemos"), page.indexOf("const settingsPane ="));
+  test("AppManageWorkspace uses visited-first memoized sectionVisited, primitive resource keys, refetchHosted, and single refreshAll", () => {
+    const workspace = read("views/app/AppManageWorkspace.tsx");
+    expect(workspace).toContain("visited().capsuleId === capsuleId() && visited().sections.has(section)");
+    const memoBlock = workspace.slice(workspace.indexOf("const visitedSectionMemos"), workspace.indexOf("const settingsPane ="));
     expect(memoBlock.indexOf("visited().sections.has(section)")).toBeLessThan(memoBlock.indexOf("requestedSection() === section"));
 
     // No inline object literals for connections, hosted, or retryPreview createResource sources.
-    expect(page).not.toContain("? { workspaceId: workspaceId() } : null");
-    expect(page).not.toContain("? { workspaceId: inst.workspaceId, capsuleId: inst.id }");
-    expect(page).not.toContain("? { runId: problem.runId, inst }");
+    expect(workspace).not.toContain("? { workspaceId: workspaceId() } : null");
+    expect(workspace).not.toContain("? { workspaceId: inst.workspaceId, capsuleId: inst.id }");
+    expect(workspace).not.toContain("? { runId: problem.runId, inst }");
 
     // refetchHosted is destructured and invoked inside refreshAll, and
     // activeRefreshAll is scoped strictly around refetchApp() so slow sibling
     // reads cannot suppress a later working -> done poll refresh.
-    expect(page).toContain("const [hosted, { refetch: refetchHosted }] = createResource(");
-    const refreshBlock = page.slice(page.indexOf("const refreshAll = async () =>"), page.indexOf("// While the server is working"));
+    expect(workspace).toContain("const [hosted, { refetch: refetchHosted }] = createResource(");
+    const refreshBlock = workspace.slice(workspace.indexOf("const refreshAll = async () =>"), workspace.indexOf("// While the server is working"));
     expect(refreshBlock).toContain("refetchHosted()");
     const allSettledIndex = refreshBlock.indexOf("await Promise.allSettled([");
     expect(allSettledIndex).toBeGreaterThan(0);
@@ -248,7 +249,7 @@ describe("Wave 2: Eliminate redundant network storms on AppManagePage (P1)", () 
     expect(appRefreshBlock).toContain("activeRefreshAll -= 1");
     expect(allSettledBlock).toContain("appRefresh,");
     expect(allSettledBlock).not.toContain("activeRefreshAll");
-    expect(page).toContain("if (wasWorking === true && working === false && activeRefreshAll === 0) void refreshAll();");
+    expect(workspace).toContain("if (wasWorking === true && working === false && activeRefreshAll === 0) void refreshAll();");
   });
 
   test("visitedSectionMemos and primitive resource keys do not re-fetch on pane switches or unchanged polls", async () => {
@@ -553,16 +554,16 @@ describe("Wave 2: Eliminate redundant network storms on AppManagePage (P1)", () 
 });
 
 describe("Wave 2: AppSharingSection loading/error/Retry, unapplied apps, and EN delimiter (P1)", () => {
-  test("AppManagePage loads connections for unapplied sharing and passes loading/error/retry props", () => {
-    const page = read("views/app/AppManagePage.tsx");
-    expect(page).toContain(
+  test("AppManageWorkspace loads connections for unapplied sharing and passes loading/error/retry props", () => {
+    const workspace = read("views/app/AppManageWorkspace.tsx");
+    expect(workspace).toContain(
       'isOwner() && ((!destroyed() && sectionVisited("sharing")) || (managed() && (settingsVisited() || resourcesVisited())))',
     );
-    expect(page).toContain("connectionNames={!connections.error && isSettled(connections)");
-    expect(page).toContain("connectionsLoading={connections.loading}");
-    expect(page).toContain("connectionsFailed={Boolean(connections.error)}");
-    expect(page).toContain("onRetryConnections={() => {");
-    expect(page).toContain("refetchConnections()");
+    expect(workspace).toContain("connectionNames={!connections.error && isSettled(connections)");
+    expect(workspace).toContain("connectionsLoading={connections.loading}");
+    expect(workspace).toContain("connectionsFailed={Boolean(connections.error)}");
+    expect(workspace).toContain("onRetryConnections={() => {");
+    expect(workspace).toContain("refetchConnections()");
   });
 
   test("AppSharingSection separates loading, failed (+ Retry), and loaded empty connections and uses locale delimiter", () => {

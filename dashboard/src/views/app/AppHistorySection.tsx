@@ -6,13 +6,13 @@
  * (failure reason, logs); a policy event names its reasons in place.
  */
 import "./app-page-panes.css";
-import { createEffect, createMemo, For, type JSX, Show, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, Show, untrack } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { ChevronRight } from "lucide-solid";
 import { Badge, Button, Skeleton } from "../../components/ui/index.ts";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
 import type { PublicStateVersion, Run, SourceSnapshot } from "../../lib/control-api-core.ts";
-import { appRunHistory, type AppHistoryEvent, type AppHistoryKind } from "../../lib/app-page.ts";
+import { appRunHistory, type AppHistoryEvent, type AppHistoryKind } from "../../lib/app-page-details.ts";
 import { intlLocale, type MessageKey, t } from "../../i18n/index.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
 
@@ -60,6 +60,14 @@ export default function AppHistorySection(props: {
   readonly onMore: () => void;
   readonly onOpenRun: (runId: string, event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
 }): JSX.Element {
+  let disposed = false;
+  let listRef: HTMLOListElement | undefined;
+  let moreButtonRef: HTMLButtonElement | undefined;
+  let moreButtonFocused = false;
+  let countBeforeMore = 0;
+  let runsAtRefreshRetry: readonly Run[] | undefined;
+  onCleanup(() => { disposed = true; });
+  const [refreshRetrying, setRefreshRetrying] = createSignal(false);
   const history = createMemo(() =>
     appRunHistory({
       runs: props.runs,
@@ -74,16 +82,74 @@ export default function AppHistorySection(props: {
     events: untrack(history),
   });
   createEffect(() => setHistoryRows("events", reconcile(history(), { key: "key" })));
+  createEffect(
+    on(
+      () => [props.failed, props.refreshFailed, props.runs] as const,
+      ([failed, refreshFailed, runs]) => {
+        if (!refreshRetrying()) return;
+        if (failed || refreshFailed || runs !== runsAtRefreshRetry) {
+          setRefreshRetrying(false);
+        }
+      },
+      { defer: true },
+    ),
+  );
+  createEffect(
+    on(
+      () => [props.moreBusy, props.hasMore] as const,
+      ([moreBusy, hasMore], previous) => {
+        const wasBusy = previous?.[0] ?? false;
+        const hadMore = previous?.[1] ?? hasMore;
+        if (!wasBusy && moreBusy) {
+          countBeforeMore = historyRows.events.length;
+          if (typeof document !== "undefined" && moreButtonRef && document.activeElement === moreButtonRef) {
+            moreButtonFocused = true;
+          }
+          return;
+        }
+        if (hadMore && !hasMore && moreButtonFocused) {
+          moreButtonFocused = false;
+          const targetIndex = countBeforeMore;
+          queueMicrotask(() => {
+            if (disposed || typeof document === "undefined") return;
+            const active = document.activeElement;
+            if (active && active !== document.body && active !== document.documentElement) return;
+            const links = listRef?.querySelectorAll<HTMLAnchorElement>("a.ap-history-event");
+            const target = links?.[targetIndex] ?? links?.[links.length - 1] ?? document.getElementById("history-title");
+            target?.focus({ preventScroll: true });
+          });
+        } else if (!moreBusy && !hasMore) {
+          moreButtonFocused = false;
+        }
+      },
+    ),
+  );
+  const reloadHistory = () => {
+    if (props.loading || refreshRetrying()) return;
+    if (props.refreshFailed) {
+      runsAtRefreshRetry = props.runs;
+      batch(() => {
+        setRefreshRetrying(true);
+        props.onReload();
+      });
+      queueMicrotask(() => {
+        if (!disposed && !props.loading && props.refreshFailed) setRefreshRetrying(false);
+      });
+      return;
+    }
+    props.onReload();
+  };
+  const showErrorRow = () => props.failed || props.refreshFailed || refreshRetrying();
   // Several operations often share a relative date, even the same minute.
   // Use one formatter per list; touch users shouldn't have to hover for a time.
   const clock = createMemo(() => new Intl.DateTimeFormat(intlLocale(), { timeStyle: "medium" }));
   return (
     <AppSection id="history" title={t("app.history.title")} testId="app-history" busy={props.loading}>
-      <Show when={!props.loading} fallback={<Skeleton variant="row" count={3} />}>
-        <Show when={props.failed || props.refreshFailed}>
+      <Show when={!props.loading || showErrorRow()} fallback={<Skeleton variant="row" count={3} />}>
+        <Show when={showErrorRow()}>
           <div class="ap-row-actions">
             <p class="wa-error" role="alert">{t("app.history.loadFailed")}</p>
-            <Button variant="secondary" size="sm" type="button" onClick={() => props.onReload()}>
+            <Button variant="secondary" size="sm" type="button" busy={props.loading || refreshRetrying()} onClick={reloadHistory}>
               {t("common.retry")}
             </Button>
           </div>
@@ -97,10 +163,14 @@ export default function AppHistorySection(props: {
               <p class="ap-muted">{props.hasMore ? t("app.history.emptyPage") : t("app.history.empty")}</p>
             }
           >
-            <ol class="ap-history" data-testid="app-history-list">
+            <ol ref={listRef} class="ap-history" data-testid="app-history-list">
               <For each={historyRows.events}>
                 {(event) => {
-                  const timestamp = Date.parse(event.at);
+                  const parsedTimestamp = () => Date.parse(event.at);
+                  const clockText = () => {
+                    const timestamp = parsedTimestamp();
+                    return Number.isFinite(timestamp) ? clock().format(timestamp) : undefined;
+                  };
                   return (
                     <li class="ap-history-row" data-history-kind={event.kind}>
                       <a
@@ -123,8 +193,8 @@ export default function AppHistorySection(props: {
                           </strong>
                           <span class="ap-muted ap-history-time">
                             <RelativeTime iso={event.at} />
-                            <Show when={Number.isFinite(timestamp)}>
-                              {" · "}{clock().format(timestamp)}
+                            <Show when={clockText()}>
+                              {(time) => <>{" · "}{time()}</>}
                             </Show>
                           </span>
                           <Show when={event.policyReasons}>
@@ -154,12 +224,22 @@ export default function AppHistorySection(props: {
           <Show when={props.hasMore}>
             <div class="ap-row-actions">
               <Button
+                ref={moreButtonRef}
                 variant="ghost"
                 size="sm"
                 type="button"
                 busy={props.moreBusy}
-                disabled={props.moreBusy}
-                onClick={() => props.onMore()}
+                onFocus={() => { moreButtonFocused = true; }}
+                onBlur={(event) => {
+                  if (event.relatedTarget) moreButtonFocused = false;
+                }}
+                onClick={() => {
+                  countBeforeMore = historyRows.events.length;
+                  if (typeof document !== "undefined" && moreButtonRef && document.activeElement === moreButtonRef) {
+                    moreButtonFocused = true;
+                  }
+                  props.onMore();
+                }}
               >
                 {t("app.history.more")}
               </Button>

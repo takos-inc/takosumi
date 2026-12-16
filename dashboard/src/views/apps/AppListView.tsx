@@ -2,23 +2,28 @@ import "../../styles/app-views.css";
 import {
   batch,
   createMemo,
+  createRoot,
   createSelector,
   createEffect,
   createSignal,
   createUniqueId,
+  ErrorBoundary,
   type JSX,
+  lazy,
   Match,
   on,
   onCleanup,
+  onMount,
   Show,
+  type Signal,
+  Suspense,
   Switch,
   untrack,
 } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
 import { useBeforeLeave, useIsRouting, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import { ExternalLink, Inbox, MoreVertical, Plus, Search, Settings2, Trash2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
-import { createInstallTiles } from "./HomeInstallTile.tsx";
+import type { HomeInstallation } from "./HomeInstallTile.tsx";
 import HomeLauncherSkeleton from "./HomeLauncherSkeleton.tsx";
 import { createHomeLibrary, type HomeApp } from "../../lib/home-apps.ts";
 import Page from "../account/components/auth/Page.tsx";
@@ -27,7 +32,7 @@ import AppFace from "../../components/AppFace.tsx";
 import { resolveAppIcon } from "../../lib/app-face.ts";
 import { type AppState } from "../../lib/app-screens.ts";
 import { homeAppOpens, homeAppWaiting } from "../../lib/home-launcher.ts";
-import { type MessageKey, t } from "../../i18n/index.ts";
+import { locale, type MessageKey, t } from "../../i18n/index.ts";
 import { Button, Input, Spinner, Toast } from "../../components/ui/index.ts";
 import { appPageHref, PROVIDER_CONNECTIONS_PATH } from "../../lib/app-url.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
@@ -39,7 +44,11 @@ import { isImeComposing } from "../../lib/ime.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { syncLiveNeedsAttentionAppsCount } from "../../lib/live-attention.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
-import { createInstallActivityFeed, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
+import { createInstallActivityFeed, installActivityLabel, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
+import { routeModule } from "../../lib/route-module.ts";
+
+const loadHomeInstallTile = routeModule(() => import("./HomeInstallTile.tsx"));
+const HomeInstallTile = lazy(loadHomeInstallTile);
 
 type MarkKind = "alert" | "info" | "warn" | "quiet";
 type HomeFocus = {
@@ -117,9 +126,23 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     searching, searchComplete } = createHomeLibrary(initialQuery);
   type ScreenEntry = ReturnType<typeof screens> extends Map<string, infer V> ? V : never;
   type ScreenDetail = NonNullable<ScreenEntry["detail"]>;
-  // Bridge the home library's screen Map into a keyed store so each arriving
-  // readScreen updates only that single tile in O(1) instead of re-spreading every tile.
-  const [screenDetails, setScreenDetails] = createStore<Record<string, ScreenDetail | undefined>>({});
+  // Bridge the home library's screen Map into a per-key signal map so each arriving
+  // readScreen updates only that single tile in O(1) without pulling solid-js/store.
+  const screenDetailSignals = new Map<string, Signal<ScreenDetail | undefined>>();
+  const getScreenDetailSignal = (id: string) => {
+    let signal = screenDetailSignals.get(id);
+    if (!signal) {
+      signal = createSignal<ScreenDetail | undefined>(undefined);
+      screenDetailSignals.set(id, signal);
+    }
+    return signal;
+  };
+  const readScreenDetail = (id: string) => getScreenDetailSignal(id)[0]();
+  const setScreenDetail = (id: string, detail: ScreenDetail | undefined) => {
+    const signal = screenDetailSignals.get(id);
+    if (signal) signal[1](detail);
+    else if (detail !== undefined) screenDetailSignals.set(id, createSignal<ScreenDetail | undefined>(detail));
+  };
   const [retryingHome, setRetryingHome] = createSignal(false);
   const [retryingScreens, setRetryingScreens] = createSignal(false);
   const [retryingScreenIds, setRetryingScreenIds] = createSignal<ReadonlySet<string>>(new Set());
@@ -133,11 +156,11 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     prevScreens = current;
     batch(() => {
       for (const id of previous.keys()) {
-        if (!current.has(id)) setScreenDetails(id, undefined);
+        if (!current.has(id)) setScreenDetail(id, undefined);
       }
       for (const [id, entry] of current) {
         if (previous.get(id) !== entry) {
-          setScreenDetails(id, entry.detail === undefined ? undefined : reconcile(entry.detail));
+          setScreenDetail(id, entry.detail);
         }
       }
       const retrying = untrack(() => retryingScreenIds());
@@ -175,7 +198,10 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     setVisible(items);
   };
   let disposed = false;
-  onCleanup(() => { disposed = true; });
+  onCleanup(() => {
+    disposed = true;
+    screenDetailSignals.clear();
+  });
   const retryHome = async (button?: HTMLButtonElement) => {
     if (retryingHome() || home.loading) return;
     setRetryingHome(true);
@@ -478,7 +504,44 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     }
     return rows;
   }, []);
-  const installTiles = createInstallTiles(trackedInstalls, installFace);
+  const [resolvedInstallTiles, setResolvedInstallTiles] =
+    createSignal<() => readonly HomeInstallation[]>();
+  const [installTileRetry, setInstallTileRetry] = createSignal(0);
+  let installTileLoadStarted = false;
+  let disposeInstallTiles: (() => void) | undefined;
+  onCleanup(() => {
+    disposeInstallTiles?.();
+    disposeInstallTiles = undefined;
+  });
+  createEffect(() => {
+    installTileRetry();
+    if (trackedInstalls().length === 0 || installTileLoadStarted) return;
+    installTileLoadStarted = true;
+    void loadHomeInstallTile()
+      .then(({ createInstallTiles }) => {
+        if (disposed) return;
+        createRoot((dispose) => {
+          disposeInstallTiles = dispose;
+          const tiles = createInstallTiles(trackedInstalls, installFace);
+          setResolvedInstallTiles(() => tiles);
+        });
+      })
+      .catch(() => {
+        if (!disposed) installTileLoadStarted = false;
+      });
+  });
+  const installTiles = createMemo<readonly HomeInstallation[]>(() => {
+    const rows = trackedInstalls();
+    if (rows.length === 0) return [];
+    const loaded = resolvedInstallTiles();
+    if (loaded) return loaded();
+    return rows.map((item) => {
+      const face = installFace(item.capsuleId);
+      return face && !face.laterPage
+        ? { ...item, label: face.label || item.label, iconUrl: face.iconUrl }
+        : item;
+    });
+  });
   createEffect(() => {
     for (const tile of installTiles()) {
       if (tile.capsuleId && tile.label) completedInstallLabels.set(tile.capsuleId, tile.label);
@@ -488,7 +551,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     const done = installCompletedToast();
     if (!done) return undefined;
     const base = apps().find((app) => app.id === done.capsuleId);
-    const detail = base ? screenDetails[base.id] : undefined;
+    const detail = base ? readScreenDetail(base.id) : undefined;
     const resolved = base ? (detail ? { ...base, ...detail } : base) : undefined;
     const name = names().get(done.capsuleId) ?? done.fallbackName;
     if (!name) return undefined;
@@ -729,10 +792,28 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                 restoreId={restoreFocus()?.capsuleId}
                 onVisible={handleVisibleApps}
                 onNearEnd={() => { if (cursor() && !moreFailed() && !home.loading) void loadNext(); }}
+                renderInstallation={(activity, position) => (
+                  <ErrorBoundary
+                    fallback={(_error, retry) => (
+                      <FallbackInstallTile
+                        activity={activity()}
+                        position={position()}
+                        onRetry={() => {
+                          setInstallTileRetry((n) => n + 1);
+                          retry();
+                        }}
+                      />
+                    )}
+                  >
+                    <Suspense fallback={<FallbackInstallTile activity={activity()} position={position()} />}>
+                      <HomeInstallTile activity={activity()} position={position()} />
+                    </Suspense>
+                  </ErrorBoundary>
+                )}
                 render={(app, position) => {
                   const mergedApp = createMemo(() => {
                     const base = app();
-                    const detail = screenDetails[base.id];
+                    const detail = readScreenDetail(base.id);
                     return detail ? { ...base, ...detail } : base;
                   });
                   return <HomeAppTile managing={managing} opening={openingTile(app().id)} position={position} name={names().get(app().id) ?? app().name}
@@ -752,6 +833,57 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
         onChanged={refresh}
       />
     </>
+  );
+}
+
+function FallbackInstallTile(props: {
+  readonly activity: HomeInstallation;
+  readonly position: JSX.CSSProperties;
+  readonly onRetry?: () => void;
+}) {
+  let link: HTMLAnchorElement | undefined;
+  onCleanup(() => {
+    if (!link || document.activeElement !== link) return;
+    const grid = link.closest("ul");
+    const href = link.getAttribute("href") || props.activity?.href;
+    if (!grid || !href) return;
+    queueMicrotask(() => {
+      if (!grid.isConnected || document.activeElement !== document.body) return;
+      const replacement = grid.querySelector<HTMLAnchorElement>(`a.av-install-tile[href="${CSS.escape(href)}"]`);
+      replacement?.focus({ preventScroll: true });
+    });
+  });
+  onMount(() => {
+    if (!props.onRetry) return;
+    const retry = () => props.onRetry?.();
+    window.addEventListener("online", retry, { once: true });
+    onCleanup(() => window.removeEventListener("online", retry));
+  });
+  return (
+    <li style={props.position} data-testid="home-install-activity" data-capsule-id={props.activity.capsuleId}>
+      <a
+        ref={link}
+        class="av-tile av-install-tile"
+        href={props.activity.href}
+        aria-label={`${props.activity.label} · ${installActivityLabel(props.activity.stage, locale())}`}
+      >
+        <span class="av-tile-face">
+          <AppFace
+            name={props.activity.label}
+            iconUrl={props.activity.iconUrl}
+            class="av-tile-icon"
+            imageFrameClass="av-tile-icon-image"
+            imageClass="av-tile-image"
+            monogramFrameClass="av-tile-k-default"
+            monogramClass="av-tile-mono"
+          />
+          <span class="av-install-indicator" aria-hidden="true" />
+        </span>
+        <span class="av-tile-label">
+          <span class="av-tile-name">{props.activity.label}</span>
+        </span>
+      </a>
+    </li>
   );
 }
 

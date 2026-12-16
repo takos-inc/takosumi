@@ -1,3 +1,4 @@
+import "./KVList.css";
 import { For, type JSX, Show } from "solid-js";
 
 export interface KVItem {

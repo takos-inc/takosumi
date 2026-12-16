@@ -1,3 +1,4 @@
+import "../../views/workspace/tabs/account-usage.css";
 import {
   createEffect,
   createMemo,
@@ -21,13 +22,12 @@ import {
   Card,
   CardHeader,
   Checkbox,
-  type Column,
-  DataTable,
   FormField,
   Select,
   Skeleton,
   Toast,
 } from "../ui/index.ts";
+import DataTable, { type Column } from "../ui/DataTable.tsx";
 import {
   beginCommercialBillingCheckout,
   type CommercialBillingAccount,

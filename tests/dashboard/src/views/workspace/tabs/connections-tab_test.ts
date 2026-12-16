@@ -308,6 +308,13 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     ),
     "utf8",
   );
+  const connectionUsageBlockCss = readFileSync(
+    resolve(
+      import.meta.dir,
+      "../../../../../../dashboard/src/views/workspace/connections/ConnectionUsageBlock.css",
+    ),
+    "utf8",
+  );
   const connectionsViewSource = readFileSync(
     resolve(
       import.meta.dir,
@@ -425,10 +432,12 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(source).not.toContain('import "../../../styles/wave-c.css";');
     expect(source).toContain("batch(() => {");
     expect(connectionsViewsCss).toMatch(/\.conn-detail-body[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
-    expect(connectionsViewsCss).toMatch(/\.conn-usage-block\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(connectionsViewsCss).not.toMatch(/\.conn-usage-block\s*\{/u);
+    expect(connectionsViewsCss).not.toMatch(/\.conn-usage-meta\s*\{/u);
+    expect(connectionUsageBlockCss).toMatch(/\.conn-usage-block\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
     expect(connectionsViewsCss).toMatch(/\.conn-summary-badges\s*\{[^}]*flex:\s*0 1 auto;[^}]*justify-content:\s*flex-end;[^}]*min-width:\s*0;/u);
     expect(connectionsViewsCss).toMatch(/@media \(max-width:\s*720px\)\s*\{[^}]*\.conn-summary-badges > :is\(\.tg-badge, \.conn-usage-inline-pill\)\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/u);
-    expect(connectionsViewsCss).toMatch(/\.conn-usage-meta a\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*min-height:\s*44px;[^}]*gap:\s*var\(--tg-s-1\);/u);
+    expect(connectionUsageBlockCss).toMatch(/\.conn-usage-meta a\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*min-height:\s*44px;[^}]*gap:\s*var\(--tg-s-1\);/u);
   });
 
   test("Wave 6B: ConnectionsTab uses shared-auth probe reuse on initial loads, force-retries catalog, and wires session-fenced SWR return cache", () => {
@@ -520,7 +529,8 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     //    form closes on create, installReturn reacts to location.search, history.state is preserved, pending status uses neutral toast.
     expect(source).toContain("!hasOAuthConnectedReturn && (installReturn() || uninstallReturn)");
     expect(source).toContain("if (isCurrent()) closeCreateForm();");
-    expect(source).toContain("currentInstallReturnContext(location.search)");
+    expect(source).toContain("mayHaveInstallReturnContext(search)");
+    expect(source).toContain("currentInstallReturnContext(search, mod)");
     expect(source).toContain("window.history.replaceState(\n        window.history.state,");
     expect(source).toContain('kind: connectionStatus === "pending" ? "pending" : "ok"');
     expect(source).toContain('<Match when={notice().kind === "pending"}>');
@@ -544,9 +554,10 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(formSource).toContain("disabled={createGenericEnvProvider.busy()}");
     expect(formSource).toContain("findFieldById(`connection-generic-env-name-${nextIndex}`)");
 
-    // 7. Bundle leak trim on /connections: direct uninstall-replacement-ready, connections.ts, and lazy connection-oauth-popup.
+    // 7. Bundle leak trim on /connections: lazy uninstall-replacement-ready, connections.ts, and lazy connection-oauth-popup.
     expect(isUninstallReplacementReady).toBe(reExportedReplacementReady);
-    expect(source).toContain('from "../../../lib/uninstall-replacement-ready.ts"');
+    expect(source).toMatch(/routeModule\(\s*\(\) => import\("\.\.\/\.\.\/\.\.\/lib\/uninstall-replacement-ready\.ts"\),?\s*\)/u);
+    expect(source).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/uninstall-replacement-ready\.ts"/mu);
     expect(source).not.toContain('from "../../../lib/capsule-uninstall.ts"');
     expect(source).toContain('from "../../account/lib/connections.ts"');
     expect(source).not.toContain('from "../../account/lib/api.ts"');
@@ -558,9 +569,10 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(formSource).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-oauth-popup\.ts"/mu);
   });
 
-  test("Wave 12B slims cold /connections with lazy ConnectionUsageBlock, lazy connection-usage, and extracted Direct Login reconnect", async () => {
-    // 1. Static imports stay slim on cold /connections: inline summary is static, full block + usage fan-out + direct login RPCs are lazy.
-    expect(source).toContain('import { connectionUsageInlineSummary } from "../../../lib/connection-usage-summary.ts";');
+  test("Wave 12B/14C slims cold /connections with lazy ConnectionUsageBlock, lazy connection-usage/summary, and extracted Direct Login reconnect", async () => {
+    // 1. Static imports stay slim on cold /connections: inline summary, full block, usage fan-out, and direct login RPCs are all lazy.
+    expect(source).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-usage-summary\.ts"/mu);
+    expect(source).toMatch(/routeModule\(\s*\(\) => import\("\.\.\/\.\.\/\.\.\/lib\/connection-usage-summary\.ts"\),?\s*\)/u);
     expect(source).not.toMatch(/^import\s+ConnectionUsageBlock/mu);
     expect(source).toContain('const ConnectionUsageBlock = lazy(routeModule(() => import("../connections/ConnectionUsageBlock.tsx")));');
     expect(source).toContain('const loadConnectionUsageModule = routeModule(() => import("../../../lib/connection-usage.ts"));');

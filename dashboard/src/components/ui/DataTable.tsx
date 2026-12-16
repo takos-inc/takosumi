@@ -1,3 +1,4 @@
+import "./DataTable.css";
 import { For, type JSX, Show } from "solid-js";
 import { t } from "../../i18n/index.ts";
 

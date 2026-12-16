@@ -4,10 +4,10 @@ import {
 } from "../../lib/control-api-core.ts";
 import {
   type CapsuleAppReadOptions, getCapsuleApp, getCapsuleConfigurationContext,
-} from "../../lib/control-api-apps.ts";
+} from "../../lib/control-api-apps-read.ts";
 import { createLastGoodValue, readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
-import { forgetAppHistory } from "./app-history-return.ts";
+import { forgetLoadedAppHistory } from "./app-history-reset.ts";
 
 type AppConfigurationContext = Awaited<ReturnType<typeof getCapsuleConfigurationContext>>;
 export type AppReadTrigger = AbortSignal | CapsuleAppReadOptions;
@@ -89,7 +89,7 @@ export function createAppManagementReads(props: {
   createEffect(on(resourceRefusal, (error) => {
     if (!error || refusal()) return;
     accessEpoch += 1;
-    forgetAppHistory(capsuleId());
+    forgetLoadedAppHistory(capsuleId());
     resetAppOwnershipCache();
     setRefusal(error);
   }));

@@ -10,6 +10,10 @@ const storeBrowserSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/store/StoreBrowser.tsx"),
   "utf8",
 );
+const storeBrowserStandaloneSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/store/StoreBrowserStandalone.tsx"),
+  "utf8",
+);
 const storeDisplayOptionsSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/store/StoreDisplayOptionsPanel.tsx"),
   "utf8",
@@ -22,62 +26,78 @@ const storeBrowserCss = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/store/StoreBrowser.css"),
   "utf8",
 );
+const storeBrowserStandaloneCss = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/store/StoreBrowserStandalone.css"),
+  "utf8",
+);
 // The store grid has exactly one host: the merged ストア/追加 page.
 const storeHostSource = ["InstallView.tsx", "AppInstallPage.tsx"].map((file) =>
   readFileSync(resolve(here, "../../../../../dashboard/src/views/new", file), "utf8")
 ).join("\n");
 
 describe("StoreBrowser install UI", () => {
-  test("the local STR table follows the product vocabulary the i18n guard enforces", () => {
-    // StoreBrowser deliberately keeps its own locale table so the takos product
-    // can reuse the component without the dashboard dictionary — which also
-    // puts it outside tests/dashboard/src/i18n's parity + blocked-term guard.
-    // Cover it here instead of moving it.
-    const table = storeBrowserSource.slice(
-      storeBrowserSource.indexOf("const STR = {"),
-      storeBrowserSource.indexOf("} as const;"),
-    );
-    expect(table.length).toBeGreaterThan(0);
-    // Mirrors tests/dashboard/src/i18n's blocked list. `InstallConfig` and
-    // `fail-closed` were missing here, so the only copy the i18n guard cannot
-    // see was also the only copy allowed to leak those two.
-    for (const banned of [
-      "Capsule",
-      "InstallConfig",
-      "fail-closed",
-      "TargetPool",
-      "SpacePolicy",
-      "Resource Shape",
-      "OpenTofu",
-      "Terraform",
-      "リポジトリ",
-    ]) {
-      expect(table).not.toContain(banned);
-    }
-    // This separate locale table follows the canonical app/install contract.
-    // Adding a store source remains a different action (addServer).
-    expect(table).not.toMatch(/サービス|\bservices?\b/iu);
-    expect(table).toContain(
-      `install: { ja: "${jaMessages["installStore.allowInstall"]}", en: "${enMessages["installStore.allowInstall"]}" }`,
-    );
-    // Every entry carries both locales...
-    const entries = table.match(/ja: "([^"]*)"/g) ?? [];
-    const english = table.match(/en: "([^"]*)"/g) ?? [];
-    expect(entries.length).toBe(english.length);
-    // ...neither is empty, and both interpolate the same placeholders — the
-    // parity the i18n dictionaries get from their own test.
-    const ja = [...table.matchAll(/ja: "([^"]*)"/g)].map((m) => m[1]!);
-    const en = [...table.matchAll(/en: "([^"]*)"/g)].map((m) => m[1]!);
+  test("the local STR tables follow the product vocabulary the i18n guard enforces", () => {
+    // StoreBrowser and its lazy companions keep their own locale tables so the
+    // takos product can reuse the component without the dashboard dictionary —
+    // which also puts them outside tests/dashboard/src/i18n's parity + blocked-term
+    // guard. Cover every split STR table here instead of moving them.
+    const tables = [
+      ["StoreBrowser.tsx", storeBrowserSource],
+      ["StoreBrowserStandalone.tsx", storeBrowserStandaloneSource],
+      ["StoreDisplayOptionsPanel.tsx", storeDisplayOptionsSource],
+      ["StoreFallbackDrawer.tsx", storeFallbackDrawerSource],
+    ].map(([name, src]) => {
+      const start = src.indexOf("const STR = {");
+      const end = src.indexOf("} as const;", start);
+      const table = start >= 0 && end > start ? src.slice(start, end) : "";
+      expect(table.length, `${name} must declare const STR = { ... } as const`).toBeGreaterThan(0);
+      return { name, table };
+    });
+
     const placeholders = (s: string) =>
       [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!).sort();
-    for (const [i, jaValue] of ja.entries()) {
-      expect(jaValue.length).toBeGreaterThan(0);
-      expect(en[i]!.length).toBeGreaterThan(0);
-      expect({ i, params: placeholders(jaValue) }).toEqual({
-        i,
-        params: placeholders(en[i]!),
-      });
+
+    for (const { name, table } of tables) {
+      // Mirrors tests/dashboard/src/i18n's blocked list. `InstallConfig` and
+      // `fail-closed` were missing here, so the only copy the i18n guard cannot
+      // see was also the only copy allowed to leak those two.
+      for (const banned of [
+        "Capsule",
+        "InstallConfig",
+        "fail-closed",
+        "TargetPool",
+        "SpacePolicy",
+        "Resource Shape",
+        "OpenTofu",
+        "Terraform",
+        "リポジトリ",
+      ]) {
+        expect(table, `${name} must not leak ${banned}`).not.toContain(banned);
+      }
+      // This separate locale table follows the canonical app/install contract.
+      // Adding a store source remains a different action (addServer).
+      expect(table, `${name} must not say サービス/service`).not.toMatch(/サービス|\bservices?\b/iu);
+      // Every entry carries both locales...
+      const entries = table.match(/ja: "([^"]*)"/g) ?? [];
+      const english = table.match(/en: "([^"]*)"/g) ?? [];
+      expect(entries.length, `${name} ja/en count parity`).toBe(english.length);
+      // ...neither is empty, and both interpolate the same placeholders — the
+      // parity the i18n dictionaries get from their own test.
+      const ja = [...table.matchAll(/ja: "([^"]*)"/g)].map((m) => m[1]!);
+      const en = [...table.matchAll(/en: "([^"]*)"/g)].map((m) => m[1]!);
+      for (const [i, jaValue] of ja.entries()) {
+        expect(jaValue.length, `${name}[${i}] ja non-empty`).toBeGreaterThan(0);
+        expect(en[i]!.length, `${name}[${i}] en non-empty`).toBeGreaterThan(0);
+        expect({ name, i, params: placeholders(jaValue) }).toEqual({
+          name,
+          i,
+          params: placeholders(en[i]!),
+        });
+      }
     }
+    const installLine = `install: { ja: "${jaMessages["installStore.allowInstall"]}", en: "${enMessages["installStore.allowInstall"]}" }`;
+    expect(tables[0]!.table).toContain(installLine);
+    expect(tables[1]!.table).toContain(installLine);
   });
 
   test("presents service choices like installable apps", () => {
@@ -95,6 +115,9 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain("{pick(listing.name, props.locale)}");
     expect(storeBrowserSource).toContain('<p class="tcs-card-desc">');
     expect(storeBrowserSource).toContain(
+      "pick(listing.description, props.locale)",
+    );
+    expect(storeBrowserStandaloneSource).toContain(
       "{pick(listing.description, props.locale)}",
     );
     expect(storeBrowserSource).not.toContain(
@@ -153,17 +176,18 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('class="tcs-status-pill tcs-card-dev" data-testid="tcs-in-development"');
     expect(storeBrowserSource).toContain("openRouteAnchor(route)");
     expect(storeBrowserSource).toContain('class="tcs-btn tcs-open-btn"');
-    expect(storeBrowserSource).toContain("<div class=\"tcs-card-actions\">{installButton(listing)}</div>");
-    expect(storeBrowserSource).toContain('data-testid="store-installed-unknown"');
+    expect(storeBrowserStandaloneSource).toContain("<div class=\"tcs-card-actions\">{installButton(listing)}</div>");
+    expect(storeBrowserStandaloneSource).toContain('data-testid="store-installed-unknown"');
     expect(storeBrowserSource).toContain('props.installedAppsComplete !== true');
     expect(storeBrowserSource).toContain('onRetryInstalledApps?.()');
     expect(storeBrowserSource).toContain('when={Boolean(props.onRetryInstalledApps)}');
     expect(storeBrowserSource).toContain('if (props.installedAppsLoading || props.installedAppsComplete !== true) return undefined;');
     expect(storeBrowserSource).toContain('data-testid="store-installed-inventory-status"');
-    expect(storeBrowserSource).toContain('data-testid="store-installed-loading"');
-    expect(storeBrowserSource).toContain("when={props.installedAppsLoading}");
+    expect(storeBrowserStandaloneSource).toContain('data-testid="store-installed-loading"');
+    expect(storeBrowserStandaloneSource).toContain("when={props.installedAppsLoading}");
     expect(storeBrowserSource).toContain('aria-label={s("installAria", props.locale).replace');
     expect(storeBrowserCss).toContain(".tcs-btn.tcs-install");
+    expect(storeBrowserStandaloneCss).toContain(".tcs-btn.tcs-install");
     expect(storeBrowserCss).toContain(".tcs-btn.tcs-open-btn");
     // Publisher byline (drawer/multi-store only) and subtle inline category label.
     expect(storeBrowserSource).toContain("const publisherLabel = (");
@@ -204,8 +228,9 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserCss).toContain(".tcs-card-actions .tcs-btn");
     expect(storeBrowserCss).toContain("@media (max-width: 720px)");
     expect(storeBrowserCss).toContain("@media (max-width: 520px)");
-    expect(storeBrowserCss).toContain("grid-template-columns: 1fr");
+    expect(storeBrowserStandaloneCss).toContain("grid-template-columns: 1fr");
     expect(storeBrowserCss).toContain("width: 100%");
+    expect(storeBrowserStandaloneCss).toContain("width: 100%");
     expect(storeBrowserCss).toContain(".tcs-page-list .tcs-card-actions .tcs-btn");
     expect(storeBrowserCss).toContain("min-width: 84px");
     expect(storeBrowserCss).toContain("min-height: 44px");
@@ -369,8 +394,9 @@ describe("StoreBrowser install UI", () => {
 
     // F#5: Store & detail craft rules.
     expect(installCss).toContain(".iv-app-summary { margin: var(--tg-s-5) 0; }");
-    expect(storeBrowserCss).toContain("align-self: flex-start;");
-    expect(storeBrowserCss).toContain("margin-top: 0.2em;");
+    expect(storeBrowserCss).toContain("display: inline-block;");
+    expect(storeBrowserCss).toContain("vertical-align: -0.18em;");
+    expect(storeBrowserCss).toContain("margin-inline-start: 0.2em;");
     expect(storeBrowserCss).toContain("var(--tg-line-control, var(--tg-line-strong))");
     expect(storeBrowserCss).toContain(".tcs-btn:not(:disabled):not(.tcs-primary):hover");
     expect(storeBrowserCss).toContain(".tcs-sort:hover");
@@ -502,11 +528,14 @@ describe("StoreBrowser install UI", () => {
     expect(appInstallSource).toContain("takosumiStoreActivityReturn: visit()!.key");
   });
 
-  test("Wave 7C lazy-loads folded display options and fallback drawer with local ErrorBoundaries and JS-only card preload", () => {
+  test("Wave 7C / Wave 14B lazy-loads folded display options, standalone grid, and fallback drawer with local ErrorBoundaries and JS-only card preload", () => {
     expect(storeBrowserSource).toContain('import("./StoreDisplayOptionsPanel.tsx")');
-    expect(storeBrowserSource).toContain('import("./StoreFallbackDrawer.tsx")');
-    expect(storeBrowserSource).toContain("function FallbackDrawerShell(");
-    expect(storeBrowserSource).toContain("openModalDialog({");
+    expect(storeBrowserSource).toContain('import("./StoreBrowserStandalone.tsx")');
+    expect(storeBrowserSource).not.toContain('import("./StoreFallbackDrawer.tsx")');
+    expect(storeBrowserSource).not.toContain("openModalDialog(");
+    expect(storeBrowserStandaloneSource).toContain('import("./StoreFallbackDrawer.tsx")');
+    expect(storeBrowserStandaloneSource).toContain("function FallbackDrawerShell(");
+    expect(storeBrowserStandaloneSource).toContain("openModalDialog({");
     expect(storeBrowserSource).not.toContain("addTcsServer");
     expect(storeBrowserSource).not.toContain("removeTcsServer");
     expect(storeBrowserSource).not.toContain("prefetchTcsListing");
@@ -515,10 +544,11 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain("onFocusIn={preloadListing}");
     expect(storeBrowserSource).toContain("loaded || optionsOpen() || hasDisplayFilter()");
     expect(storeBrowserSource.match(/<ErrorBoundary/gu)?.length).toBe(2);
+    expect(storeBrowserStandaloneSource.match(/<ErrorBoundary/gu)?.length).toBe(1);
     expect(storeBrowserSource).toContain('class="tcs-options-dot"');
   });
 
-  test("Wave 9C names the search landmark, relies on persistent catalog status for skeleton loading, styles fallback drawer shell, focuses suspended drawer, and promotes gallery dialog heading to h2", () => {
+  test("Wave 9C / Wave 14B names the search landmark, relies on persistent catalog status for skeleton loading, styles fallback drawer shell in standalone CSS, focuses suspended drawer, and promotes gallery dialog heading to h2", () => {
     const detailsSource = readFileSync(
       resolve(here, "../../../../../dashboard/src/views/store/StoreListingDetails.tsx"),
       "utf8",
@@ -544,14 +574,15 @@ describe("StoreBrowser install UI", () => {
     );
     expect(storeBrowserSource).toContain('<div class="tcs-options-row" aria-busy="true">');
     expect(storeBrowserSource).toContain('<Skeleton variant="row" count={2}');
-    expect(storeBrowserSource).toContain('<Skeleton variant="row" count={3} />');
+    expect(storeBrowserStandaloneSource).toContain('<Skeleton variant="row" count={3} />');
     // Both ErrorBoundary and Suspense fallback drawers share FallbackDrawerShell with openModalDialog focus trapping.
-    expect(storeBrowserSource).toContain('tabindex="-1"');
-    expect(storeBrowserSource.match(/<FallbackDrawerShell\b/gu)?.length).toBe(2);
-    expect(storeBrowserSource).toContain("openModalDialog({");
-    // Fallback drawer shell rules live in StoreBrowser.css (no duplicates in StoreFallbackDrawer.css).
+    expect(storeBrowserStandaloneSource).toContain('tabindex="-1"');
+    expect(storeBrowserStandaloneSource.match(/<FallbackDrawerShell\b/gu)?.length).toBe(2);
+    expect(storeBrowserStandaloneSource).toContain("openModalDialog({");
+    // Fallback drawer shell rules live in StoreBrowserStandalone.css (neither on bare /new StoreBrowser.css nor duplicated in StoreFallbackDrawer.css).
     for (const selector of [".tcs-overlay {", ".tcs-detail {", ".tcs-detail header {", ".tcs-detail header h2 {", ".tcs-detail section {", ".tcs-detail-actions {", ".tcs-detail-list {"]) {
-      expect(storeBrowserCss).toContain(selector);
+      expect(storeBrowserStandaloneCss).toContain(selector);
+      expect(storeBrowserCss).not.toContain(selector);
       expect(fallbackDrawerCss).not.toContain(selector);
     }
     expect(detailsSource).toContain("<h2 id={titleId}>");
@@ -588,12 +619,17 @@ describe("StoreBrowser install UI", () => {
     );
     expect(installedForBlock).toContain("listingCoordinateKey(listing)");
 
-    // configureListing clears local fallback drawer when onSelectListing is absent.
+    // configureListing remembers listing in host mode and clears local fallback drawer in standalone mode.
     const configureBlock = storeBrowserSource.slice(
       storeBrowserSource.indexOf("const configureListing ="),
-      storeBrowserSource.indexOf("const configureListing =") + 260,
+      storeBrowserSource.indexOf("const configureListing =") + 220,
     );
-    expect(configureBlock).toContain("if (props.onSelectListing) rememberListing(listing);\n    else setSelected(null);");
+    expect(configureBlock).toContain("if (props.onSelectListing) rememberListing(listing);");
+    const standaloneConfigureBlock = storeBrowserStandaloneSource.slice(
+      storeBrowserStandaloneSource.indexOf("const configureListing ="),
+      storeBrowserStandaloneSource.indexOf("const configureListing =") + 160,
+    );
+    expect(standaloneConfigureBlock).toContain("setSelected(null);");
 
     // "Configure a source" focuses storeServerUrl input once Display Options mounts and clears pending flag when closed.
     expect(storeBrowserSource).toContain("const [focusServerInputPending, setFocusServerInputPending] = createSignal(false);");
@@ -638,5 +674,59 @@ describe("StoreBrowser install UI", () => {
     expect(offerBlock).toContain("if (loading()) return;");
     expect(offerBlock).toContain("if (hadMoreFocus && willRemoveMore)");
     expect(offerBlock).toContain('reviewList?.querySelectorAll<HTMLLIElement>(":scope > li")[firstNewIndex]');
+  });
+
+  test("Wave 13B: Store WCAG AA placeholders, inline chevron flow, 840px/360px layout, 44px touch targets, custom select, and cold-load CLS coalescing", () => {
+    const displayOptionsCss = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/store/StoreDisplayOptionsPanel.css"),
+      "utf8",
+    );
+
+    // C7A2-01: WCAG AA placeholder contrast + <=360px vertical stack for .tcs-add.
+    expect(storeBrowserCss).toMatch(
+      /\.tcs-search input::placeholder\s*\{[^}]*color:\s*var\(--tg-fg-subtle,\s*var\(--c-muted\)\);[^}]*opacity:\s*1;/u,
+    );
+    expect(displayOptionsCss).toMatch(
+      /\.tcs-add input::placeholder\s*\{[^}]*color:\s*var\(--tg-fg-subtle,\s*var\(--c-muted\)\);[^}]*opacity:\s*1;/u,
+    );
+    expect(displayOptionsCss).toMatch(
+      /@media \(max-width:\s*360px\)\s*\{[^@]*\.tcs-add\s*\{[^}]*flex-direction:\s*column;/u,
+    );
+
+    // C7A2-03: Inline title chevron flow, 840px tablet 1-column grid, 360px card wrapping.
+    expect(storeBrowserCss).toMatch(/\.tcs-page-list \.tcs-card-open\s*\{[^}]*display:\s*inline;/u);
+    expect(storeBrowserCss).toMatch(
+      /\.tcs-card-detail-cue\s*\{[^}]*display:\s*inline-block;[^}]*vertical-align:\s*-0\.18em;[^}]*margin-inline-start:\s*0\.2em;/u,
+    );
+    expect(storeBrowserCss).toMatch(
+      /@media \(max-width:\s*840px\)\s*\{[^@]*\.tcs-page-list \.tcs-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/u,
+    );
+    expect(storeBrowserCss).toMatch(
+      /@media \(max-width:\s*360px\)\s*\{[^@]*\.tcs-page-list \.tcs-card-actions\s*\{[^}]*grid-column:\s*2;/u,
+    );
+
+    // C7A2-10: 44x44 touch targets on .tcs-btn.tcs-sm and .tcs-search-clear.
+    expect(storeBrowserCss).toMatch(/\.tcs-btn\.tcs-sm\s*\{[^}]*min-width:\s*44px;[^}]*min-height:\s*44px;/u);
+    expect(storeBrowserCss).toMatch(/\.tcs-search-clear\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px;/u);
+
+    // C7A2-11: Custom chevron on .tcs-sort with light theme and forced-colors fallback
+    // matching the (0, 3, 0) Light-theme specificity so High Contrast Mode drops the SVG chevron.
+    expect(displayOptionsCss).toMatch(/\.tcs-sort\s*\{[^}]*appearance:\s*none;[^}]*background-position:\s*right 12px center;/u);
+    const lightSortIdx = displayOptionsCss.indexOf(':root[data-theme="light"] .tcs-sort {');
+    const forcedSortIdx = displayOptionsCss.indexOf("@media (forced-colors: active)");
+    expect(lightSortIdx).toBeGreaterThan(-1);
+    expect(forcedSortIdx).toBeGreaterThan(lightSortIdx);
+    expect(displayOptionsCss).toMatch(
+      /@media \(forced-colors:\s*active\)\s*\{\s*\.tcs-sort,\s*:root\[data-theme="light"\] \.tcs-sort\s*\{[^}]*appearance:\s*auto;[^}]*background-image:\s*none;/u,
+    );
+
+    // C7A2-02: Cold-load CLS coalescing, skeleton initial-load marker, and hidden Load More during initial skeleton.
+    expect(storeBrowserSource).toContain("const INITIAL_BATCH_COALESCE_MS = 250;");
+    expect(storeBrowserSource).toContain("const INITIAL_INVENTORY_COALESCE_MS = 250;");
+    expect(storeBrowserSource).toContain("(agg().loading && agg().items.length === 0)");
+    expect(storeBrowserSource).not.toContain("(agg().loading && displayed().length === 0)");
+    expect(storeBrowserSource).toContain('data-tcs-initial-load={initialCatalogPending() ? "" : undefined}');
+    expect(storeBrowserSource).toContain("<Show when={!agg().done && !initialCatalogPending()}>");
+    expect(storeBrowserSource).toContain("cancelInitialCoalesce?.();");
   });
 });

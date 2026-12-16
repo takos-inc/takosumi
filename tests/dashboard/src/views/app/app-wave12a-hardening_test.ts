@@ -59,15 +59,16 @@ function between(source: string, start: string, end: string): string {
 const transpile = (source: string) =>
   new Bun.Transpiler({ loader: "ts", target: "bun" }).transformSync(source);
 
-describe("Wave 12A.1: AppManagePage + AppDangerSection ConfirmDialog focus preservation", () => {
+describe("Wave 12A.1: AppManagePage + AppManageWorkspace + AppDangerSection ConfirmDialog focus preservation", () => {
   const page = read("views/app/AppManagePage.tsx");
+  const workspace = read("views/app/AppManageWorkspace.tsx");
   const danger = read("views/app/AppDangerSection.tsx");
 
   test("withDangerBundle tracks AppDangerActionKind, preserves trigger focus, and wires busyDangerAction", () => {
-    expect(page).toContain("const [dangerActionPending, setDangerActionPending] = createSignal<AppDangerActionKind>();");
-    expect(page).toContain("const [activeDangerAction, setActiveDangerAction] = createSignal<AppDangerActionKind>();");
-    expect(page).toContain("const busyDangerAction = (): AppDangerActionKind | undefined =>");
-    const bundleSlice = between(page, "  const withDangerBundle = async (", "\n  const retryUninstallRead =");
+    expect(workspace).toContain("const [dangerActionPending, setDangerActionPending] = createSignal<AppDangerActionKind>();");
+    expect(workspace).toContain("const [activeDangerAction, setActiveDangerAction] = createSignal<AppDangerActionKind>();");
+    expect(workspace).toContain("const busyDangerAction = (): AppDangerActionKind | undefined =>");
+    const bundleSlice = between(workspace, "  const withDangerBundle = async (", "\n  const retryUninstallRead =");
     expect(bundleSlice).toContain("const runToken = ++dangerBundleRunToken;");
     expect(bundleSlice).toContain("const isSameScope = () => ownsPage() && uninstallScope() === scope;");
     expect(bundleSlice).toContain("const isCurrentRun = () => isSameScope() && dangerBundleRunToken === runToken;");
@@ -78,16 +79,16 @@ describe("Wave 12A.1: AppManagePage + AppDangerSection ConfirmDialog focus prese
     expect(runTrySlice).toContain("if (isCurrentRun())");
     expect(runTrySlice).toContain("if (isCurrentRun() && activeDangerAction() === kind) setActiveDangerAction(undefined);");
     expect(runTrySlice).not.toContain("isStillCurrent()");
-    expect(page).toContain('withDangerBundle("confirm_uninstall"');
-    expect(page).toContain('withDangerBundle("schedule_uninstall"');
-    expect(page).toContain('withDangerBundle("cancel_uninstall"');
-    expect(page).toContain('withDangerBundle("retry_read"');
-    expect(page).toContain("busyDangerAction,");
+    expect(workspace).toContain('withDangerBundle("confirm_uninstall"');
+    expect(workspace).toContain('withDangerBundle("schedule_uninstall"');
+    expect(workspace).toContain('withDangerBundle("cancel_uninstall"');
+    expect(workspace).toContain('withDangerBundle("retry_read"');
+    expect(workspace).toContain("busyDangerAction,");
 
     // Overview Uninstall button keeps focus via aria-disabled/aria-busy instead of native disabled on self-action.
     const overviewBtn = between(page, 'data-testid="app-overview-uninstall"', "</button>");
-    expect(overviewBtn).toContain("disabled={overviewUninstallBlocked()}");
-    expect(overviewBtn).toContain('aria-disabled={overviewUninstallBusy() || overviewUninstallBlocked() ? "true" : undefined}');
+    expect(overviewBtn).toContain("disabled={overviewUninstallBlocked(view())}");
+    expect(overviewBtn).toContain('aria-disabled={overviewUninstallBusy() || overviewUninstallBlocked(view()) ? "true" : undefined}');
     expect(overviewBtn).toContain('aria-busy={overviewUninstallBusy() ? "true" : undefined}');
     expect(overviewBtn).toContain("if (overviewUninstallBusy()) return;");
   });
@@ -106,11 +107,11 @@ describe("Wave 12A.1: AppManagePage + AppDangerSection ConfirmDialog focus prese
   });
 });
 
-describe("Wave 12A.2: AppManagePage dismissPlan guards, reviewDrift isCurrent, and #app-review focus", () => {
-  const page = read("views/app/AppManagePage.tsx");
+describe("Wave 12A.2: AppManageWorkspace dismissPlan guards, reviewDrift isCurrent, and #app-review focus", () => {
+  const workspace = read("views/app/AppManageWorkspace.tsx");
 
   test("dismissPlan is scope-guarded like retryScreen, resets on app switch, and restores focus if lost", () => {
-    const dismissSlice = between(page, "  const dismissPlan = async (", "\n  const reviewDrift =");
+    const dismissSlice = between(workspace, "  const dismissPlan = async (", "\n  const reviewDrift =");
     expect(dismissSlice).toContain("if (!forApp || !isOwner() || dismissBusy()) return;");
     expect(dismissSlice).toContain("if (!ownsPage()) return;");
     expect(dismissSlice).toContain("const { ownsScreen, read } = screenRecoveryScope();");
@@ -120,23 +121,23 @@ describe("Wave 12A.2: AppManagePage dismissPlan guards, reviewDrift isCurrent, a
     expect(dismissSlice).toContain('document.getElementById("ap-app-title")');
     expect(dismissSlice).toContain("if (isCurrent()) {");
     expect(dismissSlice).toContain("if (ownsScreen()) setDismissBusy(false);");
-    expect(page).toContain("setDismissBusy(false);");
+    expect(workspace).toContain("setDismissBusy(false);");
 
-    const driftSlice = between(page, "  const reviewDrift = () =>", "\n  const fixConnection =");
+    const driftSlice = between(workspace, "  const reviewDrift = () =>", "\n  const fixConnection =");
     expect(driftSlice).toContain("async (isCurrent) => extractRunId(await planCapsule(capsuleId(), { isCurrent }))");
     expect(driftSlice).toContain('{ target: "review_drift" }');
   });
 
   test("#app-review has tabindex=-1, focuses on open, and restores focus on close/finish only when inside or dropped", () => {
-    expect(page).toContain('id="app-review"\n          tabindex="-1"');
-    const scrollSlice = between(page, "function scrollToSection(", "\ntype AppManageProps =");
+    expect(workspace).toContain('id="app-review"\n          tabindex="-1"');
+    const scrollSlice = between(workspace, "function scrollToSection(", "\nexport interface AppWorkspacePanes");
     expect(scrollSlice).toContain('if (section === "review") target?.focus({ preventScroll: true });');
 
-    const startSlice = between(page, "  const startReview = async (", "\n  // After a review ends");
+    const startSlice = between(workspace, "  const startReview = async (", "\n  // After a review ends");
     expect(startSlice).toContain('document.getElementById("app-review")');
     expect(startSlice).toContain("reviewEl?.focus({ preventScroll: true });");
 
-    const closeSlice = between(page, "  const reviewHasOrLostFocus = (): boolean =>", "\n  // A review, its errors");
+    const closeSlice = between(workspace, "  const reviewHasOrLostFocus = (): boolean =>", "\n  // A review, its errors");
     expect(closeSlice).toContain("if (focused === null || focused === document.body) return true;");
     expect(closeSlice).toContain("return Boolean(reviewEl?.contains(focused));");
     expect(closeSlice).toContain("activeSection() !== sectionAtClose");
@@ -146,7 +147,7 @@ describe("Wave 12A.2: AppManagePage dismissPlan guards, reviewDrift isCurrent, a
     expect(closeSlice).toContain('document.getElementById("ap-app-title")');
     expect(closeSlice).toContain("restoreFocusAfterReview(active.section, shouldRestore);");
 
-    const finishSlice = between(page, "  const finishReview = (active: ActiveReview) =>", "\n  const resumeConfigurationReview =");
+    const finishSlice = between(workspace, "  const finishReview = (active: ActiveReview) =>", "\n  const resumeConfigurationReview =");
     expect(finishSlice).toContain("const shouldRestore = reviewHasOrLostFocus();");
     expect(finishSlice).toContain("restoreFocusAfterReview(active.section, shouldRestore);");
   });
@@ -361,12 +362,12 @@ describe("Wave 12A.5: AppAttentionSection excludes own busy state from disabled 
 });
 
 describe("Wave 12A.6: AppVersionSection and AppReAdoptionInputs hardening", () => {
-  const page = read("views/app/AppManagePage.tsx");
+  const workspace = read("views/app/AppManageWorkspace.tsx");
   const version = read("views/app/AppVersionSection.tsx");
   const reAdoption = read("views/app/AppReAdoptionInputs.tsx");
 
   test("AppVersionSection keeps autoUpdate focusable while saving, wires busy on Check/Rollback/Pin, and keeps Retry mounted", () => {
-    expect(page).toContain('onReview={create => startReview("version", "update", create, { restartable: false, target: "re_adoption" })}');
+    expect(workspace).toContain('onReview={create => startReview("version", "update", create, { restartable: false, target: "re_adoption" })}');
     expect(version).toContain('props.startingTarget === "pin"');
     expect(version).toContain('props.startingTarget === "update" && requestedAction() === "pin"');
     expect(version).toContain('props.starting && props.startingTarget === "update" && requestedAction() !== "pin"');

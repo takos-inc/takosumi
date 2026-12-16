@@ -1,10 +1,14 @@
 import { batch, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js";
 import { sortHomeApps } from "./home-launcher.ts";
 import { listHomeAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api-core.ts";
-import { getCapsuleApp, safeInstalledAppIcon } from "./control-api-apps-read.ts";
+import { safeInstalledAppIcon } from "./safe-app-icon.ts";
+import { routeModule } from "./route-module.ts";
+import type { CapsuleAppReadOptions } from "./control-api-apps-read.ts";
 import { currentWorkspaceId, selectAvailableWorkspaceId, setCurrentWorkspaceId } from "./workspace-state.ts";
 import { openableScreens, type AppState } from "./app-screens.ts";
 import { locale } from "../i18n/index.ts";
+
+const loadAppsReadApi = routeModule(() => import("./control-api-apps-read.ts"));
 
 /** Home read model and compatibility adapter for older Takosumi servers. */
 export interface HomeApp {
@@ -146,7 +150,10 @@ function homeAppName(app: HomeApp): string {
 
 /** A summary row can link to its own page. Only an authorized screen can launch an app. */
 async function readScreen(app: HomeApp, signal: AbortSignal): Promise<ScreenRead> {
-  const view = await getCapsuleApp(app.id, { signal });
+  const { getCapsuleApp } = await loadAppsReadApi();
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+  const options: CapsuleAppReadOptions = { signal };
+  const view = await getCapsuleApp(app.id, options);
   const surfaces = openableScreens(view.screens);
   const state = view.state === "installed" && view.version.updateAvailable ? "update_available" : homeState(view.state);
   return {

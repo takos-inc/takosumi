@@ -2,6 +2,7 @@
  * Provider-neutral readout for a Connection's live usage/headroom summary
  * (`GET /api/v1/connections/:id/usage`). Shared by ConnectionsTab and BillingTab.
  */
+import "./ConnectionUsageBlock.css";
 import { For, Show } from "solid-js";
 import { ExternalLink } from "lucide-solid";
 import type {

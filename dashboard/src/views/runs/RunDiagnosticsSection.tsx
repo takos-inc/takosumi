@@ -1,4 +1,4 @@
-import { For, type JSX, Match, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, type JSX, Match, Show, Switch } from "solid-js";
 import { redactString } from "takosumi-contract/redaction";
 import type { Run, RunDiagnostic } from "../../lib/control-api-core.ts";
 import { diagnosticSeverityLabel } from "../../lib/labels.ts";
@@ -151,6 +151,18 @@ export default function RunDiagnosticsSection(props: {
   readonly classifyCode: (code: string | undefined) => RunDiagnosticsAccessIssueKind | undefined;
   readonly Pre: (props: { readonly text: string }) => JSX.Element;
 }) {
+  // Open once when a run enters `running`/`failed`, never forcibly collapsing
+  // the disclosure when a running run transitions to a terminal state mid-read.
+  const [detailsEl, setDetailsEl] = createSignal<HTMLDetailsElement>();
+  let autoOpened = false;
+  createEffect(() => {
+    const el = detailsEl();
+    if (!el || autoOpened) return;
+    if (props.runStatus === "running" || props.runStatus === "failed") {
+      autoOpened = true;
+      el.open = true;
+    }
+  });
   return (
     <>
       <Show when={props.accessIssue}>
@@ -177,7 +189,7 @@ export default function RunDiagnosticsSection(props: {
           </Show>
           <details
             class="wb-disclosure"
-            open={props.runStatus === "running" || props.runStatus === "failed"}
+            ref={setDetailsEl}
           >
             <summary>
               {t("run.diagnostics.logs")}{" "}

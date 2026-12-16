@@ -13,6 +13,7 @@ import { createSignal, untrack } from "solid-js";
 import {
   acknowledgeNotificationsOnServer,
   type ActivityEvent,
+  ControlApiError,
   listActivity,
 } from "./control-api.ts";
 import {
@@ -513,7 +514,13 @@ export async function refreshNotificationFeed(
       force: options.force,
     });
     if (!Array.isArray(bootstrap?.notifications)) {
-      throw new Error("Dashboard notification projection is unavailable");
+      throw new ControlApiError(
+        502,
+        "notification_projection_unavailable",
+        "Dashboard notification projection is unavailable",
+        undefined,
+        true,
+      );
     }
     const entries = bootstrap.notifications.slice(0, NOTIF_FEED_LIMIT);
     if (

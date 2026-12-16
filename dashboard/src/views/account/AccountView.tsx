@@ -1,4 +1,5 @@
 /** Account settings and their direct links. */
+import "../../styles/settings-surface.css";
 import "../../styles/account-views.css";
 import { createEffect, createSignal, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
 import { A, Navigate, useBeforeLeave, useIsRouting, useParams } from "@solidjs/router";

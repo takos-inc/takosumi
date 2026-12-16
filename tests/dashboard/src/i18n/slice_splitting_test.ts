@@ -529,9 +529,18 @@ describe("i18n dictionary slice partitioning", () => {
         entries: ["views/workspace/ConnectionsView.tsx"],
       },
       {
-        route: "/apps/:id management",
+        route: "/apps/:id management (overview & non-connections panes)",
         scope: "app",
         entries: ["views/app/AppManagePage.tsx"],
+        // Settings, Version, Re-adoption, and Sharing load the `connections`
+        // slice in parallel via routeModule when opened, keeping `/apps/:id`
+        // overview free of connections copy.
+        stopAt: [
+          "views/app/AppSettingsSection.tsx",
+          "views/app/AppVersionSection.tsx",
+          "views/app/AppReAdoptionInputs.tsx",
+          "views/app/AppSharingSection.tsx",
+        ],
       },
       {
         route: "/runs/:id & /run-groups/:id",
@@ -564,6 +573,51 @@ describe("i18n dictionary slice partitioning", () => {
           missing: [],
         });
       }
+    }
+
+    // Verify lazy `/apps/:id` panes that load `ensurePageMessages("connections")`
+    // are 100% covered once `app` + `connections` slices are loaded, and that
+    // AppManagePage wires `ensurePageMessages("connections")` onto each of them.
+    const appManageSource = readFileSync(
+      resolve(dashboardSrc, "views/app/AppManagePage.tsx"),
+      "utf8",
+    );
+    expect(appManageSource).toContain(
+      'const loadConnectionsMessages = () => ensurePageMessages("connections");',
+    );
+    for (const pane of [
+      "AppSettingsSection.tsx",
+      "AppVersionSection.tsx",
+      "AppReAdoptionInputs.tsx",
+      "AppSharingSection.tsx",
+    ]) {
+      expect(appManageSource).toContain(
+        `routeModule(() => import("./${pane}"), loadConnectionsMessages)`,
+      );
+    }
+    const lazyAppConnKeys = collectTransitiveKeys([
+      "views/app/AppSettingsSection.tsx",
+      "views/app/AppVersionSection.tsx",
+      "views/app/AppReAdoptionInputs.tsx",
+      "views/app/AppSharingSection.tsx",
+    ]);
+    for (const loc of ["ja", "en"] as const) {
+      const available = new Set<string>([
+        ...scopeDictionaryKeys("app", loc),
+        ...scopeDictionaryKeys("connections", loc),
+      ]);
+      const missing = [...lazyAppConnKeys]
+        .filter((key) => !available.has(key))
+        .sort();
+      expect({
+        route: "/apps/:id lazy connections panes",
+        locale: loc,
+        missing,
+      }).toEqual({
+        route: "/apps/:id lazy connections panes",
+        locale: loc,
+        missing: [],
+      });
     }
   });
 });
@@ -739,7 +793,7 @@ describe("browser i18n slice loader", () => {
     expect(SCOPE_SLICES.runs).toEqual(["home", "flow", "runs"]);
     expect(SCOPE_SLICES.account).toEqual(["home", "account"]);
     expect(SCOPE_SLICES.billing).toEqual(["home", "account", "billing"]);
-    expect(SCOPE_SLICES.app).toEqual(["home", "connections", "flow", "app"]);
+    expect(SCOPE_SLICES.app).toEqual(["home", "flow", "app"]);
     expect(SCOPE_SLICES.install).toEqual(["home", "connections", "flow", "install"]);
     expect(SCOPE_SLICES.notifications).toEqual(["home", "notifications"]);
   });
@@ -934,7 +988,8 @@ describe("browser i18n slice loader", () => {
 
     // Hovering /apps/cap_demo from / scopes AppManagePage.preload() to "app", not "full".
     await h.loader.withPageMessageScope("app", () => h.loader.ensurePageMessages());
-    expect(h.requested).toEqual(["ja:home", "ja:connections", "ja:flow", "ja:app"]);
+    expect(h.requested).toEqual(["ja:home", "ja:flow", "ja:app"]);
+    expect(h.requested).not.toContain("ja:connections");
     expect(h.requested).not.toContain("ja:account");
     expect(h.requested).not.toContain("ja:billing");
     expect(h.requested).not.toContain("ja:notifications");
@@ -1066,7 +1121,7 @@ describe("browser i18n slice loader", () => {
     const h = createHarness({ initialLocale: "ja", pathname: "/apps/cap_1" });
     expect(await h.loader.initializeI18n()).toBe(true);
     await h.loader.ensurePageMessages("app");
-    expect(h.requested).toEqual(["ja:home", "ja:connections", "ja:flow", "ja:app"]);
+    expect(h.requested).toEqual(["ja:home", "ja:flow", "ja:app"]);
     const installSliceKeys = Object.keys(jaInstall);
     expect(installSliceKeys.length).toBe(166);
     for (const key of installSliceKeys) {
@@ -1077,9 +1132,9 @@ describe("browser i18n slice loader", () => {
     await h.loader.ensurePageMessages("install");
     expect(h.requested).toEqual([
       "ja:home",
-      "ja:connections",
       "ja:flow",
       "ja:app",
+      "ja:connections",
       "ja:install",
     ]);
     for (const key of installSliceKeys) {
@@ -1117,9 +1172,9 @@ describe("browser i18n slice loader", () => {
     }
     expect(transitionHarness.requested).toEqual([
       "ja:home",
-      "ja:connections",
       "ja:flow",
       "ja:app",
+      "ja:connections",
       "ja:install",
     ]);
     expect(transitionHarness.requested).not.toContain("ja:account");

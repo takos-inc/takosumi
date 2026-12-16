@@ -15,7 +15,7 @@
  * fire after the form was closed, so the embedding screen guards its own
  * lifetime.
  */
-import "../../../styles/wave-c.css";
+import "../../../styles/connection-create.css";
 import {
   createEffect,
   createMemo,

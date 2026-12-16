@@ -4,6 +4,7 @@
  * previous version, or naming a version. Every change opens the same in-page
  * review before anything is applied.
  */
+import "./app-page-panes.css";
 import { createEffect, createMemo, createSignal, For, type JSX, on, Show } from "solid-js";
 import { RefreshCw, RotateCcw } from "lucide-solid";
 import { Button, Checkbox, FormField, Input, Skeleton } from "../../components/ui/index.ts";
@@ -11,7 +12,8 @@ import type {
   CapsuleAppVersion,
   PublicStateVersion,
 } from "../../lib/control-api-core.ts";
-import { repositoryLabel, versionLabel } from "../../lib/app-page.ts";
+import { versionLabel } from "../../lib/app-page.ts";
+import { repositoryLabel } from "../../lib/app-page-details.ts";
 import { t } from "../../i18n/index.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
 

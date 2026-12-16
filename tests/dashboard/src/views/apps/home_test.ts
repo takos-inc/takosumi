@@ -144,12 +144,12 @@ describe("Home", () => {
     expect(appList).toContain("busy={retryingMore() || loadingMore()}");
     expect(appList).toContain("if (retryingMore() || loadingMore() || home.loading) return;");
 
-    // Per-tile keyed store bridge avoids re-spreading every tile on each arriving readScreen
-    // and untracks retryingScreenIds inside the screens() sync effect.
-    expect(appList).toContain('import { createStore, reconcile } from "solid-js/store";');
-    expect(appList).toContain("const [screenDetails, setScreenDetails] = createStore<Record<string, ScreenDetail | undefined>>({});");
+    // Per-key signal map bridge avoids re-spreading every tile on each arriving readScreen,
+    // keeps solid-js/store off cold Home, and untracks retryingScreenIds inside the sync effect.
+    expect(appList).not.toContain('from "solid-js/store"');
+    expect(appList).toContain("const screenDetailSignals = new Map<string, Signal<ScreenDetail | undefined>>();");
     expect(appList).toContain("const retrying = untrack(() => retryingScreenIds());");
-    expect(appList).toContain("const detail = screenDetails[base.id];");
+    expect(appList).toContain("const detail = readScreenDetail(base.id);");
 
     // HomeAppGrid caches computed style metrics outside the scroll hot path and listens passively.
     expect(homeGrid).toContain("let cachedMetrics: GridMetrics | undefined;");

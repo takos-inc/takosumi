@@ -1,3 +1,4 @@
+import "../styles/settings-surface.css";
 import { createEffect, ErrorBoundary, type JSX, on, Show, Suspense } from "solid-js";
 import { t } from "../i18n/index.ts";
 import { Button } from "./ui/index.ts";

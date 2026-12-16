@@ -1,28 +1,23 @@
+import {
+  TAKOSUMI_APP_HANDOFF_PUBLIC_PATH,
+  TAKOSUMI_APP_INSTALL_HANDLER_TEMPLATE,
+  TAKOSUMI_APP_INSTALL_SCHEME,
+} from "./app-handoff-constants.ts";
 import { isCanonicalRepositoryDirectoryPath } from "./sources.ts";
 import { isSafeLinkHref, UNSAFE_LINK_PROTOCOLS } from "./safe-link.ts";
 
-export { isSafeLinkHref };
+export {
+  isSafeLinkHref,
+  TAKOSUMI_APP_HANDOFF_PUBLIC_PATH,
+  TAKOSUMI_APP_INSTALL_HANDLER_TEMPLATE,
+  TAKOSUMI_APP_INSTALL_SCHEME,
+};
 
-export const TAKOSUMI_APP_HANDOFF_PUBLIC_PATH = "/install" as const;
 export const TAKOSUMI_APP_HANDOFF_DASHBOARD_PATH = "/new" as const;
-
-/**
- * Custom URL scheme for the "install into your own home Takosumi" deep link.
- * A registered protocol handler routes `web+takosumi:install?...` to the user's
- * chosen home (`navigator.registerProtocolHandler("web+takosumi",
- * "/install?handoff=%s")`), which decodes it and pre-fills `/new`. Opaque form
- * (`web+takosumi:install?...`, action read from `pathname`) — never the
- * authority form `web+takosumi://install`, whose keyword lands in `host` and is
- * lowercased/punycode-normalized. Canonical spec: docs/reference/app-handoff.md.
- */
-export const TAKOSUMI_APP_INSTALL_SCHEME = "web+takosumi" as const;
 export const TAKOSUMI_APP_INSTALL_SCHEME_ACTION = "install" as const;
 /** Base opaque URL the builder appends the query onto. */
 export const TAKOSUMI_APP_INSTALL_SCHEME_BASE =
   `${TAKOSUMI_APP_INSTALL_SCHEME}:${TAKOSUMI_APP_INSTALL_SCHEME_ACTION}` as const;
-/** The `%s` placeholder target passed to `navigator.registerProtocolHandler`. */
-export const TAKOSUMI_APP_INSTALL_HANDLER_TEMPLATE =
-  `${TAKOSUMI_APP_HANDOFF_PUBLIC_PATH}?handoff=%s` as const;
 /** Upper bound on a decoded handoff string before it is parsed. */
 export const TAKOSUMI_APP_INSTALL_SCHEME_MAX_LENGTH = 4096 as const;
 

@@ -256,7 +256,7 @@ export async function getRunWithOptions(
   return await readRun(id, options);
 }
 
-export async function getRun(id: string, options: Pick<RequestOpts, "cache" | "isCurrent" | "reuseRecentSharedAuthProbe"> = {}): Promise<Run> {
+export async function getRun(id: string, options: Pick<RequestOpts, "signal" | "cache" | "isCurrent" | "reuseRecentSharedAuthProbe"> = {}): Promise<Run> {
   let refusalStatus: number | undefined;
   try {
     return await withControlDeadline("Run read", options, (scope) =>
@@ -404,7 +404,12 @@ export async function getRunLogs(
   id: string,
   options: Pick<RequestOpts, "signal" | "isCurrent" | "reuseRecentSharedAuthProbe"> = {},
 ): Promise<RunLogs> {
-  return await controlFetch<RunLogs>(`${BASE}/runs/${encodeURIComponent(id)}/logs`, options);
+  return await withControlDeadline("Run logs read", options, (scope) =>
+    controlFetch<RunLogs>(`${BASE}/runs/${encodeURIComponent(id)}/logs`, {
+      ...scope,
+      ...(options.reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
+    }),
+  );
 }
 
 /**
@@ -494,8 +499,17 @@ export async function cancelRun(
   );
 }
 
-export async function getRunGroup(id: string): Promise<RunGroupWithRuns> {
-  return await controlFetch<RunGroupWithRuns>(
-    `${BASE}/run-groups/${encodeURIComponent(id)}`,
+export async function getRunGroup(
+  id: string,
+  options: Pick<RequestOpts, "signal" | "isCurrent" | "reuseRecentSharedAuthProbe"> = {},
+): Promise<RunGroupWithRuns> {
+  return await withControlDeadline("Run group read", options, (scope) =>
+    controlFetch<RunGroupWithRuns>(
+      `${BASE}/run-groups/${encodeURIComponent(id)}`,
+      {
+        ...scope,
+        ...(options.reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
+      },
+    ),
   );
 }

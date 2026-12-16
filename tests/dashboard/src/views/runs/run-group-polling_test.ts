@@ -71,6 +71,7 @@ if (Bun.env.TAKOSUMI_RUN_GROUP_POLL_TEST_CLIENT !== "1") {
 
   interface Deferred<T> {
     readonly id: string;
+    readonly signal?: AbortSignal;
     readonly promise: Promise<T>;
     readonly resolve: (value: T) => void;
     readonly reject: (reason: unknown) => void;
@@ -122,16 +123,17 @@ if (Bun.env.TAKOSUMI_RUN_GROUP_POLL_TEST_CLIENT !== "1") {
     });
 
     const requests: Deferred<ReturnType<typeof makeGroup>>[] = [];
-    const getRunGroup = (id: string) => {
+    const getRunGroup = (id: string, opts?: { readonly signal?: AbortSignal }) => {
       let resolve!: (value: ReturnType<typeof makeGroup>) => void;
       let reject!: (reason: unknown) => void;
       const promise = new Promise<ReturnType<typeof makeGroup>>((res, rej) => {
         resolve = res;
         reject = rej;
       });
-      requests.push({ id, promise, resolve, reject });
+      requests.push({ id, signal: opts?.signal, promise, resolve, reject });
       return promise;
     };
+    const currentSessionCheck = () => () => true;
 
     const advance = (ms: number) => {
       const end = now + ms;
@@ -160,6 +162,8 @@ if (Bun.env.TAKOSUMI_RUN_GROUP_POLL_TEST_CLIENT !== "1") {
 
       const script = `
         const RUN_GROUP_POLL_MS = 5_000;
+        const RUN_GROUP_POLL_MAX_MS = 30_000;
+        const MAX_RUN_GROUP_ERROR_POLLS = 5;
         ${coreBlock}
         ${manualRefreshBlock}
         const viewBranch = () => {
@@ -186,6 +190,7 @@ if (Bun.env.TAKOSUMI_RUN_GROUP_POLL_TEST_CLIENT !== "1") {
         "onCleanup",
         "params",
         "getRunGroup",
+        "currentSessionCheck",
         "ControlApiError",
         "isTerminalRunStatus",
         "document",
@@ -202,6 +207,7 @@ if (Bun.env.TAKOSUMI_RUN_GROUP_POLL_TEST_CLIENT !== "1") {
         onCleanup,
         params,
         getRunGroup,
+        currentSessionCheck,
         ControlApiError,
         isTerminalRunStatus,
         fakeDoc,

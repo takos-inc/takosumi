@@ -20,7 +20,6 @@ import {
   onMount,
   Show,
   Suspense,
-  untrack,
 } from "solid-js";
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import { ArrowRight, KeyRound, LogIn, Monitor, Moon, Sun } from "lucide-solid";
@@ -487,12 +486,13 @@ export function SignInPanel() {
     },
   );
   // Read `.state` and `.error` before `.latest` so an async install-context
-  // chunk never suspends `/sign-in` (without pulling `shell-tools`'s helper).
+  // chunk never suspends `/sign-in` (without pulling `shell-tools`'s helper),
+  // while keeping `.latest` tracked for reactive updates.
   const pendingInstall = (): InstallReturnContext | undefined => {
     if (!installReturnTarget()) return undefined;
     return pendingInstallResource.state === "ready" &&
       !pendingInstallResource.error
-      ? untrack(() => pendingInstallResource.latest)
+      ? pendingInstallResource.latest
       : undefined;
   };
   const pendingInstallDetails = () => {

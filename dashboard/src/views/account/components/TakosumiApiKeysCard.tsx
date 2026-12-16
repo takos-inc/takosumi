@@ -4,7 +4,7 @@
  * only when asked for, and the API detail is one plain line of help. A key's
  * secret is shown once, right after it is created.
  */
-import "../../../styles/wave-c.css";
+import "../../../styles/api-keys.css";
 import {
   createMemo,
   createResource,

@@ -43,8 +43,8 @@ import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { createInstallActivityFeed, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { installAttemptId, legacyCapsuleLocator, withoutInstallContext, hasGitInstallEntry } from "./install-attempt-url.ts";
-import { clearLegacyStoreInstallReceipts } from "./install-legacy-receipts.ts";
 import {
+  clearLegacyStoreInstallReceipts,
   installPageIdentity,
   relatedStoreInstalls,
   storeBase,
