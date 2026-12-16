@@ -95,8 +95,8 @@ export async function identityContextFixture(
     else if (kind === "d1")
       store = new D1AccountsStore(new SqliteFakeD1() as unknown as D1Database);
     else if (kind === "native-d1") {
-      const { Miniflare } = await import("miniflare");
-      const mf = new Miniflare({
+      const { isolatedD1Runtime } = await import("../../../helpers/deploy-control/d1_runtime.ts");
+      const mf = await isolatedD1Runtime({
         cf: false,
         modules: [workerdD1Module("identity-context-fixture.mjs", ["ACCOUNTS"])],
         compatibilityDate: "2026-07-01",

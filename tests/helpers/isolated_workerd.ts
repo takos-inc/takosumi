@@ -11,12 +11,16 @@ import {
 // used beside a caller-owned, persistent D1 directory. Never relocate code.
 export async function isolatedWorkerRuntime(
   options: MiniflareOptions,
-  storage: "cache" | "database" | "database-and-bucket" = "cache",
+  storage: "cache" | "database" | "database-and-bucket" | "durable-object" = "cache",
 ): Promise<Miniflare> {
+  // A caller-specified root owns every plugin without an explicit override.
+  const callerRoot = options.defaultPersistRoot !== undefined;
   const cache = options.cachePersist === undefined;
-  const database = storage !== "cache" && options.d1Persist === undefined;
+  const database = (storage === "database" || storage === "database-and-bucket") && options.d1Persist === undefined;
+  const durable = storage === "durable-object" && options.durableObjectsPersist === undefined;
   const bucket = storage === "database-and-bucket" && options.r2Persist === undefined;
-  const directory = (cache || database || bucket) && process.env.TAKOSUMI_TEST_D1_TMPDIR !== undefined
+  const directory = !callerRoot && (cache || database || bucket || durable) &&
+    process.env.TAKOSUMI_TEST_D1_TMPDIR !== undefined
     ? await createD1TestDirectory("workerd")
     : undefined;
   class IsolatedWorker extends Miniflare {
@@ -32,6 +36,7 @@ export async function isolatedWorkerRuntime(
       ...(cache ? { cachePersist: join(directory, "cache") } : {}),
       ...(database ? { d1Persist: join(directory, "d1") } : {}),
       ...(bucket ? { r2Persist: join(directory, "r2") } : {}),
+      ...(durable ? { durableObjectsPersist: join(directory, "do") } : {}),
     });
   } catch (error) {
     return rethrowAfterCleanup(error, () => disposeD1TestDirectory(directory, undefined));
