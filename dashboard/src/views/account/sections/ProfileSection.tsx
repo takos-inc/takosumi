@@ -1,5 +1,5 @@
 /** Profile, browser preferences, and the current device's sign-out. */
-import { createEffect, createMemo, createResource, createSignal, For, lazy, onCleanup, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, lazy, onCleanup, Show, Suspense, type JSX } from "solid-js";
 import { A, useIsRouting, useNavigate } from "@solidjs/router";
 import { ChevronRight, ExternalLink } from "lucide-solid";
 import { currentSessionCheck, readSharedAccountProfile, signOutSession, type SessionRecord } from "../lib/session.ts";
@@ -32,7 +32,6 @@ import { listPersonalUsagePage } from "../../../lib/control-api-core.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
 import { isImeComposing } from "../../../lib/ime.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
-import DeferredSettings from "../../../components/DeferredSettings.tsx";
 import { routeModule } from "../../../lib/route-module.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
 import {
@@ -398,9 +397,24 @@ export default function ProfileSection(props: {
           or the sign-out controls under an existing pointer, touch or keyboard
           selection. */}
       <Show when={!sharedAccount}>
-        <DeferredSettings open>
-          <SignInMethodsCard session={props.session} issuerOwned={!sharedAccount} />
-        </DeferredSettings>
+        <ErrorBoundary
+          fallback={(_error, retry) => (
+            <div class="tg-settings-actions">
+              <p class="tg-settings-note" role="alert">{t("common.fetchFailedGeneric")}</p>
+              <Button type="button" size="sm" variant="secondary" onClick={retry}>{t("common.retry")}</Button>
+            </div>
+          )}
+        >
+          <Suspense
+            fallback={
+              <div class="tg-settings-actions">
+                <p class="tg-settings-note" role="status">{t("common.loading")}</p>
+              </div>
+            }
+          >
+            <SignInMethodsCard session={props.session} issuerOwned={!sharedAccount} />
+          </Suspense>
+        </ErrorBoundary>
       </Show>
 
       <Show when={accountPages().length > 0}>

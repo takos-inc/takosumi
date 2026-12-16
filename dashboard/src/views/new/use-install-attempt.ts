@@ -371,6 +371,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const [driving, setDriving] = createSignal(false);
   const [mutating, setMutating] = createSignal<InstallMutation>();
   const [confirming, setConfirming] = createSignal(false);
+  const [submitPending, setSubmitPending] = createSignal(false);
   const [submittingInstall, setSubmittingInstall] = createSignal(false);
   const [installDispatched, setInstallDispatched] = createSignal(false);
   const [backgroundReadFailed, setBackgroundReadFailed] = createSignal(false);
@@ -564,8 +565,21 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   let stopRequested = false;
   let wake: (() => void) | undefined;
   /** The sheet answer in flight, so Review can wait for it instead of failing. */
-  let answerRun: Promise<unknown> | undefined;
+  let answerRun: Promise<GitInstallPlanResponse | undefined> | undefined;
   let answerAbort: AbortController | undefined;
+  const waitForAnswerRun = async (): Promise<boolean> => {
+    let ok = true;
+    while (answerRun) {
+      const current = answerRun;
+      try {
+        const result = await current;
+        if (!result) ok = false;
+      } catch {
+        ok = false;
+      }
+    }
+    return ok;
+  };
   /** An unconfirmed start keeps its key and the release already sent to the server. */
   let pendingStart:
     | {
@@ -732,6 +746,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     setAutoApplyArmed(false);
     setStartedInSessionId(undefined);
     setLocked(false);
+    setSubmitPending(false);
     setSubmittingInstall(false);
     setInstallDispatched(false);
     setBackgroundReadFailed(false);
@@ -1472,6 +1487,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     isCurrent = () => true,
   ): Promise<"selected" | "not_offered" | "unavailable"> => {
     if (!isCurrent()) return "unavailable";
+    await waitForAnswerRun();
+    if (disposed || !isCurrent()) return "unavailable";
     if (response()?.userAction.kind !== "provide_inputs") {
       return (await chooseConnection(requirement, connectionId)) ? "selected" : "unavailable";
     }
@@ -1488,6 +1505,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       return "not_offered";
     }
     if (row.selectedConnectionId === connectionId) return "selected";
+    await waitForAnswerRun();
+    if (disposed || !isCurrent()) return "unavailable";
     return (await chooseConnection(row, connectionId)) ? "selected" : "unavailable";
   };
 
@@ -1510,24 +1529,27 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * the sheet the new name is its answer; after that the install is
    * prepared again with it.
    */
-  const saveName = async (): Promise<void> => {
+  const saveName = async (): Promise<boolean> => {
     setNameEditing(false);
-    if (locked()) return;
+    if (locked()) return false;
     const typed = nameDraft()?.trim();
-    if (typed === undefined) return;
+    if (typed === undefined) return true;
     const current = response();
-    if (current?.userAction.kind === "provide_inputs" && awaitingResubmission(current.userAction)) return;
+    if (current?.userAction.kind === "provide_inputs" && awaitingResubmission(current.userAction)) return true;
     if (typed === currentName()) {
       setNameDraftSignal(undefined);
-      return;
+      return true;
     }
     // Any change counts, valid or not: an invalid name holds the apply (and
     // anything sent) until it is fixed.
     edited();
-    if (!appNameValue(typed) || current?.userAction.kind !== "provide_inputs") return;
+    if (!appNameValue(typed)) return false;
+    if (current?.userAction.kind !== "provide_inputs") return true;
     const next = await answer({ capsuleName: typed }, "answer");
+    if (!next) return false;
     // A name typed while this rename was in flight is kept for the next one.
-    if (next && nameDraft()?.trim() === typed) setNameDraftSignal(undefined);
+    if (nameDraft()?.trim() === typed) setNameDraftSignal(undefined);
+    return true;
   };
 
   /**
@@ -2060,22 +2082,32 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
    * and confirm immediately without waiting for SETTLE_MS.
    */
   const submitInstall = async (): Promise<void> => {
-    if (mutating() || reviewHeld() || locked()) return;
-    if (settingsEditing().size > 0) setSettingsEditing(new Set<string>());
-    if (nameEditing()) await saveName();
-    if (versionDraft() !== undefined) commitVersion();
-    if (disposed || locked()) return;
-    if (nameInvalid()) return;
-    if (outdated()) {
-      void replan();
-      return;
-    }
-    const current = response();
-    if (current?.userAction.kind === "provide_inputs" && view().readyToConfirm) {
-      autoSentFor = `${current.installPlan.id}:${editVersion()}`;
-      setArmed(true);
-      setAutoApplyArmed(true);
-      await confirm(true);
+    if (submitPending() || (mutating() && mutating() !== "answer") || reviewHeld() || locked() || confirming()) return;
+    const expected = epoch;
+    setSubmitPending(true);
+    try {
+      if (!(await waitForAnswerRun())) return;
+      if (disposed || expected !== epoch || reviewHeld() || locked() || confirming() || (mutating() && mutating() !== "answer")) return;
+      if (settingsEditing().size > 0) setSettingsEditing(new Set<string>());
+      const nameSaved = nameEditing() ? await saveName() : true;
+      if (versionDraft() !== undefined) commitVersion();
+      if (!nameSaved) return;
+      if (!(await waitForAnswerRun())) return;
+      if (disposed || expected !== epoch || reviewHeld() || locked() || confirming() || mutating()) return;
+      if (nameInvalid()) return;
+      if (outdated()) {
+        void replan();
+        return;
+      }
+      const current = response();
+      if (current?.userAction.kind === "provide_inputs" && view().readyToConfirm) {
+        autoSentFor = `${current.installPlan.id}:${editVersion()}`;
+        setArmed(true);
+        setAutoApplyArmed(true);
+        await confirm(true);
+      }
+    } finally {
+      if (!disposed && expected === epoch) setSubmitPending(false);
     }
   };
 
@@ -2113,6 +2145,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     driving,
     mutating,
     confirming,
+    submitPending,
     error,
     setError,
     drafts,

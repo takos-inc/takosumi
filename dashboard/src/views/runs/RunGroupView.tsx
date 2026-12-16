@@ -7,6 +7,7 @@
  */
 import "../../styles/wave-a.css";
 import "../../styles/wave-b.css";
+import "./RunGroupView.css";
 import {
   createEffect,
   createMemo,

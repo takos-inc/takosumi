@@ -16,6 +16,7 @@ import {
   createMemo,
   createResource,
   createSignal,
+  ErrorBoundary,
   lazy,
   Match,
   on,
@@ -26,11 +27,9 @@ import {
   Switch,
 } from "solid-js";
 import { Navigate, useLocation, useNavigate } from "@solidjs/router";
-import { ArrowLeft, ArrowRight } from "lucide-solid";
+import { ArrowRight } from "lucide-solid";
 import Page from "../account/components/auth/Page.tsx";
 import { currentSessionCheck } from "../account/lib/session.ts";
-import AppFace from "../../components/AppFace.tsx";
-import { appMonogramTone } from "../../lib/app-face.ts";
 import { markStoreEntry, StoreBrowser, type StoreCatalogCache } from "../store/StoreBrowser.tsx";
 import { buildNewQuery } from "../store/store-link.ts";
 import { ensurePageMessages, locale, setDocumentTitle, t } from "../../i18n/index.ts";
@@ -58,6 +57,7 @@ import "./install-browse.css";
 
 const AppInstallPage = lazy(routeModule(() => import("./AppInstallPage.tsx"), ensurePageMessages));
 const GitInstallPage = lazy(routeModule(() => import("./GitInstallPage.tsx")));
+const PendingStoreApp = lazy(routeModule(() => import("./PendingStoreApp.tsx")));
 const loadInstallLink = routeModule(() => import("../../lib/install-link.ts"));
 let cachedParseInstallPrefill:
   | typeof import("../../lib/install-link.ts")["parseInstallPrefill"]
@@ -84,55 +84,6 @@ export default function InstallView() {
     <Page title={t("installStore.title")}>
       {(session) => <InstallRoute principalId={session().subject} accountId={session().primaryAccountId ?? session().subject} />}
     </Page>
-  );
-}
-
-/** The selected listing stays recognizable and Back works during the download. */
-function PendingStoreApp(props: {
-  readonly listing: TcsListing;
-  readonly installing: boolean;
-  readonly backToStore: (event: MouseEvent) => void;
-}) {
-  const name = () =>
-    props.listing.name[locale()]?.trim() ||
-    props.listing.name.en?.trim() ||
-    props.listing.name.ja?.trim() ||
-    props.listing.suggestedName ||
-    t("app.pageTitle");
-  return (
-    <div class="iv-page iv-configure-page" data-testid="pending-store-app">
-      <a class="iv-back-link" href="/new" onClick={props.backToStore}>
-        <ArrowLeft size={18} aria-hidden="true" />{t("installStore.back")}
-      </a>
-      <div class="iv-app-surface">
-        <div class="iv-app-identity iv-app-head">
-          <AppFace
-            name={name()}
-            iconUrl={props.listing.iconUrl}
-            class="iv-app-icon"
-            monogramFrameClass={`iv-app-monogram iv-app-tone-${appMonogramTone(props.listing.category)}`}
-          />
-          <div class="iv-app-intro">
-            <h1>{name()}</h1>
-          </div>
-        </div>
-        <section
-          class="iv-progress-card"
-          data-testid="install-progress-card"
-          data-progress-stage="preparing"
-          aria-busy="true"
-        >
-          <div class="iv-progress-body" role="status" aria-atomic="true">
-            <span class="iv-progress-ring" aria-hidden="true" />
-            <div>
-              <p class="iv-progress-headline">
-                {t(props.installing ? "installStore.progress.checkingApps" : "common.loading")}
-              </p>
-            </div>
-          </div>
-        </section>
-      </div>
-    </div>
   );
 }
 
@@ -284,7 +235,23 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
               // Commit this history entry immediately. Keeping the Store in a
               // pending router transition would let a quick Back skip the list.
               return picked && location.pathname + location.search === `/new?${buildNewQuery(picked)}`
-                ? <Suspense fallback={<PendingStoreApp listing={picked} installing={installing} backToStore={selection.backToStore} />}>{detail()}</Suspense>
+                ? (
+                  <Suspense
+                    fallback={
+                      <ErrorBoundary fallback={() => null}>
+                        <Suspense>
+                          <PendingStoreApp
+                            listing={picked}
+                            installing={installing}
+                            backToStore={selection.backToStore}
+                          />
+                        </Suspense>
+                      </ErrorBoundary>
+                    }
+                  >
+                    {detail()}
+                  </Suspense>
+                )
                 : detail();
             }}
           </Show>
@@ -526,6 +493,7 @@ function StorePage(props: {
   const preloadListing = () => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     void AppInstallPage.preload().catch(() => {});
+    void PendingStoreApp.preload().catch(() => {});
   };
   const preloadGitInstall = () => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;

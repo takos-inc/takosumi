@@ -74,3 +74,12 @@
 .usage-at-limit .conn-usage-bar-fill {
   background: var(--tg-warn);
 }
+@media (forced-colors: active) {
+  .conn-usage-bar {
+    outline: 1px solid CanvasText;
+  }
+  .conn-usage-bar .conn-usage-bar-fill {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+}

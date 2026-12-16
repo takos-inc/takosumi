@@ -1,0 +1,64 @@
+/* Lazy Home install-activity tile (`HomeInstallTile.tsx`), loaded only while an
+   account has active background installs so cold Home (`/`) skips spinner and
+   attention badge CSS. */
+
+.av-install-tile .av-tile-icon {
+  color: var(--tg-fg-muted);
+  box-shadow: none;
+}
+
+.av-install-indicator {
+  position: absolute;
+  inset-inline-end: -3px;
+  bottom: -3px;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--tg-line);
+  border-top-color: var(--tg-accent);
+  border-right-color: var(--tg-accent);
+  border-radius: 50%;
+  background: var(--tg-bg);
+  box-shadow: 0 0 0 2px var(--tg-bg);
+  pointer-events: none;
+}
+
+.av-install-attention {
+  position: absolute;
+  inset-inline-end: -3px;
+  bottom: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--tg-bg);
+  border-radius: var(--tg-r-full);
+  box-shadow: 0 0 0 1px var(--tg-bg);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+.av-install-attention svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+.av-install-attention[data-stage="review"] {
+  background: var(--tg-warn);
+  color: var(--tg-bg-elev);
+}
+.av-install-attention[data-stage="failed"] {
+  background: var(--tg-danger-emphasis);
+  color: var(--tg-danger-fg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .av-install-indicator {
+    animation: av-install-turn 1s linear infinite;
+  }
+}
+
+@keyframes av-install-turn {
+  to { transform: rotate(1turn); }
+}

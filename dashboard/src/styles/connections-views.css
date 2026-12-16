@@ -75,6 +75,8 @@
 .conn-search:focus-within {
   border-color: var(--tg-accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--tg-accent) 24%, transparent);
+  outline: 2px solid transparent;
+  outline-offset: 2px;
 }
 .conn-search input {
   flex: 1 1 auto;
@@ -110,14 +112,26 @@
   outline-offset: -2px;
 }
 .conn-search-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-3);
   margin: 0;
   padding: var(--tg-s-4);
   color: var(--tg-fg-muted);
   font-size: var(--tg-fs-sm);
 }
+.conn-search-empty > p {
+  margin: 0;
+}
 .conn-details > summary {
   cursor: pointer;
   list-style: none;
+}
+.conn-details > summary.tg-settings-row {
+  /* Reserve the stable 2-line row height up front so late recipe subtitles or
+   * inline usage pills do not grow collapsed rows and shift siblings below. */
+  min-height: 4.25rem;
 }
 .conn-details > summary::-webkit-details-marker {
   display: none;
@@ -132,8 +146,8 @@
 .conn-details[open] > summary {
   border-bottom: 1px solid var(--tg-line);
 }
-.conn-detail-body,
-.conn-row-feedback {
+.conn-row-feedback,
+.conn-row-details-fallback {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--tg-s-3);
@@ -142,19 +156,19 @@
 .conn-row-feedback {
   padding-top: 0;
 }
+.conn-row-details-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+  font-size: var(--tg-fs-sm);
+}
 .conn-create-settings {
   display: grid;
   gap: var(--tg-s-4);
 }
 .conn-create-settings .wc-guided {
   min-width: 0;
-}
-.conn-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1) var(--tg-s-3);
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
 }
 .conn-summary-badges {
   display: flex;
@@ -165,8 +179,11 @@
   gap: var(--tg-s-1);
   min-width: 0;
 }
-/* Expanded usage-block rules (.conn-usage-block, .conn-usage-head, .conn-usage-primary,
- * .conn-usage-meta, .conn-usage-bar*) live in views/workspace/connections/ConnectionUsageBlock.css. */
+/* Expanded row layout (.conn-detail-body, .conn-card-meta, .conn-usage-state,
+ * .conn-apps*) lives in views/workspace/connections/connection-row-details.css;
+ * expanded usage-block rules (.conn-usage-block, .conn-usage-head,
+ * .conn-usage-primary, .conn-usage-meta, .conn-usage-bar*) live in
+ * views/workspace/connections/ConnectionUsageBlock.css. */
 .conn-usage-inline-pill {
   min-width: 0;
   font-size: var(--tg-fs-xs);
@@ -174,41 +191,15 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.conn-usage-state,
-.conn-apps {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2);
-  font-size: var(--tg-fs-sm);
-}
-.conn-apps-label {
-  color: var(--tg-fg-subtle);
-  font-weight: 600;
-}
-.conn-apps-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1) var(--tg-s-2);
-}
-.conn-apps-list a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  overflow-wrap: anywhere;
-  padding: var(--tg-s-1) var(--tg-s-2);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg);
-  font-weight: 600;
-  text-decoration: none;
-}
-.conn-apps-list a:hover {
-  border-color: var(--tg-line-strong);
+@media (min-width: 721px) {
+  .conn-details > summary .conn-summary-badges {
+    flex-wrap: nowrap;
+  }
+  .conn-usage-inline-pill {
+    max-width: 15rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 @media (max-width: 720px) {
   .conn-summary-badges > :is(.tg-badge, .conn-usage-inline-pill) {
@@ -240,14 +231,17 @@
     grid-template-columns: minmax(0, 1fr) fit-content(44%) 16px;
     row-gap: var(--tg-s-1);
     padding-block: var(--tg-s-3);
+    min-height: 4.5rem;
   }
   .conn-details > summary .tg-settings-symbol { display: none; }
   .conn-details > summary .tg-settings-row-text { gap: 0; }
   .conn-details > summary .conn-summary-badges {
     display: grid;
     justify-items: end;
+    align-content: start;
     gap: 0;
     min-width: 0;
+    min-height: 2.5rem;
     text-align: end;
   }
   .conn-summary-badges > :is(.tg-badge, .conn-usage-inline-pill) {
@@ -256,7 +250,7 @@
     overflow-wrap: anywhere;
     max-width: 100%;
   }
-  .conn-summary-badges .conn-usage-inline-pill { order: 1; }
+  .conn-summary-badges .conn-usage-inline-pill { order: 1; line-height: 1.3; }
   .conn-summary-badges .tg-badge:not(.tg-badge-muted) { padding-inline: 0; }
   .conn-details > summary .conn-chevron {
     grid-column: 3;
@@ -271,7 +265,9 @@
       flex-wrap: wrap;
       justify-content: flex-start;
       align-items: center;
+      align-content: center;
       gap: var(--tg-s-1) var(--tg-s-3);
+      min-height: 1.5rem;
       text-align: start;
     }
     .conn-details > summary .conn-chevron { grid-column: 2; grid-row: 1 / span 2; }
@@ -283,6 +279,7 @@
 @media (max-width: 420px) {
   .conn-details > summary.tg-settings-row {
     grid-template-columns: minmax(0, 1fr) 16px;
+    min-height: 4.75rem;
   }
   .conn-details > summary .conn-summary-badges {
     grid-column: 1;
@@ -290,11 +287,22 @@
     flex-wrap: wrap;
     justify-content: flex-start;
     align-items: center;
+    align-content: center;
     gap: var(--tg-s-1) var(--tg-s-3);
+    min-height: 1.5rem;
     text-align: start;
   }
   .conn-details > summary .conn-chevron {
     grid-column: 2;
     grid-row: 1 / span 2;
+  }
+}
+@media (forced-colors: active) {
+  .conn-search:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .conn-summary-badges .tg-badge:not(.tg-badge-muted) {
+    padding-inline: 8px;
   }
 }

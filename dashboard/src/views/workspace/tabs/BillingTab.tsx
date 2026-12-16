@@ -10,7 +10,7 @@
  * billing records.
  */
 import "../../../styles/settings-surface.css";
-import "../connections/ConnectionUsageBlock.css";
+import "../../../styles/account-subpages.css";
 import "./account-usage.css";
 import { groupLoadedUsage, rollingSlotTime, usageDateRange, usageEstimate } from "./usage-summary.ts";
 import {
@@ -28,12 +28,10 @@ import {
   Suspense,
   Switch,
 } from "solid-js";
-import { A } from "@solidjs/router";
 import { Portal } from "solid-js/web";
 import { ArrowDown, ChevronDown, ExternalLink } from "lucide-solid";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
 import { listViewport, onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
-import { createVisibleUsageObserver } from "../connections/visible-usage.ts";
 import {
   formatBillingNumber,
   formatUsdMicros,
@@ -42,19 +40,13 @@ import {
 import {
   ControlApiError,
   ControlReadTransportError,
-  getConnectionUsage,
   getWorkspaceBilling,
-  listProviderConnections,
   listWorkspacePage,
   listWorkspaceUsagePage,
   listPersonalUsagePage,
-  type ConnectionUsageSummary,
-  type ProviderConnection,
   type RunQuotaUsageSummary,
   type UsageEvent,
-} from "../../../lib/control-api.ts";
-import { readableProviderSourceLabel } from "../../../lib/provider-labels.ts";
-import ConnectionUsageBlock from "../connections/ConnectionUsageBlock.tsx";
+} from "../../../lib/control-api-core.ts";
 import {
   loadPlatformContributions,
   platformContributionDescription,
@@ -98,11 +90,16 @@ import {
 const CommercialBillingPanel = lazy(
   routeModule(() => import("../../../components/billing/CommercialBillingPanel.tsx")),
 );
+const BillingCloudUsageSection = lazy(
+  routeModule(() => import("./BillingCloudUsageSection.tsx")),
+);
 
 function CommercialBillingLoadError(props: {
   readonly err: unknown;
   readonly reset: () => void;
+  readonly onSettled?: () => void;
 }) {
+  props.onSettled?.();
   const unrequested = props.err instanceof OfflineRouteError;
   const staleAsset =
     !unrequested &&
@@ -166,6 +163,59 @@ function CommercialBillingLoadError(props: {
   );
 }
 
+function CloudUsageLoadError(props: {
+  readonly err: unknown;
+  readonly reset: () => void;
+  readonly onSettled?: () => void;
+}) {
+  props.onSettled?.();
+  const unrequested = props.err instanceof OfflineRouteError;
+  const staleAsset =
+    !unrequested &&
+    (Boolean(failedRouteModule(props.err)) || isLikelyStaleAssetError(props.err));
+  const offline = createOfflineState();
+  if (staleAsset) {
+    if (!offline()) reloadForStaleAsset(props.err);
+    onCleanup(() => cancelDashboardRecovery(props.err));
+  }
+  return (
+    <div data-testid="cloud-usage-load-error">
+      <Toast tone="error">
+        {offline() || unrequested
+          ? t("errorBoundary.routeOffline")
+          : t("billing.providerUsage.failed")}
+        <Show
+          when={staleAsset}
+          fallback={
+            <Button
+              size="sm"
+              variant="secondary"
+              type="button"
+              disabled={offline()}
+              onClick={() => {
+                if (!offline()) props.reset();
+              }}
+            >
+              {t("common.retry")}
+            </Button>
+          }
+        >
+          <Button
+            size="sm"
+            variant="secondary"
+            type="button"
+            busy={checkingDashboardAsset(props.err)}
+            disabled={offline()}
+            onClick={() => reloadDashboard(props.err)}
+          >
+            {t("errorBoundary.reload")}
+          </Button>
+        </Show>
+      </Toast>
+    </div>
+  );
+}
+
 /** What Takosumi did with legacy workspace usage, by billing mode. */
 const MODE_KEY: Record<string, MessageKey> = {
   disabled: "billing.mode.disabled",
@@ -173,7 +223,6 @@ const MODE_KEY: Record<string, MessageKey> = {
 };
 class UsageOrderChanged extends Error {}
 const USAGE_PAGE_SIZE = 25;
-const CLOUD_PAGE_SIZE = 12;
 
 function temporaryReadFailure(error: unknown) {
   return error instanceof ControlReadTransportError || (error instanceof ControlApiError &&
@@ -235,12 +284,18 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   const [moreFailed, setMoreFailed] = createSignal(false);
   const [reachedEnd, setReachedEnd] = createSignal(false);
   const [historySettled, setHistorySettled] = createSignal(false);
-  const [providerRows, setProviderRows] = createSignal<readonly ProviderConnection[]>([]);
-  const [otherProviders, setOtherProviders] = createSignal<readonly ProviderConnection[]>([]);
-  const [providerList, setProviderList] = createSignal<"hidden" | "ready" | "failed" | "retrying">("hidden");
-  const showClouds = () => historySettled() && providerList() !== "hidden";
-  const nextCloudCount = () => Math.min(CLOUD_PAGE_SIZE, otherProviders().length);
-  const observeUsage = createVisibleUsageObserver();
+  const [cloudsVisible, setCloudsVisible] = createSignal(false);
+  const [cloudsSettled, setCloudsSettled] = createSignal(false);
+  const [settledCommercialKeys, setSettledCommercialKeys] = createSignal<ReadonlySet<string>>(new Set());
+  const markCommercialSettled = (key: string) => {
+    setSettledCommercialKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  };
+  let stackRef: HTMLDivElement | undefined;
   let cloudHeading: HTMLHeadingElement | undefined;
 
   const current = createMemo(() => (billing.error ? undefined : billing()));
@@ -466,114 +521,38 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
     if (delta > 0 && rect.top < window.innerHeight) window.scrollBy({ top: delta, behavior: "instant" });
   }
 
-  const loadProviderRows = async (retry?: HTMLButtonElement) => {
-    if (!isCurrent() || providerList() === "retrying") return;
-    if (retry) setProviderList("retrying");
-    try {
-      const connections = await listProviderConnections(workspaceId, {
-        signal: workspaceReadOwner.signal,
-        isCurrent,
-        // Only the canonical list supports the server-confirmed read.
-        // Usage requests and an explicit retry keep their normal preflight.
-        reuseRecentSharedAuthProbe: !retry,
-      });
-      if (!isCurrent()) return;
-      const owned = connections.filter(row => row.scope !== "operator" && row.status === "verified");
-      // Removing an unsupported row must not initiate a new read. The next
-      // batch is an explicit choice, even if every row above was unsupported.
-      setProviderRows(owned.slice(0, CLOUD_PAGE_SIZE));
-      setOtherProviders(owned.slice(CLOUD_PAGE_SIZE));
-      if (retry && document.activeElement === retry) cloudHeading?.focus({ preventScroll: true });
-      setProviderList(owned.length || retry ? "ready" : "hidden");
-    } catch (error) {
-      // Connection discovery still reports an interrupted fetch as TypeError.
-      // Retry only this optional list, with no cached connections to reveal.
-      if (!isCurrent()) return;
-      const retryable = error instanceof TypeError || temporaryReadFailure(error) ||
-        (error instanceof SharedAuthSessionPreflightError && error.status === 503);
-      setProviderList(retryable ? "failed" : "hidden");
-    }
-  };
+  const mayMountCommercialBilling = () =>
+    hasPlatformExtensionCapability("billing.commercial.v1");
+  const activeCommercialKeys = createMemo<readonly string[]>(() => {
+    if (!commercialBillingEnabled()) return [];
+    const workspace = readyOrUndefined(billingWorkspace);
+    if (!workspace) return [];
+    return billingContributions()
+      .filter((contribution) => contribution.presentation === "native")
+      .map((contribution) => `${contribution.id}:${workspace}`);
+  });
+  const commercialBillingPending = () =>
+    mayMountCommercialBilling() &&
+    (contributions.loading ||
+      (commercialBillingEnabled() &&
+        !billingWorkspace.error &&
+        (billingWorkspace.loading ||
+          activeCommercialKeys().some((key) => !settledCommercialKeys().has(key)))));
+  const aboveHistoryPending = () =>
+    commercialBillingPending() ||
+    (Boolean(props.workspaceId) && billing.loading) ||
+    !historySettled();
+  const routePending = () => aboveHistoryPending() || !cloudsSettled();
 
-  function moreClouds(button: HTMLButtonElement, keyboard: boolean) {
-    if (!isCurrent() || !nextCloudCount()) return;
-    const section = button.closest("section");
-    const index = providerRows().length;
-    const moveFocus = keyboard && document.activeElement === button;
-    const more = otherProviders();
-    setProviderRows(rows => [...rows, ...more.slice(0, CLOUD_PAGE_SIZE)]);
-    setOtherProviders(more.slice(CLOUD_PAGE_SIZE));
-    const first = section?.querySelectorAll<HTMLElement>(".acct-row-title strong")[index];
-    if (first && moveFocus) restoreListFocus(first);
-  }
-
-  function CloudUsageRow(row: { readonly connection: ProviderConnection }) {
-    const [usage, setUsage] = createSignal<ConnectionUsageSummary>();
-    const [reading, setReading] = createSignal(false);
-    let name: HTMLElement | undefined;
-    let removed = false;
-    onCleanup(() => { removed = true; });
-
-    const read = async (retry?: HTMLButtonElement) => {
-      if (removed || reading() || !isCurrent()) return;
-      setReading(true);
-      let result: ConnectionUsageSummary;
-      try {
-        result = await getConnectionUsage(row.connection.id, { signal: workspaceReadOwner.signal, isCurrent });
-      } catch {
-        result = { status: "unavailable" };
-      }
-      if (removed || !isCurrent()) return;
-      const restore = retry && document.activeElement === retry;
-      if (result.status === "unsupported") {
-        if (restore || document.activeElement === name) {
-          const next = name?.closest("li")?.nextElementSibling?.querySelector<HTMLElement>(".acct-row-title strong");
-          (next ?? cloudHeading)?.focus({ preventScroll: true });
-        }
-        setProviderRows(rows => rows.filter(item => item !== row.connection));
-        return;
-      }
-      if (restore && result.status === "available") name?.focus({ preventScroll: true });
-      setUsage(result);
-      setReading(false);
-    };
-    return (
-      <li
-        class="acct-row tg-card"
-        aria-busy={reading() ? "true" : undefined}
-        ref={element => observeUsage(element, () => void read())}
-      >
-        <div class="acct-row-main">
-          <div class="acct-row-title">
-            <strong ref={name} tabindex="-1">
-              {cloudConnectionLabel(row.connection)}
-            </strong>
-            <Show when={usage()?.status === "available" && usage()?.asOf}>{(date) => (
-              <time class="usage-note" datetime={date()}>{t("conn.usage.asOf", { time: formatDateTime(date()) })}</time>
-            )}</Show>
-          </div>
-          <Show when={usage()} fallback={<span class="muted">{t("common.loading")}</span>}>
-            {(summary) => <ConnectionUsageBlock usage={summary()} timestampInHeading />}
-          </Show>
-          <Show when={usage()?.status === "unavailable"}>
-            <Button type="button" variant="secondary" size="sm" busy={reading()}
-              onClick={event => void read(event.currentTarget)}>
-              {reading() ? t("common.loading") : t("conn.usage.retry")}
-            </Button>
-          </Show>
-        </div>
-      </li>
-    );
-  }
-  // Start the history now. Optional live summaries can follow independently.
+  // Start the history now. Preload optional commercial billing and cloud usage
+  // chunks in parallel while online so mounting adds zero extra waterfall.
   onMount(() => void loadUsage("history"));
-  onMount(() => void loadProviderRows());
   onMount(() => {
-    if (
-      hasPlatformExtensionCapability("billing.commercial.v1") &&
-      (typeof navigator === "undefined" || navigator.onLine !== false)
-    ) {
-      void CommercialBillingPanel.preload().catch(() => {});
+    if (typeof navigator === "undefined" || navigator.onLine !== false) {
+      void BillingCloudUsageSection.preload().catch(() => {});
+      if (hasPlatformExtensionCapability("billing.commercial.v1")) {
+        void CommercialBillingPanel.preload().catch(() => {});
+      }
     }
   });
 
@@ -753,7 +732,11 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   }
 
   return (
-    <div class="acct-stack">
+    <div
+      ref={stackRef}
+      class="acct-stack"
+      data-route-pending={routePending() ? "" : undefined}
+    >
       <Switch>
         <Match when={props.workspaceId && forbidden()}>
           <Card>
@@ -820,7 +803,13 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                   >
                     <ErrorBoundary
                       fallback={(err, reset) => (
-                        <CommercialBillingLoadError err={err} reset={reset} />
+                        <CommercialBillingLoadError
+                          err={err}
+                          reset={reset}
+                          onSettled={() =>
+                            markCommercialSettled(`${contribution.id}:${workspaceId}`)
+                          }
+                        />
                       )}
                     >
                       <Suspense fallback={<Skeleton variant="card" count={2} />}>
@@ -829,6 +818,9 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
                           workspaceId={workspaceId}
                           title={label()}
                           description={description()}
+                          onSettled={() =>
+                            markCommercialSettled(`${contribution.id}:${workspaceId}`)
+                          }
                         />
                       </Suspense>
                     </ErrorBoundary>
@@ -882,8 +874,13 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
         }}
       </For>
 
-      <Show when={quotaRows().length > 0 || durationLabel()}>
-        <section class="usage-limits" data-testid="run-quota-summary" tabindex="-1" aria-labelledby="usage-limits-title">
+      <Show when={aboveHistoryPending() && activeCommercialKeys().length === 0}>
+        <Skeleton variant="card" count={2} />
+      </Show>
+
+      <Show when={!aboveHistoryPending()}>
+        <Show when={quotaRows().length > 0 || durationLabel()}>
+          <section class="usage-limits" data-testid="run-quota-summary" tabindex="-1" aria-labelledby="usage-limits-title">
           <div class="usage-limit-header">
             <div class="usage-headroom">
               <h2 class="acct-list-title" id="usage-limits-title">
@@ -981,7 +978,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
         <section class="acct-list-section acct-usage-history" aria-label={t("billing.usage.title")}>
           <div class="tg-settings-section-head acct-usage-heading">
             <h2 class="acct-list-title">{t("billing.usage.title")}</h2>
-            <Show when={showClouds() && usageRows().length > 3}>
+            <Show when={cloudsVisible() && usageRows().length > 3}>
               <button type="button" class="acct-quota-compact-link acct-usage-jump" aria-controls="cloud-usage"
                 aria-label={t("billing.providerUsage.title")}
                 onClick={() => {
@@ -1084,45 +1081,27 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
           </Switch>
         </section>
       </Show>
-      <Show when={showClouds()}>
-        <section class="acct-list-section usage-clouds" aria-labelledby="cloud-usage" data-testid="provider-usage-section">
-          <div class="tg-settings-section-head">
-            <h2 id="cloud-usage" ref={cloudHeading} tabindex="-1" class="acct-list-title">
-              {t("billing.providerUsage.title")}
-            </h2>
-            <A class="acct-quota-compact-link" href="/connections">
-              {t("billing.providerUsage.openConnections")}
-            </A>
-          </div>
-          <Show when={providerList() === "ready"} fallback={
-            <>
-              <p class="usage-note" role="alert">{t("billing.providerUsage.failed")}</p>
-              <Button type="button" variant="secondary" size="sm" busy={providerList() === "retrying"}
-                onClick={event => void loadProviderRows(event.currentTarget)}>
-                {providerList() === "retrying" ? t("common.loading") : t("common.retry")}
-              </Button>
-            </>
-          }>
-            <Show when={providerRows().length > 0}>
-              <p class="usage-note usage-cloud-hint">{t("billing.providerUsage.subtitle")}</p>
-              <ul class="acct-list">
-                <For each={providerRows()}>{connection => <CloudUsageRow connection={connection} />}</For>
-              </ul>
-            </Show>
-            <Show when={!providerRows().length}>
-              <p class="usage-note" role="status">
-                {t(nextCloudCount() ? "billing.providerUsage.moreAvailable" : "billing.providerUsage.empty")}
-              </p>
-            </Show>
-            <Show when={nextCloudCount()}>
-              <button type="button" class="tg-btn tg-btn-secondary"
-                onClick={event => moreClouds(event.currentTarget, event.detail === 0)}>
-                {nextCloudCount() === 1 ? t("billing.providerUsage.moreOne") :
-                  t("billing.providerUsage.more", { count: formatBillingNumber(nextCloudCount()) })}
-              </button>
-            </Show>
-          </Show>
-        </section>
+      <ErrorBoundary
+        fallback={(err, reset) => (
+          <CloudUsageLoadError
+            err={err}
+            reset={reset}
+            onSettled={() => setCloudsSettled(true)}
+          />
+        )}
+      >
+        <Suspense>
+          <BillingCloudUsageSection
+            workspaceId={props.workspaceId}
+            signal={workspaceReadOwner.signal}
+            isCurrent={isCurrent}
+            getAnchorBottom={() => stackRef?.getBoundingClientRect().bottom}
+            onHeadingRef={(el) => { cloudHeading = el; }}
+            onVisibilityChange={setCloudsVisible}
+            onInitialSettled={() => setCloudsSettled(true)}
+          />
+        </Suspense>
+      </ErrorBoundary>
       </Show>
     </div>
   );
@@ -1229,13 +1208,4 @@ function usageQuantity(event: UsageEvent): string {
   if (event.kind === "runner_minute") return t("billing.usage.minutes", value);
   if (event.kind === "operation") return t("billing.usage.operations", value);
   return t("billing.usage.quantityLine", value);
-}
-
-function cloudConnectionLabel(connection: ProviderConnection): string {
-  return (
-    connection.displayName?.trim() ||
-    readableProviderSourceLabel(connection.providerSource) ||
-    readableProviderSourceLabel(connection.provider) ||
-    connection.id
-  );
 }

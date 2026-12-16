@@ -9,6 +9,7 @@
  * nothing at all otherwise).
  */
 import "../../styles/wave-a.css";
+import "./CostSummary.css";
 import { For, Match, Show, Switch } from "solid-js";
 import { t } from "../../i18n/index.ts";
 import { hasPlatformExtensionCapability } from "../../lib/runtime-capabilities.ts";

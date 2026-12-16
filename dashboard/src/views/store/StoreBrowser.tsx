@@ -502,6 +502,9 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   }
 
   onMount(() => {
+    if (!props.onSelectListing && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+      void StoreBrowserStandalone.preload().catch(() => {});
+    }
     if (returnTarget) stopListening = onListInteraction(finishReturn);
     if (props.loadRemoteOnMount ?? true) void rebuild(true);
     setCatalogStarted(true);

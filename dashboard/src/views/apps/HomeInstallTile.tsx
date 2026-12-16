@@ -1,3 +1,4 @@
+import "./HomeInstallTile.css";
 import { createEffect, createMemo, createSignal, mapArray, on, onCleanup, Show, type Accessor, type JSX } from "solid-js";
 import { AlertCircle, AlertTriangle } from "lucide-solid";
 import { safeInstalledAppIcon } from "../../lib/safe-app-icon.ts";

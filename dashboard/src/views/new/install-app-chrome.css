@@ -1,13 +1,57 @@
-/* Direct Git entry form (`/new?entry=git`) and non-PendingStoreApp
-   InstallProgressCard extensions. Split out of `install-browse.css` so bare
-   Store browse (`/new`) only downloads Store + PendingStoreApp framing. */
+/* Direct Git entry form (`/new?entry=git`), PendingStoreApp / AppInstallPage
+   app header framing, and InstallProgressCard chrome. Split out of
+   `install-browse.css` so bare Store browse (`/new`) never downloads configure,
+   progress, or Git-entry CSS. */
 
 .iv-page.iv-git-entry { width: min(100%, 38rem); }
 .iv-form { display: grid; gap: var(--tg-s-4); }
 .iv-form > .tg-btn { justify-self: start; margin-top: var(--tg-s-5); }
 .iv-git-entry .iv-form > .tg-btn { margin-top: 0; }
+.iv-git-example { margin: var(--tg-s-4) 0 0; }
+.iv-git-example a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--tg-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 
-/* InstallProgressCard extensions not rendered by PendingStoreApp. */
+/* Shared progress-card primitives used by PendingStoreApp & InstallProgressCard. */
+.iv-progress-card {
+  display: grid;
+  gap: var(--tg-s-4);
+  min-width: 0;
+}
+.iv-progress-body {
+  display: flex;
+  align-items: start;
+  gap: var(--tg-s-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.iv-progress-body > div { min-width: 0; }
+.iv-progress-ring {
+  width: 22px;
+  height: 22px;
+  margin-block-start: max(0px, calc(.7em - 11px));
+  flex: none;
+  border: 2.5px solid color-mix(in srgb, var(--tg-accent) 22%, transparent);
+  border-top-color: var(--tg-accent);
+  border-right-color: var(--tg-accent);
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .iv-progress-ring { animation: iv-busy 1s linear infinite; }
+}
+@keyframes iv-busy { to { transform: rotate(1turn); } }
+.iv-progress-headline {
+  margin: 0;
+  font-size: var(--tg-fs-base);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--tg-fg);
+}
 .iv-progress-check {
   width: 22px;
   height: 22px;
@@ -30,6 +74,53 @@
   margin-top: 0;
 }
 
+/* Shared app header framing for PendingStoreApp & AppInstallPage.
+   Use :where() on selectors overridden by install-view.css's short-landscape
+   media query so styles remain chunk-order-safe regardless of CSS preload order. */
+.iv-configure-page { width: min(100%, 46rem); margin-inline: auto; --iv-inset: var(--tg-s-4); }
+.iv-back-link { display: inline-flex; align-items: center; gap: var(--tg-s-2); min-height: 2.75rem; margin-bottom: var(--tg-s-2); color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); text-decoration: none; transition: color var(--tg-dur) var(--tg-ease); }
+.iv-back-link:hover { color: var(--tg-fg); }
+.iv-back-link:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+:where(.iv-app-surface) { --iv-icon-size: min(5.25rem, 84px); min-width: 0; }
+:where(.iv-app-head) { margin-bottom: var(--tg-s-4); }
+.iv-app-identity { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--tg-s-4); align-items: center; min-width: 0; }
+:where(.iv-app-icon) { position: relative; width: var(--iv-icon-size); height: var(--iv-icon-size); aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; border: 0 solid transparent; border-radius: 20px; background: var(--tg-tile-face); box-shadow: var(--tg-tile-shadow); font-size: min(1.85rem, 30px); font-weight: 700; }
+.iv-app-icon:has(> img) { background: transparent; border-color: transparent; box-shadow: none; }
+.iv-app-icon::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tg-fg) 10%, transparent); pointer-events: none; }
+.iv-app-icon img { width: 100%; height: 100%; object-fit: cover; }
+.iv-app-monogram { background: var(--tg-k-default-bg); color: var(--tg-k-default-fg); box-shadow: var(--tg-tile-shadow); }
+.iv-app-tone-worker { background: var(--tg-k-worker-bg); color: var(--tg-k-worker-fg); }
+.iv-app-tone-site { background: var(--tg-k-site-bg); color: var(--tg-k-site-fg); }
+.iv-app-tone-storage { background: var(--tg-k-storage-bg); color: var(--tg-k-storage-fg); }
+.iv-app-tone-default { background: var(--tg-k-default-bg); color: var(--tg-k-default-fg); }
+.iv-app-intro { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 4px; }
+:where(.iv-app-intro h1) { margin: 0; font-size: clamp(1.55rem, 3.2vw, 2.05rem); font-weight: 720; line-height: 1.15; letter-spacing: -0.028em; overflow-wrap: anywhere; }
+@media (min-width: 48rem) {
+  .iv-app-intro h1 {
+    max-width: none;
+    text-wrap: pretty;
+  }
+}
+
+@media (max-width: 46rem) {
+  .iv-configure-page { --iv-inset: var(--tg-s-4); }
+}
 @media (max-width: 39.99rem) {
   .iv-form > .tg-btn { width: 100%; justify-content: center; }
+  .iv-app-identity { gap: var(--tg-s-3); }
+  :where(.iv-app-surface) { --iv-icon-size: min(4.5rem, 72px); }
+  :where(.iv-app-icon) { border-radius: 18px; font-size: min(1.5rem, 24px); }
+}
+@media (max-width: 24rem) {
+  .iv-configure-page { --iv-inset: var(--tg-s-3); }
+}
+@container dashboard-shell (width < 18rem) {
+  .iv-configure-page .iv-back-link { min-height: 44px; }
+  :where(.iv-app-surface) { --iv-icon-size: clamp(44px, 17cqi, 64px); }
+  .iv-app-identity { gap: 12px; align-items: start; }
+  :where(.iv-app-icon) { border-radius: 24%; font-size: clamp(16px, 6cqi, 23px); }
+  :where(.iv-app-intro h1) { font-size: 1.125rem; line-height: 1.2; }
+}
+@media (max-height: 37rem) {
+  .app-shell-content:has(.iv-configure-page) { padding-block-start: 8px; }
 }

@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../../../../../dashboard/src");
 const router = readFileSync(resolve(root, "index.tsx"), "utf8");
 const appList = readFileSync(resolve(root, "views/apps/AppListView.tsx"), "utf8");
+const tileMenu = readFileSync(resolve(root, "views/apps/HomeTileContextMenu.tsx"), "utf8");
+const tileMenuCss = readFileSync(resolve(root, "views/apps/HomeTileContextMenu.css"), "utf8");
 const appViewsCss = readFileSync(resolve(root, "styles/app-views.css"), "utf8");
 
 describe("Home", () => {
@@ -19,31 +21,32 @@ describe("Home", () => {
   });
 
   test("tile context menu stays above topbar/mobile tabs and clamps against topbar bottom", () => {
-    const menuCss = appViewsCss.slice(
-      appViewsCss.indexOf(".av-tile-context-menu {"),
-      appViewsCss.indexOf(".av-tile-context-action {"),
+    expect(appViewsCss).not.toContain(".av-tile-context-menu {");
+    const menuCss = tileMenuCss.slice(
+      tileMenuCss.indexOf(".av-tile-context-menu {"),
+      tileMenuCss.indexOf(".av-tile-context-action {"),
     );
     expect(menuCss).toContain("z-index: var(--tg-z-popover);");
     expect(menuCss).not.toContain("z-index: 20;");
     expect(menuCss).toContain("max-height: calc(100dvh - 16px);");
     expect(menuCss).toContain("overflow-y: auto;");
 
-    const openMenuBlock = appList.slice(
-      appList.indexOf("const openContextMenu ="),
-      appList.indexOf("const closeContextMenu ="),
+    const positionBlock = tileMenu.slice(
+      tileMenu.indexOf("createEffect(() => {"),
+      tileMenu.indexOf("onMount(() => {"),
     );
-    expect(openMenuBlock).toContain("listViewport(tileFace)");
-    expect(openMenuBlock).toContain('document.querySelector<HTMLElement>(".topbar")');
-    expect(openMenuBlock).toContain("computeTileContextMenuPosition(");
+    expect(positionBlock).toContain("listViewport(tileFace)");
+    expect(positionBlock).toContain('document.querySelector<HTMLElement>(".topbar")');
+    expect(positionBlock).toContain("computeTileContextMenuPosition(");
 
-    const layoutEffectBlock = appList.slice(
-      appList.indexOf("const closeOnLayoutChange ="),
-      appList.indexOf("document.addEventListener(\"pointerdown\", closeOutside);"),
+    const layoutEffectBlock = tileMenu.slice(
+      tileMenu.indexOf("const closeOnLayoutChange ="),
+      tileMenu.indexOf("const handleKeyDown ="),
     );
     expect(layoutEffectBlock).toContain('event.type === "scroll"');
     expect(layoutEffectBlock).toContain("event.target instanceof Node");
     expect(layoutEffectBlock).toContain("contextMenu?.contains(event.target)");
-    expect(appList).toContain('"max-height": contextMenuPosition() ? `${contextMenuPosition()!.maxHeight}px` : undefined');
+    expect(tileMenu).toContain('"max-height": contextMenuPosition() ? `${contextMenuPosition()!.maxHeight}px` : undefined');
   });
 
   test("Manage mode keeps Done visible and enabled even when search returns 0 apps or opening /?manage=1 empty", () => {
@@ -86,13 +89,18 @@ describe("Home", () => {
     const menuButtonBlock = appList.slice(menuBtnStart - 160, menuBtnStart + 320);
 
     // Tab closes the open menu without preventDefault so Shift+Tab never orphans it.
-    expect(keyDownBlock).toContain('if (event.key === "Tab") {');
-    const tabBlock = keyDownBlock.slice(
-      keyDownBlock.indexOf('if (event.key === "Tab") {'),
-      keyDownBlock.indexOf("const items ="),
+    const menuKeyDown = tileMenu.slice(
+      tileMenu.indexOf("const handleKeyDown ="),
+      tileMenu.indexOf("const tileWrap ="),
     );
-    expect(tabBlock).toContain("closeContextMenu()");
+    expect(menuKeyDown).toContain('if (event.key === "Tab") {');
+    const tabBlock = menuKeyDown.slice(
+      menuKeyDown.indexOf('if (event.key === "Tab") {'),
+      menuKeyDown.indexOf("const items ="),
+    );
+    expect(tabBlock).toContain("props.onClose()");
     expect(tabBlock).not.toContain("preventDefault()");
+    expect(menuKeyDown).toContain("props.onClose(true)");
     // Shift+F10 / ContextMenu on the tile and Escape focus restore stay intact.
     expect(keyDownBlock).toContain('event.key === "F10" && event.shiftKey');
     expect(keyDownBlock).toContain("closeContextMenu(true)");

@@ -526,6 +526,7 @@ if (Bun.env.TAKOSUMI_WAVE4_LINK_RECONCILE_CLIENT === "1") {
         const [principalId, setPrincipalId] = solid.createSignal<string | undefined>("person_a");
         const [busy, setBusy] = solid.createSignal(false);
         let onChangedCount = 0;
+        let reviewError: string | undefined;
 
         const props = {
           get capsuleId() { return capsuleId(); },
@@ -533,11 +534,13 @@ if (Bun.env.TAKOSUMI_WAVE4_LINK_RECONCILE_CLIENT === "1") {
           get principalId() { return principalId(); },
           get busy() { return busy(); },
           // Deliberately keep props.busy constant false to prove reactivity does not rely on props.busy.
-          onReview: async (create: () => Promise<string>) => {
+          onReview: async (create: (isCurrent: () => boolean) => Promise<string>) => {
+            reviewError = undefined;
             try {
-              await create();
-            } catch {
-              // Caller records review error independently; form tracks its own error/canReplace state.
+              await create(() => true);
+            } catch (cause) {
+              // Caller (AppManageWorkspace) owns submission errors in one place.
+              reviewError = cause instanceof Error ? cause.message : "fixture error";
             }
           },
           onChanged: () => { onChangedCount += 1; },
@@ -594,6 +597,7 @@ if (Bun.env.TAKOSUMI_WAVE4_LINK_RECONCILE_CLIENT === "1") {
           canReadHistory,
           submitDisabledHistory,
           onChangedCount: () => onChangedCount,
+          reviewError: () => reviewError,
         };
       });
       return { ...harness, dispose };
@@ -628,7 +632,8 @@ if (Bun.env.TAKOSUMI_WAVE4_LINK_RECONCILE_CLIENT === "1") {
 
         expect(state.controller.operation()).toBeDefined();
         expect(state.controller.canReplace()).toBe(false);
-        expect(state.controller.error()).toBeDefined();
+        expect(state.controller.error()).toBeUndefined();
+        expect(state.reviewError()).toBeDefined();
         expect(state.controller.canRead()).toBe(false);
 
         // Changing revisionPlanId resets stale state and immediately re-enables Read.

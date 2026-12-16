@@ -123,7 +123,7 @@ export default defineConfig(({ isSsrBuild }) => ({
         // parsers.
         treeshake: {
           moduleSideEffects: (id) =>
-            !/\/dashboard\/src\/lib\/control-api(?:-(?:apps(?:-(?:read|transfers|manage))?|app-view|source-read|installed-apps(?:-legacy)?|connections|runs|install))?\.ts$/u.test(id) &&
+            !/\/dashboard\/src\/lib\/(?:control-api(?:-(?:apps(?:-(?:read|transfers|manage))?|app-view|source-read|installed-apps(?:-legacy)?|connections|runs|install))?|state-version-readiness)\.ts$/u.test(id) &&
             !/\/contract\/[^/]+\.ts$/u.test(id),
         },
         output: {
@@ -131,10 +131,13 @@ export default defineConfig(({ isSsrBuild }) => ({
             includeDependenciesRecursively: false,
             groups: [
               {
-                // Merge the entry's static imports into one startup request.
-                // Route modules and dictionaries remain dynamic imports.
+                // Merge the entry's static imports plus zero-dep micro-leaves
+                // (`ime`, `app-handoff-constants`, `api-surface`) into one
+                // startup request so neither public `/sign-in` / `/install` nor
+                // signed-in routes pay extra HTTP requests or drag `shell-tools`
+                // / `control-api-core` / `session` onto public routes.
                 name: "startup",
-                test: /\/dashboard\/src\/index\.tsx$/,
+                test: /(?:\/dashboard\/src\/index\.tsx$|\/dashboard\/src\/lib\/ime\.ts$|\/contract\/(?:app-handoff-constants|api-surface)\.ts$)/,
                 includeDependenciesRecursively: true,
               },
               {
@@ -155,10 +158,10 @@ export default defineConfig(({ isSsrBuild }) => ({
               {
                 // Split control-plane API clients by domain so Shell, Account,
                 // Notifications, Connections, Home, and Runs load only what
-                // their screens call. Co-locate tiny zero-dep `random-uuid.ts`
-                // here since every signed-in route already loads core.
+                // their screens call. Co-locate tiny zero-dep leaves here since
+                // every signed-in route already loads core.
                 name: "control-api-core",
-                test: /\/dashboard\/src\/lib\/(?:control-api-core|random-uuid)\.ts$/,
+                test: /(?:\/dashboard\/src\/lib\/(?:control-api-core|random-uuid|capsule-list-reset|safe-app-icon)\.ts$|\/dashboard\/src\/views\/app\/app-history-reset\.ts$)/,
               },
               {
                 name: "control-api-app-view",

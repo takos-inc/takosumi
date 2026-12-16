@@ -21,7 +21,7 @@ import {
   untrack,
 } from "solid-js";
 import { useBeforeLeave, useIsRouting, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
-import { ExternalLink, Inbox, MoreVertical, Plus, Search, Settings2, Trash2, Users, X } from "lucide-solid";
+import { Inbox, MoreVertical, Plus, Search, Settings2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
 import type { HomeInstallation } from "./HomeInstallTile.tsx";
 import HomeLauncherSkeleton from "./HomeLauncherSkeleton.tsx";
@@ -37,7 +37,7 @@ import { Button, Input, Spinner, Toast } from "../../components/ui/index.ts";
 import { appPageHref, PROVIDER_CONNECTIONS_PATH } from "../../lib/app-url.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
-import { listViewport, onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
+import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { isImeComposing } from "../../lib/ime.ts";
@@ -49,6 +49,11 @@ import { routeModule } from "../../lib/route-module.ts";
 
 const loadHomeInstallTile = routeModule(() => import("./HomeInstallTile.tsx"));
 const HomeInstallTile = lazy(loadHomeInstallTile);
+const HomeTileContextMenu = lazy(routeModule(() => import("./HomeTileContextMenu.tsx")));
+const preloadTileContextMenu = () => {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  void HomeTileContextMenu.preload().catch(() => {});
+};
 
 type MarkKind = "alert" | "info" | "warn" | "quiet";
 type HomeFocus = {
@@ -893,53 +898,6 @@ function kindClass(kind: string | undefined): string {
     : "av-tile-k-default";
 }
 
-export function computeTileContextMenuPosition(input: {
-  readonly anchorRect: {
-    readonly left: number;
-    readonly right: number;
-    readonly top: number;
-    readonly bottom: number;
-    readonly width: number;
-  };
-  readonly menuSize: { readonly width: number; readonly height: number };
-  readonly viewport: {
-    readonly width: number;
-    readonly height: number;
-    readonly top: number;
-    readonly bottom: number;
-  };
-  readonly trigger: "tile" | "button";
-  readonly pointer?: { readonly x: number; readonly y: number };
-}): { readonly left: number; readonly top: number; readonly maxHeight: number } {
-  const margin = 8;
-  const gap = 6;
-  const right = input.viewport.width - margin;
-  const minTop = Math.max(0, input.viewport.top) + margin;
-  const bottom = Math.min(input.viewport.height, input.viewport.bottom) - margin;
-  const maxHeight = Math.max(44, Math.floor(bottom - minTop));
-  const { anchorRect, menuSize: { width, height }, trigger, pointer } = input;
-  const preferredLeft = pointer
-    ? pointer.x + gap
-    : trigger === "button"
-      ? anchorRect.right - width
-      : anchorRect.left + (anchorRect.width - width) / 2;
-  const left = pointer && preferredLeft + width > right ? pointer.x - width - gap : preferredLeft;
-  const below = (pointer?.y ?? anchorRect.bottom) + gap;
-  const above = (pointer?.y ?? anchorRect.top) - height - gap;
-  const top = below + height <= bottom
-    ? below
-    : above >= minTop
-      ? above
-      : bottom - below >= (pointer?.y ?? anchorRect.top) - minTop
-        ? below
-        : above;
-  return {
-    left: Math.max(margin, Math.min(left, right - width)),
-    top: Math.max(minTop, Math.min(top, bottom - height)),
-    maxHeight,
-  };
-}
-
 function HomeAppTile(props: {
   readonly name: string;
   readonly app: HomeApp;
@@ -978,28 +936,17 @@ function HomeAppTile(props: {
   const anchor = createMemo(() => { const open = route(); return open && openRouteAnchor(open); });
   const manageMode = () => props.managing();
   const [contextMenuOpen, setContextMenuOpen] = createSignal(false);
-  const [contextMenuPosition, setContextMenuPosition] = createSignal<{ left: number; top: number; maxHeight: number }>();
+  const [contextMenuRequest, setContextMenuRequest] = createSignal<{
+    readonly trigger: "tile" | "button";
+    readonly pointer?: { readonly x: number; readonly y: number };
+  }>({ trigger: "tile" });
   const contextMenuId = createUniqueId();
   let tileWrap: HTMLSpanElement | undefined;
   let tileLink: HTMLAnchorElement | undefined;
   let menuButton: HTMLButtonElement | undefined;
   let tileFace: HTMLSpanElement | undefined;
-  let contextMenu: HTMLDivElement | undefined;
-  let manageAction: HTMLAnchorElement | undefined;
-  // A refresh can withdraw Open or Uninstall while the menu has focus.
-  // Restore the remaining action only when the menu itself is still open.
-  const optionalMenuAction = (item: HTMLAnchorElement) => {
-    onCleanup(() => {
-      if (item !== document.activeElement) return;
-      const menu = contextMenu;
-      queueMicrotask(() => {
-        if (menu?.isConnected && menu === contextMenu && document.activeElement === document.body)
-          manageAction?.focus({ preventScroll: true });
-      });
-    });
-  };
-  let menuTrigger: "tile" | "button" = "tile";
   let longPressTimer: ReturnType<typeof setTimeout> | undefined;
+  let closeFocusFrame: number | undefined;
   let pressOrigin: { readonly pointerId: number; readonly x: number; readonly y: number } | undefined;
   let suppressNextClick = false;
 
@@ -1012,54 +959,44 @@ function HomeAppTile(props: {
     longPressTimer = undefined;
     pressOrigin = undefined;
   };
+  const cancelCloseFocus = () => {
+    if (closeFocusFrame !== undefined) {
+      cancelAnimationFrame(closeFocusFrame);
+      closeFocusFrame = undefined;
+    }
+  };
   const openContextMenu = (options?: { pointer?: { x: number; y: number }; trigger?: "tile" | "button" }) => {
     if (manageMode()) return;
-    menuTrigger = options?.trigger ?? "tile";
-    const pointer = options?.pointer;
-    setContextMenuPosition(undefined);
+    cancelCloseFocus();
+    setContextMenuRequest({ trigger: options?.trigger ?? "tile", pointer: options?.pointer });
     setContextMenuOpen(true);
-    queueMicrotask(() => {
-      if (!contextMenuOpen() || !contextMenu?.isConnected || !tileFace) return;
-      const anchorRect = menuTrigger === "button" && menuButton
-        ? menuButton.getBoundingClientRect()
-        : tileFace.getBoundingClientRect();
-      const { width, height } = contextMenu.getBoundingClientRect();
-      const viewport = listViewport(tileFace);
-      const topbar = document.querySelector<HTMLElement>(".topbar");
-      const topbarBottom = topbar && getComputedStyle(topbar).display !== "none"
-        ? Math.max(0, topbar.getBoundingClientRect().bottom)
-        : 0;
-      const bottomTabs = document.querySelector<HTMLElement>(".mobile-tabs");
-      const tabsTop = bottomTabs && getComputedStyle(bottomTabs).display !== "none"
-        ? bottomTabs.getBoundingClientRect().top
-        : window.innerHeight;
-      setContextMenuPosition(computeTileContextMenuPosition({
-        anchorRect,
-        menuSize: { width, height },
-        viewport: {
-          width: window.innerWidth,
-          height: window.innerHeight,
-          top: Math.max(viewport.top, topbarBottom),
-          bottom: Math.min(viewport.bottom, tabsTop),
-        },
-        trigger: menuTrigger,
-        pointer,
-      }));
-      contextMenu.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
-    });
   };
   const closeContextMenu = (restoreFocus = false) => {
     setContextMenuOpen(false);
+    cancelCloseFocus();
     if (restoreFocus) {
-      const target = menuTrigger === "button" ? menuButton : tileLink;
-      requestAnimationFrame(() => target?.focus({ preventScroll: true }));
+      const preferred = contextMenuRequest().trigger === "button" ? menuButton : tileLink;
+      closeFocusFrame = requestAnimationFrame(() => {
+        closeFocusFrame = undefined;
+        if (preferred?.isConnected) {
+          preferred.focus({ preventScroll: true });
+          return;
+        }
+        const active = document.activeElement;
+        if (!active || active === document.body || active === document.documentElement) {
+          const fallback = tileLink?.isConnected ? tileLink : document.getElementById("main");
+          fallback?.focus({ preventScroll: true });
+        }
+      });
     }
   };
   const beginTouchLongPress = (event: PointerEvent) => {
     // A fresh deliberate press always belongs to this interaction. It must not
     // inherit the brief guard for a previous long-press click.
     clearClickSuppression();
-    if (manageMode() || event.pointerType !== "touch") return;
+    if (manageMode()) return;
+    preloadTileContextMenu();
+    if (event.pointerType !== "touch") return;
     clearLongPress();
     pressOrigin = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
     longPressTimer = setTimeout(() => {
@@ -1073,28 +1010,9 @@ function HomeAppTile(props: {
   createEffect(() => {
     if (manageMode()) setContextMenuOpen(false);
   });
-  createEffect(() => {
-    if (!contextMenuOpen()) return;
-    const closeOutside = (event: Event) => {
-      if (!tileWrap?.contains(event.target as Node)) closeContextMenu();
-    };
-    const closeOnLayoutChange = (event: Event) => {
-      if (event.type === "scroll" && event.target instanceof Node && contextMenu?.contains(event.target)) return;
-      closeContextMenu(true);
-    };
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("focusin", closeOutside);
-    window.addEventListener("scroll", closeOnLayoutChange, true);
-    window.addEventListener("resize", closeOnLayoutChange);
-    onCleanup(() => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("focusin", closeOutside);
-      window.removeEventListener("scroll", closeOnLayoutChange, true);
-      window.removeEventListener("resize", closeOnLayoutChange);
-    });
-  });
   onCleanup(() => {
     clearLongPress();
+    cancelCloseFocus();
   });
 
   return (
@@ -1107,32 +1025,11 @@ function HomeAppTile(props: {
       data-capsule-id={props.app.id}
     >
       <span class="av-tile-wrap" ref={tileWrap} onKeyDown={(event) => {
-        if (contextMenuOpen()) {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            closeContextMenu(true);
-            return;
-          }
-          if (event.key === "Tab") {
-            if (contextMenu?.contains(document.activeElement)) {
-              (menuTrigger === "button" ? menuButton : tileLink)?.focus({ preventScroll: true });
-            }
-            closeContextMenu();
-            return;
-          }
-          const items = [...(contextMenu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
-          const activeIndex = items.indexOf(document.activeElement as HTMLElement);
-          let nextIndex: number | undefined;
-          if (event.key === "ArrowDown") nextIndex = activeIndex < 0 ? 0 : (activeIndex + 1) % items.length;
-          else if (event.key === "ArrowUp") nextIndex = activeIndex < 0 ? items.length - 1 : (activeIndex - 1 + items.length) % items.length;
-          else if (event.key === "Home") nextIndex = 0;
-          else if (event.key === "End") nextIndex = items.length - 1;
-          if (nextIndex !== undefined && items.length > 0) {
-            event.preventDefault();
-            items[nextIndex]?.focus({ preventScroll: true });
-            return;
-          }
+        if (contextMenuOpen() && event.key === "Escape" && !event.defaultPrevented) {
+          event.preventDefault();
+          event.stopPropagation();
+          closeContextMenu(true);
+          return;
         }
         if (event.target === tileLink && (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey))) {
           event.preventDefault();
@@ -1151,6 +1048,7 @@ function HomeAppTile(props: {
           aria-busy={props.opening ? "true" : undefined}
           aria-describedby={describedBy()}
           title={name()}
+          onFocus={preloadTileContextMenu}
           onPointerDown={beginTouchLongPress}
           onPointerMove={(event) => {
             if (!pressOrigin || event.pointerId !== pressOrigin.pointerId) return;
@@ -1236,6 +1134,9 @@ function HomeAppTile(props: {
             aria-expanded={contextMenuOpen()}
             aria-controls={contextMenuOpen() ? contextMenuId : undefined}
             aria-label={t("apps.menuAria", { name: name() })}
+            onPointerEnter={preloadTileContextMenu}
+            onFocus={preloadTileContextMenu}
+            onTouchStart={preloadTileContextMenu}
             onContextMenu={(event) => {
               event.preventDefault();
               event.stopPropagation();
@@ -1258,62 +1159,31 @@ function HomeAppTile(props: {
           </button>
         </Show>
         <Show when={contextMenuOpen() && !manageMode()}>
-          <div
-            ref={contextMenu}
-            id={contextMenuId}
-            class="av-tile-context-menu"
-            role="menu"
-            aria-label={t("apps.menuAria", { name: name() })}
-            style={{
-              left: `${contextMenuPosition()?.left ?? 0}px`,
-              top: `${contextMenuPosition()?.top ?? 0}px`,
-              "max-height": contextMenuPosition() ? `${contextMenuPosition()!.maxHeight}px` : undefined,
-              visibility: contextMenuPosition() ? undefined : "hidden",
+          <ErrorBoundary
+            fallback={() => {
+              queueMicrotask(() => closeContextMenu(true));
+              return null;
             }}
           >
-            <Show when={anchor()}>
-              {(openAnchor) => (
-                <a
-                  ref={optionalMenuAction}
-                  role="menuitem"
-                  class="av-tile-context-action"
-                  {...openAnchor()}
-                  onClick={() => closeContextMenu()}
-                >
-                  <ExternalLink size={15} aria-hidden="true" />
-                  {t("app.open.cta")}
-                </a>
-              )}
-            </Show>
-            <a
-              ref={manageAction}
-              role="menuitem"
-              class="av-tile-context-action"
-              href={pageHref()}
-              onClick={(event) => {
-                props.onNavigate(event);
-                closeContextMenu();
-              }}
-            >
-              <Settings2 size={15} aria-hidden="true" />
-              {t("apps.menuManage")}
-            </a>
-            <Show when={canUninstallFromMenu()}>
-              <a
-                ref={optionalMenuAction}
-                role="menuitem"
-                class="av-tile-context-action av-tile-context-action-danger"
-                href={uninstallHref()}
-                onClick={(event) => {
-                  props.onNavigate(event);
-                  closeContextMenu();
-                }}
-              >
-                <Trash2 size={15} aria-hidden="true" />
-                {t("apps.menuUninstall")}
-              </a>
-            </Show>
-          </div>
+            <Suspense>
+              <HomeTileContextMenu
+                id={contextMenuId}
+                name={name()}
+                anchor={anchor()}
+                pageHref={pageHref()}
+                uninstallHref={uninstallHref()}
+                canUninstall={canUninstallFromMenu()}
+                trigger={contextMenuRequest().trigger}
+                pointer={contextMenuRequest().pointer}
+                getTileWrap={() => tileWrap}
+                getTileFace={() => tileFace}
+                getMenuButton={() => menuButton}
+                getTileLink={() => tileLink}
+                onNavigate={props.onNavigate}
+                onClose={closeContextMenu}
+              />
+            </Suspense>
+          </ErrorBoundary>
         </Show>
       </span>
     </li>

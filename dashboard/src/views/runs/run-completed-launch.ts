@@ -1,5 +1,5 @@
 import { createMemo, createResource } from "solid-js";
-import type { StateVersionReadiness } from "../../lib/capsules-ui.ts";
+import type { StateVersionReadiness } from "../../lib/state-version-readiness.ts";
 import type { Run } from "../../lib/control-api-core.ts";
 import type { AuthorizedUiSurface } from "../../lib/ui-surface-interfaces.ts";
 import { routeModule } from "../../lib/route-module.ts";

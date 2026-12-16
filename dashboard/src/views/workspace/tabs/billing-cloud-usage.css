@@ -1,0 +1,47 @@
+/* Connected cloud usage section on /account/usage (BillingCloudUsageSection.tsx).
+   Split out of account-usage.css so cold /account/usage only loads cloud usage
+   layout rules alongside the lazy cloud usage chunk. */
+
+#cloud-usage { scroll-margin-block-start: calc(var(--tg-topbar-h) + 12px); }
+
+/* One section per connection. Keep the meter consistent with the run limits
+   above, including when the two values have to wrap independently. */
+.usage-clouds .acct-row-main { gap: var(--tg-s-2); }
+.usage-clouds .acct-row-title {
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--tg-s-1) var(--tg-s-3);
+}
+.usage-clouds .conn-usage-block {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow-wrap: anywhere;
+}
+.usage-clouds .conn-usage-head {
+  align-items: baseline;
+  color: var(--tg-fg-muted);
+}
+.usage-clouds .conn-usage-head:not(:first-child) { margin-top: var(--tg-s-2); }
+.usage-clouds .conn-usage-primary {
+  font-size: var(--tg-fs-base);
+  font-weight: 650;
+}
+.usage-clouds .conn-usage-bar-fill { background: var(--tg-info); }
+.usage-clouds .usage-at-limit .conn-usage-bar-fill { background: var(--tg-warn); }
+.usage-clouds .conn-usage-meta {
+  justify-content: space-between;
+  font-size: var(--tg-fs-sm);
+}
+.usage-clouds .conn-usage-meta a,
+.usage-clouds .acct-quota-compact-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  gap: var(--tg-s-1);
+}
+@media (forced-colors: active) {
+  .usage-clouds .conn-usage-bar { outline: 1px solid CanvasText; }
+  .usage-clouds .conn-usage-bar .conn-usage-bar-fill { background: CanvasText; forced-color-adjust: none; }
+}

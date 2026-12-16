@@ -39,15 +39,16 @@ describe("Cycle 7 Wave 13B visual craft, responsive polish, and cross-route CSS 
 
   test("C7A2-06 & C7A2-12: Invalid-link alert alignment & symmetric padding, and full-width Store detail H1 on desktop", () => {
     const installBrowseCss = read("views/new/install-browse.css");
+    const installAppChromeCss = read("views/new/install-app-chrome.css");
 
     expect(installBrowseCss).toContain(".iv-error p:first-child { margin-top: 0; }");
     expect(installBrowseCss).toContain(
       ".iv-browse-page > .iv-error { width: 100%; max-width: none; margin: 0 0 var(--tg-s-4); }",
     );
-    expect(installBrowseCss).toMatch(
+    expect(installAppChromeCss).toMatch(
       /\.iv-app-intro\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/u,
     );
-    expect(installBrowseCss).toMatch(
+    expect(installAppChromeCss).toMatch(
       /@media \(min-width:\s*48rem\)\s*\{[^@]*\.iv-app-intro h1\s*\{[^}]*max-width:\s*none;[^}]*text-wrap:\s*pretty;/u,
     );
   });
@@ -173,16 +174,17 @@ describe("Cycle 7 Wave 13B visual craft, responsive polish, and cross-route CSS 
     const viteConfig = readFileSync(resolve(here, "../../../../../dashboard/vite.config.ts"), "utf8");
     expect(viteConfig).toContain("src\\/components\\/ui\\/(?!DataTable\\.(?:tsx|css)$|KVList\\.(?:tsx|css)$)");
 
-    // 2. wave-b.css drops Billing & platform-contribution rules -> account-usage.css.
+    // 2. wave-b.css drops Billing & platform-contribution rules -> CommercialBillingPanel.css & account-usage.css.
+    const commercialBillingCss = read("components/billing/CommercialBillingPanel.css");
     expect(waveBCss).not.toContain(".wb-billing-");
     expect(waveBCss).not.toContain(".platform-contribution-");
     expect(waveBCss).toContain(".wb-disclosure > summary");
-    expect(accountUsageCss).toContain(".wb-billing-native {");
+    expect(commercialBillingCss).toContain(".wb-billing-native {");
     expect(accountUsageCss).toContain(".platform-contribution-frame {");
     expect(read("views/workspace/tabs/BillingTab.tsx")).not.toContain('import "../../../styles/wave-b.css";');
     expect(read("views/workspace/tabs/BillingTab.tsx")).toContain('import "./account-usage.css";');
     expect(read("components/billing/CommercialBillingPanel.tsx")).toContain(
-      'import "../../views/workspace/tabs/account-usage.css";',
+      'import "./CommercialBillingPanel.css";',
     );
 
     // 3. wave-c.css keeps Notifications and splits connection-create & api-keys.
@@ -222,8 +224,8 @@ describe("Cycle 7 Wave 13B visual craft, responsive polish, and cross-route CSS 
     expect(read("views/workspace/connections/ConnectionUsageBlock.tsx")).toContain(
       'import "./ConnectionUsageBlock.css";',
     );
-    expect(read("views/workspace/tabs/BillingTab.tsx")).toContain(
-      'import "../connections/ConnectionUsageBlock.css";',
+    expect(read("views/workspace/tabs/BillingCloudUsageSection.tsx")).toContain(
+      'import ConnectionUsageBlock from "../connections/ConnectionUsageBlock.tsx";',
     );
   });
 });

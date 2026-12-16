@@ -1,3 +1,4 @@
+import "./RunExpertDetails.css";
 import { createMemo, For, Show } from "solid-js";
 import type { ProviderResolution, Run, RunAuditEvent } from "../../lib/control-api-core.ts";
 import { connectionNamesFromLogs, inputNamesFromLogs } from "../../lib/run-logs.ts";

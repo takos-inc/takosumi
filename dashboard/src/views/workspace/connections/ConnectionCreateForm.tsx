@@ -43,6 +43,7 @@ import {
   type ProviderConnectionSetupOption,
 } from "../../account/lib/connections.ts";
 import { ActionError, createAction } from "../../account/lib/action.tsx";
+import { currentSessionCheck } from "../../account/lib/session.ts";
 import { appOwnershipAvailable } from "../../../lib/control-api-core.ts";
 import {
   type ProviderConnection,
@@ -545,8 +546,11 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     connection: ProviderConnection,
     verify: boolean,
     legacyOAuthWorkspaceId?: string,
+    sessionIsCurrent: () => boolean = currentSessionCheck(),
   ) => {
+    if (!sessionIsCurrent()) return;
     const personal = await appOwnershipAvailable();
+    if (!sessionIsCurrent()) return;
     const matchesCurrentScope = () => {
       const workspace = legacyOAuthWorkspaceId ?? (personal ? undefined : workspaceId());
       return workspace
@@ -556,7 +560,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     if (!matchesCurrentScope()) return;
     clearForm();
     await props.onCreated(connection);
-    if (verify && matchesCurrentScope()) {
+    if (verify && sessionIsCurrent() && matchesCurrentScope()) {
       await props.verifyConnection(connection.id);
     }
   };
@@ -564,6 +568,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   const connectOAuth = async (trigger: HTMLElement | null = null) => {
     const helper = oauthHelper();
     if (!helper || oauthBusy() || !scopeReady()) return;
+    const sessionIsCurrent = currentSessionCheck();
     const popup = window.open("about:blank", "_blank", "popup,width=600,height=760");
     cancelOAuth(); oauthPopup = popup; oauthTrigger = trigger;
     setOauthPopupBlocked(!popup);
@@ -575,21 +580,21 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       | undefined;
     try {
       popupModule = await loadOAuthPopup();
-      if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) return;
+      if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) return;
       const connection = await popupModule.connectProviderWithPopup({ helper, workspaceId: targetWorkspace,
         displayName: displayName().trim() || undefined, signal: controller.signal, popup,
         onAuthorizationUrl: (url, controls) => {
-          if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+          if (!disposed && !controller.signal.aborted && sessionIsCurrent() && workspaceId() === targetWorkspace) {
             detachOAuthPopupWatch = controls.detachPopupWatch;
             setOauthAuthorizationUrl(url);
           }
         },
         scopeHints: { providerSettings: Object.fromEntries(oauthSetupFields().flatMap((field) =>
           values()[field.envName]?.trim() ? [[field.key, values()[field.envName]!.trim()]] : [])) } });
-      if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) return;
-      await connectionSaved(connection, false, connection.workspaceId);
+      if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) return;
+      await connectionSaved(connection, false, connection.workspaceId, sessionIsCurrent);
     } catch (error) {
-      if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+      if (!disposed && !controller.signal.aborted && sessionIsCurrent() && workspaceId() === targetWorkspace) {
         setOauthError(
           popupModule && error instanceof popupModule.ProviderOAuthPopupError
             ? t(popupModule.providerOAuthPopupErrorKey(error.code, "create"))
@@ -657,6 +662,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       return;
     }
     setDirectLoginEndpointError(undefined);
+    const sessionIsCurrent = currentSessionCheck();
     cancelDirectLogin();
     directLoginTrigger = trigger;
     const controller = new AbortController();
@@ -673,7 +679,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     setDirectLoginError(undefined);
     try {
       const popupModule = await loadOAuthPopup();
-      if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) {
+      if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) {
         return;
       }
       const started = await startTakoformV1DirectLogin({
@@ -687,7 +693,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           : {}),
         signal: controller.signal,
       });
-      if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) {
+      if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) {
         return;
       }
       const verifiedUrl = parseHttpsVerificationUrl(started.verificationUrl);
@@ -707,13 +713,13 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       const intervalMs = Math.max(1_000, started.pollIntervalSeconds * 1_000);
       const expiresAtMs = Date.parse(started.expiresAt);
       let consecutivePollFailures = 0;
-      while (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+      while (!disposed && !controller.signal.aborted && sessionIsCurrent() && workspaceId() === targetWorkspace) {
         if (Number.isFinite(expiresAtMs) && Date.now() >= expiresAtMs) {
           setDirectLoginError(t("conn.directLogin.expired"));
           return;
         }
         const keepGoing = await waitForPollDelay(intervalMs, controller.signal);
-        if (!keepGoing || disposed || workspaceId() !== targetWorkspace) return;
+        if (!keepGoing || disposed || !sessionIsCurrent() || workspaceId() !== targetWorkspace) return;
         let polled: TakoformV1DirectLoginPollResponse;
         try {
           polled = await pollTakoformV1DirectLogin(
@@ -732,7 +738,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           }
           throw pollError;
         }
-        if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) {
+        if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) {
           return;
         }
         if (polled.status === "pending") continue;
@@ -751,11 +757,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           polled.connection,
           false,
           polled.connection.workspaceId,
+          sessionIsCurrent,
         );
         return;
       }
     } catch (error) {
-      if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+      if (!disposed && !controller.signal.aborted && sessionIsCurrent() && workspaceId() === targetWorkspace) {
         setDirectLoginError(friendlyError(error, t).message);
       }
     } finally {
@@ -816,6 +823,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   // One generic submit path for every service-described setup option.
   const createFromRecipe = createAction(async () => {
     if (!scopeReady()) return;
+    const sessionIsCurrent = currentSessionCheck();
     const option = setupOption();
     if (!option) throw new Error(t("conn.error.invalidProvider"));
     const submitted: Record<
@@ -840,27 +848,35 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       focusFieldById(`connection-field-${firstInvalidKey}`);
       return;
     }
-    const connection = await createConnection({
-      ...(workspaceId() ? { workspaceId: workspaceId() } : {}),
-      provider: restrictedProviderSource() ?? option.providerSource,
-      credentialRecipe: option.credentialRecipe,
-      displayName:
-        displayName().trim() ||
-        ((selectedGroup()?.options.length ?? 0) > 1
-          ? option.label
-          : option.providerLabel),
-      values: Object.fromEntries(submitted.env),
-      ...(submitted.providerConfig.length > 0
-        ? { scopeHints: { providerConfig: Object.fromEntries(submitted.providerConfig) } }
-        : {}),
-    });
-    await connectionSaved(connection, true);
+    let connection: ProviderConnection;
+    try {
+      connection = await createConnection({
+        ...(workspaceId() ? { workspaceId: workspaceId() } : {}),
+        provider: restrictedProviderSource() ?? option.providerSource,
+        credentialRecipe: option.credentialRecipe,
+        displayName:
+          displayName().trim() ||
+          ((selectedGroup()?.options.length ?? 0) > 1
+            ? option.label
+            : option.providerLabel),
+        values: Object.fromEntries(submitted.env),
+        ...(submitted.providerConfig.length > 0
+          ? { scopeHints: { providerConfig: Object.fromEntries(submitted.providerConfig) } }
+          : {}),
+      });
+    } catch (error) {
+      if (!sessionIsCurrent()) return;
+      throw error;
+    }
+    if (!sessionIsCurrent()) return;
+    await connectionSaved(connection, true, undefined, sessionIsCurrent);
   }, { friendlyError });
 
   // Generic ProviderConnection submit. This is the first-class path for any
   // provider not covered by a guided recipe.
   const createGenericEnvProvider = createAction(async () => {
     if (!scopeReady()) return;
+    const sessionIsCurrent = currentSessionCheck();
     let nextProviderError: string | undefined;
     const nextPairErrors: Record<number, string> = {};
     let firstInvalidId: string | undefined;
@@ -928,18 +944,25 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     if (!genericRecipe?.secretPartition) {
       throw new Error(t("conn.error.invalidProvider"));
     }
-    const connection = await createConnection({
-      ...(workspaceId() ? { workspaceId: workspaceId() } : {}),
-      provider: name,
-      credentialRecipe: {
-        id: "generic-env",
-        authMode: "env",
-        secretPartition: genericRecipe.secretPartition,
-      },
-      displayName: displayName().trim() || undefined,
-      values: submitValues,
-    });
-    await connectionSaved(connection, true);
+    let connection: ProviderConnection;
+    try {
+      connection = await createConnection({
+        ...(workspaceId() ? { workspaceId: workspaceId() } : {}),
+        provider: name,
+        credentialRecipe: {
+          id: "generic-env",
+          authMode: "env",
+          secretPartition: genericRecipe.secretPartition,
+        },
+        displayName: displayName().trim() || undefined,
+        values: submitValues,
+      });
+    } catch (error) {
+      if (!sessionIsCurrent()) return;
+      throw error;
+    }
+    if (!sessionIsCurrent()) return;
+    await connectionSaved(connection, true, undefined, sessionIsCurrent);
   }, { friendlyError });
 
   createEffect(
@@ -1357,6 +1380,11 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 </Show>
                 <form
                   class="wc-form"
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && isImeComposing(event)) {
+                      event.preventDefault();
+                    }
+                  }}
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (createFromRecipe.busy()) return;
@@ -1385,7 +1413,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                             clearRecipeFieldError(key);
                           }}
                           placeholder={field().placeholder}
-                          autocomplete="off"
+                          autocomplete={field().secret ? "new-password" : "off"}
                           spellcheck={false}
                         />
                       </FormField>
@@ -1444,6 +1472,11 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               <form
                 class="wc-form"
                 hidden={!credentialRecipes.loading && !genericEnvAvailable()}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && isImeComposing(event)) {
+                    event.preventDefault();
+                  }
+                }}
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (createGenericEnvProvider.busy()) return;
@@ -1513,7 +1546,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                             clearEnvPairError(index);
                           }}
                           placeholder={t("conn.genericEnv.valuePlaceholder")}
-                          autocomplete="off"
+                          autocomplete="new-password"
                           spellcheck={false}
                         />
                       </FormField>

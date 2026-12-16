@@ -2,6 +2,8 @@
  * auth-panel.css — shared auth, startup recovery, and error panel framing used
  * on public routes (/sign-in, /sign-in/callback, /legal/*), startup recovery
  * (StartupStatus, ErrorBoundary, NotFoundView), and AuthGuard.
+ * Sign-in-only layout/button rules (.auth-flow, .sign-in-btn) live in
+ * sign-in.css; signed-in AuthGuard loading (.auth-loading) lives in shell.css.
  */
 
 /* ===== Auth page (sign-in & recovery) ===== */
@@ -47,36 +49,6 @@
   font-size: var(--tg-fs-sm);
   color: var(--tg-fg-muted);
 }
-.auth-flow {
-  width: min(100%, 416px);
-  width: min(100%, 26rem);
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: center;
-  gap: var(--tg-s-4);
-  transform: translateY(clamp(10px, 4svh, 36px));
-}
-/* First-load auth probe: a quiet centered spinner (no full sign-in chrome). */
-.auth-loading {
-  min-height: 100svh;
-  display: grid;
-  place-items: center;
-  background: var(--tg-canvas);
-}
-.auth-loading > .tg-spinner {
-  width: 30px;
-  height: 30px;
-  border-radius: var(--tg-r-full);
-  border: 3px solid var(--tg-line);
-  border-top-color: var(--tg-accent);
-  animation: tg-spin 0.8s linear infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .auth-loading > .tg-spinner {
-    animation: none;
-  }
-}
 .sign-in-panel {
   width: 100%;
   max-width: 26rem;
@@ -109,38 +81,6 @@
   overflow-wrap: anywhere;
   word-break: auto-phrase;
 }
-.sign-in-preview-note {
-  margin: 0 0 var(--tg-s-5);
-  color: var(--tg-fg-subtle);
-  font-size: var(--tg-fs-sm);
-  line-height: var(--tg-lh-body);
-  overflow-wrap: anywhere;
-  word-break: auto-phrase;
-}
-.sign-in-btn {
-  display: grid;
-  grid-template-columns: 34px 1fr 16px;
-  align-items: center;
-  gap: var(--tg-s-3);
-  min-height: 68px;
-  padding: var(--tg-s-3) var(--tg-s-4);
-  background: var(--tg-bg);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  color: var(--tg-fg);
-  text-align: left;
-  transition:
-    border-color 120ms ease,
-    background 120ms ease;
-}
-.sign-in-btn:hover:not(:disabled) {
-  border-color: var(--tg-line-strong);
-  background: var(--tg-bg-subtle);
-}
-.sign-in-btn:disabled {
-  cursor: not-allowed;
-  opacity: 0.72;
-}
 .sign-in-error {
   margin: var(--tg-s-4) 0 0;
   padding: var(--tg-s-3) var(--tg-s-4);
@@ -159,21 +99,11 @@
       max(var(--tg-s-6), env(safe-area-inset-bottom, 0px));
   }
 
-  .auth-flow {
-    width: 100%;
-    gap: var(--tg-s-3);
-    transform: translateY(10px);
-  }
-
   .sign-in-panel {
     padding: var(--tg-s-5) var(--tg-s-4);
   }
 
   .sign-in-title {
     font-size: var(--tg-fs-2xl);
-  }
-
-  .sign-in-btn {
-    grid-template-columns: 34px minmax(0, 1fr) 16px;
   }
 }

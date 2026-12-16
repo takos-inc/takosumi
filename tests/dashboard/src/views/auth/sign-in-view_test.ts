@@ -18,6 +18,10 @@ const signInViewSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/auth/SignInView.tsx"),
   "utf8",
 );
+const standaloneMethodsSource = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/auth/StandaloneSignInMethods.tsx"),
+  "utf8",
+);
 const signInCallbackViewSource = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/auth/SignInCallbackView.tsx"),
   "utf8",
@@ -144,11 +148,13 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(signInViewSource).toContain(
       "setProviders(res.providers.filter(isDashboardOAuthProvider))",
     );
-    expect(signInViewSource).toContain(
+    expect(standaloneMethodsSource).toContain(
       'p.label?.trim() || t("auth.singleSignOn")',
     );
     expect(signInViewSource).not.toContain('type Provider = "google"');
     expect(signInViewSource).not.toContain('fill="#4285f4"');
+    expect(standaloneMethodsSource).not.toContain('type Provider = "google"');
+    expect(standaloneMethodsSource).not.toContain('fill="#4285f4"');
   });
 
   test("arriving at the sign-in screen never starts an OAuth round-trip", () => {
@@ -162,16 +168,16 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(signInViewSource).not.toContain("oauth-autostart.ts");
     expect(signInViewSource).not.toContain('"/sign-in?manual=1"');
     // The only path into the upstream round-trip is the provider button.
-    expect(signInViewSource).toContain("const select = (p: Provider)");
-    expect(signInViewSource).toContain('routeModule(() => import("../account/lib/auth.ts"))');
-    expect(signInViewSource).toContain("auth.startUpstreamOAuth(p)");
+    expect(standaloneMethodsSource).toContain("const select = (p: Provider)");
+    expect(standaloneMethodsSource).toContain('routeModule(() => import("../account/lib/auth.ts"))');
+    expect(standaloneMethodsSource).toContain("auth.startUpstreamOAuth(p)");
   });
 
   test("uses document navigation when returning to the server-owned OIDC authorize route", () => {
-    expect(signInViewSource).toContain(
+    expect(standaloneMethodsSource).toContain(
       "function requiresDocumentNavigation(returnTo: string): boolean",
     );
-    expect(signInViewSource).toContain('returnTo.startsWith("/oauth/")');
+    expect(standaloneMethodsSource).toContain('returnTo.startsWith("/oauth/")');
     expect(signInCallbackViewSource).toContain(
       "function requiresDocumentNavigation(returnTo: string): boolean",
     );
@@ -260,8 +266,8 @@ describe("SignInView disabled OAuth guidance", () => {
       /<div class="auth-flow">[\s\S]*<SignInPanel \/>[\s\S]*<ThemeSwitcher \/>[\s\S]*<\/div>/,
     );
     expect(authPanelCssSource).toContain("justify-content: center;");
-    expect(authPanelCssSource).toContain("width: min(100%, 416px);");
-    expect(authPanelCssSource).toContain("translateY(clamp(10px, 4svh, 36px))");
+    expect(signInCssSource).toContain("width: min(100%, 416px);");
+    expect(signInCssSource).toContain("translateY(clamp(10px, 4svh, 36px))");
     expect(signInCssSource).toContain("background: transparent;");
     expect(authPanelCssSource).not.toContain(
       "border: 1px dashed var(--tg-line-strong)",
@@ -288,15 +294,15 @@ describe("SignInView disabled OAuth guidance", () => {
   test("a sign-in that cannot start says why instead of doing nothing", () => {
     // Plain-HTTP LAN self-host has no crypto.subtle for PKCE; the click used
     // to be a silent no-op.
-    const selectBlock = signInViewSource.slice(
-      signInViewSource.indexOf("const select = (p: Provider)"),
-      signInViewSource.indexOf("const returnParam ="),
+    const selectBlock = standaloneMethodsSource.slice(
+      standaloneMethodsSource.indexOf("const select = (p: Provider)"),
+      standaloneMethodsSource.indexOf("const returnParam ="),
     );
     expect(selectBlock).toContain("loadAuthModule()");
     expect(selectBlock).toContain("auth.startUpstreamOAuth(p)");
     expect(selectBlock).toContain(".catch((error) => {");
-    expect(signInViewSource).toContain('t("auth.startInsecureContext")');
-    expect(signInViewSource).toMatch(
+    expect(standaloneMethodsSource).toContain('t("auth.startInsecureContext")');
+    expect(standaloneMethodsSource).toMatch(
       /<p class="sign-in-error" role="alert">\s*\{message\(\)\}/,
     );
   });
@@ -315,9 +321,9 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(statusRegion).toContain('<Show when={!providersLoaded()}>');
     expect(statusRegion).toContain('{t("auth.providerChecking")}');
     // Dead providerSubText loading branch is gone.
-    const providerSubTextBlock = signInViewSource.slice(
-      signInViewSource.indexOf("const providerSubText"),
-      signInViewSource.indexOf("const [startError"),
+    const providerSubTextBlock = standaloneMethodsSource.slice(
+      standaloneMethodsSource.indexOf("const providerSubText"),
+      standaloneMethodsSource.indexOf("const select ="),
     );
     expect(providerSubTextBlock).not.toContain("auth.providerChecking");
     // Retry moves focus to the panel heading before unmounting the notice box.
@@ -329,7 +335,7 @@ describe("SignInView disabled OAuth guidance", () => {
     );
     expect(signInViewSource.match(/class="sign-in-retry" onClick=\{retryProviderCheck\}/gu)).toHaveLength(2);
     // `.sign-in-checking` reserves the same 68px height as `.sign-in-btn` to avoid CLS.
-    expect(authPanelCssSource).toMatch(/\.sign-in-btn\s*\{[^}]*min-height:\s*68px;/u);
+    expect(signInCssSource).toMatch(/\.sign-in-btn\s*\{[^}]*min-height:\s*68px;/u);
     expect(signInCssSource).toMatch(/\.sign-in-checking\s*\{[^}]*min-height:\s*68px;/u);
     expect(en["auth.providerChecking"].length).toBeGreaterThan(0);
     expect(ja["auth.providerChecking"].length).toBeGreaterThan(0);
@@ -370,9 +376,9 @@ describe("SignInView disabled OAuth guidance", () => {
   });
 
   test("Passkey button matches the 3-column sign-in button layout with KeyRound and ArrowRight", () => {
-    const passkeyBlock = signInViewSource.slice(
-      signInViewSource.indexOf("<Show when={canUsePasskey()}>"),
-      signInViewSource.indexOf("{providers().map("),
+    const passkeyBlock = standaloneMethodsSource.slice(
+      standaloneMethodsSource.indexOf("<Show when={canUsePasskey()}>"),
+      standaloneMethodsSource.indexOf("{props.providers.map("),
     );
     expect(passkeyBlock).toContain('<KeyRound size={20} aria-hidden="true" />');
     expect(passkeyBlock).toContain('<ArrowRight class="sign-in-arrow" size={16} aria-hidden="true" />');
@@ -382,7 +388,7 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(signInViewSource).toContain("const sharedSignInHref = () => hostedLoginPath(returnParam());");
     const sharedButtonBlock = signInViewSource.slice(
       signInViewSource.indexOf("<Show when={sharedAuth()}>"),
-      signInViewSource.indexOf("<Show when={canUsePasskey()}>"),
+      signInViewSource.indexOf("<Show when={providersLoaded() && !sharedAuth() && hasStandaloneMethods()}>"),
     );
     expect(sharedButtonBlock).toContain('navigationMode: "assign"');
     expect(sharedButtonBlock).toContain("fallbackHref: sharedSignInHref()");
@@ -401,12 +407,15 @@ describe("SignInView disabled OAuth guidance", () => {
       "utf8",
     );
     expect(signInViewSource).toContain("HOSTED_BROWSER_LOGIN_POST_NAVIGATE_RESET_MS");
-    expect(signInViewSource).toContain("schedulePostNavigateReset(() => setOauthPendingProvider(undefined))");
+    expect(standaloneMethodsSource).toContain("schedulePostNavigateReset(() => setOauthPendingProvider(undefined))");
     expect(signInViewSource).toContain("schedulePostNavigateReset(() => setSharedSignInPending(false))");
-    expect(signInViewSource).toContain("const [oauthPendingProvider, setOauthPendingProvider] = createSignal<Provider | undefined>(undefined);");
-    expect(signInViewSource).toContain('aria-busy={passkeyPending() ? "true" : undefined}');
-    expect(signInViewSource).toContain('aria-busy={oauthPendingProvider() === p.id ? "true" : undefined}');
-    expect(signInViewSource.match(/<SignInSpinner size=\{18\} \/>/gu)?.length).toBe(3);
+    expect(standaloneMethodsSource).toContain("const [oauthPendingProvider, setOauthPendingProvider] = createSignal<");
+    expect(standaloneMethodsSource).toContain('aria-busy={passkeyPending() ? "true" : undefined}');
+    expect(standaloneMethodsSource).toContain('aria-busy={oauthPendingProvider() === p.id ? "true" : undefined}');
+    expect(
+      (signInViewSource.match(/<SignInSpinner size=\{18\} \/>/gu)?.length ?? 0) +
+        (standaloneMethodsSource.match(/<SignInSpinner size=\{18\} \/>/gu)?.length ?? 0),
+    ).toBe(3);
 
     expect(passwordSignInSource).toMatch(
       /if \(!session \|\| session\.subject !== value\.subject\) \{\s*setResult\(undefined\);\s*setError\("auth\.passkeySessionFailed"\);\s*return false;\s*\}/u,
@@ -426,10 +435,12 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(signInViewSource).not.toContain('import "../../styles/password-auth.css"');
     expect(signInViewSource).not.toContain("function SignInCallbackView");
     expect(signInViewSource).not.toContain("export { SignInCallbackView");
-    // Only type-only import from passkey-sign-in.ts (runtime loaded on click).
-    expect(signInViewSource).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\/passkey-sign-in\.ts"/mu);
-    expect(signInViewSource).toContain('const PasswordSignIn = lazy(routeModule(() => import("./PasswordSignIn.tsx")));');
-    expect(signInViewSource).toContain('<Show when={password()?.enabled}>');
+    // Only type-only import from passkey-sign-in.ts (runtime loaded on click inside lazy StandaloneSignInMethods).
+    expect(signInViewSource).not.toContain('passkey-sign-in.ts');
+    expect(standaloneMethodsSource).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\/passkey-sign-in\.ts"/mu);
+    expect(signInViewSource).toContain('const StandaloneSignInMethods = lazy(');
+    expect(standaloneMethodsSource).toContain('const PasswordSignIn = lazy(routeModule(() => import("./PasswordSignIn.tsx")));');
+    expect(standaloneMethodsSource).toContain('<Show when={props.password?.enabled}>');
     expect(signInViewSource).toContain("<ErrorBoundary");
     expect(signInViewSource).toContain("<Suspense");
     expect(signInViewSource).toContain('const AUTH_PROVIDERS_PATH = "/api/v1/auth/providers";');
@@ -490,9 +501,9 @@ describe("SignInView disabled OAuth guidance", () => {
   });
 
   test("Wave 10A: PasswordSignInLoadError rethrows unexpected errors before hooks and recovers stale/offline route modules", () => {
-    const loadErrorBlock = signInViewSource.slice(
-      signInViewSource.indexOf("function PasswordSignInLoadError("),
-      signInViewSource.indexOf("function passkeyBrowserAvailable("),
+    const loadErrorBlock = standaloneMethodsSource.slice(
+      standaloneMethodsSource.indexOf("function PasswordSignInLoadError("),
+      standaloneMethodsSource.indexOf("function passkeyBrowserAvailable("),
     );
     expect(loadErrorBlock).toContain("const unrequested = props.err instanceof OfflineRouteError;");
     expect(loadErrorBlock).toContain("Boolean(failedRouteModule(props.err)) || isLikelyStaleAssetError(props.err)");
@@ -520,13 +531,13 @@ describe("SignInView disabled OAuth guidance", () => {
 
     // Dynamic routeModule loaders in select() and startPasskey() also classify
     // OfflineRouteError / stale-asset failures and cancel recovery on cleanup.
-    const selectBlock = signInViewSource.slice(
-      signInViewSource.indexOf("const select = (p: Provider)"),
-      signInViewSource.indexOf("const returnParam ="),
+    const selectBlock = standaloneMethodsSource.slice(
+      standaloneMethodsSource.indexOf("const select = (p: Provider)"),
+      standaloneMethodsSource.indexOf("const returnParam ="),
     );
-    const passkeyBlock = signInViewSource.slice(
-      signInViewSource.indexOf("const startPasskey = async () =>"),
-      signInViewSource.indexOf("const sharedSignInHref ="),
+    const passkeyBlock = standaloneMethodsSource.slice(
+      standaloneMethodsSource.indexOf("const startPasskey = async () =>"),
+      standaloneMethodsSource.indexOf("const message = () =>"),
     );
     expect(selectBlock).toContain("error instanceof OfflineRouteError");
     expect(selectBlock).toContain("Boolean(failedRouteModule(error)) ||");
@@ -540,7 +551,7 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(passkeyBlock).toContain("triggerStaleRecovery(error);");
     expect(passkeyBlock).toContain('"errorBoundary.routeOffline"');
     expect(passkeyBlock).toContain('"errorBoundary.body"');
-    expect(signInViewSource).toContain("cancelDashboardRecovery(staleError);");
+    expect(standaloneMethodsSource).toContain("cancelDashboardRecovery(staleError);");
   });
 
   test("Wave 11C: PasswordSignIn decouples from controls/session/http/auth and SignInView defers installReturnContext on bare /sign-in", async () => {

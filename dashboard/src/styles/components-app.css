@@ -257,6 +257,12 @@
     background-image: none;
     padding-right: var(--tg-s-3);
   }
+  .tg-badge:not(.tg-badge-muted) {
+    padding-inline: 8px;
+  }
+  .tg-badge:not(.tg-badge-muted)::before {
+    border: 3.5px solid CanvasText;
+  }
 }
 .tg-input::placeholder,
 .tg-textarea::placeholder {
@@ -375,6 +381,14 @@
 }
 
 /* ----- Skeleton ----- */
+@keyframes tg-skel {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
 .tg-skel {
   background: linear-gradient(
     90deg,

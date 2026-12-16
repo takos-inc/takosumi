@@ -24,6 +24,13 @@ const source = readFileSync(
   ),
   "utf8",
 );
+const cloudUsageSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../../dashboard/src/views/workspace/tabs/BillingCloudUsageSection.tsx",
+  ),
+  "utf8",
+);
 
 test("BillingTab is provider-neutral and keeps usage/showback visible", () => {
   expect(source).toContain("readonly workspaceId?: string");
@@ -54,10 +61,10 @@ test("BillingTab shows usage directly, as cards, with paging", () => {
   // This section exists to show use: it reads on open instead of hiding the
   // list behind a disclosure.
   expect(source).toContain("USAGE_PAGE_SIZE = 25");
-  expect(source).toContain('onMount(() => void loadUsage("history"))');
+  expect(source).toContain('void loadUsage("history")');
   expect(source).not.toContain("<details");
   expect(source).not.toContain("<DataTable");
-  expect(source).toContain('class="acct-row tg-card"');
+  expect(cloudUsageSource).toContain('class="acct-row tg-card"');
   expect(source).toContain("usageCursor");
   expect(source).toContain('loadUsage("more")');
   // Usage rows name the app, falling back for removed apps.
@@ -73,11 +80,14 @@ test("BillingTab distinguishes unpriced usage from a rated zero with calm copy",
 });
 
 test("BillingTab surfaces provider-neutral connected cloud usage alongside Takosumi run quota", () => {
-  expect(source).toContain("getConnectionUsage");
-  expect(source).toContain("listProviderConnections");
-  expect(source).toContain('data-testid="provider-usage-section"');
-  expect(source).toContain("<ConnectionUsageBlock");
+  expect(source).toContain('routeModule(() => import("./BillingCloudUsageSection.tsx"))');
+  expect(source).toContain("<BillingCloudUsageSection");
+  expect(cloudUsageSource).toContain("getConnectionUsage");
+  expect(cloudUsageSource).toContain("listProviderConnections");
+  expect(cloudUsageSource).toContain('data-testid="provider-usage-section"');
+  expect(cloudUsageSource).toContain("<ConnectionUsageBlock");
   expect(source).not.toMatch(/takoform|takoserver|cloudflare/iu);
+  expect(cloudUsageSource).not.toMatch(/takoform|takoserver|cloudflare/iu);
 });
 
 test("billing copy is plain: no showback, recording mode or provider-neutral jargon", () => {
@@ -308,15 +318,19 @@ test("BillingTab offers Retry recovery when billingWorkspace resolution fails", 
 });
 
 test("BillingTab cloud usage row falls back to readable provider label instead of raw conn_ id", () => {
-  expect(source).toContain("{cloudConnectionLabel(row.connection)}");
-  expect(source).not.toContain("providerConnectionDisplayName(row.connection)");
+  expect(cloudUsageSource).toContain("{cloudConnectionLabel(row.connection)}");
+  expect(cloudUsageSource).not.toContain("providerConnectionDisplayName(row.connection)");
 
-  const fnStart = source.indexOf("function cloudConnectionLabel(");
+  const fnStart = cloudUsageSource.indexOf("export function cloudConnectionLabel(");
+  const fnEnd = cloudUsageSource.indexOf("\nexport function ", fnStart + 1);
   expect(fnStart).toBeGreaterThan(0);
+  const fnSlice = fnEnd > fnStart
+    ? cloudUsageSource.slice(fnStart, fnEnd)
+    : cloudUsageSource.slice(fnStart);
   const transpiled = new Bun.Transpiler({
     loader: "ts",
     target: "bun",
-  }).transformSync(source.slice(fnStart));
+  }).transformSync(fnSlice.replace(/^export /u, ""));
   const cloudConnectionLabel = new Function(
     "readableProviderSourceLabel",
     `${transpiled}; return cloudConnectionLabel;`,
@@ -375,9 +389,9 @@ test("BillingTab lazy-loads CommercialBillingPanel behind local Suspense and kee
     source.indexOf("async function refreshQuota"),
   );
   expect(personalUsageCall).not.toContain("reuseRecentSharedAuthProbe");
-  const cloudUsageRow = source.slice(
-    source.indexOf("function CloudUsageRow("),
-    source.indexOf("// Start the history now."),
+  const cloudUsageRow = cloudUsageSource.slice(
+    cloudUsageSource.indexOf("function CloudUsageRow("),
+    cloudUsageSource.indexOf("export function cloudConnectionLabel("),
   );
   expect(cloudUsageRow).not.toContain("reuseRecentSharedAuthProbe");
 });

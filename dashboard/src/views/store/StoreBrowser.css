@@ -114,44 +114,6 @@
   outline: 2px solid var(--tg-accent, var(--c-accent));
   outline-offset: 2px;
 }
-.tcs-active-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2, 8px);
-  margin-bottom: var(--tg-s-4, 16px);
-}
-.tcs-active-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-  min-height: 36px;
-  max-width: 100%;
-  padding: var(--tg-s-1, 4px) var(--tg-s-3, 12px);
-  border: 1px solid var(--c-border);
-  border-radius: var(--tg-r-full, 999px);
-  background: var(--c-panel2);
-  color: var(--c-fg);
-  font: inherit;
-  font-size: var(--tg-fs-xs, 0.78rem);
-  font-weight: 600;
-  cursor: pointer;
-}
-.tcs-active-chip:hover {
-  border-color: var(--tg-line-strong, var(--c-border));
-}
-.tcs-active-chip:focus-visible {
-  outline: 2px solid var(--tg-accent, var(--c-accent));
-  outline-offset: 2px;
-}
-.tcs-active-chip-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tcs-active-chip svg {
-  flex: none;
-}
 .tcs-controls .tcs-display-options {
   position: relative;
   display: inline-flex;
@@ -186,13 +148,6 @@
   flex: none;
   border-radius: var(--tg-r-full, 999px);
   background: var(--c-accent);
-}
-.tcs-options-panel { margin-bottom: var(--tg-s-5, 24px); padding: 14px 16px; background: var(--c-panel); border: 1px solid var(--c-border); border-radius: var(--tg-r-lg, 14px); }
-.tcs-options-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
-@media (hover: hover) {
-  .tcs-sort:hover {
-    border-color: var(--tg-fg-muted, var(--tg-line-strong, var(--c-border)));
-  }
 }
 .tcs-btn {
   background: var(--c-panel2);
@@ -244,40 +199,6 @@
   cursor: default;
 }
 
-.tcs-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-  gap: var(--tg-s-3, 12px);
-}
-.tcs-card {
-  background: var(--c-panel);
-  border: 1px solid var(--c-border);
-  border-radius: var(--tg-r-lg, 14px);
-  padding: var(--tg-s-4, 16px);
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-3, 12px);
-  min-height: 204px;
-  transition:
-    background-color var(--tg-dur, 140ms) var(--tg-ease, ease),
-    border-color var(--tg-dur, 140ms) var(--tg-ease, ease);
-}
-.tcs-card:hover {
-  border-color: var(--tg-line-strong, var(--c-border));
-  background: var(--c-panel2);
-}
-.tcs-card-top {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: var(--tg-s-3, 12px);
-  align-items: start;
-  min-width: 0;
-}
-.tcs-card-main {
-  display: grid;
-  gap: var(--tg-s-2, 8px);
-  min-width: 0;
-}
 /* App artwork — full-bleed declared icon (app-store style), or a monogram
    fallback when the repo declares none. Same visual language as the home
    launcher tiles, so browsing reads as picking apps, not scanning a table. */
@@ -337,24 +258,6 @@
   height: 100%;
   object-fit: cover;
 }
-/* Card title is now an <h2> wrapping the open <button> (headings-outline fix);
-   the button carries the interaction, the h2 carries the type scale. */
-.tcs-card-title {
-  margin: 0 0 var(--tg-s-1, 4px);
-  font-size: var(--tg-fs-base, 1rem);
-  font-weight: 640;
-  letter-spacing: -0.015em;
-  overflow-wrap: break-word;
-}
-.tcs-card-cat {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px var(--tg-s-2, 8px);
-  border-radius: var(--tg-r-full, 999px);
-  font-size: 0.72rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
 .tcs-card-open {
   background: none;
   border: 0;
@@ -391,15 +294,9 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.tcs-card-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-  justify-content: flex-end;
-  margin-top: auto;
-}
 .tcs-page-list .tcs-card-actions {
   display: grid;
+  align-items: center;
   position: relative;
   z-index: 1;
   align-self: center;
@@ -626,27 +523,6 @@
   margin: 0;
 }
 
-/* Skeleton tiles while the store loads (matches .tcs-card footprint). */
-.tcs-card-skeleton {
-  min-height: 204px;
-  background: linear-gradient(
-    100deg,
-    var(--c-panel) 30%,
-    var(--c-panel2) 50%,
-    var(--c-panel) 70%
-  );
-  background-size: 200% 100%;
-  animation: tcs-skel 1.2s ease-in-out infinite;
-}
-@keyframes tcs-skel {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -200% 0;
-  }
-}
-
 /* ===== Calm, flat hairline store shelves & cards (host page mode) ===== */
 
 .tcs-search-summary {
@@ -707,6 +583,8 @@
 }
 .tcs-page-list .tcs-card {
   position: relative;
+  display: flex;
+  flex-direction: column;
   justify-content: center;
   min-height: 0;
   min-width: 0;
@@ -727,9 +605,11 @@
 }
 
 .tcs-page-list .tcs-card-top {
+  display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 14px;
   align-items: center;
+  min-width: 0;
 }
 
 .tcs-page-list .tcs-app-icon {
@@ -743,7 +623,9 @@
 }
 
 .tcs-page-list .tcs-card-main {
+  display: grid;
   gap: 4px;
+  min-width: 0;
 }
 
 .tcs-page-list .tcs-card-head {
@@ -772,6 +654,8 @@
 }
 
 .tcs-page-list .tcs-card-cat {
+  display: inline-flex;
+  align-items: center;
   padding: 0;
   border-radius: 0;
   background: transparent;
@@ -779,6 +663,7 @@
   font-size: 0.74rem;
   font-weight: 500;
   line-height: 1.3;
+  white-space: nowrap;
 }
 
 .tcs-page-list .tcs-card-desc {
@@ -962,7 +847,6 @@
 @media (pointer: coarse), (max-width: 640px) {
   .tcs-btn,
   .tcs-btn.tcs-sm,
-  .tcs-active-chip,
   .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     min-height: 44px;

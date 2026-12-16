@@ -178,24 +178,25 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
       const notifLib = read("lib/notifications.ts");
       const notifView = read("views/notifications/NotificationsView.tsx");
       const userMenu = read("views/account/components/auth/UserMenu.tsx");
+      const userMenuPopover = read("views/account/components/auth/UserMenuPopover.tsx");
 
       expect(notifLib).toContain('"notification_projection_unavailable"');
-      expect(notifView).toContain("!showLiveAttentionBanner()");
+      expect(notifView).toContain("<Show when={acknowledgedNotice() && failureCount() === 0}>");
       expect(notifView).toContain("!button.isConnected");
       expect(notifView).toContain('document.getElementById("main")?.focus()');
 
-      expect(userMenu).not.toContain("disabled={signingOut()}");
-      expect(userMenu).toContain('aria-disabled={signingOut() ? "true" : undefined}');
-      expect(userMenu).toContain('aria-busy={signingOut() ? "true" : undefined}');
+      expect(userMenuPopover).not.toContain("disabled={props.signingOut}");
+      expect(userMenuPopover).toContain('aria-disabled={props.signingOut ? "true" : undefined}');
+      expect(userMenuPopover).toContain('aria-busy={props.signingOut ? "true" : undefined}');
       expect(userMenu).toContain("e.preventDefault();");
       expect(userMenu).toContain("e.stopPropagation();");
       expect(userMenu).toContain("if (signingOut()) return;");
-      expect(userMenu).toContain('location.pathname === "/account" ||');
-      expect(userMenu).toContain('location.pathname.startsWith("/account/")');
-      expect(userMenu).toContain('closeMenu(location.pathname === "/notifications")');
-      expect(userMenu).toContain('closeMenu(location.pathname === "/account")');
-      expect(userMenu).toContain("closeMenu(true)");
-      expect(userMenu).toContain('if (localeLoadState() === "loading") return;');
+      expect(userMenuPopover).toContain('location.pathname === "/account" ||');
+      expect(userMenuPopover).toContain('location.pathname.startsWith("/account/")');
+      expect(userMenuPopover).toContain('props.closeMenu(location.pathname === "/notifications")');
+      expect(userMenuPopover).toContain('props.closeMenu(location.pathname === "/account")');
+      expect(userMenuPopover).toContain("props.closeMenu(true)");
+      expect(userMenuPopover).toContain('if (localeLoadState() === "loading") return;');
     });
 
     test("Group 8: InstallExecution, InstallSheet, InstallAttemptRunner, use-install-attempt, and GitInstallPage harden polling, mutual exclusion, focus, and IME", () => {

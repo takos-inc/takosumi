@@ -5,6 +5,7 @@ import { Button, FormField, Input, Select, Textarea } from "../../components/ui/
 import { ControlApiError } from "../../lib/control-api-core.ts";
 import { getCapsuleInstallConfigReAdoptionContext } from "../../lib/control-api-apps.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
+import { isImeComposing } from "../../lib/ime.ts";
 import { buildReAdoptionInputs, initialReAdoptionDrafts, reAdoptionRevisionFromError, type ReAdoptionInputDraft, type ReAdoptionInputDrafts } from "../../lib/re-adoption-inputs.ts";
 import { createReAdoptionPlanSubmission } from "../../lib/re-adoption-plan.ts";
 import { locale, t } from "../../i18n/index.ts";
@@ -18,7 +19,7 @@ export default function AppReAdoptionInputs(props: {
   readonly revisionPlanId: string;
   readonly principalId?: string;
   readonly busy: boolean;
-  readonly onReview: (create: () => Promise<string>) => Promise<void>;
+  readonly onReview: (create: (isCurrent: () => boolean) => Promise<string>) => Promise<void>;
   readonly onChanged: () => void;
 }): JSX.Element {
   const [context, setContext] = createSignal<CapsuleInstallConfigReAdoptionInputContext>();
@@ -111,15 +112,16 @@ export default function AppReAdoptionInputs(props: {
       return;
     }
     setFieldErrors({});
+    setError(undefined);
     const held = scope();
     const submitToken = readToken;
     setSubmitting(true);
     try {
       // The page's existing permission/busy gate runs before this callback.
-      await props.onReview(async () => {
+      await props.onReview(async (isCurrent = () => true) => {
         let pending = operation();
         const isCurrentSubmit = () =>
-          inScope(held) && readToken === submitToken && operation() === pending && currentContext() === current;
+          isCurrent() && inScope(held) && readToken === submitToken && operation() === pending && currentContext() === current;
         if (!pending) {
           pending = createReAdoptionPlanSubmission({
             capsuleId: current.capsuleId,
@@ -152,8 +154,9 @@ export default function AppReAdoptionInputs(props: {
               ? reAdoptionRevisionFromError(cause, current.capsuleId, current.sourceId) !== undefined
               : cause instanceof ControlApiError && cause.status === 409 && cause.code === "failed_precondition" &&
                 (cause.reason === "capsule_install_config_rebind_conflict" || cause.reason === "capsule_install_config_rebind_busy"));
-            setError(friendlyError(cause, t).message);
           }
+          // Submission errors (including `isRevisionAlreadyCurrent` notices) are
+          // owned and rendered in one place by `onReview` (AppManageWorkspace).
           throw cause;
         }
       });
@@ -176,7 +179,13 @@ export default function AppReAdoptionInputs(props: {
       </Button>
       <Show when={error()}>{message => <p class="wa-error" role="alert">{message()}</p>}</Show>
       <Show when={currentContext()}>{current => (
-        <form ref={formRef} onSubmit={event => { event.preventDefault(); void submit(); }}>
+        <form
+          ref={formRef}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && isImeComposing(event)) event.preventDefault();
+          }}
+          onSubmit={event => { event.preventDefault(); void submit(); }}
+        >
           <p><code>{current().targetRef}</code> <code>{current().resolvedCommit}</code></p>
           <p class="ap-muted">{t("app.reAdoption.replacement")}</p>
           <Show when={current().blockedReason} fallback={

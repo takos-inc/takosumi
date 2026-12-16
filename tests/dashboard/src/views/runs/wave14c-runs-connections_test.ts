@@ -32,6 +32,7 @@ const srcRoot = resolve(import.meta.dir, "../../../../../dashboard/src");
 const readSrc = (rel: string) => readFileSync(resolve(srcRoot, rel), "utf8");
 
 const runViewSource = readSrc("views/runs/RunView.tsx");
+const decisionActionsSource = readSrc("views/runs/run-decision-actions.ts");
 const connectionsTabSource = readSrc("views/workspace/tabs/ConnectionsTab.tsx");
 const connectionsViewsCss = readSrc("styles/connections-views.css");
 const usageBlockCss = readSrc("views/workspace/connections/ConnectionUsageBlock.css");
@@ -52,10 +53,11 @@ function between(source: string, start: string, end: string): string {
 
 describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", () => {
   test("RunView drops eager static imports of capsule-list, app-links, app-handoff, install-return-context, control-api-connections, applied-run-state-version, run-cost, and run-plan-resources", () => {
-    expect(runViewSource).toContain(
+    expect(runViewSource).not.toContain('from "../../lib/capsule-list-reset.ts"');
+    expect(decisionActionsSource).toContain(
       'import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";',
     );
-    expect(runViewSource).toContain("clearLoadedCapsuleListCache(workspaceId);");
+    expect(runViewSource).toContain("loaded.clearCapsuleListCache(workspaceId);");
     expect(runViewSource).not.toContain('from "../../lib/capsule-list.ts"');
 
     expect(runViewSource).toContain('import { appPageHref } from "../../lib/app-url.ts";');
@@ -135,7 +137,7 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
     const finishApplySlice = between(
       runViewSource,
       "  const finishApply = async (applyRun: Run, attempt: ApplyAttempt) => {",
-      "  const recheckApply = createAction(",
+      "  const { confirm } = useConfirmDialog();",
     );
     expect(finishApplySlice).toContain("if (hasHandoffSearch() && !appHandoffModule()) {");
     expect(finishApplySlice).toContain("await ensureAppHandoffModule();");
@@ -145,20 +147,20 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
     );
 
     const restartSlice = between(
-      runViewSource,
+      decisionActionsSource,
       "  const restartFailedInitialPlan = createAction(async () => {",
       "  const retryPlan = createAction(async () => {",
     );
-    expect(restartSlice).toContain("hasHandoffSearch() && !appHandoffModule()");
-    expect(restartSlice).toContain("ensureAppHandoffModule()");
+    expect(restartSlice).toContain("deps.hasHandoffSearch() && !deps.appHandoffModule()");
+    expect(restartSlice).toContain("deps.ensureAppHandoffModule()");
 
     const retrySlice = between(
-      runViewSource,
+      decisionActionsSource,
       "  const retryPlan = createAction(async () => {",
-      "  // Reset per-run UI state",
+      "  const reset = () => {",
     );
-    expect(retrySlice).toContain("hasHandoffSearch() && !appHandoffModule()");
-    expect(retrySlice).toContain("ensureAppHandoffModule()");
+    expect(retrySlice).toContain("deps.hasHandoffSearch() && !deps.appHandoffModule()");
+    expect(retrySlice).toContain("deps.ensureAppHandoffModule()");
 
     const costSlice = between(
       runViewSource,
@@ -687,6 +689,7 @@ describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", (
       expect(usageBlockCss).toMatch(removedSelector);
     }
     expect(connectionsViewsCss).toMatch(/\.conn-usage-inline-pill\s*\{/u);
-    expect(connectionsViewsCss).toMatch(/\.conn-usage-state,\s*\.conn-apps\s*\{/u);
+    const rowDetailsCss = readSrc("views/workspace/connections/connection-row-details.css");
+    expect(rowDetailsCss).toMatch(/\.conn-usage-state,\s*\.conn-apps\s*\{/u);
   });
 });

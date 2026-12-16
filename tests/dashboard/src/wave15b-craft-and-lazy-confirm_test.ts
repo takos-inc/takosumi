@@ -331,7 +331,7 @@ describe("Wave 15B — Real-Browser CSS Craft (C8A2-02..C8A2-11) & Token Integri
     const componentsCss = readSrc("styles/components.css");
     const waveCCss = readSrc("styles/wave-c.css");
     const waveACss = readSrc("styles/wave-a.css");
-    const accountUsageCss = readSrc("views/workspace/tabs/account-usage.css");
+    const commercialBillingPanelCss = readSrc("components/billing/CommercialBillingPanel.css");
     const apiKeysCss = readSrc("styles/api-keys.css");
     const appPagePanesCss = readSrc("views/app/app-page-panes.css");
     const legalCss = readSrc("styles/legal.css");
@@ -365,12 +365,12 @@ describe("Wave 15B — Real-Browser CSS Craft (C8A2-02..C8A2-11) & Token Integri
     expect(waveACss).toMatch(/\.av-run-summary-line:lang\(ja\)\s*\{\s*font-feature-settings:\s*"palt",\s*"ss01",\s*"ss02";\s*hanging-punctuation:\s*first;/u);
 
     // C8A2-07: billing top-up grid, em-based form grid stacking + align-items: end, mobile table scroll + nowrap action, aligned card header icon.
-    expect(accountUsageCss).toContain("minmax(min(100%, 14rem), 1fr)");
+    expect(commercialBillingPanelCss).toContain("minmax(min(100%, 14rem), 1fr)");
     expect(installViewCss).toMatch(/\.iv-meta-strip-item\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
-    expect(accountUsageCss).toMatch(/\.wb-billing-form-grid\s*\{[^}]*repeat\(auto-fit,\s*minmax\(min\(100%,\s*15rem\),\s*1fr\)\);[^}]*align-items:\s*end;/u);
-    expect(accountUsageCss).toContain("@media (max-width: 48em)");
-    expect(accountUsageCss).toMatch(/\.wb-billing-table \.tg-table :is\(\.tg-btn, a\),\s*\.wb-billing-table \.tg-table td:last-child\s*\{\s*white-space:\s*nowrap;/u);
-    expect(accountUsageCss).toMatch(/\.wb-billing-add \.tg-card-header\s*\{[^}]*flex-direction:\s*row-reverse;[^}]*align-items:\s*center;/u);
+    expect(commercialBillingPanelCss).toMatch(/\.wb-billing-form-grid\s*\{[^}]*repeat\(auto-fit,\s*minmax\(min\(100%,\s*15rem\),\s*1fr\)\);[^}]*align-items:\s*end;/u);
+    expect(commercialBillingPanelCss).toContain("@media (max-width: 48em)");
+    expect(commercialBillingPanelCss).toMatch(/\.wb-billing-table \.tg-table :is\(\.tg-btn, a\),\s*\.wb-billing-table \.tg-table td:last-child\s*\{\s*white-space:\s*nowrap;/u);
+    expect(commercialBillingPanelCss).toMatch(/\.wb-billing-add \.tg-card-header\s*\{[^}]*flex-direction:\s*row-reverse;[^}]*align-items:\s*center;/u);
 
     // C8A2-09 & C8A2-11: API key wrap + mobile ghost border affordance, settings ghost Reset rail alignment, legal header divider.
     expect(apiKeysCss).toMatch(/\.wc-api-key-created code\s*\{[^}]*white-space:\s*pre-wrap;[^}]*word-break:\s*break-all;/u);

@@ -5,6 +5,52 @@
  * and recovery panel framing lives in auth-panel.css.
  */
 
+/* ===== Skip-to-content (WCAG 2.4.1) — hidden until focused ===== */
+.skip-link {
+  position: absolute;
+  left: var(--tg-s-2);
+  top: var(--tg-s-2);
+  z-index: var(--tg-z-skip);
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tg-control-height);
+  padding: var(--tg-s-2) var(--tg-s-4);
+  background: var(--tg-accent-emphasis);
+  color: var(--tg-accent-fg);
+  border-radius: var(--tg-r-md);
+  font-size: var(--tg-fs-sm);
+  font-weight: 600;
+  transform: translateY(calc(-120% - var(--tg-s-2)));
+  transition: transform var(--tg-dur) var(--tg-ease);
+}
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: translateY(0);
+  text-decoration: none;
+  color: var(--tg-accent-fg);
+}
+
+/* First-load auth probe: a quiet centered spinner (no full sign-in chrome). */
+.auth-loading {
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  background: var(--tg-canvas);
+}
+.auth-loading > .tg-spinner {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--tg-r-full);
+  border: 3px solid var(--tg-line);
+  border-top-color: var(--tg-accent);
+  animation: tg-spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .auth-loading > .tg-spinner {
+    animation: none;
+  }
+}
+
 /* ===== App shell grid ===== */
 .app-shell {
   container: dashboard-shell / inline-size;
@@ -247,76 +293,10 @@
   background: var(--tg-bg-subtle);
   color: var(--tg-fg);
 }
-/* ===== User menu popover ===== */
+/* ===== User menu trigger & count badge (popover rules live in UserMenuPopover.css) ===== */
 .user-menu {
   position: relative;
   flex: none;
-}
-.user-menu-pop {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  min-width: min(240px, calc(100vw - 24px));
-  width: min(21rem, calc(100vw - 24px));
-  max-height: calc(100dvh - var(--tg-topbar-h) - 16px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  background: var(--tg-bg-elev);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  box-shadow: var(--tg-shadow-lg);
-  padding: var(--tg-s-2);
-  z-index: var(--tg-z-popover);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.user-menu-id {
-  padding: var(--tg-s-3);
-  border-bottom: 1px solid var(--tg-line);
-  margin-bottom: var(--tg-s-2);
-}
-.user-menu-divider {
-  height: 1px;
-  background: var(--tg-line);
-  margin: var(--tg-s-1) 0;
-}
-.user-menu-name {
-  font-weight: 600;
-  font-size: var(--tg-fs-sm);
-  color: var(--tg-fg);
-  overflow-wrap: anywhere;
-}
-.user-menu-sub {
-  font-size: var(--tg-fs-xs);
-  color: var(--tg-fg-subtle);
-  font-family: var(--tg-font-mono);
-  margin-top: 2px;
-  word-break: break-all;
-}
-.user-menu-item {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-  padding: var(--tg-s-3);
-  border-radius: var(--tg-r-sm);
-  color: var(--tg-fg);
-  font-size: var(--tg-fs-sm);
-  text-align: left;
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  width: 100%;
-  font-family: var(--tg-font-body);
-}
-.user-menu-item:hover {
-  background: var(--tg-bg-subtle);
-  color: var(--tg-fg);
-  text-decoration: none;
-}
-.user-menu-item[aria-current="page"] {
-  background: var(--tg-bg-subtle);
-  color: var(--tg-accent-text);
 }
 .user-menu-count {
   display: inline-flex;
@@ -327,6 +307,7 @@
   min-width: 1.45em;
   height: 1.45em;
   padding: 0 0.4em;
+  border: 1px solid transparent;
   border-radius: var(--tg-r-full);
   background: var(--tg-danger-emphasis);
   color: var(--tg-danger-fg);
@@ -336,54 +317,31 @@
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
-.user-menu-lang {
+.user-menu-fallback {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: min(240px, calc(100vw - 24px));
+  width: min(21rem, calc(100vw - 24px));
+  padding: var(--tg-s-3);
+  background: var(--tg-bg-elev);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  box-shadow: var(--tg-shadow-lg);
+  z-index: var(--tg-z-popover);
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: var(--tg-s-2);
-  padding: var(--tg-s-2) var(--tg-s-3);
-  border-top: 1px solid var(--tg-line);
-  margin-top: var(--tg-s-2);
 }
-.user-menu-notice {
+.user-menu-fallback-message {
   margin: 0;
-  padding: var(--tg-s-1) var(--tg-s-3);
   font-size: var(--tg-fs-sm);
   color: var(--tg-fg-muted);
 }
-.user-menu-lang-label {
-  font-size: var(--tg-fs-xs);
-  color: var(--tg-fg-subtle);
-  margin-right: auto;
-  flex: none;
-  white-space: nowrap;
-}
-.user-menu-lang-btn {
-  border: 1px solid var(--tg-line);
-  background: transparent;
-  color: var(--tg-fg-muted);
-  border-radius: var(--tg-r-sm);
-  font-size: var(--tg-fs-xs);
-  padding: 2px 8px;
-  cursor: pointer;
-  font-family: var(--tg-font-body);
-  /* Short CJK labels (ライト / ダーク) must not wrap into vertical strips. */
-  flex: none;
-  white-space: nowrap;
-  transition:
-    background var(--tg-dur) var(--tg-ease),
-    border-color var(--tg-dur) var(--tg-ease),
-    color var(--tg-dur) var(--tg-ease);
-}
-.user-menu-lang-btn:not(.active):hover {
-  color: var(--tg-fg);
-  border-color: var(--tg-line-strong);
-  background: var(--tg-bg-subtle);
-}
-.user-menu-lang-btn.active {
-  color: var(--tg-fg);
-  border-color: var(--tg-accent);
-  background: color-mix(in srgb, var(--tg-accent) 18%, transparent);
+.user-menu-fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
 }
 
 .app-shell-footer {
@@ -429,10 +387,6 @@
     min-width: 44px;
     min-height: 44px;
   }
-  .user-menu-lang-btn {
-    min-height: var(--tg-control-height);
-    padding: 4px 12px;
-  }
   .workspace-switcher-retry {
     min-height: var(--tg-control-height);
   }
@@ -460,9 +414,6 @@
    Keep navigation together and leave room for the legacy workspace picker. */
 @container dashboard-shell (width <= max(880px, 55rem)) {
   .sidebar-nav { display: none; }
-  .user-menu-pop {
-    max-height: calc(100dvh - var(--tg-topbar-h) - var(--tg-mobile-tab-h) - 20px - env(safe-area-inset-bottom, 0px));
-  }
   .topbar-inner { padding-inline: var(--tg-content-pad); gap: var(--tg-s-1); }
   .sidebar { min-width: var(--tg-control-height); gap: var(--tg-s-1); }
   .sidebar:has(.sidebar-link-back) { min-width: calc(2 * var(--tg-control-height) + var(--tg-s-1)); }
@@ -524,6 +475,10 @@
     text-decoration: none;
     transition: color var(--tg-dur) var(--tg-ease);
   }
+  .mobile-tab:focus-visible {
+    outline-offset: -3px;
+    border-radius: var(--tg-r-sm);
+  }
   .mobile-tab-label {
     max-width: 100%;
     overflow: hidden;
@@ -570,6 +525,14 @@
 }
 @container dashboard-shell (width < 14rem) {
   .mobile-tab svg { display: none; }
+}
+@media (forced-colors: active) {
+  .sidebar-link[aria-current="page"] {
+    border-bottom: 3px solid Highlight;
+  }
+  .mobile-tab[aria-current="page"] {
+    border-top: 3px solid Highlight;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .app-shell *,

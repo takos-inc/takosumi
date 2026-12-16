@@ -1,9 +1,65 @@
-/* Folded Store display options panel (`StoreDisplayOptionsPanel.tsx`),
-   loaded lazily only when the user opens display options or has active
-   store/sort filters. */
+/* Folded Store display options panel (`StoreDisplayOptionsPanel.tsx`) and active
+   display-filter chips, loaded lazily only when the user opens display options
+   or has active store/sort filters. */
 
+.tcs-active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2, 8px);
+  margin-bottom: var(--tg-s-4, 16px);
+}
+.tcs-active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-2, 8px);
+  min-height: 36px;
+  max-width: 100%;
+  padding: var(--tg-s-1, 4px) var(--tg-s-3, 12px);
+  border: 1px solid var(--c-border);
+  border-radius: var(--tg-r-full, 999px);
+  background: var(--c-panel2);
+  color: var(--c-fg);
+  font: inherit;
+  font-size: var(--tg-fs-xs, 0.78rem);
+  font-weight: 600;
+  cursor: pointer;
+}
+.tcs-active-chip:hover {
+  border-color: var(--tg-line-strong, var(--c-border));
+}
+.tcs-active-chip:focus-visible {
+  outline: 2px solid var(--tg-accent, var(--c-accent));
+  outline-offset: 2px;
+}
+.tcs-active-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tcs-active-chip svg {
+  flex: none;
+}
+.tcs-options-panel {
+  margin-bottom: var(--tg-s-5, 24px);
+  padding: 14px 16px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  border-radius: var(--tg-r-lg, 14px);
+}
+.tcs-options-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
 .tcs-options-row select { min-height: 44px; }
 .tcs-options-row:empty { display: none; }
+@media (hover: hover) {
+  .tcs-sort:hover {
+    border-color: var(--tg-fg-muted, var(--tg-line-strong, var(--c-border)));
+  }
+}
 .tcs-sort {
   appearance: none;
   -webkit-appearance: none;
@@ -172,6 +228,7 @@
 }
 
 @media (pointer: coarse), (max-width: 640px) {
+  .tcs-active-chip,
   .tcs-select-label .tcs-sort,
   .tcs-add input {
     min-height: 44px;

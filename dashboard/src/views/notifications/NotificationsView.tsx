@@ -10,7 +10,7 @@
  */
 import "../../styles/wave-b.css";
 import "../../styles/wave-c.css";
-import { createMemo, createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch } from "solid-js";
 import { A } from "@solidjs/router";
 import { AlertTriangle, Bell } from "lucide-solid";
 import Page from "../account/components/auth/Page.tsx";
@@ -180,10 +180,39 @@ export default function NotificationsView() {
           liveAttentionCount() === undefined && failureCount() > 0;
         const openFailures = createMemo(() => attentionEvents(feed()));
         const [acknowledgedNotice, setAcknowledgedNotice] = createSignal(false);
+        let refreshButtonRef: HTMLButtonElement | undefined;
         let focusFrame: number | undefined;
+        let errorFocusFrame: number | undefined;
         onCleanup(() => {
           if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
+          if (errorFocusFrame !== undefined) cancelAnimationFrame(errorFocusFrame);
         });
+        // If focus was on an error Retry button that unmounts when the feed
+        // recovers, move focus cleanly to Refresh (or #main) instead of body.
+        createEffect(
+          on(
+            () => Boolean(error() || refreshError()),
+            (hasError, hadError) => {
+              if (!hadError || hasError || typeof document === "undefined") return;
+              if (errorFocusFrame !== undefined) cancelAnimationFrame(errorFocusFrame);
+              errorFocusFrame = requestAnimationFrame(() => {
+                errorFocusFrame = undefined;
+                const active = document.activeElement;
+                const focusDropped =
+                  active === null ||
+                  active === document.body ||
+                  active === document.documentElement;
+                if (!focusDropped) return;
+                if (refreshButtonRef?.isConnected) {
+                  refreshButtonRef.focus({ preventScroll: true });
+                } else {
+                  document.getElementById("main")?.focus({ preventScroll: true });
+                }
+              });
+            },
+            { defer: true },
+          ),
+        );
         const markAllRead = (event?: MouseEvent) => {
           const button = event?.currentTarget as HTMLButtonElement | null | undefined;
           acknowledgeNotifications(feed());
@@ -222,6 +251,9 @@ export default function NotificationsView() {
                     </Button>
                   </Show>
                   <Button
+                    ref={(el) => {
+                      refreshButtonRef = el;
+                    }}
                     variant="ghost"
                     size="sm"
                     type="button"
@@ -234,21 +266,12 @@ export default function NotificationsView() {
               }
             />
             <p class="sr-only" role="status" aria-live="polite">
-              <Show
-                when={
-                  acknowledgedNotice() &&
-                  failureCount() === 0 &&
-                  !showLiveAttentionBanner()
-                }
-              >
+              <Show when={acknowledgedNotice() && failureCount() === 0}>
                 {t("notif.attention", { n: 0 })}
               </Show>
             </p>
 
             <Switch>
-              <Match when={loading()}>
-                <Skeleton variant="card" count={3} />
-              </Match>
               <Match when={error()}>
                 <Toast tone="error">
                   {fetchFailedMessage(error(), t)}
@@ -262,6 +285,9 @@ export default function NotificationsView() {
                     {t("common.retry")}
                   </Button>
                 </Toast>
+              </Match>
+              <Match when={loading()}>
+                <Skeleton variant="card" count={3} />
               </Match>
               <Match when={feed()}>
                 {(list) => (

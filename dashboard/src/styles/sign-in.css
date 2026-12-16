@@ -3,6 +3,16 @@
  * .sign-in-sub, .sign-in-error) remains in auth-panel.css because ErrorBoundary,
  * AuthGuard, StartupStatus, and NotFoundView share it. */
 
+.auth-flow {
+  width: min(100%, 416px);
+  width: min(100%, 26rem);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: var(--tg-s-4);
+  transform: translateY(clamp(10px, 4svh, 36px));
+}
 .auth-theme-switcher {
   position: static;
   display: inline-flex;
@@ -33,6 +43,13 @@
 .auth-theme-btn.active {
   color: var(--tg-accent-text);
   background: var(--tg-accent-soft);
+}
+@media (forced-colors: active) {
+  .auth-theme-btn.active {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
 }
 .auth-brand {
   display: inline-flex;
@@ -106,6 +123,30 @@
   display: flex;
   flex-direction: column;
   gap: var(--tg-s-3);
+}
+.sign-in-btn {
+  display: grid;
+  grid-template-columns: 34px 1fr 16px;
+  align-items: center;
+  gap: var(--tg-s-3);
+  min-height: 68px;
+  padding: var(--tg-s-3) var(--tg-s-4);
+  background: var(--tg-bg);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  color: var(--tg-fg);
+  text-align: left;
+  transition:
+    border-color 120ms ease,
+    background 120ms ease;
+}
+.sign-in-btn:hover:not(:disabled) {
+  border-color: var(--tg-line-strong);
+  background: var(--tg-bg-subtle);
+}
+.sign-in-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.72;
 }
 .sign-in-checking {
   display: flex;
@@ -221,8 +262,16 @@
   padding-inline: var(--tg-s-2);
 }
 @media (max-width: 520px) {
+  .auth-flow {
+    width: 100%;
+    gap: var(--tg-s-3);
+    transform: translateY(10px);
+  }
   .auth-brand {
     margin-bottom: 0;
+  }
+  .sign-in-btn {
+    grid-template-columns: 34px minmax(0, 1fr) 16px;
   }
 }
 @media (max-width: 360px) {

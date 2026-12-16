@@ -1,8 +1,9 @@
+import "./RunDiagnosticsSection.css";
 import { createEffect, createSignal, For, type JSX, Match, Show, Switch } from "solid-js";
 import { redactString } from "takosumi-contract/redaction";
 import type { Run, RunDiagnostic } from "../../lib/control-api-core.ts";
 import { diagnosticSeverityLabel } from "../../lib/labels.ts";
-import { fetchFailedMessage } from "../../lib/error-copy.ts";
+import { fetchFailedMessage } from "../../lib/error-copy-core.ts";
 import { t } from "../../i18n/index.ts";
 import { Badge, Button, Skeleton } from "../../components/ui/index.ts";
 

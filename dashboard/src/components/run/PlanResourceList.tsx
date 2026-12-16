@@ -6,7 +6,7 @@
  * and the whole list renders nothing when no row changes anything. Long plans
  * show the first PLAN_RESOURCE_REVIEW_LIMIT rows until expanded.
  */
-import "../../styles/wave-a.css";
+import "./PlanResourceList.css";
 import "../../styles/wave-b.css";
 import { createSignal, For, Show } from "solid-js";
 import { t } from "../../i18n/index.ts";

@@ -3,6 +3,7 @@
  * Loaded lazily from `IncomingOwnershipTransfers.tsx` only when the account
  * actually has pending incoming transfers so cold Home (`/`) stays lean.
  */
+import "./IncomingOwnershipTransfersList.css";
 import { createSignal, For, Show } from "solid-js";
 import { Button, Toast } from "../../components/ui/index.ts";
 import { appPageHref } from "../../lib/app-url.ts";

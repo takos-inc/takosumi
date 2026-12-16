@@ -386,14 +386,15 @@ function PlanPreview(props: {
                 type="button"
                 variant="primary"
                 size="lg"
-                busy={props.attempt.confirming() || props.attempt.mutating() === "continue"}
+                busy={props.attempt.submitPending() || props.attempt.confirming() || props.attempt.mutating() === "continue"}
                 aria-describedby={props.attempt.response()?.canInstallInBackground && view().readyToConfirm
                   ? "iv-background-note" : block() && !view().progress ? APPLY_REASON_ID : undefined}
                 disabled={
                   props.composing ||
                   !view().readyToConfirm ||
                   (props.attempt.mutating() !== undefined &&
-                    props.attempt.mutating() !== "continue")
+                    props.attempt.mutating() !== "continue" &&
+                    props.attempt.mutating() !== "answer")
                 }
                 onClick={() => void props.attempt.submitInstall()}
               >
@@ -686,10 +687,73 @@ export function InstallScreen(props: {
   // Rows that started unresolved on screen stay in place after the person
   // resolves them so keyboard focus and ✓ Connected confirmation never jump.
   const [resolvedInPlace, setResolvedInPlace] = createSignal<ReadonlySet<string>>(new Set());
+  // Optimistically remember newly created verified connections adopted past
+  // provide_inputs (e.g. during review) so replanning does not flash a false
+  // "Missing" badge before the replacement attempt offers the live candidate.
+  const createdConnectionNames = new Map<string, string>();
+  const [adoptedCandidates, setAdoptedCandidates] = createSignal<
+    Readonly<Record<string, {
+      readonly id: string;
+      readonly displayName: string;
+      readonly status: "verified";
+      readonly sourcePlanId: string | undefined;
+    }>>
+  >({});
   const currentPlanId = createMemo(() => plan()?.id);
   createEffect(on(currentPlanId, () => {
     setResolvedInPlace(new Set<string>());
   }, { defer: true }));
+  createEffect(() => {
+    const current = attempt().response();
+    const currentId = current?.installPlan.id;
+    if (!currentId) {
+      createdConnectionNames.clear();
+      setAdoptedCandidates({});
+      return;
+    }
+    if (current.userAction.kind === "provide_inputs") {
+      setAdoptedCandidates((held) => {
+        const remaining = Object.entries(held).filter(([, entry]) => entry.sourcePlanId === currentId);
+        return remaining.length === Object.keys(held).length ? held : Object.fromEntries(remaining);
+      });
+    }
+  });
+  const resolvedSelectedCandidate = (requirement: GitInstallPlanConnectionRequirement) => {
+    const live = selectedCandidate(requirement);
+    if (live) return live;
+    const adopted = adoptedCandidates()[connectionKey(requirement)];
+    return adopted && requirement.selectedConnectionId === adopted.id ? adopted : undefined;
+  };
+  const rememberAdoptedCandidate = (
+    requirement: GitInstallPlanConnectionRequirement,
+    connectionId: string,
+    displayName?: string,
+  ) => {
+    const key = connectionKey(requirement);
+    const label = displayName ?? createdConnectionNames.get(connectionId) ?? connectionId;
+    setAdoptedCandidates((held) => ({
+      ...held,
+      [key]: { id: connectionId, displayName: label, status: "verified", sourcePlanId: plan()?.id },
+    }));
+  };
+  const forgetAdoptedCandidate = (requirement: GitInstallPlanConnectionRequirement, connectionId: string) => {
+    const key = connectionKey(requirement);
+    setAdoptedCandidates((held) => {
+      if (held[key]?.id !== connectionId) return held;
+      const next = { ...held };
+      delete next[key];
+      return next;
+    });
+  };
+  const connectionGuard = (requirement: GitInstallPlanConnectionRequirement) => {
+    const currentAttempt = attempt();
+    const attemptId = plan()?.id;
+    const sessionIsCurrent = currentSessionCheck();
+    const key = connectionKey(requirement);
+    return () => !disposed && sessionIsCurrent() && !locked() &&
+      attemptId !== undefined && attempt() === currentAttempt && plan()?.id === attemptId &&
+      rows().some((row) => connectionKey(row) === key);
+  };
   const keepProminent = (key: string) => {
     if (!prominentConnectionKeys().includes(key)) return;
     setResolvedInPlace((current) => current.has(key) ? current : new Set(current).add(key));
@@ -783,7 +847,13 @@ export function InstallScreen(props: {
   };
 
   /** A connection saved from the screen is chosen for its row once offered there. */
-  const adopt = async (requirement: GitInstallPlanConnectionRequirement, connectionId: string, isCurrent = () => true) => {
+  const adopt = async (
+    requirement: GitInstallPlanConnectionRequirement,
+    connectionId: string,
+    isCurrent = () => true,
+    displayName?: string,
+  ) => {
+    if (isCurrent()) rememberAdoptedCandidate(requirement, connectionId, displayName);
     const result = await attempt().adoptConnection(requirement, connectionId, isCurrent);
     if (result === "selected" && isCurrent()) {
       setRowError(requirement);
@@ -791,6 +861,8 @@ export function InstallScreen(props: {
         setConnecting(undefined);
         focusToggleIfLost(requirement);
       }
+    } else if (!disposed) {
+      forgetAdoptedCandidate(requirement, connectionId);
     }
     return result;
   };
@@ -798,13 +870,7 @@ export function InstallScreen(props: {
   // Typed credentials are tested once after saving, as on the connections
   // page; OAuth connections arrive verified and skip the test.
   const verify = async (requirement: GitInstallPlanConnectionRequirement, connectionId: string) => {
-    const currentAttempt = attempt();
-    const attemptId = plan()?.id;
-    const sessionIsCurrent = currentSessionCheck();
-    const key = connectionKey(requirement);
-    const isCurrent = () => !disposed && sessionIsCurrent() && !locked() &&
-      attemptId !== undefined && attempt() === currentAttempt && plan()?.id === attemptId &&
-      rows().some((row) => connectionKey(row) === key);
+    const isCurrent = connectionGuard(requirement);
     if (!isCurrent()) return;
     try {
       const result = await testConnection(connectionId, { isCurrent });
@@ -904,7 +970,7 @@ export function InstallScreen(props: {
 
   const ConnectionRow = (rowProps: { readonly requirement: GitInstallPlanConnectionRequirement }) => {
     const requirement = () => rowProps.requirement;
-    const selected = () => selectedCandidate(requirement());
+    const selected = () => resolvedSelectedCandidate(requirement());
     const open = () => connecting() === connectionKey(requirement());
     const choosable = () =>
       !resubmitting() &&
@@ -949,7 +1015,7 @@ export function InstallScreen(props: {
                 // A refused choice must not stay shown: return to the
                 // current selection.
                 if (!(await attempt().chooseConnection(requirement(), element.value))) {
-                  element.value = selectedCandidate(requirement())?.id ?? "";
+                  element.value = resolvedSelectedCandidate(requirement())?.id ?? "";
                 }
               }}
             >
@@ -961,6 +1027,13 @@ export function InstallScreen(props: {
                   </option>
                 )}
               </For>
+              <Show when={selected() && !requirement().candidates.some((candidate) => candidate.id === selected()!.id) ? selected() : undefined}>
+                {(optimistic) => (
+                  <option value={optimistic().id} selected>
+                    {optimistic().displayName}
+                  </option>
+                )}
+              </Show>
             </Select>
           </FormField>
         </Show>
@@ -1008,11 +1081,15 @@ export function InstallScreen(props: {
                   restrictToInitialProvider
                   existingConnections={requirement().candidates}
                   onCreated={async (connection) => {
+                    if (connection.displayName) createdConnectionNames.set(connection.id, connection.displayName);
                     // A saved OAuth connection is already verified; a typed one
                     // is tested first (verifyConnection) and adopted there.
                     if (connection.status === "verified") {
                       const req = requirement();
-                      const adopted = await adopt(req, connection.id);
+                      const isCurrent = connectionGuard(req);
+                      if (!isCurrent()) return;
+                      const adopted = await adopt(req, connection.id, isCurrent, connection.displayName);
+                      if (!isCurrent()) return;
                       if (adopted === "not_offered") {
                         setRowError(req, t("installStore.connectionNotAllowed"));
                       } else if (adopted === "unavailable") {
@@ -1131,8 +1208,8 @@ export function InstallScreen(props: {
         <Switch
           fallback={
             <Input
-              type={variable().sensitive ? "password" : variable().type === "number" ? "number" : "text"}
-              inputmode={variable().sensitive && variable().type === "number" ? "decimal" : undefined}
+              type={variable().sensitive ? "password" : "text"}
+              inputmode={variable().type === "number" ? "decimal" : undefined}
               autocomplete={variable().sensitive ? "new-password" : "off"}
               value={draftText(variable())}
               placeholder={variable().sensitive ? undefined : variable().placeholder}
@@ -1304,7 +1381,7 @@ export function InstallScreen(props: {
     return rowKeys().filter((key) => {
       const req = requirementFor(key);
       if (!req) return false;
-      return !selectedCandidate(req) || pinned.has(key);
+      return !resolvedSelectedCandidate(req) || pinned.has(key);
     });
   }, [], { equals: sameKeys });
   const tuckedConnectionKeys = createMemo(

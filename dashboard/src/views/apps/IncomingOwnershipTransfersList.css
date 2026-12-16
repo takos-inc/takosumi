@@ -1,0 +1,58 @@
+/* Lazy incoming ownership transfers list (`IncomingOwnershipTransfersList.tsx`),
+   loaded only when the account actually has pending incoming transfers so cold
+   Home (`/`) skips transfer-card CSS. */
+
+.av-incoming-transfers {
+  margin-block-start: var(--tg-s-5);
+  scroll-margin-top: calc(var(--tg-topbar-h) + var(--tg-s-4));
+  display: grid;
+  gap: var(--tg-s-2);
+}
+.av-incoming-transfers > h2 {
+  font-size: var(--tg-fs-base);
+  margin: 0;
+}
+.av-transfer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tg-s-3);
+  min-width: 0;
+}
+.av-transfer-main {
+  flex: 1 1 14rem;
+  min-width: 0;
+  display: grid;
+  gap: var(--tg-s-1);
+}
+.av-transfer-title {
+  margin: 0;
+  font-weight: 650;
+  color: var(--tg-fg);
+  overflow-wrap: anywhere;
+}
+.av-transfer-copy {
+  margin: 0;
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
+  overflow-wrap: anywhere;
+}
+.av-transfer-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2);
+}
+
+@media (max-width: 640px) {
+  .av-transfer-row { flex-direction: column; align-items: stretch; }
+  .av-transfer-main { flex: 0 1 auto; }
+  .av-transfer-actions, .av-transfer-actions .tg-btn { width: 100%; }
+}
+@container dashboard-shell (width < 18rem) {
+  .av-transfer-row { flex-direction: column; align-items: stretch; }
+  .av-transfer-main { flex: 0 1 auto; }
+  .av-transfer-actions, .av-transfer-actions .tg-btn { width: 100%; }
+}

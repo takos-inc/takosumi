@@ -20,6 +20,7 @@ const accountViewSource = read("account/AccountView.tsx");
 const sidebarSource = read("account/components/shell/Sidebar.tsx");
 const topBarSource = read("account/components/shell/TopBar.tsx");
 const userMenuSource = read("account/components/auth/UserMenu.tsx");
+const userMenuPopoverSource = read("account/components/auth/UserMenuPopover.tsx");
 
 describe("workspace and account surfaces", () => {
   test("screens that no behavior needs are removed, not folded away", () => {
@@ -115,8 +116,10 @@ describe("workspace and account surfaces", () => {
   });
 
   test("keeps raw account subjects out of the always-visible user menu", () => {
-    expect(userMenuSource).toContain("session()?.email");
+    expect(userMenuPopoverSource).toContain("session()?.email");
     expect(userMenuSource).not.toContain("{sub()}</div>");
     expect(userMenuSource).not.toContain("session()?.subject}");
+    expect(userMenuPopoverSource).not.toContain("{sub()}</div>");
+    expect(userMenuPopoverSource).not.toContain("session()?.subject}");
   });
 });

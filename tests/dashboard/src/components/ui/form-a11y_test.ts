@@ -15,7 +15,7 @@ const connectionsViewsCss = read("styles/connections-views.css");
 const passwordAuthCss = read("styles/password-auth.css");
 const appPageCss = read("views/app/app-page.css");
 const appPagePanesCss = read("views/app/app-page-panes.css");
-const installBrowseCss = read("views/new/install-browse.css");
+const installAppChromeCss = read("views/new/install-app-chrome.css");
 const installViewCss = read("views/new/install-view.css");
 const accountViewSource = read("views/account/AccountView.tsx");
 const appListSource = read("views/apps/AppListView.tsx");
@@ -56,7 +56,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
   test("mobile touch targets stay at least 44px on wordmark, history detail, and git example links", () => {
     expect(componentsAppCss).toContain("a.wordmark {\n  min-height: var(--tg-control-height);\n}");
     expect(appPagePanesCss).toMatch(/\.ap-history-link\s*\{[^}]*min-height:\s*44px;/u);
-    expect(installBrowseCss).toMatch(/\.iv-git-example a\s*\{[^}]*min-height:\s*44px;/u);
+    expect(installAppChromeCss).toMatch(/\.iv-git-example a\s*\{[^}]*min-height:\s*44px;/u);
     expect(installViewCss).toMatch(/\.iv-app-detail\s+p\.iv-app-badge\s*\{[^}]*max-width:\s*100%;/u);
   });
 
@@ -89,6 +89,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     const userMenuSource = read("views/account/components/auth/UserMenu.tsx");
     const appUiSource = read("views/app/app-ui.tsx");
     const signInSource = read("views/auth/SignInView.tsx");
+    const standaloneSignInSource = read("views/auth/StandaloneSignInMethods.tsx");
     const callbackSource = read("views/auth/SignInCallbackView.tsx");
     const billingTabSource = read("views/workspace/tabs/BillingTab.tsx");
     const emptyStateSource = read("components/ui/EmptyState.tsx");
@@ -98,7 +99,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
 
     // The shell link reset must not repaint the skip link's white label.
     expect(shellCss).not.toMatch(/\.app-shell a:not\(\.tg-btn\)\s*[{:]/u);
-    expect(baseCss).toMatch(/\.skip-link\s*\{[^}]*color:\s*var\(--tg-accent-fg\);/u);
+    expect(shellCss).toMatch(/\.skip-link\s*\{[^}]*color:\s*var\(--tg-accent-fg\);/u);
 
     // Enter/Escape that belongs to an IME conversion is left alone.
     // Settings, version, and app name share the same composition guard.
@@ -117,7 +118,10 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(signInCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.auth-theme-btn\s*\{\s*width:\s*44px;\s*height:\s*44px;/u);
     expect(signInCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.sign-in-retry\s*\{\s*min-height:\s*var\(--tg-control-height\);/u);
     expect(authPanelCss).toMatch(/\.sign-in-title\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
-    expect(signInSource.match(/class="sign-in-arrow"[\s\S]*?aria-hidden="true"/gu)?.length).toBe(3);
+    expect(
+      (signInSource.match(/class="sign-in-arrow"[\s\S]*?aria-hidden="true"/gu)?.length ?? 0) +
+        (standaloneSignInSource.match(/class="sign-in-arrow"[\s\S]*?aria-hidden="true"/gu)?.length ?? 0),
+    ).toBe(3);
 
     // The OAuth callback failure is a landmark with its own tab title, and
     // no dashboard view renders the legacy `.btn btn-secondary` class.
@@ -141,7 +145,8 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(legalViewSource).toContain('aria-current={page() === key ? "page" : undefined}');
     expect(legalCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.legal-brand,/u);
     expect(storeBrowserCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.tcs-btn,[\s\S]*?min-height:\s*44px;/u);
-    expect(accountViewsCss).toMatch(/\.tg-settings-tip > summary\s*\{[^}]*min-width:\s*var\(--tg-control-height\);/u);
+    const accountSubpagesCss = read("styles/account-subpages.css");
+    expect(accountSubpagesCss).toMatch(/\.tg-settings-tip > summary\s*\{[^}]*min-width:\s*var\(--tg-control-height\);/u);
     expect(componentsAppCss).toMatch(/@media \(pointer: coarse\), \(any-pointer: coarse\), \(max-width: 768px\)\s*\{[^@]*\.tg-checkbox\s*\{\s*min-height:\s*var\(--tg-control-height\);/u);
     expect(componentsAppCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.tg-toast-dismiss\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
   });
@@ -195,12 +200,15 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(notificationsViewSource).toContain('document.getElementById("main")?.focus()');
 
     // Disclosure summaries and skip link reach 44px on touch; undefined tokens are fixed.
-    expect(baseCss).toMatch(/\.skip-link\s*\{[^}]*min-height:\s*var\(--tg-control-height\);/u);
+    const shellCss = read("styles/shell.css");
+    expect(shellCss).toMatch(/\.skip-link\s*\{[^}]*min-height:\s*var\(--tg-control-height\);/u);
     expect(waveBCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.wb-disclosure > summary,\s*\.wb-inline-details > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
+    const commercialBillingCss = read("components/billing/CommercialBillingPanel.css");
     expect(connectionsViewsCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.wc-conn-test-detail > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
     expect(waveBCss).not.toContain("var(--tg-bg-elevated)");
     expect(accountUsageCss).not.toContain("var(--tg-bg-elevated)");
-    expect(accountUsageCss).toContain(".wb-billing-amount.tg-btn-primary span");
+    expect(commercialBillingCss).not.toContain("var(--tg-bg-elevated)");
+    expect(commercialBillingCss).toContain(".wb-billing-amount.tg-btn-primary span");
     expect(appViewsCss).not.toContain("var(--tg-fs-md)");
   });
 
@@ -215,9 +223,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(authPanelCss).toMatch(
       /\.sign-in-sub\s*\{[^}]*overflow-wrap:\s*anywhere;\s*word-break:\s*auto-phrase;/u,
     );
-    expect(authPanelCss).toMatch(
-      /\.sign-in-preview-note\s*\{[^}]*overflow-wrap:\s*anywhere;\s*word-break:\s*auto-phrase;/u,
-    );
+    expect(authPanelCss).not.toContain(".sign-in-preview-note");
     const confirmDialogCss = read("components/ConfirmDialogRenderer.css");
     expect(confirmDialogCss).toMatch(/\.tg-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap;/u);
   });
@@ -300,12 +306,13 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(appPageCss).toContain(".ap-section-loading { display: grid; gap: var(--tg-s-3); }");
     expect(appPageCss).toContain(".ap-section-loading[hidden] { display: none; }");
 
-    // 200% zoom / reflow ergonomics across shell, base, tokens, sign-in, and HomeAppGrid.
-    expect(shellCss).toContain("width: min(21rem, calc(100vw - 24px));");
-    expect(shellCss).toContain("max-height: calc(100dvh - var(--tg-topbar-h) - var(--tg-mobile-tab-h) - 20px");
-    expect(authPanelCss).toContain("width: min(100%, 26rem);");
-    expect(baseCss).toContain("transform: translateY(calc(-120% - var(--tg-s-2)));");
-    expect(baseCss).toContain("transform: translateY(0);");
+    // 200% zoom / reflow ergonomics across shell, user-menu popover, tokens, sign-in, and HomeAppGrid.
+    const userMenuPopoverCss = read("views/account/components/auth/UserMenuPopover.css");
+    expect(userMenuPopoverCss).toContain("width: min(21rem, calc(100vw - 24px));");
+    expect(userMenuPopoverCss).toContain("max-height: calc(100dvh - var(--tg-topbar-h) - var(--tg-mobile-tab-h) - 20px");
+    expect(signInCss).toContain("width: min(100%, 26rem);");
+    expect(shellCss).toContain("transform: translateY(calc(-120% - var(--tg-s-2)));");
+    expect(shellCss).toContain("transform: translateY(0);");
     expect(tokensCss).toContain("--tg-mobile-tab-h: max(60px, 3.75rem);");
     expect(signInCss).toMatch(/\.auth-theme-btn\s*\{[^}]*width:\s*40px;\s*height:\s*40px;/u);
     expect(appViewsCss).toContain("--home-column-min: 10rem;");
@@ -339,14 +346,17 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     const policyReasonListCss = read("components/run/PolicyReasonList.css");
     const jaAccountSource = read("i18n/account/ja.ts");
 
+    const accountSubpagesCss = read("styles/account-subpages.css");
+    const commercialBillingCss = read("components/billing/CommercialBillingPanel.css");
+
     // 1. Account inline confirm stacks vertically instead of crushing .acct-row-main.
-    expect(accountViewsCss).toMatch(
+    expect(accountSubpagesCss).toMatch(
       /\.acct-row:has\(\.acct-confirm\)\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*stretch;/u,
     );
-    expect(accountViewsCss).toMatch(
+    expect(accountSubpagesCss).toMatch(
       /\.acct-row-actions\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*flex-wrap:\s*wrap;/u,
     );
-    expect(accountViewsCss).toMatch(
+    expect(accountSubpagesCss).toMatch(
       /\.acct-confirm\s*\{[^}]*flex-wrap:\s*wrap;[^}]*justify-content:\s*flex-start;[^}]*max-width:\s*100%;/u,
     );
 
@@ -378,9 +388,9 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(policyReasonListCss).toContain(".policy-reasons {");
 
     // 4. CommercialBillingPanel auto-recharge icon does not squish and ledger cells wrap cleanly.
-    expect(accountUsageCss).toMatch(/\.wb-billing-auto-summary svg\s*\{\s*flex-shrink:\s*0;\s*\}/u);
-    expect(accountUsageCss).toMatch(/\.wb-billing-cell-stack\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
-    expect(accountUsageCss).toContain(".wb-billing-transactions-table .tg-table");
+    expect(commercialBillingCss).toMatch(/\.wb-billing-auto-summary svg\s*\{\s*flex-shrink:\s*0;\s*\}/u);
+    expect(commercialBillingCss).toMatch(/\.wb-billing-cell-stack\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(commercialBillingCss).toContain(".wb-billing-transactions-table .tg-table");
 
     // 5. Japanese /account/devices copy uses natural Japanese instead of raw English "instance".
     expect(jaAccountSource).not.toContain("このinstance");

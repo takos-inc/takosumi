@@ -157,12 +157,12 @@ describe("Wave 15A: Auth & Error Recovery", () => {
   });
 
   test("SignInView & PasswordSignIn avoid self-busy focus eviction, add post-navigate reset timers, and guard IME Enter", () => {
-    const signIn = readDashboard("views/auth/SignInView.tsx");
-    expect(signIn).toContain("disabled={passwordPending() || oauthPending()}");
-    expect(signIn).toContain(
+    const standalone = readDashboard("views/auth/StandaloneSignInMethods.tsx");
+    expect(standalone).toContain("disabled={passwordPending() || oauthPending()}");
+    expect(standalone).toContain(
       "disabled={!isEnabled(p.id) || passwordPending() || passkeyPending() || (oauthPending() && oauthPendingProvider() !== p.id)}",
     );
-    expect(signIn).toContain("schedulePostNavigateReset(() => setPasskeyPending(false));");
+    expect(standalone).toContain("schedulePostNavigateReset(() => setPasskeyPending(false));");
 
     const pw = readDashboard("views/auth/PasswordSignIn.tsx");
     expect(pw).toContain("import { isImeComposing } from \"../../lib/ime.ts\";");
@@ -362,12 +362,14 @@ describe("Wave 15A: Store Edge Flows & A11y", () => {
 describe("Wave 15A: Billing, Account & App Edge Flows", () => {
   test("BillingTab wraps CommercialBillingPanel in ErrorBoundary and passes busy prop to Button", () => {
     const src = readDashboard("views/workspace/tabs/BillingTab.tsx");
+    const cloudSrc = readDashboard("views/workspace/tabs/BillingCloudUsageSection.tsx");
     expect(src).toContain("function CommercialBillingLoadError(");
     expect(src).toContain("<ErrorBoundary");
     expect(src).toContain("<CommercialBillingPanel");
-    expect(src).toContain("busy={reading()}");
-    expect(src).toContain('busy={providerList() === "retrying"}');
+    expect(cloudSrc).toContain("busy={reading()}");
+    expect(cloudSrc).toContain('busy={providerList() === "retrying"}');
     expect(src).not.toMatch(/<Button[^>]*aria-busy=/su);
+    expect(cloudSrc).not.toMatch(/<Button[^>]*aria-busy=/su);
   });
 
   test("CommercialBillingPanel unlocks auto-recharge uncheck deadlock, locks controls while saving, and makes actionError dismissible", () => {

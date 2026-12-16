@@ -10,6 +10,7 @@ import { AUTH_PROVIDERS } from "../lib/paths.ts";
 import { passwordErrorKey, readSignInMethods, setAccountPassword, validNewPassword } from "../lib/password-auth.ts";
 import { currentSessionCheck, refreshSession } from "../lib/session.ts";
 import type { SessionRecord } from "../lib/session.ts";
+import "../../../styles/account-subpages.css";
 import "../../../styles/password-auth.css";
 
 const USERNAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{2,31}$/u;

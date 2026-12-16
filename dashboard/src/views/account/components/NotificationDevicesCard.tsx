@@ -4,6 +4,7 @@
  * the like. Each can be removed; one whose last send failed is marked so the
  * owner knows to open the app again or remove it.
  */
+import "../../../styles/account-subpages.css";
 import "../../../styles/api-keys.css";
 import { createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import type { TakosumiAccountsNotificationPusher } from "@takosjp/takosumi-accounts-contract";

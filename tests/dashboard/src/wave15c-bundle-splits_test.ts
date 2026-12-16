@@ -608,8 +608,13 @@ describe("Wave 15C Rank 2: error-copy-core.ts and errors i18n slice", () => {
     expect(formSource.match(/\}, \{ friendlyError \}\);/gu)?.length).toBe(2);
 
     const runViewSource = readSrc("views/runs/RunView.tsx");
-    expect(runViewSource.match(/\bcreateAction\(/gu)?.length).toBe(6);
-    expect(runViewSource.match(/\}, \{ friendlyError \}\);/gu)?.length).toBe(6);
+    expect(runViewSource.match(/\bcreateAction\(/gu)?.length ?? 0).toBe(0);
+    expect(runViewSource).not.toMatch(/from\s+"\.\.\/\.\.\/lib\/error-copy\.ts"/u);
+
+    const decisionActionsSource = readSrc("views/runs/run-decision-actions.ts");
+    expect(decisionActionsSource).toContain('import { friendlyError } from "../../lib/error-copy.ts";');
+    expect(decisionActionsSource.match(/\bcreateAction\(/gu)?.length).toBe(6);
+    expect(decisionActionsSource.match(/\}, \{ friendlyError \}\);/gu)?.length).toBe(6);
   });
 });
 

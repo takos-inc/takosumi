@@ -273,10 +273,15 @@ export default function AppSharingSection(props: {
                       async (scope) => {
                         await acceptAppOwnershipTransfer(transfer.transferId, scope); resetAppOwnershipCache();
                         if (!scope.isCurrent()) return false;
-                        await props.onChanged();
                         const readScope = { signal: scope.signal, isCurrent: scope.ownsPage };
-                        if (readScope.isCurrent()) await refetch(readScope);
-                        if (readScope.isCurrent()) await refetchTransfers(readScope);
+                        try {
+                          await props.onChanged();
+                          if (readScope.isCurrent()) await refetch(readScope);
+                          if (readScope.isCurrent()) await refetchTransfers(readScope);
+                        } catch (cause) {
+                          if (readScope.isCurrent()) setError(friendlyError(cause, t).message);
+                          return false;
+                        }
                       },
                       {
                         title: t("app.sharing.acceptTransfer"),
@@ -290,6 +295,7 @@ export default function AppSharingSection(props: {
                   <Button
                     type="button"
                     variant="secondary"
+                    data-sharing-cancel-transfer={transfer.transferId}
                     busy={busyAction() === cancelKey()}
                     disabled={isSiblingBusy(cancelKey())}
                     onClick={() => void action(cancelKey(), async (scope) => {
@@ -328,7 +334,7 @@ export default function AppSharingSection(props: {
               ).then((transferred) => {
                 if (transferred) {
                   restoreFocusIfLost(() =>
-                    document.querySelector<HTMLElement>('#sharing select[name="transfer-recipient"]'),
+                    document.querySelector<HTMLElement>("#sharing [data-sharing-cancel-transfer]"),
                   );
                 }
               });

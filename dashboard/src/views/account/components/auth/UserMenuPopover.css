@@ -1,0 +1,136 @@
+/* UserMenuPopover.css — lazy TopBar user menu popover styling. */
+
+.user-menu-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: min(240px, calc(100vw - 24px));
+  width: min(21rem, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--tg-topbar-h) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--tg-bg-elev);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  box-shadow: var(--tg-shadow-lg);
+  padding: var(--tg-s-2);
+  z-index: var(--tg-z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.user-menu-id {
+  padding: var(--tg-s-3);
+  border-bottom: 1px solid var(--tg-line);
+  margin-bottom: var(--tg-s-2);
+}
+.user-menu-divider {
+  height: 0;
+  border-top: 1px solid var(--tg-line);
+  background: none;
+  margin: var(--tg-s-1) 0;
+}
+.user-menu-name {
+  font-weight: 600;
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg);
+  overflow-wrap: anywhere;
+}
+.user-menu-sub {
+  font-size: var(--tg-fs-xs);
+  color: var(--tg-fg-subtle);
+  font-family: var(--tg-font-mono);
+  margin-top: 2px;
+  word-break: break-all;
+}
+.user-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-2);
+  padding: var(--tg-s-3);
+  border-radius: var(--tg-r-sm);
+  color: var(--tg-fg);
+  font-size: var(--tg-fs-sm);
+  text-align: left;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  width: 100%;
+  font-family: var(--tg-font-body);
+}
+.user-menu-item:hover {
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg);
+  text-decoration: none;
+}
+.user-menu-item[aria-current="page"] {
+  background: var(--tg-bg-subtle);
+  color: var(--tg-accent-text);
+}
+.user-menu-lang {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+  padding: var(--tg-s-2) var(--tg-s-3);
+  border-top: 1px solid var(--tg-line);
+  margin-top: var(--tg-s-2);
+}
+.user-menu-notice {
+  margin: 0;
+  padding: var(--tg-s-1) var(--tg-s-3);
+  font-size: var(--tg-fs-sm);
+  color: var(--tg-fg-muted);
+}
+.user-menu-lang-label {
+  font-size: var(--tg-fs-xs);
+  color: var(--tg-fg-subtle);
+  margin-right: auto;
+  flex: none;
+  white-space: nowrap;
+}
+.user-menu-lang-btn {
+  border: 1px solid var(--tg-line);
+  background: transparent;
+  color: var(--tg-fg-muted);
+  border-radius: var(--tg-r-sm);
+  font-size: var(--tg-fs-xs);
+  padding: 2px 8px;
+  cursor: pointer;
+  font-family: var(--tg-font-body);
+  /* Short CJK labels (ライト / ダーク) must not wrap into vertical strips. */
+  flex: none;
+  white-space: nowrap;
+  transition:
+    background var(--tg-dur) var(--tg-ease),
+    border-color var(--tg-dur) var(--tg-ease),
+    color var(--tg-dur) var(--tg-ease);
+}
+.user-menu-lang-btn:not(.active):hover {
+  color: var(--tg-fg);
+  border-color: var(--tg-line-strong);
+  background: var(--tg-bg-subtle);
+}
+.user-menu-lang-btn.active {
+  color: var(--tg-fg);
+  border-color: var(--tg-accent);
+  background: color-mix(in srgb, var(--tg-accent) 18%, transparent);
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .user-menu-lang-btn {
+    min-height: var(--tg-control-height);
+    padding: 4px 12px;
+  }
+}
+@container dashboard-shell (width <= max(880px, 55rem)) {
+  .user-menu-pop {
+    max-height: calc(100dvh - var(--tg-topbar-h) - var(--tg-mobile-tab-h) - 20px - env(safe-area-inset-bottom, 0px));
+  }
+}
+@media (forced-colors: active) {
+  .user-menu-lang-btn.active {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+}

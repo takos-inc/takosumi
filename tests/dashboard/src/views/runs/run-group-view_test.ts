@@ -142,7 +142,7 @@ describe("RunGroupView", () => {
 
   test("wraps long service names inside RunGroup member cards without clipping", () => {
     const css = readFileSync(
-      resolve(import.meta.dir, "../../../../../dashboard/src/styles/wave-a.css"),
+      resolve(import.meta.dir, "../../../../../dashboard/src/views/runs/RunGroupView.css"),
       "utf8",
     );
     const serviceRule = css.match(/\.wa-run-group-service\s*\{[^}]*\}/u)?.[0];

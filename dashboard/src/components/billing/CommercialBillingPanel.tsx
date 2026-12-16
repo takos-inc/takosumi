@@ -1,10 +1,11 @@
-import "../../views/workspace/tabs/account-usage.css";
+import "./CommercialBillingPanel.css";
 import {
   createEffect,
   createMemo,
   createResource,
   createSignal,
   For,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -64,6 +65,7 @@ interface Props {
   readonly workspaceId: string;
   readonly title: string;
   readonly description?: string;
+  readonly onSettled?: () => void;
 }
 
 const PAYMENT_STATUS_KEYS: Readonly<Record<string, MessageKey>> = {
@@ -104,15 +106,15 @@ export default function CommercialBillingPanel(props: Props) {
     () => ({ basePath: props.basePath, workspaceId: props.workspaceId }),
     (input) => loadCommercialBilling({ ...input, signal: requests.signal }),
   );
-  const [customerType, setCustomerType] =
-    createSignal<CommercialBillingCustomerType>("individual");
-  const [country, setCountry] = createSignal("");
+  const [customerTypeDraft, setCustomerTypeDraft] =
+    createSignal<CommercialBillingCustomerType | undefined>(undefined);
+  const [countryDraft, setCountryDraft] = createSignal<string | undefined>(undefined);
   const [checkoutAmount, setCheckoutAmount] = createSignal<number>();
   const [portalBusy, setPortalBusy] = createSignal(false);
   const [settingsBusy, setSettingsBusy] = createSignal(false);
   const [actionError, setActionError] = createSignal<string>();
-  const [autoRecharge, setAutoRecharge] =
-    createSignal<CommercialBillingAutoRechargeSettings>();
+  const [autoRechargeDraft, setAutoRechargeDraft] =
+    createSignal<CommercialBillingAutoRechargeSettings | undefined>(undefined);
   const [autoRechargeSaved, setAutoRechargeSaved] = createSignal(false);
   const [checkoutResult, setCheckoutResult] = createSignal<
     "success" | "cancelled" | undefined
@@ -172,21 +174,6 @@ export default function CommercialBillingPanel(props: Props) {
       ? current.configuration
       : undefined;
   });
-  createEffect(() => {
-    const current = snapshotValue();
-    const account = current?.billing?.account;
-    if (account?.customerType) setCustomerType(account.customerType);
-    if (account?.taxJurisdiction) setCountry(account.taxJurisdiction);
-    if (current?.billing?.credits.autoRecharge) {
-      setAutoRecharge(current.billing.credits.autoRecharge);
-    }
-  });
-
-  const transactions = createCommercialBillingTransactions(() => ({
-    basePath: props.basePath,
-    workspaceId: props.workspaceId,
-  }));
-
   const hasEstablishedProfile = createMemo(() => {
     const current = snapshotValue();
     return Boolean(
@@ -194,6 +181,45 @@ export default function CommercialBillingPanel(props: Props) {
         current?.billing?.account?.taxJurisdiction,
     );
   });
+  // Derive profile & auto-recharge synchronously from the resolved snapshot so
+  // the wallet card, low-credit notice, and country hint paint settled on the
+  // very first frame without a post-paint effect shift. Once a billing profile
+  // is established on the server, return server values directly so stale
+  // pre-profile drafts never override them.
+  const customerType = (): CommercialBillingCustomerType => {
+    const serverType = snapshotValue()?.billing?.account?.customerType;
+    if (hasEstablishedProfile() && serverType) return serverType;
+    return customerTypeDraft() ?? serverType ?? "individual";
+  };
+  const country = (): string => {
+    const serverCountry = snapshotValue()?.billing?.account?.taxJurisdiction;
+    if (hasEstablishedProfile() && serverCountry) return serverCountry;
+    return countryDraft() ?? serverCountry ?? "";
+  };
+  const autoRecharge = (): CommercialBillingAutoRechargeSettings | undefined =>
+    autoRechargeDraft() ??
+    snapshotValue()?.billing?.credits.autoRecharge;
+  createEffect(
+    on(
+      () => [props.basePath, props.workspaceId] as const,
+      () => {
+        setCustomerTypeDraft(undefined);
+        setCountryDraft(undefined);
+        setAutoRechargeDraft(undefined);
+      },
+      { defer: true },
+    ),
+  );
+  createEffect(() => {
+    if (!snapshot.loading) {
+      props.onSettled?.();
+    }
+  });
+
+  const transactions = createCommercialBillingTransactions(() => ({
+    basePath: props.basePath,
+    workspaceId: props.workspaceId,
+  }));
   const formatAutoRechargeSummary = (
     settings: CommercialBillingAutoRechargeSettings | undefined,
   ): string => {
@@ -431,9 +457,10 @@ export default function CommercialBillingPanel(props: Props) {
         signal: requests.signal,
       });
       if (!isCurrent()) return;
-      setAutoRecharge(saved);
+      setAutoRechargeDraft(saved);
       await refetch();
       if (!isCurrent()) return;
+      setAutoRechargeDraft(undefined);
       setAutoRechargeSaved(true);
     } catch (error) {
       if (isCurrent()) setActionError(friendlyError(error, t).message);
@@ -459,10 +486,10 @@ export default function CommercialBillingPanel(props: Props) {
       const clampedLimit =
         limitOptions.find((option) => option >= next.rechargeUsdMicros) ??
         next.rechargeUsdMicros;
-      setAutoRecharge({ ...next, monthlyLimitUsdMicros: clampedLimit });
+      setAutoRechargeDraft({ ...next, monthlyLimitUsdMicros: clampedLimit });
       return;
     }
-    setAutoRecharge(next);
+    setAutoRechargeDraft(next);
   };
 
   const handleTransactionToggle = (event: Event) => {
@@ -644,7 +671,7 @@ export default function CommercialBillingPanel(props: Props) {
                         name="billingCustomerType"
                         value={customerType()}
                         onInput={(event) =>
-                          setCustomerType(
+                          setCustomerTypeDraft(
                             event.currentTarget
                               .value as CommercialBillingCustomerType,
                           )
@@ -666,7 +693,7 @@ export default function CommercialBillingPanel(props: Props) {
                         name="billingCountry"
                         value={country()}
                         onInput={(event) =>
-                          setCountry(event.currentTarget.value)
+                          setCountryDraft(event.currentTarget.value)
                         }
                       >
                         <option value="">

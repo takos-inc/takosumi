@@ -319,6 +319,25 @@ export default function AppSettingsSection(props: {
     !props.member && Boolean(props.connectionsFailed) && !props.connectionsLoading;
   const ownerConnectionsUnavailable = () =>
     ownerConnectionsLoading() || ownerConnectionsFailed();
+  const [ownerConnectionsLoaded, setOwnerConnectionsLoaded] = createSignal(false);
+  let loadedConnectionsScope: string | undefined;
+  createEffect(() => {
+    const scope = `${props.capsuleId}\0${props.workspaceId ?? ""}\0${props.member ? "1" : "0"}`;
+    if (scope !== loadedConnectionsScope) {
+      loadedConnectionsScope = scope;
+      setOwnerConnectionsLoaded(false);
+    }
+    if (props.member) return;
+    if (ownerConnectionsFailed()) {
+      setOwnerConnectionsLoaded(false);
+    } else if (!ownerConnectionsLoading()) {
+      setOwnerConnectionsLoaded(true);
+    }
+  });
+  // Keep already-loaded connection controls mounted during background
+  // refetchConnections() so closing the inline form does not drop focus to the heading.
+  const showConnectionControls = () =>
+    !ownerConnectionsFailed() && (!ownerConnectionsLoading() || ownerConnectionsLoaded());
   const hasSettingsReadError = () =>
     (!props.installConfigLoading && !configCurrent()) ||
     (!props.authorityLoading && (props.authorityFailed || !props.authorityGuard));
@@ -491,7 +510,24 @@ export default function AppSettingsSection(props: {
         ?.focus({ preventScroll: true });
     });
   };
-  const adoptConnection = (index: number, connectionId: string) => {
+  const connectionRowGuard = (index: number) => {
+    const { capsuleId, workspaceId, capsuleInstallConfigId } = props;
+    const row = rows()[index];
+    const sessionIsCurrent = currentSessionCheck();
+    return () =>
+      !disposed &&
+      sessionIsCurrent() &&
+      props.capsuleId === capsuleId &&
+      props.workspaceId === workspaceId &&
+      props.capsuleInstallConfigId === capsuleInstallConfigId &&
+      rows()[index] === row;
+  };
+  const adoptConnection = (
+    index: number,
+    connectionId: string,
+    isCurrent: () => boolean = connectionRowGuard(index),
+  ) => {
+    if (!isCurrent()) return;
     props.onConnectionsChanged();
     chooseConnection(index, connectionId);
     setConnectionMessage(index);
@@ -501,19 +537,18 @@ export default function AppSettingsSection(props: {
   // Typed credentials are tested once after saving, as on the connections
   // screen. OAuth connections arrive verified and skip the test.
   const verifyConnection = async (index: number, connectionId: string) => {
-    const { capsuleId, workspaceId, capsuleInstallConfigId } = props;
-    const row = rows()[index];
-    const sessionIsCurrent = currentSessionCheck();
-    const isCurrent = () => !disposed && sessionIsCurrent() && props.capsuleId === capsuleId &&
-      props.workspaceId === workspaceId && props.capsuleInstallConfigId === capsuleInstallConfigId &&
-      rows()[index] === row;
+    const isCurrent = connectionRowGuard(index);
     if (!isCurrent()) return;
     try {
       const result = await testConnection(connectionId, { isCurrent });
       if (!isCurrent()) return;
+      if (result.status === "verified") {
+        adoptConnection(index, connectionId, isCurrent);
+        return;
+      }
       if (result.status === "unconfirmed") {
         setConnectionMessage(index, t("conn.test.unconfirmed"));
-      } else if (result.status !== "verified") {
+      } else {
         setConnectionMessage(index, t("conn.test.notReady", {
           status: providerConnectionStatusLabel(result.status),
         }));
@@ -522,7 +557,7 @@ export default function AppSettingsSection(props: {
       if (!isCurrent()) return;
       setConnectionMessage(index, friendlyError(cause, t).message);
     }
-    props.onConnectionsChanged();
+    if (isCurrent()) props.onConnectionsChanged();
   };
 
   const submit = () => {
@@ -605,7 +640,7 @@ export default function AppSettingsSection(props: {
       <fieldset
         class="ap-settings-fields"
         hidden={!connectionPane()}
-        disabled={!connectionPane() || !currentRead()?.bindings || conflicts() || ownerConnectionsUnavailable()}
+        disabled={!connectionPane() || !currentRead()?.bindings || conflicts() || !showConnectionControls()}
         aria-busy={props.starting ? "true" : undefined}
         data-testid="app-connections"
       >
@@ -650,7 +685,7 @@ export default function AppSettingsSection(props: {
                         </Badge>
                       </Show>
                     </div>
-                    <Show when={!ownerConnectionsUnavailable()}>
+                    <Show when={showConnectionControls()}>
                     <Show when={props.accessKnown !== false && (!props.member || props.memberConnectionChoices !== undefined)} fallback={<p class="ap-muted">{t("app.sharing.ownerConnectionsOnly")}</p>}>
                     <FormField label={t("app.settings.connectionLabel")}>
                       <Select
@@ -714,7 +749,13 @@ export default function AppSettingsSection(props: {
                             initialProviderSource={row().provider}
                             restrictToInitialProvider
                             existingConnections={props.connections}
-                            onCreated={(connection) => adoptConnection(index, connection.id)}
+                            onCreated={(connection) => {
+                              // A saved OAuth connection is already verified; a typed one is
+                              // tested first (verifyConnection) and adopted only after verification.
+                              if (connection.status === "verified") {
+                                adoptConnection(index, connection.id, connectionRowGuard(index));
+                              }
+                            }}
                             verifyConnection={(connectionId) => verifyConnection(index, connectionId)}
                           />
                         </DeferredSettings>
@@ -960,11 +1001,50 @@ function ConfigVariableInput(props: {
         />
       </Match>
       <Match when={props.row.type === "json"}>
-        <Textarea
+        <Show
+          when={!props.row.secret}
+          fallback={
+            <Input
+              ref={(element) => { inputElement = element; }}
+              id={id()}
+              name={name()}
+              type="password"
+              autocomplete="new-password"
+              spellcheck={false}
+              aria-describedby={props.describedBy}
+              value={props.row.value}
+              placeholder={props.row.placeholder}
+              onInput={(event) => setValue(event.currentTarget.value)}
+              onCompositionStart={compositionStart}
+              onCompositionEnd={(event) => compositionEnd(event.currentTarget.value)}
+            />
+          }
+        >
+          <Textarea
+            ref={(element) => { inputElement = element; }}
+            id={id()}
+            name={name()}
+            rows={4}
+            autocomplete="off"
+            spellcheck={false}
+            aria-describedby={props.describedBy}
+            value={props.row.value}
+            placeholder={props.row.placeholder}
+            onInput={(event) => setValue(event.currentTarget.value)}
+            onCompositionStart={compositionStart}
+            onCompositionEnd={(event) => compositionEnd(event.currentTarget.value)}
+          />
+        </Show>
+      </Match>
+      <Match when={props.row.type === "number"}>
+        <Input
           ref={(element) => { inputElement = element; }}
           id={id()}
           name={name()}
-          rows={4}
+          type={props.row.secret ? "password" : "text"}
+          inputmode="decimal"
+          autocomplete={props.row.secret ? "new-password" : "off"}
+          spellcheck={false}
           aria-describedby={props.describedBy}
           value={props.row.value}
           placeholder={props.row.placeholder}
@@ -973,24 +1053,13 @@ function ConfigVariableInput(props: {
           onCompositionEnd={(event) => compositionEnd(event.currentTarget.value)}
         />
       </Match>
-      <Match when={props.row.type === "number"}>
-        <Input
-          id={id()}
-          name={name()}
-          type="number"
-          step="any"
-          aria-describedby={props.describedBy}
-          value={props.row.value}
-          placeholder={props.row.placeholder}
-          onInput={(event) => setValue(event.currentTarget.value)}
-        />
-      </Match>
       <Match when={props.row.type === "string"}>
         <Input
           ref={(element) => { inputElement = element; }}
           id={id()}
           name={name()}
           type={props.row.secret ? "password" : "text"}
+          autocomplete={props.row.secret ? "new-password" : "off"}
           aria-describedby={props.describedBy}
           value={props.row.value}
           placeholder={props.row.placeholder}

@@ -419,13 +419,15 @@ describe("attempt-driven install page", () => {
     expect(gitEntry).toContain("installReturnPathFromPrefill(parsed ?? { git: gitUrl() })");
   });
 
-  test("Wave 12B slims bare /new by lazy-loading GitInstallPage, prefill parser, and install chrome CSS", () => {
+  test("Wave 12B / Wave 16A slims bare /new by lazy-loading GitInstallPage, PendingStoreApp, prefill parser, and install chrome CSS", () => {
     const browseCss = read("dashboard/src/views/new/install-browse.css");
     const appChromeCss = read("dashboard/src/views/new/install-app-chrome.css");
     const progressCard = read("dashboard/src/views/new/InstallProgressCard.tsx");
+    const pendingStoreApp = read("dashboard/src/views/new/PendingStoreApp.tsx");
 
-    // InstallView lazy-loads GitInstallPage and install-link without static pulls of heavy install/handoff modules.
+    // InstallView lazy-loads GitInstallPage, PendingStoreApp, and install-link without static pulls of heavy install/handoff modules.
     expect(storeView).toContain('const GitInstallPage = lazy(routeModule(() => import("./GitInstallPage.tsx")));');
+    expect(storeView).toContain('const PendingStoreApp = lazy(routeModule(() => import("./PendingStoreApp.tsx")));');
     expect(storeView).toContain('const loadInstallLink = routeModule(() => import("../../lib/install-link.ts"));');
     expect(storeView).toContain('import { appPageHref, GIT_INSTALL_ENTRY } from "../../lib/app-url.ts";');
     for (const forbidden of [
@@ -448,40 +450,45 @@ describe("attempt-driven install page", () => {
     expect(storeView).not.toContain("checkingPrefill");
     expect(storeView).not.toContain("prefillValidationError");
 
-    // Bare /new stylesheet stays non-empty and retains PendingStoreApp's shared framing & progress rules
-    // (with :where() guards so install-view.css short-landscape rules always win regardless of chunk order),
-    // while Git entry form and non-PendingStoreApp InstallProgressCard extensions live in install-app-chrome.css.
+    // Bare /new stylesheet stays non-empty with only Store browse rules, while
+    // configure-page framing, progress cards (with :where() guards so install-view.css
+    // short-landscape rules always win regardless of chunk order), and Git entry rules
+    // live in install-app-chrome.css.
     expect(storeView).toContain('import "./install-browse.css";');
     expect(browseCss).toContain(".iv-page {");
     expect(browseCss).toContain(".iv-git-link {");
-    expect(browseCss).toContain(".iv-progress-card {");
-    expect(browseCss).toContain(".iv-progress-body {");
-    expect(browseCss).toContain(".iv-progress-ring {");
-    expect(browseCss).toContain(".iv-progress-headline {");
-    expect(browseCss).toContain(".iv-configure-page {");
-    expect(browseCss).toContain(".iv-back-link {");
-    expect(browseCss).toContain(":where(.iv-app-surface) {");
-    expect(browseCss).toContain(":where(.iv-app-head) {");
-    expect(browseCss).toContain(":where(.iv-app-icon) {");
-    expect(browseCss).toContain(":where(.iv-app-intro h1) {");
     expect(browseCss).not.toContain(".iv-page.iv-git-entry");
     expect(browseCss).not.toContain(".iv-form {");
+    expect(browseCss).not.toContain(".iv-git-example");
+    expect(browseCss).not.toContain(".iv-progress-card {");
     expect(browseCss).not.toContain(".iv-progress-check {");
     expect(browseCss).not.toContain(".iv-progress-hint {");
+    expect(browseCss).not.toContain(".iv-configure-page {");
+    expect(browseCss).not.toContain(".iv-app-icon");
     expect(appChromeCss).toContain(".iv-page.iv-git-entry {");
     expect(appChromeCss).toContain(".iv-form {");
     expect(appChromeCss).toContain(".iv-form > .tg-btn {");
+    expect(appChromeCss).toContain(".iv-git-example {");
+    expect(appChromeCss).toContain(".iv-progress-card {");
+    expect(appChromeCss).toContain(".iv-progress-body {");
+    expect(appChromeCss).toContain(".iv-progress-ring {");
+    expect(appChromeCss).toContain(".iv-progress-headline {");
     expect(appChromeCss).toContain(".iv-progress-check {");
     expect(appChromeCss).toContain(".iv-progress-hint {");
     expect(appChromeCss).toContain(".iv-progress-actions .iv-action-row {");
+    expect(appChromeCss).toContain(".iv-configure-page {");
+    expect(appChromeCss).toContain(".iv-back-link {");
+    expect(appChromeCss).toContain(":where(.iv-app-surface) {");
+    expect(appChromeCss).toContain(":where(.iv-app-head) {");
+    expect(appChromeCss).toContain(":where(.iv-app-icon) {");
+    expect(appChromeCss).toContain(":where(.iv-app-intro h1) {");
     expect(appChromeCss).not.toContain("white-space: nowrap;");
-    expect(appChromeCss).not.toContain(".iv-progress-card {");
-    expect(appChromeCss).not.toContain(".iv-configure-page {");
     for (const [name, src] of [
       ["AppInstallPage.tsx", appView],
       ["InstallAttemptRunner.tsx", runnerView],
       ["InstallProgressCard.tsx", progressCard],
       ["GitInstallPage.tsx", gitView],
+      ["PendingStoreApp.tsx", pendingStoreApp],
     ] as const) {
       expect(src, `${name} must import install-app-chrome.css`).toContain('import "./install-app-chrome.css";');
     }
