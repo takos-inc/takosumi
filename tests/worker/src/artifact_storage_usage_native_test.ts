@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import type { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../helpers/deploy-control/d1_runtime.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -50,12 +49,11 @@ const HOST = `
 `;
 
 test("workerd R2 writer records exact encrypted bytes and preserves unknown ACK for explicit replay", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "takosumi-artifact-usage-"));
   let runtime: Miniflare | undefined;
   try {
     const adapter = fileURLToPath(new URL("../../../worker/src/artifact-storage-usage.ts", import.meta.url));
-    const entry = join(dir, "caller.ts");
-    await Bun.write(entry, `
+    const entry = join(import.meta.dir, "artifact-storage-caller.ts");
+    const source = `
       import { artifactStorageUsageBucket } from ${JSON.stringify(adapter)};
       let physicalPuts = 0, physicalDeletes = 0;
       export default { async fetch(request,env) {
@@ -110,15 +108,15 @@ test("workerd R2 writer records exact encrypted bytes and preserves unknown ACK 
           return Response.json({physicalPuts,physicalDeletes});
         } catch (error) { return Response.json({error:error.message,physicalPuts,physicalDeletes}, {status:503}); }
       } };
-    `);
-    const built = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm", external: ["cloudflare:workers"], write: false });
+    `;
+    const built = await Bun.build({ entrypoints: [entry], files: { [entry]: source }, target: "browser", format: "esm", external: ["cloudflare:workers"], write: false });
     if (!built.success) throw new Error("artifact usage caller bundle failed");
-    runtime = new Miniflare({ workers: [
+    runtime = await isolatedD1Runtime({ workers: [
       { name: "caller", compatibilityDate: "2026-07-17", modules: [{ type: "ESModule", path: "caller.mjs", contents: await built.outputs[0]!.text() }],
         r2Buckets: { STATE: "artifact-state-native" }, serviceBindings: { CUSTODY: { name: "custody", entrypoint: "Custody" } } },
       { name: "custody", compatibilityDate: "2026-07-17", modules: [{ type: "ESModule", path: "custody.mjs", contents: HOST }],
         d1Databases: { DB: "artifact-usage-native" } },
-    ] });
+    ] }, "database-and-bucket");
     const db = await runtime.getD1Database("DB", "custody");
     await db.exec("CREATE TABLE observations(artifact_ref TEXT PRIMARY KEY,input TEXT NOT NULL,ack TEXT,released INTEGER DEFAULT 0); CREATE TABLE attempts(input TEXT NOT NULL); CREATE TABLE controls(key TEXT PRIMARY KEY,value TEXT); INSERT INTO controls VALUES('fail-confirm','yes');");
     const lost = await runtime.dispatchFetch("https://artifact.test/lost-put");
@@ -186,19 +184,17 @@ test("workerd R2 writer records exact encrypted bytes and preserves unknown ACK 
     expect(await replayedApp.json()).toMatchObject({ physicalPuts: beforeApps.physicalPuts + 1 });
   } finally {
     await runtime?.dispose();
-    await rm(dir, { recursive: true, force: true });
   }
 }, 30000);
 
 test("workerd recovery verify gates existing handle adoption on the original retention intent", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "takosumi-recovery-usage-"));
   let runtime: Miniflare | undefined;
   try {
     const recovery = fileURLToPath(new URL("../../../worker/src/state_recovery_artifact_store.ts", import.meta.url));
     const crypto = fileURLToPath(new URL("../../../worker/src/state_crypto.ts", import.meta.url));
     const allocator = fileURLToPath(new URL("../../../core/adapters/storage/artifact-references.ts", import.meta.url));
-    const entry = join(dir, "caller.ts");
-    await Bun.write(entry, `
+    const entry = join(import.meta.dir, "recovery-storage-caller.ts");
+    const source = `
       import {R2RecoveryStateArtifactStore} from ${JSON.stringify(recovery)};
       import {digestBytes,StateArtifactCrypto} from ${JSON.stringify(crypto)};
       import {ObjectKeyArtifactReferenceAllocator} from ${JSON.stringify(allocator)};
@@ -220,15 +216,15 @@ test("workerd recovery verify gates existing handle adoption on the original ret
           return Response.json({verified:true});
         }catch(error){return Response.json({error:error.message},{status:503})}
       }};
-    `);
-    const result = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm", external: ["cloudflare:workers"], write: false });
+    `;
+    const result = await Bun.build({ entrypoints: [entry], files: { [entry]: source }, target: "browser", format: "esm", external: ["cloudflare:workers"], write: false });
     if (!result.success) throw new Error("recovery usage native bundle failed");
-    runtime = new Miniflare({ workers: [
+    runtime = await isolatedD1Runtime({ workers: [
       { name: "caller", compatibilityDate: "2026-07-17", modules: [{ type: "ESModule", path: "caller.mjs", contents: await result.outputs[0]!.text() }],
         r2Buckets: { STATE: "recovery-usage-native" }, serviceBindings: { CUSTODY: { name: "custody", entrypoint: "Custody" } } },
       { name: "custody", compatibilityDate: "2026-07-17", modules: [{ type: "ESModule", path: "custody.mjs", contents: HOST }],
         d1Databases: { DB: "recovery-usage-native" } },
-    ] });
+    ] }, "database-and-bucket");
     const db = await runtime.getD1Database("DB", "custody");
     await db.exec("CREATE TABLE observations(artifact_ref TEXT PRIMARY KEY,input TEXT NOT NULL,ack TEXT,released INTEGER DEFAULT 0); CREATE TABLE attempts(input TEXT NOT NULL); CREATE TABLE controls(key TEXT PRIMARY KEY,value TEXT); INSERT INTO controls VALUES('fail-confirm','yes');");
     expect((await runtime.dispatchFetch("https://recovery.test/missing")).status).toBe(503);
@@ -241,5 +237,5 @@ test("workerd recovery verify gates existing handle adoption on the original ret
     expect((await runtime.dispatchFetch("https://recovery.test/verify")).status).toBe(200);
     expect((await db.prepare("SELECT count(*) AS n FROM attempts").first<{ n: number }>())?.n).toBe(2);
     expect((await db.prepare("SELECT ack FROM observations").first<{ ack: string }>())?.ack).toMatch(/^sha256:[0-9a-f]{64}$/u);
-  } finally { await runtime?.dispose(); await rm(dir, { recursive: true, force: true }); }
+  } finally { await runtime?.dispose(); }
 }, 30000);

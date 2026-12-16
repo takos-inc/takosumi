@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import type { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../helpers/deploy-control/d1_runtime.ts";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BILLING_RPC_DEADLINE_MS } from "../../../worker/src/billing_rpc.ts";
@@ -11,10 +10,10 @@ const METHODS = [
   "captureRunBilling", "releaseReservation", "evaluatePlanQuota",
 ] as const;
 
-async function callerBundle(root: string): Promise<string> {
+async function callerBundle(): Promise<string> {
   const adapter = fileURLToPath(new URL("../../../worker/src/billing_rpc.ts", import.meta.url));
-  const path = join(root, "billing-deadline-caller.ts");
-  await Bun.write(path, `
+  const path = join(import.meta.dir, "billing-deadline-caller.ts");
+  const source = `
     import { workerBillingComposition } from ${JSON.stringify(adapter)};
     export default {
       async fetch(request, env) {
@@ -55,8 +54,8 @@ async function callerBundle(root: string): Promise<string> {
         }
       },
     };
-  `);
-  const output = await Bun.build({ entrypoints: [path], target: "browser", format: "esm", write: false });
+  `;
+  const output = await Bun.build({ entrypoints: [path], files: { [path]: source }, target: "browser", format: "esm", write: false });
   if (!output.success || output.outputs.length !== 1) throw new Error("billing deadline caller bundle failed");
   return await output.outputs[0]!.text();
 }
@@ -123,14 +122,13 @@ const HOST = `
 `;
 
 test("workerd bounds every billing port and reconciles a late capture ACK with one exact-ref replay", async () => {
-  const root = await mkdtemp(join(tmpdir(), "takosumi-billing-deadline-"));
   let runtime: Miniflare | undefined;
   try {
-    runtime = new Miniflare({
+    runtime = await isolatedD1Runtime({
       host: "127.0.0.1", port: 0, workers: [
         {
           name: "caller", compatibilityDate: "2026-07-17",
-          modules: [{ type: "ESModule", path: "billing-deadline-caller.mjs", contents: await callerBundle(root) }],
+          modules: [{ type: "ESModule", path: "billing-deadline-caller.mjs", contents: await callerBundle() }],
           bindings: { TAKOSUMI_BILLING_REQUIRED: "1" },
           serviceBindings: { TAKOSUMI_BILLING: { name: "host", entrypoint: "PrivateBilling" } },
         },
@@ -193,6 +191,5 @@ test("workerd bounds every billing port and reconciles a late capture ACK with o
     expect(receipts.attempts).toHaveLength(9);
   } finally {
     if (runtime) await runtime.dispose();
-    await rm(root, { recursive: true, force: true });
   }
 }, 30_000);

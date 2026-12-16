@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedD1Runtime } from "../../helpers/deploy-control/d1_runtime.ts";
+import { workerdD1Database, workerdD1Module } from "../../helpers/deploy-control/workerd_d1.ts";
 import {
   ensureD1OpenTofuLedgerSchema,
   verifyD1OpenTofuLedgerSchemaPredeployed,
@@ -67,19 +68,13 @@ async function seed(db: D1Database): Promise<void> {
 test(
   "isolated workerd D1 v70 fences CAS, receipt, lost ACK and replaced lease",
   async () => {
-    const runtime = new Miniflare({
+    const runtime = await isolatedD1Runtime({
       compatibilityDate: "2026-07-17",
-      modules: [{
-        type: "ESModule",
-        path: "private-run-files-native.mjs",
-        contents: "export default {fetch(){return new Response('ok')}}",
-      }],
+      modules: [workerdD1Module("private-run-files-native.mjs")],
       d1Databases: { CONTROL: "private-run-files-native" },
     });
     try {
-      const db = await runtime.getD1Database(
-        "CONTROL",
-      ) as unknown as D1Database;
+      const db = workerdD1Database(runtime);
       await ensureD1OpenTofuLedgerSchema(db, { throughMigrationVersion: 69 });
       await expect(verifyD1OpenTofuLedgerSchemaPredeployed(db)).rejects
         .toThrow();

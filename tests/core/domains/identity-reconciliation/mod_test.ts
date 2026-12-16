@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { closedD1Template, rethrowAfterCleanup, withD1Cleanup } from "../../../helpers/closed_d1_template.ts";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
 import type { WorkspaceBillingBinding } from "takosumi-contract";
 import type { InterfaceBinding } from "takosumi-contract/interfaces";
 import type {
@@ -19,6 +19,7 @@ import { createSqlInterfaceStores } from "../../../../core/domains/interfaces/sq
 import { createD1InterfaceStores } from "../../../../core/domains/interfaces/d1_stores.ts";
 import { CloudflareD1OpenTofuControlStore, ensureD1OpenTofuLedgerSchema } from "../../../../worker/src/d1_opentofu_store.ts";
 import { PGliteSqlClient } from "../../../helpers/deploy-control/pglite_sql_client.ts";
+import { isolatedD1Runtime } from "../../../helpers/deploy-control/d1_runtime.ts";
 import { workerdD1Database, workerdD1Module } from "../../../helpers/deploy-control/workerd_d1.ts";
 
 const NOW = Date.parse("2026-10-16T12:00:00.000Z");
@@ -36,8 +37,8 @@ interface Backend {
   }>;
 }
 
-function identityRuntime(directory?: string): Miniflare {
-  return new Miniflare({
+function identityRuntime(directory?: string) {
+  return isolatedD1Runtime({
     ...(directory ? { d1Persist: join(directory, "d1") } : {}),
     compatibilityDate: "2026-07-17",
     modules: [workerdD1Module("control-identity-reconciliation.mjs")],
@@ -46,7 +47,7 @@ function identityRuntime(directory?: string): Miniflare {
 }
 
 const identitySchema = closedD1Template("identity-reconciliation", async (directory) => {
-  const runtime = identityRuntime(directory);
+  const runtime = await identityRuntime(directory);
   await withD1Cleanup(async () => {
     await ensureD1OpenTofuLedgerSchema(workerdD1Database(runtime));
   }, () => runtime.dispose());
@@ -97,7 +98,7 @@ async function openNativeIdentity(prepared: boolean): Promise<Resources> {
     );
   }
   try {
-    runtime = identityRuntime(seed?.directory);
+    runtime = await identityRuntime(seed?.directory);
     const db = workerdD1Database(runtime);
     return {
       first: new CloudflareD1OpenTofuControlStore(db),

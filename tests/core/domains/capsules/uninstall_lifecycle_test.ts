@@ -539,6 +539,7 @@ function nativeUninstallRuntime(directory: string) {
     modules: [workerdD1Module("app-uninstall-authority.mjs")],
     d1Databases: { CONTROL: "app-uninstall-authority" },
     d1Persist: join(directory, "d1"),
+    cachePersist: join(directory, "cache"),
   });
 }
 
