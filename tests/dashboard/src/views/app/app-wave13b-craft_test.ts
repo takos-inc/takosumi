@@ -224,8 +224,8 @@ describe("Cycle 7 Wave 13B visual craft, responsive polish, and cross-route CSS 
     expect(read("views/workspace/connections/ConnectionUsageBlock.tsx")).toContain(
       'import "./ConnectionUsageBlock.css";',
     );
-    expect(read("views/workspace/tabs/BillingCloudUsageSection.tsx")).toContain(
-      'import ConnectionUsageBlock from "../connections/ConnectionUsageBlock.tsx";',
+    expect(read("views/workspace/tabs/BillingCloudUsageSection.tsx")).toMatch(
+      /const ConnectionUsageBlock = lazy\(\s*routeModule\(\(\) => import\("\.\.\/connections\/ConnectionUsageBlock\.tsx"\)\),\s*\);/u,
     );
   });
 });

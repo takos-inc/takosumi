@@ -5,6 +5,7 @@ import {
   type InstallConfigView,
 } from "./control-api.ts";
 import { registerControlSessionReset } from "./control-session-bridge.ts";
+import { registerInstallConfigListCacheClear } from "./install-config-list-reset.ts";
 
 export { STORE_VIEW };
 
@@ -95,4 +96,5 @@ export async function listInstallConfigsCached(
   return request;
 }
 
+registerInstallConfigListCacheClear(clearInstallConfigListCache);
 registerControlSessionReset(() => clearInstallConfigListCache());

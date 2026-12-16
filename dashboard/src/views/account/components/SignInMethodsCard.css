@@ -1,0 +1,29 @@
+/* Local password and passkey sign-in methods card on /account (SignInMethodsCard.tsx).
+ * Split out of account-subpages.css so cold /account Profile visits never download
+ * CLI API key, notification device, or billing list rules. */
+
+.acct-sign-in-methods {
+  display: grid;
+  justify-items: start;
+  gap: var(--tg-s-3);
+}
+.acct-sign-in-methods > p {
+  margin: 0;
+}
+.acct-sign-in-methods a:not(.tg-btn) {
+  color: var(--tg-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.acct-sign-in-methods .password-form {
+  width: min(100%, 28rem);
+}
+.acct-sign-in-methods-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2);
+}
+.acct-sign-in-methods .password-form .tg-btn {
+  justify-self: start;
+}

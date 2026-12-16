@@ -161,7 +161,7 @@ export default defineConfig(({ isSsrBuild }) => ({
                 // their screens call. Co-locate tiny zero-dep leaves here since
                 // every signed-in route already loads core.
                 name: "control-api-core",
-                test: /(?:\/dashboard\/src\/lib\/(?:control-api-core|random-uuid|capsule-list-reset|safe-app-icon)\.ts$|\/dashboard\/src\/views\/app\/app-history-reset\.ts$)/,
+                test: /(?:\/dashboard\/src\/lib\/(?:control-api-core|random-uuid|capsule-list-reset|install-config-list-reset|safe-app-icon)\.ts$|\/dashboard\/src\/views\/app\/app-history-reset\.ts$)/,
               },
               {
                 name: "control-api-app-view",

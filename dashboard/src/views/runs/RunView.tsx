@@ -110,6 +110,8 @@ import { appPageHref } from "../../lib/app-url.ts";
 import { forgetAppHistoryReturn, historyReturnKey, readAppHistoryReturn } from "../app/app-history-return.ts";
 import { runGroupReturnHref } from "../../lib/run-group-links.ts";
 import LazySectionError from "../../components/LazySectionError.tsx";
+import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";
+import { clearLoadedInstallConfigListCache } from "../../lib/install-config-list-reset.ts";
 import { chunkLoadErrorMessage } from "../../lib/chunk-error.ts";
 import { createOfflineState } from "../../lib/offline.ts";
 import { routeModule } from "../../lib/route-module.ts";
@@ -141,7 +143,6 @@ const PlanResourceList = lazy(routeModule(() => import("../../components/run/Pla
 const PolicyReasonList = lazy(routeModule(() => import("../../components/run/PolicyReasonList.tsx")));
 const loadRunExpertDetails = () => import("./RunExpertDetails.tsx");
 const loadRunDecisionActions = routeModule(() => import("./run-decision-actions.ts"));
-const loadInstallConfigList = routeModule(() => import("../../lib/install-config-list.ts"));
 type AppHandoffModule = typeof import("../../lib/app-handoff.ts");
 const loadAppHandoffModule = routeModule(() => import("../../lib/app-handoff.ts"));
 const loadControlApiConnections = routeModule(
@@ -998,19 +999,8 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     workspaceId: string | undefined,
   ): void => {
     if (!workspaceId) return;
-    const loaded = decisionActions();
-    if (loaded) {
-      loaded.clearCapsuleListCache(workspaceId);
-    } else {
-      void loadRunDecisionActions()
-        .then(({ clearLoadedCapsuleListCache }) =>
-          clearLoadedCapsuleListCache(workspaceId),
-        )
-        .catch(() => {});
-    }
-    void loadInstallConfigList()
-      .then(({ clearInstallConfigListCache }) => clearInstallConfigListCache(workspaceId))
-      .catch(() => {});
+    clearLoadedCapsuleListCache(workspaceId);
+    clearLoadedInstallConfigListCache(workspaceId);
   };
 
   createEffect(() => {
@@ -2052,22 +2042,6 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     const status = runLatest()?.status;
     if (status === "failed" || status === "running") {
       preloadOnline(RunDiagnosticsSection.preload);
-    }
-  });
-  createEffect(() => {
-    const r = runLatest();
-    if (!r || offline() || decisionActions()) return;
-    const status = r.status;
-    if (
-      status === "waiting_approval" ||
-      status === "queued" ||
-      status === "running" ||
-      status === "failed" ||
-      isDeployableRun(r) ||
-      isPolicyBlockedReview(r) ||
-      (r.type === "plan" && isTerminalRunStatus(status) && status !== "succeeded")
-    ) {
-      void ensureDecisionActions({ surfaceError: false });
     }
   });
 

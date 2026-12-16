@@ -214,8 +214,9 @@ describe("RunView", () => {
     );
   });
 
-  test("terminal applies clear the install-config list cache with the rest", () => {
-    expect(source).toContain("clearInstallConfigListCache(workspaceId)");
+  test("terminal applies clear the install-config list cache synchronously via its reset bridge", () => {
+    expect(source).toContain("clearLoadedInstallConfigListCache(workspaceId)");
+    expect(source).toContain("clearLoadedCapsuleListCache(workspaceId)");
   });
 
   test("cancelling a run requires an explicit named confirmation", () => {
@@ -355,7 +356,8 @@ describe("RunView", () => {
     expect(source).toContain('const loadRunExpertDetails = () => import("./RunExpertDetails.tsx");');
     expect(source).toContain('const loadRunDecisionActions = routeModule(() => import("./run-decision-actions.ts"));');
     expect(decisionActionsSource).toContain('const loadRunRetryActions = routeModule(() => import("./run-retry-actions.ts"));');
-    expect(source).toContain('const loadInstallConfigList = routeModule(() => import("../../lib/install-config-list.ts"));');
+    expect(source).toContain('import { clearLoadedInstallConfigListCache } from "../../lib/install-config-list-reset.ts";');
+    expect(source).not.toContain("loadInstallConfigList");
     expect(completedLaunchSource).toContain('const loadUiSurfaceInterfaces = routeModule(() => import("../../lib/ui-surface-interfaces.ts"));');
     expect(source).toContain('const RunDiagnosticsSection = lazy(routeModule(() => import("./RunDiagnosticsSection.tsx")));');
     expect(source).toContain('const RunExpertDetails = lazy(routeModule(loadRunExpertDetails));');

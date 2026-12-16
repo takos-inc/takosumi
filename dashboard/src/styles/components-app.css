@@ -451,6 +451,11 @@
   background: var(--tg-bg-subtle);
   color: var(--tg-fg);
 }
+/* Preserve full box height on frame 0 (0 CLS) while keeping children hidden
+   from the accessibility tree until the post-mount live-region mutation. */
+.tg-toast-pending > * {
+  visibility: hidden;
+}
 @media (max-width: 640px) {
   .tg-toast {
     display: flex;

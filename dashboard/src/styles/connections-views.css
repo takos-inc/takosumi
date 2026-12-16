@@ -195,6 +195,16 @@
   .conn-details > summary .conn-summary-badges {
     flex-wrap: nowrap;
   }
+  .conn-details > summary .tg-settings-row-text {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: hidden;
+  }
+  .conn-details > summary .tg-settings-label,
+  .conn-details > summary .tg-settings-note {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .conn-usage-inline-pill {
     max-width: 15rem;
     overflow: hidden;
@@ -241,7 +251,7 @@
     align-content: start;
     gap: 0;
     min-width: 0;
-    min-height: 2.5rem;
+    min-height: 2.875rem;
     text-align: end;
   }
   .conn-summary-badges > :is(.tg-badge, .conn-usage-inline-pill) {
@@ -265,9 +275,9 @@
       flex-wrap: wrap;
       justify-content: flex-start;
       align-items: center;
-      align-content: center;
+      align-content: start;
       gap: var(--tg-s-1) var(--tg-s-3);
-      min-height: 1.5rem;
+      min-height: 2.875rem;
       text-align: start;
     }
     .conn-details > summary .conn-chevron { grid-column: 2; grid-row: 1 / span 2; }
@@ -287,9 +297,9 @@
     flex-wrap: wrap;
     justify-content: flex-start;
     align-items: center;
-    align-content: center;
+    align-content: start;
     gap: var(--tg-s-1) var(--tg-s-3);
-    min-height: 1.5rem;
+    min-height: 2.875rem;
     text-align: start;
   }
   .conn-details > summary .conn-chevron {

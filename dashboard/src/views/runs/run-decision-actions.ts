@@ -2,10 +2,9 @@
  * Lazy Run mutation controller (`/runs/:id`).
  *
  * Keeps the 6 mutation `createAction` paths (`approve`, `cancel`, `recheckApply`,
- * `deploy`, `restartFailedInitialPlan`, `retryPlan`), `apply-run-recovery`,
- * `capsule-list-reset`, and full `error-copy.ts` off read-only cold `/runs/:id`
- * visits while preloading automatically on actionable runs and button intent
- * for 0ms click latency.
+ * `deploy`, `restartFailedInitialPlan`, `retryPlan`), `apply-run-recovery`, and
+ * full `error-copy.ts` off cold `/runs/:id` visits while preloading on button
+ * pointer/focus/touch intent for 0ms click latency.
  */
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import { currentSessionCheck, type SessionRecord } from "../account/lib/session.ts";
@@ -21,7 +20,6 @@ import {
   createApplyRun,
 } from "../../lib/control-api-runs.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
-import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { isReviewRun } from "../../lib/run-approval.ts";
 import { canCancelRun } from "../../lib/run-cancel.ts";
@@ -33,8 +31,6 @@ import { routeModule } from "../../lib/route-module.ts";
 import { t } from "../../i18n/index.ts";
 import { createRunApplyRecovery, type ApplyAttempt } from "./run-apply-recovery.ts";
 import type { PendingRestartSnapshot, RestartConfirmationHandle } from "./run-retry-actions.ts";
-
-export { clearLoadedCapsuleListCache };
 
 const APPLY_REQUEST_TIMEOUT_MS = 45_000;
 const loadRunRetryActions = routeModule(() => import("./run-retry-actions.ts"));
@@ -88,7 +84,6 @@ export interface RunDecisionActions {
   readonly unconfirmedApply: () => ApplyAttempt | undefined;
   readonly checkingApply: () => boolean;
   readonly clearUnconfirmedApply: () => void;
-  readonly clearCapsuleListCache: (workspaceId: string) => void;
   readonly preloadRetryActions: () => void;
   readonly reset: () => void;
   readonly abort: () => void;
@@ -375,7 +370,6 @@ export function createRunDecisionActions(
     unconfirmedApply,
     checkingApply,
     clearUnconfirmedApply: applyRecovery.clearUnconfirmed,
-    clearCapsuleListCache: clearLoadedCapsuleListCache,
     preloadRetryActions: preloadRunRetryActions,
     reset,
     abort,

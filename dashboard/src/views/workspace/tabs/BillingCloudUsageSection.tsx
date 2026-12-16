@@ -4,12 +4,31 @@
  * Loaded lazily by BillingTab so cold /account/usage avoids pulling
  * ConnectionUsageBlock, connection-usage-summary, control-api-connections,
  * visible-usage, and ConnectionUsageBlock.css in its static route entry.
+ * ConnectionUsageBlock itself is also lazy-loaded here so 0-connection visits
+ * never fetch ConnectionUsageBlock or ConnectionUsageBlock.css.
  */
 import "./billing-cloud-usage.css";
-import { batch, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import {
+  batch,
+  createMemo,
+  createSignal,
+  ErrorBoundary,
+  For,
+  lazy,
+  onCleanup,
+  onMount,
+  Show,
+  Suspense,
+} from "solid-js";
 import { A } from "@solidjs/router";
 import { createVisibleUsageObserver } from "../connections/visible-usage.ts";
 import { budgetUsagePercent, formatBillingNumber } from "../../../lib/billing-format.ts";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  isLikelyStaleAssetError,
+  reloadDashboard,
+} from "../../../lib/chunk-reload.ts";
 import { ControlApiError, ControlReadTransportError } from "../../../lib/control-api-core.ts";
 import {
   getConnectionUsage,
@@ -17,12 +36,24 @@ import {
   type ConnectionUsageSummary,
   type ProviderConnection,
 } from "../../../lib/control-api-connections.ts";
+import { createOfflineState, OfflineRouteError } from "../../../lib/offline.ts";
 import { readableProviderSourceLabel } from "../../../lib/provider-labels.ts";
+import { failedRouteModule, routeModule } from "../../../lib/route-module.ts";
 import { SharedAuthSessionPreflightError } from "../../../lib/shared-auth-session-preflight.ts";
 import { restoreListFocus } from "../../../lib/list-return.ts";
-import ConnectionUsageBlock from "../connections/ConnectionUsageBlock.tsx";
 import { formatDateTime, t } from "../../../i18n/index.ts";
 import { Button } from "../../../components/ui/index.ts";
+
+const ConnectionUsageBlock = lazy(
+  routeModule(() => import("../connections/ConnectionUsageBlock.tsx")),
+);
+
+const preloadUsageBlock = (): Promise<unknown> => {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return Promise.resolve();
+  }
+  return ConnectionUsageBlock.preload().catch(() => {});
+};
 
 const CLOUD_PAGE_SIZE = 12;
 const MAX_INITIAL_VISIBLE_COALESCE = 6;
@@ -150,6 +181,10 @@ export default function BillingCloudUsageSection(props: BillingCloudUsageSection
       const owned = connections.filter((row) => row.scope !== "operator" && row.status === "verified");
       const initialBatch = owned.slice(0, CLOUD_PAGE_SIZE);
       const remaining = owned.slice(CLOUD_PAGE_SIZE);
+      // Only fetch ConnectionUsageBlock (+ ConnectionUsageBlock.css) once at
+      // least one eligible verified connection exists so 0-connection visits
+      // never download it.
+      const usageBlockReady = owned.length > 0 ? preloadUsageBlock() : undefined;
 
       // When the cloud section will paint inside or near the initial viewport,
       // coalesce the visible usage reads briefly before mounting ul.acct-list so
@@ -170,8 +205,8 @@ export default function BillingCloudUsageSection(props: BillingCloudUsageSection
         let capTimer: ReturnType<typeof setTimeout> | undefined;
         let onAbort: (() => void) | undefined;
         let settledBeforeCommit = false;
-        const allReads = Promise.all(
-          coalesceBatch.map(async (connection) => {
+        const allReads = Promise.all([
+          ...coalesceBatch.map(async (connection) => {
             const result = await fetchConnectionUsage(connection);
             if (disposed || !props.isCurrent()) return;
             if (!settledBeforeCommit) {
@@ -189,7 +224,8 @@ export default function BillingCloudUsageSection(props: BillingCloudUsageSection
               }
             });
           }),
-        );
+          usageBlockReady,
+        ]);
         const capPromise = new Promise<void>((resolve) => {
           onAbort = () => {
             if (capTimer !== undefined) {
@@ -338,7 +374,15 @@ export default function BillingCloudUsageSection(props: BillingCloudUsageSection
             )}</Show>
           </div>
           <Show when={usage()} fallback={<span class="muted">{t("common.loading")}</span>}>
-            {(summary) => <ConnectionUsageBlock usage={summary()} timestampInHeading />}
+            {(summary) => (
+              <ErrorBoundary fallback={(error, retry) => (
+                <UsageBlockLoadError error={error} retry={retry} />
+              )}>
+                <Suspense fallback={<span class="muted">{t("common.loading")}</span>}>
+                  <ConnectionUsageBlock usage={summary()} timestampInHeading />
+                </Suspense>
+              </ErrorBoundary>
+            )}
           </Show>
           <Show when={usage()?.status === "unavailable"}>
             <Button
@@ -421,5 +465,58 @@ export default function BillingCloudUsageSection(props: BillingCloudUsageSection
         </Show>
       </section>
     </Show>
+  );
+}
+
+/** Isolates chunk/offline load errors for a connection's usage readout without failing the page. */
+function UsageBlockLoadError(props: {
+  readonly error: unknown;
+  readonly retry: () => void;
+}) {
+  const unrequested = props.error instanceof OfflineRouteError;
+  const staleAsset = !unrequested &&
+    (Boolean(failedRouteModule(props.error)) || isLikelyStaleAssetError(props.error));
+  if (!unrequested && !staleAsset) throw props.error;
+  if (!unrequested) console.error("[dashboard] Connection usage block error", props.error);
+  const offline = createOfflineState();
+  onCleanup(() => {
+    if (!unrequested) cancelDashboardRecovery(props.error);
+  });
+  return (
+    <div class="acct-row-actions" role="alert" data-testid="billing-usage-block-error">
+      <span class="muted">
+        {unrequested
+          ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeReconnected")
+          : t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeInterrupted")}
+      </span>
+      <Show when={!staleAsset}>
+        <Button
+          variant="ghost"
+          size="sm"
+          type="button"
+          disabled={unrequested && offline()}
+          onClick={() => {
+            if (unrequested && offline()) return;
+            props.retry();
+          }}
+        >
+          {t("errorBoundary.tryAgain")}
+        </Button>
+      </Show>
+      <Show when={!unrequested}>
+        <Button
+          variant="ghost"
+          size="sm"
+          type="button"
+          busy={checkingDashboardAsset(props.error)}
+          disabled={offline()}
+          onClick={() => {
+            if (!offline()) reloadDashboard(props.error);
+          }}
+        >
+          {t("errorBoundary.reload")}
+        </Button>
+      </Show>
+    </div>
   );
 }

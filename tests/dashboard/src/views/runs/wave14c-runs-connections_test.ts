@@ -52,13 +52,18 @@ function between(source: string, start: string, end: string): string {
 }
 
 describe("Cycle 7 Wave 14C — Cold /runs/:id & /connections Lazy De-tangles", () => {
-  test("RunView drops eager static imports of capsule-list, app-links, app-handoff, install-return-context, control-api-connections, applied-run-state-version, run-cost, and run-plan-resources", () => {
-    expect(runViewSource).not.toContain('from "../../lib/capsule-list-reset.ts"');
-    expect(decisionActionsSource).toContain(
+  test("RunView drops eager static imports of capsule-list, install-config-list, app-links, app-handoff, install-return-context, control-api-connections, applied-run-state-version, run-cost, and run-plan-resources", () => {
+    expect(runViewSource).toContain(
       'import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";',
     );
-    expect(runViewSource).toContain("loaded.clearCapsuleListCache(workspaceId);");
+    expect(runViewSource).toContain(
+      'import { clearLoadedInstallConfigListCache } from "../../lib/install-config-list-reset.ts";',
+    );
+    expect(runViewSource).toContain("clearLoadedCapsuleListCache(workspaceId);");
+    expect(runViewSource).toContain("clearLoadedInstallConfigListCache(workspaceId);");
     expect(runViewSource).not.toContain('from "../../lib/capsule-list.ts"');
+    expect(runViewSource).not.toContain('from "../../lib/install-config-list.ts"');
+    expect(runViewSource).not.toContain("loadInstallConfigList");
 
     expect(runViewSource).toContain('import { appPageHref } from "../../lib/app-url.ts";');
     expect(runViewSource).not.toContain('from "../../lib/app-links.ts"');

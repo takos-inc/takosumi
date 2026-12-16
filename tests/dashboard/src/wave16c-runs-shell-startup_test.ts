@@ -431,27 +431,86 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
       expect(readSrc("views/runs/RunExpertDetails.tsx")).toContain('import "./RunExpertDetails.css";');
     });
 
-    test("Rank 2c: RunView lazy-loads run-decision-actions.ts via routeModule with eager initialPlanRetryReport, in-flight error upgrade, and cross-run epoch fencing", async () => {
+    test("Rank 2c: RunView lazy-loads run-decision-actions.ts via routeModule with eager initialPlanRetryReport, synchronous reset bridges, intent-only preloads, in-flight error upgrade, and cross-run epoch fencing", async () => {
       const runView = readSrc("views/runs/RunView.tsx");
       const decisionActions = readSrc("views/runs/run-decision-actions.ts");
+      const installConfigList = readSrc("lib/install-config-list.ts");
 
       expect(runView).toContain('const loadRunDecisionActions = routeModule(() => import("./run-decision-actions.ts"));');
+      expect(runView).not.toContain("loadInstallConfigList");
+      expect(runView).not.toContain('from "../../lib/install-config-list.ts"');
+      expect(runView).not.toContain('from "../../lib/capsule-list.ts"');
       expect(runView).not.toContain('from "../../lib/error-copy.ts"');
       // initial-plan-retry.ts stays eager (zero runtime deps) so Retry plan renders immediately and offline.
       expect(runView).toContain('import { initialPlanRetryReport } from "../../lib/initial-plan-retry.ts";');
       expect(runView).toContain("initialPlanRetryReport(r, capsuleLatest())");
-      expect(runView).not.toContain('from "../../lib/capsule-list-reset.ts"');
+      // Cache invalidation uses zero-dep reset bridges consolidated in control-api-core
+      // so terminal runs never fetch run-decision-actions or install-config-list chunks.
+      expect(runView).toContain('import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";');
+      expect(runView).toContain('import { clearLoadedInstallConfigListCache } from "../../lib/install-config-list-reset.ts";');
+      expect(staticRuntimeSpecifiers(readSrc("lib/install-config-list-reset.ts"))).toEqual([]);
+      expect(installConfigList).toContain("registerInstallConfigListCacheClear(clearInstallConfigListCache);");
+      const clearCachesBlock = runView.slice(
+        runView.indexOf("const clearWorkspaceProjectionCaches ="),
+        runView.indexOf("createEffect(() => {\n    const r = runLatest();\n    const titleKey ="),
+      );
+      expect(clearCachesBlock).toContain("clearLoadedCapsuleListCache(workspaceId);");
+      expect(clearCachesBlock).toContain("clearLoadedInstallConfigListCache(workspaceId);");
+      expect(clearCachesBlock).not.toContain("loadRunDecisionActions");
+      expect(clearCachesBlock).not.toContain("loadInstallConfigList");
+
       expect(runView).not.toContain('from "../account/lib/action.tsx"');
       expect(runView).toContain('from "../../lib/error-copy-core.ts"');
       expect(runView).toContain("preloadDecisionActions");
-      expect(runView).toContain('status === "waiting_approval"');
-      expect(runView).toContain('status === "queued"');
-      expect(runView).toContain('status === "running"');
-      expect(runView).toContain('status === "failed"');
-      expect(runView).toContain("isDeployableRun(r)");
       expect(runView).toContain("onPointerEnter={preloadDecisionActions}");
       expect(runView).toContain("onFocus={preloadDecisionActions}");
       expect(runView).toContain("onTouchStart={preloadDecisionActions}");
+      // No eager createEffect fetching run-decision-actions on cold running/failed/plan loads.
+      const effectsTail = runView.slice(
+        runView.indexOf("createEffect(() => {\n    const status = runLatest()?.status;"),
+        runView.indexOf("return installConsole();"),
+      );
+      expect(effectsTail).toContain("RunDiagnosticsSection.preload");
+      expect(effectsTail).not.toContain("ensureDecisionActions");
+
+      // Behavioral verification: clearLoadedInstallConfigListCache is a safe no-op before
+      // install-config-list.ts loads and clears its cache once loaded (without fetching chunks).
+      const resetMod = await import("../../../dashboard/src/lib/install-config-list-reset.ts");
+      const seenCleared: Array<string | undefined> = [];
+      const unregisterProbe = resetMod.registerInstallConfigListCacheClear((ws) => {
+        seenCleared.push(ws);
+      });
+      try {
+        resetMod.clearLoadedInstallConfigListCache("ws_before_load");
+        expect(seenCleared).toEqual(["ws_before_load"]);
+      } finally {
+        unregisterProbe();
+      }
+      const installConfigMod = await import("../../../dashboard/src/lib/install-config-list.ts");
+      const realFetch = globalThis.fetch;
+      const fetchedUrls: string[] = [];
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        fetchedUrls.push(String(input));
+        return Response.json({ installConfigs: [] });
+      }) as typeof fetch;
+      try {
+        installConfigMod.clearInstallConfigListCache();
+        await installConfigMod.listInstallConfigsCached("ws_a");
+        await installConfigMod.listInstallConfigsCached("ws_b");
+        expect(fetchedUrls).toEqual([
+          "/api/v1/capsule-configs?workspaceId=ws_a",
+          "/api/v1/capsule-configs?workspaceId=ws_b",
+        ]);
+        // Clearing ws_a via the reset bridge invalidates ws_a while preserving ws_b.
+        resetMod.clearLoadedInstallConfigListCache("ws_a");
+        await installConfigMod.listInstallConfigsCached("ws_b");
+        expect(fetchedUrls.length).toBe(2);
+        await installConfigMod.listInstallConfigsCached("ws_a");
+        expect(fetchedUrls.length).toBe(3);
+      } finally {
+        installConfigMod.clearInstallConfigListCache();
+        globalThis.fetch = realFetch;
+      }
 
       // Blocking #1: clicking while preload is in-flight upgrades surfaceDecisionLoadError,
       // and preloadRetryActions routes through ensureDecisionActions without a duplicate load.
@@ -865,10 +924,12 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
       expect(shellToolsChunk).not.toContain("app-handoff-constants");
       expect(shellToolsChunk).not.toContain("api-surface");
 
-      // capsule-list-reset, app-history-reset, and safe-app-icon co-located in control-api-core
-      // (keeping api-surface out of control-api-core and safe-app-icon out of app-identity).
+      // capsule-list-reset, install-config-list-reset, app-history-reset, and safe-app-icon
+      // co-located in control-api-core (keeping api-surface out of control-api-core and
+      // safe-app-icon out of app-identity).
       const controlApiCoreChunk = chunkGroup("control-api-core");
       expect(controlApiCoreChunk).toContain("capsule-list-reset");
+      expect(controlApiCoreChunk).toContain("install-config-list-reset");
       expect(controlApiCoreChunk).toContain("app-history-reset");
       expect(controlApiCoreChunk).toContain("safe-app-icon");
       expect(controlApiCoreChunk).not.toContain("api-surface");

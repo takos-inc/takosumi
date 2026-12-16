@@ -1,6 +1,7 @@
-/* Account subpage styles (CLI API keys, notification devices, billing/usage lists,
-   and local sign-in methods). Split out of account-views.css so cold /account
-   Profile visits never download list/confirm/disclosure/sign-in-method rules. */
+/* Account subpage styles (CLI API keys, notification devices, and billing/usage lists).
+   Split out of account-views.css so cold /account Profile visits never download
+   list/confirm/disclosure rules. Local sign-in-method rules live in
+   views/account/components/SignInMethodsCard.css. */
 
 .acct-help {
   margin: 0;
@@ -208,31 +209,6 @@
 }
 .acct-account .acct-row {
   padding-inline: 0;
-}
-.acct-sign-in-methods {
-  display: grid;
-  justify-items: start;
-  gap: var(--tg-s-3);
-}
-.acct-sign-in-methods > p {
-  margin: 0;
-}
-.acct-sign-in-methods a:not(.tg-btn) {
-  color: var(--tg-accent-text);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.acct-sign-in-methods .password-form {
-  width: min(100%, 28rem);
-}
-.acct-sign-in-methods-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--tg-s-2);
-}
-.acct-sign-in-methods .password-form .tg-btn {
-  justify-self: start;
 }
 .acct-account .tg-settings-tip > summary:focus-visible {
   outline: 2px solid var(--tg-accent);

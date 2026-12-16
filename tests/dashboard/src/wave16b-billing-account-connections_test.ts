@@ -71,9 +71,29 @@ describe("Wave 16B — Billing / Usage CLS (C9Y-02) & Perf Rank 1", () => {
     expect(cloudUsageSection).toContain('from "../../../lib/control-api-connections.ts"');
     expect(cloudUsageSection).not.toContain('from "../../../lib/error-copy.ts"');
     expect(cloudUsageSection).toContain('data-testid="provider-usage-section"');
+    expect(cloudUsageSection).not.toMatch(
+      /^import\s+ConnectionUsageBlock\s+from\s+"\.\.\/connections\/ConnectionUsageBlock\.tsx"/mu,
+    );
+    expect(cloudUsageSection).toMatch(
+      /const ConnectionUsageBlock = lazy\(\s*routeModule\(\(\) => import\("\.\.\/connections\/ConnectionUsageBlock\.tsx"\)\),\s*\);/u,
+    );
+    expect(cloudUsageSection).toContain("const usageBlockReady = owned.length > 0 ? preloadUsageBlock() : undefined;");
+    expect(cloudUsageSection).toContain("<ErrorBoundary");
+    expect(cloudUsageSection).toContain("<Suspense");
   });
 
-  test("C9Y-02: BillingTab coordinates data-route-pending, CommercialBillingPanel derives initial fields synchronously, and cloud usage removes late :has() hint toggle", () => {
+  test("C9Y-02: Toast preserves frame-0 layout height while deferring accessibility visibility, BillingTab coordinates data-route-pending, CommercialBillingPanel derives initial fields synchronously, and cloud usage removes late :has() hint toggle", () => {
+    const toastSource = readSrc("components/ui/Toast.tsx");
+    const componentsAppCss = readSrc("styles/components-app.css");
+    expect(toastSource).not.toContain("<Show when={announce()}>");
+    expect(toastSource).toContain('"tg-toast-pending": !announce()');
+    expect(toastSource).toContain('setTimeout(() => setAnnounce(true), 0)');
+    expect(toastSource).toContain('role={tone() === "error" ? "alert" : "status"}');
+    expect(toastSource.match(/props\.children/gu)?.length).toBe(1);
+    expect(componentsAppCss).toMatch(
+      /\.tg-toast-pending > \*\s*\{\s*visibility:\s*hidden;\s*\}/u,
+    );
+
     expect(billingTab).toContain(
       'data-route-pending={routePending() ? "" : undefined}',
     );
@@ -113,18 +133,18 @@ describe("Wave 16B — Billing / Usage CLS (C9Y-02) & Perf Rank 1", () => {
 describe("Wave 16B — Account CSS Split (Perf Rank 7b)", () => {
   const accountViewsCss = readSrc("styles/account-views.css");
   const accountSubpagesCss = readSrc("styles/account-subpages.css");
+  const signInMethodsCss = readSrc("views/account/components/SignInMethodsCard.css");
   const profileSection = readSrc("views/account/sections/ProfileSection.tsx");
   const apiKeysCard = readSrc("views/account/components/TakosumiApiKeysCard.tsx");
   const devicesCard = readSrc("views/account/components/NotificationDevicesCard.tsx");
   const signInMethodsCard = readSrc("views/account/components/SignInMethodsCard.tsx");
   const billingTab = readSrc("views/workspace/tabs/BillingTab.tsx");
 
-  test("moves subpage-only rules out of account-views.css into account-subpages.css and keeps ProfileSection free of static DeferredSettings", () => {
+  test("moves subpage-only rules out of account-views.css into account-subpages.css, isolates SignInMethodsCard.css off cold /account, and keeps ProfileSection free of static DeferredSettings", () => {
     for (const selector of [
       ".acct-list",
       ".acct-row",
       ".acct-confirm",
-      ".acct-sign-in-methods",
       ".tg-settings-tip",
       ".tg-settings-back",
       ".tg-settings-section-head",
@@ -133,7 +153,15 @@ describe("Wave 16B — Account CSS Split (Perf Rank 7b)", () => {
       expect(accountSubpagesCss).toContain(selector);
     }
 
-    for (const caller of [apiKeysCard, devicesCard, signInMethodsCard, billingTab]) {
+    // SignInMethodsCard owns .acct-sign-in-methods* so cold /account never downloads account-subpages.css.
+    expect(accountViewsCss).not.toContain(".acct-sign-in-methods");
+    expect(accountSubpagesCss).not.toContain(".acct-sign-in-methods");
+    expect(signInMethodsCss).toContain(".acct-sign-in-methods {");
+    expect(signInMethodsCss).toContain(".acct-sign-in-methods-actions {");
+    expect(signInMethodsCard).toContain('import "./SignInMethodsCard.css";');
+    expect(signInMethodsCard).not.toContain("account-subpages.css");
+
+    for (const caller of [apiKeysCard, devicesCard, billingTab]) {
       expect(caller).toContain("account-subpages.css");
     }
 
@@ -204,6 +232,19 @@ describe("Wave 16B — Connections Flows, Forced-Colors, CLS & Lazy Row Details"
     expect(connectionsViewsCss).toMatch(
       /@media \(min-width:\s*721px\)\s*\{[^}]*\.conn-details > summary \.conn-summary-badges\s*\{\s*flex-wrap:\s*nowrap;/u,
     );
+    const desktopBlock = connectionsViewsCss.slice(
+      connectionsViewsCss.indexOf("@media (min-width: 721px)"),
+      connectionsViewsCss.indexOf("@media (max-width: 720px)"),
+    );
+    expect(desktopBlock).toMatch(
+      /\.conn-details > summary \.tg-settings-row-text\s*\{[^}]*overflow:\s*hidden;/u,
+    );
+    expect(desktopBlock).toMatch(
+      /\.conn-details > summary \.tg-settings-label,\s*\.conn-details > summary \.tg-settings-note\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/u,
+    );
+    expect(connectionsViewsCss.match(/min-height:\s*2\.875rem;/gu)?.length).toBe(3);
+    expect(connectionsViewsCss).not.toContain("min-height: 1.5rem;");
+    expect(connectionsViewsCss).not.toContain("align-content: center;");
   });
 
   test("Rank 4 & C9X-16: lazy ConnectionRowDetails/actions drop action.tsx & takoform-direct-login.ts from cold ConnectionsTab, restore reconnect focus, reset search on workspace change, and add empty-search Clear button", () => {
@@ -501,6 +542,7 @@ describe("Wave 16B — Connections Flows, Forced-Colors, CLS & Lazy Row Details"
       "views/workspace/tabs/billing-cloud-usage.css",
       "styles/account-views.css",
       "styles/account-subpages.css",
+      "views/account/components/SignInMethodsCard.css",
       "styles/connections-views.css",
       "views/workspace/connections/connection-row-details.css",
       "views/workspace/connections/ConnectionUsageBlock.css",
