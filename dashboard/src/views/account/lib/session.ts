@@ -517,6 +517,18 @@ export function preloadInitialSession(): void {
   void refreshSession(initialSessionOptions).catch(() => undefined);
 }
 
+/** Side-effect-free read of the currently cached session without triggering a background refresh. */
+export function peekSession(): SessionRecord | null {
+  if (
+    cachedSession &&
+    cachedSession.expiresAt > 0 &&
+    cachedSession.expiresAt < Date.now()
+  ) {
+    return null;
+  }
+  return cachedSession;
+}
+
 /**
  * Synchronous accessor for the cached session. Returns null until the
  * first `refreshSession()` resolves. Callers that need a guaranteed

@@ -239,6 +239,28 @@ describe("Wave 16B — Connections Flows, Forced-Colors, CLS & Lazy Row Details"
     expect(rowDetails).toContain('data-testid="conn-test-btn"');
     expect(rowActions).toContain("options.restoreFocusAfterReconnect(connection.id)");
 
+    // Returned row summary re-aligns after lazy ConnectionRowDetails mounts while bindings
+    // are in flight, and cancels alignFrame on user input, app-link focus, and cleanup.
+    const listReturnBlock = connectionsTab.slice(
+      connectionsTab.indexOf("if (listReturn) {"),
+      connectionsTab.indexOf("const providerConnectionRows ="),
+    );
+    expect(listReturnBlock).toContain("let alignFrame = 0;");
+    expect(listReturnBlock).toContain("const alignReturnedSummary = () => {");
+    expect(listReturnBlock).toContain("else alignReturnedSummary();");
+    expect(listReturnBlock).toMatch(
+      /onListInteraction\(\(\) => \{\s*cancelled = true;\s*cancelAnimationFrame\(alignFrame\);\s*\}\);/u,
+    );
+    expect(listReturnBlock).toMatch(
+      /onCleanup\(\(\) => \{[\s\S]*?cancelAnimationFrame\(frame\);\s*cancelAnimationFrame\(alignFrame\);/u,
+    );
+    expect(listReturnBlock).toMatch(
+      /focusedApp = true;\s*cancelAnimationFrame\(alignFrame\);\s*restoreListFocus\(appLink, listReturn\.linkTop\);/u,
+    );
+    expect(listReturnBlock).toMatch(
+      /if \(usageDone && row\.querySelector\("\.conn-detail-body"\)\) \{[\s\S]*?restoreListFocus\(summary, listReturn\.rowTop\);[\s\S]*?stop\(\);/u,
+    );
+
     // Pure reconnect helpers work identically after extraction.
     const catalog: ConnectionSetupCatalog = {
       recipes: [],

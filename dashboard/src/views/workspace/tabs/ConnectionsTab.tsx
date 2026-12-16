@@ -632,18 +632,21 @@ export default function ConnectionsTab(props: {
     preloadRowDetails();
     let cancelled = false;
     let frame = 0;
+    let alignFrame = 0;
     let usageDone = false;
     let focusPending = false;
     let focusedApp = false;
     let verifiedCapsuleId: string | undefined;
     const stop = onListInteraction(() => {
       cancelled = true;
+      cancelAnimationFrame(alignFrame);
     });
     onCleanup(() => {
       cancelled = true;
       retryReturnAppFocus = undefined;
       stop();
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(alignFrame);
       setPriorityReturnApp(undefined);
     });
     let attempted = false;
@@ -659,6 +662,15 @@ export default function ConnectionsTab(props: {
         );
         const summary = row?.querySelector("summary");
         if (!row || !summary || !valid()) { stop(); return; }
+        const alignReturnedSummary = () => {
+          if (!valid() || focusedApp || !row.open) return;
+          cancelAnimationFrame(alignFrame);
+          alignFrame = requestAnimationFrame(() => {
+            alignFrame = 0;
+            if (!valid() || focusedApp || !row.open || document.activeElement !== summary) return;
+            restoreListFocus(summary, listReturn.rowTop);
+          });
+        };
         const focusReturnedApp = (capsuleId: string) => {
           if (!valid() || focusedApp || focusPending) return;
           focusPending = true;
@@ -671,10 +683,17 @@ export default function ConnectionsTab(props: {
             const appLink = [...row.querySelectorAll<HTMLAnchorElement>("[data-connection-app-capsule]")]
               .find(link => link.dataset.connectionAppCapsule === capsuleId);
             if (!appLink) {
-              if (usageDone && row.querySelector(".conn-detail-body")) stop();
+              if (usageDone && row.querySelector(".conn-detail-body")) {
+                cancelAnimationFrame(alignFrame);
+                if (document.activeElement === summary) {
+                  restoreListFocus(summary, listReturn.rowTop);
+                }
+                stop();
+              }
               return;
             }
             focusedApp = true;
+            cancelAnimationFrame(alignFrame);
             restoreListFocus(appLink, listReturn.linkTop);
             if (usageDone) stop();
           });
@@ -699,6 +718,7 @@ export default function ConnectionsTab(props: {
           if (!valid() || focusedApp) return;
           if (verifiedCapsuleId) focusReturnedApp(verifiedCapsuleId);
           else if (usageDone) focusReturnedApp(listReturn.capsuleId);
+          else alignReturnedSummary();
         };
         openingReturn = row;
         row.open = true;

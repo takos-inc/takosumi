@@ -199,7 +199,8 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
         expect(connections.length).toBe(1);
         connections[0]!.onerror?.();
 
-        // Consecutive poll failures apply bounded exponential backoff: 3s, 6s, 12s, 24s, 30s, then cap at 5.
+        // Consecutive poll failures keep the first transient retry at 3s, then apply bounded
+        // exponential backoff: 3s, 3s, 6s, 12s, 24s, then cap at 5 failures.
         const observedDelays: number[] = [];
         for (let attempt = 0; attempt < 5; attempt++) {
           const delay = env.flushNextTimer();
@@ -210,7 +211,7 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
           fixture.setError(new Error("transient network error"));
           fixture.setLoading(false);
         }
-        expect(observedDelays).toEqual([3_000, 6_000, 12_000, 24_000, 30_000]);
+        expect(observedDelays).toEqual([3_000, 3_000, 6_000, 12_000, 24_000]);
         // After 5 consecutive failures, fallback polling stops completely.
         expect(env.timers.size).toBe(0);
 
@@ -234,13 +235,14 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
         connections[connections.length - 1]!.onerror?.();
         expect(env.flushNextTimer()).toBe(3_000);
 
-        // Authoritative 403/404 immediately stops polling without waiting for 5 failures.
-        fixture.setLoading(true);
-        fixture.setError(new ControlApiError(403, "forbidden", "forbidden"));
-        fixture.setLoading(false);
-        expect(env.timers.size).toBe(0);
-
-        // Visibility return while online resets failure count and refetches once cleared.
+        // Two failures reach the 6s backoff step; visibility return while online resets back to 3s.
+        for (let i = 0; i < 2; i++) {
+          fixture.setLoading(true);
+          fixture.setError(new Error("transient network error"));
+          fixture.setLoading(false);
+          if (i === 0) expect(env.flushNextTimer()).toBe(3_000);
+        }
+        expect([...env.timers.values()][0]?.delay).toBe(6_000);
         fixture.setError(undefined);
         env.setHidden(true);
         env.dispatchDocument("visibilitychange");
@@ -248,6 +250,14 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
         env.setHidden(false);
         env.dispatchDocument("visibilitychange");
         expect(fixture.requests.length).toBeGreaterThan(requestsBeforeOnlineReturn);
+        connections[connections.length - 1]!.onerror?.();
+        expect(env.flushNextTimer()).toBe(3_000);
+
+        // Authoritative 403/404 immediately stops polling without waiting for 5 failures.
+        fixture.setLoading(true);
+        fixture.setError(new ControlApiError(403, "forbidden", "forbidden"));
+        fixture.setLoading(false);
+        expect(env.timers.size).toBe(0);
       } finally {
         fixture.dispose();
       }
@@ -652,6 +662,9 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
       expect(userMenu).not.toContain("session.ts");
 
       expect(popover).toContain('import "./UserMenuPopover.css";');
+      expect(popover).toContain("peekSession");
+      expect(popover).not.toContain("readSession");
+      expect(popover).toContain("onSessionChange");
       expect(popover).toContain("HelpCircle");
       expect(popover).toContain("LogOut");
       expect(popoverCss).toContain(".user-menu-pop {");
@@ -662,6 +675,71 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
       expect(shellCss).toContain(".topbar-user {");
       expect(shellCss).toContain(".user-menu-count {");
       expect(shellCss).toContain(".user-menu-fallback {");
+    });
+
+    test("Rank 3: peekSession reads cached session side-effect-free without triggering fetch even past CACHE_TTL_MS", async () => {
+      const { clearSession, peekSession, refreshSession } = await import(
+        "../../../dashboard/src/views/account/lib/session.ts"
+      );
+      const realFetch = globalThis.fetch;
+      const realNow = Date.now;
+      let now = 1_700_000_000_000;
+      const reads: string[] = [];
+
+      Date.now = () => now;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (init?.method === "DELETE") {
+          return new Response(null, { status: 204 });
+        }
+        reads.push(path);
+        if (path === "/api/v1/dashboard/bootstrap?includeWorkspaces=false") {
+          return Response.json({
+            session: {
+              subject: "usr_peek",
+              displayName: "Ada",
+              email: "ada@example.test",
+              expiresAt: now + 60_000,
+            },
+          });
+        }
+        throw new Error(`unexpected fetch: ${path}`);
+      }) as typeof fetch;
+
+      try {
+        clearSession();
+        reads.length = 0;
+
+        // Uninitialized cache: returns null without firing fetch.
+        expect(peekSession()).toBeNull();
+        expect(reads).toEqual([]);
+
+        // Populated cache: returns session; still fires no fetch when stale past 30s CACHE_TTL_MS.
+        await refreshSession();
+        expect(reads).toEqual(["/api/v1/dashboard/bootstrap?includeWorkspaces=false"]);
+        expect(peekSession()).toMatchObject({
+          subject: "usr_peek",
+          displayName: "Ada",
+          email: "ada@example.test",
+        });
+
+        now += 31_000;
+        expect(peekSession()).toMatchObject({
+          subject: "usr_peek",
+          displayName: "Ada",
+          email: "ada@example.test",
+        });
+        expect(reads).toEqual(["/api/v1/dashboard/bootstrap?includeWorkspaces=false"]);
+
+        // Expired session returns null without firing fetch.
+        now += 30_000;
+        expect(peekSession()).toBeNull();
+        expect(reads).toEqual(["/api/v1/dashboard/bootstrap?includeWorkspaces=false"]);
+      } finally {
+        clearSession();
+        Date.now = realNow;
+        globalThis.fetch = realFetch;
+      }
     });
 
     test("C9Y-04, C9Y-05 base, C9Y-06, C9Y-09: forced-colors active indicators, badge dot, divider, count border, and unclipped mobile-tab focus ring", () => {

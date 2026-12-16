@@ -17,7 +17,7 @@ import { useLocation, useNavigate } from "@solidjs/router";
 import { Bell, HelpCircle, LogOut, UserCircle2 } from "lucide-solid";
 import {
   onSessionChange,
-  readSession,
+  peekSession,
   signOutSession,
   type SessionRecord,
 } from "../../lib/session.ts";
@@ -80,16 +80,17 @@ export interface UserMenuPopoverProps {
 }
 
 export default function UserMenuPopover(props: UserMenuPopoverProps) {
-  const [session, setSession] = createSignal<SessionRecord | null>(readSession());
+  const [session, setSession] = createSignal<SessionRecord | null>(peekSession());
   const [signOutUnavailable, setSignOutUnavailable] = createSignal(false);
   const nav = useNavigate();
   const location = useLocation();
   let disposed = false;
 
   onMount(() => {
-    // The first readSession() can still be null while /session/me is inflight;
-    // subscribe so displayName/email fill in once it resolves.
-    setSession(readSession());
+    // The first peekSession() can still be null while /session/me is inflight;
+    // subscribe so displayName/email fill in once it resolves without kicking
+    // off a background session refresh on popover open.
+    setSession(peekSession());
     const unsubscribe = onSessionChange(setSession);
     onCleanup(() => {
       disposed = true;

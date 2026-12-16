@@ -245,7 +245,10 @@ export function observeRun<Scope extends RunScope>({
     if (run.loading) return;
     const failures = consecutivePollFailures();
     if (failures >= MAX_FALLBACK_POLL_FAILURES) return;
-    const delay = Math.min(FALLBACK_POLL_MS * 2 ** failures, FALLBACK_POLL_MAX_MS);
+    const delay = Math.min(
+      FALLBACK_POLL_MS * 2 ** Math.max(0, failures - 1),
+      FALLBACK_POLL_MAX_MS,
+    );
     const timer = setTimeout(() => {
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       if (isRunReadUnavailable(run.error)) return;
