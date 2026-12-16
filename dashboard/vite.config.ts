@@ -264,14 +264,15 @@ export default defineConfig(({ isSsrBuild }) => ({
                 test: /\/src\/(?:lib\/install-activity-(?:feed|key|link)|views\/new\/install-attempt-url)\.ts$/,
               },
               {
-                // Store startup reads its directory, sources and client together.
+                // Store startup reads its directory, labels, sources and client together.
                 name: "store-catalogue",
-                test: /\/src\/lib\/tcs-(?:aggregate|client|servers|listing-source)\.ts$/,
+                test: /\/src\/lib\/tcs-(?:aggregate|client|servers|listing-source|labels)\.ts$/,
               },
               {
                 // Home, Store and management choose and render app links together.
                 name: "open-routing",
-                test: /\/dashboard\/src\/lib\/(?:app-launch-link|open-routing|phone-platform)\.ts$/,
+                // Keep the client constants alongside their only browser consumer.
+                test: /\/(?:dashboard\/src\/lib\/(?:app-launch-link|open-routing|app-screens|phone-platform)|contract\/interface-client-constants)\.ts$/,
               },
               {
                 name: "app-identity",

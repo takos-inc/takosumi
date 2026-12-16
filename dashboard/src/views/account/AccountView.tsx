@@ -103,13 +103,12 @@ function Inner(props: { readonly session: SessionRecord }) {
     });
     onCleanup(() => cancelAnimationFrame(frame));
   });
-  const title = () => {
-    const current = section();
+  const title = (current: AccountSection | undefined) => {
     const label = ACCOUNT_SECTIONS.find((item) => item.id === current)?.labelKey;
     return current !== "me" && label ? t(label) : t("account.title");
   };
   createEffect(() => {
-    setDocumentTitle(title());
+    setDocumentTitle(title(section()));
   });
 
   return (
@@ -129,7 +128,7 @@ function Inner(props: { readonly session: SessionRecord }) {
           </Show>
           <header class="tg-page-header">
             <div class="tg-page-header-text">
-              <h1 class="tg-page-title" tabindex="-1" ref={heading}>{title()}</h1>
+              <h1 class="tg-page-title" tabindex="-1" ref={heading}>{title(current())}</h1>
             </div>
           </header>
           <div class="acct-section">

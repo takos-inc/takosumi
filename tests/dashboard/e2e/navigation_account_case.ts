@@ -2167,11 +2167,14 @@ export function registerNavigationAccountCases(mode: string): void {
       await usageLink.press("Enter");
       await expect(page).toHaveURL(/\/account\/usage$/u);
       await expect(usageHeading).toBeFocused();
+      await expect(page).toHaveTitle(/^料金と利用量 \| /u);
       await expect(sections).toHaveCount(0);
       await page.goBack();
       await expect(usageLink).toBeFocused();
+      await expect(page).toHaveTitle(/^アカウント \| /u);
       await page.goForward();
       await expect(usageHeading).toBeFocused();
+      await expect(page).toHaveTitle(/^料金と利用量 \| /u);
       await expect(page.getByRole("heading", { name: "利用履歴", level: 2 })).toBeVisible();
       await expect(page.getByText("3 分", { exact: true })).toBeVisible();
       await expect(page.getByText("1 回", { exact: true })).toBeVisible();
