@@ -49,6 +49,11 @@ import * as controlApiUsage from "../../../dashboard/src/lib/control-api-usage.t
 import * as controlApiNotifications from "../../../dashboard/src/lib/control-api-notifications.ts";
 import * as controlApiWrite from "../../../dashboard/src/lib/control-api-write.ts";
 import * as controlApiAppsRead from "../../../dashboard/src/lib/control-api-apps-read.ts";
+import * as tcsClient from "../../../dashboard/src/lib/tcs-client.ts";
+import * as tcsDetail from "../../../dashboard/src/lib/tcs-detail.ts";
+import * as tcsListingIdentity from "../../../dashboard/src/lib/tcs-listing-identity.ts";
+import { OfflineRouteError } from "../../../dashboard/src/lib/offline.ts";
+import { ensureTcsDetail, peekStoreMeta } from "../../../dashboard/src/views/new/install-store-loaders.ts";
 
 const root = resolve(import.meta.dir, "../../..");
 const srcRoot = resolve(root, "dashboard/src");
@@ -342,6 +347,7 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
       "control-api-notifications.ts",
       "control-api-write.ts",
       "tcs-detail.ts",
+      "tcs-listing-identity.ts",
       "tcs-servers-manage.ts",
       "app-links.ts",
     ]) {
@@ -385,13 +391,52 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
     expect(controlsGroup).toContain("RelativeTime\\.tsx");
     expect(controlsGroup).toContain("icons\\/(?:log-in|arrow-right)");
 
-    // store-catalogue no longer owns contract/sources.ts.
+    // store-catalogue no longer owns contract/sources.ts and must stay free of tcs-listing-identity.ts.
     const storeCatStart = viteConfig.indexOf('name: "store-catalogue"');
     const storeCatEnd = viteConfig.indexOf('name: "open-routing"');
     expect(storeCatStart).toBeGreaterThan(-1);
     expect(storeCatEnd).toBeGreaterThan(storeCatStart);
     const storeCatGroup = viteConfig.slice(storeCatStart, storeCatEnd);
     expect(storeCatGroup).not.toContain("sources");
+    expect(storeCatGroup).not.toContain("listing-identity");
+
+    // Barrel compatibility for extracted TCS identity and telemetry helpers.
+    expect(tcsClient.splitTcsListingId).toBe(tcsListingIdentity.splitTcsListingId);
+    expect(tcsClient.tcsListingIdentity).toBe(tcsListingIdentity.tcsListingIdentity);
+    expect(tcsClient.recordTcsListingEvent).toBe(tcsDetail.recordTcsListingEvent);
+
+    // Shared Store-detail/meta loaders own the single routeModule instances for
+    // AppInstallStoreMeta and tcs-detail; neither InstallView nor AppInstallPage
+    // instantiates duplicate loaders or statically imports Store UI/catalogue code.
+    const installStoreLoaders = readSrc("views/new/install-store-loaders.ts");
+    const installView = readSrc("views/new/InstallView.tsx");
+    const appInstallPage = readSrc("views/new/AppInstallPage.tsx");
+    expect(installStoreLoaders).toContain('routeModule(() => import("./AppInstallStoreMeta.tsx"))');
+    expect(installStoreLoaders).toContain('routeModule(() => import("../../lib/tcs-detail.ts"))');
+    expect(installStoreLoaders).not.toMatch(/^\s*import\s+(?!type\b)[^;]*from\s*"(?:\.\/AppInstallStoreMeta\.tsx|\.\.\/\.\.\/lib\/tcs-(?:detail|client)\.ts|\.\.\/store\/(?:StoreListingDetails\.tsx|store-labels\.ts))"/mu);
+
+    for (const [label, source] of [
+      ["InstallView.tsx", installView],
+      ["AppInstallPage.tsx", appInstallPage],
+    ] as const) {
+      expect(source, `${label} must use shared install-store-loaders`).toContain(
+        'from "./install-store-loaders.ts"',
+      );
+      expect(source, `${label} must not instantiate duplicate AppInstallStoreMeta routeModule`).not.toContain(
+        'routeModule(() => import("./AppInstallStoreMeta.tsx"))',
+      );
+      expect(source, `${label} must not instantiate duplicate tcs-detail routeModule`).not.toContain(
+        'routeModule(() => import("../../lib/tcs-detail.ts"))',
+      );
+    }
+
+    expect(appInstallPage).not.toContain("StoreListingDetails.tsx");
+    expect(appInstallPage).not.toContain("store-labels.ts");
+    expect(appInstallPage).not.toMatch(/^\s*import\s+(?!type\b)[^;]*from\s*"\.\.\/\.\.\/lib\/tcs-client\.ts"/mu);
+    expect(appInstallPage).toContain('from "../../lib/tcs-listing-identity.ts"');
+    expect(appInstallPage).toContain("peekStoreMeta() ?? storeMetaResource.latest");
+    expect(appInstallPage).not.toContain("storeMetaResource()");
+    expect(appInstallPage).toContain("Boolean(storeMeta()?.StoreRating)");
 
     expect(viteConfig).toContain("icons\\/log-in");
     expect(viteConfig).toContain("current-resource-inventory\\.ts");
@@ -400,7 +445,7 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
     expect(viteConfig).toContain("install-configs\\.ts");
   });
 
-  test("Rank 10 built dist closure: public /sign-in, handoff, and /legal/* chunks have zero transitive static edges to signed-in/store chunks", () => {
+  test("Rank 10 built dist closure: public /sign-in, handoff, /legal/*, StorePage, InstallView, and AppInstallPage stay isolated", () => {
     const assetsDir = resolve(root, "dashboard/dist/assets");
     if (!existsSync(assetsDir)) return;
     const files = readdirSync(assetsDir).filter((file) => file.endsWith(".js"));
@@ -425,7 +470,26 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
       return [...visited].sort();
     };
 
-    const bannedPrefixes = [
+    const assertNoStaticLeaks = (
+      entryPrefix: string,
+      banned: readonly string[],
+      reason: string,
+    ) => {
+      const matches = files.filter((file) => file.startsWith(entryPrefix));
+      expect(matches.length, `expected built chunk matching ${entryPrefix}*.js`).toBeGreaterThan(0);
+      for (const chunk of matches) {
+        const closure = walkStaticImportGraph(chunk);
+        const leaks = closure.filter((dep) =>
+          banned.some((prefix) => dep.startsWith(prefix)),
+        );
+        expect(
+          { chunk, leaks, closure },
+          `${chunk} must have zero transitive static edges to ${reason}`,
+        ).toEqual(expect.objectContaining({ leaks: [] }));
+      }
+    };
+
+    const publicBanned = [
       "store-catalogue-",
       "shell-tools-",
       "control-api-core-",
@@ -440,18 +504,181 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
       "StandaloneSignInMethods-",
       "LegalView-",
     ]) {
-      const matches = files.filter((file) => file.startsWith(prefix));
-      expect(matches.length, `expected built chunk matching ${prefix}*.js`).toBeGreaterThan(0);
-      for (const chunk of matches) {
-        const closure = walkStaticImportGraph(chunk);
-        const leaks = closure.filter((dep) =>
-          bannedPrefixes.some((banned) => dep.startsWith(banned)),
-        );
-        expect(
-          { chunk, leaks, closure },
-          `${chunk} must have zero transitive static edges to signed-in/store chunks`,
-        ).toEqual(expect.objectContaining({ leaks: [] }));
+      assertNoStaticLeaks(prefix, publicBanned, "signed-in/store chunks");
+    }
+
+    // Plain Git URL installs (`AppInstallPage-*.js`) and the `/new` route shell
+    // (`InstallView-*.js`) must have zero transitive static edges to Store chunks.
+    const installStoreBanned = [
+      "store-catalogue-",
+      "StorePage-",
+      "StoreListingDetails-",
+      "AppInstallStoreMeta-",
+      "tcs-detail-",
+    ];
+    assertNoStaticLeaks("AppInstallPage-", installStoreBanned, "store chunks");
+    assertNoStaticLeaks("InstallView-", installStoreBanned, "store chunks");
+
+    // Store browse (`StorePage-*.js`) must have zero transitive static edges to
+    // Store-detail / AppInstallPage chunks.
+    assertNoStaticLeaks(
+      "StorePage-",
+      [
+        "tcs-detail-",
+        "AppInstallStoreMeta-",
+        "StoreListingDetails-",
+        "AppInstallPage-",
+      ],
+      "store detail / install page chunks",
+    );
+  });
+
+  test("Rank 10 Store loader dedupe/retry and createResource.latest Suspense continuity", async () => {
+    // 1. Direct shared loader dedupe + offline retry recovery (no poisoned cache).
+    expect(peekStoreMeta()).toBeUndefined();
+    const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      value: { onLine: false },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      await expect(ensureTcsDetail()).rejects.toBeInstanceOf(OfflineRouteError);
+    } finally {
+      if (prevNavigatorDesc) {
+        Object.defineProperty(globalThis, "navigator", prevNavigatorDesc);
+      } else {
+        Reflect.deleteProperty(globalThis, "navigator");
       }
+    }
+    const inflightA = ensureTcsDetail();
+    const inflightB = ensureTcsDetail();
+    expect(inflightA).toBe(inflightB);
+    const [modA, modB] = await Promise.all([inflightA, inflightB]);
+    expect(modA).toBe(modB);
+    expect(modA.fetchTcsListing).toBe(tcsDetail.fetchTcsListing);
+    expect(await ensureTcsDetail()).toBe(modA);
+
+    // 2. SolidJS createResource.latest + catch(() => null) + peekStoreMeta():
+    // cold load suspends <Suspense> (0 CLS), failed initial load settles cleanly
+    // into fallback, Retry via refetch() does NOT re-enter <Suspense> and
+    // reactively updates when loaded, and warm peekStoreMeta() skips suspense.
+    const solid = await import(
+      resolve(root, "dashboard/node_modules/solid-js/dist/solid.js")
+    );
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    };
+
+    type MockMeta = { readonly label: string };
+    const deferreds: {
+      readonly resolve: (value: MockMeta) => void;
+      readonly reject: (reason?: unknown) => void;
+    }[] = [];
+    let cached: MockMeta | undefined;
+    const peek = () => cached;
+    const ensure = () =>
+      new Promise<MockMeta>((resolvePromise, rejectPromise) => {
+        deferreds.push({ resolve: resolvePromise, reject: rejectPromise });
+      }).then((mod) => {
+        cached = mod;
+        return mod;
+      });
+
+    const suspenseStates: unknown[] = [];
+    const seenMeta: string[] = [];
+    let refetchMeta!: () => unknown;
+    let disposeCold!: () => void;
+
+    solid.createRoot((dispose: () => void) => {
+      disposeCold = dispose;
+      const [resource, { refetch }] = solid.createResource(
+        () => (!peek() ? true : false),
+        () => ensure().catch(() => null),
+      );
+      refetchMeta = refetch;
+      const storeMeta = () => peek() ?? resource.latest;
+      const view = solid.Suspense({
+        fallback: "FALLBACK",
+        get children() {
+          solid.createRenderEffect(() => {
+            seenMeta.push(storeMeta()?.label ?? "fallback");
+          });
+          return "PAGE";
+        },
+      }) as () => unknown;
+      solid.createRenderEffect(() => {
+        suspenseStates.push(view());
+      });
+    });
+
+    try {
+      await flush();
+      // Cold load suspends until initial fetch settles.
+      expect(suspenseStates).toEqual(["FALLBACK"]);
+      expect(deferreds.length).toBe(1);
+
+      // Initial failure settles to `null`, exiting Suspense in fallback mode.
+      deferreds[0]!.reject(new Error("offline"));
+      await flush();
+      expect(suspenseStates).toEqual(["FALLBACK", "PAGE"]);
+      expect(seenMeta[seenMeta.length - 1]).toBe("fallback");
+
+      // Retry (even if failing again) never re-enters Suspense.
+      refetchMeta();
+      await flush();
+      expect(suspenseStates).toEqual(["FALLBACK", "PAGE"]);
+      deferreds[1]!.reject(new Error("still offline"));
+      await flush();
+      expect(suspenseStates).toEqual(["FALLBACK", "PAGE"]);
+
+      // Subsequent Retry succeeds without re-suspending and reactively updates.
+      refetchMeta();
+      await flush();
+      expect(suspenseStates).toEqual(["FALLBACK", "PAGE"]);
+      deferreds[2]!.resolve({ label: "StoreMetaReady" });
+      await flush();
+      expect(suspenseStates).toEqual(["FALLBACK", "PAGE"]);
+      expect(seenMeta[seenMeta.length - 1]).toBe("StoreMetaReady");
+    } finally {
+      disposeCold();
+    }
+
+    // Warm visit (peekStoreMeta() already cached): zero fetch, zero Suspense.
+    const warmStates: unknown[] = [];
+    const warmSeen: string[] = [];
+    let warmFetchCount = 0;
+    let disposeWarm!: () => void;
+    solid.createRoot((dispose: () => void) => {
+      disposeWarm = dispose;
+      const [resource] = solid.createResource(
+        () => (!peek() ? true : false),
+        () => {
+          warmFetchCount++;
+          return ensure().catch(() => null);
+        },
+      );
+      const storeMeta = () => peek() ?? resource.latest;
+      const view = solid.Suspense({
+        fallback: "FALLBACK",
+        get children() {
+          solid.createRenderEffect(() => {
+            warmSeen.push(storeMeta()?.label ?? "fallback");
+          });
+          return "PAGE";
+        },
+      }) as () => unknown;
+      solid.createRenderEffect(() => {
+        warmStates.push(view());
+      });
+    });
+    try {
+      await flush();
+      expect(warmFetchCount).toBe(0);
+      expect(warmStates).toEqual(["PAGE"]);
+      expect(warmSeen).toEqual(["StoreMetaReady"]);
+    } finally {
+      disposeWarm();
     }
   });
 });

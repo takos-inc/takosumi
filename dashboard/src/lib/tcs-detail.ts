@@ -7,6 +7,7 @@
 import type {
   TcsGalleryItem,
   TcsListing,
+  TcsListingEvent,
   TcsListingSource,
   TcsLocalizedText,
   TcsPageQuery,
@@ -14,6 +15,7 @@ import type {
   TcsReview,
   TcsReviewsPage,
 } from "./tcs-client.ts";
+import { tcsListingPath } from "./tcs-listing-identity.ts";
 import { parseTcsListingSource } from "./tcs-listing-source";
 
 function joinBase(base: string, path: string): string {
@@ -38,27 +40,6 @@ async function fetchTcsRead(
   const primary = await fetch(joinBase(base, v2Path), options);
   if (primary.status !== 404) return primary;
   return fetch(joinBase(base, v1Path), options);
-}
-
-function splitListingId(
-  id: string,
-): { readonly scope: string; readonly slug: string } | undefined {
-  const segments = id.split("/");
-  if (
-    segments.length !== 2 ||
-    segments.some(
-      (part) => !/^[A-Za-z0-9_@.-]+$/u.test(part) || part === "." || part === "..",
-    )
-  ) {
-    return undefined;
-  }
-  return { scope: segments[0]!, slug: segments[1]! };
-}
-
-function tcsListingPath(id: string): string | undefined {
-  const parsed = splitListingId(id);
-  if (!parsed) return undefined;
-  return `/${encodeURIComponent(parsed.scope)}/${encodeURIComponent(parsed.slug)}`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -263,4 +244,33 @@ export function tcsListingPageHref(
   url.pathname = `${url.pathname.replace(/\/+$/u, "")}${path}`;
   if (section) url.hash = section;
   return url.href;
+}
+
+/**
+ * Best-effort, privacy-preserving Store engagement telemetry. Never carries
+ * credentials or referrer, never rejects, and never blocks browsing or install.
+ */
+export function recordTcsListingEvent(
+  base: string | undefined,
+  scope: string,
+  slug: string,
+  event: TcsListingEvent,
+): void {
+  if (!base) return;
+  const store = safeStoreUrl(base);
+  const path = tcsListingPath(`${scope}/${slug}`);
+  if (!store || !path) return;
+  if (event !== "view" && event !== "install_start") return;
+  try {
+    void fetch(joinBase(store.href, `/tcs/v2/listings${path}/events`), {
+      method: "POST",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      keepalive: true,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event }),
+    }).catch(() => {});
+  } catch {
+    // Ignore synchronous runtime/network errors in restricted environments.
+  }
 }

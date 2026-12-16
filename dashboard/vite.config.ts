@@ -125,7 +125,7 @@ export default defineConfig(({ isSsrBuild }) => ({
         // parsers.
         treeshake: {
           moduleSideEffects: (id) =>
-            !/\/dashboard\/src\/lib\/(?:control-api(?:-(?:apps(?:-(?:read|transfers|manage))?|app-view|source-read|installed-apps(?:-legacy)?|connections(?:-(?:read|manage))?|runs(?:-(?:read|manage))?|usage|notifications|write|install))?|tcs-detail|tcs-servers-manage|app-links|state-version-readiness)\.ts$/u.test(id) &&
+            !/\/dashboard\/src\/lib\/(?:control-api(?:-(?:apps(?:-(?:read|transfers|manage))?|app-view|source-read|installed-apps(?:-legacy)?|connections(?:-(?:read|manage))?|runs(?:-(?:read|manage))?|usage|notifications|write|install))?|tcs-detail|tcs-listing-identity|tcs-servers-manage|app-links|state-version-readiness)\.ts$/u.test(id) &&
             !/\/contract\/[^/]+\.ts$/u.test(id),
         },
         output: {

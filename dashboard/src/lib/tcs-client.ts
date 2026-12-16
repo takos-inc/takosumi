@@ -9,10 +9,7 @@
  * Access-Control-Allow-Origin: * on its read surface).
  */
 
-import {
-  parseTcsListingSource,
-  tcsListingSourceIdentity,
-} from "./tcs-listing-source";
+import { parseTcsListingSource } from "./tcs-listing-source";
 
 export interface TcsLocalizedText {
   readonly ja: string;
@@ -274,58 +271,13 @@ export async function fetchTcsListingsPage(
 export {
   fetchTcsListing,
   fetchTcsReviewsPage,
+  recordTcsListingEvent,
   tcsListingPageHref,
 } from "./tcs-detail.ts";
-
-export function splitTcsListingId(
-  id: string,
-): { readonly scope: string; readonly slug: string } | undefined {
-  const segments = id.split("/");
-  if (
-    segments.length !== 2 ||
-    segments.some(
-      (part) => !/^[A-Za-z0-9_@.-]+$/u.test(part) || part === "." || part === "..",
-    )
-  ) {
-    return undefined;
-  }
-  return { scope: segments[0]!, slug: segments[1]! };
-}
-
-/**
- * Best-effort, privacy-preserving Store engagement telemetry. Never carries
- * credentials or referrer, never rejects, and never blocks browsing or install.
- */
-export function recordTcsListingEvent(
-  base: string | undefined,
-  scope: string,
-  slug: string,
-  event: TcsListingEvent,
-): void {
-  if (!base) return;
-  const store = safeStoreUrl(base);
-  const path = tcsListingPath(`${scope}/${slug}`);
-  if (!store || !path) return;
-  if (event !== "view" && event !== "install_start") return;
-  try {
-    void fetch(joinBase(store.href, `/tcs/v2/listings${path}/events`), {
-      method: "POST",
-      credentials: "omit",
-      referrerPolicy: "no-referrer",
-      keepalive: true,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ event }),
-    }).catch(() => {});
-  } catch {
-    // Ignore synchronous runtime/network errors in restricted environments.
-  }
-}
-
-function tcsListingPath(id: string): string | undefined {
-  const parsed = splitTcsListingId(id);
-  if (!parsed) return undefined;
-  return `/${encodeURIComponent(parsed.scope)}/${encodeURIComponent(parsed.slug)}`;
-}
+export {
+  splitTcsListingId,
+  tcsListingIdentity,
+} from "./tcs-listing-identity.ts";
 
 function sanitizeTcsListing(listing: unknown, base: string): TcsListing {
   const unsafe = listing as Record<string, unknown>;
@@ -493,13 +445,4 @@ export function mergeTcsListingRepoMetadata(
     ...(metadata.badge ? { badge: metadata.badge } : {}),
     ...(iconUrl ? { iconUrl } : {}),
   };
-}
-
-/** Normalized identity tuple used for cross-server de-duplication. */
-export function tcsListingIdentity(source: TcsListingSource): string {
-  const identity = tcsListingSourceIdentity({
-    git: source.url,
-  });
-  if (!identity) throw new Error("invalid canonical TCS listing source");
-  return identity;
 }

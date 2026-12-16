@@ -39,6 +39,7 @@ import {
   type StoreDirectInstallHandoff,
   type StoreInstalledProjectionHandoff,
 } from "./install-route.ts";
+import { ensureStoreMeta, ensureTcsDetail } from "./install-store-loaders.ts";
 import type { StoreListingHandoff } from "./StorePage.tsx";
 
 const StorePage = lazy(routeModule(() => import("./StorePage.tsx")));
@@ -153,6 +154,8 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     void AppInstallPage.preload().catch(() => {});
     void PendingStoreApp.preload().catch(() => {});
+    void ensureStoreMeta().catch(() => {});
+    void ensureTcsDetail().catch(() => {});
   };
   const preloadGitInstall = () => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
@@ -253,6 +256,11 @@ function InstallRoute(props: { readonly principalId: string; readonly accountId:
               pendingStoreDirectInstall = undefined;
               const installing = selection.entryDirectInstall?.route === location.pathname + location.search;
               const existingAttemptId = installAttemptId(location.search);
+              if (storeHandoff(location.search) &&
+                (typeof navigator === "undefined" || navigator.onLine !== false)) {
+                void ensureStoreMeta().catch(() => {});
+                void ensureTcsDetail().catch(() => {});
+              }
               if ((installing || existingAttemptId) &&
                 (typeof navigator === "undefined" || navigator.onLine !== false)) {
                 void import("./install-runner.ts").then(({ InstallAttemptRunner }) => InstallAttemptRunner.preload()).catch(() => {});
