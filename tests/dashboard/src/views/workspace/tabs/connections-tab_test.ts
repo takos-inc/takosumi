@@ -9,6 +9,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { en } from "../../../../../../dashboard/src/i18n/en.ts";
 import { ja } from "../../../../../../dashboard/src/i18n/ja.ts";
+import { startTakoformV1DirectLogin } from "../../../../../../dashboard/src/lib/control-api-connections.ts";
+import { isTransientPollError } from "../../../../../../dashboard/src/lib/connection-oauth-popup.ts";
+import { isUninstallReplacementReady } from "../../../../../../dashboard/src/lib/uninstall-replacement-ready.ts";
+import { isUninstallReplacementReady as reExportedReplacementReady } from "../../../../../../dashboard/src/lib/capsule-uninstall.ts";
 
 const source = readFileSync(
   resolve(
@@ -80,7 +84,7 @@ describe("ConnectionsTab per-connection test state", () => {
       "busy={preparingRemoveId() === id || (remove.busy() && removingId() === id)}",
     );
     expect(source).toContain(
-      "disabled={remove.busy() || preparingRemoveId() !== null}",
+      "disabled={remove.busy() || preparingRemoveId() !== null || reconnectingId() === id}",
     );
   });
 });
@@ -418,5 +422,95 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
       runReconnectBody.indexOf("try {"),
     );
     expect(runReconnectBody).toMatch(/finally \{\s*forgetConnectionsReturn\(\);/u);
+  });
+
+  test("Wave 9A: Direct Login transient retry & signal forwarding, install-return fixes, reconnect fencing, form a11y/validation, and bundle trim", async () => {
+    // 1. startTakoformV1DirectLogin forwards signal without leaking it into JSON body.
+    const originalFetch = globalThis.fetch;
+    let capturedSignal: AbortSignal | null | undefined;
+    let capturedBody: Record<string, unknown> | undefined;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      capturedSignal = init?.signal;
+      capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return Response.json({
+        state: "st_1",
+        userCode: "CODE",
+        verificationUrl: "https://host.example/approve",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        pollIntervalSeconds: 2,
+      });
+    }) as typeof fetch;
+    try {
+      const controller = new AbortController();
+      await startTakoformV1DirectLogin({
+        presetId: "fixture",
+        provider: "registry.opentofu.org/takos-inc/edge",
+        signal: controller.signal,
+      });
+      expect(capturedSignal).toBe(controller.signal);
+      expect(capturedBody).toEqual({
+        presetId: "fixture",
+        provider: "registry.opentofu.org/takos-inc/edge",
+      });
+      expect("signal" in (capturedBody ?? {})).toBe(false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // 2. isTransientPollError is exported and classifies transient vs fatal errors.
+    const liveSignal = new AbortController().signal;
+    expect(isTransientPollError({ status: 503 }, liveSignal)).toBe(true);
+    expect(isTransientPollError(new TypeError("Failed to fetch"), liveSignal)).toBe(true);
+    expect(isTransientPollError({ status: 401 }, liveSignal)).toBe(false);
+    const aborted = new AbortController();
+    aborted.abort();
+    expect(isTransientPollError({ status: 503 }, aborted.signal)).toBe(false);
+
+    // 3. Direct Login loops retry transient poll failures and forward AbortSignal.
+    expect(source).toContain("isTransientPollError(pollError, controller.signal)");
+    expect(source).toContain("signal: controller.signal");
+    expect(formSource).toContain("isTransientPollError(pollError, controller.signal)");
+    expect(formSource).toContain("signal: controller.signal");
+
+    // 4. Install-return UX: Return link stays rendered alongside Test, completed OAuth does not auto-open form,
+    //    form closes on create, installReturn reacts to location.search, history.state is preserved, pending status uses neutral toast.
+    expect(source).toContain("!hasOAuthConnectedReturn && (installReturn() || uninstallReturn)");
+    expect(source).toContain("if (isCurrent()) closeCreateForm();");
+    expect(source).toContain("currentInstallReturnContext(location.search)");
+    expect(source).toContain("window.history.replaceState(\n        window.history.state,");
+    expect(source).toContain('kind: connectionStatus === "pending" ? "pending" : "ok"');
+    expect(source).toContain('<Match when={notice().kind === "pending"}>');
+
+    // 5. Active reconnect fencing: uses currentConnectionOwner, aborts on scope change, blocks test & remove on reconnecting row.
+    expect(source).toContain("const isCurrent = currentConnectionOwner();");
+    expect(source).toContain("on(\n      connectionListScope,");
+    expect(source).toContain("if (disposed || testBusy(id) || reconnectingId() === id ||");
+    expect(source).toContain("if (reconnectingId() === connection.id) return;");
+    expect(source).toContain("disabled={reconnectingId() === id}");
+
+    // 6. ConnectionCreateForm card-level focus, non-IME Escape, inline field errors, disabled inputs, removeEnvPair focus.
+    expect(formSource).toContain("ref={cardContainerRef} onKeyDown={handleCardKeyDown}");
+    expect(formSource).toContain('event.key === "Escape"');
+    expect(formSource).toContain("!isImeComposing(event)");
+    expect(formSource).toContain("error={recipeFieldErrors()[credentialFieldKey(field())]}");
+    expect(formSource).toContain("error={genericProviderError()}");
+    expect(formSource).toContain("error={envPairErrors()[index]}");
+    expect(formSource).toContain("error={directLoginEndpointError()}");
+    expect(formSource).toContain("disabled={createFromRecipe.busy()}");
+    expect(formSource).toContain("disabled={createGenericEnvProvider.busy()}");
+    expect(formSource).toContain("findFieldById(`connection-generic-env-name-${nextIndex}`)");
+
+    // 7. Bundle leak trim on /connections: direct uninstall-replacement-ready, connections.ts, and lazy connection-oauth-popup.
+    expect(isUninstallReplacementReady).toBe(reExportedReplacementReady);
+    expect(source).toContain('from "../../../lib/uninstall-replacement-ready.ts"');
+    expect(source).not.toContain('from "../../../lib/capsule-uninstall.ts"');
+    expect(source).toContain('from "../../account/lib/connections.ts"');
+    expect(source).not.toContain('from "../../account/lib/api.ts"');
+    expect(source).toContain('routeModule(() => import("../../../lib/connection-oauth-popup.ts"))');
+    expect(source).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-oauth-popup\.ts"/mu);
+    expect(formSource).toContain('from "../../account/lib/connections.ts"');
+    expect(formSource).not.toContain('from "../../account/lib/api.ts"');
+    expect(formSource).toContain('import("../../../lib/connection-oauth-popup.ts")');
+    expect(formSource).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-oauth-popup\.ts"/mu);
   });
 });

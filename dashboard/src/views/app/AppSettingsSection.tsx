@@ -8,7 +8,7 @@
  * repository and is sent back unchanged; provider aliases only tell rows
  * apart when one provider appears more than once.
  */
-import "../new/install-view.css";
+import "../new/install-connections.css";
 import {
   createEffect,
   createMemo,
@@ -735,7 +735,7 @@ export default function AppSettingsSection(props: {
         </Show>
         <Show when={readPending() && !hasSettingsReadError() && !props.bindingsFailed && !(rows().length > 0 && ownerConnectionsFailed())}>
           <div class="ap-settings-read-state" role="status">
-            <span><Spinner size={18} /> {t("common.loading")}</span>
+            <span><Spinner size={18} decorative /> {t("common.loading")}</span>
           </div>
         </Show>
         <div class="ap-row-actions">

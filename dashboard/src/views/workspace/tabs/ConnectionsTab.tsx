@@ -27,6 +27,7 @@ import {
   createResource,
   createSignal,
   lazy,
+  on,
   onCleanup,
   For,
   Match,
@@ -37,7 +38,7 @@ import { A, useLocation } from "@solidjs/router";
 import { createVisibleUsageObserver } from "../connections/visible-usage.ts";
 import { ArrowLeft, ChevronRight, Plug, Plus, RefreshCw, Search, X } from "lucide-solid";
 import type { CredentialRecipe } from "takosumi-contract";
-import { credentialRecipePresentationText } from "../../account/lib/api.ts";
+import { credentialRecipePresentationText } from "../../account/lib/connections.ts";
 import { ActionError, createAction } from "../../account/lib/action.tsx";
 import { currentSessionCheck } from "../../account/lib/session.ts";
 import {
@@ -59,6 +60,7 @@ import {
   type ConnectionSetupCatalog,
   type ConnectionUsageSummary,
   type ProviderConnection,
+  type TakoformV1DirectLoginPollResponse,
   type TakoformV1DirectLoginStartResponse,
   connectionSetupCatalog,
   getConnectionUsage,
@@ -68,12 +70,6 @@ import {
   startTakoformV1DirectLogin,
   testConnection,
 } from "../../../lib/control-api-connections.ts";
-import {
-  connectProviderWithPopup,
-  parseHttpsVerificationUrl,
-  ProviderOAuthPopupError,
-  providerOAuthPopupErrorKey,
-} from "../../../lib/connection-oauth-popup.ts";
 import { readableProviderSourceLabel } from "../../../lib/provider-labels.ts";
 import { providerConnectionDisplayName } from "../../../lib/provider-connections.ts";
 import {
@@ -102,7 +98,7 @@ import {
   rememberConnectionListReturn,
 } from "../connections/connection-details-state.ts";
 import { appPageHref, uninstallReturnHref } from "../../../lib/app-url.ts";
-import { isUninstallReplacementReady } from "../../../lib/capsule-uninstall.ts";
+import { isUninstallReplacementReady } from "../../../lib/uninstall-replacement-ready.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
 import {
@@ -114,6 +110,7 @@ import {
 import { isImeComposing } from "../../../lib/ime.ts";
 
 const ConnectionCreateForm = lazy(routeModule(() => import("../connections/ConnectionCreateForm.tsx")));
+const loadOAuthPopup = routeModule(() => import("../../../lib/connection-oauth-popup.ts"));
 
 const preloadCreateForm = () => {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
@@ -127,6 +124,7 @@ const PERSONAL_CONNECTION_USAGE_SOURCE = "personal";
 const EXPIRING_SOON_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_AUTO_CONNECTION_USAGE_READS = 12;
 const MIN_CONNECTIONS_FOR_SEARCH = 6;
+const MAX_TRANSIENT_DIRECT_LOGIN_POLL_FAILURES = 5;
 
 function expiringSoonDays(connection: ProviderConnection): number | undefined {
   if (connection.status !== "verified" || !connection.expiresAt) return undefined;
@@ -379,8 +377,15 @@ export default function ConnectionsTab(props: {
   const uninstallReturn = currentUninstallReturn();
   const inUninstallReturnContext = () => uninstallReturn !== undefined &&
     currentUninstallReturn() === uninstallReturn;
-  const installReturn = props.embedded || uninstallReturn ? undefined : currentInstallReturnContext();
-  const initialCreateOpen = Boolean(installReturn || uninstallReturn || props.embedded);
+  const installReturn = createMemo(() =>
+    props.embedded || currentUninstallReturn()
+      ? undefined
+      : currentInstallReturnContext(location.search),
+  );
+  const initialCreateOpen = Boolean(
+    (!hasOAuthConnectedReturn && (installReturn() || uninstallReturn)) ||
+      props.embedded,
+  );
   const [internalCreateFormOpen, setInternalCreateFormOpen] = createSignal(initialCreateOpen);
   if (initialCreateOpen) {
     props.onCreateFormOpenChange?.(true);
@@ -745,15 +750,16 @@ export default function ConnectionsTab(props: {
     setCreatedConnectionOwner(() => isCurrent);
     setLastCreatedVerifiedHint(false);
     await refreshConnections(isCurrent);
-    if (isCurrent() && !installReturn) closeCreateForm();
+    if (isCurrent()) closeCreateForm();
   };
-  const installReturnHref = installReturn
-    ? installReturnPathFromContext(installReturn)
-    : undefined;
+  const installReturnHref = () => {
+    const ctx = installReturn();
+    return ctx ? installReturnPathFromContext(ctx) : undefined;
+  };
 
   // ----- one-time URL result banner (OAuth backend callback) ---------------
   const [oauthNotice, setOauthNotice] = createSignal<
-    { kind: "ok" } | { kind: "error"; code: string } | null
+    { kind: "ok" } | { kind: "pending" } | { kind: "error"; code: string } | null
   >(null);
   const oauthErrorCode = (): string => {
     const notice = oauthNotice();
@@ -770,15 +776,14 @@ export default function ConnectionsTab(props: {
     }
     if (params.get("connected")) {
       forgetConnectionsReturn();
-      setOauthNotice({ kind: "ok" });
+      const connectionStatus = params.get("connection_status");
+      setOauthNotice({ kind: connectionStatus === "pending" ? "pending" : "ok" });
       const connectionId = params.get("connection_id");
       if (connectionId && !/[\r\n\0]/u.test(connectionId)) {
         setLastCreatedConnectionId(connectionId);
         setCreatedConnectionOwner(() => currentConnectionOwner());
       }
-      setLastCreatedVerifiedHint(
-        params.get("connection_status") === "verified",
-      );
+      setLastCreatedVerifiedHint(connectionStatus === "verified");
     } else {
       const err = params.get("connection_error");
       if (err) setOauthNotice({ kind: "error", code: err });
@@ -796,9 +801,11 @@ export default function ConnectionsTab(props: {
       params.delete("connection_flow");
       const next = params.toString();
       window.history.replaceState(
-        {},
+        window.history.state,
         "",
-        window.location.pathname + (next ? `?${next}` : ""),
+        window.location.pathname +
+          (next ? `?${next}` : "") +
+          window.location.hash,
       );
     }
   }
@@ -842,7 +849,7 @@ export default function ConnectionsTab(props: {
   }
 
   const runTest = async (id: string) => {
-    if (disposed || testBusy(id) ||
+    if (disposed || testBusy(id) || reconnectingId() === id ||
       (!providerConnectionForConnectionId(id) &&
         !(lastCreatedConnectionId() === id && lastCreatedConnectionName()))) return;
     const isCurrent = currentConnectionOwner();
@@ -1023,6 +1030,7 @@ export default function ConnectionsTab(props: {
     trigger: HTMLElement | null = null,
   ) => {
     if (preparingRemoveId() !== null || remove.busy()) return;
+    if (reconnectingId() === connection.id) return;
     const displayedList = currentConnectionList();
     if (!displayedList?.connections.includes(connection)) return;
     const isCurrent = () => !disposed && displayedList.sessionIsCurrent() && displayedList.scope === connectionListScope();
@@ -1155,6 +1163,22 @@ export default function ConnectionsTab(props: {
     reconnectController?.abort();
     closeReconnectPopup();
   });
+  createEffect(
+    on(
+      connectionListScope,
+      () => {
+        if (!reconnectController) return;
+        reconnectController.abort();
+        reconnectController = undefined;
+        closeReconnectPopup();
+        reconnectTrigger = null;
+        setReconnectingId(undefined);
+        setReconnectDirectLogin(undefined);
+        setReconnectOAuthFallback(undefined);
+      },
+      { defer: true },
+    ),
+  );
 
   const cancelReconnect = () => {
     const trigger = reconnectTrigger;
@@ -1178,8 +1202,7 @@ export default function ConnectionsTab(props: {
     const helper = oauthReconnectHelper(connection);
     const directLogin = directLoginReconnectConfig(connection);
     if (!helper && !directLogin) return;
-    const sessionIsCurrent = currentSessionCheck();
-    const isCurrent = () => !disposed && sessionIsCurrent();
+    const isCurrent = currentConnectionOwner();
     const fromUninstall = inUninstallReturnContext();
     const controller = new AbortController();
     reconnectController = controller;
@@ -1193,11 +1216,24 @@ export default function ConnectionsTab(props: {
     forgetConnectionsReturn();
     const name = providerConnectionDisplayName(connection, providerLabel(connection));
     let openedPopup: Window | null = null;
+    let oauthPopup:
+      | typeof import("../../../lib/connection-oauth-popup.ts")
+      | undefined;
     try {
+      const popup = window.open("about:blank", "_blank", "popup,width=640,height=760");
+      openedPopup = popup;
+      reconnectPopup = popup;
+      oauthPopup = await loadOAuthPopup();
+      if (!isCurrent() || controller.signal.aborted) {
+        closeReconnectPopup();
+        return;
+      }
+      const {
+        connectProviderWithPopup,
+        isTransientPollError,
+        parseHttpsVerificationUrl,
+      } = oauthPopup;
       if (helper) {
-        const popup = window.open("about:blank", "_blank", "popup,width=640,height=760");
-        openedPopup = popup;
-        reconnectPopup = popup;
         await connectProviderWithPopup({
           helper,
           workspaceId: connection.workspaceId,
@@ -1216,14 +1252,12 @@ export default function ConnectionsTab(props: {
           },
         });
       } else if (directLogin) {
-        const popup = window.open("about:blank", "_blank", "popup,width=640,height=760");
-        openedPopup = popup;
-        reconnectPopup = popup;
         const started = await startTakoformV1DirectLogin({
           reconnectConnectionId: connection.id,
           provider: connection.providerSource,
           ...(connection.workspaceId ? { workspaceId: connection.workspaceId } : {}),
           ...directLogin,
+          signal: controller.signal,
         });
         if (!isCurrent() || controller.signal.aborted) {
           closeReconnectPopup();
@@ -1252,6 +1286,7 @@ export default function ConnectionsTab(props: {
         );
         const intervalMs = Math.max(1500, (started.pollIntervalSeconds ?? 2) * 1000);
         let approved = false;
+        let consecutivePollFailures = 0;
         while (Date.now() < deadline) {
           if (controller.signal.aborted || !isCurrent()) return;
           await new Promise<void>((resolve, reject) => {
@@ -1270,7 +1305,21 @@ export default function ConnectionsTab(props: {
           if (Date.now() >= deadline) {
             throw new Error(t("conn.directLogin.expired"));
           }
-          const polled = await pollTakoformV1DirectLogin(started.state, controller.signal);
+          let polled: TakoformV1DirectLoginPollResponse;
+          try {
+            polled = await pollTakoformV1DirectLogin(started.state, controller.signal);
+            consecutivePollFailures = 0;
+          } catch (pollError) {
+            if (
+              isTransientPollError(pollError, controller.signal) &&
+              consecutivePollFailures + 1 < MAX_TRANSIENT_DIRECT_LOGIN_POLL_FAILURES &&
+              Date.now() < deadline
+            ) {
+              consecutivePollFailures += 1;
+              continue;
+            }
+            throw pollError;
+          }
           if (controller.signal.aborted || !isCurrent()) return;
           if (polled.status === "approved") {
             approved = true;
@@ -1301,8 +1350,8 @@ export default function ConnectionsTab(props: {
     } catch (error) {
       if (!controller.signal.aborted && isCurrent()) {
         const message =
-          error instanceof ProviderOAuthPopupError
-            ? t(providerOAuthPopupErrorKey(error.code, "reconnect"))
+          oauthPopup && error instanceof oauthPopup.ProviderOAuthPopupError
+            ? t(oauthPopup.providerOAuthPopupErrorKey(error.code, "reconnect"))
             : friendlyError(error, t).message;
         setReconnectErrors((prev) => ({
           ...prev,
@@ -1609,6 +1658,7 @@ export default function ConnectionsTab(props: {
                           type="button"
                           onClick={() => void runTest(id)}
                           busy={testBusy(id)}
+                          disabled={reconnectingId() === id}
                         >
                           {testBusy(id) ? t("conn.testing") : t("conn.test")}
                         </Button>
@@ -1620,7 +1670,7 @@ export default function ConnectionsTab(props: {
                             class="conn-remove"
                             onClick={(event) => void confirmRemoveProviderConnection(connection(), event.currentTarget)}
                             busy={preparingRemoveId() === id || (remove.busy() && removingId() === id)}
-                            disabled={remove.busy() || preparingRemoveId() !== null}
+                            disabled={remove.busy() || preparingRemoveId() !== null || reconnectingId() === id}
                           >
                             {t("conn.remove.cta")}
                           </Button>
@@ -1670,6 +1720,14 @@ export default function ConnectionsTab(props: {
             <Match when={notice().kind === "ok"}>
               <Toast tone="success">{t("conn.oauth.connected")}</Toast>
             </Match>
+            <Match when={notice().kind === "pending"}>
+              <Toast tone="neutral">
+                {t("conn.oauth.connected")}{" "}
+                {t("conn.test.notReady", {
+                  status: providerConnectionStatusLabel("pending"),
+                })}
+              </Toast>
+            </Match>
             <Match when={notice().kind === "error"}>
               <Toast tone="error">
                 <span class="wc-inline-feedback">
@@ -1691,31 +1749,27 @@ export default function ConnectionsTab(props: {
         )}
       </Show>
 
-      <Show when={installReturnHref}>
+      <Show when={installReturnHref()}>
         {(href) => (
           <div class="tg-settings-group">
             <div class="tg-settings-row tg-settings-row-wrap">
-              <Show when={installReturn?.label}>
+              <Show when={installReturn()?.label}>
                 {(name) => <span class="tg-settings-label">{t("conn.return.title", { name: name() })}</span>}
               </Show>
-              <Show
-                when={shouldOfferInstallReturn()}
-                fallback={
-                  <Show when={lastCreatedConnectionId()}>
-                    {(id) => (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        type="button"
-                        busy={testBusy(id())}
-                        onClick={() => void runTest(id())}
-                      >
-                        {testBusy(id()) ? t("conn.testing") : t("conn.saved.testCta")}
-                      </Button>
-                    )}
-                  </Show>
-                }
-              >
+              <div class="wc-form-actions">
+                <Show when={!shouldOfferInstallReturn() && lastCreatedConnectionId()}>
+                  {(id) => (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      type="button"
+                      busy={testBusy(id())}
+                      onClick={() => void runTest(id())}
+                    >
+                      {testBusy(id()) ? t("conn.testing") : t("conn.saved.testCta")}
+                    </Button>
+                  )}
+                </Show>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1727,7 +1781,7 @@ export default function ConnectionsTab(props: {
                     ? t("conn.saved.returnCta")
                     : t("conn.return.cta")}
                 </Button>
-              </Show>
+              </div>
             </div>
           </div>
         )}
@@ -1744,7 +1798,7 @@ export default function ConnectionsTab(props: {
       <Show when={lastCreatedConnectionName()}>
         {(name) => (
           <Toast tone={lastCreatedReady() ? "success" : "neutral"}>
-            {t(lastCreatedReady() || !installReturnHref ? "conn.saved.message" : "conn.saved.needsTest", {
+            {t(lastCreatedReady() || !installReturnHref() ? "conn.saved.message" : "conn.saved.needsTest", {
               name: name(),
             })}
           </Toast>
@@ -1919,9 +1973,11 @@ export default function ConnectionsTab(props: {
   );
 }
 
-function currentInstallReturnContext(): InstallReturnContext | undefined {
+function currentInstallReturnContext(
+  search: string,
+): InstallReturnContext | undefined {
   if (typeof window === "undefined") return undefined;
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(search);
   const explicitReturn = params.get(INSTALL_RETURN_QUERY_PARAM);
   const explicitReturnPath = installReturnPathFromReturnParam(explicitReturn);
   if (explicitReturnPath) {
@@ -1930,6 +1986,7 @@ function currentInstallReturnContext(): InstallReturnContext | undefined {
   }
 
   if (!params.has("connected") && !params.has("connection_error")) {
+    clearStoredInstallReturn();
     return undefined;
   }
 

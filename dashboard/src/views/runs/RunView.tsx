@@ -13,7 +13,6 @@
  * finished policy-passed plan. Destructive plans need an explicit second
  * confirmation. Billing `blocked` gates the deploy button.
  */
-import "../../styles/app-views.css";
 import "../../styles/wave-a.css";
 import "../../styles/wave-b.css";
 import {
@@ -1782,7 +1781,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                       approval: structured codes, never the recorded prose. */}
                   <Show when={(r().policyReasons ?? []).length > 0}>
                     <ErrorBoundary fallback={lazySectionFallback}>
-                      <Suspense>
+                      <Suspense fallback={<Skeleton variant="row" count={2} />}>
                         <PolicyReasonList reasons={r().policyReasons ?? []} />
                       </Suspense>
                     </ErrorBoundary>
@@ -2319,7 +2318,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                         </a>
                       ) : null;
                     }}>
-                      <Suspense>
+                      <Suspense fallback={<Skeleton variant="row" count={2} />}>
                         <AppPhoneSection
                           url={url()}
                           appName={completedRunLaunchName() ?? appName() ?? ""}

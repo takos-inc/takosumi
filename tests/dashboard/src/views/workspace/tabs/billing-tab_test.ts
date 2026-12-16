@@ -415,3 +415,13 @@ test("BillingTab lazy-loads CommercialBillingPanel behind local Suspense and kee
   );
   expect(cloudUsageRow).not.toContain("reuseRecentSharedAuthProbe");
 });
+
+test("Wave 9A: BillingTab empty usage state retains calm copy and links to Store", () => {
+  const emptyBranch = source.slice(
+    source.indexOf("<Match when={usageRows().length === 0}>"),
+    source.indexOf("</Match>", source.indexOf("<Match when={usageRows().length === 0}>")),
+  );
+  expect(emptyBranch).toContain('t("billing.usage.empty")');
+  expect(emptyBranch).toContain('href="/new"');
+  expect(emptyBranch).toContain('t("apps.browse")');
+});

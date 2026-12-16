@@ -75,3 +75,15 @@ test("the shared-account dashboard does not request local password settings", as
   expect(await readSignInMethods()).toBeUndefined();
   expect(paths).toEqual(["/auth/oidc/session"]);
 });
+
+test("readSignInMethods forwards AbortSignal to fetch", async () => {
+  const methods = { passwordEnabled: true, username: null, eligible: true, hasPassword: false, canSetPassword: true };
+  let seenSignal: AbortSignal | null | undefined;
+  globalThis.fetch = (async (_path, init) => {
+    seenSignal = init?.signal;
+    return Response.json(methods);
+  }) as typeof fetch;
+  const controller = new AbortController();
+  expect(await readSignInMethods(controller.signal)).toEqual(methods);
+  expect(seenSignal).toBe(controller.signal);
+});

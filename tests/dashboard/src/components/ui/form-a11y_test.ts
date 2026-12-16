@@ -11,6 +11,7 @@ const formSource = read("components/ui/Form.tsx");
 const spinnerSource = read("components/ui/Spinner.tsx");
 const componentsCss = read("styles/components.css");
 const appPageCss = read("views/app/app-page.css");
+const installBrowseCss = read("views/new/install-browse.css");
 const installViewCss = read("views/new/install-view.css");
 const accountViewSource = read("views/account/AccountView.tsx");
 const appListSource = read("views/apps/AppListView.tsx");
@@ -51,7 +52,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
   test("mobile touch targets stay at least 44px on wordmark, history detail, and git example links", () => {
     expect(componentsCss).toContain("a.wordmark {\n  min-height: var(--tg-control-height);\n}");
     expect(appPageCss).toMatch(/\.ap-history-link\s*\{[^}]*min-height:\s*44px;/u);
-    expect(installViewCss).toMatch(/\.iv-git-example a\s*\{[^}]*min-height:\s*44px;/u);
+    expect(installBrowseCss).toMatch(/\.iv-git-example a\s*\{[^}]*min-height:\s*44px;/u);
     expect(installViewCss).toMatch(/\.iv-app-detail\s+p\.iv-app-badge\s*\{[^}]*max-width:\s*100%;/u);
   });
 
@@ -73,6 +74,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
 
   test("Wave 3: skip link contrast, IME-safe Enter/Escape, sign-in targets, callback failure, page-level empty states, touch targets", () => {
     const shellCss = read("styles/shell.css");
+    const authPanelCss = read("styles/auth-panel.css");
     const signInCss = read("styles/sign-in.css");
     const legalCss = read("styles/legal.css");
     const baseCss = read("styles/base.css");
@@ -83,6 +85,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     const userMenuSource = read("views/account/components/auth/UserMenu.tsx");
     const appUiSource = read("views/app/app-ui.tsx");
     const signInSource = read("views/auth/SignInView.tsx");
+    const callbackSource = read("views/auth/SignInCallbackView.tsx");
     const billingTabSource = read("views/workspace/tabs/BillingTab.tsx");
     const emptyStateSource = read("components/ui/EmptyState.tsx");
     const appManageSource = read("views/app/AppManagePage.tsx");
@@ -109,14 +112,16 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     // hidden from AT, and long JA titles wrap cleanly.
     expect(signInCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.auth-theme-btn\s*\{\s*width:\s*44px;\s*height:\s*44px;/u);
     expect(signInCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^@]*\.sign-in-retry\s*\{\s*min-height:\s*var\(--tg-control-height\);/u);
-    expect(shellCss).toMatch(/\.sign-in-title\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
+    expect(authPanelCss).toMatch(/\.sign-in-title\s*\{[^}]*overflow-wrap:\s*anywhere;/u);
     expect(signInSource.match(/class="sign-in-arrow"[\s\S]*?aria-hidden="true"/gu)?.length).toBe(3);
 
     // The OAuth callback failure is a landmark with its own tab title, and
     // no dashboard view renders the legacy `.btn btn-secondary` class.
-    expect(signInSource).toContain('if (error()) setDocumentTitle(t("auth.failed"));');
+    expect(callbackSource).toContain('if (error()) setDocumentTitle(t("auth.failed"));');
+    expect(callbackSource).toContain('<main class="auth-page">');
     expect(signInSource).toContain('<main class="auth-page">');
     expect(signInSource).not.toContain('class="btn btn-secondary"');
+    expect(callbackSource).not.toContain('class="btn btn-secondary"');
     expect(billingTabSource).not.toContain('class="btn btn-secondary"');
     expect(billingTabSource).toContain('class="tg-btn tg-btn-secondary"');
 
@@ -187,7 +192,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     // Disclosure summaries and skip link reach 44px on touch; undefined tokens are fixed.
     expect(baseCss).toMatch(/\.skip-link\s*\{[^}]*min-height:\s*var\(--tg-control-height\);/u);
     expect(waveBCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.wb-disclosure > summary,\s*\.wb-inline-details > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
-    expect(waveCCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.wc-inline-details > summary,\s*\.wc-conn-test-detail > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
+    expect(waveCCss).toMatch(/@media \(pointer: coarse\), \(max-width: 640px\)\s*\{[^}]*\.wc-conn-test-detail > summary\s*\{\s*min-width:\s*var\(--tg-control-height\);\s*min-height:\s*var\(--tg-control-height\);/u);
     expect(waveBCss).not.toContain("var(--tg-bg-elevated)");
     expect(waveBCss).toContain(".wb-billing-amount.tg-btn-primary span");
     expect(appViewsCss).not.toContain("var(--tg-fs-md)");
@@ -195,15 +200,16 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
 
   test("Wave 1 shell CSS specificity, standalone panel width, and Japanese copy reflow", () => {
     const shellCss = read("styles/shell.css");
+    const authPanelCss = read("styles/auth-panel.css");
     expect(shellCss).toContain(":where(.app-shell) a:where(:not(.tg-btn, .skip-link))");
     expect(shellCss).toContain(":where(.app-shell) a:where(:not(.tg-btn, .skip-link)):hover");
     expect(shellCss).not.toMatch(/(?<!:where\()\.app-shell a:not\(\.tg-btn, \.skip-link\)/u);
-    expect(shellCss).toMatch(/\.sign-in-panel\s*\{[^}]*max-width:\s*416px;/u);
-    expect(shellCss).not.toMatch(/\.sign-in-panel\s*\{[^}]*max-width:\s*none;/u);
-    expect(shellCss).toMatch(
+    expect(authPanelCss).toMatch(/\.sign-in-panel\s*\{[^}]*max-width:\s*26rem;/u);
+    expect(authPanelCss).not.toMatch(/\.sign-in-panel\s*\{[^}]*max-width:\s*none;/u);
+    expect(authPanelCss).toMatch(
       /\.sign-in-sub\s*\{[^}]*overflow-wrap:\s*anywhere;\s*word-break:\s*auto-phrase;/u,
     );
-    expect(shellCss).toMatch(
+    expect(authPanelCss).toMatch(
       /\.sign-in-preview-note\s*\{[^}]*overflow-wrap:\s*anywhere;\s*word-break:\s*auto-phrase;/u,
     );
     expect(componentsCss).toMatch(/\.tg-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap;/u);
@@ -248,5 +254,70 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
     expect(accountViewsCss).toMatch(
       /@media \(max-width:\s*420px\)\s*\{[^@]*\.conn-details > summary \.conn-summary-badges\s*\{[^}]*grid-column:\s*1;[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;/u,
     );
+  });
+
+  test("Wave 9B: CSS splits, 200% zoom chrome/tiles, Store remove focus handoff, decorative settings spinner, and RunView Suspense fallbacks", () => {
+    const installViewSource = read("views/new/InstallView.tsx");
+    const appSettingsSource = read("views/app/AppSettingsSection.tsx");
+    const storeOptionsSource = read("views/store/StoreDisplayOptionsPanel.tsx");
+    const storeDrawerSource = read("views/store/StoreFallbackDrawer.tsx");
+    const runViewSource = read("views/runs/RunView.tsx");
+    const runGroupSource = read("views/runs/RunGroupView.tsx");
+    const homeGridSource = read("views/apps/HomeAppGrid.tsx");
+    const shellCss = read("styles/shell.css");
+    const authPanelCss = read("styles/auth-panel.css");
+    const baseCss = read("styles/base.css");
+    const tokensCss = read("styles/tokens.css");
+    const signInCss = read("styles/sign-in.css");
+    const appViewsCss = read("styles/app-views.css");
+    const waveACss = read("styles/wave-a.css");
+
+    // Bare /new and #settings load only their scoped split stylesheets, and runs views drop app-views.css.
+    const installAttemptRunnerSource = read("views/new/InstallAttemptRunner.tsx");
+    const installSheetSource = read("views/new/InstallSheet.tsx");
+    const appPageCss = read("views/app/app-page.css");
+    expect(installViewSource).toContain('import "./install-browse.css";');
+    expect(installViewSource).not.toContain('import "./install-view.css";');
+    expect(installAttemptRunnerSource).toContain('import "./install-browse.css";');
+    expect(installSheetSource).toContain('import "./install-browse.css";');
+    expect(appSettingsSource).toContain('import "../new/install-connections.css";');
+    expect(appSettingsSource).not.toContain('import "../new/install-view.css";');
+    expect(storeOptionsSource).toContain('import "./StoreDisplayOptionsPanel.css";');
+    expect(storeDrawerSource).toContain('import "./StoreFallbackDrawer.css";');
+    expect(runViewSource).not.toContain('import "../../styles/app-views.css";');
+    expect(runGroupSource).not.toContain('import "../../styles/app-views.css";');
+    expect(waveACss).toContain(".av-run-summary {");
+    expect(appViewsCss).not.toContain(".av-run-summary {");
+    // Chunk-order-safe install CSS cascade + hidden-aware app section loading skeleton.
+    expect(installViewCss).not.toContain(".iv-action-row .tg-btn { white-space: nowrap; }");
+    expect(installViewCss).toContain('.iv-configuration-content .iv-connection-row[data-connection-state="missing"]');
+    expect(appPageCss).toContain(".ap-section-loading { display: grid; gap: var(--tg-s-3); }");
+    expect(appPageCss).toContain(".ap-section-loading[hidden] { display: none; }");
+
+    // 200% zoom / reflow ergonomics across shell, base, tokens, sign-in, and HomeAppGrid.
+    expect(shellCss).toContain("width: min(21rem, calc(100vw - 24px));");
+    expect(shellCss).toContain("max-height: calc(100dvh - var(--tg-topbar-h) - var(--tg-mobile-tab-h) - 20px");
+    expect(authPanelCss).toContain("width: min(100%, 26rem);");
+    expect(baseCss).toContain("transform: translateY(calc(-120% - var(--tg-s-2)));");
+    expect(baseCss).toContain("transform: translateY(0);");
+    expect(tokensCss).toContain("--tg-mobile-tab-h: max(60px, 3.75rem);");
+    expect(signInCss).toMatch(/\.auth-theme-btn\s*\{[^}]*width:\s*36px;\s*height:\s*36px;/u);
+    expect(appViewsCss).toContain("--home-column-min: 10rem;");
+    expect(appViewsCss).toMatch(/\.av-tile\s*\{[^}]*max-width:\s*12\.5rem;/u);
+    expect(appViewsCss).toMatch(
+      /\.av-tile-state\s*\{[^}]*display:\s*-webkit-box;[^}]*-webkit-line-clamp:\s*2;[^}]*-webkit-box-orient:\s*vertical;[^}]*white-space:\s*normal;[^}]*text-wrap:\s*balance;[^}]*overflow:\s*hidden;/u,
+    );
+    expect(appViewsCss).toContain("--home-row-height: 11.5rem;");
+    expect(appViewsCss).toContain("--home-row-height: 10.75rem;");
+    expect(appViewsCss).toContain("--home-row-height: min(11rem, calc(80px + 5.5rem + 32px));");
+    expect(homeGridSource).toContain('columnSize.endsWith("rem")');
+
+    // Targeted a11y/focus/Suspense fixes.
+    expect(storeOptionsSource).toContain("document.activeElement === trigger");
+    expect(storeOptionsSource).toContain("requestAnimationFrame(");
+    expect(storeOptionsSource).toContain("data-remove-store={st.base}");
+    expect(appSettingsSource).toContain("<Spinner size={18} decorative />");
+    expect(runViewSource).not.toMatch(/<Suspense>\s*<PolicyReasonList/u);
+    expect(runViewSource).not.toMatch(/<Suspense>\s*<AppPhoneSection/u);
   });
 });

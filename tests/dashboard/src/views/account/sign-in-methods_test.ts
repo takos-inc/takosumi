@@ -120,4 +120,15 @@ describe("SignInMethodsCard UX, feedback placement, and focus management", () =>
     }
     expect(cardSource).toMatch(/ref=\{addPasskeyRef\}[\s\S]{0,80}variant="secondary"\s+size="sm"/u);
   });
+
+  test("Wave 9A: reads methods and passkey availability via settledOrUndefined with signal/session guards and busy retry buttons", () => {
+    expect(cardSource).toContain("readSignInMethods(controller.signal)");
+    expect(cardSource).toContain("currentSessionCheck()");
+    expect(cardSource).toContain("const available = () => settledOrUndefined(passkeyAvailable);");
+    expect(cardSource).toContain("const data = () => settledOrUndefined(methods);");
+    expect(cardSource).not.toContain("passkeyAvailable()");
+    expect(cardSource).not.toContain("methods()");
+    expect(cardSource).toContain("busy={methods.loading}");
+    expect(cardSource).toContain("busy={passkeyAvailable.loading}");
+  });
 });

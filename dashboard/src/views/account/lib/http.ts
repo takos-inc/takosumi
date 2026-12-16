@@ -18,7 +18,7 @@
  */
 import { clearSession, currentSessionCheck } from "./session.ts";
 import { ApiError } from "../../../lib/account-api-error.ts";
-import { appPathForSignIn } from "../../../lib/app-links.ts";
+import { appPathForSignIn } from "../../../lib/app-url.ts";
 import {
   preflightSharedAuthSession,
   throwIfSharedAuthCallerAborted,

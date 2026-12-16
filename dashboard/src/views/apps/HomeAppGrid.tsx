@@ -62,7 +62,11 @@ export default function HomeAppGrid(props: {
     // Explicit child positions can create implicit CSS tracks during resize.
     // Derive the new column count from available width, never those old tracks.
     const columnSize = css.getPropertyValue("--home-column-min").trim();
-    const minimum = columnSize.endsWith("%") ? grid.clientWidth * parseFloat(columnSize) / 100 : parseFloat(columnSize);
+    const minimum = columnSize.endsWith("%")
+      ? grid.clientWidth * parseFloat(columnSize) / 100
+      : columnSize.endsWith("rem")
+        ? parseFloat(columnSize) * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16)
+        : parseFloat(columnSize);
     const columnGap = parseFloat(css.columnGap) || 0;
     const columns = Math.max(1, Math.floor((grid.clientWidth + columnGap) / (minimum + columnGap)));
     const pitch = parseFloat(css.gridAutoRows) + (parseFloat(css.rowGap) || 0);

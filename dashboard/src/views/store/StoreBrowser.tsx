@@ -47,6 +47,7 @@ import { listViewport, onListInteraction, restoreListFocus } from "../../lib/lis
 import { isImeComposing } from "../../lib/ime.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import AppFace from "../../components/AppFace.tsx";
+import Skeleton from "../../components/ui/Skeleton.tsx";
 import { appMonogramTone } from "../../lib/app-face.ts";
 import { openRouteAnchor } from "../../lib/app-launch-link.ts";
 import type { OpenRoute } from "../../lib/open-routing.ts";
@@ -1252,7 +1253,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   return (
     <div class="tcs-root" classList={{ "tcs-page-list": Boolean(props.onSelectListing) }}>
       <div class="tcs-controls">
-        <form class="tcs-search" role="search" onSubmit={onSearch}>
+        <form class="tcs-search" role="search" aria-label={s("search", props.locale)} onSubmit={onSearch}>
           <Search size={17} aria-hidden="true" />
           <input
             ref={searchEl}
@@ -1424,7 +1425,14 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
               );
             }}
           >
-            <Suspense>
+            <Suspense
+              fallback={
+                <div class="tcs-options-row" aria-busy="true">
+                  <span class="sr-only" role="status">{s("loadingAnnounce", props.locale)}</span>
+                  <Skeleton variant="row" count={2} style={{ flex: "1 1 10rem" }} />
+                </div>
+              }
+            >
               <StoreDisplayOptionsPanel
                 showSortControl={showSortControl()}
                 showSourceControls={showSourceControls()}
@@ -1738,7 +1746,53 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
               </div>
             )}
           >
-            <Suspense>
+            <Suspense
+              fallback={
+                <div
+                  class="tcs-overlay"
+                  onClick={() => setSelected(null)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && !isImeComposing(event)) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setSelected(null);
+                    }
+                  }}
+                >
+                  <aside
+                    class="tcs-detail"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={pick(listing().name, props.locale)}
+                    aria-busy="true"
+                    tabindex="-1"
+                    ref={(el) => {
+                      queueMicrotask(() => {
+                        if (el.isConnected) el.focus({ preventScroll: true });
+                      });
+                    }}
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <header>
+                      <h2>{pick(listing().name, props.locale)}</h2>
+                      <button
+                        type="button"
+                        class="tcs-btn tcs-sm"
+                        onClick={() => setSelected(null)}
+                      >
+                        {s("close", props.locale)}
+                      </button>
+                    </header>
+                    <span class="sr-only" role="status">{s("loadingAnnounce", props.locale)}</span>
+                    <section>
+                      <div class="tcs-detail-list">
+                        <Skeleton variant="row" count={3} />
+                      </div>
+                    </section>
+                  </aside>
+                </div>
+              }
+            >
               <StoreFallbackDrawer
                 name={pick(listing().name, props.locale)}
                 description={pick(listing().description, props.locale)}

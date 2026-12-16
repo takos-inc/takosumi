@@ -73,7 +73,7 @@ import {
 import { InstallAttemptRunner } from "./install-runner.ts";
 import { InstallScreen } from "./install-screen.ts";
 import InstallProgressCard, { HomeLinkInInstallHeader } from "./InstallProgressCard.tsx";
-import "./install-view.css";
+import "./install-browse.css";
 
 const AppInstallPage = lazy(routeModule(() => import("./AppInstallPage.tsx"), ensurePageMessages));
 

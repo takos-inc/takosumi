@@ -13,6 +13,7 @@ export type PageMessageScope =
   | "public"
   | "home"
   | "account"
+  | "billing"
   | "notifications"
   | "connections"
   | "app"

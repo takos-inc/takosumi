@@ -9,6 +9,7 @@
  * projection module loads after the initial session probe resolves.
  */
 import type { Workspace } from "./control-api.ts";
+import { runSessionResetListeners } from "./session-reset.ts";
 
 type WorkspaceListPrimer = (
   workspaces: readonly Workspace[],
@@ -53,6 +54,7 @@ export function runControlSessionResets(): void {
   for (const reset of [...resetListeners]) {
     reset();
   }
+  runSessionResetListeners();
 }
 
 /** Subscribe a lazily loaded cache to connection write mutations. */

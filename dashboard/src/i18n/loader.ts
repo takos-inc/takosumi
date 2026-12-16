@@ -11,6 +11,7 @@ export type MessageSlice =
   | "public"
   | "home"
   | "account"
+  | "billing"
   | "notifications"
   | "connections"
   | "flow"
@@ -21,6 +22,7 @@ export const ALL_MESSAGE_SLICES: readonly MessageSlice[] = [
   "public",
   "home",
   "account",
+  "billing",
   "notifications",
   "connections",
   "flow",
@@ -34,10 +36,11 @@ export const SCOPE_SLICES: Readonly<
   public: ["public"],
   home: ["home"],
   account: ["home", "account"],
+  billing: ["home", "account", "billing"],
   notifications: ["home", "notifications"],
   connections: ["home", "connections"],
   app: ["home", "connections", "flow", "app"],
-  runs: ["home", "flow", "app"],
+  runs: ["home", "flow"],
   install: ["home", "connections", "flow", "install"],
   full: ALL_MESSAGE_SLICES,
 };
@@ -61,6 +64,9 @@ export function resolveInitialScope(
   if (lower === "/connections" || lower === "/account/connections") {
     return "connections";
   }
+  if (lower === "/account/usage" || lower === "/account/billing") {
+    return "billing";
+  }
   if (lower === "/account" || /^\/account\/[^/]+$/u.test(lower)) {
     return "account";
   }
@@ -76,6 +82,9 @@ export function resolveImplicitScope(pathname: string): PageMessageScope {
   if (APP_ENTRY_PATH.test(normalized)) return "app";
   if (lower === "/new" || lower === "/install" || lower === "/store") {
     return "install";
+  }
+  if (lower === "/account/usage" || lower === "/account/billing") {
+    return "billing";
   }
   return "full";
 }

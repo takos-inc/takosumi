@@ -1,0 +1,116 @@
+/* Folded Store display options panel (`StoreDisplayOptionsPanel.tsx`),
+   loaded lazily only when the user opens display options or has active
+   store/sort filters. */
+
+.tcs-options-row select { min-height: 44px; }
+.tcs-options-row:empty { display: none; }
+.tcs-sort {
+  background: var(--c-panel);
+  border: 1px solid var(--tg-line-control, var(--tg-line-strong));
+  border-radius: var(--tg-r-md, 10px);
+  color: var(--c-fg);
+  padding: 0 var(--tg-s-2, 8px);
+  font: inherit;
+  /* A long store-source URL option must not stretch the control past the row
+     and force horizontal page scroll. */
+  min-width: 0;
+  max-width: 100%;
+  transition: border-color var(--tg-dur, 140ms) var(--tg-ease, ease);
+}
+.tcs-select-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-2, 8px);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--c-muted);
+  font-size: var(--tg-fs-sm, 0.88rem);
+}
+.tcs-select-label > span {
+  white-space: nowrap;
+  flex: none;
+}
+.tcs-select-label .tcs-sort {
+  min-height: 37px;
+  flex: 1 1 auto;
+}
+.tcs-servers {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+.tcs-servers ul {
+  list-style: none;
+  margin: 0 0 var(--tg-s-2, 8px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-1, 4px);
+}
+.tcs-servers li {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-2, 8px);
+}
+.tcs-servers li .tcs-mono {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tcs-mono {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+  font-size: var(--tg-fs-sm, 0.88rem);
+}
+.tcs-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.tcs-dot.ok {
+  background: var(--c-accent2);
+}
+.tcs-dot.bad {
+  background: var(--c-err);
+}
+.tcs-add {
+  display: flex;
+  gap: var(--tg-s-2, 8px);
+}
+.tcs-add input {
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+  background: var(--c-panel);
+  border: 1px solid var(--tg-line-control, var(--tg-line-strong));
+  border-radius: var(--tg-r-md, 10px);
+  color: var(--c-fg);
+  padding: var(--tg-s-2, 8px) var(--tg-s-3, 12px);
+  font: inherit;
+  transition:
+    background-color var(--tg-dur, 140ms) var(--tg-ease, ease),
+    border-color var(--tg-dur, 140ms) var(--tg-ease, ease);
+}
+
+@media (max-width: 520px) {
+  .tcs-options-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .tcs-select-label {
+    display: grid;
+    gap: var(--tg-s-1, 4px);
+    width: 100%;
+  }
+
+  .tcs-select-label .tcs-sort {
+    width: 100%;
+  }
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  .tcs-select-label .tcs-sort {
+    min-height: 44px;
+  }
+}

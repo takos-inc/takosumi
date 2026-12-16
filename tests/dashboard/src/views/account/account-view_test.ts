@@ -59,7 +59,7 @@ describe("AccountView", () => {
       'const NotificationDevicesCard = lazy(routeModule(() => import("./components/NotificationDevicesCard.tsx")));',
     );
     expect(source).toContain(
-      'const BillingTab = lazy(routeModule(() => import("../workspace/tabs/BillingTab.tsx")));',
+      'const BillingTab = lazy(routeModule(() => import("../workspace/tabs/BillingTab.tsx"), () => ensurePageMessages("billing")));',
     );
   });
 

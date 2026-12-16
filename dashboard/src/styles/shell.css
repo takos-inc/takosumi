@@ -1,7 +1,8 @@
 /*
- * shell.css — app chrome for the Takosumi dashboard: the app shell grid
- * (sidebar + main), the sidebar primary nav, the top bar, the user menu, the
- * mobile bottom tabs, and the auth (sign-in) page.
+ * shell.css — signed-in app chrome for the Takosumi dashboard: the app shell
+ * grid (sidebar + main), the sidebar primary nav, the top bar, the user menu,
+ * the workspace switcher, the footer, and the mobile bottom tabs. Shared auth
+ * and recovery panel framing lives in auth-panel.css.
  */
 
 /* ===== App shell grid ===== */
@@ -49,6 +50,10 @@
   max-width: var(--tg-content-max);
   width: 100%;
   margin: 0 auto;
+}
+.app-shell-content .auth-page {
+  min-height: 60vh;
+  padding: var(--tg-s-6) 0;
 }
 /* The landmark receives focus for route changes and the skip link.
    Focus rings belong to the interactive controls within it. */
@@ -115,6 +120,9 @@
   gap: var(--tg-s-2);
   margin: var(--tg-s-3) 0;
   color: var(--tg-fg-subtle);
+  overflow-wrap: anywhere;
+  word-break: auto-phrase;
+  text-wrap: balance;
 }
 /* Keep the offline action visible between the two fixed bars in landscape. */
 @media (max-height: 420px) {
@@ -248,8 +256,8 @@
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  min-width: 240px;
-  width: min(300px, calc(100vw - 24px));
+  min-width: min(240px, calc(100vw - 24px));
+  width: min(21rem, calc(100vw - 24px));
   max-height: calc(100dvh - var(--tg-topbar-h) - 16px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -445,6 +453,9 @@
    Keep navigation together and leave room for the legacy workspace picker. */
 @container dashboard-shell (width <= max(880px, 55rem)) {
   .sidebar-nav { display: none; }
+  .user-menu-pop {
+    max-height: calc(100dvh - var(--tg-topbar-h) - var(--tg-mobile-tab-h) - 20px - env(safe-area-inset-bottom, 0px));
+  }
   .topbar-inner { padding-inline: var(--tg-content-pad); gap: var(--tg-s-1); }
   .sidebar { min-width: var(--tg-control-height); gap: var(--tg-s-1); }
   .sidebar:has(.sidebar-link-back) { min-width: calc(2 * var(--tg-control-height) + var(--tg-s-1)); }
@@ -559,181 +570,5 @@
   .app-shell *::after {
     transition: none !important;
     animation: none !important;
-  }
-}
-/* ===== Auth page (sign-in) ===== */
-.auth-page {
-  position: relative;
-  min-height: 100svh;
-  min-height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: clamp(56px, 10svh, 104px) var(--tg-s-5);
-  background: var(--tg-canvas);
-  color: var(--tg-fg);
-  font-family: var(--tg-font-body);
-  overflow-x: hidden;
-  overflow-y: auto;
-}
-.app-shell-content .auth-page {
-  min-height: 60vh;
-  padding: var(--tg-s-6) 0;
-}
-.auth-page::before {
-  display: none;
-}
-.auth-page > * {
-  position: relative;
-  z-index: 1;
-}
-.startup-recovery, #dashboard-boot-loading, .route-loading p {
-  overflow-wrap: anywhere;
-  word-break: auto-phrase;
-  text-wrap: balance;
-}
-.startup-recovery {
-  gap: var(--tg-s-3);
-  text-align: center;
-}
-.startup-recovery h1 {
-  margin: 0;
-  font-size: var(--tg-fs-lg);
-  line-height: 1.35;
-}
-.startup-recovery p {
-  margin: 0 0 var(--tg-s-2);
-  max-width: 34ch;
-  font-size: var(--tg-fs-sm);
-  color: var(--tg-fg-muted);
-}
-.auth-flow {
-  width: min(100%, 416px);
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: center;
-  gap: var(--tg-s-4);
-  transform: translateY(clamp(10px, 4svh, 36px));
-}
-/* First-load auth probe: a quiet centered spinner (no full sign-in chrome). */
-.auth-loading {
-  min-height: 100svh;
-  display: grid;
-  place-items: center;
-  background: var(--tg-canvas);
-}
-.auth-loading > .tg-spinner {
-  width: 30px;
-  height: 30px;
-  border-radius: var(--tg-r-full);
-  border: 3px solid var(--tg-line);
-  border-top-color: var(--tg-accent);
-  animation: tg-spin 0.8s linear infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .auth-loading > .tg-spinner {
-    animation: none;
-  }
-}
-.sign-in-panel {
-  width: 100%;
-  max-width: 416px;
-  margin-inline: auto;
-  padding: var(--tg-s-6);
-  background: var(--tg-bg-elev);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-lg);
-  box-shadow: var(--tg-card-inset), var(--tg-shadow-md);
-}
-.sign-in-title {
-  font-family: var(--tg-font-display);
-  font-size: var(--tg-fs-2xl);
-  letter-spacing: 0;
-  font-weight: 750;
-  margin: 0 0 var(--tg-s-2);
-  line-height: var(--tg-lh-snug);
-  /* keep-all keeps Japanese phrases whole, but a long phrase such as
-     「サインインに失敗しました」 has no break point and ran past the card on a
-     phone. auto-phrase (where supported) breaks between phrases and balance
-     avoids a one-character last line; `anywhere` is the overflow safety net. */
-  overflow-wrap: anywhere;
-  word-break: keep-all;
-  word-break: auto-phrase;
-  text-wrap: balance;
-}
-.sign-in-sub {
-  color: var(--tg-fg-muted);
-  margin: 0 0 var(--tg-s-3);
-  overflow-wrap: anywhere;
-  word-break: auto-phrase;
-}
-.sign-in-preview-note {
-  margin: 0 0 var(--tg-s-5);
-  color: var(--tg-fg-subtle);
-  font-size: var(--tg-fs-sm);
-  line-height: var(--tg-lh-body);
-  overflow-wrap: anywhere;
-  word-break: auto-phrase;
-}
-.sign-in-btn {
-  display: grid;
-  grid-template-columns: 34px 1fr 16px;
-  align-items: center;
-  gap: var(--tg-s-3);
-  min-height: 68px;
-  padding: var(--tg-s-3) var(--tg-s-4);
-  background: var(--tg-bg);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  color: var(--tg-fg);
-  text-align: left;
-  transition:
-    border-color 120ms ease,
-    background 120ms ease;
-}
-.sign-in-btn:hover:not(:disabled) {
-  border-color: var(--tg-line-strong);
-  background: var(--tg-bg-subtle);
-}
-.sign-in-btn:disabled {
-  cursor: not-allowed;
-  opacity: 0.72;
-}
-.sign-in-error {
-  margin: var(--tg-s-4) 0 0;
-  padding: var(--tg-s-3) var(--tg-s-4);
-  background: color-mix(in srgb, var(--tg-danger) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--tg-danger) 30%, transparent);
-  border-radius: var(--tg-r-md);
-  color: var(--tg-fg);
-  font-size: var(--tg-fs-sm);
-}
-
-@media (max-width: 520px) {
-  .auth-page {
-    align-items: stretch;
-    justify-content: center;
-    padding: max(var(--tg-s-6), env(safe-area-inset-top, 0px)) var(--tg-s-4)
-      max(var(--tg-s-6), env(safe-area-inset-bottom, 0px));
-  }
-
-  .auth-flow {
-    width: 100%;
-    gap: var(--tg-s-3);
-    transform: translateY(10px);
-  }
-
-  .sign-in-panel {
-    padding: var(--tg-s-5) var(--tg-s-4);
-  }
-
-  .sign-in-title {
-    font-size: var(--tg-fs-2xl);
-  }
-
-  .sign-in-btn {
-    grid-template-columns: 34px minmax(0, 1fr) 16px;
   }
 }

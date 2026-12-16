@@ -1,3 +1,4 @@
+import "./install-browse.css";
 import "./install-view.css";
 import {
   batch,

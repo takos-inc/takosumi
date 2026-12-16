@@ -1,0 +1,16 @@
+/* Shared provider-connection row and inline-connect framing used by both
+   InstallSheet and AppSettingsSection (`#settings`), kept independent of the
+   full install-flow stylesheet. */
+
+.iv-connection-row { display: grid; gap: var(--tg-s-3); min-width: 0; padding: var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-md); }
+.iv-connection-row[data-connection-state="missing"] { border-color: var(--tg-warn-border); background: var(--tg-warn-soft); }
+.iv-connection-row .iv-action-row, .iv-connection-row .iv-advanced { margin-top: 0; }
+.iv-connection-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--tg-s-2); }
+.iv-connection-name { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.iv-inline-connect { min-width: 0; padding-top: var(--tg-s-3); border-top: 1px solid var(--tg-line); scroll-margin-top: calc(var(--tg-topbar-h) + var(--tg-s-4)); }
+/* The disclosure is already inside a provider row. Keep its fields aligned
+   with the row and let the connection badge carry the status. */
+.iv-inline-connect > div > .tg-card { padding: 0; background: transparent; border: 0; box-shadow: none; }
+.iv-inline-connect .wc-guided:not(:first-child) { margin-top: var(--tg-s-3); }
+.iv-inline-connect .tg-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.iv-inline-connect .wc-form, .iv-inline-connect .wc-form-actions, .iv-inline-connect .wc-guided { min-width: 0; }

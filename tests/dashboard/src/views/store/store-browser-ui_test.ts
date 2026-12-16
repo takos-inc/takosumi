@@ -517,4 +517,45 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource.match(/<ErrorBoundary/gu)?.length).toBe(2);
     expect(storeBrowserSource).toContain('class="tcs-options-dot"');
   });
+
+  test("Wave 9C names the search landmark, relies on persistent catalog status for skeleton loading, styles fallback drawer shell, focuses suspended drawer, and promotes gallery dialog heading to h2", () => {
+    const detailsSource = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/store/StoreListingDetails.tsx"),
+      "utf8",
+    );
+    const detailsCss = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/store/StoreListingDetails.css"),
+      "utf8",
+    );
+    const fallbackDrawerCss = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/store/StoreFallbackDrawer.css"),
+      "utf8",
+    );
+    expect(storeBrowserSource).toContain(
+      '<form class="tcs-search" role="search" aria-label={s("search", props.locale)} onSubmit={onSearch}>',
+    );
+    expect(storeBrowserSource).toContain('if (state.loading) return s("loadingAnnounce", props.locale);');
+    expect(storeBrowserSource).toContain(
+      '<p class="sr-only" role="status" aria-live="polite">\n        {catalogAnnouncement()}\n      </p>',
+    );
+    expect(storeBrowserSource).toContain('<div class="tcs-grid" aria-hidden="true">');
+    expect(storeBrowserSource).not.toMatch(
+      /role="status"[^>]*>[^<]*loadingAnnounce[^<]*<\/span>\s*<div class="tcs-grid" aria-hidden="true">/u,
+    );
+    expect(storeBrowserSource).toContain('<div class="tcs-options-row" aria-busy="true">');
+    expect(storeBrowserSource).toContain('<Skeleton variant="row" count={2}');
+    expect(storeBrowserSource).toContain('<Skeleton variant="row" count={3} />');
+    // Both ErrorBoundary and Suspense fallback drawers auto-focus the dialog surface so Escape works.
+    expect(storeBrowserSource.match(/tabindex="-1"/gu)?.length).toBeGreaterThanOrEqual(2);
+    expect(storeBrowserSource.match(/if \(el\.isConnected\) el\.focus\(\{ preventScroll: true \}\);/gu)?.length).toBe(2);
+    // Fallback drawer shell rules live in StoreBrowser.css (no duplicates in StoreFallbackDrawer.css).
+    for (const selector of [".tcs-overlay {", ".tcs-detail {", ".tcs-detail header {", ".tcs-detail header h2 {", ".tcs-detail section {", ".tcs-detail-actions {", ".tcs-detail-list {"]) {
+      expect(storeBrowserCss).toContain(selector);
+      expect(fallbackDrawerCss).not.toContain(selector);
+    }
+    expect(detailsSource).toContain("<h2 id={titleId}>");
+    expect(detailsSource).not.toContain("<h3 id={titleId}>");
+    expect(detailsCss).toContain(".tcs-product-media-dialog h2 {");
+    expect(detailsCss).not.toContain(".tcs-product-media-dialog h3 {");
+  });
 });

@@ -437,153 +437,63 @@
   font-size: var(--tg-fs-sm);
   color: var(--tg-danger-text);
 }
-.wa-output-url {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--tg-s-2);
-}
-.wa-output-url code {
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
 
-/* --- StateVersion history list --------------------------------------------- */
-.wa-deploy-history {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+/* --- Run summary banner (moved from app-views.css so /runs/:id drops app-views.css) --- */
+.av-run-summary {
   display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-2);
-}
-.wa-deploy-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--tg-s-3);
-  padding: var(--tg-s-3) 0;
-  border-top: 1px solid var(--tg-line);
-}
-.wa-deploy-row:first-child {
-  border-top: 0;
-}
-.wa-deploy-when {
-  font-weight: 600;
-}
-.wa-deploy-meta {
-  flex: 1 1 auto;
-  font-size: var(--tg-fs-xs);
-  color: var(--tg-fg-muted);
-}
-
-/* --- Source-global revision impact ---------------------------------------- */
-.wa-source-impact {
-  display: grid;
-  gap: var(--tg-s-2);
-  margin-top: var(--tg-s-4);
-  padding-top: var(--tg-s-3);
-  border-top: 1px solid var(--tg-line);
-}
-.wa-source-impact p {
-  margin: 0;
-}
-.wa-source-impact-list {
-  display: grid;
-  gap: var(--tg-s-1);
-  max-height: 16rem;
-  overflow-y: auto;
-  margin: 0;
-  padding: var(--tg-s-2) var(--tg-s-3);
-  border: 1px solid var(--tg-line);
+  padding: var(--tg-s-4);
   border-radius: var(--tg-r-md);
-  list-style: none;
+  border: 1px solid var(--tg-line);
+  margin-bottom: var(--tg-s-4);
 }
-.wa-source-impact-list li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--tg-s-1);
-  font-size: var(--tg-fs-sm);
+.av-run-summary-action {
+  border-color: var(--tg-warn-border);
+  background: var(--tg-warn-soft);
 }
-.wa-source-impact-list code {
-  overflow-wrap: anywhere;
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-xs);
+.av-run-summary-ok {
+  border-color: color-mix(in srgb, var(--tg-success) 55%, transparent);
+  background: color-mix(in srgb, var(--tg-success) 10%, transparent);
 }
-
-/* --- Recorded current-resource inventory --------------------------------- */
-.wa-kv-list {
-  display: grid;
-  gap: var(--tg-s-2);
-  margin: var(--tg-s-3) 0 0;
+.av-run-summary-danger {
+  border-color: color-mix(in srgb, var(--tg-danger) 55%, transparent);
+  background: color-mix(in srgb, var(--tg-danger) 10%, transparent);
 }
-.wa-kv-list > div {
-  display: grid;
-  grid-template-columns: minmax(9rem, 0.35fr) minmax(0, 1fr);
-  gap: var(--tg-s-3);
-  padding-top: var(--tg-s-2);
-  border-top: 1px solid var(--tg-line);
+.av-run-summary-error {
+  border-color: color-mix(in srgb, var(--tg-danger) 70%, transparent);
+  background: color-mix(in srgb, var(--tg-danger) 14%, transparent);
 }
-.wa-kv-list dt {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-}
-.wa-kv-list dd {
-  min-width: 0;
+.av-run-summary-line {
   margin: 0;
-  overflow-wrap: anywhere;
+  font-size: var(--tg-fs-lg);
+  font-weight: 700;
+  line-height: 1.4;
 }
-.wa-deploy-resource-list {
-  display: grid;
-  gap: var(--tg-s-2);
-  list-style: none;
-  margin: var(--tg-s-4) 0 0;
-  padding: 0;
+.av-run-summary-sub {
+  margin: var(--tg-s-1) 0 0;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
 }
-.wa-deploy-resource-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(8rem, 0.8fr) minmax(0, 1fr);
-  gap: var(--tg-s-3);
-  align-items: baseline;
-  padding: var(--tg-s-3) 0;
-  border-top: 1px solid var(--tg-line);
+.av-run-spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 6px;
+  border-radius: var(--tg-r-full);
+  border: 2px solid var(--tg-line);
+  border-top-color: var(--tg-accent);
+  animation: av-spin 0.9s linear infinite;
 }
-.wa-deploy-resource-row code {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-@media (max-width: 640px) {
-  .wa-deploy-resource-row {
-    grid-template-columns: 1fr;
-    gap: var(--tg-s-1);
+@keyframes av-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
-
-/* --- Provider Connection binding editor ------------------------------------- */
-.wa-binding-grid {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-3);
-}
-.wa-binding-row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-2);
-  padding: var(--tg-s-3);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-md);
-  background: var(--tg-bg-elev);
-}
-.wa-binding-head,
-.wa-binding-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2);
-  align-items: center;
-}
-.wa-binding-head .tg-input {
-  flex: 1 1 200px;
+@media (prefers-reduced-motion: reduce) {
+  .av-run-spinner {
+    animation: none;
+  }
 }
 
 /* --- Form action rows ------------------------------------------------------- */
@@ -599,23 +509,4 @@
     min-width: 0;
     white-space: normal;
   }
-}
-.wa-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-2);
-  margin-top: var(--tg-s-1);
-}
-.wa-meta-chip {
-  font-size: var(--tg-fs-xs);
-  padding: 2px var(--tg-s-2);
-  border: 1px solid var(--tg-line);
-  border-radius: var(--tg-r-sm);
-  background: var(--tg-bg-elev);
-  /* Long ids (run/source hashes) must wrap, not clip. */
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-.wa-meta-chip code {
-  color: var(--tg-fg);
 }

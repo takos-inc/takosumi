@@ -115,13 +115,16 @@ export default defineConfig(({ isSsrBuild }) => ({
     // independently lazy. The embedded and SSR builds own their own graph.
     ...(!isSsrBuild && {
       rolldownOptions: {
-        // The backward-compatible `control-api.ts` barrel and its domain
-        // siblings (other than `control-api-core.ts`, which registers the
-        // session reset callback) have no module-evaluation side effects, so
-        // routes that only import core/connections/runs never pull other domains.
+        // The backward-compatible `control-api.ts` / `control-api-apps.ts`
+        // barrels, their domain siblings (other than `control-api-core.ts`,
+        // which registers the session reset callback), and the pure
+        // `contract/*.ts` modules have no module-evaluation side effects, so
+        // routes never pull unrelated API domains or server-only contract
+        // parsers.
         treeshake: {
           moduleSideEffects: (id) =>
-            !/\/dashboard\/src\/lib\/control-api(?:-(?:apps|connections|runs|install))?\.ts$/u.test(id),
+            !/\/dashboard\/src\/lib\/control-api(?:-(?:apps(?:-(?:read|transfers|manage))?|connections|runs|install))?\.ts$/u.test(id) &&
+            !/\/contract\/[^/]+\.ts$/u.test(id),
         },
         output: {
           codeSplitting: {
@@ -133,6 +136,14 @@ export default defineConfig(({ isSsrBuild }) => ({
                 name: "startup",
                 test: /\/dashboard\/src\/index\.tsx$/,
                 includeDependenciesRecursively: true,
+              },
+              {
+                // Lightweight Hosted login preflight and session-reset registry
+                // shared by public `/sign-in` and signed-in `session`. Keeping
+                // it ahead of `session` stops `/sign-in` from pulling the full
+                // signed-in bootstrap/transport/contract chunk.
+                name: "hosted-login",
+                test: /\/src\/lib\/(?:shared-auth-session-preflight|hosted-browser-login|session-reset)\.ts$/,
               },
               {
                 // The signed-in bootstrap loads this entire dependency tree.
@@ -149,8 +160,16 @@ export default defineConfig(({ isSsrBuild }) => ({
                 test: /\/dashboard\/src\/lib\/control-api-core\.ts$/,
               },
               {
-                name: "control-api-apps",
-                test: /\/dashboard\/src\/lib\/control-api-apps\.ts$/,
+                name: "control-api-apps-read",
+                test: /\/dashboard\/src\/lib\/control-api-apps-read\.ts$/,
+              },
+              {
+                name: "control-api-apps-transfers",
+                test: /\/dashboard\/src\/lib\/control-api-apps-transfers\.ts$/,
+              },
+              {
+                name: "control-api-apps-manage",
+                test: /\/dashboard\/src\/lib\/control-api-apps-manage\.ts$/,
               },
               {
                 name: "control-api-connections",
@@ -165,9 +184,18 @@ export default defineConfig(({ isSsrBuild }) => ({
                 test: /\/dashboard\/src\/lib\/control-api-install\.ts$/,
               },
               {
-                // The shell and lists share these small navigation assets.
+                // The shell and lists share these small navigation icons.
+                // Keep `LogoMark.tsx` out so public `/legal/*` and `/sign-in`
+                // never pull `lucide-solid` icons or `controls`.
                 name: "navigation-icons",
-                test: /\/(?:node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?|src\/views\/account\/components\/brand\/LogoMark\.tsx)$/,
+                test: /\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/icons\/(?:search|triangle-alert|users|trash-2)\.jsx?$/,
+              },
+              {
+                // Keep lucide-solid's tiny Icon primitive separate from `controls`
+                // so public routes like `/sign-in` never pull the full shared UI
+                // controls chunk just to render an icon.
+                name: "lucide-icon",
+                test: /\/node_modules\/lucide-solid\/dist\/(?:source|esm)\/(?:Icon|defaultAttributes)\.jsx?$/,
               },
               {
                 name: "controls",

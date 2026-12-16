@@ -1,4 +1,4 @@
-import { registerControlSessionReset } from "./control-session-bridge.ts";
+import { registerSessionReset } from "./session-reset.ts";
 
 export const PLATFORM_CONTRIBUTIONS_PATH =
   "/__takosumi/platform/contributions" as const;
@@ -149,7 +149,7 @@ export async function loadPlatformContributions(
   return waitForContributionsCaller(request, signal);
 }
 
-registerControlSessionReset(clearPlatformContributionsCache);
+registerSessionReset(clearPlatformContributionsCache);
 
 export function platformContributionsForSlot(
   catalog: PlatformContributionCatalog | undefined,

@@ -4,7 +4,7 @@
  *
  * Domain implementations live in:
  * - `control-api-core.ts` (transport, errors, shared DTOs, ownership probe, workspaces/usage/activity)
- * - `control-api-apps.ts` (capsules, app detail, settings, links, sharing, transfers, state versions)
+ * - `control-api-apps-read.ts`, `control-api-apps-transfers.ts`, `control-api-apps-manage.ts` (re-exported via `control-api-apps.ts`)
  * - `control-api-install.ts` (install attempts, install configs, revision plans, sources & snapshots)
  * - `control-api-runs.ts` (runs, run groups, logs, cost, plan/apply, approve/cancel)
  * - `control-api-connections.ts` (provider connections CRUD, OAuth/direct login, usage, recipes)
@@ -145,8 +145,24 @@ export {
 } from "./control-api-core.ts";
 
 export {
-  abandonUnappliedCapsule,
+  getCapsule,
+  getCapsuleApp,
+  getStateVersion,
+  listCapsuleActivity,
+  listInstalledApps,
+  listStateVersions,
+  safeInstalledAppIcon,
+  type CapsuleAppReadOptions,
+} from "./control-api-apps-read.ts";
+
+export {
   acceptAppOwnershipTransfer,
+  listIncomingOwnershipTransfers,
+  type AppOwnershipTransfer,
+} from "./control-api-apps-transfers.ts";
+
+export {
+  abandonUnappliedCapsule,
   cancelAppOwnershipTransfer,
   cancelCapsuleUninstall,
   capsuleAbandonmentCompleted,
@@ -161,26 +177,18 @@ export {
   getAppConnectionChoices,
   getAppConnectionLabels,
   getAppMembers,
-  getCapsule,
-  getCapsuleApp,
   getCapsuleConfigurationContext,
   getCapsuleInstallConfigReAdoptionContext,
   getCapsuleUsageSummary,
   getCurrentResourceInventory,
   getInterfaceLinkCandidates,
-  getStateVersion,
   inviteAppMember,
   isInterfaceMaterializationRetryStale,
   listAppOwnershipTransfers,
-  listCapsuleActivity,
-  listIncomingOwnershipTransfers,
-  listInstalledApps,
-  listStateVersions,
   removeAppMember,
   resumeCapsuleConfigurationPlan,
   retryCapsuleInterfaceMaterializationFailure,
   revokeInterfaceLink,
-  safeInstalledAppIcon,
   scheduleCapsuleUninstall,
   setCapsuleAutoUpdate,
   setInterfaceLink,
@@ -188,15 +196,13 @@ export {
   type AppConnectionChoice,
   type AppMember,
   type AppMembers,
-  type AppOwnershipTransfer,
   type CapsuleAbandonmentExpectation,
-  type CapsuleAppReadOptions,
   type CapsuleCurrentResourceInventory,
   type DeleteCapsuleOptions,
   type DeleteCapsuleResult,
   type InterfaceLinkCandidate,
   type ScheduleCapsuleUninstallResult,
-} from "./control-api-apps.ts";
+} from "./control-api-apps-manage.ts";
 
 export {
   advanceGitInstallPlan,

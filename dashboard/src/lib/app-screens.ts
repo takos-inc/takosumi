@@ -9,6 +9,24 @@ export type AppState =
   | "uninstalling"
   | "stopped";
 
+/** Home order: what needs the person first, then alphabetical. */
+export function appStateRank(state: AppState): number {
+  switch (state) {
+    case "needs_attention":
+      return 0;
+    case "update_available":
+      return 1;
+    case "installing":
+      return 2;
+    case "uninstalling":
+      return 3;
+    case "stopped":
+      return 4;
+    case "ready":
+      return 5;
+  }
+}
+
 /** One screen the page may open, with the native clients it declares. */
 export interface OpenableAppScreen {
   readonly name?: string;

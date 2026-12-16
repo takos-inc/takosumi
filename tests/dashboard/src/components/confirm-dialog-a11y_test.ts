@@ -17,10 +17,11 @@ const componentsCss = readFileSync(
 );
 
 describe("ConfirmDialogRenderer accessibility", () => {
-  test("the message body is wired as the dialog's accessible description", () => {
-    // aria-label carries the title; without aria-describedby the message —
-    // the thing the user is actually confirming — was never announced.
-    expect(source).toContain("aria-label={state().title}");
+  test("wires the h2 heading as aria-labelledby and the message body as aria-describedby", () => {
+    expect(source).toContain("const titleId = createUniqueId();");
+    expect(source).toContain("aria-labelledby={titleId}");
+    expect(source).toContain('<h2 id={titleId} class="tg-confirm-title">');
+    expect(source).not.toContain("<h3");
     expect(source).toContain('aria-describedby="tg-confirm-message"');
     expect(source).toContain('id="tg-confirm-message"');
   });

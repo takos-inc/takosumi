@@ -28,4 +28,8 @@ test("OSS legal routes stay generic while hosted policies are contributions", ()
   expect(legal).not.toContain("Takosumi hosted service");
   expect(legal).not.toContain("Stripe");
   expect(legal).not.toContain("takosumi.com/docs");
+  // Valid /legal/* routes never statically pull NotFoundView or shared controls.
+  expect(legal).not.toContain('import NotFoundView from "../NotFoundView.tsx"');
+  expect(legal).toContain('const NotFoundView = lazy(routeModule(() => import("../NotFoundView.tsx")));');
+  expect(legal).toContain("<Suspense>");
 });

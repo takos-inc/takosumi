@@ -19,6 +19,8 @@ import { enAccount } from "../../../../dashboard/src/i18n/account/en.ts";
 import { jaAccount } from "../../../../dashboard/src/i18n/account/ja.ts";
 import { enApp } from "../../../../dashboard/src/i18n/app/en.ts";
 import { jaApp } from "../../../../dashboard/src/i18n/app/ja.ts";
+import { enBilling } from "../../../../dashboard/src/i18n/billing/en.ts";
+import { jaBilling } from "../../../../dashboard/src/i18n/billing/ja.ts";
 import { enConnections } from "../../../../dashboard/src/i18n/connections/en.ts";
 import { jaConnections } from "../../../../dashboard/src/i18n/connections/ja.ts";
 import { enFlow } from "../../../../dashboard/src/i18n/flow/en.ts";
@@ -59,6 +61,7 @@ const SLICES: Readonly<
   public: { ja: jaPublic, en: enPublic },
   home: { ja: jaHome, en: enHome },
   account: { ja: jaAccount, en: enAccount },
+  billing: { ja: jaBilling, en: enBilling },
   notifications: { ja: jaNotifications, en: enNotifications },
   connections: { ja: jaConnections, en: enConnections },
   flow: { ja: jaFlow, en: enFlow },
@@ -179,6 +182,7 @@ describe("i18n dictionary slice partitioning", () => {
     const signedInSlices: readonly MessageSlice[] = [
       "home",
       "account",
+      "billing",
       "notifications",
       "connections",
       "flow",
@@ -264,6 +268,7 @@ describe("i18n dictionary slice partitioning", () => {
         scope: "public",
         entries: [
           "views/auth/SignInView.tsx",
+          "views/auth/SignInCallbackView.tsx",
           "components/ErrorBoundary.tsx",
           "components/StartupStatus.tsx",
           "components/RuntimeDiscovery.tsx",
@@ -310,9 +315,20 @@ describe("i18n dictionary slice partitioning", () => {
         stopAt: ["lib/capsules-ui.ts", "lib/app-page.ts"],
       },
       {
-        route: "/account & /account/:section",
+        route: "/account, /account/cli, /account/devices",
         scope: "account",
         entries: ["views/account/AccountView.tsx"],
+        // BillingTab loads the `billing` slice in parallel via routeModule when
+        // opening /account/usage, keeping Profile/CLI/Devices free of billing copy.
+        stopAt: ["views/workspace/tabs/BillingTab.tsx"],
+      },
+      {
+        route: "/account/usage",
+        scope: "billing",
+        entries: [
+          "views/account/AccountView.tsx",
+          "views/workspace/tabs/BillingTab.tsx",
+        ],
       },
       {
         route: "/notifications",
@@ -426,6 +442,7 @@ describe("browser i18n slice loader", () => {
         public: makeLoader("ja", "public"),
         home: makeLoader("ja", "home"),
         account: makeLoader("ja", "account"),
+        billing: makeLoader("ja", "billing"),
         notifications: makeLoader("ja", "notifications"),
         connections: makeLoader("ja", "connections"),
         flow: makeLoader("ja", "flow"),
@@ -436,6 +453,7 @@ describe("browser i18n slice loader", () => {
         public: makeLoader("en", "public"),
         home: makeLoader("en", "home"),
         account: makeLoader("en", "account"),
+        billing: makeLoader("en", "billing"),
         notifications: makeLoader("en", "notifications"),
         connections: makeLoader("en", "connections"),
         flow: makeLoader("en", "flow"),
@@ -519,12 +537,19 @@ describe("browser i18n slice loader", () => {
     expect(resolveInitialScope("/apps/cap_1", "?launch=1")).toBe("home");
     expect(resolveInitialScope("/new", "?tcsListing=demo")).toBe("install");
     expect(resolveInitialScope("/account")).toBe("account");
-    expect(resolveInitialScope("/account/usage")).toBe("account");
+    expect(resolveInitialScope("/account/cli")).toBe("account");
+    expect(resolveInitialScope("/account/devices")).toBe("account");
+    expect(resolveInitialScope("/account/usage")).toBe("billing");
+    expect(resolveInitialScope("/account/billing")).toBe("billing");
     expect(resolveInitialScope("/connections")).toBe("connections");
     expect(resolveInitialScope("/account/connections")).toBe("connections");
     expect(resolveInitialScope("/notifications")).toBe("notifications");
     expect(resolveInitialScope("/runs/run_1")).toBe("runs");
     expect(resolveInitialScope("/run-groups/rg_1")).toBe("runs");
+    expect(SCOPE_SLICES.runs).toEqual(["home", "flow"]);
+    expect(SCOPE_SLICES.account).toEqual(["home", "account"]);
+    expect(SCOPE_SLICES.billing).toEqual(["home", "account", "billing"]);
+    expect(SCOPE_SLICES.app).toEqual(["home", "connections", "flow", "app"]);
   });
 
   test("cold public routes load only the public slice and switch languages with only the public slice", async () => {
@@ -708,6 +733,8 @@ describe("browser i18n slice loader", () => {
     expect(resolveImplicitScope("/new")).toBe("install");
     expect(resolveImplicitScope("/install")).toBe("install");
     expect(resolveImplicitScope("/store")).toBe("install");
+    expect(resolveImplicitScope("/account/usage")).toBe("billing");
+    expect(resolveImplicitScope("/account/billing")).toBe("billing");
     expect(resolveImplicitScope("/other")).toBe("full");
 
     const h = createHarness({ initialLocale: "ja", pathname: "/" });
@@ -717,9 +744,83 @@ describe("browser i18n slice loader", () => {
     await h.loader.withPageMessageScope("app", () => h.loader.ensurePageMessages());
     expect(h.requested).toEqual(["ja:home", "ja:connections", "ja:flow", "ja:app"]);
     expect(h.requested).not.toContain("ja:account");
+    expect(h.requested).not.toContain("ja:billing");
     expect(h.requested).not.toContain("ja:notifications");
     expect(h.requested).not.toContain("ja:install");
     expect(h.requested).not.toContain("ja:public");
+  });
+
+  test("Wave 10C: cold /runs/:id skips app slice and /account loads billing slice lazily on /account/usage", async () => {
+    // 1. Cold /runs/:id loads only home + flow (never app).
+    const runsHarness = createHarness({ initialLocale: "ja", pathname: "/runs/run_1" });
+    expect(await runsHarness.loader.initializeI18n()).toBe(true);
+    expect(runsHarness.requested).toEqual(["ja:home", "ja:flow"]);
+    expect(runsHarness.requested).not.toContain("ja:app");
+    expect(runsHarness.getDictionary()["run.summary.applySucceeded"]).toBe(
+      ja["run.summary.applySucceeded"],
+    );
+    expect(runsHarness.getDictionary()["runGroup.progressStatus"]).toBe(
+      ja["runGroup.progressStatus"],
+    );
+    expect(runsHarness.getDictionary()["apps.openApp"]).toBe(ja["apps.openApp"]);
+    expect(runsHarness.getDictionary()["app.sharing.title"]).toBeUndefined();
+
+    expect(await runsHarness.loader.setLocale("en")).toBe(true);
+    expect(runsHarness.requested.filter((x) => x.startsWith("en:")).sort()).toEqual([
+      "en:flow",
+      "en:home",
+    ]);
+    expect(runsHarness.getDictionary()["run.summary.applySucceeded"]).toBe(
+      en["run.summary.applySucceeded"],
+    );
+
+    // 2. Cold /account/usage and /account/billing preload home + account + billing.
+    for (const path of ["/account/usage", "/account/billing"]) {
+      const coldUsage = createHarness({ initialLocale: "ja", pathname: path });
+      expect(await coldUsage.loader.initializeI18n()).toBe(true);
+      expect(coldUsage.requested).toEqual(["ja:home", "ja:account", "ja:billing"]);
+      expect(coldUsage.getDictionary()["account.title"]).toBe(ja["account.title"]);
+      expect(coldUsage.getDictionary()["billing.commercial.credits.title"]).toBe(
+        ja["billing.commercial.credits.title"],
+      );
+      expect(coldUsage.getDictionary()["billing.usage.title"]).toBe(
+        ja["billing.usage.title"],
+      );
+    }
+
+    // 3. SPA /account -> /account/usage keeps /account Profile free of billing slice
+    // until BillingTab loads `ensurePageMessages("billing")`.
+    const accountHarness = createHarness({ initialLocale: "ja", pathname: "/account" });
+    expect(await accountHarness.loader.initializeI18n()).toBe(true);
+    expect(accountHarness.requested).toEqual(["ja:home", "ja:account"]);
+    expect(accountHarness.getDictionary()["billing.quota.title"]).toBe(
+      ja["billing.quota.title"],
+    );
+    expect(accountHarness.getDictionary()["billing.quota.viewUsage"]).toBe(
+      ja["billing.quota.viewUsage"],
+    );
+    expect(accountHarness.getDictionary()["billing.usage.title"]).toBeUndefined();
+    expect(accountHarness.getDictionary()["billing.commercial.credits.title"]).toBeUndefined();
+
+    accountHarness.setPath("/account/usage");
+    await accountHarness.loader.ensurePageMessages("billing");
+    expect(accountHarness.requested).toEqual(["ja:home", "ja:account", "ja:billing"]);
+    expect(accountHarness.getDictionary()["billing.usage.title"]).toBe(
+      ja["billing.usage.title"],
+    );
+    expect(accountHarness.getDictionary()["billing.commercial.credits.title"]).toBe(
+      ja["billing.commercial.credits.title"],
+    );
+
+    expect(await accountHarness.loader.setLocale("en")).toBe(true);
+    expect(accountHarness.requested.filter((x) => x.startsWith("en:")).sort()).toEqual([
+      "en:account",
+      "en:billing",
+      "en:home",
+    ]);
+    expect(accountHarness.getDictionary()["billing.usage.title"]).toBe(
+      en["billing.usage.title"],
+    );
   });
 
   test("cross-route SPA navigation /apps/:id -> /new?git=... loads install slice even while window.location.pathname is still /apps/:id", async () => {

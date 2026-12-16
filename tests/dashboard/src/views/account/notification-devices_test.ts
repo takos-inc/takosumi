@@ -278,4 +278,11 @@ describe("notification devices", () => {
     expect(hConnected.state().refetchCalls).toBe(1);
     expect(hConnected.state().mainFocused).toBe(1);
   });
+
+  test("Wave 9A: reads device list through settledOrUndefined so initial load stays local without suspending AppShell", () => {
+    expect(card).toContain("settledOrUndefined(list)?.pushers");
+    expect(card).toContain("settledOrUndefined(list)?.web_push_unavailable_reason");
+    expect(card).toContain('list.state === "pending"');
+    expect(card).not.toContain("list.latest");
+  });
 });

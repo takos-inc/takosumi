@@ -69,6 +69,9 @@ import {
   type InstallProgress,
 } from "./install-attempt.ts";
 import type { InstallAttempt } from "./use-install-attempt.ts";
+import "./install-browse.css";
+import "./install-connections.css";
+import "./install-view.css";
 
 // Naming an app and providing its settings do not need the OAuth form,
 // the run log viewer, or any Apply controls.

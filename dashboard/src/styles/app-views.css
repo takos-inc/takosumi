@@ -300,10 +300,10 @@
   margin-block: 0;
 }
 /* A calm app-launcher grid: each app is one crisp icon tile (icon + name) with
-   a quiet semantic state dot/caption underneath. Keep --home-column-min in px
-   or % because HomeAppGrid measures it to sync virtual rows and CSS columns. */
+   a quiet semantic state dot/caption underneath. Keep --home-column-min in px,
+   rem, or % because HomeAppGrid measures it to sync virtual rows and CSS columns. */
 .av-launcher {
-  --home-column-min: 160px;
+  --home-column-min: 10rem;
   --home-row-gap: var(--tg-s-4);
   list-style: none;
   margin: 0;
@@ -325,7 +325,7 @@
   flex-direction: column;
   align-items: center;
   width: 100%;
-  max-width: 180px;
+  max-width: 12.5rem;
   min-width: 0;
   gap: var(--tg-s-1);
   height: 100%;
@@ -338,7 +338,7 @@
   justify-content: flex-start;
   gap: var(--tg-s-2);
   width: 100%;
-  max-width: 180px;
+  max-width: 12.5rem;
   min-width: 0;
   min-height: 44px;
   padding: var(--tg-s-3) var(--tg-s-2) var(--tg-s-2);
@@ -658,64 +658,6 @@
   line-height: 1;
 }
 
-/* ===== run summary layer ===== */
-.av-run-summary {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--tg-s-3);
-  padding: var(--tg-s-4);
-  border-radius: var(--tg-r-md);
-  border: 1px solid var(--tg-line);
-  margin-bottom: var(--tg-s-4);
-}
-.av-run-summary-action {
-  border-color: var(--tg-warn-border);
-  background: var(--tg-warn-soft);
-}
-.av-run-summary-ok {
-  border-color: color-mix(in srgb, var(--tg-success) 55%, transparent);
-  background: color-mix(in srgb, var(--tg-success) 10%, transparent);
-}
-.av-run-summary-danger {
-  border-color: color-mix(in srgb, var(--tg-danger) 55%, transparent);
-  background: color-mix(in srgb, var(--tg-danger) 10%, transparent);
-}
-.av-run-summary-error {
-  border-color: color-mix(in srgb, var(--tg-danger) 70%, transparent);
-  background: color-mix(in srgb, var(--tg-danger) 14%, transparent);
-}
-.av-run-summary-line {
-  margin: 0;
-  font-size: var(--tg-fs-lg);
-  font-weight: 700;
-  line-height: 1.4;
-}
-.av-run-summary-sub {
-  margin: var(--tg-s-1) 0 0;
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-}
-.av-run-spinner {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin-top: 6px;
-  border-radius: var(--tg-r-full);
-  border: 2px solid var(--tg-line);
-  border-top-color: var(--tg-accent);
-  animation: av-spin 0.9s linear infinite;
-}
-@keyframes av-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .av-run-spinner {
-    animation: none;
-  }
-}
-
 @media (max-width: 720px) {
   .av-start {
     max-width: none;
@@ -732,7 +674,7 @@
   }
 }
 
-/* Launcher tile captions under the name: a quiet semantic dot + single-line state. */
+/* Launcher tile captions under the name: a quiet semantic dot + clamped state. */
 .av-tile-captions {
   display: flex;
   flex-direction: column;
@@ -744,7 +686,9 @@
   margin-top: 0;
 }
 .av-tile-state {
-  display: block;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -752,16 +696,20 @@
   font-weight: 500;
   line-height: 1.3;
   color: var(--tg-fg-subtle);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  text-align: center;
+  white-space: normal;
+  text-wrap: balance;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 .av-tile-owner {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .av-tile-owner > svg {
   flex-shrink: 0;
@@ -800,7 +748,7 @@
   border-radius: var(--tg-r-sm);
 }
 .av-home-grid {
-  --home-row-height: 10rem;
+  --home-row-height: 11.5rem;
   grid-auto-rows: var(--home-row-height);
   /* Natural height on first paint. Virtual rows keep the same dimensions
      as the visible ones, even when text is enlarged without a resize. */
@@ -879,7 +827,7 @@
   .av-tile-menu-dot { width: 20px; height: 20px; }
   .av-tile { max-width: none; gap: var(--tg-s-1); padding: var(--tg-s-2) var(--tg-s-1) var(--tg-s-1); }
   .av-tile-name { font-size: 0.8125rem; }
-  .av-home-grid { --home-row-height: 9.5rem; }
+  .av-home-grid { --home-row-height: 10.75rem; }
 }
 @media (max-width: 480px) {
   .av-launcher { --home-column-min: 100px; }
@@ -891,8 +839,8 @@
   .av-section-head h1 { font-size: var(--tg-fs-lg); }
   .av-launcher { --home-column-min: 46%; }
   /* The face stops growing at 80px. Keep space for two lines of name,
-     status and owner without scaling the empty space like a second icon. */
-  .av-home-grid { --home-row-height: min(9.5rem, calc(80px + 4.35rem + 32px)); }
+     two lines of status, and owner without scaling the empty space like a second icon. */
+  .av-home-grid { --home-row-height: min(11rem, calc(80px + 5.5rem + 32px)); }
   /* Two full-width initials must fit even after the icon reaches 80px. */
   .av-tile-mono { font-size: min(1.5rem, 32px); }
   .av-tile-face, .av-tile-skel, .av-tile-icon {

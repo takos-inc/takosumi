@@ -50,6 +50,7 @@ import {
   probeInitialSharedAuthSession,
   SharedAuthSessionPreflightError,
 } from "../../../lib/shared-auth-session-preflight.ts";
+export { registerSessionReset } from "../../../lib/session-reset.ts";
 
 export interface SessionRecord {
   readonly subject: string;

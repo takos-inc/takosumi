@@ -6,16 +6,18 @@
  */
 import "../../styles/legal.css";
 import { A, useParams } from "@solidjs/router";
-import { createEffect, For, Show } from "solid-js";
+import { createEffect, For, lazy, Show, Suspense } from "solid-js";
 import type { TakosumiOperatorLegalInfo } from "takosumi-contract";
 import {
   dashboardProductName,
   runtimeOperatorLegal,
 } from "../../lib/runtime-capabilities.ts";
 import { locale, setDocumentTitle, t } from "../../i18n/index.ts";
-import NotFoundView from "../NotFoundView.tsx";
+import { routeModule } from "../../lib/route-module.ts";
 import RuntimeDiscovery from "../../components/RuntimeDiscovery.tsx";
 import LogoMark from "../account/components/brand/LogoMark.tsx";
+
+const NotFoundView = lazy(routeModule(() => import("../NotFoundView.tsx")));
 
 type LegalPage =
   | "terms-of-service"
@@ -274,7 +276,14 @@ export default function LegalView(props: Props) {
   });
 
   return (
-    <Show when={page()} fallback={<NotFoundView />}>
+    <Show
+      when={page()}
+      fallback={
+        <Suspense>
+          <NotFoundView />
+        </Suspense>
+      }
+    >
       <main class="legal-page">
         <section class="legal-card" aria-labelledby="legal-title">
           <header class="legal-header">

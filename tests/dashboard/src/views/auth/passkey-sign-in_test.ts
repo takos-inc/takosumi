@@ -36,7 +36,7 @@ describe("discoverable passkey sign-in", () => {
     expect(viewSource).toContain("passkeyBrowserAvailable()");
     expect(viewSource).toContain("onClick={() => void startPasskey()}");
     expect(viewSource).toContain("<PasswordSignIn returnTo={returnParam()}");
-    expect(viewSource).toContain("rpc.auth.startUpstreamOAuth(p)");
+    expect(viewSource).toContain("auth.startUpstreamOAuth(p)");
     expect(viewSource).toContain("requiresDocumentNavigation(destination)");
   });
 
