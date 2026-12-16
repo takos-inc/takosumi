@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import {
   createFileOpenTofuStateArtifactStore,
@@ -78,7 +79,9 @@ afterEach(async () => {
 }, 15_000);
 
 test("local source archive cleanup removes only the noncanonical allocated key", async () => {
-  const directory = await createTrackedTempDir("takosumi-source-cleanup-");
+  // These cleanup cases use one-byte stand-ins. Real archives and executable
+  // fixtures below still use the build directory.
+  const directory = await createTrackedTempDir("takosumi-source-cleanup-", runnerTestDirectory());
   try {
     const archiveStore = createFileSourceArchiveStore(join(directory, "archives"));
     const runner = createLocalOpenTofuRunner({ archiveStore,
@@ -101,7 +104,7 @@ test("local source archive cleanup removes only the noncanonical allocated key",
 });
 
 test("local Source retirement removes exact archives and resumes after deletion", async () => {
-  const directory = await createTrackedTempDir("takosumi-source-retirement-");
+  const directory = await createTrackedTempDir("takosumi-source-retirement-", runnerTestDirectory());
   try {
     const archiveStore = createFileSourceArchiveStore(join(directory, "archives"));
     const runner = createLocalOpenTofuRunner({ archiveStore,
@@ -122,7 +125,7 @@ test("local Source retirement removes exact archives and resumes after deletion"
 });
 
 test("local archive custody covers an app-owned Source's apps prefix only for its owner (TASK-0118 P9.1-f)", async () => {
-  const directory = await createTrackedTempDir("takosumi-source-apps-");
+  const directory = await createTrackedTempDir("takosumi-source-apps-", runnerTestDirectory());
   try {
     const archiveStore = createFileSourceArchiveStore(join(directory, "archives"));
     const runner = createLocalOpenTofuRunner({ archiveStore,

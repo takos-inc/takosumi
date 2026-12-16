@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmod, link, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import { FileBackupArtifactStore } from "../../../../deploy/node-postgres/src/file-backup-artifact-store.ts";
 import { digestBytes, StateArtifactCrypto } from "../../../../worker/src/state_crypto.ts";
@@ -13,7 +13,7 @@ const artifactPath = (root: string, ref = REF) =>
   join(root, `${createHash("sha256").update(ref).digest("hex")}.artifact`);
 
 async function fixture(run: (root: string, parent: string) => Promise<void>) {
-  const parent = await mkdtemp(join(tmpdir(), "takosumi-backup-store-"));
+  const parent = await mkdtemp(join(runnerTestDirectory(), "takosumi-backup-store-"));
   try {
     await run(join(parent, "backups"), parent);
   } finally {
