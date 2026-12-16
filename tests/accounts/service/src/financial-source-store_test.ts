@@ -1,7 +1,8 @@
 /** Actual native D1 atomic boundaries. Control/challenge/receiver ports are
  * synthetic fixtures and provide no deployed graph or payer qualification. */
 import { afterEach, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 import {
   workerdD1Database,
   workerdD1Module,
@@ -38,7 +39,7 @@ async function fixture(existing?:Awaited<ReturnType<typeof prepareIsolatedReserv
   try {
     if(existing){store=existing.store as D1AccountsStore;repository=existing.repository as D1IdentityRecordRepository;db=repository.db;}
     else{
-      mf=new Miniflare({modules:[workerdD1Module("financial-source-native.mjs",["ACCOUNTS"])],compatibilityDate:"2026-07-01",d1Databases:{ACCOUNTS:"financial-source-native"}});
+      mf=await isolatedWorkerRuntime({modules:[workerdD1Module("financial-source-native.mjs",["ACCOUNTS"])],compatibilityDate:"2026-07-01",d1Databases:{ACCOUNTS:"financial-source-native"}},"database");
       const runtime = mf;
       let closing: Promise<void> | undefined;
       close = () => {
