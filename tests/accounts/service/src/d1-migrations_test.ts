@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 
 import {
   applyD1AccountsMigrationBatch,
@@ -889,12 +889,12 @@ test("every failed v4 statement rolls back schema, documents, and receipt", asyn
 });
 
 test("workerd D1 rolls back v4 ALTER, data, and receipt as one real batch", async () => {
-  const runtime = new Miniflare({
+  const runtime = await isolatedWorkerRuntime({
     compatibilityDate: "2026-07-17",
     cf: false,
     modules: [workerdD1Module("accounts-d1-v4-atomic-proof.mjs", ["ACCOUNTS"])],
     d1Databases: { ACCOUNTS: "accounts-d1-v4-atomic-proof" },
-  });
+  }, "database");
   let disposing: Promise<void> | undefined;
   const dispose = () => {
     activeRuntimes.delete(dispose);

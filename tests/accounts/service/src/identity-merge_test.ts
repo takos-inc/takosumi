@@ -140,15 +140,15 @@ CREATE TABLE accounts_v1.oauth_refresh_tokens(LIKE accounts_v1.oauth_access_toke
 CREATE TABLE accounts_v1.protected_references(id text PRIMARY KEY,subject text REFERENCES accounts_v1.accounts(subject),workspace_id text,org_id text,micro_usd bigint);`;
 
 async function nativeMergeRuntime(directory: string, handle: ActiveNativeHandle) {
-  const { Miniflare } = await import("miniflare");
+  const { isolatedWorkerRuntime } = await import("../../../helpers/isolated_workerd.ts");
   if (handle.aborted) throw new Error("Accounts merge fixture aborted");
-  const runtime = new Miniflare({
+  const runtime = await isolatedWorkerRuntime({
     d1Persist: join(directory, "d1"),
     cf: false,
     modules: [workerdD1Module("merge-critical-native.mjs", ["ACCOUNTS"])],
     compatibilityDate: "2026-07-01",
     d1Databases: { ACCOUNTS: "merge-critical-native" },
-  });
+  }, "database");
   handle.runtime = runtime;
   if (handle.aborted) {
     await disposeTrackedRuntime(handle);
@@ -1100,14 +1100,14 @@ for (const kind of ["memory", "d1", "postgres"] as const) {
 }
 
 test("native workerd D1 atomic merge and preserved FK references on exact additive v5 schema", async () => {
-  const { Miniflare } = await import("miniflare");
+  const { isolatedWorkerRuntime } = await import("../../../helpers/isolated_workerd.ts");
   const handle: ActiveNativeHandle = {
-    runtime: new Miniflare({
+    runtime: await isolatedWorkerRuntime({
       cf: false,
       modules: [workerdD1Module("identity-merge-native.mjs", ["ACCOUNTS"])],
       compatibilityDate: "2026-07-01",
       d1Databases: { ACCOUNTS: "identity-merge-native" },
-    }),
+    }, "database"),
     aborted: false,
   };
   activeNativeHandles.add(handle);

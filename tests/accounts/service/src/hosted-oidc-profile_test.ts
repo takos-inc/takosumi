@@ -12,8 +12,8 @@ import { resolveSharedAccountGrantSession, sharedGrantSubjectReader } from "../.
 import { InMemoryOpenTofuControlStore } from "../../../../core/domains/deploy-control/store.ts";
 import { WorkspacesService } from "../../../../core/domains/workspaces/mod.ts";
 import type { ControlPlaneOperations } from "../../../../accounts/service/src/control-operations.ts";
+import { isolatedWorkerRuntime } from "../../../helpers/isolated_workerd.ts";
 import { resolve } from "node:path";
-import { Miniflare } from "miniflare";
 import { PGlite } from "@electric-sql/pglite";
 import { PostgresAccountsStore } from "../../../../accounts/service/src/postgres-store.ts";
 
@@ -833,7 +833,7 @@ test("signing-key rotation and verified-email changes preserve canonical identit
 test("workerd + native D1 completes hosted HTTP flow and refresh race with hashed custody",async()=>{
   const build=await Bun.build({entrypoints:[resolve(import.meta.dir,"../fixtures/hosted-oidc-runtime.ts")],target:"browser",format:"esm",minify:true});
   expect(build.success,build.logs.map(String).join("\n")).toBe(true);
-  const runtime=new Miniflare({compatibilityDate:"2026-07-17",modules:[{type:"ESModule",path:"hosted-oidc-runtime.mjs",contents:await build.outputs[0]!.text()}],d1Databases:["ACCOUNTS_TEST_DB"]});
+  const runtime=await isolatedWorkerRuntime({compatibilityDate:"2026-07-17",modules:[{type:"ESModule",path:"hosted-oidc-runtime.mjs",contents:await build.outputs[0]!.text()}],d1Databases:["ACCOUNTS_TEST_DB"]}, "database");
   try {
     const setup=await runtime.dispatchFetch(`${issuer}/__fixture/session`);const {cookie}=await setup.json() as {cookie:string};
     const challenge=base64UrlEncodeBytes(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));

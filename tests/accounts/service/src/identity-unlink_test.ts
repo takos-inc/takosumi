@@ -103,15 +103,15 @@ afterEach(async () => {
 }, 15_000);
 
 async function nativeUnlinkRuntime(directory: string, handle: ActiveNativeHandle) {
-  const { Miniflare } = await import("miniflare");
+  const { isolatedWorkerRuntime } = await import("../../../helpers/isolated_workerd.ts");
   if (handle.aborted) throw new Error("Accounts unlink fixture aborted");
-  const runtime = new Miniflare({
+  const runtime = await isolatedWorkerRuntime({
     d1Persist: join(directory, "d1"),
     cf: false,
     modules: [workerdD1Module("unlink-native.mjs", ["ACCOUNTS"])],
     compatibilityDate: "2026-07-01",
     d1Databases: { ACCOUNTS: "unlink-native" },
-  });
+  }, "database");
   handle.runtime = runtime;
   if (handle.aborted) {
     await disposeTrackedRuntime(handle);

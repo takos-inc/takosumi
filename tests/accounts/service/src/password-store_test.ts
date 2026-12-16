@@ -394,13 +394,13 @@ test("memory policy rejects aliases and Financial enrollment without breaking ac
 });
 
 test("local workerd D1 executes authorized create/CAS and shared attempt transactions", async () => {
-  const { Miniflare } = await import("miniflare");
-  const native = new Miniflare({
+  const { isolatedWorkerRuntime } = await import("../../../helpers/isolated_workerd.ts");
+  const native = await isolatedWorkerRuntime({
     cf: false,
     modules: [workerdD1Module("password-persistence-fixture.mjs", ["ACCOUNTS"])],
     compatibilityDate: "2026-07-01",
     d1Databases: { ACCOUNTS: "password-persistence-fixture" },
-  });
+  }, "database");
   let disposing: Promise<void> | undefined;
   const dispose = () => {
     activeRuntimes.delete(dispose);
