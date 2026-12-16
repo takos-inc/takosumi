@@ -21,6 +21,7 @@ import {
   createMemo,
   createResource,
   createSignal,
+  createUniqueId,
   on,
   onCleanup,
   For,
@@ -67,6 +68,12 @@ import {
   Select,
   Toast,
 } from "../../../components/ui/index.ts";
+import {
+  unconnectedTakoformPresets,
+  type ExistingConnectionHint,
+} from "./takoform-direct-login.ts";
+
+export { unconnectedTakoformPresets, type ExistingConnectionHint };
 
 /** Sentinel `<select>` value for the custom provider credential path. */
 const GENERIC_ENV_PROVIDER_OPTION = "__generic_env_provider__";
@@ -104,6 +111,11 @@ export interface ConnectionCreateFormProps {
    * between presets and the custom-key editor.
    */
   readonly restrictToInitialProvider?: boolean;
+  /**
+   * Existing connections visible to the caller so already-connected Direct
+   * Login preset shortcuts stay hidden.
+   */
+  readonly existingConnections?: readonly ExistingConnectionHint[];
   /**
    * Render the form card (default true). Closing keeps the draft — and an
    * in-flight OAuth popup — alive until reopened; unmount the form to discard
@@ -265,12 +277,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           setAuthMethod(groups[0].options[0]?.id ?? "");
         }
       } else {
-        const catalog = credentialRecipes.error ? undefined : credentialRecipes.latest?.takoformV1DirectLogin;
         const oauthHelpers = credentialRecipes.error ? [] : (credentialRecipes.latest?.oauthHelpers ?? []);
-        const presetMatch = catalog?.enabled && catalog.presets.length > 0
-          ? groups.find((group) => group.id === catalog.recipeId)
-          : undefined;
-        const oauthMatch = !presetMatch && oauthHelpers.length > 0
+        const oauthMatch = oauthHelpers.length > 0
           ? groups.find((group) =>
               oauthHelpers.some(
                 (helper) =>
@@ -279,10 +287,9 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               ),
             )
           : undefined;
-        const preferred = presetMatch ?? oauthMatch;
-        if (preferred) {
-          setProvider(preferred.id);
-          setAuthMethod(preferred.options[0]?.id ?? "");
+        if (oauthMatch) {
+          setProvider(oauthMatch.id);
+          setAuthMethod(oauthMatch.options[0]?.id ?? "");
         }
       }
     }
@@ -352,6 +359,17 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     if (!catalog?.enabled || !group) return undefined;
     return group.id === catalog.recipeId ? catalog : undefined;
   });
+  const availableDirectLoginPresets = createMemo<readonly TakoformV1PresetHost[]>(() => {
+    const catalog = directLoginCatalog();
+    if (!catalog) return [];
+    return unconnectedTakoformPresets(
+      catalog.presets,
+      catalog,
+      props.existingConnections,
+      { scopedToProvider: Boolean(props.restrictToInitialProvider) },
+    );
+  });
+  const directLoginPresetsTitleId = createUniqueId();
   const [oauthBusy, setOauthBusy] = createSignal(false);
   const [oauthError, setOauthError] = createSignal<string | undefined>(
     undefined,
@@ -360,7 +378,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     string | undefined
   >(undefined);
   const [oauthPopupBlocked, setOauthPopupBlocked] = createSignal(false);
-  const [directLoginBusy, setDirectLoginBusy] = createSignal(false);
+  const [directLoginBusyTarget, setDirectLoginBusyTarget] = createSignal<
+    "custom" | `preset:${string}` | undefined
+  >(undefined);
+  const directLoginBusy = () => directLoginBusyTarget() !== undefined;
   const [directLoginEndpoint, setDirectLoginEndpoint] = createSignal("");
   const [directLoginPending, setDirectLoginPending] = createSignal<
     TakoformV1DirectLoginStartResponse | undefined
@@ -383,6 +404,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   const [manualCredentials, setManualCredentials] = createSignal(false);
   let cardContainerRef: HTMLDivElement | undefined;
   let directLoginEndpointRef: HTMLInputElement | undefined;
+  let directLoginSubmitRef: HTMLButtonElement | undefined;
   let addEnvPairButtonRef: HTMLButtonElement | undefined;
   const findFieldById = (id: string): HTMLElement | undefined => {
     if (!cardContainerRef) return undefined;
@@ -480,13 +502,17 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     directLoginPopup?.close();
     directLoginPopup = null;
     directLoginTrigger = null;
-    setDirectLoginBusy(false);
+    setDirectLoginBusyTarget(undefined);
     setDirectLoginPending(undefined);
   };
   const cancelDirectLoginFromForm = () => {
     const trigger = directLoginTrigger;
     cancelDirectLogin();
-    trigger?.focus();
+    if (trigger?.isConnected) {
+      trigger.focus();
+    } else {
+      directLoginEndpointRef?.focus();
+    }
   };
   onCleanup(() => {
     cancelOAuth();
@@ -643,7 +669,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       "popup,width=600,height=760",
     );
     directLoginPopup = popup;
-    setDirectLoginBusy(true);
+    setDirectLoginBusyTarget(options.preset ? `preset:${options.preset.id}` : "custom");
     setDirectLoginError(undefined);
     try {
       const popupModule = await loadOAuthPopup();
@@ -1094,22 +1120,110 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               </div>
             </Show>
             <Show when={oauthError()}>{(message) => <Toast tone="error">{message()}</Toast>}</Show>
-            <Button type="button" variant="ghost" onClick={() => setManualCredentials((value) => !value)} aria-expanded={manualCredentials()}>{t("conn.oauth.manual")}</Button>
+            <div class="wc-form-actions">
+              <Button type="button" variant="ghost" onClick={() => setManualCredentials((value) => !value)} aria-expanded={manualCredentials()}>{t("conn.oauth.manual")}</Button>
+            </div>
           </Show>
 
           <Show when={!isGenericEnvProvider() && directLoginCatalog()}>
-            {(catalog) => (
-              <div class="wc-guided" data-testid="takoform-v1-direct-login">
-                <Show when={catalog().presets.length > 0}>
-                  <div class="wc-form-actions" aria-label={t("conn.directLogin.presetsTitle")}>
-                    <For each={catalog().presets}>
+            <div class="wc-guided" data-testid="takoform-v1-direct-login">
+              <form
+                class="wc-form"
+                noValidate
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && isImeComposing(event)) {
+                    event.preventDefault();
+                  }
+                }}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void startDirectLogin(
+                    {},
+                    event.submitter ?? directLoginSubmitRef ?? null,
+                  );
+                }}
+              >
+                <FormField
+                  label={t("conn.directLogin.customEndpointLabel")}
+                  error={directLoginEndpointError()}
+                >
+                  <Input
+                    ref={directLoginEndpointRef}
+                    id="connection-direct-login-endpoint"
+                    name="directLoginEndpoint"
+                    type="url"
+                    value={directLoginEndpoint()}
+                    invalid={Boolean(directLoginEndpointError())}
+                    onInput={(event) => {
+                      setDirectLoginEndpoint(event.currentTarget.value);
+                      setDirectLoginEndpointError(undefined);
+                      setDirectLoginError(undefined);
+                    }}
+                    placeholder={t("conn.directLogin.customEndpointPlaceholder")}
+                    autocomplete="off"
+                    spellcheck={false}
+                    readOnly={directLoginBusy()}
+                  />
+                </FormField>
+                <div class="wc-form-actions">
+                  <Button
+                    ref={directLoginSubmitRef}
+                    type="submit"
+                    variant="primary"
+                    busy={directLoginBusyTarget() === "custom"}
+                    disabled={
+                      !scopeReady() ||
+                      (directLoginBusy() && directLoginBusyTarget() !== "custom")
+                    }
+                  >
+                    {t("conn.directLogin.startCustom")}
+                  </Button>
+                  <Show
+                    when={
+                      directLoginBusy() &&
+                      (directLoginBusyTarget() === "custom" ||
+                        availableDirectLoginPresets().length === 0)
+                    }
+                  >
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={cancelDirectLoginFromForm}
+                    >
+                      {t("common.cancel")}
+                    </Button>
+                  </Show>
+                </div>
+              </form>
+
+              <Show when={availableDirectLoginPresets().length > 0}>
+                <div class="wc-direct-login-presets">
+                  <p
+                    class="wc-direct-login-presets-title"
+                    id={directLoginPresetsTitleId}
+                  >
+                    {t("conn.directLogin.presetsTitle")}
+                  </p>
+                  <div
+                    class="wc-form-actions"
+                    role="group"
+                    aria-labelledby={directLoginPresetsTitleId}
+                  >
+                    <For each={availableDirectLoginPresets()}>
                       {(preset) => (
                         <Button
                           type="button"
-                          variant="primary"
-                          busy={directLoginBusy()}
-                          disabled={!scopeReady() || directLoginBusy()}
-                          onClick={(event) => void startDirectLogin({ preset }, event.currentTarget)}
+                          variant="secondary"
+                          size="sm"
+                          busy={directLoginBusyTarget() === `preset:${preset.id}`}
+                          disabled={
+                            !scopeReady() ||
+                            (directLoginBusy() &&
+                              directLoginBusyTarget() !== `preset:${preset.id}`)
+                          }
+                          onClick={(event) =>
+                            void startDirectLogin({ preset }, event.currentTarget)
+                          }
                         >
                           {t("conn.directLogin.connectPreset", {
                             label: presetLabel(preset),
@@ -1117,89 +1231,57 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                         </Button>
                       )}
                     </For>
-                  </div>
-                </Show>
-
-                <form
-                  class="wc-form"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void startDirectLogin({}, event.submitter);
-                  }}
-                >
-                  <FormField
-                    label={t("conn.directLogin.customEndpointLabel")}
-                    error={directLoginEndpointError()}
-                  >
-                    <Input
-                      ref={directLoginEndpointRef}
-                      id="connection-direct-login-endpoint"
-                      name="directLoginEndpoint"
-                      type="url"
-                      value={directLoginEndpoint()}
-                      invalid={Boolean(directLoginEndpointError())}
-                      onInput={(event) => {
-                        setDirectLoginEndpoint(event.currentTarget.value);
-                        setDirectLoginEndpointError(undefined);
-                        setDirectLoginError(undefined);
-                      }}
-                      placeholder={t("conn.directLogin.customEndpointPlaceholder")}
-                      autocomplete="off"
-                      spellcheck={false}
-                      disabled={directLoginBusy()}
-                    />
-                  </FormField>
-                  <div class="wc-form-actions">
-                    <Button
-                      type="submit"
-                      variant={catalog().presets.length > 0 ? "secondary" : "primary"}
-                      busy={directLoginBusy()}
-                      disabled={!scopeReady() || directLoginBusy()}
+                    <Show
+                      when={
+                        directLoginBusy() &&
+                        directLoginBusyTarget() !== "custom" &&
+                        availableDirectLoginPresets().length > 0
+                      }
                     >
-                      {t("conn.directLogin.startCustom")}
-                    </Button>
-                    <Show when={directLoginBusy()}>
                       <Button
                         type="button"
                         variant="ghost"
+                        size="sm"
                         onClick={cancelDirectLoginFromForm}
                       >
                         {t("common.cancel")}
                       </Button>
                     </Show>
                   </div>
-                </form>
+                </div>
+              </Show>
 
-                <Show when={directLoginPending()}>
-                  {(pending) => (
-                    <div class="wc-direct-login-pending" role="status">
-                      <p>{t("conn.directLogin.waiting")}</p>
-                      <p>
-                        <span>{t("conn.directLogin.userCodeLabel")}: </span>
-                        <strong data-testid="direct-login-user-code">{pending().userCode}</strong>
-                      </p>
-                      <Show when={parseHttpsVerificationUrl(pending().verificationUrl)}>
-                        {(safeHref) => (
-                          <div class="wc-form-actions">
-                            <Button
-                              variant="secondary"
-                              href={safeHref()}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              {t("conn.directLogin.openVerification")}
-                            </Button>
-                          </div>
-                        )}
-                      </Show>
-                    </div>
-                  )}
-                </Show>
+              <Show when={directLoginPending()}>
+                {(pending) => (
+                  <div class="wc-direct-login-pending" role="status">
+                    <p>{t("conn.directLogin.waiting")}</p>
+                    <p>
+                      <span>{t("conn.directLogin.userCodeLabel")}: </span>
+                      <strong data-testid="direct-login-user-code">{pending().userCode}</strong>
+                    </p>
+                    <Show when={parseHttpsVerificationUrl(pending().verificationUrl)}>
+                      {(safeHref) => (
+                        <div class="wc-form-actions">
+                          <Button
+                            variant="secondary"
+                            href={safeHref()}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {t("conn.directLogin.openVerification")}
+                          </Button>
+                        </div>
+                      )}
+                    </Show>
+                  </div>
+                )}
+              </Show>
 
-                <Show when={directLoginError()}>
-                  {(message) => <Toast tone="error">{message()}</Toast>}
-                </Show>
+              <Show when={directLoginError()}>
+                {(message) => <Toast tone="error">{message()}</Toast>}
+              </Show>
 
+              <div class="wc-form-actions">
                 <Button
                   type="button"
                   variant="ghost"
@@ -1209,7 +1291,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                   {t("conn.directLogin.manual")}
                 </Button>
               </div>
-            )}
+            </div>
           </Show>
 
           <Show

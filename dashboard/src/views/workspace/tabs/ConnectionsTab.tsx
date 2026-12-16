@@ -39,6 +39,7 @@ import {
 } from "solid-js";
 import { A, useLocation } from "@solidjs/router";
 import { createVisibleUsageObserver } from "../connections/visible-usage.ts";
+import { resolveDirectLoginReconnectConfig } from "../connections/takoform-direct-login.ts";
 import { ArrowLeft, ChevronRight, Plug, Plus, RefreshCw, Search, X } from "lucide-solid";
 import type { CredentialRecipe } from "takosumi-contract";
 import { credentialRecipePresentationText } from "../../account/lib/connections.ts";
@@ -1278,24 +1279,11 @@ export default function ConnectionsTab(props: {
     );
   };
 
-  const directLoginReconnectConfig = (connection: ProviderConnection) => {
-    if (connection.scope === "operator" || connection.status === "revoked") return undefined;
-    const catalog = readyOrUndefined(credentialRecipes)?.takoformV1DirectLogin;
-    const recipe = connection.credentialRecipe;
-    if (!catalog?.enabled || !recipe || recipe.id !== catalog.recipeId || recipe.authMode !== "direct_login") {
-      return undefined;
-    }
-    const rawEndpoint = connection.scopeHints?.providerConfig?.endpoint;
-    const endpoint = typeof rawEndpoint === "string" && rawEndpoint.trim() ? rawEndpoint.trim() : undefined;
-    const matchingPreset = endpoint
-      ? catalog.presets.find((preset) => preset.endpoint === endpoint)
-      : catalog.presets[0];
-    if (!endpoint && !matchingPreset) return undefined;
-    return {
-      ...(matchingPreset ? { presetId: matchingPreset.id } : {}),
-      ...(endpoint ? { endpoint } : {}),
-    };
-  };
+  const directLoginReconnectConfig = (connection: ProviderConnection) =>
+    resolveDirectLoginReconnectConfig(
+      connection,
+      readyOrUndefined(credentialRecipes)?.takoformV1DirectLogin,
+    );
 
   const canReconnect = (connection: ProviderConnection): boolean => {
     const needsReconnect =
@@ -2004,6 +1992,7 @@ export default function ConnectionsTab(props: {
             setupCatalog={credentialRecipes}
             onRetryCatalog={() => void refetchCredentialRecipes()}
             initialProviderSource={props.initialProviderSource}
+            existingConnections={currentConnectionList()?.connections}
             onCreated={afterConnectionCreated}
             verifyConnection={verifyCreatedConnection}
             onCancel={canCloseForm() ? closeCreateForm : undefined}

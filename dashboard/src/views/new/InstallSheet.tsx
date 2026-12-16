@@ -1006,6 +1006,7 @@ export function InstallScreen(props: {
                   workspaceId={props.workspaceId}
                   initialProviderSource={requirement().provider}
                   restrictToInitialProvider
+                  existingConnections={requirement().candidates}
                   onCreated={async (connection) => {
                     // A saved OAuth connection is already verified; a typed one
                     // is tested first (verifyConnection) and adopted there.

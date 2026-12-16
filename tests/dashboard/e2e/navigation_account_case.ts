@@ -741,12 +741,34 @@ export function registerNavigationAccountCases(mode: string): void {
 
       await page.goto("/connections", { waitUntil: "domcontentloaded" });
       await page.getByRole("button", { name: "Add a connection" }).click();
-      await page.getByLabel("Cloud to connect").selectOption("takoform-v1");
+      const providerSelect = page.getByLabel("Cloud to connect");
+      await expect(providerSelect).toHaveValue(/.+/u);
+      await expect(providerSelect).not.toHaveValue("takoform-v1");
+      await providerSelect.selectOption("takoform-v1");
       const form = page.getByTestId("takoform-v1-direct-login");
+      const hostInput = form.getByLabel("Host URL");
+      const customSubmit = form.getByRole("button", { name: "Connect with Direct Login", exact: true });
       const connect = form.getByRole("button", { name: "Connect to Fixture Host", exact: true });
       const code = form.getByTestId("direct-login-user-code");
+      await expect(hostInput).toBeVisible();
+      await expect(customSubmit).toHaveClass(/\btg-btn-primary\b/u);
+      await expect(connect).toHaveClass(/\btg-btn-secondary\b/u);
+      await expect(connect).toHaveClass(/\btg-btn-sm\b/u);
+      const customBeforePreset = await customSubmit.evaluate(
+        (primary, preset) =>
+          Boolean(primary.compareDocumentPosition(preset) & Node.DOCUMENT_POSITION_FOLLOWING),
+        await connect.elementHandle(),
+      );
+      expect(customBeforePreset).toBe(true);
+
       await connect.click();
+      await expect(connect).toBeFocused();
       await expect(connect).toBeDisabled();
+      await expect(connect).toHaveAttribute("aria-busy", "true");
+      await expect(customSubmit).toBeDisabled();
+      await expect(customSubmit).not.toHaveAttribute("aria-busy", "true");
+      await expect(hostInput).toHaveAttribute("readonly", "");
+      await expect(form.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(1);
       await expect(code).toHaveText("FIXTURE");
       await expect(form.getByRole("link", { name: "Open approval window" })).toHaveAttribute("href", verificationUrl);
       await page.clock.fastForward(15_000);
@@ -765,12 +787,27 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(form.getByRole("alert")).toHaveText("Connection was denied. Please try again.");
       await expect(connect).toBeEnabled();
 
-      await form.getByLabel("Custom Host URL").fill(host + "/");
-      await form.getByRole("button", { name: "Connect with Direct Login" }).click();
+      await hostInput.fill(host + "/");
+      await hostInput.press("Enter");
+      await expect(hostInput).toBeFocused();
+      await expect(hostInput).toHaveAttribute("readonly", "");
+      await expect(customSubmit).toHaveAttribute("aria-busy", "true");
+      await expect(connect).not.toHaveAttribute("aria-busy", "true");
+      await expect(form.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(1);
       await expect(code).toBeVisible();
       await page.clock.fastForward(15_000);
       await expect(page.locator(".conn-details").filter({ hasText: "Fixture Host" })).toBeVisible();
       await expect(form).toHaveCount(0);
+
+      // Once the preset host is actively connected, reopening the Takoform v1 form
+      // hides the redundant preset shortcut and shows only the protocol-neutral Host URL form.
+      await page.getByRole("button", { name: "Add a connection" }).click();
+      await expect(form).toBeVisible();
+      await expect(form.getByLabel("Host URL")).toBeVisible();
+      await expect(form.getByRole("button", { name: "Connect with Direct Login", exact: true })).toHaveClass(/\btg-btn-primary\b/u);
+      await expect(form.getByRole("button", { name: "Connect to Fixture Host", exact: true })).toHaveCount(0);
+      await expect(form.locator(".wc-direct-login-presets")).toHaveCount(0);
+
       expect(starts).toEqual([
         { presetId: "fixture", provider: providerSource },
         { presetId: "fixture", provider: providerSource },

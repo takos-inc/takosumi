@@ -713,6 +713,7 @@ export default function AppSettingsSection(props: {
                             workspaceId={props.workspaceId}
                             initialProviderSource={row().provider}
                             restrictToInitialProvider
+                            existingConnections={props.connections}
                             onCreated={(connection) => adoptConnection(index, connection.id)}
                             verifyConnection={(connectionId) => verifyConnection(index, connectionId)}
                           />
