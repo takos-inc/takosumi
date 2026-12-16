@@ -136,7 +136,7 @@ if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
       expect(componentsAppCss).toContain(".install-status-notice .tg-btn { min-height: 44px; }");
       expect(appViewsCss).not.toContain(".install-status-notice");
 
-      const gitPage = installView.slice(installView.indexOf("function GitInstallPage("));
+      const gitPage = readSource("views/new/GitInstallPage.tsx");
       expect(gitPage).toContain("novalidate");
       expect(gitPage).toContain('type="url"');
       expect(gitPage).toContain('inputmode="url"');

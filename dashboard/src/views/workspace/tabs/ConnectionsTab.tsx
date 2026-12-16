@@ -27,12 +27,14 @@ import {
   createMemo,
   createResource,
   createSignal,
+  ErrorBoundary,
   lazy,
   on,
   onCleanup,
   For,
   Match,
   Show,
+  Suspense,
   Switch,
 } from "solid-js";
 import { A, useLocation } from "@solidjs/router";
@@ -61,23 +63,19 @@ import {
   type ConnectionSetupCatalog,
   type ConnectionUsageSummary,
   type ProviderConnection,
-  type TakoformV1DirectLoginPollResponse,
   type TakoformV1DirectLoginStartResponse,
   connectionSetupCatalog,
   getConnectionUsage,
   listProviderConnections,
-  pollTakoformV1DirectLogin,
   revokeConnection,
-  startTakoformV1DirectLogin,
   testConnection,
 } from "../../../lib/control-api-connections.ts";
 import { readableProviderSourceLabel } from "../../../lib/provider-labels.ts";
 import { providerConnectionDisplayName } from "../../../lib/provider-connections.ts";
-import {
-  type ConnectionAppRef,
-  type ConnectionUsage,
-  type ConnectionUsageReadOptions,
-  loadConnectionUsage,
+import type {
+  ConnectionAppRef,
+  ConnectionUsage,
+  ConnectionUsageReadOptions,
 } from "../../../lib/connection-usage.ts";
 import { formatDate, formatDateTime, locale, t } from "../../../i18n/index.ts";
 import {
@@ -88,11 +86,16 @@ import {
   Toast,
 } from "../../../components/ui/index.ts";
 import DeferredSettings from "../../../components/DeferredSettings.tsx";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  isLikelyStaleAssetError,
+  reloadDashboard,
+} from "../../../lib/chunk-reload.ts";
+import { createOfflineState, OfflineRouteError } from "../../../lib/offline.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
-import { routeModule } from "../../../lib/route-module.ts";
-import ConnectionUsageBlock, {
-  connectionUsageInlineSummary,
-} from "../connections/ConnectionUsageBlock.tsx";
+import { failedRouteModule, routeModule } from "../../../lib/route-module.ts";
+import { connectionUsageInlineSummary } from "../../../lib/connection-usage-summary.ts";
 import {
   CONNECTION_LIST_RETURN_STATE_KEY,
   readConnectionListReturn,
@@ -111,11 +114,18 @@ import {
 import { isImeComposing } from "../../../lib/ime.ts";
 
 const ConnectionCreateForm = lazy(routeModule(() => import("../connections/ConnectionCreateForm.tsx")));
+const ConnectionUsageBlock = lazy(routeModule(() => import("../connections/ConnectionUsageBlock.tsx")));
 const loadOAuthPopup = routeModule(() => import("../../../lib/connection-oauth-popup.ts"));
+const loadConnectionUsageModule = routeModule(() => import("../../../lib/connection-usage.ts"));
 
 const preloadCreateForm = () => {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
   void ConnectionCreateForm.preload().catch(() => {});
+};
+
+const preloadUsageBlock = () => {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  void ConnectionUsageBlock.preload().catch(() => {});
 };
 
 export { preloadCreateForm as preloadConnectionCreateForm };
@@ -125,7 +135,6 @@ const PERSONAL_CONNECTION_USAGE_SOURCE = "personal";
 const EXPIRING_SOON_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_AUTO_CONNECTION_USAGE_READS = 12;
 const MIN_CONNECTIONS_FOR_SEARCH = 6;
-const MAX_TRANSIENT_DIRECT_LOGIN_POLL_FAILURES = 5;
 
 function expiringSoonDays(connection: ProviderConnection): number | undefined {
   if (connection.status !== "verified" || !connection.expiresAt) return undefined;
@@ -327,17 +336,23 @@ export default function ConnectionsTab(props: {
     const workspace = scope === PERSONAL_CONNECTION_USAGE_SOURCE
       ? undefined
       : scope.slice("legacy:".length);
-    const promise = loadConnectionUsage(workspace, undefined, {
-      signal: requests.signal,
-      isCurrent,
-      ...(priority ? { priority } : {}),
-    }).then((result) => {
-      if (isCurrent()) setUsageSnapshot({ scope, sessionIsCurrent: isCurrent, loading: false, result });
-    }).catch((error: unknown) => {
-      if (isCurrent()) setUsageSnapshot({ scope, sessionIsCurrent: isCurrent, loading: false, error });
-    }).finally(() => {
-      if (usageRequest?.promise === promise) usageRequest = undefined;
-    });
+    const promise = loadConnectionUsageModule()
+      .then(({ loadConnectionUsage }) =>
+        loadConnectionUsage(workspace, undefined, {
+          signal: requests.signal,
+          isCurrent,
+          ...(priority ? { priority } : {}),
+        }),
+      )
+      .then((result) => {
+        if (isCurrent()) setUsageSnapshot({ scope, sessionIsCurrent: isCurrent, loading: false, result });
+      })
+      .catch((error: unknown) => {
+        if (isCurrent()) setUsageSnapshot({ scope, sessionIsCurrent: isCurrent, loading: false, error });
+      })
+      .finally(() => {
+        if (usageRequest?.promise === promise) usageRequest = undefined;
+      });
     usageRequest = { scope, promise };
     restoreRowSummaryFocus();
     return promise;
@@ -1235,115 +1250,33 @@ export default function ConnectionsTab(props: {
         closeReconnectPopup();
         return;
       }
-      const {
-        connectProviderWithPopup,
-        isTransientPollError,
-        parseHttpsVerificationUrl,
-      } = oauthPopup;
-      if (helper) {
-        await connectProviderWithPopup({
-          helper,
-          workspaceId: connection.workspaceId,
-          reconnectConnectionId: connection.id,
-          signal: controller.signal,
-          popup,
-          onAuthorizationUrl: (authorizationUrl, controls) => {
-            if (isCurrent() && !controller.signal.aborted) {
-              setReconnectOAuthFallback({
-                connectionId: connection.id,
-                authorizationUrl,
-                popupBlocked: !popup,
-                detachPopupWatch: controls.detachPopupWatch,
-              });
-            }
-          },
-        });
-      } else if (directLogin) {
-        const started = await startTakoformV1DirectLogin({
-          reconnectConnectionId: connection.id,
-          provider: connection.providerSource,
-          ...(connection.workspaceId ? { workspaceId: connection.workspaceId } : {}),
-          ...directLogin,
-          signal: controller.signal,
-        });
-        if (!isCurrent() || controller.signal.aborted) {
-          closeReconnectPopup();
-          return;
-        }
-        const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);
-        if (!safeVerificationUrl) {
-          throw new Error(t("conn.oauth.failed"));
-        }
-        setReconnectDirectLogin({
-          connectionId: connection.id,
-          started,
-          verificationUrl: safeVerificationUrl,
-        });
-        if (popup && !popup.closed) {
-          try {
-            popup.opener = null;
-            popup.location.replace(safeVerificationUrl);
-          } catch {
-            // Blocked/cross-origin popup: fallback link stays visible below.
-          }
-        }
-        const deadline = Math.min(
-          Date.now() + 10 * 60_000,
-          Date.parse(started.expiresAt) || Date.now() + 10 * 60_000,
-        );
-        const intervalMs = Math.max(1500, (started.pollIntervalSeconds ?? 2) * 1000);
-        let approved = false;
-        let consecutivePollFailures = 0;
-        while (Date.now() < deadline) {
-          if (controller.signal.aborted || !isCurrent()) return;
-          await new Promise<void>((resolve, reject) => {
-            if (controller.signal.aborted) {
-              reject(controller.signal.reason);
-              return;
-            }
-            const abort = () => { clearTimeout(timer); reject(controller.signal.reason); };
-            const timer = setTimeout(() => {
-              controller.signal.removeEventListener("abort", abort);
-              resolve();
-            }, intervalMs);
-            controller.signal.addEventListener("abort", abort, { once: true });
+      const completed = await oauthPopup.reconnectProviderConnection({
+        connection,
+        helper,
+        directLogin,
+        signal: controller.signal,
+        isCurrent,
+        popup,
+        onOAuthAuthorizationUrl: (authorizationUrl, controls) => {
+          setReconnectOAuthFallback({
+            connectionId: connection.id,
+            authorizationUrl,
+            popupBlocked: !popup,
+            detachPopupWatch: controls.detachPopupWatch,
           });
-          if (controller.signal.aborted || !isCurrent()) return;
-          if (Date.now() >= deadline) {
-            throw new Error(t("conn.directLogin.expired"));
-          }
-          let polled: TakoformV1DirectLoginPollResponse;
-          try {
-            polled = await pollTakoformV1DirectLogin(started.state, controller.signal);
-            consecutivePollFailures = 0;
-          } catch (pollError) {
-            if (
-              isTransientPollError(pollError, controller.signal) &&
-              consecutivePollFailures + 1 < MAX_TRANSIENT_DIRECT_LOGIN_POLL_FAILURES &&
-              Date.now() < deadline
-            ) {
-              consecutivePollFailures += 1;
-              continue;
-            }
-            throw pollError;
-          }
-          if (controller.signal.aborted || !isCurrent()) return;
-          if (polled.status === "approved") {
-            approved = true;
-            break;
-          }
-          if (polled.status === "denied") {
-            throw new Error(t("conn.directLogin.denied"));
-          }
-          if (polled.status === "expired") {
-            throw new Error(t("conn.directLogin.expired"));
-          }
-        }
-        if (!approved) {
-          throw new Error(t("conn.directLogin.expired"));
-        }
+        },
+        onDirectLoginStarted: (started, verificationUrl) => {
+          setReconnectDirectLogin({
+            connectionId: connection.id,
+            started,
+            verificationUrl,
+          });
+        },
+      });
+      if (!completed || !isCurrent() || controller.signal.aborted) {
+        closeReconnectPopup();
+        return;
       }
-      if (!isCurrent() || controller.signal.aborted) return;
       forgetConnectionsReturn();
       setTestError(connection.id, null);
       fetchedUsageRevision.delete(connection.id);
@@ -1356,10 +1289,8 @@ export default function ConnectionsTab(props: {
       }
     } catch (error) {
       if (!controller.signal.aborted && isCurrent()) {
-        const message =
-          oauthPopup && error instanceof oauthPopup.ProviderOAuthPopupError
-            ? t(oauthPopup.providerOAuthPopupErrorKey(error.code, "reconnect"))
-            : friendlyError(error, t).message;
+        const errorKey = oauthPopup?.reconnectErrorKey(error);
+        const message = errorKey ? t(errorKey) : friendlyError(error, t).message;
         setReconnectErrors((prev) => ({
           ...prev,
           [connection.id]: message,
@@ -1504,16 +1435,36 @@ export default function ConnectionsTab(props: {
                 }
                 return method();
               };
+              const [detailsOpen, setDetailsOpen] = createSignal(false);
+              const preloadRowUsage = () => {
+                if (
+                  !props.embedded &&
+                  connection().scope !== "operator" &&
+                  connection().status === "verified" &&
+                  providerUsageById()[id]?.status !== "unsupported"
+                ) {
+                  preloadUsageBlock();
+                }
+              };
               return (
                 <li class="tg-settings-list-item">
-                  <details class="conn-details" data-connection-row={id} ref={(node) => watchUsage(node, id)} onToggle={(event) => {
+                  <details class="conn-details" data-connection-row={id} ref={(node) => {
+                    setDetailsOpen(node.open);
+                    watchUsage(node, id);
+                  }} onToggle={(event) => {
+                    setDetailsOpen(event.currentTarget.open);
                     // A restore is not a fresh request for provider usage.
                     // Leave badge prefetch to the visible-row observer.
                     if (event.currentTarget === openingReturn) { openingReturn = undefined; return; }
                     if (event.currentTarget.open && !props.embedded) void loadUsage();
                     if (event.currentTarget.open && !props.embedded) refreshProviderUsageForConnection(connection());
                   }}>
-                    <summary class="tg-settings-row tg-settings-link">
+                    <summary
+                      class="tg-settings-row tg-settings-link"
+                      onPointerEnter={preloadRowUsage}
+                      onFocus={preloadRowUsage}
+                      onTouchStart={preloadRowUsage}
+                    >
                       <span class="tg-settings-symbol"><Plug size={17} aria-hidden="true" /></span>
                       <span class="tg-settings-row-text">
                         <strong class="tg-settings-label">{displayName()}</strong>
@@ -1543,8 +1494,16 @@ export default function ConnectionsTab(props: {
                       <ChevronRight class="conn-chevron" size={16} aria-hidden="true" />
                     </summary>
                     <div class="conn-detail-body">
-                      <Show when={providerUsageById()[id]}>
-                        {(summary) => <ConnectionUsageBlock usage={summary()} />}
+                      <Show when={detailsOpen() && providerUsageById()[id]?.status !== "unsupported" ? providerUsageById()[id] : undefined}>
+                        {(summary) => (
+                          <ErrorBoundary fallback={(error, retry) => (
+                            <UsageBlockLoadError error={error} retry={retry} />
+                          )}>
+                            <Suspense fallback={<Skeleton variant="row" count={1} />}>
+                              <ConnectionUsageBlock usage={summary()} />
+                            </Suspense>
+                          </ErrorBoundary>
+                        )}
                       </Show>
                       <Show when={providerUsageReadState(connection())}>
                         {(readState) => (
@@ -2028,4 +1987,57 @@ function clearStoredInstallReturn(): void {
   } catch {
     // Ignore storage failures; the navigation itself is the important action.
   }
+}
+
+/** Isolates chunk/offline load errors for expanded usage details without losing the row. */
+function UsageBlockLoadError(props: {
+  readonly error: unknown;
+  readonly retry: () => void;
+}) {
+  const unrequested = props.error instanceof OfflineRouteError;
+  const staleAsset = !unrequested &&
+    (Boolean(failedRouteModule(props.error)) || isLikelyStaleAssetError(props.error));
+  if (!unrequested && !staleAsset) throw props.error;
+  if (!unrequested) console.error("[dashboard] Connection usage block error", props.error);
+  const offline = createOfflineState();
+  onCleanup(() => {
+    if (!unrequested) cancelDashboardRecovery(props.error);
+  });
+  return (
+    <div class="conn-usage-state" role="alert" data-testid="conn-usage-block-error">
+      <span class="muted">
+        {unrequested
+          ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeReconnected")
+          : t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeInterrupted")}
+      </span>
+      <Show when={!staleAsset}>
+        <Button
+          variant="ghost"
+          size="sm"
+          type="button"
+          disabled={unrequested && offline()}
+          onClick={() => {
+            if (unrequested && offline()) return;
+            props.retry();
+          }}
+        >
+          {t("errorBoundary.tryAgain")}
+        </Button>
+      </Show>
+      <Show when={!unrequested}>
+        <Button
+          variant="ghost"
+          size="sm"
+          type="button"
+          busy={checkingDashboardAsset(props.error)}
+          disabled={offline()}
+          onClick={() => {
+            if (!offline()) reloadDashboard(props.error);
+          }}
+        >
+          {t("errorBoundary.reload")}
+        </Button>
+      </Show>
+    </div>
+  );
 }

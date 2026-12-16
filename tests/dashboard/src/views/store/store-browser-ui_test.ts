@@ -489,7 +489,6 @@ describe("StoreBrowser install UI", () => {
     // and clears browse when neither historyStep nor browseTab is set (preserving verified activity back).
     const storePageBlock = installViewSource.slice(
       installViewSource.indexOf("function StorePage("),
-      installViewSource.indexOf("function GitInstallPage("),
     );
     expect(storePageBlock).toContain("if (tab?.historyStep) {");
     expect(storePageBlock).toContain("} else if (returningFromStoreActivity) {");

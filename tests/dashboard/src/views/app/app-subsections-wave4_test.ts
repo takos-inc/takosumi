@@ -746,6 +746,7 @@ if (Bun.env.TAKOSUMI_WAVE4_LINK_RECONCILE_CLIENT === "1") {
   describe("Wave 4.4: App Page real-browser layout guards (app-ui.tsx & app-page.css)", () => {
     const uiSource = read("views/app/app-ui.tsx");
     const cssSource = read("views/app/app-page.css");
+    const panesCssSource = read("views/app/app-page-panes.css");
 
     test("OpenAppButton wraps primary CTA text in .ap-open-cta with nowrap and caps .ap-open-name and .ap-header", () => {
       expect(uiSource).toContain('<span class="ap-open-cta">');
@@ -766,12 +767,12 @@ if (Bun.env.TAKOSUMI_WAVE4_LINK_RECONCILE_CLIENT === "1") {
       expect(cssSource).toMatch(
         /\.ap-section\s+:is\([^)]*input[^)]*select[^)]*textarea[^)]*\)\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/u,
       );
-      expect(cssSource).toMatch(/\.ap-sharing-form\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);[^}]*min-width:\s*0;/u);
-      expect(cssSource).toMatch(
+      expect(panesCssSource).toMatch(/\.ap-sharing-form\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);[^}]*min-width:\s*0;/u);
+      expect(panesCssSource).toMatch(
         /\.ap-sharing-members\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u,
       );
-      expect(cssSource).toMatch(/\.ap-sharing-members li\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
-      expect(cssSource).toMatch(/\.ap-sharing-members li > span\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
+      expect(panesCssSource).toMatch(/\.ap-sharing-members li\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
+      expect(panesCssSource).toMatch(/\.ap-sharing-members li > span\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
     });
 
     test("overview menu rows keep .ap-menu-label unbroken on desktop and stack .ap-menu-detail cleanly on narrow widths", () => {

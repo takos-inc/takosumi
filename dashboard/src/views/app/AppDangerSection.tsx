@@ -24,6 +24,12 @@ export {
 
 const AppUninstallConnectionRecovery = lazy(routeModule(() => import("./AppUninstallConnectionRecovery.tsx")));
 
+export type AppDangerActionKind =
+  | "confirm_uninstall"
+  | "schedule_uninstall"
+  | "cancel_uninstall"
+  | "retry_read";
+
 export interface AppDangerController {
   readonly capsuleId: () => string;
   readonly displayName: () => string;
@@ -31,6 +37,7 @@ export interface AppDangerController {
   readonly hasSettingsDraft: () => boolean;
   readonly uninstallScope: () => string;
   readonly uninstallBusy: () => boolean;
+  readonly busyDangerAction?: () => AppDangerActionKind | undefined;
   readonly reviewBusy: () => boolean;
   readonly hasActiveReview: () => boolean;
   readonly startingUninstallNow: () => boolean;
@@ -62,6 +69,14 @@ export default function AppDangerSection(props: {
   };
   const uninstallImpact = () =>
     appUninstallImpactMessage(view().uninstall.impact?.usedBy, ctrl.displayName(), locale());
+  const confirmBusy = () =>
+    ctrl.startingUninstallNow() ||
+    ctrl.busyDangerAction?.() === "confirm_uninstall" ||
+    (ctrl.busyDangerAction === undefined && view().uninstall.mode === "discard" && ctrl.uninstallBusy());
+  const scheduleBusy = () =>
+    ctrl.busyDangerAction?.() === "schedule_uninstall" ||
+    (ctrl.busyDangerAction === undefined && ctrl.uninstallBusy());
+  const otherDangerBusy = (selfBusy: boolean) => ctrl.uninstallBusy() && !selfBusy;
   const recoveryErrorFallback = (error: unknown, retry: () => void) => (
     <LazySectionError
       error={error}
@@ -118,9 +133,15 @@ export default function AppDangerSection(props: {
               <Button
                 variant="danger"
                 type="button"
-                busy={ctrl.startingUninstallNow()}
-                disabled={ctrl.reviewBusy() || ctrl.uninstallBusy() || ctrl.hasUninstallRecovery() || Boolean(uninstallConnectionNotice()) ||
-                  ctrl.uninstallPlanUnconfirmed() || runMutationOutcomeUnknown(view().latestRun)}
+                busy={confirmBusy()}
+                disabled={
+                  (ctrl.reviewBusy() && !ctrl.startingUninstallNow()) ||
+                  otherDangerBusy(confirmBusy()) ||
+                  ctrl.hasUninstallRecovery() ||
+                  Boolean(uninstallConnectionNotice()) ||
+                  ctrl.uninstallPlanUnconfirmed() ||
+                  runMutationOutcomeUnknown(view().latestRun)
+                }
                 onClick={ctrl.onConfirmAndUninstall}
               >
                 {t("app.uninstall.cta")}
@@ -131,8 +152,8 @@ export default function AppDangerSection(props: {
           <Button
             variant="danger"
             type="button"
-            busy={ctrl.uninstallBusy()}
-            disabled={ctrl.uninstallBusy() || ctrl.reviewBusy()}
+            busy={confirmBusy()}
+            disabled={otherDangerBusy(confirmBusy()) || ctrl.reviewBusy()}
             onClick={ctrl.onConfirmAndUninstall}
           >
             {t("app.uninstall.cta")}
@@ -146,8 +167,8 @@ export default function AppDangerSection(props: {
             <Button
               variant="secondary"
               type="button"
-              busy={ctrl.uninstallBusy()}
-              disabled={ctrl.uninstallBusy() || ctrl.reviewBusy() || ctrl.uninstallPlanUnconfirmed()}
+              busy={scheduleBusy()}
+              disabled={otherDangerBusy(scheduleBusy()) || ctrl.reviewBusy() || ctrl.uninstallPlanUnconfirmed()}
               onClick={ctrl.onScheduleUninstall}
             >
               {uninstallScheduleLabel()}

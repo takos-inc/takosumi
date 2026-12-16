@@ -14,6 +14,7 @@ const componentsAppCss = read("styles/components-app.css");
 const connectionsViewsCss = read("styles/connections-views.css");
 const passwordAuthCss = read("styles/password-auth.css");
 const appPageCss = read("views/app/app-page.css");
+const appPagePanesCss = read("views/app/app-page-panes.css");
 const installBrowseCss = read("views/new/install-browse.css");
 const installViewCss = read("views/new/install-view.css");
 const accountViewSource = read("views/account/AccountView.tsx");
@@ -54,7 +55,7 @@ describe("dashboard form, spinner, title, and touch-target accessibility", () =>
 
   test("mobile touch targets stay at least 44px on wordmark, history detail, and git example links", () => {
     expect(componentsAppCss).toContain("a.wordmark {\n  min-height: var(--tg-control-height);\n}");
-    expect(appPageCss).toMatch(/\.ap-history-link\s*\{[^}]*min-height:\s*44px;/u);
+    expect(appPagePanesCss).toMatch(/\.ap-history-link\s*\{[^}]*min-height:\s*44px;/u);
     expect(installBrowseCss).toMatch(/\.iv-git-example a\s*\{[^}]*min-height:\s*44px;/u);
     expect(installViewCss).toMatch(/\.iv-app-detail\s+p\.iv-app-badge\s*\{[^}]*max-width:\s*100%;/u);
   });

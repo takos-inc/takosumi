@@ -95,14 +95,15 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
     }
 
     const tabSrc = read("views/workspace/tabs/ConnectionsTab.tsx");
+    const popupSrc = read("lib/connection-oauth-popup.ts");
     // Validates verificationUrl BEFORE popup.location.replace and uses validated URL on fallback button.
-    expect(tabSrc).toContain("const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);");
-    expect(tabSrc).toContain("popup.location.replace(safeVerificationUrl);");
+    expect(popupSrc).toContain("const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);");
+    expect(popupSrc).toContain("popup.location.replace(safeVerificationUrl);");
     expect(tabSrc).toContain("href={pending().verificationUrl}");
     expect(tabSrc).not.toContain("href={pending().started.verificationUrl}");
     // Polling timeout fails closed instead of falling through to the green success toast.
-    expect(tabSrc).toContain("let approved = false;");
-    expect(tabSrc).toContain("if (!approved) {");
+    expect(popupSrc).toContain("let approved = false;");
+    expect(popupSrc).toContain("if (!approved) {");
     // Popup is tracked and closed in cancelReconnect and finally.
     expect(tabSrc).toContain("closeReconnectPopup();");
     expect(tabSrc).toContain("if (openedPopup && !openedPopup.closed)");

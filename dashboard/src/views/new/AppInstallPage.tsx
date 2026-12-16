@@ -90,7 +90,7 @@ import { failedRouteModule } from "../../lib/route-module.ts";
 import { InstallScreen } from "./install-screen.ts";
 import { useTabBrowse } from "../../lib/tab-browse.ts";
 import { currentWorkspaceId } from "../../lib/workspace-state.ts";
-import InstallProgressCard from "./InstallProgressCard.tsx";
+import InstallProgressCard, { HomeLinkInInstallHeader } from "./InstallProgressCard.tsx";
 import {
   activityPresentation,
   useActivityVisit,
@@ -107,6 +107,7 @@ import {
   useInstallHistoryDraft,
 } from "./install-route.ts";
 import "./install-browse.css";
+import "./install-app-chrome.css";
 import "./install-view.css";
 
 function sourceHostLabel(url: string): string | undefined {
@@ -1101,7 +1102,8 @@ export default function AppInstallPage(props: {
   });
 
   return (
-    <div class="iv-page iv-configure-page" data-install-state={stage()}>
+    <HomeLinkInInstallHeader.Provider value={() => activityReturn(location) === "/"}>
+      <div class="iv-page iv-configure-page" data-install-state={stage()}>
       <Show when={activityReturn(location)} fallback={
         <a class="iv-back-link" href={fromStore() ? "/new" : GIT_INSTALL_ENTRY} onClick={returnToSource}>
           <ArrowLeft size={18} aria-hidden="true" />{t(fromStore() ? "installStore.back" : "installStore.backToGit")}
@@ -1514,6 +1516,7 @@ export default function AppInstallPage(props: {
           </details>
         </Show>
       </article>
-    </div>
+      </div>
+    </HomeLinkInInstallHeader.Provider>
   );
 }

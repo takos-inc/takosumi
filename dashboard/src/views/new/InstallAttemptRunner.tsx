@@ -65,6 +65,7 @@ import { InstallScreen } from "./install-screen.ts";
 import InstallProgressCard from "./InstallProgressCard.tsx";
 import { useInstallAttempt, type InstallAttempt } from "./use-install-attempt.ts";
 import "./install-browse.css";
+import "./install-app-chrome.css";
 import "./install-view.css";
 
 const AppPhoneSection = lazy(routeModule(() => import("../app/AppPhoneSection.tsx")));

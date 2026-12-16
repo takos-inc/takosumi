@@ -1,5 +1,5 @@
 import "../../styles/wave-a.css";
-import { batch, createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
+import { batch, createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { DestroyProviderConnectionReplacement, ProviderConnection } from "takosumi-contract";
 import { sameProviderSource } from "takosumi-contract/provider-env-rules";
 import { Button, FormField, Select } from "../../components/ui/index.ts";
@@ -8,6 +8,7 @@ import { uninstallConnectionsHref } from "../../lib/app-links.ts";
 import { providerName } from "../../lib/app-page.ts";
 import { getCapsuleProviderBindingSet, type CapsuleAppView } from "../../lib/control-api-core.ts";
 import { listProviderConnectionsWithSignal } from "../../lib/control-api-connections.ts";
+import { isImeComposing } from "../../lib/ime.ts";
 import { providerConnectionDisplayName } from "../../lib/provider-connections.ts";
 import { appUninstallRecoveryConnections, isUninstallReplacementReady, readUninstallPreflight } from "../../lib/capsule-uninstall.ts";
 import { verifiedCloudflareAccountId } from "../../../../providers/cloudflare/connection-verification.ts";
@@ -65,7 +66,11 @@ export default function AppUninstallConnectionRecovery(props: {
     }
     return { verified: verifiedReplacementConnections(connections), connections, bindings: bindingSet?.bindings ?? [] };
   });
-  const available = () => inventory.state === "ready" ? inventory() : undefined;
+  const hasInventory = () =>
+    inventory.state === "ready" || (inventory.state === "refreshing" && !inventory.error);
+  const available = () => (hasInventory() ? untrack(() => inventory.latest) : undefined);
+  let openerButton: HTMLButtonElement | undefined;
+  let pickerContainer: HTMLDivElement | undefined;
   const unavailableIds = createMemo(() => new Set(props.mode === "unavailable"
     ? [] : props.app.uninstall.unavailableRecoveryConnectionIds ?? []));
   const restorableOriginalIds = createMemo(() => new Set(props.app.uninstall.restorableOriginalConnectionIds));
@@ -139,7 +144,7 @@ export default function AppUninstallConnectionRecovery(props: {
     const selected = replacements();
     const initial = available();
     const target = request();
-    if (!selected || !initial || !target || props.disabled || checking()) return;
+    if (!selected || !initial || !target || props.disabled || checking() || inventory.loading) return;
     setReviewNotice(undefined);
     const now = Date.now();
     if (selected.some(({ replacement }) => !isUninstallReplacementReady(replacement, now))) {
@@ -198,36 +203,105 @@ export default function AppUninstallConnectionRecovery(props: {
     });
   };
 
+  const focusOpenedPicker = () => {
+    if (typeof document === "undefined" || !open() || !pickerContainer?.isConnected) return;
+    const focused = document.activeElement;
+    if (focused !== null && focused !== document.body && focused !== pickerContainer) return;
+    if (inventory.loading && !available() && !inventory.error) {
+      pickerContainer.focus({ preventScroll: true });
+      return;
+    }
+    const target =
+      pickerContainer.querySelector<HTMLElement>("select:not([disabled])") ??
+      pickerContainer.querySelector<HTMLElement>('[role="alert"][tabindex="-1"]') ??
+      pickerContainer.querySelector<HTMLElement>("button:not([disabled])") ??
+      pickerContainer;
+    target.focus({ preventScroll: true });
+  };
+
+  createEffect(on([open, () => inventory.loading, () => inventory.state], ([isOpen]) => {
+    if (!isOpen) return;
+    queueMicrotask(focusOpenedPicker);
+  }));
+
+  const closePicker = () => {
+    if (checking()) return;
+    batch(() => {
+      setOpen(false);
+      setSelection(new Map());
+      setCheckedAt(undefined);
+      setReviewNotice(undefined);
+    });
+    queueMicrotask(() => {
+      if (!reads.signal.aborted && openerButton?.isConnected && !openerButton.disabled) {
+        openerButton.focus({ preventScroll: true });
+      }
+    });
+  };
+
+  const onPickerKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || isImeComposing(event) || checking()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closePicker();
+  };
+
   return (
     <Show when={open()} fallback={
       <>
         <Show when={failedDestroyApply()}><p>{replacementHint()}</p></Show>
-        <Button variant="secondary" type="button" disabled={props.disabled} onClick={() => setOpen(true)}>
+        <Button
+          ref={(el: HTMLButtonElement) => {
+            openerButton = el;
+          }}
+          variant="secondary"
+          type="button"
+          disabled={props.disabled}
+          onClick={() => setOpen(true)}
+        >
           {t("app.uninstall.chooseReplacement")}
         </Button>
       </>
     }>
-      <div class="wa-stack">
-        <Show when={reviewNotice()}>{(message) => <p role="alert">{t(message())}</p>}</Show>
+      <div
+        class="wa-stack"
+        ref={pickerContainer}
+        tabindex="-1"
+        onKeyDown={onPickerKeyDown}
+      >
+        <Show when={reviewNotice()}>{(message) => <p role="alert" tabindex="-1">{t(message())}</p>}</Show>
         <Switch>
-          <Match when={inventory.loading}><p role="status">{t("common.loading")}</p></Match>
           <Match when={inventory.error}>
-            <p role="alert">{t("app.uninstall.replacementLoadFailed")}</p>
-            <Button variant="secondary" type="button" onClick={() => void refetch()}>{t("common.retry")}</Button>
+            <p role="alert" tabindex="-1">{t("app.uninstall.replacementLoadFailed")}</p>
+            <Button
+              variant="secondary"
+              type="button"
+              busy={inventory.loading}
+              onClick={() => void refetch()}
+            >
+              {t("common.retry")}
+            </Button>
           </Match>
-          <Match when={inventory.state === "ready" && (rows().length === 0 ||
+          <Match when={inventory.loading && !available()}>
+            <p role="status">{t("common.loading")}</p>
+          </Match>
+          <Match when={available() && (rows().length === 0 ||
             (props.mode === "unavailable" && rows().some(({ provider, connectionId }) => options(provider, connectionId).length === 0)))}>
             <p>{t("app.uninstall.noReplacement")}</p>
           </Match>
-          <Match when={inventory.state === "ready"}>
+          <Match when={available()}>
             <p>{replacementHint()}</p>
             <For each={rows()}>{({ connectionId, provider, label }) => (
               <Show when={options(provider, connectionId).length > 0} fallback={
                 <FormField label={label} as="group"><p>{t("app.uninstall.noReplacement")}</p></FormField>
               }>
                 <FormField label={label}>
-                  <Select value={selection().get(connectionId) ?? ""} disabled={props.disabled || checking()} onChange={(event) =>
-                    setSelection(new Map(selection()).set(connectionId, event.currentTarget.value))}>
+                  <Select
+                    value={selection().get(connectionId) ?? ""}
+                    disabled={props.disabled || checking() || inventory.loading}
+                    onChange={(event) =>
+                      setSelection(new Map(selection()).set(connectionId, event.currentTarget.value))}
+                  >
                     <option value="">{t(props.mode !== "unavailable" && !unavailableIds().has(connectionId) && rows().length > 1
                       ? "app.uninstall.keepConnection"
                       : "app.uninstall.replacementPlaceholder")}</option>
@@ -240,19 +314,40 @@ export default function AppUninstallConnectionRecovery(props: {
                 </FormField>
               </Show>
             )}</For>
-            <Button variant="primary" type="button" busy={checking()} disabled={props.disabled || !replacements()} onClick={review}>
+            <Button
+              variant="primary"
+              type="button"
+              busy={checking()}
+              disabled={props.disabled || inventory.loading || !replacements()}
+              onClick={review}
+            >
               {t("app.uninstall.reviewRemoval")}
             </Button>
           </Match>
         </Switch>
         <Show when={available()}>
-          <Button variant="secondary" type="button" disabled={props.disabled || checking()} onClick={refreshConnections}>
+          <Button
+            variant="secondary"
+            type="button"
+            busy={inventory.loading}
+            disabled={props.disabled || checking()}
+            onClick={refreshConnections}
+          >
             {t("app.uninstall.refreshConnections")}
           </Button>
           <Button variant="secondary" href={uninstallConnectionsHref(capsuleId())} disabled={props.disabled}>
             {t("app.uninstall.viewConnections")}
           </Button>
         </Show>
+        <Button
+          variant="ghost"
+          type="button"
+          data-testid="app-uninstall-recovery-cancel"
+          disabled={checking()}
+          onClick={closePicker}
+        >
+          {t("common.cancel")}
+        </Button>
       </div>
     </Show>
   );

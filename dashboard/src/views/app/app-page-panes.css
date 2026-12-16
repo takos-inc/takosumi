@@ -1,0 +1,67 @@
+/* Detail-pane styles split out of app-page.css so initial /apps/:id overview
+   stays free of Settings, History, Sharing, and Review-panel rules. */
+
+/* Review panel interior rules (base .ap-review shell + scroll-margin-top stay in
+   app-page.css so #app-review is styled immediately during load or error fallback). */
+.ap-review .iv-error, .ap-review .iv-review-warning { width: 100%; margin: 0; }
+.ap-review h2 { font-size: var(--tg-fs-lg); }
+
+/* Settings. */
+.ap-settings-form h3 { margin: 0; font-size: var(--tg-fs-base); }
+.ap-settings-form,
+.ap-settings-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--tg-s-4); min-width: 0; }
+.ap-settings-fields { margin: 0; padding: 0; border: 0; }
+.ap-settings-fields[hidden] { display: none; }
+.ap-settings-read-state { display: grid; justify-items: start; gap: var(--tg-s-2); }
+.ap-settings-read-state p { margin: 0; }
+.ap-settings-read-state span { display: inline-flex; align-items: center; gap: var(--tg-s-2); }
+.ap-variables { display: grid; gap: var(--tg-s-3); }
+.ap-variable-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--tg-s-2); min-width: 0; }
+@media (min-width: 40rem) {
+  .ap-variable-row:has(.tg-field-hint, .tg-field-error, textarea) { align-items: start; }
+  :where(.ap-variable-row:has(.tg-field-hint, .tg-field-error, textarea)) > .tg-btn { margin-top: calc(var(--tg-fs-sm) * var(--tg-lh-body) + var(--tg-s-2)); }
+}
+
+/* History. */
+.ap-history { display: grid; margin: 0; padding: 0; list-style: none; }
+.ap-history-row { min-width: 0; border-bottom: 1px solid var(--tg-line); }
+.ap-history-row:last-child { border-bottom: 0; }
+.ap-history-event {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-2) var(--tg-s-3);
+  padding: var(--tg-s-3) 0;
+  color: var(--tg-fg);
+  text-decoration: none;
+  border-radius: var(--tg-r-sm);
+}
+.ap-history-event:hover { color: var(--tg-fg); background: var(--tg-bg-subtle); }
+.ap-history-event:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: 2px; }
+.ap-history-time { font-variant-numeric: tabular-nums; }
+.ap-history-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tg-s-1);
+  min-height: 44px;
+  padding-inline-start: var(--tg-s-2);
+  border-radius: var(--tg-r-sm);
+  font-size: var(--tg-fs-sm);
+  white-space: nowrap;
+}
+.ap-history-reasons { margin-top: var(--tg-s-1); }
+
+/* Sharing. */
+.ap-sharing-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; width: 100%; max-width: 36rem; min-width: 0; margin-block: 1.5rem; }
+.ap-sharing-form > .tg-btn { justify-self: start; max-width: 100%; }
+.ap-sharing-members { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; min-width: 0; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.ap-sharing-members li { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: space-between; min-width: 0; overflow-wrap: anywhere; }
+.ap-sharing-members li > span { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.ap-sharing-form label { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+
+@media (max-width: 39.99rem) {
+  .ap-variable-row { grid-template-columns: minmax(0, 1fr); }
+  .ap-variable-row > .tg-btn { justify-self: start; margin-top: 0; }
+  .ap-history-link { margin-left: auto; }
+  .ap-sharing-form > .tg-btn { justify-self: stretch; width: 100%; justify-content: center; white-space: normal; overflow-wrap: anywhere; }
+}

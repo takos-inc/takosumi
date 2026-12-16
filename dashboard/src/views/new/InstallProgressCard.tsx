@@ -2,6 +2,7 @@ import { CheckCircle2 } from "lucide-solid";
 import { createContext, Show, useContext, type JSX } from "solid-js";
 import { t } from "../../i18n/index.ts";
 import { Button } from "../../components/ui/index.ts";
+import "./install-app-chrome.css";
 
 /** The route can already provide a Home link above the progress card.
  * Keep the reusable card independent of browser navigation. */
