@@ -21,7 +21,7 @@ export const enConnections: Record<keyof typeof jaConnections, string> = {
   "conn.byok.usePreset": "Choose from the list",
   "conn.catalog.error": "Couldn't load available clouds. Please try again.",
   "conn.directLogin.connectPreset": "Connect to {label}",
-  "conn.directLogin.customEndpointLabel": "Custom Host URL",
+  "conn.directLogin.customEndpointLabel": "Host URL",
   "conn.directLogin.customEndpointPlaceholder": "https://api.example.com",
   "conn.directLogin.denied": "Connection was denied. Please try again.",
   "conn.directLogin.endpointRequired": "Enter a Host URL starting with https://.",

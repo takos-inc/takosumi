@@ -1,5 +1,5 @@
 /** Profile, browser preferences, and the current device's sign-out. */
-import { createEffect, createMemo, createResource, createSignal, For, lazy, onCleanup, Show, type JSX } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, lazy, onCleanup, Show, Suspense, type JSX } from "solid-js";
 import { A, useIsRouting, useNavigate } from "@solidjs/router";
 import { ChevronRight, ExternalLink } from "lucide-solid";
 import { currentSessionCheck, readSharedAccountProfile, signOutSession, type SessionRecord } from "../lib/session.ts";
@@ -30,8 +30,8 @@ import {
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { listPersonalUsagePage } from "../../../lib/control-api-core.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
+import { isImeComposing } from "../../../lib/ime.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
-import DeferredSettings from "../../../components/DeferredSettings.tsx";
 import { routeModule } from "../../../lib/route-module.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
 import {
@@ -64,11 +64,17 @@ export default function ProfileSection(props: {
   readonly children?: JSX.Element;
 }) {
   const nav = useNavigate();
+  let profileSectionRef: HTMLElement | undefined;
   let signOutAction!: HTMLButtonElement;
   let cancelSignOut!: HTMLButtonElement;
   const [signingOut, setSigningOut] = createSignal(false);
   const [confirmingSignOut, setConfirmingSignOut] = createSignal(false);
   const [signOutUnavailable, setSignOutUnavailable] = createSignal(false);
+  const [retryingProfile, setRetryingProfile] = createSignal(false);
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
   const installHandlerAvailable = installHandlerSupported();
   const [handlerRegistered, setHandlerRegistered] = createSignal(
     installHandlerRegistered(),
@@ -177,7 +183,31 @@ export default function ProfileSection(props: {
     nav("/sign-in");
   };
 
-  const profilePending = () => sharedProfile.loading && profile() === undefined;
+  const cancelSignOutConfirm = () => {
+    if (signingOut()) return;
+    setConfirmingSignOut(false);
+    requestAnimationFrame(() => signOutAction?.focus());
+  };
+
+  const handleRetryProfile = () => {
+    if (retryingProfile() || sharedProfile.loading) return;
+    setRetryingProfile(true);
+    void Promise.resolve(retryProfile()).finally(() => {
+      if (disposed) return;
+      setRetryingProfile(false);
+      if (profile() && typeof document !== "undefined") {
+        queueMicrotask(() => {
+          if (disposed) return;
+          const active = document.activeElement;
+          if (active && active !== document.body && active !== document.documentElement) return;
+          profileSectionRef?.focus({ preventScroll: true });
+        });
+      }
+    });
+  };
+
+  const profilePending = () =>
+    sharedProfile.loading && profile() === undefined && !retryingProfile();
   const identityRows = () => [
     {
       label: t("account.profile.displayName"),
@@ -194,11 +224,25 @@ export default function ProfileSection(props: {
 
   return (
     <div class="acct-stack acct-profile">
-      <section class="tg-settings-section" aria-label={t("account.profile.title")}>
+      <section
+        ref={profileSectionRef}
+        tabindex="-1"
+        class="tg-settings-section"
+        aria-label={t("account.profile.title")}
+      >
         <Show when={profilePending() || profile()} fallback={
           <div class="acct-profile-retry">
+            <Show when={retryingProfile() || sharedProfile.loading}>
+              <span class="sr-only" role="status">{t("common.loading")}</span>
+            </Show>
             <p class="tg-settings-note" role="alert">{t("account.profile.loadFailed")}</p>
-            <Button type="button" variant="secondary" size="sm" onClick={() => void retryProfile()}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              busy={retryingProfile() || sharedProfile.loading}
+              onClick={handleRetryProfile}
+            >
               {t("common.retry")}
             </Button>
           </div>
@@ -261,6 +305,7 @@ export default function ProfileSection(props: {
               name="theme"
               class="tg-settings-select"
               aria-label={t("account.theme.title")}
+              value={themePreference()}
               onChange={(event) => {
                 const theme = event.currentTarget.value;
                 if (theme === "system" || theme === "light" || theme === "dark")
@@ -313,30 +358,37 @@ export default function ProfileSection(props: {
               <span class="tg-settings-label">{t("account.signOut.cta")}</span>
             </button>
           }>
-            <div class="tg-settings-row tg-settings-row-wrap">
-              <span class="tg-settings-label">{t("account.signOut.confirm")}</span>
-              <div class="tg-settings-actions">
-                <Button variant="secondary" size="sm" type="button" busy={signingOut()} onClick={signOut}>
-                  {t("shell.signOut")}
-                </Button>
-                <Button
-                  ref={cancelSignOut}
-                  variant="ghost"
-                  size="sm"
-                  type="button"
-                  disabled={signingOut()}
-                  onClick={() => {
-                    setConfirmingSignOut(false);
-                    requestAnimationFrame(() => signOutAction?.focus());
-                  }}
-                >
-                  {t("common.cancel")}
-                </Button>
+            <div
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !isImeComposing(event) && !signingOut()) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  cancelSignOutConfirm();
+                }
+              }}
+            >
+              <div class="tg-settings-row tg-settings-row-wrap">
+                <span class="tg-settings-label">{t("account.signOut.confirm")}</span>
+                <div class="tg-settings-actions">
+                  <Button variant="secondary" size="sm" type="button" busy={signingOut()} onClick={signOut}>
+                    {t("shell.signOut")}
+                  </Button>
+                  <Button
+                    ref={cancelSignOut}
+                    variant="ghost"
+                    size="sm"
+                    type="button"
+                    disabled={signingOut()}
+                    onClick={cancelSignOutConfirm}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                </div>
               </div>
+              <Show when={signOutUnavailable()}>
+                <p role="alert">{t("account.signOut.unavailable")}</p>
+              </Show>
             </div>
-            <Show when={signOutUnavailable()}>
-              <p role="alert">{t("account.signOut.unavailable")}</p>
-            </Show>
           </Show>
         </div>
       </section>
@@ -345,9 +397,24 @@ export default function ProfileSection(props: {
           or the sign-out controls under an existing pointer, touch or keyboard
           selection. */}
       <Show when={!sharedAccount}>
-        <DeferredSettings open>
-          <SignInMethodsCard session={props.session} issuerOwned={!sharedAccount} />
-        </DeferredSettings>
+        <ErrorBoundary
+          fallback={(_error, retry) => (
+            <div class="tg-settings-actions">
+              <p class="tg-settings-note" role="alert">{t("common.fetchFailedGeneric")}</p>
+              <Button type="button" size="sm" variant="secondary" onClick={retry}>{t("common.retry")}</Button>
+            </div>
+          )}
+        >
+          <Suspense
+            fallback={
+              <div class="tg-settings-actions">
+                <p class="tg-settings-note" role="status">{t("common.loading")}</p>
+              </div>
+            }
+          >
+            <SignInMethodsCard session={props.session} issuerOwned={!sharedAccount} />
+          </Suspense>
+        </ErrorBoundary>
       </Show>
 
       <Show when={accountPages().length > 0}>

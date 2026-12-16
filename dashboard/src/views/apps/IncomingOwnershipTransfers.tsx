@@ -1,14 +1,15 @@
 import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, lazy, onCleanup, Show, Suspense } from "solid-js";
 import { Button, Toast } from "../../components/ui/index.ts";
 import { listIncomingOwnershipTransfers } from "../../lib/control-api-apps-transfers.ts";
-import { friendlyError } from "../../lib/error-copy.ts";
+import { friendlyError } from "../../lib/error-copy-core.ts";
 import { settledOrUndefined } from "../../lib/resource-read.ts";
 import { routeModule } from "../../lib/route-module.ts";
-import { t } from "../../i18n/index.ts";
+import { ensurePageMessages, t } from "../../i18n/index.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 
+const loadErrorsMessages = () => ensurePageMessages("errors");
 const IncomingOwnershipTransfersList = lazy(
-  routeModule(() => import("./IncomingOwnershipTransfersList.tsx")),
+  routeModule(() => import("./IncomingOwnershipTransfersList.tsx"), loadErrorsMessages),
 );
 
 /** Recipients can discover and accept a transfer without already being a member. */

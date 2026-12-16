@@ -5,7 +5,7 @@ import { appOwnershipAvailable } from "../../../../lib/control-api.ts";
 import { listWorkspacesCached } from "../../../../lib/workspace-list.ts";
 import { clearStoredWorkspaceId, currentWorkspaceId, selectAvailableWorkspaceId, setCurrentWorkspaceId } from "../../../../lib/workspace-state.ts";
 import { workspaceName } from "../../../../lib/workspace-labels.ts";
-import { fetchFailedMessage } from "../../../../lib/error-copy.ts";
+import { fetchFailedMessage } from "../../../../lib/error-copy-core.ts";
 import { Select } from "../../../../components/ui/index.ts";
 import { t } from "../../../../i18n/index.ts";
 

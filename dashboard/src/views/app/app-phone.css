@@ -22,7 +22,7 @@
 .ap-phone-native-list > li { display: grid; gap: var(--tg-s-2); min-width: 0; }
 .ap-phone-native-list strong { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); overflow-wrap: anywhere; }
 .ap-phone-remember { display: grid; gap: var(--tg-s-2); min-width: 0; }
-.ap-phone-check { display: inline-flex; align-items: center; gap: var(--tg-s-2); font-weight: 600; cursor: pointer; }
+.ap-phone-check { display: inline-flex; align-items: center; gap: var(--tg-s-2); min-height: var(--tg-control-height); font-weight: 600; cursor: pointer; }
 .ap-phone-check input { width: 1.125rem; height: 1.125rem; margin: 0; }
 .ap-phone-remembered-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tg-s-2); }
 .ap-phone-remembered-row:not(:has(> :not(:empty))) { display: none; }

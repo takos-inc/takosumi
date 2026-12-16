@@ -2,6 +2,7 @@
 export const jaApp = {
   "activity.actorSystem": "Takosumi（自動）",
   "activity.actorYou": "あなた",
+  "app.accessDenied": "このアプリを管理する権限がありません。共有しているアカウントでサインインしてください。",
   "app.action.fixConnection": "接続を確認する",
   "app.action.fixInterfaceLink": "連携を確認する",
   "app.action.reinstall": "もう一度インストール",

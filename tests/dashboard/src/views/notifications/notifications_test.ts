@@ -33,6 +33,13 @@ const userMenuSource = readFileSync(
   ),
   "utf8",
 );
+const userMenuPopoverSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../dashboard/src/views/account/components/auth/UserMenuPopover.tsx",
+  ),
+  "utf8",
+);
 const activityCopySource = readFileSync(
   resolve(import.meta.dir, "../../../../../dashboard/src/lib/activity-copy.ts"),
   "utf8",
@@ -157,10 +164,10 @@ describe("Notifications", () => {
     expect(notificationsSource).not.toContain("isFailureAction(");
     // One Workspace Activity request when the menu opens (TTL-throttled, no
     // polling loop), count via the shared derivation.
-    expect(userMenuSource).toContain(
+    expect(userMenuPopoverSource).toContain(
       "refreshWorkspaceNotificationFeed(workspaceId)",
     );
-    expect(userMenuSource).toContain("workspaceNotificationFeed(workspaceId)");
+    expect(userMenuPopoverSource).toContain("workspaceNotificationFeed(workspaceId)");
     // A badge nobody can clear stops being a signal — both the count and the
     // "mark all read" action come from the shared module, so the count drops
     // the moment the page acknowledges.
@@ -171,13 +178,15 @@ describe("Notifications", () => {
       "isAcknowledged(entry, seenBefore)",
     );
     expect(notificationsSource).toContain("acknowledgeNotifications(feed())");
-    expect(userMenuSource).toContain("createResource(");
-    expect(userMenuSource).toContain("if (!open()) return;");
+    expect(userMenuPopoverSource).toContain("createResource(");
+    expect(userMenuSource).toContain("<Show when={open()}>");
+    expect(userMenuSource).toContain("<UserMenuPopover");
     expect(topBarSource).not.toContain("refreshNotificationFeed");
     expect(topBarSource).not.toContain("refreshWorkspaceNotificationFeed");
     expect(topBarSource).not.toContain("peekCapsulesCached");
-    expect(userMenuSource).toContain("refreshNotificationFeed()");
+    expect(userMenuPopoverSource).toContain("refreshNotificationFeed()");
     expect(userMenuSource).not.toContain("setInterval");
+    expect(userMenuPopoverSource).not.toContain("setInterval");
     // NotificationsView: same feed (revalidated in the background), same count.
     expect(notificationsSource).toContain("refreshNotificationFeed({");
     expect(notificationsSource).toContain("legacyNotifications() ? currentWorkspaceId() || undefined : undefined");
@@ -208,7 +217,7 @@ describe("Notifications", () => {
     );
     expect(notificationsSource).toContain("createResource(legacyNotifications, () => listWorkspacesCached())");
     expect(notificationsSource).toContain("legacyNotifications() && (readyOrUndefined(workspaces) ?? []).length >= 2");
-    expect(userMenuSource).toContain("attentionCount(notificationFeed())");
+    expect(userMenuPopoverSource).toContain("attentionCount(notificationFeed())");
   });
 
   test("the notification link opens onto the existing snapshot, not a full skeleton", () => {
@@ -361,8 +370,8 @@ describe("Notifications", () => {
     // Non-suspending reads via readyOrUndefined(personalApps) in both views.
     expect(notificationsSource).toContain("readyOrUndefined(personalApps)");
     expect(notificationsSource).not.toContain("personalApps()");
-    expect(userMenuSource).toContain("readyOrUndefined(personalApps)");
-    expect(userMenuSource).not.toContain("personalApps()");
+    expect(userMenuPopoverSource).toContain("readyOrUndefined(personalApps)");
+    expect(userMenuPopoverSource).not.toContain("personalApps()");
 
     // Cold load starts feed refresh in parallel instead of waiting for appOwnershipAvailable().
     expect(notificationsSource).toContain(

@@ -14,6 +14,7 @@ import type {
 } from "../../lib/control-api-core.ts";
 import { versionLabel } from "../../lib/app-page.ts";
 import { repositoryLabel } from "../../lib/app-page-details.ts";
+import { isImeComposing } from "../../lib/ime.ts";
 import { t } from "../../i18n/index.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
 
@@ -337,6 +338,9 @@ export default function AppVersionSection(props: {
       <summary><strong>{t("app.version.pinTitle")}</strong></summary>
       <form
         class="ap-version-form"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && isImeComposing(event)) event.preventDefault();
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           if (props.reviewBusy || !props.revisionReady) return;

@@ -1,0 +1,231 @@
+/* Account subpage styles (CLI API keys, notification devices, and billing/usage lists).
+   Split out of account-views.css so cold /account Profile visits never download
+   list/confirm/disclosure rules. Local sign-in-method rules live in
+   views/account/components/SignInMethodsCard.css. */
+
+.acct-help {
+  margin: 0;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  line-height: 1.5;
+}
+
+/* Lists of keys, usage, devices. */
+.acct-list-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-2);
+}
+.acct-list-title {
+  margin: 0;
+  font-size: var(--tg-fs-base);
+  font-weight: 700;
+}
+.acct-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-2);
+}
+.acct-row {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-3);
+  padding: var(--tg-s-3) var(--tg-s-4);
+  min-width: 0;
+}
+/* Stack the row vertically whenever an inline destructive confirm opens so the
+   consequence prompt and action buttons never crush .acct-row-main or clip
+   Cancel off-screen at 200% zoom or desktop settings width. */
+.acct-row:has(.acct-confirm) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--tg-s-3);
+}
+.acct-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-1);
+}
+.acct-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+  min-width: 0;
+}
+.acct-row-title strong {
+  overflow-wrap: anywhere;
+}
+.acct-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tg-s-1) var(--tg-s-3);
+  min-width: 0;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.acct-row-actions {
+  flex: none;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+}
+.acct-row-actions .tg-select {
+  width: auto;
+  min-width: 9rem;
+}
+.acct-row-amount {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+.acct-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: var(--tg-s-2);
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--tg-fs-sm);
+  overflow-wrap: break-word;
+}
+.acct-confirm > span,
+.acct-confirm-msg {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
+/* Subpage lists, back links, section headers, and disclosures. */
+.tg-settings-page .acct-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  background: var(--tg-bg-elev);
+}
+.tg-settings-page .acct-list > :not(:first-child) {
+  border-top: 1px solid var(--tg-line);
+}
+.tg-settings-page .acct-list > .acct-row {
+  background: transparent;
+  border-right: 0;
+  border-bottom: 0;
+  border-left: 0;
+  border-radius: 0;
+  box-shadow: none;
+  transform: none;
+  min-width: 0;
+}
+.tg-settings-page .acct-list > .acct-row:first-child {
+  border-top: 0;
+  border-start-start-radius: var(--tg-r-lg);
+  border-start-end-radius: var(--tg-r-lg);
+}
+.tg-settings-page .acct-list > .acct-row:last-child {
+  border-end-start-radius: var(--tg-r-lg);
+  border-end-end-radius: var(--tg-r-lg);
+}
+.acct-account .acct-list > .acct-row,
+.acct-account .acct-list > .acct-row:first-child,
+.acct-account .acct-list > .acct-row:last-child {
+  border-radius: 0;
+}
+.tg-settings-page .acct-row-meta,
+.tg-settings-page .acct-confirm {
+  overflow-wrap: anywhere;
+}
+.tg-settings-page .acct-row-actions,
+.tg-settings-page .acct-confirm {
+  flex-wrap: wrap;
+}
+.tg-settings-back {
+  display: flex;
+  width: fit-content;
+  gap: var(--tg-s-2);
+  align-items: center;
+  min-height: 44px;
+  color: var(--tg-fg-muted);
+  text-decoration: none;
+}
+.tg-settings-back:hover {
+  color: var(--tg-fg);
+}
+.tg-settings-back:focus-visible {
+  outline: 2px solid var(--tg-accent);
+  outline-offset: -2px;
+}
+.tg-settings-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+  align-items: center;
+  justify-content: space-between;
+}
+.tg-settings-section-head > p {
+  flex: 1 1 16rem;
+}
+.tg-settings-tip > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  min-width: var(--tg-control-height);
+  min-height: 44px;
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+}
+.tg-settings-tip > summary::-webkit-details-marker {
+  display: none;
+}
+.tg-settings-tip > summary::before {
+  content: "›";
+  margin-inline-end: var(--tg-s-2);
+}
+.tg-settings-tip[open] > summary::before {
+  transform: rotate(90deg);
+}
+.acct-account .acct-list {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  border-block: 1px solid var(--tg-line);
+}
+.acct-account .acct-row {
+  padding-inline: 0;
+}
+.acct-account .tg-settings-tip > summary:focus-visible {
+  outline: 2px solid var(--tg-accent);
+}
+
+@media (max-width: 640px) {
+  .acct-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .acct-row-amount {
+    align-self: flex-start;
+  }
+  .acct-row-actions > .tg-btn-ghost {
+    margin-inline-start: calc(var(--tg-s-3) * -1);
+  }
+  .tg-settings-page .acct-confirm .tg-btn {
+    flex: 0 1 auto;
+  }
+}

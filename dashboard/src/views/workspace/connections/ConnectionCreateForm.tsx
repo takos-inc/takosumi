@@ -21,6 +21,7 @@ import {
   createMemo,
   createResource,
   createSignal,
+  createUniqueId,
   on,
   onCleanup,
   For,
@@ -42,6 +43,7 @@ import {
   type ProviderConnectionSetupOption,
 } from "../../account/lib/connections.ts";
 import { ActionError, createAction } from "../../account/lib/action.tsx";
+import { currentSessionCheck } from "../../account/lib/session.ts";
 import { appOwnershipAvailable } from "../../../lib/control-api-core.ts";
 import {
   type ProviderConnection,
@@ -67,6 +69,12 @@ import {
   Select,
   Toast,
 } from "../../../components/ui/index.ts";
+import {
+  unconnectedTakoformPresets,
+  type ExistingConnectionHint,
+} from "./takoform-direct-login.ts";
+
+export { unconnectedTakoformPresets, type ExistingConnectionHint };
 
 /** Sentinel `<select>` value for the custom provider credential path. */
 const GENERIC_ENV_PROVIDER_OPTION = "__generic_env_provider__";
@@ -104,6 +112,11 @@ export interface ConnectionCreateFormProps {
    * between presets and the custom-key editor.
    */
   readonly restrictToInitialProvider?: boolean;
+  /**
+   * Existing connections visible to the caller so already-connected Direct
+   * Login preset shortcuts stay hidden.
+   */
+  readonly existingConnections?: readonly ExistingConnectionHint[];
   /**
    * Render the form card (default true). Closing keeps the draft — and an
    * in-flight OAuth popup — alive until reopened; unmount the form to discard
@@ -265,12 +278,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           setAuthMethod(groups[0].options[0]?.id ?? "");
         }
       } else {
-        const catalog = credentialRecipes.error ? undefined : credentialRecipes.latest?.takoformV1DirectLogin;
         const oauthHelpers = credentialRecipes.error ? [] : (credentialRecipes.latest?.oauthHelpers ?? []);
-        const presetMatch = catalog?.enabled && catalog.presets.length > 0
-          ? groups.find((group) => group.id === catalog.recipeId)
-          : undefined;
-        const oauthMatch = !presetMatch && oauthHelpers.length > 0
+        const oauthMatch = oauthHelpers.length > 0
           ? groups.find((group) =>
               oauthHelpers.some(
                 (helper) =>
@@ -279,10 +288,9 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               ),
             )
           : undefined;
-        const preferred = presetMatch ?? oauthMatch;
-        if (preferred) {
-          setProvider(preferred.id);
-          setAuthMethod(preferred.options[0]?.id ?? "");
+        if (oauthMatch) {
+          setProvider(oauthMatch.id);
+          setAuthMethod(oauthMatch.options[0]?.id ?? "");
         }
       }
     }
@@ -352,6 +360,17 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     if (!catalog?.enabled || !group) return undefined;
     return group.id === catalog.recipeId ? catalog : undefined;
   });
+  const availableDirectLoginPresets = createMemo<readonly TakoformV1PresetHost[]>(() => {
+    const catalog = directLoginCatalog();
+    if (!catalog) return [];
+    return unconnectedTakoformPresets(
+      catalog.presets,
+      catalog,
+      props.existingConnections,
+      { scopedToProvider: Boolean(props.restrictToInitialProvider) },
+    );
+  });
+  const directLoginPresetsTitleId = createUniqueId();
   const [oauthBusy, setOauthBusy] = createSignal(false);
   const [oauthError, setOauthError] = createSignal<string | undefined>(
     undefined,
@@ -360,7 +379,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     string | undefined
   >(undefined);
   const [oauthPopupBlocked, setOauthPopupBlocked] = createSignal(false);
-  const [directLoginBusy, setDirectLoginBusy] = createSignal(false);
+  const [directLoginBusyTarget, setDirectLoginBusyTarget] = createSignal<
+    "custom" | `preset:${string}` | undefined
+  >(undefined);
+  const directLoginBusy = () => directLoginBusyTarget() !== undefined;
   const [directLoginEndpoint, setDirectLoginEndpoint] = createSignal("");
   const [directLoginPending, setDirectLoginPending] = createSignal<
     TakoformV1DirectLoginStartResponse | undefined
@@ -383,6 +405,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   const [manualCredentials, setManualCredentials] = createSignal(false);
   let cardContainerRef: HTMLDivElement | undefined;
   let directLoginEndpointRef: HTMLInputElement | undefined;
+  let directLoginSubmitRef: HTMLButtonElement | undefined;
   let addEnvPairButtonRef: HTMLButtonElement | undefined;
   const findFieldById = (id: string): HTMLElement | undefined => {
     if (!cardContainerRef) return undefined;
@@ -480,13 +503,17 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     directLoginPopup?.close();
     directLoginPopup = null;
     directLoginTrigger = null;
-    setDirectLoginBusy(false);
+    setDirectLoginBusyTarget(undefined);
     setDirectLoginPending(undefined);
   };
   const cancelDirectLoginFromForm = () => {
     const trigger = directLoginTrigger;
     cancelDirectLogin();
-    trigger?.focus();
+    if (trigger?.isConnected) {
+      trigger.focus();
+    } else {
+      directLoginEndpointRef?.focus();
+    }
   };
   onCleanup(() => {
     cancelOAuth();
@@ -519,8 +546,11 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     connection: ProviderConnection,
     verify: boolean,
     legacyOAuthWorkspaceId?: string,
+    sessionIsCurrent: () => boolean = currentSessionCheck(),
   ) => {
+    if (!sessionIsCurrent()) return;
     const personal = await appOwnershipAvailable();
+    if (!sessionIsCurrent()) return;
     const matchesCurrentScope = () => {
       const workspace = legacyOAuthWorkspaceId ?? (personal ? undefined : workspaceId());
       return workspace
@@ -530,7 +560,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     if (!matchesCurrentScope()) return;
     clearForm();
     await props.onCreated(connection);
-    if (verify && matchesCurrentScope()) {
+    if (verify && sessionIsCurrent() && matchesCurrentScope()) {
       await props.verifyConnection(connection.id);
     }
   };
@@ -538,6 +568,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   const connectOAuth = async (trigger: HTMLElement | null = null) => {
     const helper = oauthHelper();
     if (!helper || oauthBusy() || !scopeReady()) return;
+    const sessionIsCurrent = currentSessionCheck();
     const popup = window.open("about:blank", "_blank", "popup,width=600,height=760");
     cancelOAuth(); oauthPopup = popup; oauthTrigger = trigger;
     setOauthPopupBlocked(!popup);
@@ -549,21 +580,21 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       | undefined;
     try {
       popupModule = await loadOAuthPopup();
-      if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) return;
+      if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) return;
       const connection = await popupModule.connectProviderWithPopup({ helper, workspaceId: targetWorkspace,
         displayName: displayName().trim() || undefined, signal: controller.signal, popup,
         onAuthorizationUrl: (url, controls) => {
-          if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+          if (!disposed && !controller.signal.aborted && sessionIsCurrent() && workspaceId() === targetWorkspace) {
             detachOAuthPopupWatch = controls.detachPopupWatch;
             setOauthAuthorizationUrl(url);
           }
         },
         scopeHints: { providerSettings: Object.fromEntries(oauthSetupFields().flatMap((field) =>
           values()[field.envName]?.trim() ? [[field.key, values()[field.envName]!.trim()]] : [])) } });
-      if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) return;
-      await connectionSaved(connection, false, connection.workspaceId);
+      if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) return;
+      await connectionSaved(connection, false, connection.workspaceId, sessionIsCurrent);
     } catch (error) {
-      if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+      if (!disposed && !controller.signal.aborted && sessionIsCurrent() && workspaceId() === targetWorkspace) {
         setOauthError(
           popupModule && error instanceof popupModule.ProviderOAuthPopupError
             ? t(popupModule.providerOAuthPopupErrorKey(error.code, "create"))
@@ -631,6 +662,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       return;
     }
     setDirectLoginEndpointError(undefined);
+    const sessionIsCurrent = currentSessionCheck();
     cancelDirectLogin();
     directLoginTrigger = trigger;
     const controller = new AbortController();
@@ -643,11 +675,11 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       "popup,width=600,height=760",
     );
     directLoginPopup = popup;
-    setDirectLoginBusy(true);
+    setDirectLoginBusyTarget(options.preset ? `preset:${options.preset.id}` : "custom");
     setDirectLoginError(undefined);
     try {
       const popupModule = await loadOAuthPopup();
-      if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) {
+      if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) {
         return;
       }
       const started = await startTakoformV1DirectLogin({
@@ -661,7 +693,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           : {}),
         signal: controller.signal,
       });
-      if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) {
+      if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) {
         return;
       }
       const verifiedUrl = parseHttpsVerificationUrl(started.verificationUrl);
@@ -681,13 +713,13 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       const intervalMs = Math.max(1_000, started.pollIntervalSeconds * 1_000);
       const expiresAtMs = Date.parse(started.expiresAt);
       let consecutivePollFailures = 0;
-      while (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+      while (!disposed && !controller.signal.aborted && sessionIsCurrent() && workspaceId() === targetWorkspace) {
         if (Number.isFinite(expiresAtMs) && Date.now() >= expiresAtMs) {
           setDirectLoginError(t("conn.directLogin.expired"));
           return;
         }
         const keepGoing = await waitForPollDelay(intervalMs, controller.signal);
-        if (!keepGoing || disposed || workspaceId() !== targetWorkspace) return;
+        if (!keepGoing || disposed || !sessionIsCurrent() || workspaceId() !== targetWorkspace) return;
         let polled: TakoformV1DirectLoginPollResponse;
         try {
           polled = await pollTakoformV1DirectLogin(
@@ -706,7 +738,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           }
           throw pollError;
         }
-        if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) {
+        if (disposed || controller.signal.aborted || !sessionIsCurrent() || workspaceId() !== targetWorkspace) {
           return;
         }
         if (polled.status === "pending") continue;
@@ -725,11 +757,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
           polled.connection,
           false,
           polled.connection.workspaceId,
+          sessionIsCurrent,
         );
         return;
       }
     } catch (error) {
-      if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
+      if (!disposed && !controller.signal.aborted && sessionIsCurrent() && workspaceId() === targetWorkspace) {
         setDirectLoginError(friendlyError(error, t).message);
       }
     } finally {
@@ -790,6 +823,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   // One generic submit path for every service-described setup option.
   const createFromRecipe = createAction(async () => {
     if (!scopeReady()) return;
+    const sessionIsCurrent = currentSessionCheck();
     const option = setupOption();
     if (!option) throw new Error(t("conn.error.invalidProvider"));
     const submitted: Record<
@@ -814,27 +848,35 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       focusFieldById(`connection-field-${firstInvalidKey}`);
       return;
     }
-    const connection = await createConnection({
-      ...(workspaceId() ? { workspaceId: workspaceId() } : {}),
-      provider: restrictedProviderSource() ?? option.providerSource,
-      credentialRecipe: option.credentialRecipe,
-      displayName:
-        displayName().trim() ||
-        ((selectedGroup()?.options.length ?? 0) > 1
-          ? option.label
-          : option.providerLabel),
-      values: Object.fromEntries(submitted.env),
-      ...(submitted.providerConfig.length > 0
-        ? { scopeHints: { providerConfig: Object.fromEntries(submitted.providerConfig) } }
-        : {}),
-    });
-    await connectionSaved(connection, true);
-  });
+    let connection: ProviderConnection;
+    try {
+      connection = await createConnection({
+        ...(workspaceId() ? { workspaceId: workspaceId() } : {}),
+        provider: restrictedProviderSource() ?? option.providerSource,
+        credentialRecipe: option.credentialRecipe,
+        displayName:
+          displayName().trim() ||
+          ((selectedGroup()?.options.length ?? 0) > 1
+            ? option.label
+            : option.providerLabel),
+        values: Object.fromEntries(submitted.env),
+        ...(submitted.providerConfig.length > 0
+          ? { scopeHints: { providerConfig: Object.fromEntries(submitted.providerConfig) } }
+          : {}),
+      });
+    } catch (error) {
+      if (!sessionIsCurrent()) return;
+      throw error;
+    }
+    if (!sessionIsCurrent()) return;
+    await connectionSaved(connection, true, undefined, sessionIsCurrent);
+  }, { friendlyError });
 
   // Generic ProviderConnection submit. This is the first-class path for any
   // provider not covered by a guided recipe.
   const createGenericEnvProvider = createAction(async () => {
     if (!scopeReady()) return;
+    const sessionIsCurrent = currentSessionCheck();
     let nextProviderError: string | undefined;
     const nextPairErrors: Record<number, string> = {};
     let firstInvalidId: string | undefined;
@@ -902,19 +944,26 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     if (!genericRecipe?.secretPartition) {
       throw new Error(t("conn.error.invalidProvider"));
     }
-    const connection = await createConnection({
-      ...(workspaceId() ? { workspaceId: workspaceId() } : {}),
-      provider: name,
-      credentialRecipe: {
-        id: "generic-env",
-        authMode: "env",
-        secretPartition: genericRecipe.secretPartition,
-      },
-      displayName: displayName().trim() || undefined,
-      values: submitValues,
-    });
-    await connectionSaved(connection, true);
-  });
+    let connection: ProviderConnection;
+    try {
+      connection = await createConnection({
+        ...(workspaceId() ? { workspaceId: workspaceId() } : {}),
+        provider: name,
+        credentialRecipe: {
+          id: "generic-env",
+          authMode: "env",
+          secretPartition: genericRecipe.secretPartition,
+        },
+        displayName: displayName().trim() || undefined,
+        values: submitValues,
+      });
+    } catch (error) {
+      if (!sessionIsCurrent()) return;
+      throw error;
+    }
+    if (!sessionIsCurrent()) return;
+    await connectionSaved(connection, true, undefined, sessionIsCurrent);
+  }, { friendlyError });
 
   createEffect(
     on(
@@ -1094,22 +1143,110 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               </div>
             </Show>
             <Show when={oauthError()}>{(message) => <Toast tone="error">{message()}</Toast>}</Show>
-            <Button type="button" variant="ghost" onClick={() => setManualCredentials((value) => !value)} aria-expanded={manualCredentials()}>{t("conn.oauth.manual")}</Button>
+            <div class="wc-form-actions">
+              <Button type="button" variant="ghost" onClick={() => setManualCredentials((value) => !value)} aria-expanded={manualCredentials()}>{t("conn.oauth.manual")}</Button>
+            </div>
           </Show>
 
           <Show when={!isGenericEnvProvider() && directLoginCatalog()}>
-            {(catalog) => (
-              <div class="wc-guided" data-testid="takoform-v1-direct-login">
-                <Show when={catalog().presets.length > 0}>
-                  <div class="wc-form-actions" aria-label={t("conn.directLogin.presetsTitle")}>
-                    <For each={catalog().presets}>
+            <div class="wc-guided" data-testid="takoform-v1-direct-login">
+              <form
+                class="wc-form"
+                noValidate
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && isImeComposing(event)) {
+                    event.preventDefault();
+                  }
+                }}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void startDirectLogin(
+                    {},
+                    event.submitter ?? directLoginSubmitRef ?? null,
+                  );
+                }}
+              >
+                <FormField
+                  label={t("conn.directLogin.customEndpointLabel")}
+                  error={directLoginEndpointError()}
+                >
+                  <Input
+                    ref={directLoginEndpointRef}
+                    id="connection-direct-login-endpoint"
+                    name="directLoginEndpoint"
+                    type="url"
+                    value={directLoginEndpoint()}
+                    invalid={Boolean(directLoginEndpointError())}
+                    onInput={(event) => {
+                      setDirectLoginEndpoint(event.currentTarget.value);
+                      setDirectLoginEndpointError(undefined);
+                      setDirectLoginError(undefined);
+                    }}
+                    placeholder={t("conn.directLogin.customEndpointPlaceholder")}
+                    autocomplete="off"
+                    spellcheck={false}
+                    readOnly={directLoginBusy()}
+                  />
+                </FormField>
+                <div class="wc-form-actions">
+                  <Button
+                    ref={directLoginSubmitRef}
+                    type="submit"
+                    variant="primary"
+                    busy={directLoginBusyTarget() === "custom"}
+                    disabled={
+                      !scopeReady() ||
+                      (directLoginBusy() && directLoginBusyTarget() !== "custom")
+                    }
+                  >
+                    {t("conn.directLogin.startCustom")}
+                  </Button>
+                  <Show
+                    when={
+                      directLoginBusy() &&
+                      (directLoginBusyTarget() === "custom" ||
+                        availableDirectLoginPresets().length === 0)
+                    }
+                  >
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={cancelDirectLoginFromForm}
+                    >
+                      {t("common.cancel")}
+                    </Button>
+                  </Show>
+                </div>
+              </form>
+
+              <Show when={availableDirectLoginPresets().length > 0}>
+                <div class="wc-direct-login-presets">
+                  <p
+                    class="wc-direct-login-presets-title"
+                    id={directLoginPresetsTitleId}
+                  >
+                    {t("conn.directLogin.presetsTitle")}
+                  </p>
+                  <div
+                    class="wc-form-actions"
+                    role="group"
+                    aria-labelledby={directLoginPresetsTitleId}
+                  >
+                    <For each={availableDirectLoginPresets()}>
                       {(preset) => (
                         <Button
                           type="button"
-                          variant="primary"
-                          busy={directLoginBusy()}
-                          disabled={!scopeReady() || directLoginBusy()}
-                          onClick={(event) => void startDirectLogin({ preset }, event.currentTarget)}
+                          variant="secondary"
+                          size="sm"
+                          busy={directLoginBusyTarget() === `preset:${preset.id}`}
+                          disabled={
+                            !scopeReady() ||
+                            (directLoginBusy() &&
+                              directLoginBusyTarget() !== `preset:${preset.id}`)
+                          }
+                          onClick={(event) =>
+                            void startDirectLogin({ preset }, event.currentTarget)
+                          }
                         >
                           {t("conn.directLogin.connectPreset", {
                             label: presetLabel(preset),
@@ -1117,89 +1254,57 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                         </Button>
                       )}
                     </For>
-                  </div>
-                </Show>
-
-                <form
-                  class="wc-form"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void startDirectLogin({}, event.submitter);
-                  }}
-                >
-                  <FormField
-                    label={t("conn.directLogin.customEndpointLabel")}
-                    error={directLoginEndpointError()}
-                  >
-                    <Input
-                      ref={directLoginEndpointRef}
-                      id="connection-direct-login-endpoint"
-                      name="directLoginEndpoint"
-                      type="url"
-                      value={directLoginEndpoint()}
-                      invalid={Boolean(directLoginEndpointError())}
-                      onInput={(event) => {
-                        setDirectLoginEndpoint(event.currentTarget.value);
-                        setDirectLoginEndpointError(undefined);
-                        setDirectLoginError(undefined);
-                      }}
-                      placeholder={t("conn.directLogin.customEndpointPlaceholder")}
-                      autocomplete="off"
-                      spellcheck={false}
-                      disabled={directLoginBusy()}
-                    />
-                  </FormField>
-                  <div class="wc-form-actions">
-                    <Button
-                      type="submit"
-                      variant={catalog().presets.length > 0 ? "secondary" : "primary"}
-                      busy={directLoginBusy()}
-                      disabled={!scopeReady() || directLoginBusy()}
+                    <Show
+                      when={
+                        directLoginBusy() &&
+                        directLoginBusyTarget() !== "custom" &&
+                        availableDirectLoginPresets().length > 0
+                      }
                     >
-                      {t("conn.directLogin.startCustom")}
-                    </Button>
-                    <Show when={directLoginBusy()}>
                       <Button
                         type="button"
                         variant="ghost"
+                        size="sm"
                         onClick={cancelDirectLoginFromForm}
                       >
                         {t("common.cancel")}
                       </Button>
                     </Show>
                   </div>
-                </form>
+                </div>
+              </Show>
 
-                <Show when={directLoginPending()}>
-                  {(pending) => (
-                    <div class="wc-direct-login-pending" role="status">
-                      <p>{t("conn.directLogin.waiting")}</p>
-                      <p>
-                        <span>{t("conn.directLogin.userCodeLabel")}: </span>
-                        <strong data-testid="direct-login-user-code">{pending().userCode}</strong>
-                      </p>
-                      <Show when={parseHttpsVerificationUrl(pending().verificationUrl)}>
-                        {(safeHref) => (
-                          <div class="wc-form-actions">
-                            <Button
-                              variant="secondary"
-                              href={safeHref()}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              {t("conn.directLogin.openVerification")}
-                            </Button>
-                          </div>
-                        )}
-                      </Show>
-                    </div>
-                  )}
-                </Show>
+              <Show when={directLoginPending()}>
+                {(pending) => (
+                  <div class="wc-direct-login-pending" role="status">
+                    <p>{t("conn.directLogin.waiting")}</p>
+                    <p>
+                      <span>{t("conn.directLogin.userCodeLabel")}: </span>
+                      <strong data-testid="direct-login-user-code">{pending().userCode}</strong>
+                    </p>
+                    <Show when={parseHttpsVerificationUrl(pending().verificationUrl)}>
+                      {(safeHref) => (
+                        <div class="wc-form-actions">
+                          <Button
+                            variant="secondary"
+                            href={safeHref()}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {t("conn.directLogin.openVerification")}
+                          </Button>
+                        </div>
+                      )}
+                    </Show>
+                  </div>
+                )}
+              </Show>
 
-                <Show when={directLoginError()}>
-                  {(message) => <Toast tone="error">{message()}</Toast>}
-                </Show>
+              <Show when={directLoginError()}>
+                {(message) => <Toast tone="error">{message()}</Toast>}
+              </Show>
 
+              <div class="wc-form-actions">
                 <Button
                   type="button"
                   variant="ghost"
@@ -1209,7 +1314,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                   {t("conn.directLogin.manual")}
                 </Button>
               </div>
-            )}
+            </div>
           </Show>
 
           <Show
@@ -1275,6 +1380,11 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 </Show>
                 <form
                   class="wc-form"
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && isImeComposing(event)) {
+                      event.preventDefault();
+                    }
+                  }}
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (createFromRecipe.busy()) return;
@@ -1303,7 +1413,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                             clearRecipeFieldError(key);
                           }}
                           placeholder={field().placeholder}
-                          autocomplete="off"
+                          autocomplete={field().secret ? "new-password" : "off"}
                           spellcheck={false}
                         />
                       </FormField>
@@ -1362,6 +1472,11 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               <form
                 class="wc-form"
                 hidden={!credentialRecipes.loading && !genericEnvAvailable()}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && isImeComposing(event)) {
+                    event.preventDefault();
+                  }
+                }}
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (createGenericEnvProvider.busy()) return;
@@ -1431,7 +1546,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                             clearEnvPairError(index);
                           }}
                           placeholder={t("conn.genericEnv.valuePlaceholder")}
-                          autocomplete="off"
+                          autocomplete="new-password"
                           spellcheck={false}
                         />
                       </FormField>

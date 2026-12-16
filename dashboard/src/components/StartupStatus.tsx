@@ -1,10 +1,11 @@
-import { createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { render } from "solid-js/web";
 import { t } from "../i18n/index.ts";
 import { reloadDashboard } from "../lib/chunk-reload.ts";
 import { createOfflineState } from "../lib/offline.ts";
 
 const SLOW_START_MS = 10_000;
+const RELOAD_RESET_MS = 8_000;
 let firstScreenDeadline: number | undefined;
 
 // This fallback only replaces a loading indicator, never a view with edits.
@@ -31,16 +32,47 @@ export function StartupStatus(props: { children: JSX.Element }) {
 function RecoveryAction(props: { failed?: boolean }) {
   const offline = createOfflineState();
   const [reloading, setReloading] = createSignal(false);
+  let resetTimer: number | undefined;
+  const clearResetTimer = () => {
+    if (resetTimer !== undefined) {
+      window.clearTimeout(resetTimer);
+      resetTimer = undefined;
+    }
+  };
+  const resetReloading = () => {
+    clearResetTimer();
+    setReloading(false);
+  };
+  createEffect(() => {
+    if (offline() && reloading()) resetReloading();
+  });
+  onMount(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) resetReloading();
+    };
+    window.addEventListener("pageshow", onPageShow);
+    onCleanup(() => {
+      clearResetTimer();
+      window.removeEventListener("pageshow", onPageShow);
+    });
+  });
   return (
     <>
       <p role="status">{t(offline() ? "common.startupOffline" : props.failed ? "common.startupRetry" : "common.startupSlow")}</p>
       <button
         class={props.failed ? "tg-btn tg-btn-primary" : "tg-btn tg-btn-secondary"}
         type="button"
-        disabled={offline() || reloading()}
+        disabled={offline()}
+        aria-disabled={offline() || reloading() ? "true" : undefined}
+        aria-busy={reloading() ? "true" : undefined}
         onClick={() => {
-          if (navigator.onLine === false || reloading()) return;
+          if (navigator.onLine === false || offline() || reloading()) return;
           setReloading(true);
+          clearResetTimer();
+          resetTimer = window.setTimeout(() => {
+            resetTimer = undefined;
+            setReloading(false);
+          }, RELOAD_RESET_MS);
           reloadDashboard();
         }}
       >

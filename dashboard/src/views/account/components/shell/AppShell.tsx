@@ -1,9 +1,10 @@
-import { createEffect, type JSX, on, Show, Suspense } from "solid-js";
+import { createEffect, ErrorBoundary, type JSX, lazy, on, onCleanup, Show, Suspense } from "solid-js";
 import { A, useIsRouting, useLocation } from "@solidjs/router";
 import { createTabBrowse, TabBrowseContext } from "../../../../lib/tab-browse.ts";
+import { cancelConfirmDialog, hasPendingConfirm } from "../../../../lib/confirm-dialog.ts";
+import { routeModule } from "../../../../lib/route-module.ts";
 import TopBar from "./TopBar.tsx";
 import MobileTabs from "./MobileTabs.tsx";
-import { ConfirmDialogRenderer } from "../../../../components/ConfirmDialogRenderer.tsx";
 import { StartupStatus } from "../../../../components/StartupStatus.tsx";
 import RouteErrorBoundary from "../../../../components/RouteErrorBoundary.tsx";
 import { Spinner } from "../../../../components/ui/index.ts";
@@ -23,6 +24,12 @@ import "../../../../styles/views.css";
 interface Props {
   children: JSX.Element;
 }
+
+// Keep the modal overlay, its stylesheet, and modal-dialog/modal-inert helpers
+// out of cold signed-in route loads until a user opens a confirmation.
+const ConfirmDialogRenderer = lazy(
+  routeModule(() => import("../../../../components/ConfirmDialogRenderer.tsx")),
+);
 
 const loadingPageTitles = new Map<string, MessageKey>([
   ["", "nav.home"],
@@ -99,6 +106,18 @@ export default function AppShell(props: Props) {
       { defer: true },
     ),
   );
+  createEffect(
+    on(
+      () => `${location.pathname}${location.search}`,
+      () => {
+        if (hasPendingConfirm()) cancelConfirmDialog();
+      },
+      { defer: true },
+    ),
+  );
+  onCleanup(() => {
+    cancelConfirmDialog();
+  });
   return (
     <div class="app-shell">
       {/* The router intercepts same-origin anchors and only scrolls the hash
@@ -166,7 +185,19 @@ export default function AppShell(props: Props) {
         </footer>
       </div>
       <MobileTabs />
-      <ConfirmDialogRenderer />
+      <Show when={hasPendingConfirm()}>
+        <ErrorBoundary
+          fallback={(error) => {
+            console.error("[dashboard] ConfirmDialogRenderer load error", error);
+            cancelConfirmDialog();
+            return null;
+          }}
+        >
+          <Suspense>
+            <ConfirmDialogRenderer />
+          </Suspense>
+        </ErrorBoundary>
+      </Show>
     </div>
   );
 }

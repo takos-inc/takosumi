@@ -38,7 +38,7 @@ import { locale, t, type MessageKey } from "../../i18n/index.ts";
 import { appendAppHandoff, type AppHandoff } from "../../lib/app-handoff.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 import { appStateSentence } from "../../lib/app-page.ts";
-import { getCapsuleApp } from "../../lib/control-api-apps.ts";
+import { getCapsuleApp } from "../../lib/control-api-app-view.ts";
 import { testConnection } from "../../lib/control-api-connections.ts";
 import { getRun } from "../../lib/control-api-runs.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
@@ -396,14 +396,15 @@ function PlanPreview(props: {
                 type="button"
                 variant="primary"
                 size="lg"
-                busy={props.attempt.confirming() || props.attempt.mutating() === "continue"}
+                busy={props.attempt.submitPending() || props.attempt.confirming() || props.attempt.mutating() === "continue"}
                 aria-describedby={props.attempt.response()?.canInstallInBackground && view().readyToConfirm
                   ? "iv-background-note" : block() && !view().progress ? APPLY_REASON_ID : undefined}
                 disabled={
                   props.composing ||
                   !view().readyToConfirm ||
                   (props.attempt.mutating() !== undefined &&
-                    props.attempt.mutating() !== "continue")
+                    props.attempt.mutating() !== "continue" &&
+                    props.attempt.mutating() !== "answer")
                 }
                 onClick={() => void props.attempt.submitInstall()}
               >
@@ -713,12 +714,66 @@ export function InstallScreen(props: {
   // Rows that started unresolved on screen stay in place after the person
   // resolves them so keyboard focus and ✓ Connected confirmation never jump.
   const [resolvedInPlace, setResolvedInPlace] = createSignal<ReadonlySet<string>>(new Set());
+  // Optimistically remember newly created verified connections adopted past
+  // provide_inputs (e.g. during review) so replanning does not flash a false
+  // "Missing" badge before the replacement attempt offers the live candidate.
+  const createdConnectionNames = new Map<string, string>();
+  const [adoptedCandidates, setAdoptedCandidates] = createSignal<
+    Readonly<Record<string, {
+      readonly id: string;
+      readonly displayName: string;
+      readonly status: "verified";
+      readonly sourcePlanId: string | undefined;
+    }>>
+  >({});
   const currentPlanId = createMemo(() => plan()?.id);
   createEffect(on(currentPlanId, () => {
     setConnecting(undefined);
     setRowErrors({});
     setResolvedInPlace(new Set<string>());
   }, { defer: true }));
+  createEffect(() => {
+    const current = attempt().response();
+    const currentId = current?.installPlan.id;
+    if (!currentId) {
+      createdConnectionNames.clear();
+      setAdoptedCandidates({});
+      return;
+    }
+    if (current.userAction.kind === "provide_inputs") {
+      setAdoptedCandidates((held) => {
+        const remaining = Object.entries(held).filter(([, entry]) => entry.sourcePlanId === currentId);
+        return remaining.length === Object.keys(held).length ? held : Object.fromEntries(remaining);
+      });
+    }
+  });
+  const resolvedSelectedCandidate = (requirement: GitInstallPlanConnectionRequirement) => {
+    const live = selectedCandidate(requirement);
+    if (live) return live;
+    const adopted = adoptedCandidates()[connectionKey(requirement)];
+    return adopted && requirement.selectedConnectionId === adopted.id ? adopted : undefined;
+  };
+  const rememberAdoptedCandidate = (
+    requirement: GitInstallPlanConnectionRequirement,
+    connectionId: string,
+    displayName?: string,
+  ) => {
+    const key = connectionKey(requirement);
+    const label = displayName ?? createdConnectionNames.get(connectionId) ?? connectionId;
+    setAdoptedCandidates((held) => ({
+      ...held,
+      [key]: { id: connectionId, displayName: label, status: "verified", sourcePlanId: plan()?.id },
+    }));
+  };
+  const forgetAdoptedCandidate = (requirement: GitInstallPlanConnectionRequirement, connectionId: string) => {
+    const key = connectionKey(requirement);
+    setAdoptedCandidates((held) => {
+      if (held[key]?.id !== connectionId) return held;
+      const next = { ...held };
+      delete next[key];
+      return next;
+    });
+  };
   const keepProminent = (key: string) => {
     if (!prominentConnectionKeys().includes(key)) return;
     setResolvedInPlace((current) => current.has(key) ? current : new Set(current).add(key));
@@ -827,7 +882,10 @@ export function InstallScreen(props: {
     requirement: GitInstallPlanConnectionRequirement,
     connectionId: string,
     isCurrent: () => boolean,
+    displayName?: string,
   ) => {
+    if (!isCurrent()) return;
+    rememberAdoptedCandidate(requirement, connectionId, displayName);
     if (!isCurrent()) return;
     const adopted = await attempt().adoptConnection(requirement, connectionId, isCurrent);
     if (!isCurrent()) return;
@@ -838,8 +896,10 @@ export function InstallScreen(props: {
         focusToggleIfLost(requirement);
       }
     } else if (adopted === "not_offered") {
+      forgetAdoptedCandidate(requirement, connectionId);
       setRowError(requirement, t("installStore.connectionNotAllowed"));
     } else if (adopted === "unavailable") {
+      forgetAdoptedCandidate(requirement, connectionId);
       setRowError(requirement, attempt().error() ?? t("common.fetchFailedGeneric"));
     }
   };
@@ -944,7 +1004,7 @@ export function InstallScreen(props: {
 
   const ConnectionRow = (rowProps: { readonly requirement: GitInstallPlanConnectionRequirement }) => {
     const requirement = () => rowProps.requirement;
-    const selected = () => selectedCandidate(requirement());
+    const selected = () => resolvedSelectedCandidate(requirement());
     const open = () => connecting() === connectionKey(requirement());
     const InlineConnectionForm = () => {
       const req = requirement();
@@ -954,8 +1014,11 @@ export function InstallScreen(props: {
           workspaceId={props.workspaceId}
           initialProviderSource={requirement().provider}
           restrictToInitialProvider
+          existingConnections={requirement().candidates}
           onCreated={async (connection) => {
-            if (connection.status === "verified") await adopt(req, connection.id, isCurrent);
+            if (!isCurrent()) return;
+            if (connection.displayName) createdConnectionNames.set(connection.id, connection.displayName);
+            if (connection.status === "verified") await adopt(req, connection.id, isCurrent, connection.displayName);
           }}
           verifyConnection={(connectionId) => verify(req, connectionId, isCurrent)}
         />
@@ -1004,7 +1067,7 @@ export function InstallScreen(props: {
                 // A refused choice must not stay shown: return to the
                 // current selection.
                 if (!(await attempt().chooseConnection(requirement(), element.value))) {
-                  element.value = selectedCandidate(requirement())?.id ?? "";
+                  element.value = resolvedSelectedCandidate(requirement())?.id ?? "";
                 }
               }}
             >
@@ -1016,6 +1079,13 @@ export function InstallScreen(props: {
                   </option>
                 )}
               </For>
+              <Show when={selected() && !requirement().candidates.some((candidate) => candidate.id === selected()!.id) ? selected() : undefined}>
+                {(optimistic) => (
+                  <option value={optimistic().id} selected>
+                    {optimistic().displayName}
+                  </option>
+                )}
+              </Show>
             </Select>
           </FormField>
         </Show>
@@ -1167,8 +1237,8 @@ export function InstallScreen(props: {
         <Switch
           fallback={
             <Input
-              type={variable().sensitive ? "password" : variable().type === "number" ? "number" : "text"}
-              inputmode={variable().sensitive && variable().type === "number" ? "decimal" : undefined}
+              type={variable().sensitive ? "password" : "text"}
+              inputmode={variable().type === "number" ? "decimal" : undefined}
               autocomplete={variable().sensitive ? "new-password" : "off"}
               value={draftText(variable())}
               placeholder={variable().sensitive ? undefined : variable().placeholder}
@@ -1340,7 +1410,7 @@ export function InstallScreen(props: {
     return rowKeys().filter((key) => {
       const req = requirementFor(key);
       if (!req) return false;
-      return !selectedCandidate(req) || pinned.has(key);
+      return !resolvedSelectedCandidate(req) || pinned.has(key);
     });
   }, [], { equals: sameKeys });
   const tuckedConnectionKeys = createMemo(

@@ -1,0 +1,89 @@
+/* RunExpertDetails.css — folded run changes, provider resolutions, and audit trail styling. */
+
+.wa-change-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--tg-s-4);
+}
+.wa-change-col h4 {
+  margin: 0 0 var(--tg-s-2);
+  font-size: var(--tg-fs-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--tg-fg-muted);
+}
+.wa-change-col ul,
+.wa-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-1);
+}
+.wa-change-col li code,
+.wa-list li code {
+  font-size: var(--tg-fs-xs);
+  word-break: break-all;
+}
+
+/* --- Provider resolution evidence ----------------------------------------- */
+.wa-provider-resolution-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-2);
+  margin-top: var(--tg-s-3);
+}
+.wa-provider-resolution-row {
+  display: grid;
+  /* Three tracks for the three rendered cells (provider / connection / status).
+     A fourth track left a persistent empty column. */
+  grid-template-columns: minmax(180px, 1.4fr) minmax(180px, 1fr) minmax(
+      120px,
+      0.8fr
+    );
+  gap: var(--tg-s-3);
+  align-items: center;
+  padding: var(--tg-s-3);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  background: var(--tg-bg-elev);
+}
+.wa-provider-resolution-row code {
+  font-size: var(--tg-fs-xs);
+  word-break: break-all;
+}
+.wa-provider-resolution-label {
+  display: block;
+  margin-bottom: 2px;
+  font-size: var(--tg-fs-xs);
+  color: var(--tg-fg-subtle);
+}
+@media (max-width: 760px) {
+  .wa-provider-resolution-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* --- Audit trail ------------------------------------------------------------ */
+.wa-audit {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tg-s-2);
+}
+.wa-audit-row {
+  padding: var(--tg-s-2) 0;
+  border-top: 1px solid var(--tg-line);
+}
+.wa-audit-row:first-child {
+  border-top: 0;
+}
+.wa-audit-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--tg-s-3);
+}

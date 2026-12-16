@@ -17,6 +17,11 @@ const appViewsCss = readFileSync(
   "utf8",
 );
 
+const transferCss = readFileSync(
+  resolve(import.meta.dir, "../../../../../dashboard/src/views/apps/IncomingOwnershipTransfersList.css"),
+  "utf8",
+);
+
 describe("IncomingOwnershipTransfers error handling and busy feedback", () => {
   test("separates retryable list-load errors from dismissable accept mutation errors", () => {
     // List-load failures and accept mutation failures must not share one
@@ -54,21 +59,23 @@ describe("IncomingOwnershipTransfers error handling and busy feedback", () => {
     expect(listSource).toContain("target.focus({ preventScroll: true })");
   });
 
-  test("uses dedicated app-views.css transfer row layout with responsive stacking instead of .acct-row", () => {
+  test("uses dedicated IncomingOwnershipTransfersList.css transfer row layout with responsive stacking instead of .acct-row", () => {
     expect(source).not.toContain("acct-row");
     expect(listSource).not.toContain("acct-row");
+    expect(listSource).toContain('import "./IncomingOwnershipTransfersList.css";');
     expect(listSource).toContain('class="av-transfer-row tg-card"');
     expect(listSource).toContain('class="av-transfer-main"');
     expect(listSource).toContain('class="av-transfer-title"');
     expect(listSource).toContain('class="av-transfer-copy"');
     expect(listSource).toContain('class="av-transfer-actions"');
 
-    expect(appViewsCss).toContain(".av-transfer-row {");
-    expect(appViewsCss).toContain(".av-transfer-main {");
-    expect(appViewsCss).toContain(".av-transfer-title {");
-    expect(appViewsCss).toContain(".av-transfer-copy {");
-    expect(appViewsCss).toContain(".av-transfer-actions {");
-    expect(appViewsCss).toMatch(/@media \(max-width: 640px\)\s*\{[^@]*\.av-transfer-row\s*\{\s*flex-direction:\s*column;/u);
-    expect(appViewsCss).toMatch(/@container dashboard-shell \(width < 18rem\)\s*\{[^@]*\.av-transfer-row\s*\{\s*flex-direction:\s*column;/u);
+    expect(appViewsCss).not.toContain(".av-transfer-row {");
+    expect(transferCss).toContain(".av-transfer-row {");
+    expect(transferCss).toContain(".av-transfer-main {");
+    expect(transferCss).toContain(".av-transfer-title {");
+    expect(transferCss).toContain(".av-transfer-copy {");
+    expect(transferCss).toContain(".av-transfer-actions {");
+    expect(transferCss).toMatch(/@media \(max-width: 640px\)\s*\{[^@]*\.av-transfer-row\s*\{\s*flex-direction:\s*column;/u);
+    expect(transferCss).toMatch(/@container dashboard-shell \(width < 18rem\)\s*\{[^@]*\.av-transfer-row\s*\{\s*flex-direction:\s*column;/u);
   });
 });

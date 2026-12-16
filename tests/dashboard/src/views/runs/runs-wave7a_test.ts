@@ -8,6 +8,7 @@ const read = (relativePath: string) =>
 
 describe("Runs & RunGroup Wave 7A UX & resilience", () => {
   const runView = read("views/runs/RunView.tsx");
+  const decisionActions = read("views/runs/run-decision-actions.ts");
   const runDiagnostics = read("views/runs/RunDiagnosticsSection.tsx");
   const runGroupView = read("views/runs/RunGroupView.tsx");
 
@@ -17,7 +18,7 @@ describe("Runs & RunGroup Wave 7A UX & resilience", () => {
       runView.indexOf("function isSucceededApplyRun"),
     );
     expect(outer).toContain("<Show when={params.id ?? \"\"} keyed>");
-    expect(outer).toContain("<Inner session={session()} />");
+    expect(outer).toContain("<Inner session={session()} signal={lifetime.signal} />");
 
     // Reset effect resets every action and aborts pending confirmations.
     const resetBlock = runView.slice(
@@ -25,12 +26,17 @@ describe("Runs & RunGroup Wave 7A UX & resilience", () => {
       runView.indexOf("const confirmApprove ="),
     );
     expect(resetBlock).toContain("decisionConfirmation()?.controller.abort();");
-    expect(resetBlock).toContain("deploy.reset();");
-    expect(resetBlock).toContain("recheckApply.reset();");
-    expect(resetBlock).toContain("retryPlan.reset();");
-    expect(resetBlock).toContain("restartFailedInitialPlan.reset();");
-    expect(resetBlock).toContain("approve.reset();");
-    expect(resetBlock).toContain("cancel.reset();");
+    expect(resetBlock).toContain("decisionActions()?.reset();");
+    const decisionResetBlock = decisionActions.slice(
+      decisionActions.indexOf("const reset = () => {"),
+      decisionActions.indexOf("return {\n    approve,"),
+    );
+    expect(decisionResetBlock).toContain("deploy.reset();");
+    expect(decisionResetBlock).toContain("recheckApply.reset();");
+    expect(decisionResetBlock).toContain("retryPlan.reset();");
+    expect(decisionResetBlock).toContain("restartFailedInitialPlan.reset();");
+    expect(decisionResetBlock).toContain("approve.reset();");
+    expect(decisionResetBlock).toContain("cancel.reset();");
 
     // Both confirmApprove and confirmCancel pass an AbortSignal tied to decisionConfirmation.
     const confirmBlock = runView.slice(

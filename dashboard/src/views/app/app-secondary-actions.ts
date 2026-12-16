@@ -4,9 +4,9 @@ import {
   advanceGitInstallPlan,
   advanceGitRevisionPlan,
   findSourceSnapshotsByIds,
-  getInstallConfig,
   requireReviewableRevisionPlan,
 } from "../../lib/control-api-install.ts";
+import { getInstallConfig } from "../../lib/control-api-source-read.ts";
 import { releaseObservedRevisionPlanAttempt } from "../../lib/revision-plan-attempt.ts";
 import { defaultRetryPlanApi, previewRetryChange, retryPlanForRun } from "../../lib/run-retry.ts";
 

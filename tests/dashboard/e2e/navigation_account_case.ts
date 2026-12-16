@@ -746,12 +746,34 @@ export function registerNavigationAccountCases(mode: string): void {
 
       await page.goto("/connections", { waitUntil: "domcontentloaded" });
       await page.getByRole("button", { name: "Add a connection" }).click();
-      await page.getByLabel("Cloud to connect").selectOption("takoform-v1");
+      const providerSelect = page.getByLabel("Cloud to connect");
+      await expect(providerSelect).toHaveValue(/.+/u);
+      await expect(providerSelect).not.toHaveValue("takoform-v1");
+      await providerSelect.selectOption("takoform-v1");
       const form = page.getByTestId("takoform-v1-direct-login");
+      const hostInput = form.getByLabel("Host URL");
+      const customSubmit = form.getByRole("button", { name: "Connect with Direct Login", exact: true });
       const connect = form.getByRole("button", { name: "Connect to Fixture Host", exact: true });
       const code = form.getByTestId("direct-login-user-code");
+      await expect(hostInput).toBeVisible();
+      await expect(customSubmit).toHaveClass(/\btg-btn-primary\b/u);
+      await expect(connect).toHaveClass(/\btg-btn-secondary\b/u);
+      await expect(connect).toHaveClass(/\btg-btn-sm\b/u);
+      const customBeforePreset = await customSubmit.evaluate(
+        (primary, preset) =>
+          Boolean(primary.compareDocumentPosition(preset) & Node.DOCUMENT_POSITION_FOLLOWING),
+        await connect.elementHandle(),
+      );
+      expect(customBeforePreset).toBe(true);
+
       await connect.click();
+      await expect(connect).toBeFocused();
       await expect(connect).toBeDisabled();
+      await expect(connect).toHaveAttribute("aria-busy", "true");
+      await expect(customSubmit).toBeDisabled();
+      await expect(customSubmit).not.toHaveAttribute("aria-busy", "true");
+      await expect(hostInput).toHaveAttribute("readonly", "");
+      await expect(form.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(1);
       await expect(code).toHaveText("FIXTURE");
       await expect(form.getByRole("link", { name: "Open approval window" })).toHaveAttribute("href", verificationUrl);
       await page.clock.fastForward(15_000);
@@ -770,12 +792,27 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(form.getByRole("alert")).toHaveText("Connection was denied. Please try again.");
       await expect(connect).toBeEnabled();
 
-      await form.getByLabel("Custom Host URL").fill(host + "/");
-      await form.getByRole("button", { name: "Connect with Direct Login" }).click();
+      await hostInput.fill(host + "/");
+      await hostInput.press("Enter");
+      await expect(hostInput).toBeFocused();
+      await expect(hostInput).toHaveAttribute("readonly", "");
+      await expect(customSubmit).toHaveAttribute("aria-busy", "true");
+      await expect(connect).not.toHaveAttribute("aria-busy", "true");
+      await expect(form.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(1);
       await expect(code).toBeVisible();
       await page.clock.fastForward(15_000);
       await expect(page.locator(".conn-details").filter({ hasText: "Fixture Host" })).toBeVisible();
       await expect(form).toHaveCount(0);
+
+      // Once the preset host is actively connected, reopening the Takoform v1 form
+      // hides the redundant preset shortcut and shows only the protocol-neutral Host URL form.
+      await page.getByRole("button", { name: "Add a connection" }).click();
+      await expect(form).toBeVisible();
+      await expect(form.getByLabel("Host URL")).toBeVisible();
+      await expect(form.getByRole("button", { name: "Connect with Direct Login", exact: true })).toHaveClass(/\btg-btn-primary\b/u);
+      await expect(form.getByRole("button", { name: "Connect to Fixture Host", exact: true })).toHaveCount(0);
+      await expect(form.locator(".wc-direct-login-presets")).toHaveCount(0);
+
       expect(starts).toEqual([
         { presetId: "fixture", provider: providerSource },
         { presetId: "fixture", provider: providerSource },
@@ -2201,7 +2238,7 @@ export function registerNavigationAccountCases(mode: string): void {
       await expect(page).toHaveURL(/\/account\/devices$/u);
       await expect(page.getByText("Pixel 9", { exact: true })).toBeVisible();
       await expect(page.getByText("届いていません", { exact: true })).toBeVisible();
-      await page.getByRole("button", { name: "削除", exact: true }).click();
+      await page.getByRole("button", { name: "削除: Pixel 9", exact: true }).click();
       await expect(page.getByText("この端末には通知が届かなくなります。")).toBeVisible();
       await page.getByRole("button", { name: "キャンセル" }).click();
       expect(fixture.reads).toContain("/api/v1/account/notification-pushers");
@@ -2302,7 +2339,7 @@ export function registerNavigationAccountCases(mode: string): void {
           await expect.poll(() => listReads).toBe(3);
         }
         if (scenario !== "denied" && scenario !== "foreign receipt") {
-          await expect(row.getByRole("button", { name: "無効にする", exact: true })).toBeEnabled();
+          await expect(row.getByRole("button", { name: `無効にする: ${key.name}`, exact: true })).toBeEnabled();
         } else {
           await expect(row).toHaveCount(0);
         }
@@ -2354,7 +2391,7 @@ export function registerNavigationAccountCases(mode: string): void {
 
         await page.goto("/account/cli", { waitUntil: "domcontentloaded" });
         const row = page.getByRole("listitem").filter({ hasText: token.name });
-        const revoke = row.getByRole("button", { name: "無効にする", exact: true });
+        const revoke = row.getByRole("button", { name: `無効にする: ${token.name}`, exact: true });
         const error = page.getByText(/API キーの操作を完了できませんでした/u);
         await expect(row.getByText("有効", { exact: true })).toBeVisible();
         await revoke.click();
@@ -2490,8 +2527,8 @@ export function registerNavigationAccountCases(mode: string): void {
       await page.goto("/account/cli", { waitUntil: "domcontentloaded" });
       const keyRow1 = page.getByRole("listitem").filter({ hasText: "開発用 CLI" });
       const keyRow2 = page.getByRole("listitem").filter({ hasText: "補助 CLI" });
-      const keyRow1Trigger = keyRow1.getByRole("button", { name: "無効にする", exact: true });
-      const keyRow2Trigger = keyRow2.getByRole("button", { name: "無効にする", exact: true });
+      const keyRow1Trigger = keyRow1.getByRole("button", { name: "無効にする: 開発用 CLI", exact: true });
+      const keyRow2Trigger = keyRow2.getByRole("button", { name: "無効にする: 補助 CLI", exact: true });
       await keyRow1Trigger.click();
       const keyConfirmGroup = keyRow1.getByRole("group", { name: "無効にする: 開発用 CLI" });
       await expect(keyConfirmGroup).toBeVisible();
@@ -2503,7 +2540,7 @@ export function registerNavigationAccountCases(mode: string): void {
 
       await keyRow1Trigger.click();
       await expect(keyCancel).toBeFocused();
-      await keyConfirmGroup.getByRole("button", { name: "無効にする", exact: true }).click();
+      await keyConfirmGroup.getByRole("button", { name: "無効にする: 開発用 CLI", exact: true }).click();
       await expect(keyCancel).toBeDisabled();
       await expect(keyRow2Trigger).toBeDisabled();
       releaseRevoke();
@@ -2569,8 +2606,8 @@ export function registerNavigationAccountCases(mode: string): void {
       await page.goto("/account/devices", { waitUntil: "domcontentloaded" });
       const devRow1 = page.getByRole("listitem").filter({ hasText: "Pixel 9" });
       const devRow2 = page.getByRole("listitem").filter({ hasText: "iPhone 16" });
-      const devRow1Trigger = devRow1.getByRole("button", { name: "削除", exact: true });
-      const devRow2Trigger = devRow2.getByRole("button", { name: "削除", exact: true });
+      const devRow1Trigger = devRow1.getByRole("button", { name: "削除: Pixel 9", exact: true });
+      const devRow2Trigger = devRow2.getByRole("button", { name: "削除: iPhone 16", exact: true });
       await devRow1Trigger.click();
       const devConfirmGroup = devRow1.getByRole("group", { name: "削除: Pixel 9" });
       await expect(devConfirmGroup).toBeVisible();
@@ -2582,7 +2619,7 @@ export function registerNavigationAccountCases(mode: string): void {
 
       await devRow1Trigger.click();
       await expect(devCancel).toBeFocused();
-      await devConfirmGroup.getByRole("button", { name: "端末を削除", exact: true }).click();
+      await devConfirmGroup.getByRole("button", { name: "端末を削除: Pixel 9", exact: true }).click();
       await expect(devCancel).toBeDisabled();
       await expect(devRow2Trigger).toBeDisabled();
       releaseDelete();
@@ -2592,7 +2629,7 @@ export function registerNavigationAccountCases(mode: string): void {
       // Removing the final device restores focus to #main once the empty state renders.
       await devRow2Trigger.click();
       const lastGroup = devRow2.getByRole("group", { name: "削除: iPhone 16" });
-      await lastGroup.getByRole("button", { name: "端末を削除", exact: true }).click();
+      await lastGroup.getByRole("button", { name: "端末を削除: iPhone 16", exact: true }).click();
       await expect(page.getByText("まだ端末はありません。", { exact: true })).toBeVisible();
       await expect(page.locator("#main")).toBeFocused();
 

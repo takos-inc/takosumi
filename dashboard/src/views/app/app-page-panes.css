@@ -263,6 +263,11 @@
 @media (max-width: 39.99rem) {
   .ap-variable-row { grid-template-columns: minmax(0, 1fr); }
   .ap-variable-row > .tg-btn { justify-self: start; margin-top: 0; }
+  .ap-variable-row > .tg-btn-ghost {
+    min-width: var(--tg-control-height);
+    padding-inline: 0 var(--tg-s-3);
+    justify-content: flex-start;
+  }
   .ap-history-event { padding: var(--tg-s-3); gap: var(--tg-s-1) var(--tg-s-3); }
   .ap-history-event > .ap-list-main { flex: 1 1 9rem; }
   .ap-history-event:has(> .tg-badge) > .ap-list-main { flex: 1 1 100%; }

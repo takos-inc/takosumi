@@ -1,0 +1,52 @@
+/* Expanded connection row details (ConnectionRowDetails.tsx).
+ * Loaded lazily when a connection row opens or is preloaded on hover/focus
+ * so cold /connections skips expanded-row layout and app-pill styles. */
+.conn-detail-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--tg-s-3);
+  padding: var(--tg-s-3) var(--tg-s-4);
+}
+.conn-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tg-s-1) var(--tg-s-3);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-sm);
+}
+.conn-usage-state,
+.conn-apps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--tg-s-2);
+  font-size: var(--tg-fs-sm);
+}
+.conn-apps-label {
+  color: var(--tg-fg-subtle);
+  font-weight: 600;
+}
+.conn-apps-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tg-s-1) var(--tg-s-2);
+}
+.conn-apps-list a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+  padding: var(--tg-s-1) var(--tg-s-2);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg);
+  font-weight: 600;
+  text-decoration: none;
+}
+.conn-apps-list a:hover {
+  border-color: var(--tg-line-strong);
+}

@@ -50,10 +50,13 @@ function ErrorFallback(props: {
             <button
               type="button"
               class="tg-btn tg-btn-primary"
-              disabled={offline() || checkingDashboardAsset(props.err)}
-              aria-busy={checkingDashboardAsset(props.err)}
+              disabled={offline()}
+              aria-disabled={offline() || checkingDashboardAsset(props.err) ? "true" : undefined}
+              aria-busy={checkingDashboardAsset(props.err) ? "true" : undefined}
               onClick={() => {
-                if (!offline()) reloadDashboard(props.err);
+                if (!offline() && !checkingDashboardAsset(props.err)) {
+                  reloadDashboard(props.err);
+                }
               }}
             >
               {t("errorBoundary.reload")}

@@ -109,6 +109,12 @@ export function runFailureShowsHealthyStillRunning(
 const ALLOWANCE_DIAGNOSTIC_PATTERN =
   /\b(?:402\s+payment\s+required|payment_required|allowance_exhausted|insufficient_allowance|credit_limit_exceeded|allowance\s+(?:exhausted|exceeded|limit))\b/iu;
 
+/** Translate a run-error key, falling back to `run.summary.failedHint` if unloaded. */
+function translateRunHint(key: MessageKey): string {
+  const rendered = t(key);
+  return rendered === key ? t("run.summary.failedHint") : rendered;
+}
+
 /** Friendly failure hint for a run summary, never exposing the raw error code. */
 export function runFailureHint(
   errorCode: string | undefined,
@@ -116,18 +122,18 @@ export function runFailureHint(
 ): string {
   const key = errorCode ? KNOWN_RUN_ERROR_HINTS[errorCode] : undefined;
   if (key && key !== "runError.applyFailed" && key !== "runError.planFailed" && key !== "runError.runFailed") {
-    return t(key);
+    return translateRunHint(key);
   }
   if (diagnostics?.length) {
     for (const diag of diagnostics) {
       if (diag.code && KNOWN_RUN_ERROR_HINTS[diag.code] === "runError.allowanceExhausted") {
-        return t("runError.allowanceExhausted");
+        return translateRunHint("runError.allowanceExhausted");
       }
       const text = `${diag.message ?? ""} ${diag.detail ?? ""}`;
       if (ALLOWANCE_DIAGNOSTIC_PATTERN.test(text)) {
-        return t("runError.allowanceExhausted");
+        return translateRunHint("runError.allowanceExhausted");
       }
     }
   }
-  return t(key ?? "run.summary.failedHint");
+  return translateRunHint(key ?? "run.summary.failedHint");
 }

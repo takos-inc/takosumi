@@ -6,14 +6,14 @@
  * metadata can improve labels and link to setup documentation, but execution
  * remains exclusively defined by each recipe's env/files/preRun contract.
  */
-import type {
-  CredentialRecipe,
-  CredentialRecipePresentationText,
-} from "takosumi-contract";
+import type { CredentialRecipe } from "takosumi-contract";
 import {
   isOpenTofuIdentifier,
   sameProviderSource,
 } from "takosumi-contract/provider-env-rules";
+import { credentialRecipePresentationText } from "./recipe-presentation-text.ts";
+
+export { credentialRecipePresentationText };
 
 export interface ProviderCredentialField {
   readonly name: string;
@@ -59,22 +59,6 @@ export interface ProviderConnectionSetupGroup {
   readonly providerAliases: readonly string[];
   /** Ordered guided setup options (manual auth methods) for this provider. */
   readonly options: readonly ProviderConnectionSetupOption[];
-}
-
-/** Localize service-owned presentation text without interpreting its meaning. */
-export function credentialRecipePresentationText(
-  value: CredentialRecipePresentationText | undefined,
-  locale: string,
-): string | undefined {
-  if (typeof value === "string") return nonEmpty(value);
-  if (!value) return undefined;
-  const language = locale.toLowerCase().split("-")[0];
-  return (
-    nonEmpty(value[locale]) ??
-    (language ? nonEmpty(value[language]) : undefined) ??
-    nonEmpty(value.en) ??
-    Object.values(value).map(nonEmpty).find(Boolean)
-  );
 }
 
 /**

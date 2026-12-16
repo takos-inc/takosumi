@@ -202,6 +202,7 @@
 .iv-meta-strip-item {
   flex: 1 0 6.5rem;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
   justify-items: center;
   text-align: center;
@@ -224,7 +225,8 @@
   color: var(--tg-fg);
   font-size: var(--tg-fs-sm);
   font-weight: 650;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  hyphens: auto;
 }
 .iv-meta-strip + .iv-store-product > .tcs-product-gallery {
   border-block-start: 0;
@@ -520,7 +522,11 @@
   .iv-app-detail { gap: var(--tg-s-3); margin-bottom: var(--tg-s-4); }
   .iv-decision .iv-action-row > .tg-btn-primary,
   .iv-existing-apps .iv-action-row > .tg-btn-primary { padding-inline: var(--tg-s-4); }
-  .iv-meta-strip-item { padding-inline: var(--tg-s-2); }
+  .iv-meta-strip-item { flex: 1 1 0; min-width: 0; padding-inline: var(--tg-s-2); }
+}
+@media (max-width: 24rem) {
+  .iv-meta-strip-item { padding-inline: var(--tg-s-1); }
+  .iv-meta-strip-item dd { font-size: var(--tg-fs-xs); }
 }
 
 .iv-page :is(.iv-status, .iv-review-warning) { min-width: 0; flex-wrap: wrap; overflow-wrap: anywhere; }

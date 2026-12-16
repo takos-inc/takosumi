@@ -3,12 +3,12 @@ import { sortHomeApps } from "./home-launcher.ts";
 import { listHomeAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api-core.ts";
 import { safeInstalledAppIcon } from "./safe-app-icon.ts";
 import { routeModule } from "./route-module.ts";
-import type { CapsuleAppReadOptions } from "./control-api-apps-read.ts";
+import type { CapsuleAppReadOptions } from "./control-api-app-view.ts";
 import { currentWorkspaceId, selectAvailableWorkspaceId, setCurrentWorkspaceId } from "./workspace-state.ts";
 import { openableScreens, type AppState } from "./app-screens.ts";
 import { locale } from "../i18n/index.ts";
 
-const loadAppsReadApi = routeModule(() => import("./control-api-apps-read.ts"));
+const loadAppViewApi = routeModule(() => import("./control-api-app-view.ts"));
 
 /** Home read model and compatibility adapter for older Takosumi servers. */
 export interface HomeApp {
@@ -150,7 +150,7 @@ function homeAppName(app: HomeApp): string {
 
 /** A summary row can link to its own page. Only an authorized screen can launch an app. */
 async function readScreen(app: HomeApp, signal: AbortSignal): Promise<ScreenRead> {
-  const { getCapsuleApp } = await loadAppsReadApi();
+  const { getCapsuleApp } = await loadAppViewApi();
   if (signal.aborted) throw new DOMException("Aborted", "AbortError");
   const options: CapsuleAppReadOptions = { signal };
   const view = await getCapsuleApp(app.id, options);

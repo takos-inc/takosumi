@@ -125,8 +125,17 @@
     padding: var(--tg-s-4);
   }
   .legal-header {
-    align-items: flex-start;
-    flex-direction: column;
+    flex-wrap: wrap;
+    gap: var(--tg-s-3);
+    padding-bottom: var(--tg-s-4);
+    border-bottom: 1px solid var(--tg-line);
+  }
+  .legal-sign-in {
+    border-color: var(--tg-line-strong);
+    color: var(--tg-fg);
+  }
+  .legal-nav {
+    margin-top: var(--tg-s-4);
   }
 }
 

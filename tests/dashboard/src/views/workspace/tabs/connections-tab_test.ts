@@ -50,6 +50,27 @@ const usageBlockSource = readFileSync(
   ),
   "utf8",
 );
+const rowDetailsSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../../dashboard/src/views/workspace/connections/ConnectionRowDetails.tsx",
+  ),
+  "utf8",
+);
+const rowActionsSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../../dashboard/src/views/workspace/connections/connection-row-actions.ts",
+  ),
+  "utf8",
+);
+const rowDetailsCss = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../../dashboard/src/views/workspace/connections/connection-row-details.css",
+  ),
+  "utf8",
+);
 
 describe("ConnectionsTab per-connection test state", () => {
   test("busy and error state are keyed by connection id", () => {
@@ -71,41 +92,45 @@ describe("ConnectionsTab per-connection test state", () => {
     expect(source).toContain("setTestBusy(id, true);");
     expect(source).toContain("setTestError(id, null);");
     expect(source).toMatch(/finally \{[^}]*setTestBusy\(id, false\);[^}]*\}/);
+    expect(rowActionsSource).toContain("options.setTestBusy(id, true);");
+    expect(rowActionsSource).toContain("options.setTestError(id, null);");
+    expect(rowActionsSource).toMatch(/finally \{[^}]*options\.setTestBusy\(id, false\);[^}]*\}/);
     // Errors render inside the owning connection's row, not one global toast.
     expect(source).toContain("<Show when={testError(id)}>");
-    expect(source).toContain("busy={testBusy(id)}");
+    expect(source).toContain("testBusy={testBusy(id)}");
+    expect(rowDetailsSource).toContain("busy={props.testBusy}");
   });
 
   test("the verified hint only follows the last-created connection", () => {
     // Testing some OTHER row must not corrupt lastCreatedReady() / the
     // install-return offer for a connection that was never verified.
-    expect(source).toContain(
-      "const isLastCreated = lastCreatedConnectionId() === id;",
+    expect(rowActionsSource).toContain(
+      "const isLastCreated = options.lastCreatedConnectionId() === id;",
     );
-    expect(source).toContain(
-      "if (isLastCreated) setLastCreatedVerifiedHint(false);",
+    expect(rowActionsSource).toContain(
+      "if (isLastCreated) options.setLastCreatedVerifiedHint(false);",
     );
-    expect(source).toContain(
-      "if (isLastCreated) setLastCreatedVerifiedHint(true);",
+    expect(rowActionsSource).toContain(
+      "if (isLastCreated) options.setLastCreatedVerifiedHint(true);",
     );
-    // No unconditional hint writes remain inside runTest.
-    const runTestBody = source.slice(
-      source.indexOf("const runTest = async"),
-      source.indexOf("const remove = createAction"),
+    // No unconditional hint writes remain inside executeConnectionTest.
+    const runTestBody = rowActionsSource.slice(
+      rowActionsSource.indexOf("export async function executeConnectionTest("),
+      rowActionsSource.indexOf("export async function confirmAndRemoveConnection("),
     );
-    expect(runTestBody).not.toMatch(/^\s*setLastCreatedVerifiedHint\(/m);
+    expect(runTestBody).not.toMatch(/^\s*(?:options\.)?setLastCreatedVerifiedHint\(/m);
   });
 
   test("remove is busy per connection row, not for the whole list", () => {
     expect(source).toContain("const [removingId, setRemovingId]");
     expect(source).toContain("const [preparingRemoveId, setPreparingRemoveId]");
-    expect(source).toContain("setRemovingId(id);");
-    expect(source).toMatch(/finally \{[^}]*setRemovingId\(null\);[^}]*\}/);
-    expect(source).toContain(
-      "busy={preparingRemoveId() === id || (remove.busy() && removingId() === id)}",
+    expect(rowActionsSource).toContain("options.setRemovingId(connection.id);");
+    expect(rowActionsSource).toMatch(/finally \{[^}]*options\.setRemovingId\(null\);[^}]*\}/);
+    expect(rowDetailsSource).toContain(
+      "busy={props.preparingRemoveId === id() || (props.removeBusy && props.removingId === id())}",
     );
-    expect(source).toContain(
-      "disabled={remove.busy() || preparingRemoveId() !== null || reconnectingId() === id}",
+    expect(rowDetailsSource).toContain(
+      "disabled={props.removeBusy || props.preparingRemoveId !== null || props.reconnectingId === id()}",
     );
   });
 });
@@ -191,18 +216,18 @@ describe("ConnectionsTab create-form wiring", () => {
   });
 
   test("typed-credential paths verify; the OAuth path arrives checked and ConnectionsTab only uses OAuth popup for in-place reconnect", () => {
-    expect(formSource.match(/await connectionSaved\(connection, true\);/g)).toHaveLength(2);
-    expect(formSource).toContain("await connectionSaved(connection, false, connection.workspaceId);");
+    expect(formSource.match(/await connectionSaved\(connection, true(?:,[^)]*)?\);/g)).toHaveLength(2);
+    expect(formSource).toMatch(/await connectionSaved\(connection, false, connection\.workspaceId(?:,[^)]*)?\);/u);
     expect(formSource).toContain("connectProviderWithPopup");
     // ConnectionsTab delegates creating new OAuth connections to ConnectionCreateForm,
-    // and invokes lazy reconnectProviderConnection (which passes reconnectConnectionId
-    // to connectProviderWithPopup) for in-place reconnect.
-    expect(source).toContain("oauthPopup.reconnectProviderConnection({");
+    // and lazy row actions invoke reconnectProviderConnection (which passes
+    // reconnectConnectionId to connectProviderWithPopup) for in-place reconnect.
+    expect(rowActionsSource).toContain("oauthPopup.reconnectProviderConnection({");
     expect(source).not.toContain("connectProviderWithPopup(");
     const popupReconnectCalls = popupSource.match(/connectProviderWithPopup\([\s\S]*?\)/g) ?? [];
     expect(popupReconnectCalls.some((call) => call.includes("reconnectConnectionId: input.connection.id"))).toBe(true);
     expect(source).toContain("EXPIRING_SOON_WINDOW_MS");
-    expect(source).toContain('t("conn.reconnect.cta")');
+    expect(rowDetailsSource).toContain('t("conn.reconnect.cta")');
   });
 
   test("disallowed providers show a clear policy notice instead of an empty create form", () => {
@@ -219,33 +244,34 @@ describe("ConnectionsTab create-form wiring", () => {
 describe("接続 shows which apps use each connection", () => {
   test("usage reads wait for an opened disclosure or a removal confirmation", () => {
     expect(source).toContain("loadConnectionUsage(");
-    expect(source).toContain('if (event.currentTarget.open && !props.embedded) void loadUsage();');
-    expect(source).toContain("await loadUsage(true);");
+    expect(source).toContain('if (isOpen && !props.embedded) void loadUsage();');
+    expect(rowActionsSource).toContain("await options.loadUsage(true);");
     expect(source).toContain("if (known.incomplete) return undefined;");
     expect(source).toContain("usageScope() === scope");
     expect(source).toContain("isCurrent,");
     expect(source).not.toContain("createResource(\n    () => {\n      if (props.embedded) return null;");
-    expect(source).toContain('t("conn.apps.label")');
-    expect(source).toContain('t("conn.apps.none")');
-    expect(source).toContain('t("conn.apps.unknown")');
+    expect(rowDetailsSource).toContain('t("conn.apps.label")');
+    expect(rowDetailsSource).toContain('t("conn.apps.none")');
+    expect(rowDetailsSource).toContain('t("conn.apps.unknown")');
     // Each app links to its page.
-    expect(source).toContain("href={appPageHref(app.capsuleId)}");
+    expect(rowDetailsSource).toContain("href={appPageHref(app.capsuleId)}");
     // An incomplete read never claims "no app uses this".
     expect(source).toContain("fresh = false");
   });
 
   test("removal names the affected apps and what is kept", () => {
-    expect(source).toContain('t("conn.remove.affectsApps", { apps: appNames(apps) })');
-    expect(source).toContain('t("conn.remove.noApps")');
-    expect(source).toContain('t("conn.remove.appsUnknown")');
-    expect(source).toContain('t("conn.remove.keepsResources")');
+    expect(rowActionsSource).toContain('t("conn.remove.affectsApps", { apps: appNames(apps) })');
+    expect(rowActionsSource).toContain('t("conn.remove.noApps")');
+    expect(rowActionsSource).toContain('t("conn.remove.appsUnknown")');
+    expect(rowActionsSource).toContain('t("conn.remove.keepsResources")');
     expect(ja["conn.remove.affectsApps"]).toContain("{apps}");
     // Operator-provided connections cannot be removed from here.
-    expect(source).toContain('connection.scope !== "operator"');
+    expect(rowDetailsSource).toContain('props.connection.scope !== "operator"');
     // One primary action per card: test is the action, remove is quiet.
     expect(source).not.toContain('variant="danger"');
+    expect(rowDetailsSource).not.toContain('variant="danger"');
     // OAuth revocation hint appears only for OAuth / Direct Login connections.
-    expect(source).toContain('t("conn.remove.oauthRevokeNote")');
+    expect(rowActionsSource).toContain('t("conn.remove.oauthRevokeNote")');
     expect(ja["conn.remove.keepsResources"]).not.toContain("OAuth");
     expect(en["conn.remove.keepsResources"]).not.toContain("OAuth");
   });
@@ -260,7 +286,7 @@ describe("接続 shows which apps use each connection", () => {
     );
     expect(source).toContain("getConnectionUsage(");
     expect(source).toContain("MAX_AUTO_CONNECTION_USAGE_READS = 12");
-    expect(source).toContain("<ConnectionUsageBlock");
+    expect(rowDetailsSource).toContain("<ConnectionUsageBlock");
     expect(source).toContain("conn-summary-badges");
     expect(connectionsView).toContain("actions={");
     expect(connectionsView).toContain('t("conn.add.open")');
@@ -268,13 +294,14 @@ describe("接続 shows which apps use each connection", () => {
   });
 
   test("failed provider usage reads can be retried from the open connection detail", () => {
-    expect(source).toContain('status: "loading" | "error"');
+    expect(rowDetailsSource).toContain('status: "loading" | "error"');
     expect(source).toContain('status: "error" },');
-    expect(source).toContain('<Show when={providerUsageReadState(connection())}>');
-    expect(source).toContain('role="alert"');
-    expect(source).toContain('onClick={(event) => refreshProviderUsageForConnection(connection(), event.currentTarget)}');
-    expect(source).toContain('t("common.retry")');
-    expect(source).toContain('aria-disabled={readState().status === "loading"}');
+    expect(source).toContain("usageReadState={providerUsageReadState(connection())}");
+    expect(rowDetailsSource).toContain("<Show when={props.usageReadState}>");
+    expect(rowDetailsSource).toContain('role="alert"');
+    expect(rowDetailsSource).toContain('onClick={(event) => props.onRefreshProviderUsage(props.connection, event.currentTarget)}');
+    expect(rowDetailsSource).toContain('t("common.retry")');
+    expect(rowDetailsSource).toContain('aria-disabled={readState().status === "loading"}');
     // Auto-read and disclosure-open reads share the same in-flight request;
     // only the explicit retry bypasses the per-revision attempt cache.
     expect(source).toContain('providerUsageReadState(connection)?.status === "loading"');
@@ -283,9 +310,9 @@ describe("接続 shows which apps use each connection", () => {
     expect(source).toContain('current.id === connection.id && providerUsageRevision(current) === revision');
     // The retry button stays mounted and keeps its Retry label during loading;
     // the adjacent status span is the only loading message, preserving focus.
-    const detailBody = source.slice(
-      source.indexOf('<div class="conn-detail-body">'),
-      source.indexOf('<Show when={connection().scope === "operator"', source.indexOf('<div class="conn-detail-body">')),
+    const detailBody = rowDetailsSource.slice(
+      rowDetailsSource.indexOf('<div class="conn-detail-body">'),
+      rowDetailsSource.indexOf('<Show when={props.connection.scope === "operator"', rowDetailsSource.indexOf('<div class="conn-detail-body">')),
     );
     expect(detailBody).toContain('class="conn-usage-state"');
     expect(detailBody.match(/t\("conn\.usage\.loading"\)/gu)).toHaveLength(1);
@@ -349,16 +376,16 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(formSource).toContain("onClick={() => detachOAuthPopupWatch?.()}");
     expect(popupSource).toContain("ProviderOAuthPopupError");
     expect(popupSource).toContain("providerOAuthPopupErrorKey");
-    expect(source).toContain("oauthPopup?.reconnectErrorKey(error)");
-    expect(source).toContain("detachPopupWatch: controls.detachPopupWatch");
-    expect(source).toContain("onClick={() => pending().detachPopupWatch()}");
+    expect(rowActionsSource).toContain("oauthPopup?.reconnectErrorKey(error)");
+    expect(rowActionsSource).toContain("detachPopupWatch: controls.detachPopupWatch");
+    expect(rowDetailsSource).toContain("onClick={() => pending().detachPopupWatch()}");
   });
 
   test("usage status unavailable offers Retry while preserving manageUrl/focus, and open rows >= 12 refresh on revision change", () => {
-    expect(source).toContain('status: "loading" | "error" | "unavailable"');
+    expect(rowDetailsSource).toContain('status: "loading" | "error" | "unavailable"');
     expect(source).toContain('retryButton && prev[connection.id]?.status === "unavailable"');
     expect(source).toContain('summary.status !== "unavailable"');
-    expect(source).toContain('readState().status === "unavailable"');
+    expect(rowDetailsSource).toContain('readState().status === "unavailable"');
     const watchUsageBody = source.slice(
       source.indexOf("const watchUsage ="),
       source.indexOf("const refreshConnections ="),
@@ -378,26 +405,27 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
   });
 
   test("removal confirmation guards re-entry, forwards AbortSignal, and restores focus on delete/cancel", () => {
-    expect(source).toContain("if (preparingRemoveId() !== null || remove.busy()) return;");
-    expect(source).toContain("setPreparingRemoveId(connection.id);");
-    expect(source).toContain("signal: requests.signal,");
+    expect(rowDetailsSource).toContain("if (props.preparingRemoveId !== null || props.removeBusy) return;");
+    expect(rowActionsSource).toContain("options.setPreparingRemoveId(connection.id);");
+    expect(rowActionsSource).toContain("signal: options.signal,");
     expect(source).toContain("captureRemovalFocusRowId");
     expect(source).toContain("restoreFocusAfterRemoval");
     expect(source).toContain('".conn-details > summary"');
     expect(source).toContain('"[data-add-connection]"');
     expect(source).toContain("let reconnectTrigger: HTMLElement | null = null;");
     expect(source).toContain("trigger.focus({ preventScroll: true })");
+    expect(rowActionsSource).toContain("trigger.focus({ preventScroll: true })");
     expect(formSource).toContain("let oauthTrigger: HTMLElement | null = null;");
     expect(formSource).toContain("const cancelOAuthFromForm = () =>");
     expect(formSource).toContain("onClick={cancelOAuthFromForm}");
   });
 
   test("Direct Login reconnect renders userCode/CTA, waits before polling, maps denied/expired, updates uninstall return, and provider switch clears stale errors", () => {
-    expect(source).toContain('data-testid="direct-login-user-code"');
-    expect(source).toContain('t("conn.directLogin.userCodeLabel")');
-    expect(source).toContain('t("conn.directLogin.openVerification")');
-    expect(source).toContain("href={pending().verificationUrl}");
-    expect(source).not.toContain("href={pending().started.verificationUrl}");
+    expect(rowDetailsSource).toContain('data-testid="direct-login-user-code"');
+    expect(rowDetailsSource).toContain('t("conn.directLogin.userCodeLabel")');
+    expect(rowDetailsSource).toContain('t("conn.directLogin.openVerification")');
+    expect(rowDetailsSource).toContain("href={pending().verificationUrl}");
+    expect(rowDetailsSource).not.toContain("href={pending().started.verificationUrl}");
     expect(popupSource).toContain('return "conn.directLogin.denied";');
     expect(popupSource).toContain('return "conn.directLogin.expired";');
     expect(popupSource).toContain("const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);");
@@ -413,11 +441,11 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(delayIdx).toBeGreaterThan(0);
     expect(pollIdx).toBeGreaterThan(delayIdx);
 
-    const runReconnectBody = source.slice(
-      source.indexOf("const runReconnect = async"),
-      source.indexOf("const usageLine ="),
+    const runReconnectBody = rowActionsSource.slice(
+      rowActionsSource.indexOf("export async function executeConnectionReconnect("),
     );
-    expect(runReconnectBody).toContain("setReverifiedUninstallConnectionIds");
+    expect(runReconnectBody).toContain("options.markReverifiedUninstallId(connection.id)");
+    expect(source).toContain("setReverifiedUninstallConnectionIds((ids) => new Set(ids).add(connectionId))");
     expect(source).toContain("resolvedLastCreatedConnectionName()");
 
     expect(formSource).toContain("createFromRecipe.clearError()");
@@ -431,7 +459,8 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(source).toContain('import "../../../styles/connections-views.css";');
     expect(source).not.toContain('import "../../../styles/wave-c.css";');
     expect(source).toContain("batch(() => {");
-    expect(connectionsViewsCss).toMatch(/\.conn-detail-body[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
+    expect(rowDetailsCss).toMatch(/\.conn-detail-body[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
+    expect(connectionsViewsCss).not.toMatch(/\.conn-detail-body\s*\{/u);
     expect(connectionsViewsCss).not.toMatch(/\.conn-usage-block\s*\{/u);
     expect(connectionsViewsCss).not.toMatch(/\.conn-usage-meta\s*\{/u);
     expect(connectionUsageBlockCss).toMatch(/\.conn-usage-block\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
@@ -448,27 +477,26 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(source).toContain("rememberConnectionsReturn(");
     expect(source).toContain("forgetConnectionsReturn()");
 
-    const runTestBody = source.slice(
-      source.indexOf("const runTest = async"),
-      source.indexOf("const verifyCreatedConnection ="),
+    const runTestBody = rowActionsSource.slice(
+      rowActionsSource.indexOf("export async function executeConnectionTest("),
+      rowActionsSource.indexOf("export async function confirmAndRemoveConnection("),
     );
     expect(runTestBody.indexOf("forgetConnectionsReturn();")).toBeLessThan(
       runTestBody.indexOf("await testConnection("),
     );
-    expect(runTestBody).toMatch(/finally \{[^}]*forgetConnectionsReturn\(\);[^}]*setTestBusy\(id, false\);/u);
+    expect(runTestBody).toMatch(/finally \{[^}]*forgetConnectionsReturn\(\);[^}]*options\.setTestBusy\(id, false\);/u);
 
-    const removeBody = source.slice(
-      source.indexOf("const remove = createAction"),
-      source.indexOf("const providerConnectionForConnectionId ="),
+    const removeBody = rowActionsSource.slice(
+      rowActionsSource.indexOf("export async function confirmAndRemoveConnection("),
+      rowActionsSource.indexOf("export async function executeConnectionReconnect("),
     );
     expect(removeBody.indexOf("forgetConnectionsReturn();")).toBeLessThan(
       removeBody.indexOf("await revokeConnection("),
     );
-    expect(removeBody).toMatch(/finally \{[^}]*forgetConnectionsReturn\(\);[^}]*setRemovingId\(null\);/u);
+    expect(removeBody).toMatch(/finally \{[^}]*forgetConnectionsReturn\(\);[^}]*options\.setRemovingId\(null\);/u);
 
-    const runReconnectBody = source.slice(
-      source.indexOf("const runReconnect = async"),
-      source.indexOf("const usageLine ="),
+    const runReconnectBody = rowActionsSource.slice(
+      rowActionsSource.indexOf("export async function executeConnectionReconnect("),
     );
     expect(runReconnectBody.indexOf("forgetConnectionsReturn();")).toBeLessThan(
       runReconnectBody.indexOf("try {"),
@@ -521,7 +549,7 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     // 3. Direct Login loops retry transient poll failures and forward AbortSignal.
     expect(popupSource).toContain("isTransientPollError(pollError, input.signal)");
     expect(popupSource).toContain("signal: input.signal");
-    expect(source).toContain("signal: controller.signal");
+    expect(rowActionsSource).toContain("signal: controller.signal");
     expect(formSource).toContain("isTransientPollError(pollError, controller.signal)");
     expect(formSource).toContain("signal: controller.signal");
 
@@ -539,8 +567,8 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(source).toContain("const isCurrent = currentConnectionOwner();");
     expect(source).toContain("on(\n      connectionListScope,");
     expect(source).toContain("if (disposed || testBusy(id) || reconnectingId() === id ||");
-    expect(source).toContain("if (reconnectingId() === connection.id) return;");
-    expect(source).toContain("disabled={reconnectingId() === id}");
+    expect(rowDetailsSource).toContain("if (props.reconnectingId === id()) return;");
+    expect(rowDetailsSource).toContain("disabled={props.reconnectingId === id()}");
 
     // 6. ConnectionCreateForm card-level focus, non-IME Escape, inline field errors, disabled inputs, removeEnvPair focus.
     expect(formSource).toContain("ref={cardContainerRef} onKeyDown={handleCardKeyDown}");
@@ -559,9 +587,10 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(source).toMatch(/routeModule\(\s*\(\) => import\("\.\.\/\.\.\/\.\.\/lib\/uninstall-replacement-ready\.ts"\),?\s*\)/u);
     expect(source).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/uninstall-replacement-ready\.ts"/mu);
     expect(source).not.toContain('from "../../../lib/capsule-uninstall.ts"');
-    expect(source).toContain('from "../../account/lib/connections.ts"');
+    expect(source).toContain('from "../../account/lib/recipe-presentation-text.ts"');
+    expect(source).not.toContain('from "../../account/lib/connections.ts"');
     expect(source).not.toContain('from "../../account/lib/api.ts"');
-    expect(source).toContain('routeModule(() => import("../../../lib/connection-oauth-popup.ts"))');
+    expect(rowActionsSource).toContain('routeModule(() => import("../../../lib/connection-oauth-popup.ts"))');
     expect(source).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-oauth-popup\.ts"/mu);
     expect(formSource).toContain('from "../../account/lib/connections.ts"');
     expect(formSource).not.toContain('from "../../account/lib/api.ts"');
@@ -569,22 +598,26 @@ describe("Wave 3 Connections, OAuth, Direct Login & CSS regressions", () => {
     expect(formSource).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-oauth-popup\.ts"/mu);
   });
 
-  test("Wave 12B/14C slims cold /connections with lazy ConnectionUsageBlock, lazy connection-usage/summary, and extracted Direct Login reconnect", async () => {
-    // 1. Static imports stay slim on cold /connections: inline summary, full block, usage fan-out, and direct login RPCs are all lazy.
+  test("Wave 12B/14C/16B slims cold /connections with lazy ConnectionRowDetails, ConnectionUsageBlock, connection-usage/summary, and extracted Direct Login reconnect", async () => {
+    // 1. Static imports stay slim on cold /connections: row details, row actions, inline summary, full block, usage fan-out, and direct login RPCs are all lazy.
     expect(source).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-usage-summary\.ts"/mu);
     expect(source).toMatch(/routeModule\(\s*\(\) => import\("\.\.\/\.\.\/\.\.\/lib\/connection-usage-summary\.ts"\),?\s*\)/u);
     expect(source).not.toMatch(/^import\s+ConnectionUsageBlock/mu);
-    expect(source).toContain('const ConnectionUsageBlock = lazy(routeModule(() => import("../connections/ConnectionUsageBlock.tsx")));');
+    expect(source).toMatch(/const ConnectionRowDetails = lazy\(\s*routeModule\(\(\) => import\("\.\.\/connections\/ConnectionRowDetails\.tsx"\)\),\s*\);/u);
+    expect(source).toMatch(/const loadRowActions = routeModule\(\s*\(\) => import\("\.\.\/connections\/connection-row-actions\.ts"\),\s*\);/u);
+    expect(rowDetailsSource).toMatch(/const ConnectionUsageBlock = lazy\(\s*routeModule\(\(\) => import\("\.\/ConnectionUsageBlock\.tsx"\)\),\s*\);/u);
     expect(source).toContain('const loadConnectionUsageModule = routeModule(() => import("../../../lib/connection-usage.ts"));');
     expect(source).not.toMatch(/^import\s+\{[^}]*\bloadConnectionUsage\b[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/lib\/connection-usage\.ts"/mu);
     expect(source).not.toContain("startTakoformV1DirectLogin");
     expect(source).not.toContain("pollTakoformV1DirectLogin");
-    expect(source).toContain('<Show when={detailsOpen() && providerUsageById()[id]?.status !== "unsupported" ? providerUsageById()[id] : undefined}>');
-    expect(source).toContain("<UsageBlockLoadError error={error} retry={retry} />");
-    expect(source).toContain("if (!unrequested && !staleAsset) throw props.error;");
-    expect(source).toContain("onPointerEnter={preloadRowUsage}");
-    expect(source).toContain("onFocus={preloadRowUsage}");
-    expect(source).toContain("onTouchStart={preloadRowUsage}");
+    expect(source).toContain("<Show when={rowDetailsMounted()}>");
+    expect(source).toContain("<RowDetailsLoadError error={error} retry={retry} />");
+    expect(rowDetailsSource).toContain('<Show when={props.usageSummary?.status !== "unsupported" ? props.usageSummary : undefined}>');
+    expect(rowDetailsSource).toContain("<UsageBlockLoadError error={error} retry={retry} />");
+    expect(rowDetailsSource).toContain("if (!unrequested && !staleAsset) throw props.error;");
+    expect(source).toContain("onPointerEnter={preloadRowDetails}");
+    expect(source).toContain("onFocus={preloadRowDetails}");
+    expect(source).toContain("onTouchStart={preloadRowDetails}");
 
     // 2. connectionUsageInlineSummary is re-exported by ConnectionUsageBlock and formats budgets/quotas cleanly.
     expect(usageBlockSource).toContain('from "../../../lib/connection-usage-summary.ts"');

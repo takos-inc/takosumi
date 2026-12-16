@@ -167,7 +167,10 @@ test("legacy detail workers stop claiming apps after the whole-read deadline", a
 
   try {
     const outcome = observe(listInstalledApps());
-    await flushContinuations();
+    const deadline = performance.now() + 1_000;
+    while (heldConfigs.size < 4 && performance.now() < deadline) {
+      await flushContinuations();
+    }
     expect(heldConfigs.size).toBe(4);
     expect(calls.filter((path) => path.startsWith("/api/v1/capsules/"))).toHaveLength(4);
 

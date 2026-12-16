@@ -2,6 +2,7 @@ import { enAccount } from "./account/en.ts";
 import { enApp } from "./app/en.ts";
 import { enBilling } from "./billing/en.ts";
 import { enConnections } from "./connections/en.ts";
+import { enErrors } from "./errors/en.ts";
 import { enFlow } from "./flow/en.ts";
 import { enHome } from "./home/en.ts";
 import { enInstall } from "./install/en.ts";
@@ -22,6 +23,7 @@ export const en: Record<keyof typeof ja, string> = {
   ...enBilling,
   ...enNotifications,
   ...enConnections,
+  ...enErrors,
   ...enFlow,
   ...enRuns,
   ...enApp,

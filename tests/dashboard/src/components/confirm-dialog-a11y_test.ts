@@ -8,9 +8,9 @@ const source = readFileSync(
   ),
   "utf8",
 );
-const componentsCss = readFileSync(
+const confirmDialogCss = readFileSync(
   new URL(
-    "../../../../dashboard/src/styles/components-app.css",
+    "../../../../dashboard/src/components/ConfirmDialogRenderer.css",
     import.meta.url,
   ),
   "utf8",
@@ -32,6 +32,6 @@ describe("ConfirmDialogRenderer accessibility", () => {
     expect(source).toContain("() => `${route.pathname}${route.search}`");
     expect(source).toContain("if (state().isOpen) cancelConfirmDialog();");
     expect(source).toContain("{ defer: true }");
-    expect(componentsCss).toMatch(/\.tg-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap;/u);
+    expect(confirmDialogCss).toMatch(/\.tg-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap;/u);
   });
 });

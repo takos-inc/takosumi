@@ -1,3 +1,4 @@
+import "./HomeInstallTile.css";
 import { createEffect, createMemo, createSignal, mapArray, on, onCleanup, Show, type Accessor, type JSX } from "solid-js";
 import { AlertCircle, AlertTriangle } from "lucide-solid";
 import { safeInstalledAppIcon } from "../../lib/safe-app-icon.ts";
@@ -9,7 +10,7 @@ import { locale } from "../../i18n/index.ts";
 import AppFace from "../../components/AppFace.tsx";
 import { listViewport, restoreListFocus } from "../../lib/list-return.ts";
 
-const loadAppsReadApi = routeModule(() => import("../../lib/control-api-apps-read.ts"));
+const loadAppViewApi = routeModule(() => import("../../lib/control-api-app-view.ts"));
 
 interface InstallFace {
   readonly laterPage?: boolean;
@@ -50,7 +51,7 @@ export function createInstallTiles(
         request = controller;
         const sessionIsCurrent = currentSessionCheck();
         const isCurrent = () => !controller.signal.aborted && sessionIsCurrent() && target() === identity;
-        void loadAppsReadApi()
+        void loadAppViewApi()
           .then(({ getCapsuleApp }) => {
             if (!isCurrent()) return undefined;
             return getCapsuleApp(identity.capsuleId, {

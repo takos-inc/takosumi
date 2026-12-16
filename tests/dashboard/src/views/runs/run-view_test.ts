@@ -25,6 +25,13 @@ const retryActionsSource = readFileSync(
   ),
   "utf8",
 );
+const decisionActionsSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../dashboard/src/views/runs/run-decision-actions.ts",
+  ),
+  "utf8",
+);
 const planResourceListSource = readFileSync(
   resolve(
     import.meta.dir,
@@ -88,7 +95,9 @@ describe("RunView", () => {
     expect(source).toContain('canApproveRun(r) && reviewState(r) === "ready"');
     expect(source).toContain('<Show when={canApproveCurrentRun(r()) && !heldUninstallApp(r())}>');
     expect(source).toContain('if (isRouting() || !r || !canApproveCurrentRun(r) || approve.busy() || heldUninstallApp(r)) return;');
-    expect(source).toContain('if (isRouting() || !ownsApply(attempt) || !canApproveCurrentRun(current) || heldUninstallApp(current)) return;');
+    expect(decisionActionsSource).toMatch(
+      /deps\.isRouting\(\)\s*\|\|\s*!deps\.ownsApply\(attempt\)\s*\|\|\s*!deps\.canApproveCurrentRun\(current\)\s*\|\|\s*deps\.heldUninstallApp\(current\)/u,
+    );
     expect(source).toContain('if (!ok || !ownsApply(attempt) || !canApproveCurrentRun(runLatest()) || approve.busy() || heldUninstallApp(r)) return;');
     expect(source).toContain('if (r.type === "restore" && r.status === "waiting_approval")');
     expect(source).toContain('t("run.summary.restoreApprovalRetired")');
@@ -102,7 +111,7 @@ describe("RunView", () => {
   test("timeout recovery uses the exact Apply Run -> Plan Run relation", () => {
     const recovery = readFileSync(resolve(import.meta.dir, "../../../../../dashboard/src/lib/apply-run-recovery.ts"), "utf8");
     const controller = readFileSync(resolve(import.meta.dir, "../../../../../dashboard/src/views/runs/run-apply-recovery.ts"), "utf8");
-    expect(source).toContain("createRunApplyRecovery(ownsApply)");
+    expect(decisionActionsSource).toContain("createRunApplyRecovery(deps.ownsApply)");
     expect(controller).toContain("recoverApplyRun(attempt.plan,");
     expect(recovery).toContain("listPlanApplyRuns(plan,");
     expect(recovery).toContain("current?.id === candidate.id && matchesReviewedApplyRun(plan, current)");
@@ -133,7 +142,7 @@ describe("RunView", () => {
     expect(source).not.toContain("useSearchParams");
     // Confirmation is a local review step over structured Run facts. There is
     // no server-error prose fallback and no retired confirmDestructive field.
-    expect(source).toContain("confirmedReview !== true");
+    expect(decisionActionsSource).toContain("confirmedReview !== true");
     expect(source).not.toContain("isDestructiveConfirmationRequired");
     expect(source).not.toContain("confirmDestructive");
   });
@@ -161,9 +170,9 @@ describe("RunView", () => {
   test("try again re-plans through the shared retry selector", () => {
     // Behavior lives in lib/run-retry.ts (tests/dashboard/src/views/runs/
     // run-retry_test.ts); the run page and the app page both call it.
-    expect(source).toContain('import("./run-retry-actions.ts")');
+    expect(decisionActionsSource).toContain('import("./run-retry-actions.ts")');
     expect(retryActionsSource).toContain("defaultRetryPlanApi(revisionRetryAttempts, rollbackAttemptKeys,");
-    expect(source).toContain("rollbackAttemptKeys.clear();");
+    expect(decisionActionsSource).toContain("rollbackAttemptKeys.clear();");
     expect(retryActionsSource).toContain("retryPlanForRun(currentRun, capsule, retryApi, isCurrent)");
     expect(retryActionsSource).toContain("const capsule = await getCapsule(instId, { isCurrent });");
   });
@@ -205,8 +214,9 @@ describe("RunView", () => {
     );
   });
 
-  test("terminal applies clear the install-config list cache with the rest", () => {
-    expect(source).toContain("clearInstallConfigListCache(workspaceId)");
+  test("terminal applies clear the install-config list cache synchronously via its reset bridge", () => {
+    expect(source).toContain("clearLoadedInstallConfigListCache(workspaceId)");
+    expect(source).toContain("clearLoadedCapsuleListCache(workspaceId)");
   });
 
   test("cancelling a run requires an explicit named confirmation", () => {
@@ -293,9 +303,10 @@ describe("RunView", () => {
 
     const stopGoBackIndex = source.indexOf('t("run.stopGoBack")');
     expect(stopGoBackIndex).toBeGreaterThan(0);
-    const stopGoBackBlock = source.slice(stopGoBackIndex - 700, stopGoBackIndex);
+    const stopGoBackBlock = source.slice(stopGoBackIndex - 850, stopGoBackIndex);
     expect(stopGoBackBlock).toContain("const groupPath = groupReturnPath();");
     expect(stopGoBackBlock).toContain("if (groupPath) {\n                            navigate(groupPath);");
+    expect(stopGoBackBlock).toContain('navigate("/apps");');
     expect(stopGoBackBlock).toContain("const key = verifiedAppHistoryReturnKey(id);");
     expect(stopGoBackBlock).toContain("appReturnHref(id),");
     expect(stopGoBackBlock).toContain("key ? { state: { takosumiAppHistory: key }, scroll: false } : undefined");
@@ -343,8 +354,10 @@ describe("RunView", () => {
     expect(source).toContain('const PolicyReasonList = lazy(routeModule(() => import("../../components/run/PolicyReasonList.tsx")));');
     expect(source).toContain('const CostSummary = lazy(routeModule(() => import("../../components/run/CostSummary.tsx")));');
     expect(source).toContain('const loadRunExpertDetails = () => import("./RunExpertDetails.tsx");');
-    expect(source).toContain('const loadRunRetryActions = routeModule(() => import("./run-retry-actions.ts"));');
-    expect(source).toContain('const loadInstallConfigList = routeModule(() => import("../../lib/install-config-list.ts"));');
+    expect(source).toContain('const loadRunDecisionActions = routeModule(() => import("./run-decision-actions.ts"));');
+    expect(decisionActionsSource).toContain('const loadRunRetryActions = routeModule(() => import("./run-retry-actions.ts"));');
+    expect(source).toContain('import { clearLoadedInstallConfigListCache } from "../../lib/install-config-list-reset.ts";');
+    expect(source).not.toContain("loadInstallConfigList");
     expect(completedLaunchSource).toContain('const loadUiSurfaceInterfaces = routeModule(() => import("../../lib/ui-surface-interfaces.ts"));');
     expect(source).toContain('const RunDiagnosticsSection = lazy(routeModule(() => import("./RunDiagnosticsSection.tsx")));');
     expect(source).toContain('const RunExpertDetails = lazy(routeModule(loadRunExpertDetails));');
@@ -362,11 +375,11 @@ describe("RunView", () => {
   });
 
   test("PlanResourceList suppresses its top divider when mounted as the first child of a Card", () => {
-    const waveACss = readFileSync(
-      resolve(import.meta.dir, "../../../../../dashboard/src/styles/wave-a.css"),
+    const planResourceListCss = readFileSync(
+      resolve(import.meta.dir, "../../../../../dashboard/src/components/run/PlanResourceList.css"),
       "utf8",
     );
-    const firstChildRule = waveACss.match(
+    const firstChildRule = planResourceListCss.match(
       /\.wa-plan-resources:first-child\s*\{[^}]*\}/u,
     )?.[0];
     expect(firstChildRule).toBeDefined();

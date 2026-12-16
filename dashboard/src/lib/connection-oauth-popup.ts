@@ -102,6 +102,42 @@ export function isTransientPollError(error: unknown, signal: AbortSignal): boole
   return false;
 }
 
+export const MAX_TRANSIENT_OAUTH_POLL_FAILURES = 5;
+const BASE_OAUTH_POLL_INTERVAL_MS = 1_500;
+const MAX_OAUTH_POLL_BACKOFF_MS = 12_000;
+
+async function waitUntilOnline(deadline: number, signal: AbortSignal): Promise<void> {
+  if (typeof navigator === "undefined" || navigator.onLine !== false) return;
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+    throw new ControlReadTransportError("Network is offline.");
+  }
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) return;
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", onOnline);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const onOnline = () => {
+      cleanup();
+      resolve();
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, remainingMs);
+    window.addEventListener("online", onOnline, { once: true });
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    else if (navigator.onLine !== false) onOnline();
+  });
+}
+
 /** The install form stays mounted; credentials and draft values never enter storage. */
 export async function connectProviderWithPopup(input: {
   readonly helper: ConnectionOAuthSetup;
@@ -210,7 +246,13 @@ export async function connectProviderWithPopup(input: {
     );
     let popupObservedOpenOnProvider = false;
     let popupClosedGraceUsed = false;
+    let consecutivePollFailures = 0;
     while (Date.now() < deadline) {
+      const pollDelayMs = Math.min(
+        MAX_OAUTH_POLL_BACKOFF_MS,
+        BASE_OAUTH_POLL_INTERVAL_MS * 2 ** consecutivePollFailures,
+      );
+      const remainingMs = Math.max(0, deadline - Date.now());
       await new Promise<void>((resolve, reject) => {
         const abort = () => {
           clearTimeout(timer);
@@ -219,12 +261,20 @@ export async function connectProviderWithPopup(input: {
         const timer = setTimeout(() => {
           input.signal.removeEventListener("abort", abort);
           resolve();
-        }, 1500);
+        }, Math.min(pollDelayMs, remainingMs));
         input.signal.addEventListener("abort", abort, { once: true });
         if (input.signal.aborted) abort();
       });
       input.signal.throwIfAborted();
+      if (Date.now() >= deadline) break;
       if (failed) throw new ProviderOAuthPopupError("failed");
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        await waitUntilOnline(deadline, input.signal);
+        input.signal.throwIfAborted();
+        if (Date.now() >= deadline) break;
+        if (failed) throw new ProviderOAuthPopupError("failed");
+        if (navigator.onLine === false) continue;
+      }
       const popupClosed = Boolean(input.popup && input.popup.closed);
       if (!popupWatchDetached && input.popup && !popupClosed) {
         try {
@@ -261,8 +311,14 @@ export async function connectProviderWithPopup(input: {
               isReconnect ? input.workspaceId : undefined,
               { signal: input.signal },
             );
+        consecutivePollFailures = 0;
       } catch (error) {
-        if (isTransientPollError(error, input.signal)) {
+        if (
+          isTransientPollError(error, input.signal) &&
+          consecutivePollFailures + 1 < MAX_TRANSIENT_OAUTH_POLL_FAILURES &&
+          Date.now() < deadline
+        ) {
+          consecutivePollFailures += 1;
           continue;
         }
         throw error;
@@ -465,6 +521,14 @@ export async function completeDirectLoginReconnect(input: {
     if (input.signal.aborted || !input.isCurrent()) return false;
     if (Date.now() >= deadline) {
       throw new DirectLoginReconnectError("expired");
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      await waitUntilOnline(deadline, input.signal);
+      if (input.signal.aborted || !input.isCurrent()) return false;
+      if (Date.now() >= deadline) {
+        throw new DirectLoginReconnectError("expired");
+      }
+      if (navigator.onLine === false) continue;
     }
     let polled: TakoformV1DirectLoginPollResponse;
     try {

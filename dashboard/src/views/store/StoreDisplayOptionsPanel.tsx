@@ -1,6 +1,7 @@
-import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
 import type { TcsLocale, TcsServerStatus } from "../../lib/tcs-aggregate.ts";
 import type { TcsSort } from "../../lib/tcs-client.ts";
+import { isImeComposing } from "../../lib/ime.ts";
 import { addTcsServer, removeTcsServer } from "../../lib/tcs-servers.ts";
 import "./StoreDisplayOptionsPanel.css";
 
@@ -14,8 +15,10 @@ const STR = {
   defaultStore: { ja: "既定のストア", en: "Default store" },
   servers: { ja: "ストア取得元", en: "Store sources" },
   reachable: { ja: "接続済み", en: "Connected" },
+  checking: { ja: "確認中…", en: "Checking…" },
   unreachable: { ja: "接続不可", en: "Unreachable" },
   remove: { ja: "削除", en: "Remove" },
+  removeAria: { ja: "{store} を削除", en: "Remove {store}" },
   serverPlaceholder: {
     ja: "https://store.example.com",
     en: "https://store.example.com",
@@ -51,6 +54,8 @@ export default function StoreDisplayOptionsPanel(
   const [serverError, setServerError] = createSignal(false);
   // Associates the invalid-server alert text with the URL input for AT.
   const serverErrorId = createUniqueId();
+  const [storeSelectEl, setStoreSelectEl] = createSignal<HTMLSelectElement | undefined>(undefined);
+  const [sortSelectEl, setSortSelectEl] = createSignal<HTMLSelectElement | undefined>(undefined);
   let serversListRef: HTMLUListElement | undefined;
   let serverInputRef: HTMLInputElement | undefined;
   let focusFrame = 0;
@@ -72,6 +77,26 @@ export default function StoreDisplayOptionsPanel(
     },
   );
 
+  // Keep native `<select>` DOM values synchronized whenever options or controlled
+  // props update (Solid evaluates `value` before `<For>` mounts `<option>` nodes).
+  createEffect(() => {
+    const el = storeSelectEl();
+    const current = props.activeStore;
+    const bases = serverBases();
+    if (!el) return;
+    const next = current && bases.includes(current) ? current : "";
+    if (el.value !== next) {
+      el.value = next;
+    }
+  });
+  createEffect(() => {
+    const el = sortSelectEl();
+    const current = props.sort;
+    if (el && el.value !== current) {
+      el.value = current;
+    }
+  });
+
   onCleanup(() => {
     if (focusFrame) cancelAnimationFrame(focusFrame);
   });
@@ -84,8 +109,9 @@ export default function StoreDisplayOptionsPanel(
       props.onServersChanged();
     } else {
       // Rejected input previously did nothing at all (type="url" misses
-      // e.g. ftp://) — say why the server was not added.
+      // e.g. ftp://): say why the server was not added and return focus.
       setServerError(true);
+      serverInputRef?.focus();
     }
   };
 
@@ -129,6 +155,7 @@ export default function StoreDisplayOptionsPanel(
           <label class="tcs-select-label">
             <span>{s("sortLabel", props.locale)}</span>
             <select
+              ref={setSortSelectEl}
               name="storeSort"
               class="tcs-sort"
               value={props.sort}
@@ -144,6 +171,7 @@ export default function StoreDisplayOptionsPanel(
           <label class="tcs-select-label">
             <span>{s("storeFilter", props.locale)}</span>
             <select
+              ref={setStoreSelectEl}
               name="storeSource"
               class="tcs-sort"
               value={props.activeStore}
@@ -178,18 +206,25 @@ export default function StoreDisplayOptionsPanel(
                     <li>
                       <span
                         class="tcs-dot"
-                        classList={{ ok: st().ok, bad: !st().ok }}
+                        classList={{
+                          ok: st().ok && !st().pending,
+                          bad: !st().ok && !st().pending,
+                        }}
+                        style={st().pending ? { background: "var(--c-muted)" } : undefined}
                         aria-hidden="true"
                       />
                       {/* The green dot is color-only; mirror the ok state as
-                          text (the bad state already shows "unreachable"). */}
-                      <Show when={st().ok}>
+                          text (the pending/bad states already render visible labels). */}
+                      <Show when={st().ok && !st().pending}>
                         <span class="sr-only">{s("reachable", props.locale)}</span>
                       </Show>
                       <span class="tcs-mono">
                         {st().isDefault ? s("defaultStore", props.locale) : base}
                       </span>
-                      <Show when={!st().ok}>
+                      <Show when={st().pending}>
+                        <span class="tcs-muted">{s("checking", props.locale)}</span>
+                      </Show>
+                      <Show when={!st().ok && !st().pending}>
                         <span class="tcs-muted">{s("unreachable", props.locale)}</span>
                       </Show>
                       <Show when={!st().isDefault}>
@@ -197,6 +232,7 @@ export default function StoreDisplayOptionsPanel(
                           type="button"
                           class="tcs-btn tcs-sm"
                           data-remove-store={base}
+                          aria-label={s("removeAria", props.locale).replace("{store}", base)}
                           onClick={(e) => onRemoveServer(base, e.currentTarget)}
                         >
                           {s("remove", props.locale)}
@@ -208,7 +244,14 @@ export default function StoreDisplayOptionsPanel(
               )}
             </For>
           </ul>
-          <form class="tcs-add" onSubmit={onAddServer}>
+          <form
+            class="tcs-add"
+            noValidate
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && isImeComposing(e)) e.preventDefault();
+            }}
+            onSubmit={onAddServer}
+          >
             <input
               ref={serverInputRef}
               name="storeServerUrl"

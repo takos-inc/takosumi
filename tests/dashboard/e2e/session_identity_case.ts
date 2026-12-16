@@ -539,9 +539,12 @@ export function registerSessionIdentityCases(mode: DashboardE2EMode) {
         await expect(identity).not.toContainText("Not set");
         await expect(navigation.getByRole("link")).toHaveCount(3);
         await page.getByRole("combobox", { name: "Appearance" }).selectOption("light");
-        await identity.getByRole("button", { name: "Retry" }).click();
+        const retry = identity.getByRole("button", { name: "Retry" });
+        await retry.click();
         await expect(identity.getByRole("status")).toHaveText("Loading…");
-        await expect(identity.getByRole("button")).toHaveCount(0);
+        await expect(retry).toBeFocused();
+        await expect(retry).toBeDisabled();
+        await expect(retry).toHaveAttribute("aria-busy", "true");
         await expect(navigation).toBeVisible();
         await expect(identity).not.toContainText("Not set");
       } finally {

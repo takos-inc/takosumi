@@ -95,11 +95,14 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
     }
 
     const tabSrc = read("views/workspace/tabs/ConnectionsTab.tsx");
+    const rowDetailsSrc = read("views/workspace/connections/ConnectionRowDetails.tsx");
+    const rowActionsSrc = read("views/workspace/connections/connection-row-actions.ts");
     const popupSrc = read("lib/connection-oauth-popup.ts");
     // Validates verificationUrl BEFORE popup.location.replace and uses validated URL on fallback button.
     expect(popupSrc).toContain("const safeVerificationUrl = parseHttpsVerificationUrl(started.verificationUrl);");
     expect(popupSrc).toContain("popup.location.replace(safeVerificationUrl);");
-    expect(tabSrc).toContain("href={pending().verificationUrl}");
+    expect(rowDetailsSrc).toContain("href={pending().verificationUrl}");
+    expect(rowDetailsSrc).not.toContain("href={pending().started.verificationUrl}");
     expect(tabSrc).not.toContain("href={pending().started.verificationUrl}");
     // Polling timeout fails closed instead of falling through to the green success toast.
     expect(popupSrc).toContain("let approved = false;");
@@ -143,11 +146,13 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
   });
 
   test("the account menu reads live attention count without adding a bell to the steady shell", () => {
-    const src = read("views/account/components/auth/UserMenu.tsx");
-    expect(src).toContain("liveAttentionBadgeCount");
+    const triggerSrc = read("views/account/components/auth/UserMenu.tsx");
+    const popoverSrc = read("views/account/components/auth/UserMenuPopover.tsx");
+    expect(triggerSrc).toContain('import("./UserMenuPopover.tsx")');
+    expect(popoverSrc).toContain("liveAttentionBadgeCount");
     const topBar = read("views/account/components/shell/TopBar.tsx");
     expect(topBar).not.toContain('href="/notifications"');
-    expect(src).toContain('href="/notifications"');
+    expect(popoverSrc).toContain('href="/notifications"');
   });
 
   test("InstallExecution and RunView show healthy reassurance for failed review runs on running apps", () => {

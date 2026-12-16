@@ -156,14 +156,18 @@ describe("Wave 12A.2: AppManageWorkspace dismissPlan guards, reviewDrift isCurre
 describe("Wave 12A.3: AppUninstallFlow polling guards, manualRetrying, and explicit transition retry", () => {
   const flow = read("views/app/AppUninstallFlow.tsx");
 
-  test("guards 3s fallback polling on 401/403/404 and document.hidden and adds visibilitychange recheck", () => {
+  test("guards 3s fallback polling on 401/403/404, offline, backoff, and document.hidden and adds visibilitychange + online recheck", () => {
     const pollSlice = between(flow, "    const timer = globalThis.setInterval(", "\n  const retryRead =");
-    expect(pollSlice).toContain("!isRunReadUnavailable(run.error)");
-    expect(pollSlice).toContain('(typeof document === "undefined" || !document.hidden)');
+    expect(pollSlice).toContain("isRunReadUnavailable(run.error)");
+    expect(pollSlice).toContain('(typeof document !== "undefined" && document.hidden)');
+    expect(pollSlice).toContain('(typeof navigator !== "undefined" && navigator.onLine === false)');
+    expect(pollSlice).toContain("consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES");
     expect(pollSlice).toContain("needsRunStream(latest)");
     expect(pollSlice).toContain('document.addEventListener("visibilitychange", onVisibility)');
     expect(pollSlice).toContain('document.removeEventListener("visibilitychange", onVisibility)');
-    expect(pollSlice).toContain("returned &&\n        ownsRead(readScope()) &&\n        !run.loading &&\n        !isRunReadUnavailable(run.error) &&\n        needsRunStream(runLatest())");
+    expect(pollSlice).toContain('window.addEventListener("online", onOnline)');
+    expect(pollSlice).toContain('window.removeEventListener("online", onOnline)');
+    expect(pollSlice).toContain("(approvalUnconfirmed() || needsRunStream(runLatest()))");
   });
 
   test("wires manualRetrying busy state on initial read failure and explicit Retry on definite approve/apply errors only", () => {

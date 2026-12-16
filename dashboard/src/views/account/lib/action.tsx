@@ -27,18 +27,23 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
-import { friendlyError } from "../../../lib/error-copy.ts";
+import { friendlyError as coreFriendlyError } from "../../../lib/error-copy-core.ts";
 import { t } from "../../../i18n/index.ts";
 
 /**
  * Extract a SAFE, localized user-facing message from a thrown value.
  *
- * Routes through {@link friendlyError} so raw HTTP/server internals (a bare
+ * Routes through {@link coreFriendlyError} so raw HTTP/server internals (a bare
  * `500 Internal Server Error` status line, opaque server sentences) never reach
  * the account screens; genuine user-facing messages pass through unchanged.
  */
 export function errorMessage(e: unknown): string {
-  return friendlyError(e, t).message;
+  return coreFriendlyError(e, t).message;
+}
+
+export interface ActionOptions {
+  /** Override error mapper (e.g. full `error-copy.ts` for quota/run/control-plane mutations). */
+  readonly friendlyError?: typeof coreFriendlyError;
 }
 
 export interface Action<Args extends unknown[], Result> {
@@ -68,7 +73,9 @@ export interface Action<Args extends unknown[], Result> {
 
 export function createAction<Args extends unknown[], Result>(
   fn: (...args: Args) => Promise<Result>,
+  options?: ActionOptions,
 ): Action<Args, Result> {
+  const formatError = options?.friendlyError ?? coreFriendlyError;
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [errorDetail, setErrorDetail] = createSignal<string | null>(null);
@@ -101,7 +108,7 @@ export function createAction<Args extends unknown[], Result>(
       return r;
     } catch (e) {
       if (token !== activeToken) return undefined;
-      const friendly = friendlyError(e, t);
+      const friendly = formatError(e, t);
       setError(friendly.message);
       setErrorDetail(friendly.detail ?? null);
       return undefined;

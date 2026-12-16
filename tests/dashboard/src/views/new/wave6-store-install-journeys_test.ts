@@ -156,8 +156,8 @@ if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
         installAttemptRunner.indexOf('data-testid="install-complete"'),
         installAttemptRunner.indexOf("function AttemptProblem("),
       );
-      expect(completeBlock).toContain('<span class="iv-complete-reading" role="status">');
-      expect(completeBlock).toContain("<Spinner size={18} decorative />");
+      expect(completeBlock).toContain('<span class="iv-complete-reading">');
+      expect(completeBlock).toContain("<Spinner size={18} />");
       expect(completeBlock).toContain('<span class="iv-complete-reading-text">');
       expect(completeBlock).toContain('t("installStore.progress.finalizingHuman")');
       expect(completeBlock).toContain(
@@ -166,9 +166,10 @@ if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
     });
 
     test("E#8 & F#5: preserves cross-locale listing fallback and vertical separation on .iv-app-summary", () => {
+      const pendingStoreApp = readSource("views/new/PendingStoreApp.tsx");
       expect(appInstallPage).toContain("const localizedListingText =");
-      expect(installView).toContain("props.listing.name.en?.trim() ||");
-      expect(installView).toContain("props.listing.name.ja?.trim() ||");
+      expect(pendingStoreApp).toContain("props.listing.name.en?.trim() ||");
+      expect(pendingStoreApp).toContain("props.listing.name.ja?.trim() ||");
       expect(installViewCss).toContain("margin: var(--tg-s-5) 0;");
     });
   });

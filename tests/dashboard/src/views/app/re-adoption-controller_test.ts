@@ -235,22 +235,34 @@ async function reactiveControllers(
   )) as unknown as SolidModule;
   let dispose!: () => void;
   let changedCount = 0;
+  let reviewError: string | undefined;
   const harness = solid.createRoot((cleanup) => {
     dispose = cleanup;
     const [capsuleId, setCapsuleId] = solid.createSignal("capsule_a");
     const [revisionPlanId, setRevisionPlanId] = solid.createSignal("revision_failed");
     const [principalId, setPrincipalId] = solid.createSignal<string | undefined>("person_a");
     const [busy, setBusy] = solid.createSignal(false);
+    let reviewEpoch = 0;
     const formProps = {
       get capsuleId() { return capsuleId(); },
       get revisionPlanId() { return revisionPlanId(); },
       get principalId() { return principalId(); },
       get busy() { return busy(); },
-      onReview: async (create: () => Promise<string>) => {
+      onReview: async (create: (isCurrent: () => boolean) => Promise<string>) => {
+        const epoch = ++reviewEpoch;
+        const forCapsule = capsuleId();
+        const forRevision = revisionPlanId();
+        const forPrincipal = principalId();
+        const isCurrent = () =>
+          reviewEpoch === epoch &&
+          capsuleId() === forCapsule &&
+          revisionPlanId() === forRevision &&
+          principalId() === forPrincipal;
+        reviewError = undefined;
         try {
-          await create();
-        } catch {
-          // Caller records review error independently; form tracks its own state.
+          await create(isCurrent);
+        } catch (cause) {
+          if (isCurrent()) reviewError = cause instanceof Error ? cause.message : "fixture error";
         }
       },
       onChanged() { changedCount += 1; },
@@ -270,7 +282,7 @@ async function reactiveControllers(
       overrides.createSubmission ?? createReAdoptionPlanSubmission,
       ControlApiError, reAdoptionRevisionFromError,
     );
-    return { controller, setCapsuleId, setRevisionPlanId, setPrincipalId, setBusy, changedCount: () => changedCount };
+    return { controller, setCapsuleId, setRevisionPlanId, setPrincipalId, setBusy, changedCount: () => changedCount, reviewError: () => reviewError };
   });
   return { ...harness, dispose };
 }
@@ -475,7 +487,8 @@ test("scope round-trip A -> B -> A fences in-flight submit rejections and resolu
     expect(freshLockedOperation).toBeDefined();
     expect(state.controller.canReplace()).toBe(false);
     expect(state.controller.canRead()).toBe(false);
-    expect(state.controller.error()).toBe("fresh uncertain failure");
+    expect(state.controller.error()).toBeUndefined();
+    expect(state.reviewError()).toBe("fresh uncertain failure");
     expect(state.controller.completedPlanId()).toBeUndefined();
     expect(state.changedCount()).toBe(0);
 
@@ -484,7 +497,8 @@ test("scope round-trip A -> B -> A fences in-flight submit rejections and resolu
     expect(state.controller.operation()).toBe(freshLockedOperation);
     expect(state.controller.canReplace()).toBe(false);
     expect(state.controller.canRead()).toBe(false);
-    expect(state.controller.error()).toBe("fresh uncertain failure");
+    expect(state.controller.error()).toBeUndefined();
+    expect(state.reviewError()).toBe("fresh uncertain failure");
     expect(state.controller.completedPlanId()).toBeUndefined();
     expect(state.changedCount()).toBe(0);
 

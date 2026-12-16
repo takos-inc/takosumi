@@ -594,6 +594,12 @@ export default function InstallExecution(props: Props) {
   const [error, setError] = createSignal<string | null>(null);
   const [hasSeenApplyState, setHasSeenApply] = createSignal(Boolean(props.backgroundApplyId));
   const hasSeenApply = () => hasSeenApplyState() || Boolean(props.backgroundApplyId);
+  const [loadingRetryPlan, setLoadingRetryPlan] = createSignal(false);
+  createEffect(() => {
+    if (loadingRetryPlan() && (runLatest() !== undefined || run.error !== undefined)) {
+      setLoadingRetryPlan(false);
+    }
+  });
   createEffect(on(() => run.error, (error) => {
     if (!isRunReadUnavailable(error)) return;
     // Also retire callbacks for the old evidence and any unsubmitted consent.
@@ -715,6 +721,14 @@ export default function InstallExecution(props: Props) {
       ? JSON.stringify([props.capsuleId, latest.id])
       : null;
   };
+  const [retryingReadiness, setRetryingReadiness] = createSignal<
+    | {
+        readonly key: string;
+        readonly kind: "paused" | "read-failed";
+        readonly failure?: ReturnType<typeof friendlyError>;
+      }
+    | undefined
+  >();
   let activeReadinessController: AbortController | undefined;
   const [readiness, { refetch: refetchReadiness }] = createResource(
     readinessKey,
@@ -739,6 +753,10 @@ export default function InstallExecution(props: Props) {
             key, defaultReadinessReaders, { signal }, stateVersionId,
             latest?.workspaceId, latest?.environment,
           );
+          if (signal.aborted) throwReadAbort(signal);
+          if (activeReadinessController === controller) {
+            setRetryingReadiness(undefined);
+          }
           if (state === "ready" || state === "activation_failed") {
             return { kind: "state", value: state };
           }
@@ -801,14 +819,6 @@ export default function InstallExecution(props: Props) {
       : undefined;
   });
   const readinessPaused = () => !readiness.loading && readiness.latest?.kind === "paused";
-  const [retryingReadiness, setRetryingReadiness] = createSignal<
-    | {
-        readonly key: string;
-        readonly kind: "paused" | "read-failed";
-        readonly failure?: ReturnType<typeof friendlyError>;
-      }
-    | undefined
-  >();
   createEffect(() => {
     if (!readiness.loading) setRetryingReadiness(undefined);
   });
@@ -920,6 +930,7 @@ export default function InstallExecution(props: Props) {
     resetPollBackoff();
     batch(() => {
       setHasSeenApply(true);
+      setLoadingRetryPlan(false);
       setLogsOpen(false);
       setManualRetrying(false);
       mutate(undefined);
@@ -1030,6 +1041,7 @@ export default function InstallExecution(props: Props) {
     recoveryController?.abort();
     approvalConfirmation?.abort();
     batch(() => {
+      setLoadingRetryPlan(false);
       setRecoverableApply(undefined);
       setCheckingApply(false);
       setApplying(false);
@@ -1065,6 +1077,7 @@ export default function InstallExecution(props: Props) {
       manualRetryToken += 1;
       resetPollBackoff();
       batch(() => {
+        setLoadingRetryPlan(true);
         setLogsOpen(false);
         setManualRetrying(false);
         setConfirmed(false);
@@ -1454,9 +1467,9 @@ export default function InstallExecution(props: Props) {
             }
           >
             <InstallProgressCard
-              stage={hasSeenApply() || props.initialRunId ? "installing" : "preparing"}
-              accepted={hasSeenApply() || !!props.initialRunId}
-              statusText={t(hasSeenApply() || props.initialRunId
+              stage={!loadingRetryPlan() && (hasSeenApply() || props.initialRunId) ? "installing" : "preparing"}
+              accepted={!loadingRetryPlan() && (hasSeenApply() || !!props.initialRunId)}
+              statusText={t(!loadingRetryPlan() && (hasSeenApply() || props.initialRunId)
                 ? "installStore.progress.installingHuman" : "installStore.progress.preparingHuman")}
               testId="install-plan-loading"
             />

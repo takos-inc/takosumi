@@ -24,15 +24,22 @@ export {
 export { safeInstalledAppIcon } from "./safe-app-icon.ts";
 
 export {
-  getCapsule,
   getCapsuleApp,
+  type CapsuleAppReadOptions,
+} from "./control-api-app-view.ts";
+
+export {
+  listInstalledApps,
+  type InstalledAppsResult,
+} from "./control-api-installed-apps.ts";
+
+export {
+  getCapsule,
   getCapsuleConfigurationContext,
   getStateVersion,
   listCapsuleActivity,
-  listInstalledApps,
   listStateVersions,
   retryTransientControlRead,
-  type CapsuleAppReadOptions,
 } from "./control-api-apps-read.ts";
 
 export {

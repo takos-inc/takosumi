@@ -83,7 +83,14 @@ describe("page errors stay inside the page", () => {
     expect(rootBoundary).toContain('t(offline() ? "common.startupOffline" : "errorBoundary.body")');
     expect(rootBoundary).toContain('t("errorBoundary.tryAgain")');
     expect(rootBoundary).toContain("props.reset()");
-    expect(rootBoundary).toContain("disabled={offline() || checkingDashboardAsset(props.err)}");
+    expect(rootBoundary).toContain("disabled={offline()}");
+    expect(rootBoundary).toContain(
+      'aria-disabled={offline() || checkingDashboardAsset(props.err) ? "true" : undefined}',
+    );
+    expect(rootBoundary).toContain(
+      'aria-busy={checkingDashboardAsset(props.err) ? "true" : undefined}',
+    );
+    expect(rootBoundary).toContain("if (!offline() && !checkingDashboardAsset(props.err))");
   });
 
   test("DeferredSettings resets its error fallback when reopened across open cycles", async () => {

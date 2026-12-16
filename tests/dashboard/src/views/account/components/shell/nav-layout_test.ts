@@ -25,6 +25,12 @@ const sidebarSource = read("views/account/components/shell/Sidebar.tsx");
 const mobileTabsSource = read("views/account/components/shell/MobileTabs.tsx");
 const topBarSource = read("views/account/components/shell/TopBar.tsx");
 const userMenuSource = read("views/account/components/auth/UserMenu.tsx");
+const userMenuPopoverSource = read(
+  "views/account/components/auth/UserMenuPopover.tsx",
+);
+const userMenuPopoverCssSource = read(
+  "views/account/components/auth/UserMenuPopover.css",
+);
 const runtimeCapabilitiesSource = read("lib/runtime-capabilities.ts");
 const indexSource = read("index.tsx");
 const shellCssSource = read("styles/shell.css");
@@ -195,9 +201,10 @@ describe("dashboard shell navigation layout", () => {
     expect(topBarSource).toContain("<UserMenu />");
     expect(topBarSource).toContain("WorkspaceSwitcher");
     expect(userMenuSource).toContain('t("shell.menu")');
-    expect(userMenuSource).toContain('href="/notifications"');
+    expect(userMenuSource).toContain('import("./UserMenuPopover.tsx")');
+    expect(userMenuPopoverSource).toContain('href="/notifications"');
     expect(userMenuSource).not.toContain("topbar-avatar");
-    expect(shellCssSource).toContain("overflow-y: auto");
+    expect(userMenuPopoverCssSource).toContain("overflow-y: auto");
     const switcher = read("views/account/components/shell/WorkspaceSwitcher.tsx");
     expect(switcher).toContain("!await appOwnershipAvailable(undefined, { probeOnly: !browsesApps })");
     expect(switcher).toContain("legacy() === true");
@@ -206,32 +213,33 @@ describe("dashboard shell navigation layout", () => {
   });
 
   test("the menu matches the nav: notifications, account, docs, display, sign-out last", () => {
-    expect(userMenuSource).toContain('href="/account"');
-    expect(userMenuSource).not.toContain('href="/runs"');
-    expect(userMenuSource).not.toContain('href="/settings');
-    expect(userMenuSource).not.toContain('href="/connections"');
-    expect(userMenuSource).not.toContain('href="/advanced');
+    expect(userMenuPopoverSource).toContain('href="/account"');
+    expect(userMenuPopoverSource).not.toContain('href="/runs"');
+    expect(userMenuPopoverSource).not.toContain('href="/settings');
+    expect(userMenuPopoverSource).not.toContain('href="/connections"');
+    expect(userMenuPopoverSource).not.toContain('href="/advanced');
     expect(userMenuSource).toContain("aria-controls={open() ? menuId : undefined}");
     expect(userMenuSource).toContain("onFocusOut={");
     // Sign-out is the last, plain item.
-    expect(userMenuSource).not.toContain("user-menu-danger");
-    expect(userMenuSource.lastIndexOf("onClick={signOut}")).toBeGreaterThan(
-      userMenuSource.lastIndexOf('t("shell.theme")'),
+    expect(userMenuPopoverSource).not.toContain("user-menu-danger");
+    expect(userMenuPopoverSource.lastIndexOf("onClick={signOut}")).toBeGreaterThan(
+      userMenuPopoverSource.lastIndexOf('t("shell.theme")'),
     );
     // Docs stay host-relative on the standalone dashboard.
-    expect(userMenuSource).toContain("dashboardDocsHref");
+    expect(userMenuPopoverSource).toContain("dashboardDocsHref");
     expect(runtimeCapabilitiesSource).toContain(
       'isTakosEmbeddedRuntime() ? "https://docs.takos.jp" : "/docs/"',
     );
-    expect(userMenuSource).not.toContain("app.takosumi.com");
-    expect(userMenuSource).not.toContain("WorkspaceSwitcher");
+    expect(userMenuPopoverSource).not.toContain("app.takosumi.com");
+    expect(userMenuPopoverSource).not.toContain("WorkspaceSwitcher");
     expect(userMenuSource).not.toContain("aria-haspopup");
-    expect(userMenuSource).toContain("onSessionChange");
-    expect(userMenuSource).not.toMatch(
+    expect(userMenuPopoverSource).toContain("onSessionChange");
+    expect(userMenuSource).not.toContain("notifications.ts");
+    expect(userMenuPopoverSource).not.toMatch(
       /^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/\.\.\/lib\/notifications\.ts"/mu,
     );
-    expect(userMenuSource).toContain('import("../../../../lib/notifications.ts")');
-    expect(userMenuSource).toContain('from "../../../../lib/live-attention.ts"');
+    expect(userMenuPopoverSource).toContain('import("../../../../lib/notifications.ts")');
+    expect(userMenuPopoverSource).toContain('from "../../../../lib/live-attention.ts"');
   });
 
   test("operator extension pages are listed on アカウント without Cloud code in OSS", () => {

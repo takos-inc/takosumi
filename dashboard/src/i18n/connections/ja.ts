@@ -19,7 +19,7 @@ export const jaConnections = {
   "conn.byok.usePreset": "一覧から選ぶ",
   "conn.catalog.error": "接続できるクラウドを読み込めませんでした。もう一度お試しください。",
   "conn.directLogin.connectPreset": "{label} に接続",
-  "conn.directLogin.customEndpointLabel": "カスタム Host URL",
+  "conn.directLogin.customEndpointLabel": "Host URL",
   "conn.directLogin.customEndpointPlaceholder": "https://api.example.com",
   "conn.directLogin.denied": "接続が拒否されました。もう一度お試しください。",
   "conn.directLogin.endpointRequired": "https:// で始まる Host URL を入力してください。",

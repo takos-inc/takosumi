@@ -72,6 +72,54 @@ export default function AppLinkedSection(props: {
       }
     });
   };
+  const restoreLinkFocus = (options?: {
+    readonly rowKey?: string;
+    readonly listSelector?: string;
+    readonly rowIndex?: number;
+  }) => {
+    if (typeof document === "undefined") return;
+    queueMicrotask(() => {
+      if (owner.signal.aborted || !props.active) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const section = document.getElementById("links");
+      if (options?.rowKey && section) {
+        const sameRow = Array.from(
+          section.querySelectorAll<HTMLElement>("li[data-link-key]"),
+        ).find((el) => el.dataset.linkKey === options.rowKey);
+        const rowAction = sameRow?.querySelector<HTMLElement>(
+          ".ap-row-actions button:not([disabled]), a[href]",
+        );
+        if (rowAction?.isConnected) {
+          rowAction.focus({ preventScroll: true });
+          return;
+        }
+      }
+      if (options?.listSelector && options.rowIndex !== undefined && section) {
+        const rows = Array.from(
+          section.querySelectorAll<HTMLElement>(options.listSelector),
+        );
+        const neighbor =
+          rows[Math.min(Math.max(options.rowIndex, 0), Math.max(rows.length - 1, 0))];
+        const neighborAction = neighbor?.querySelector<HTMLElement>(
+          ".ap-row-actions button:not([disabled]), a[href]",
+        );
+        if (neighborAction?.isConnected) {
+          neighborAction.focus({ preventScroll: true });
+          return;
+        }
+      }
+      const anyAction = section?.querySelector<HTMLElement>(
+        ".ap-row-actions button:not([disabled])",
+      );
+      if (anyAction?.isConnected) {
+        anyAction.focus({ preventScroll: true });
+        return;
+      }
+      (document.getElementById("links-title") ??
+        document.getElementById("ap-app-title"))?.focus({ preventScroll: true });
+    });
+  };
   const cancelChoosing = (options?: { readonly restoreFocus?: boolean }) => {
     const currentKey = editing();
     const shouldRestore =
@@ -151,6 +199,11 @@ export default function AppLinkedSection(props: {
     actionKey: string,
     submit: (scope: LinkWriteScope) => Promise<unknown>,
     confirmation?: ConfirmDialogOptions,
+    focusHint?: {
+      readonly rowKey?: string;
+      readonly listSelector?: string;
+      readonly rowIndex?: number;
+    },
   ) => {
     if (busy() || confirming) return;
     const { app, visible, signal } = requestScopes();
@@ -165,6 +218,13 @@ export default function AppLinkedSection(props: {
       }
       if (!accepted || !visible.isCurrent() || busy()) return;
     }
+    const shouldRestoreFocus =
+      typeof document !== "undefined" &&
+      Boolean(
+        document.activeElement === null ||
+          document.activeElement === document.body ||
+          document.getElementById("links")?.contains(document.activeElement),
+      );
     setBusyActionKey(actionKey);
     let succeeded = false;
     try {
@@ -187,40 +247,66 @@ export default function AppLinkedSection(props: {
     } finally {
       if (!owner.signal.aborted) setBusyActionKey(undefined);
       if (succeeded && visible.isCurrent()) cancelChoosing();
+      if (succeeded && visible.isCurrent() && shouldRestoreFocus) {
+        restoreLinkFocus(focusHint);
+      }
     }
   };
-  const save = (row: CapsuleAppLink) => {
+  const save = (row: CapsuleAppLink, rowIndex?: number) => {
     const interfaceId = choice();
     if (loading() || !interfaceId) return;
     const input = { interfaceId, expectedGeneration: generation() };
-    return changeLink(`save:${rowKey(row)}`, (scope) => setInterfaceLink(row.consumerCapsuleId, row.requirementKey, input, scope));
+    return changeLink(
+      `save:${rowKey(row)}`,
+      (scope) => setInterfaceLink(row.consumerCapsuleId, row.requirementKey, input, scope),
+      undefined,
+      { rowKey: rowKey(row), listSelector: 'li[data-testid="app-link-use"]', rowIndex },
+    );
   };
-  const revoke = (row: CapsuleAppLink) =>
-    changeLink(`revoke:${rowKey(row)}`, (scope) => revokeInterfaceLink(row.consumerCapsuleId, row.requirementKey, row.generation, scope), {
-      title: t("app.links.revokeTitle"),
-      message: props.app.capsuleId === row.consumerCapsuleId
-        ? t("app.links.revokeHint")
-        : t("app.links.revokeProviderHint", { name: name(row) }),
-      confirmText: t("app.links.revoke"), cancelText: t("common.cancel"), danger: true,
-    });
+  const revoke = (row: CapsuleAppLink, incoming?: boolean, rowIndex?: number) =>
+    changeLink(
+      `revoke:${rowKey(row)}`,
+      (scope) => revokeInterfaceLink(row.consumerCapsuleId, row.requirementKey, row.generation, scope),
+      {
+        title: t("app.links.revokeTitle"),
+        message: props.app.capsuleId === row.consumerCapsuleId
+          ? t("app.links.revokeHint")
+          : t("app.links.revokeProviderHint", { name: name(row) }),
+        confirmText: t("app.links.revoke"), cancelText: t("common.cancel"), danger: true,
+      },
+      {
+        rowKey: rowKey(row),
+        listSelector: incoming ? 'li[data-testid="app-link-used-by"]' : 'li[data-testid="app-link-use"]',
+        rowIndex,
+      },
+    );
   // The provider's consent. This page is the provider app: a pending usedBy
   // row is decided here by link id and the generation the page read.
-  const decide = (row: CapsuleAppLink, decision: "approve" | "decline") => {
+  const decide = (row: CapsuleAppLink, decision: "approve" | "decline", rowIndex?: number) => {
     const linkId = row.linkId;
     if (!linkId) return;
     const providerCapsuleId = props.app.capsuleId;
     const permissions = interfacePermissionList(row.permissions);
-    return changeLink(`${decision}:${rowKey(row)}`, (scope) => decideInterfaceLink(providerCapsuleId, linkId, decision, row.generation, scope), decision === "approve"
-      ? {
-          title: t("app.links.approveTitle"),
-          message: t("app.links.approveHint", { name: name(row), permissions }),
-          confirmText: t("app.links.approve"), cancelText: t("common.cancel"),
-        }
-      : {
-          title: t("app.links.declineTitle"),
-          message: t("app.links.declineHint", { name: name(row) }),
-          confirmText: t("app.links.decline"), cancelText: t("common.cancel"), danger: true,
-        });
+    return changeLink(
+      `${decision}:${rowKey(row)}`,
+      (scope) => decideInterfaceLink(providerCapsuleId, linkId, decision, row.generation, scope),
+      decision === "approve"
+        ? {
+            title: t("app.links.approveTitle"),
+            message: t("app.links.approveHint", { name: name(row), permissions }),
+            confirmText: t("app.links.approve"), cancelText: t("common.cancel"),
+          }
+        : {
+            title: t("app.links.declineTitle"),
+            message: t("app.links.declineHint", { name: name(row) }),
+            confirmText: t("app.links.decline"), cancelText: t("common.cancel"), danger: true,
+          },
+      {
+        rowKey: rowKey(row),
+        listSelector: 'li[data-testid="app-link-used-by"]',
+        rowIndex,
+      },
+    );
   };
   const stateText = (row: CapsuleAppLink, incoming: boolean) =>
     !incoming && row.state === "pending_approval" && row.otherApp
@@ -236,6 +322,9 @@ export default function AppLinkedSection(props: {
     if (retryingLinks() || busy()) return;
     const { app, visible } = requestScopes();
     if (!visible.isCurrent()) return;
+    const shouldRestoreFocus =
+      typeof document !== "undefined" &&
+      Boolean(document.getElementById("links")?.contains(document.activeElement));
     setRetryingLinks(true);
     setError(undefined);
     try {
@@ -244,6 +333,9 @@ export default function AppLinkedSection(props: {
       if (visible.isCurrent()) setError(friendlyError(cause, t).message);
     } finally {
       if (!owner.signal.aborted) setRetryingLinks(false);
+      if (visible.isCurrent() && shouldRestoreFocus) {
+        restoreLinkFocus();
+      }
     }
   };
   const onChoiceKeyDown = (event: KeyboardEvent) => {
@@ -267,7 +359,7 @@ export default function AppLinkedSection(props: {
     return (
       <ul class="ap-list">
         <For each={store.items}>{(row, index) => (
-          <li class="ap-list-row" data-testid={rowProps.incoming ? "app-link-used-by" : "app-link-use"} data-requirement={row.requirementKey}>
+          <li class="ap-list-row" data-link-key={row.key} data-testid={rowProps.incoming ? "app-link-used-by" : "app-link-use"} data-requirement={row.requirementKey}>
             <AppFace name={name(row)} iconUrl={row.otherApp?.iconUrl} class="ap-linked-face" />
             <div class="ap-list-main">
               <Show when={row.otherApp} fallback={<strong>{row.requirementKey}</strong>}>
@@ -288,7 +380,7 @@ export default function AppLinkedSection(props: {
                   aria-label={t("app.links.approveNamed", { name: accessibleName(row, true, index()), permissions: interfacePermissionList(row.permissions) })}
                   busy={busyActionKey() === `approve:${rowKey(row)}`}
                   disabled={busy() && busyActionKey() !== `approve:${rowKey(row)}`}
-                  onClick={() => void decide(row, "approve")}
+                  onClick={() => void decide(row, "approve", index())}
                 >
                   {t("app.links.approve")}
                 </Button>
@@ -298,7 +390,7 @@ export default function AppLinkedSection(props: {
                   aria-label={t("app.links.declineNamed", { name: accessibleName(row, true, index()) })}
                   busy={busyActionKey() === `decline:${rowKey(row)}`}
                   disabled={busy() && busyActionKey() !== `decline:${rowKey(row)}`}
-                  onClick={() => void decide(row, "decline")}
+                  onClick={() => void decide(row, "decline", index())}
                 >
                   {t("app.links.decline")}
                 </Button>
@@ -326,7 +418,7 @@ export default function AppLinkedSection(props: {
                     aria-label={t("app.links.revokeNamed", { name: accessibleName(row, rowProps.incoming, index()) })}
                     busy={busyActionKey() === `revoke:${rowKey(row)}`}
                     disabled={busy() && busyActionKey() !== `revoke:${rowKey(row)}`}
-                    onClick={() => void revoke(row)}
+                    onClick={() => void revoke(row, rowProps.incoming, index())}
                   >
                     {t("app.links.revoke")}
                   </Button>
@@ -362,7 +454,7 @@ export default function AppLinkedSection(props: {
                         variant="primary"
                         busy={busyActionKey() === `save:${rowKey(row)}`}
                         disabled={!choice() || (busy() && busyActionKey() !== `save:${rowKey(row)}`)}
-                        onClick={() => void save(row)}
+                        onClick={() => void save(row, index())}
                       >
                         {t("app.links.save")}
                       </Button>

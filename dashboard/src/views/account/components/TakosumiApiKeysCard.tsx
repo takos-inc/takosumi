@@ -4,6 +4,7 @@
  * only when asked for, and the API detail is one plain line of help. A key's
  * secret is shown once, right after it is created.
  */
+import "../../../styles/account-subpages.css";
 import "../../../styles/api-keys.css";
 import {
   createMemo,
@@ -33,7 +34,8 @@ import {
   Toast,
 } from "../../../components/ui/index.ts";
 import RelativeTime from "./RelativeTime.tsx";
-import { fetchFailedMessage, friendlyError } from "../../../lib/error-copy.ts";
+import { fetchFailedMessage, friendlyError } from "../../../lib/error-copy-core.ts";
+import { isImeComposing } from "../../../lib/ime.ts";
 import { settledOrUndefined } from "../../../lib/resource-read.ts";
 import { formatDate, formatDateTime, locale, t } from "../../../i18n/index.ts";
 import { ApiError } from "../lib/http.ts";
@@ -86,6 +88,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
     createSignal<Pick<TakosumiAccountsCreatePatResponse, "token">>();
   const [issuanceUnconfirmed, setIssuanceUnconfirmed] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
+  const [copyError, setCopyError] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string>();
   const [confirmingRevoke, setConfirmingRevoke] = createSignal<string>();
@@ -96,6 +99,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
   let formRef: HTMLFormElement | undefined;
   let nameInputRef: HTMLInputElement | undefined;
   const openCreateForm = () => {
+    setCopyError(false);
     setError(undefined);
     setFormOpen(true);
     setCreated(undefined);
@@ -113,6 +117,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
     });
   };
   const closeCreateForm = () => {
+    setCopyError(false);
     setError(undefined);
     setFormOpen(false);
     requestAnimationFrame(() => createTriggerRef?.focus());
@@ -155,6 +160,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
     const sessionIsCurrent = currentSessionCheck();
     setBusy(true);
     setError(undefined);
+    setCopyError(false);
     setIssuanceUnconfirmed(false);
     setCopied(false);
     try {
@@ -238,11 +244,12 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
   const copyCreatedToken = async () => {
     const token = created()?.token;
     if (!token) return;
+    setCopyError(false);
     try {
       await navigator.clipboard.writeText(token);
       setCopied(true);
     } catch {
-      setError(t("account.apiKeys.copyFailed"));
+      setCopyError(true);
     }
   };
 
@@ -272,10 +279,16 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
 
         <Show when={error()}>
           {(message) => (
-            <Toast tone="error">
+            <Toast tone="error" onDismiss={() => setError(undefined)}>
               {t("account.apiKeys.error", { message: message() })}
             </Toast>
           )}
+        </Show>
+
+        <Show when={copyError()}>
+          <Toast tone="error" onDismiss={() => setCopyError(false)}>
+            {t("account.apiKeys.copyFailed")}
+          </Toast>
         </Show>
 
         <Show when={issuanceUnconfirmed()}>
@@ -319,6 +332,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                   variant="ghost"
                   size="sm"
                   onClick={() => {
+                    setCopyError(false);
                     setCreated(undefined);
                     requestAnimationFrame(() => createTriggerRef?.focus());
                   }}
@@ -334,6 +348,11 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
           <form
             ref={formRef}
             class="wc-api-key-create"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && isImeComposing(event)) {
+                event.preventDefault();
+              }
+            }}
             onSubmit={(event) => {
               event.preventDefault();
               void create();
@@ -346,7 +365,8 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                 name="apiKeyName"
                 value={name()}
                 maxlength={80}
-                disabled={busy()}
+                readOnly={busy()}
+                aria-disabled={busy() ? "true" : undefined}
                 placeholder={t("account.apiKeys.namePlaceholder")}
                 onInput={(event) => setName(event.currentTarget.value)}
               />
@@ -460,7 +480,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
         <Switch>
           <Match when={keys.error}>
             <Toast tone="error">
-              <span class="wc-form-actions">
+              <span class="wc-form-actions" data-testid="api-keys-list-error">
                 <span>{fetchFailedMessage(keys.error, t)}</span>
                 <Button
                   variant="secondary"
@@ -550,6 +570,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                                 ref={revokeTriggerRef}
                                 variant="ghost"
                                 size="sm"
+                                aria-label={`${t("account.apiKeys.revoke")}: ${key.name}`}
                                 disabled={busy()}
                                 onClick={openRevokeConfirm}
                               >
@@ -561,11 +582,23 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                               class="acct-confirm"
                               role="group"
                               aria-label={`${t("account.apiKeys.revoke")}: ${key.name}`}
+                              onKeyDown={(event) => {
+                                if (
+                                  event.key === "Escape" &&
+                                  !isImeComposing(event) &&
+                                  !busy()
+                                ) {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  cancelRevokeConfirm();
+                                }
+                              }}
                             >
                               <span>{t("account.apiKeys.revokeConsequence")}</span>
                               <Button
                                 variant="danger"
                                 size="sm"
+                                aria-label={`${t("account.apiKeys.revokeConfirm")}: ${key.name}`}
                                 busy={busy()}
                                 onClick={() => void revoke(key.id)}
                               >

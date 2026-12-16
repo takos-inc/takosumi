@@ -2985,7 +2985,7 @@ export function registerAppPageCases(mode: DashboardE2EMode) {
       await expect(region).toHaveValue("edited");
 
       // A valid fractional input still goes into the one Plan from Connections.
-      const multiplier = settings.getByRole("spinbutton", { name: /^Multiplier/u });
+      const multiplier = settings.getByRole("textbox", { name: /^Multiplier/u });
       await multiplier.fill("0.5");
       expect(await multiplier.evaluate((input) => (input as HTMLInputElement).validity.valid)).toBe(true);
       await showAppOverview(page);

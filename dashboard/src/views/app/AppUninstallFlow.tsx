@@ -106,28 +106,48 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
 
   let authorizedRunScope: ReturnType<typeof readScope> | undefined;
   let terminalFrame: { scope: ReturnType<typeof readScope>; run: Run } | undefined;
+  const MAX_POLL_BACKOFF_TICKS = 8;
+  const MAX_CONSECUTIVE_POLL_FAILURES = 6;
+  let consecutivePollFailures = 0;
+  let pollTicksUntilRetry = 0;
+  const resetPollBackoff = () => {
+    consecutivePollFailures = 0;
+    pollTicksUntilRetry = 0;
+  };
 
   const [run, { mutate, refetch }] = createResource(runId, async (id) => {
     const scope = readScope();
     const frameAtStart = terminalFrame;
-    const value = await getRun(id, {
-      cache: "no-store",
-      isCurrent: () => ownsRead(scope),
-    });
-    if (value.id !== id || value.capsuleId !== props.capsuleId) {
-      throw new Error(t("installStore.recoveryUnverified"));
-    }
-    if (ownsRead(scope)) {
-      authorizedRunScope = scope;
-      if (
-        terminalFrame?.scope === scope &&
-        terminalFrame !== frameAtStart &&
-        installRunNeedsFallbackRead(value)
-      ) {
-        return terminalFrame.run;
+    try {
+      const value = await getRun(id, {
+        cache: "no-store",
+        isCurrent: () => ownsRead(scope),
+      });
+      if (value.id !== id || value.capsuleId !== props.capsuleId) {
+        throw new Error(t("installStore.recoveryUnverified"));
       }
+      if (ownsRead(scope)) {
+        authorizedRunScope = scope;
+        resetPollBackoff();
+        if (
+          terminalFrame?.scope === scope &&
+          terminalFrame !== frameAtStart &&
+          installRunNeedsFallbackRead(value)
+        ) {
+          return terminalFrame.run;
+        }
+      }
+      return value;
+    } catch (cause) {
+      if (ownsRead(scope) && !isRunReadUnavailable(cause)) {
+        consecutivePollFailures += 1;
+        pollTicksUntilRetry = Math.min(
+          2 ** Math.max(0, consecutivePollFailures - 1),
+          MAX_POLL_BACKOFF_TICKS,
+        );
+      }
+      throw cause;
     }
-    return value;
   });
 
   const runLatest = createLastGoodValue(
@@ -140,6 +160,8 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
   );
 
   const [approving, setApproving] = createSignal(false);
+  const [approvalUnconfirmed, setApprovalUnconfirmed] = createSignal(false);
+  const [checkingApproval, setCheckingApproval] = createSignal(false);
   const [applying, setApplying] = createSignal(false);
   const [applyUnconfirmed, setApplyUnconfirmed] = createSignal(false);
   const [refusedConnectionPlanId, setRefusedConnectionPlanId] = createSignal<string>();
@@ -231,15 +253,20 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
     if (scope === observedScope) return;
     observedScope = scope;
     executionEpoch += 1;
+    manualRetryToken += 1;
+    approvalRecheckToken += 1;
+    resetPollBackoff();
     recoveryController?.abort();
     attemptedApprove.clear();
     attemptedApply.clear();
     batch(() => {
       setRecoverableApply(undefined);
       setCheckingApply(false);
+      setCheckingApproval(false);
       setManualRetrying(false);
       setRetryableTransition(undefined);
       setApproving(false);
+      setApprovalUnconfirmed(false);
       setApplying(false);
       setApplyUnconfirmed(false);
       setRefusedConnectionPlanId(undefined);
@@ -310,14 +337,22 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
     const timer = globalThis.setInterval(() => {
       const latest = runLatest();
       if (
-        ownsRead(scope) &&
-        !run.loading &&
-        !isRunReadUnavailable(run.error) &&
-        (typeof document === "undefined" || !document.hidden) &&
-        needsRunStream(latest)
+        !ownsRead(scope) ||
+        run.loading ||
+        (typeof document !== "undefined" && document.hidden) ||
+        (typeof navigator !== "undefined" && navigator.onLine === false) ||
+        isRunReadUnavailable(run.error) ||
+        !needsRunStream(latest)
       ) {
-        void refetch();
+        return;
       }
+      if (consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) return;
+      if (pollTicksUntilRetry > 1) {
+        pollTicksUntilRetry -= 1;
+        return;
+      }
+      pollTicksUntilRetry = 0;
+      void refetch();
     }, 3_000);
     onCleanup(() => {
       stopStream();
@@ -331,14 +366,16 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
       const hidden = document.hidden || document.visibilityState === "hidden";
       const returned = wasHidden && !hidden;
       wasHidden = hidden;
-      // Recheck active/transiently-failed uninstall runs when returning to the tab,
-      // and never auto-retry after a definitive 401/403/404 refusal.
+      if (returned) resetPollBackoff();
+      // Recheck active/transiently-failed uninstall runs or unconfirmed approvals
+      // when returning to the tab, never auto-retrying a 401/403/404 refusal.
       if (
         returned &&
         ownsRead(readScope()) &&
         !run.loading &&
         !isRunReadUnavailable(run.error) &&
-        needsRunStream(runLatest())
+        (typeof navigator === "undefined" || navigator.onLine !== false) &&
+        (approvalUnconfirmed() || needsRunStream(runLatest()))
       ) {
         void refetch();
       }
@@ -347,23 +384,76 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
     onCleanup(() => document.removeEventListener("visibilitychange", onVisibility));
   }
 
+  if (typeof window !== "undefined") {
+    const onOnline = () => {
+      resetPollBackoff();
+      if (
+        (typeof document === "undefined" || !document.hidden) &&
+        ownsRead(readScope()) &&
+        !run.loading &&
+        !isRunReadUnavailable(run.error) &&
+        (approvalUnconfirmed() || needsRunStream(runLatest()))
+      ) {
+        void refetch();
+      }
+    };
+    window.addEventListener("online", onOnline);
+    onCleanup(() => window.removeEventListener("online", onOnline));
+  }
+
+  let manualRetryToken = 0;
+  let approvalRecheckToken = 0;
   const retryRead = async () => {
-    if (manualRetrying() || run.loading) return;
+    if (manualRetrying()) return;
     const scope = readScope();
     if (!ownsRead(scope)) return;
+    const token = ++manualRetryToken;
+    resetPollBackoff();
     setManualRetrying(true);
     try {
       await Promise.resolve(refetch());
     } finally {
-      if (!disposed) setManualRetrying(false);
+      if (!disposed && manualRetryToken === token) setManualRetrying(false);
     }
   };
 
+  const recheckApproval = async () => {
+    if (!approvalUnconfirmed() || approving() || checkingApproval()) return;
+    const scope = readScope();
+    if (!ownsRead(scope)) return;
+    const token = ++approvalRecheckToken;
+    resetPollBackoff();
+    setCheckingApproval(true);
+    try {
+      await Promise.resolve(refetch());
+    } finally {
+      if (!disposed && approvalRecheckToken === token) setCheckingApproval(false);
+    }
+  };
+
+  createEffect(() => {
+    if (!approvalUnconfirmed()) return;
+    const latest = runLatest();
+    if (!latest) return;
+    if (latest.type !== "destroy_plan" || latest.status !== "waiting_approval") {
+      batch(() => {
+        setApprovalUnconfirmed(false);
+        setError(null);
+      });
+    }
+  });
+
   const identifyApply = (id: string, attempt: ApplyAttempt) => {
     if (!ownsApply(attempt)) return;
+    manualRetryToken += 1;
+    approvalRecheckToken += 1;
+    resetPollBackoff();
     batch(() => {
       mutate(undefined);
       setRunId(id);
+      setApprovalUnconfirmed(false);
+      setCheckingApproval(false);
+      setManualRetrying(false);
       setApplyUnconfirmed(false);
       setRecoverableApply(undefined);
       setRetryableTransition(undefined);
@@ -406,6 +496,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
       latest.id !== runId() ||
       props.blockedReason ||
       approving() ||
+      approvalUnconfirmed() ||
       applying() ||
       applyUnconfirmed() ||
       refusedConnectionPlan() ||
@@ -434,6 +525,9 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
             setError(friendlyError(cause, t).message);
             if (!(cause instanceof ControlApiIndeterminateError)) {
               setRetryableTransition({ kind: "approve", runId: latest.id });
+            } else {
+              setRetryableTransition(undefined);
+              setApprovalUnconfirmed(true);
             }
           }
         })
@@ -548,6 +642,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
       policyBlocked() ||
       props.blockedReason ||
       approving() ||
+      approvalUnconfirmed() ||
       applying() ||
       applyUnconfirmed() ||
       Boolean(refusedConnectionPlan()) ||
@@ -600,7 +695,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
       runFailed: runFailed(),
       error: error(),
       refusedConnectionPlan: refusedConnectionPlan(),
-      applyUnconfirmed: applyUnconfirmed(),
+      applyUnconfirmed: applyUnconfirmed() || approvalUnconfirmed(),
       initialLoadFailed: Boolean(run.error && !runLatest()),
     });
 
@@ -744,6 +839,30 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
                 type="button"
                 busy={checkingApply()}
                 onClick={() => void recheckApply()}
+              >
+                {t("app.uninstall.recheckProgress")}
+              </Button>
+              <Button variant="ghost" type="button" onClick={props.onClose}>
+                {t("app.review.close")}
+              </Button>
+            </div>
+            {technicalDetails()}
+          </div>
+        </Match>
+
+        <Match when={approvalUnconfirmed()}>
+          <div class="ap-uninstall-state ap-uninstall-state-warn" role="status">
+            <div class="ap-uninstall-head">
+              <AlertCircle size={18} aria-hidden="true" />
+              <strong>{t("app.uninstall.failedTitle")}</strong>
+            </div>
+            <p class="ap-muted">{error() ?? t("common.fetchFailedGeneric")}</p>
+            <div class="ap-row-actions">
+              <Button
+                variant="secondary"
+                type="button"
+                busy={checkingApproval()}
+                onClick={() => void recheckApproval()}
               >
                 {t("app.uninstall.recheckProgress")}
               </Button>

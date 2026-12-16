@@ -30,6 +30,10 @@ const storeBrowserStandaloneCss = readFileSync(
   resolve(here, "../../../../../dashboard/src/views/store/StoreBrowserStandalone.css"),
   "utf8",
 );
+const storeDisplayOptionsCss = readFileSync(
+  resolve(here, "../../../../../dashboard/src/views/store/StoreDisplayOptionsPanel.css"),
+  "utf8",
+);
 // The store grid has exactly one host: the merged ストア/追加 page.
 const storeHostSource = ["InstallView.tsx", "AppInstallPage.tsx"].map((file) =>
   readFileSync(resolve(here, "../../../../../dashboard/src/views/new", file), "utf8")
@@ -224,7 +228,7 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserCss).toContain(
       "grid-template-columns: auto minmax(0, 1fr)",
     );
-    expect(storeBrowserCss).toContain("min-height: 204px");
+    expect(storeBrowserStandaloneCss).toContain("min-height: 204px");
     expect(storeBrowserCss).toContain(".tcs-card-actions .tcs-btn");
     expect(storeBrowserCss).toContain("@media (max-width: 720px)");
     expect(storeBrowserCss).toContain("@media (max-width: 520px)");
@@ -310,7 +314,7 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain("onClick={clearFilters}");
     expect(storeBrowserSource).toContain('s(activeStore() ? "clearFilters" : "clearSearch", props.locale)');
     expect(storeBrowserCss).toContain(".tcs-search-clear");
-    expect(storeBrowserCss).toContain(".tcs-active-chip");
+    expect(storeDisplayOptionsCss).toContain(".tcs-active-chip");
   });
 
   test("the invalid-server alert is associated with the URL input", () => {
@@ -399,7 +403,7 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserCss).toContain("margin-inline-start: 0.2em;");
     expect(storeBrowserCss).toContain("var(--tg-line-control, var(--tg-line-strong))");
     expect(storeBrowserCss).toContain(".tcs-btn:not(:disabled):not(.tcs-primary):hover");
-    expect(storeBrowserCss).toContain(".tcs-sort:hover");
+    expect(storeDisplayOptionsCss).toContain(".tcs-sort:hover");
     expect(detailsCss).toContain(".tcs-product-reviews > summary:hover");
   });
 
@@ -575,9 +579,11 @@ describe("StoreBrowser install UI", () => {
     expect(storeBrowserSource).toContain('<div class="tcs-options-row" aria-busy="true">');
     expect(storeBrowserSource).toContain('<Skeleton variant="row" count={2}');
     expect(storeBrowserStandaloneSource).toContain('<Skeleton variant="row" count={3} />');
-    // Both ErrorBoundary and Suspense fallback drawers share FallbackDrawerShell with openModalDialog focus trapping.
+    // A single outer FallbackDrawerShell owns openModalDialog focus trapping across Suspense,
+    // ErrorBoundary, and the resolved StoreFallbackDrawer (managedModal) to avoid double inerting.
     expect(storeBrowserStandaloneSource).toContain('tabindex="-1"');
-    expect(storeBrowserStandaloneSource.match(/<FallbackDrawerShell\b/gu)?.length).toBe(2);
+    expect(storeBrowserStandaloneSource.match(/<FallbackDrawerShell\b/gu)?.length).toBe(1);
+    expect(storeBrowserStandaloneSource).toContain("managedModal");
     expect(storeBrowserStandaloneSource).toContain("openModalDialog({");
     // Fallback drawer shell rules live in StoreBrowserStandalone.css (neither on bare /new StoreBrowser.css nor duplicated in StoreFallbackDrawer.css).
     for (const selector of [".tcs-overlay {", ".tcs-detail {", ".tcs-detail header {", ".tcs-detail header h2 {", ".tcs-detail section {", ".tcs-detail-actions {", ".tcs-detail-list {"]) {

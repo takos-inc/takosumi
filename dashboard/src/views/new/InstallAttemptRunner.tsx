@@ -496,8 +496,8 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
                         when={done().url}
                         fallback={
                           <Show when={done().screen === "reading"}>
-                            <span class="iv-complete-reading" role="status">
-                              <Spinner size={18} decorative />
+                            <span class="iv-complete-reading">
+                              <Spinner size={18} />
                               <span class="iv-complete-reading-text">
                                 {t("installStore.progress.finalizingHuman")}
                               </span>
@@ -525,8 +525,8 @@ export default function InstallAttemptRunner(props: InstallAttemptRunnerProps) {
                       capsuleId: done().capsuleId,
                     })} fallback={
                       <Show when={done().screen === "reading"}>
-                        <span class="iv-complete-reading" role="status">
-                          <Spinner size={18} decorative />
+                        <span class="iv-complete-reading">
+                          <Spinner size={18} />
                           <span class="iv-complete-reading-text">
                             {t("installStore.progress.finalizingHuman")}
                           </span>

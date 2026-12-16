@@ -4,6 +4,7 @@ import type { jaApp } from "./ja.ts";
 export const enApp: Record<keyof typeof jaApp, string> = {
   "activity.actorSystem": "Takosumi (automatic)",
   "activity.actorYou": "You",
+  "app.accessDenied": "You cannot manage this app. Sign in with an account that has access.",
   "app.action.fixConnection": "Check connection",
   "app.action.fixInterfaceLink": "Check linked apps",
   "app.action.reinstall": "Install again",

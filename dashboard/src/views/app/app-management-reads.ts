@@ -3,7 +3,10 @@ import {
   type CapsuleAppView, ControlApiError, resetAppOwnershipCache,
 } from "../../lib/control-api-core.ts";
 import {
-  type CapsuleAppReadOptions, getCapsuleApp, getCapsuleConfigurationContext,
+  type CapsuleAppReadOptions, getCapsuleApp,
+} from "../../lib/control-api-app-view.ts";
+import {
+  getCapsuleConfigurationContext,
 } from "../../lib/control-api-apps-read.ts";
 import { createLastGoodValue, readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";

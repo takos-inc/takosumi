@@ -2,6 +2,7 @@ import { jaAccount } from "./account/ja.ts";
 import { jaApp } from "./app/ja.ts";
 import { jaBilling } from "./billing/ja.ts";
 import { jaConnections } from "./connections/ja.ts";
+import { jaErrors } from "./errors/ja.ts";
 import { jaFlow } from "./flow/ja.ts";
 import { jaHome } from "./home/ja.ts";
 import { jaInstall } from "./install/ja.ts";
@@ -33,6 +34,7 @@ export const ja = {
   ...jaBilling,
   ...jaNotifications,
   ...jaConnections,
+  ...jaErrors,
   ...jaFlow,
   ...jaRuns,
   ...jaApp,

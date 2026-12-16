@@ -49,6 +49,7 @@ const SURFACE_FILES = [
   "lib/run-errors.ts",
   "lib/labels.ts",
   "lib/error-copy.ts",
+  "lib/error-copy-core.ts",
   "lib/capsule-uninstall.ts",
   "lib/run-plan-resources.ts",
   "lib/capsules-ui.ts",

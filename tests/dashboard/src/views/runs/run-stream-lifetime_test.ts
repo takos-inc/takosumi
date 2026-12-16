@@ -75,7 +75,7 @@ if (Bun.env.TAKOSUMI_RUN_STREAM_TEST_CLIENT !== "1") {
       let disposed = false;
       let sessionEpoch = 0;
       onCleanup(() => { disposed = true; });
-      const pageVisible = observeRun({
+      const { pageVisible } = observeRun({
         readScope: scope,
         readOptions: (owner) => {
           const epoch = sessionEpoch;

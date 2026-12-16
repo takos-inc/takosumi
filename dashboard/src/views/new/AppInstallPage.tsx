@@ -83,6 +83,7 @@ import {
   reloadDashboard,
   reloadForStaleAsset,
 } from "../../lib/chunk-reload.ts";
+import { isImeComposing } from "../../lib/ime.ts";
 import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { readyOrUndefined } from "../../lib/resource-read.ts";
 import { failedRouteModule } from "../../lib/route-module.ts";
@@ -111,6 +112,12 @@ import {
 import "./install-browse.css";
 import "./install-app-chrome.css";
 import "./install-view.css";
+
+function guardImeEnter(event: KeyboardEvent) {
+  if (event.key === "Enter" && isImeComposing(event)) {
+    event.preventDefault();
+  }
+}
 
 function sourceHostLabel(url: string): string | undefined {
   if (!url) return undefined;
@@ -1308,6 +1315,7 @@ export default function AppInstallPage(props: {
                 <form
                   id="install-start-form"
                   class="iv-form"
+                  onKeyDown={guardImeEnter}
                   onSubmit={(event) => {
                     event.preventDefault();
                     install();
@@ -1434,6 +1442,7 @@ export default function AppInstallPage(props: {
                   value={ref()}
                   placeholder={fromStore() ? t("installStore.sourceRefStable") : undefined}
                   spellcheck={false}
+                  onKeyDown={guardImeEnter}
                   onInput={(event) => setRef(event.currentTarget.value)}
                 />
               </FormField>

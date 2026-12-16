@@ -4,43 +4,30 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../../../../../");
 const noop = () => null;
 
-// AppListView is a Solid TSX view; mock JSX runtimes and child views so we can
+// HomeTileContextMenu is a Solid TSX view; mock JSX runtimes so we can
 // exercise computeTileContextMenuPosition directly in Bun under any NODE_ENV.
 mock.module("react/jsx-runtime", () => ({ Fragment: noop, jsx: noop, jsxs: noop }));
 mock.module("react/jsx-dev-runtime", () => ({ Fragment: noop, jsxDEV: noop }));
-mock.module("@solidjs/router", () => ({
-  useBeforeLeave: noop,
-  useIsRouting: () => () => false,
-  useLocation: () => ({ pathname: "/", search: "", hash: "", state: null }),
-  useNavigate: () => noop,
-  useSearchParams: () => [{}, noop],
-}));
 mock.module("lucide-solid", () => ({
+  AlertCircle: noop,
+  AlertTriangle: noop,
+  CheckCircle2: noop,
+  ChevronDown: noop,
   ExternalLink: noop,
   Inbox: noop,
+  Loader2: noop,
   MoreVertical: noop,
   Plus: noop,
   Search: noop,
   Settings2: noop,
+  ShieldAlert: noop,
   Trash2: noop,
   Users: noop,
   X: noop,
 }));
-mock.module(resolve(root, "dashboard/src/views/apps/HomeAppGrid.tsx"), () => ({ default: noop }));
-mock.module(resolve(root, "dashboard/src/views/apps/HomeInstallTile.tsx"), () => ({ createInstallTiles: () => () => [] }));
-mock.module(resolve(root, "dashboard/src/views/apps/HomeLauncherSkeleton.tsx"), () => ({ default: noop }));
-mock.module(resolve(root, "dashboard/src/views/account/components/auth/Page.tsx"), () => ({ default: noop }));
-mock.module(resolve(root, "dashboard/src/views/apps/IncomingOwnershipTransfers.tsx"), () => ({ default: noop }));
-mock.module(resolve(root, "dashboard/src/components/AppFace.tsx"), () => ({ default: noop }));
-mock.module(resolve(root, "dashboard/src/components/ui/index.ts"), () => ({
-  Button: noop,
-  Input: noop,
-  Spinner: noop,
-  Toast: noop,
-}));
 
 const { computeTileContextMenuPosition } = await import(
-  resolve(root, "dashboard/src/views/apps/AppListView.tsx")
+  resolve(root, "dashboard/src/views/apps/HomeTileContextMenu.tsx")
 );
 
 describe("computeTileContextMenuPosition", () => {

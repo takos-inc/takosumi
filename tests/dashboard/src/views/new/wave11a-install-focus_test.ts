@@ -14,13 +14,13 @@ describe("Wave 11A install flow focus, busy feedback, announcements, and error r
     expect(runner).toContain('<span class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="install-stage-status">');
     expect(runner).toContain("{stageAnnouncement()}");
 
-    // Install completion reading state uses decorative Spinner + visible role="status" finalizing copy.
+    // Install completion reading state keeps Spinner's status accessible name alongside visible finalizing copy.
     const completeSlice = runner.slice(
       runner.indexOf('data-testid="install-complete"'),
       runner.indexOf("function AttemptProblem("),
     );
-    expect(completeSlice).toContain('<span class="iv-complete-reading" role="status">');
-    expect(completeSlice).toContain("<Spinner size={18} decorative />");
+    expect(completeSlice).toContain('<span class="iv-complete-reading">');
+    expect(completeSlice).toContain("<Spinner size={18} />");
     expect(completeSlice).not.toContain('class="iv-complete-reading-text" aria-hidden="true"');
 
     // copyHostUrl reports copied or failed feedback instead of swallowing errors silently.
@@ -100,7 +100,9 @@ describe("Wave 11A install flow focus, busy feedback, announcements, and error r
     expect(adoption).toContain("await adopt(requirement, connectionId, isCurrent);");
     const form = sheet.slice(sheet.indexOf("const InlineConnectionForm ="), sheet.indexOf("const choosable ="));
     expect(form).toContain("const isCurrent = connectionOwner(req);");
-    expect(form).toContain('connection.status === "verified") await adopt(req, connection.id, isCurrent)');
+    expect(form).toContain('connection.status === "verified") await adopt(req, connection.id, isCurrent, connection.displayName)');
+    expect(adoption).toMatch(/if \(!isCurrent\(\)\) return;\s*rememberAdoptedCandidate\(requirement, connectionId, displayName\);/u);
+    expect(adoption.match(/forgetAdoptedCandidate\(requirement, connectionId\);/gu)).toHaveLength(2);
     expect(form).toContain("verify(req, connectionId, isCurrent)");
     expect(inlineConnectSlice).toContain("<InlineConnectionForm />");
     expect(form).not.toContain("onCancel=");

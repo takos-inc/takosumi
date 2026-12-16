@@ -23,6 +23,8 @@ import { enBilling } from "../../../../dashboard/src/i18n/billing/en.ts";
 import { jaBilling } from "../../../../dashboard/src/i18n/billing/ja.ts";
 import { enConnections } from "../../../../dashboard/src/i18n/connections/en.ts";
 import { jaConnections } from "../../../../dashboard/src/i18n/connections/ja.ts";
+import { enErrors } from "../../../../dashboard/src/i18n/errors/en.ts";
+import { jaErrors } from "../../../../dashboard/src/i18n/errors/ja.ts";
 import { enFlow } from "../../../../dashboard/src/i18n/flow/en.ts";
 import { jaFlow } from "../../../../dashboard/src/i18n/flow/ja.ts";
 import { enHome } from "../../../../dashboard/src/i18n/home/en.ts";
@@ -66,6 +68,7 @@ const SLICES: Readonly<
   billing: { ja: jaBilling, en: enBilling },
   notifications: { ja: jaNotifications, en: enNotifications },
   connections: { ja: jaConnections, en: enConnections },
+  errors: { ja: jaErrors, en: enErrors },
   flow: { ja: jaFlow, en: enFlow },
   runs: { ja: jaRuns, en: enRuns },
   app: { ja: jaApp, en: enApp },
@@ -357,6 +360,7 @@ describe("i18n dictionary slice partitioning", () => {
       "billing",
       "notifications",
       "connections",
+      "errors",
       "flow",
       "runs",
       "app",
@@ -527,15 +531,21 @@ describe("i18n dictionary slice partitioning", () => {
         route: "/connections",
         scope: "connections",
         entries: ["views/workspace/ConnectionsView.tsx"],
+        // ConnectionCreateForm loads the `errors` slice in parallel via routeModule,
+        // keeping cold `/connections` free of detailed quota/run error copy.
+        stopAt: ["views/workspace/connections/ConnectionCreateForm.tsx"],
       },
       {
         route: "/apps/:id management (overview & non-connections panes)",
         scope: "app",
         entries: ["views/app/AppManagePage.tsx"],
-        // Settings, Version, Re-adoption, and Sharing load the `connections`
-        // slice in parallel via routeModule when opened, keeping `/apps/:id`
-        // overview free of connections copy.
+        // AppManageWorkspace loads the `errors` slice in parallel via routeModule,
+        // and Settings, Version, Re-adoption, and Sharing load `connections` in
+        // parallel, keeping cold `/apps/:id` Overview free of both slices.
         stopAt: [
+          "views/app/AppManageWorkspace.tsx",
+          "views/app/AppDangerSection.tsx",
+          "views/app/AppLinkedSection.tsx",
           "views/app/AppSettingsSection.tsx",
           "views/app/AppVersionSection.tsx",
           "views/app/AppReAdoptionInputs.tsx",
@@ -585,6 +595,18 @@ describe("i18n dictionary slice partitioning", () => {
     expect(appManageSource).toContain(
       'const loadConnectionsMessages = () => ensurePageMessages("connections");',
     );
+    expect(appManageSource).toContain(
+      'const loadErrorsMessages = () => ensurePageMessages("errors");',
+    );
+    expect(appManageSource).toContain(
+      'const loadWorkspace = routeModule(() => import("./AppManageWorkspace.tsx"), loadErrorsMessages);',
+    );
+    expect(appManageSource).toContain(
+      'const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"), loadErrorsMessages);',
+    );
+    expect(appManageSource).toContain(
+      'const AppLinkedSection = lazy(routeModule(() => import("./AppLinkedSection.tsx"), loadErrorsMessages));',
+    );
     for (const pane of [
       "AppSettingsSection.tsx",
       "AppVersionSection.tsx",
@@ -594,6 +616,34 @@ describe("i18n dictionary slice partitioning", () => {
       expect(appManageSource).toContain(
         `routeModule(() => import("./${pane}"), loadConnectionsMessages)`,
       );
+    }
+    const workspaceKeys = collectTransitiveKeys([
+      "views/app/AppManageWorkspace.tsx",
+      "views/app/AppDangerSection.tsx",
+      "views/app/AppLinkedSection.tsx",
+    ], {
+      stopAt: [
+        "views/app/AppSettingsSection.tsx",
+        "views/app/AppVersionSection.tsx",
+        "views/app/AppReAdoptionInputs.tsx",
+        "views/app/AppSharingSection.tsx",
+      ],
+    });
+    for (const loc of ["ja", "en"] as const) {
+      const available = new Set<string>([
+        ...scopeDictionaryKeys("app", loc),
+        ...scopeDictionaryKeys("errors", loc),
+      ]);
+      const missing = [...workspaceKeys].filter((key) => !available.has(key)).sort();
+      expect({
+        route: "/apps/:id lazy workspace",
+        locale: loc,
+        missing,
+      }).toEqual({
+        route: "/apps/:id lazy workspace",
+        locale: loc,
+        missing: [],
+      });
     }
     const lazyAppConnKeys = collectTransitiveKeys([
       "views/app/AppSettingsSection.tsx",
@@ -605,6 +655,7 @@ describe("i18n dictionary slice partitioning", () => {
       const available = new Set<string>([
         ...scopeDictionaryKeys("app", loc),
         ...scopeDictionaryKeys("connections", loc),
+        ...scopeDictionaryKeys("errors", loc),
       ]);
       const missing = [...lazyAppConnKeys]
         .filter((key) => !available.has(key))
@@ -615,6 +666,72 @@ describe("i18n dictionary slice partitioning", () => {
         missing,
       }).toEqual({
         route: "/apps/:id lazy connections panes",
+        locale: loc,
+        missing: [],
+      });
+    }
+
+    // Verify lazy IncomingOwnershipTransfersList wires ensurePageMessages("errors")
+    // in IncomingOwnershipTransfers and is 100% covered by home + errors.
+    const transfersSource = readFileSync(
+      resolve(dashboardSrc, "views/apps/IncomingOwnershipTransfers.tsx"),
+      "utf8",
+    );
+    expect(transfersSource).toContain(
+      'const loadErrorsMessages = () => ensurePageMessages("errors");',
+    );
+    expect(transfersSource).toContain(
+      'routeModule(() => import("./IncomingOwnershipTransfersList.tsx"), loadErrorsMessages)',
+    );
+    const transfersListKeys = collectTransitiveKeys([
+      "views/apps/IncomingOwnershipTransfersList.tsx",
+    ]);
+    for (const loc of ["ja", "en"] as const) {
+      const available = new Set<string>([
+        ...scopeDictionaryKeys("home", loc),
+        ...scopeDictionaryKeys("errors", loc),
+      ]);
+      const missing = [...transfersListKeys]
+        .filter((key) => !available.has(key))
+        .sort();
+      expect({
+        route: "/ Home lazy IncomingOwnershipTransfersList",
+        locale: loc,
+        missing,
+      }).toEqual({
+        route: "/ Home lazy IncomingOwnershipTransfersList",
+        locale: loc,
+        missing: [],
+      });
+    }
+
+    // Verify lazy ConnectionCreateForm wires ensurePageMessages("errors") in
+    // ConnectionsTab and is 100% covered by connections + errors.
+    const connectionsTabSource = readFileSync(
+      resolve(dashboardSrc, "views/workspace/tabs/ConnectionsTab.tsx"),
+      "utf8",
+    );
+    expect(connectionsTabSource).toContain(
+      'const loadErrorsMessages = () => ensurePageMessages("errors");',
+    );
+    expect(connectionsTabSource).toContain(
+      'routeModule(() => import("../connections/ConnectionCreateForm.tsx"), loadErrorsMessages)',
+    );
+    const createFormKeys = collectTransitiveKeys([
+      "views/workspace/connections/ConnectionCreateForm.tsx",
+    ]);
+    for (const loc of ["ja", "en"] as const) {
+      const available = new Set<string>([
+        ...scopeDictionaryKeys("connections", loc),
+        ...scopeDictionaryKeys("errors", loc),
+      ]);
+      const missing = [...createFormKeys].filter((key) => !available.has(key)).sort();
+      expect({
+        route: "/connections lazy ConnectionCreateForm",
+        locale: loc,
+        missing,
+      }).toEqual({
+        route: "/connections lazy ConnectionCreateForm",
         locale: loc,
         missing: [],
       });
@@ -687,6 +804,7 @@ describe("browser i18n slice loader", () => {
         billing: makeLoader("ja", "billing"),
         notifications: makeLoader("ja", "notifications"),
         connections: makeLoader("ja", "connections"),
+        errors: makeLoader("ja", "errors"),
         flow: makeLoader("ja", "flow"),
         runs: makeLoader("ja", "runs"),
         app: makeLoader("ja", "app"),
@@ -699,6 +817,7 @@ describe("browser i18n slice loader", () => {
         billing: makeLoader("en", "billing"),
         notifications: makeLoader("en", "notifications"),
         connections: makeLoader("en", "connections"),
+        errors: makeLoader("en", "errors"),
         flow: makeLoader("en", "flow"),
         runs: makeLoader("en", "runs"),
         app: makeLoader("en", "app"),
@@ -790,12 +909,14 @@ describe("browser i18n slice loader", () => {
     expect(resolveInitialScope("/notifications")).toBe("notifications");
     expect(resolveInitialScope("/runs/run_1")).toBe("runs");
     expect(resolveInitialScope("/run-groups/rg_1")).toBe("runs");
-    expect(SCOPE_SLICES.runs).toEqual(["home", "flow", "runs"]);
+    expect(SCOPE_SLICES.runs).toEqual(["home", "flow", "runs", "errors"]);
     expect(SCOPE_SLICES.account).toEqual(["home", "account"]);
     expect(SCOPE_SLICES.billing).toEqual(["home", "account", "billing"]);
+    expect(SCOPE_SLICES.connections).toEqual(["home", "connections"]);
+    expect(SCOPE_SLICES.errors).toEqual(["home", "errors"]);
     expect(SCOPE_SLICES.app).toEqual(["home", "flow", "app"]);
-    expect(SCOPE_SLICES.install).toEqual(["home", "connections", "flow", "install"]);
-    expect(SCOPE_SLICES.notifications).toEqual(["home", "notifications"]);
+    expect(SCOPE_SLICES.install).toEqual(["home", "connections", "flow", "install", "errors"]);
+    expect(SCOPE_SLICES.notifications).toEqual(["home", "notifications", "errors"]);
   });
 
   test("cold public routes load only the public slice and switch languages with only the public slice", async () => {
@@ -1002,7 +1123,7 @@ describe("browser i18n slice loader", () => {
     // 1. Cold /runs/:id loads home + flow + runs (never app or install).
     const runsHarness = createHarness({ initialLocale: "ja", pathname: "/runs/run_1" });
     expect(await runsHarness.loader.initializeI18n()).toBe(true);
-    expect(runsHarness.requested).toEqual(["ja:home", "ja:flow", "ja:runs"]);
+    expect(runsHarness.requested).toEqual(["ja:home", "ja:flow", "ja:runs", "ja:errors"]);
     expect(runsHarness.requested).not.toContain("ja:app");
     expect(runsHarness.requested).not.toContain("ja:install");
     expect(runsHarness.getDictionary()["run.summary.applySucceeded"]).toBe(
@@ -1020,6 +1141,7 @@ describe("browser i18n slice loader", () => {
 
     expect(await runsHarness.loader.setLocale("en")).toBe(true);
     expect(runsHarness.requested.filter((x) => x.startsWith("en:")).sort()).toEqual([
+      "en:errors",
       "en:flow",
       "en:home",
       "en:runs",
@@ -1136,6 +1258,7 @@ describe("browser i18n slice loader", () => {
       "ja:app",
       "ja:connections",
       "ja:install",
+      "ja:errors",
     ]);
     for (const key of installSliceKeys) {
       expect(h.getDictionary()[key as keyof typeof ja]).toBe(
@@ -1176,6 +1299,7 @@ describe("browser i18n slice loader", () => {
       "ja:app",
       "ja:connections",
       "ja:install",
+      "ja:errors",
     ]);
     expect(transitionHarness.requested).not.toContain("ja:account");
     expect(transitionHarness.requested).not.toContain("ja:notifications");

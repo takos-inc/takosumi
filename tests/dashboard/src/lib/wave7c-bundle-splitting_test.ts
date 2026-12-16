@@ -20,6 +20,9 @@ import * as controlApi from "../../../../dashboard/src/lib/control-api.ts";
 import * as controlApiCore from "../../../../dashboard/src/lib/control-api-core.ts";
 import * as controlApiApps from "../../../../dashboard/src/lib/control-api-apps.ts";
 import * as controlApiAppsRead from "../../../../dashboard/src/lib/control-api-apps-read.ts";
+import * as controlApiAppView from "../../../../dashboard/src/lib/control-api-app-view.ts";
+import * as controlApiInstalledApps from "../../../../dashboard/src/lib/control-api-installed-apps.ts";
+import * as controlApiSourceRead from "../../../../dashboard/src/lib/control-api-source-read.ts";
 import * as controlApiAppsTransfers from "../../../../dashboard/src/lib/control-api-apps-transfers.ts";
 import * as controlApiAppsManage from "../../../../dashboard/src/lib/control-api-apps-manage.ts";
 import * as controlApiConnections from "../../../../dashboard/src/lib/control-api-connections.ts";
@@ -258,6 +261,7 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       "appsReadCache",
       "BASE",
       "clientRejectionOnDeadline",
+      "decodeSourceEnvelope",
       "fetchAllPages",
       "getAppOwnershipCached",
       "getAppOwnershipEpoch",
@@ -283,6 +287,9 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       ["core", controlApiCore],
       ["apps", controlApiApps],
       ["apps-read", controlApiAppsRead],
+      ["apps-view", controlApiAppView],
+      ["apps-installed", controlApiInstalledApps],
+      ["source-read", controlApiSourceRead],
       ["apps-transfers", controlApiAppsTransfers],
       ["apps-manage", controlApiAppsManage],
       ["connections", controlApiConnections],
@@ -348,8 +355,9 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       "utf8",
     );
 
-    expect(homeApps).toContain('from "./control-api-apps-read.ts"');
+    expect(homeApps).toContain('from "./control-api-app-view.ts"');
     expect(homeApps).not.toContain('from "./control-api-apps.ts"');
+    expect(homeApps).not.toContain('control-api-apps-read.ts');
     expect(transfers).toContain('from "../../lib/control-api-apps-transfers.ts"');
     expect(transfers).not.toContain('from "../../lib/app-page.ts"');
     expect(appList).toContain('import { appPageHref, PROVIDER_CONNECTIONS_PATH } from "../../lib/app-url.ts";');
@@ -421,13 +429,15 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
     const appShell = readSrc("views/account/components/shell/AppShell.tsx");
 
     expect(authPanelCss).toContain(".auth-page {");
-    expect(authPanelCss).toContain(".auth-flow {");
-    expect(authPanelCss).toContain(".auth-loading {");
+    expect(authPanelCss).not.toContain(".auth-flow {");
+    expect(authPanelCss).not.toContain(".auth-loading {");
     expect(authPanelCss).toContain(".sign-in-panel {");
-    expect(authPanelCss).toContain(".sign-in-btn {");
+    expect(authPanelCss).not.toContain(".sign-in-btn {");
     expect(authPanelCss).toContain(".sign-in-error {");
+    expect(signInCss).toContain(".auth-flow {");
+    expect(signInCss).toContain(".sign-in-btn {");
     expect(shellCss).not.toContain(".auth-flow {");
-    expect(shellCss).not.toContain(".auth-loading {");
+    expect(shellCss).toContain(".auth-loading {");
     expect(shellCss).not.toContain(".sign-in-panel {");
     expect(shellCss).not.toContain(".sign-in-btn {");
     expect(shellCss).not.toContain(".sign-in-error {");
@@ -471,15 +481,18 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       liveAttentionMod.clearLiveAttention();
     }
 
-    // 2. UserMenu and AppListView read/write live-attention.ts instead of eagerly importing notifications.ts.
+    // 2. UserMenu lazy-loads UserMenuPopover, which reads live-attention.ts and lazy-loads notifications.ts.
     const userMenuSource = readSrc("views/account/components/auth/UserMenu.tsx");
-    expect(userMenuSource).not.toMatch(
+    const userMenuPopoverSource = readSrc("views/account/components/auth/UserMenuPopover.tsx");
+    expect(userMenuSource).not.toContain("notifications.ts");
+    expect(userMenuSource).toContain('import("./UserMenuPopover.tsx")');
+    expect(userMenuPopoverSource).not.toMatch(
       /^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/\.\.\/\.\.\/lib\/notifications\.ts"/mu,
     );
-    expect(userMenuSource).toContain(
+    expect(userMenuPopoverSource).toContain(
       'import { liveAttentionBadgeCount } from "../../../../lib/live-attention.ts";',
     );
-    expect(userMenuSource).toContain('import("../../../../lib/notifications.ts")');
+    expect(userMenuPopoverSource).toContain('import("../../../../lib/notifications.ts")');
     const appListSource = readSrc("views/apps/AppListView.tsx");
     expect(appListSource).not.toMatch(/from\s+"[^"]*notifications\.ts"/u);
     expect(appListSource).toContain(

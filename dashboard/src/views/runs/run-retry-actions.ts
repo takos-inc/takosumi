@@ -1,5 +1,5 @@
 import { getCapsule, abandonUnappliedCapsule } from "../../lib/control-api-apps.ts";
-import { getInstallConfig, getSource } from "../../lib/control-api-install.ts";
+import { getInstallConfig, getSource } from "../../lib/control-api-source-read.ts";
 import type { Run } from "../../lib/control-api-core.ts";
 import { appendAppHandoff, type AppHandoff } from "../../lib/app-handoff.ts";
 import { installReturnPathFromPrefill } from "../../lib/install-return-context.ts";

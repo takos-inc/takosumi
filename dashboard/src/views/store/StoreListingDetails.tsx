@@ -23,6 +23,7 @@ const copy = {
     reviews: "評価とレビュー",
     loading: "読み込み中…",
     failed: "レビューを読み込めませんでした。",
+    unavailable: "このストアではレビュー一覧を表示できません。",
     retry: "再試行",
     more: "レビューをもっと見る",
     write: "レビューを書く",
@@ -38,6 +39,7 @@ const copy = {
     reviews: "Ratings and reviews",
     loading: "Loading…",
     failed: "Reviews couldn’t be loaded.",
+    unavailable: "Reviews aren’t available from this store.",
     retry: "Retry",
     more: "More reviews",
     write: "Write a review",
@@ -311,9 +313,15 @@ export function StoreOfferDetails(props: {
       if (!request.signal.aborted) {
         const willRemoveMore = !page?.nextCursor;
         const firstNewIndex = cursor ? previousCount : 0;
-        setReviews((current) => page && cursor && current
-          ? { ...page, items: [...current.items, ...page.items] }
-          : page);
+        setReviews((current) => {
+          if (page && cursor && current) {
+            return { ...page, items: [...current.items, ...page.items] };
+          }
+          if (!page && cursor && current) {
+            return { ...current, nextCursor: undefined };
+          }
+          return page;
+        });
         if (hadMoreFocus && willRemoveMore) {
           queueMicrotask(() => {
             if (request.signal.aborted) return;
@@ -358,7 +366,9 @@ export function StoreOfferDetails(props: {
   ));
 
   const hasRating = () => Boolean(props.listing.rating && props.listing.rating.count > 0);
-  const showReviews = () => reviews() !== null && (hasRating() || Boolean(reviews()?.items.length));
+  // Keep `<details>` mounted when `/reviews` returns 404/501 (`null`) so an
+  // open, focused disclosure is never destroyed out from under the user.
+  const showReviews = () => hasRating() || Boolean(reviews()?.items.length);
 
   return (
     <div class="tcs-product-details">
@@ -405,6 +415,9 @@ export function StoreOfferDetails(props: {
             )}
           </Show>
           <Show when={loading()}><p role="status" class="tcs-product-muted">{labels().loading}</p></Show>
+          <Show when={reviews() === null && !loading() && !failed()}>
+            <p role="status" class="tcs-product-muted">{labels().unavailable}</p>
+          </Show>
           <Show when={failed()}>
             <p role="alert" class="tcs-product-muted">{labels().failed}</p>
           </Show>

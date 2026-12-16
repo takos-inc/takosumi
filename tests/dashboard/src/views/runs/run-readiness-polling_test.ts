@@ -143,7 +143,7 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
   const finishApplyBlock = between(
     runViewSource,
     "  const finishApply = async (applyRun: Run, attempt: ApplyAttempt) => {",
-    "  const recheckApply = createAction(",
+    "  const { confirm } = useConfirmDialog();",
   );
   const stopGoBackBlock = between(
     runViewSource,

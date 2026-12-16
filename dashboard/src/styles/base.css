@@ -97,19 +97,6 @@ main {
   display: block;
 }
 
-/* Gradient text accent (brand). */
-.grad-text {
-  background: linear-gradient(
-    120deg,
-    var(--tg-grad-from),
-    var(--tg-grad-mid) 55%,
-    var(--tg-grad-to)
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
 /* Muted-text helper used across views. */
 .muted {
   color: var(--tg-fg-muted);
@@ -128,31 +115,6 @@ main {
   border-radius: var(--tg-r-sm);
 }
 
-/* ===== Skip-to-content (WCAG 2.4.1) — hidden until focused ===== */
-.skip-link {
-  position: absolute;
-  left: var(--tg-s-2);
-  top: var(--tg-s-2);
-  z-index: var(--tg-z-skip);
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--tg-control-height);
-  padding: var(--tg-s-2) var(--tg-s-4);
-  background: var(--tg-accent-emphasis);
-  color: var(--tg-accent-fg);
-  border-radius: var(--tg-r-md);
-  font-size: var(--tg-fs-sm);
-  font-weight: 600;
-  transform: translateY(calc(-120% - var(--tg-s-2)));
-  transition: transform var(--tg-dur) var(--tg-ease);
-}
-.skip-link:focus,
-.skip-link:focus-visible {
-  transform: translateY(0);
-  text-decoration: none;
-  color: var(--tg-accent-fg);
-}
-
 /* Visually-hidden but accessible to assistive tech. */
 .sr-only {
   position: absolute;
@@ -164,16 +126,6 @@ main {
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
-}
-
-/* ===== Skeleton shimmer (shared by Skeleton component + view skeletons) ===== */
-@keyframes tg-skel {
-  0% {
-    background-position: 200% 0;
-  }
-  100% {
-    background-position: -200% 0;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

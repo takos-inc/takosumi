@@ -593,7 +593,7 @@ describe("installed app page", () => {
       expect(src).not.toContain('from "../../lib/git-revision-plan.ts"');
       expect(src).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/run-retry\.ts"/mu);
     }
-    expect(page).toContain('const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"));');
+    expect(page).toContain('const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"), loadErrorsMessages);');
     expect(workspace).toContain('const loadSecondaryActions = routeModule(() => import("./app-secondary-actions.ts"));');
     expect(workspace).toContain('const loadConnectionsApi = routeModule(() => import("../../lib/control-api-connections.ts"));');
     expect(page).toContain('const loadCreatedSection = routeModule(() => import("./AppCreatedSection.tsx"));');

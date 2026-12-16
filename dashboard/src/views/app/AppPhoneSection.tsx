@@ -28,7 +28,7 @@
  */
 import "./app-page.css";
 import "./app-phone.css";
-import { batch, createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, createUniqueId, For, type JSX, on, onCleanup, Show } from "solid-js";
 import { Copy, ExternalLink, Share2, Smartphone } from "lucide-solid";
 import { Badge, Button } from "../../components/ui/index.ts";
 import { locale, t, type MessageKey } from "../../i18n/index.ts";
@@ -150,6 +150,7 @@ function PhoneSection(props: {
   readonly missing: boolean;
 }): JSX.Element {
   const env = browserShareEnvironment();
+  const confirmTitleId = createUniqueId();
   const platform = currentOpenPlatform();
   const phone = platform === "desktop" ? undefined : platform;
   const qr = createMemo(() => qrCodeSvg(props.url));
@@ -254,6 +255,10 @@ function PhoneSection(props: {
     if (next === "copied") clearTimer = setTimeout(() => setOutcome(undefined), COPIED_NOTICE_MS);
   };
   const rememberCleared = () => rememberClearedScreen() === screenIdentity();
+  const rememberClearedMessage = () =>
+    locale().startsWith("ja")
+      ? "この端末で覚えていた開き方を消しました。"
+      : "Forgot the remembered choice on this device.";
   createEffect(
     on(
       screenIdentity,
@@ -466,7 +471,7 @@ function PhoneSection(props: {
                   <div
                     class="ap-phone-confirm"
                     role="group"
-                    aria-labelledby="app-phone-confirm-title"
+                    aria-labelledby={confirmTitleId}
                     data-testid="app-phone-confirm"
                     onKeyDown={(event) => {
                       if (event.key === "Escape" && !isImeComposing(event)) {
@@ -476,7 +481,7 @@ function PhoneSection(props: {
                       }
                     }}
                   >
-                    <p id="app-phone-confirm-title"><strong>{confirmTitle(value())}</strong></p>
+                    <p id={confirmTitleId}><strong>{confirmTitle(value())}</strong></p>
                     <p class="ap-muted">{t("app.phone.confirmBody", { host: connectHost() })}</p>
                     <div class="ap-row-actions">
                       <a
@@ -592,9 +597,7 @@ function PhoneSection(props: {
                   )}
                 </Show>
                 <Show when={!rememberFailed() && !remembered() && rememberCleared()}>
-                  {locale() === "ja"
-                    ? "この端末で覚えていた開き方を消しました。"
-                    : "Forgot the remembered choice on this device."}
+                  {rememberClearedMessage()}
                 </Show>
               </p>
               <Show when={!rememberFailed() && remembered()}>

@@ -651,6 +651,15 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         await expect(page.getByText(/showing the last loaded state/i)).toBeVisible();
         await expect(app).toBeVisible();
 
+        // A read retry keeps the app and cannot submit a second Run.
+        const retry = page.getByRole("alert").filter({ hasText: /showing the last loaded state/i })
+          .getByRole("button", { name: "Retry", exact: true });
+        readStatus = 200;
+        await retry.click();
+        await expect(page.getByText(/showing the last loaded state/i)).toHaveCount(0);
+        await expect(app).toBeVisible();
+        await expect.poll(() => runReads).toEqual([200, 503, 200]);
+
         readStatus = unavailable;
         await returnToRunTab(page);
         await expect(page.getByRole("heading", {
@@ -660,7 +669,8 @@ export function registerRunDetailCases(mode: DashboardE2EMode) {
         await expect(backToApp).toHaveCount(0);
         const backToHome = page.getByRole("link", { name: "Back to Home", exact: true });
         await expect(backToHome).toHaveCount(1);
-        expect(runReads).toEqual([200, 503, unavailable]);
+        expect(runReads).toEqual([200, 503, 200, unavailable]);
+        await expect(retry).toHaveCount(0);
         expect({ logs, streams, writes }).toEqual({ logs: 1, streams: 0, writes: [] });
 
         if (unavailable === 403) {
