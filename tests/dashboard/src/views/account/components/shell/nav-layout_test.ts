@@ -170,7 +170,7 @@ describe("dashboard shell navigation layout", () => {
   });
 
   test("browse and install are ONE page: /new is the store tab, /store only redirects", () => {
-    expect(indexSource).toContain('<Route path="/new" component={NewRoute} />');
+    expect(indexSource).toContain('<Route path="/new" component={NewRoute} preload={preloadNewRoute} />');
     expect(indexSource).toContain("<InstallView />");
     expect(indexSource).not.toContain("StoreView");
     expect(indexSource).toContain('path="/store"');

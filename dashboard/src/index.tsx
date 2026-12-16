@@ -80,14 +80,10 @@ const AppManagement = lazy(routeModule(() => import("./views/app/AppPage.tsx")))
 const AppShortcut = lazy(routeModule(() => import("./views/app/AppLaunch.tsx")));
 const InstallView = lazy(
   routeModule(async () => {
-    const mod = await import("./views/new/InstallView.tsx");
-    if (
-      window.location.pathname === "/new" &&
-      !window.location.search &&
-      (typeof navigator === "undefined" || navigator.onLine !== false)
-    ) {
-      void mod.preloadStorePage().catch(() => {});
-    }
+    const [mod] = await Promise.all([
+      import("./views/new/InstallView.tsx"),
+      import("./views/new/StorePage.tsx"),
+    ]);
     return mod;
   }),
 );
@@ -217,12 +213,15 @@ function NewRoute() {
   if (hasLegacyCapsule) return <LegacyNewRoute />;
   return initialSearch ? <InstallDetailView /> : <InstallView />;
 }
-Object.assign(NewRoute, {
-  preload: () => {
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    void InstallView.preload().catch(() => {});
-  },
-});
+function preloadNewRoute({ location }: RoutePreloadFuncArgs) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  if (new URLSearchParams(location.search).has("capsule")) {
+    void LegacyNewRoute.preload().catch(() => {});
+    return;
+  }
+  const target = location.search ? InstallDetailView : InstallView;
+  void target.preload().catch(() => {});
+}
 
 /**
  * Legacy workspace settings routes remain graceful entrances during migration.
@@ -293,7 +292,7 @@ function App() {
           stay routable. */}
       <Route component={ReadyShellLayout}>
         <Route path="/" component={AppListView} />
-        <Route path="/new" component={NewRoute} />
+        <Route path="/new" component={NewRoute} preload={preloadNewRoute} />
         <Route path="/connections" component={ConnectionsView} />
         <Route path="/account/connections" component={() => <RedirectWithQuery to="/connections" />} />
         <Route path="/account" component={AccountView} />
@@ -446,7 +445,11 @@ if (signedInEntry) {
   const shellReady = preload(() => ShellLayout.preload()).catch(() => {});
   const entryScreen = {
     "": AppListView,
-    new: window.location.search ? InstallDetailView : InstallView,
+    new: !window.location.search
+      ? InstallView
+      : new URLSearchParams(window.location.search).has("capsule")
+        ? LegacyNewRoute
+        : InstallDetailView,
     connections: ConnectionsView,
     notifications: NotificationsView,
     account: AccountView,
@@ -492,9 +495,6 @@ if (signedInEntry) {
     const screen = entryScreen[section];
     if (screen) void preload(() => screen.preload()).catch(() => {});
     if (screen === AccountView) preloadColdAccountSection(entryPath);
-    if (screen === InstallView && !window.location.search) {
-      void preload(() => import("./views/new/StorePage.tsx")).catch(() => {});
-    }
     if (screen === AppManagement && !isAppLaunchEntry(window.location)) {
       void preload(() => AppManagePage.preload()).catch(() => {});
       void ensurePageMessages("app-overview").catch(() => {});

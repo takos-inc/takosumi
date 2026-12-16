@@ -248,10 +248,34 @@ describe("Wave 17D — Deep i18n Slices, Parallel Preloads, CSS Finish, API Slim
     expect(indexTsx).toContain('import("./views/account/components/NotificationDevicesCard.tsx")');
     expect(indexTsx).toContain("if (screen === AccountView) preloadColdAccountSection(entryPath);");
 
-    // Cold bare /new preloads StorePage in parallel; query-carrying /new?... does NOT.
-    expect(indexTsx).toContain("if (screen === InstallView && !window.location.search) {");
-    expect(indexTsx).toContain('void preload(() => import("./views/new/StorePage.tsx")).catch(() => {});');
-    expect(indexTsx).toContain("void mod.preloadStorePage().catch(() => {});");
+    // Cold and SPA /new preloads route `?capsule` -> LegacyNewRoute, query-carrying
+    // `/new?...` -> InstallDetailView (NEVER InstallView/StorePage), and bare `/new`
+    // -> InstallView (which loads InstallView.tsx + StorePage.tsx in parallel inside routeModule).
+    expect(indexTsx).toMatch(
+      /const InstallView = lazy\(\s*routeModule\(async \(\) => \{\s*const \[mod\] = await Promise\.all\(\[\s*import\("\.\/views\/new\/InstallView\.tsx"\),\s*import\("\.\/views\/new\/StorePage\.tsx"\),\s*\]\);/u,
+    );
+    expect(indexTsx).toContain(
+      'const InstallDetailView = page(() => import("./views/new/InstallView.tsx"), "install");',
+    );
+    expect(indexTsx).not.toContain("Object.assign(NewRoute");
+    expect(indexTsx).not.toContain('void preload(() => import("./views/new/StorePage.tsx"))');
+    const preloadNewStart = indexTsx.indexOf("function preloadNewRoute(");
+    const preloadNewEnd = indexTsx.indexOf("function legacyWorkspaceSettingsTarget");
+    expect(preloadNewStart).toBeGreaterThan(-1);
+    expect(preloadNewEnd).toBeGreaterThan(preloadNewStart);
+    const preloadNewBlock = indexTsx.slice(preloadNewStart, preloadNewEnd);
+    expect(preloadNewBlock).toContain("function preloadNewRoute({ location }: RoutePreloadFuncArgs)");
+    expect(preloadNewBlock).toContain('if (typeof navigator !== "undefined" && navigator.onLine === false) return;');
+    expect(preloadNewBlock).toContain('if (new URLSearchParams(location.search).has("capsule")) {');
+    expect(preloadNewBlock).toContain("void LegacyNewRoute.preload().catch(() => {});");
+    expect(preloadNewBlock).toContain("const target = location.search ? InstallDetailView : InstallView;");
+    expect(preloadNewBlock).toContain("void target.preload().catch(() => {});");
+    expect(preloadNewBlock).not.toContain("StorePage");
+    expect(preloadNewBlock).not.toContain("InstallView.preload()");
+    expect(indexTsx).toContain('<Route path="/new" component={NewRoute} preload={preloadNewRoute} />');
+    expect(indexTsx).toMatch(
+      /new:\s*!window\.location\.search\s*\?\s*InstallView\s*:\s*new URLSearchParams\(window\.location\.search\)\.has\("capsule"\)\s*\?\s*LegacyNewRoute\s*:\s*InstallDetailView,/u,
+    );
 
     // Cold /apps/:id (non-launch) fires AppManagePage.preload() + ensurePageMessages("app-overview") in parallel.
     expect(indexTsx).toContain("if (screen === AppManagement && !isAppLaunchEntry(window.location)) {");

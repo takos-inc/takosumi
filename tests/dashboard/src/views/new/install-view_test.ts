@@ -42,7 +42,7 @@ describe("attempt-driven install page", () => {
     expect(router).toMatch(
       /const InstallView = lazy\(\s*routeModule\([\s\S]*?import\("\.\/views\/new\/InstallView\.tsx"\)/u,
     );
-    expect(router).toContain('<Route path="/new" component={NewRoute} />');
+    expect(router).toContain('<Route path="/new" component={NewRoute} preload={preloadNewRoute} />');
     expect(router).toContain("<InstallView />");
     expect(router).toContain('<Route path="/install" component={InstallEntryRoute} />');
     expect(router).toContain('<Route path="/store" component={() => <RedirectWithQuery to="/new" />} />');

@@ -1118,7 +1118,7 @@ export function registerNavigationAccountCases(mode: string): void {
         // Also exercise the generated hint losing the session asset before
         // the entry module is available to register its import listeners.
         const entry = Promise.withResolvers<void>();
-        if (blocked) await page.route(/\/assets\/index-[^/]+\.js$/u, async route => {
+        if (blocked) await page.route(/\/assets\/(?:index|startup)-[^/]+\.js$/u, async route => {
           await entry.promise;
           await route.continue();
         });

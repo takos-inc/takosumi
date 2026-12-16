@@ -2817,6 +2817,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                         </Show>
                         <details
                           class="wb-disclosure"
+                          data-testid="run-diagnostics-disclosure"
                           ref={setDiagnosticsDetailsEl}
                           onToggle={(event) => {
                             if (event.currentTarget.open) setDiagnosticsOpen(true);

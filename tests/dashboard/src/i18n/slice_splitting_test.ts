@@ -1443,7 +1443,8 @@ describe("browser i18n slice loader", () => {
     // 1. Verify NewRoute mounts the explicit `"install"`-scoped InstallDetailView
     // when entered with non-empty router location.search (captured once via
     // untrack so bare /new -> /new?tcsListing=... keeps InstallView mounted),
-    // while keeping NewRoute.preload scoped to bare InstallView (home only).
+    // and preloadNewRoute / entryScreen route bare `/new` -> InstallView,
+    // `?capsule` -> LegacyNewRoute, and other `/new?...` -> InstallDetailView.
     const routerSource = readFileSync(resolve(dashboardSrc, "index.tsx"), "utf8");
     expect(routerSource).toContain(
       'const InstallDetailView = page(() => import("./views/new/InstallView.tsx"), "install");',
@@ -1455,10 +1456,15 @@ describe("browser i18n slice loader", () => {
     const newRouteBlock = routerSource.slice(newRouteStart, newRouteEnd);
     expect(newRouteBlock).toContain("const initialSearch = untrack(() => location.search);");
     expect(newRouteBlock).toContain("return initialSearch ? <InstallDetailView /> : <InstallView />;");
-    expect(newRouteBlock).toContain("void InstallView.preload().catch(() => {});");
-    expect(newRouteBlock).not.toContain("InstallDetailView.preload()");
+    expect(newRouteBlock).toContain("function preloadNewRoute({ location }: RoutePreloadFuncArgs)");
+    expect(newRouteBlock).toContain("void LegacyNewRoute.preload().catch(() => {});");
+    expect(newRouteBlock).toContain("const target = location.search ? InstallDetailView : InstallView;");
+    expect(newRouteBlock).toContain("void target.preload().catch(() => {});");
+    expect(routerSource).toContain('<Route path="/new" component={NewRoute} preload={preloadNewRoute} />');
     expect(routerSource).toContain("setPageMessageLocation(");
-    expect(routerSource).toContain("new: window.location.search ? InstallDetailView : InstallView,");
+    expect(routerSource).toMatch(
+      /new:\s*!window\.location\.search\s*\?\s*InstallView\s*:\s*new URLSearchParams\(window\.location\.search\)\.has\("capsule"\)\s*\?\s*LegacyNewRoute\s*:\s*InstallDetailView,/u,
+    );
 
     // 2. Behavioral loader regression: after loading `"app"` scope on `/apps/cap_1`,
     // invoking `ensurePageMessages("install")` while `window.location.pathname`
