@@ -1,15 +1,17 @@
 import { batch, createEffect, createSignal, createUniqueId, For, on, onCleanup, Show } from "solid-js";
 import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Play, Star, X } from "lucide-solid";
 import type { TcsLocale } from "../../lib/tcs-aggregate.ts";
+import type {
+  TcsGalleryItem,
+  TcsListing,
+  TcsLocalizedText,
+  TcsRating,
+  TcsReviewsPage,
+} from "../../lib/tcs-client.ts";
 import {
   fetchTcsReviewsPage,
   tcsListingPageHref,
-  type TcsGalleryItem,
-  type TcsListing,
-  type TcsLocalizedText,
-  type TcsRating,
-  type TcsReviewsPage,
-} from "../../lib/tcs-client.ts";
+} from "../../lib/tcs-detail.ts";
 import "./StoreListingDetails.css";
 
 const copy = {

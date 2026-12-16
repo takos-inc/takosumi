@@ -20,7 +20,7 @@ import {
   Switch,
   untrack,
 } from "solid-js";
-import { useBeforeLeave, useIsRouting, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
+import { A, useBeforeLeave, useIsRouting, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import { Inbox, MoreVertical, Plus, Search, Settings2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
 import type { HomeInstallation } from "./HomeInstallTile.tsx";
@@ -45,7 +45,14 @@ import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import { syncLiveNeedsAttentionAppsCount } from "../../lib/live-attention.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { createInstallActivityFeed, installActivityLabel, type VerifiedInstallActivity } from "../../lib/install-activity-feed.ts";
-import { routeModule } from "../../lib/route-module.ts";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  isLikelyStaleAssetError,
+  reloadDashboard,
+} from "../../lib/chunk-reload.ts";
+import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
+import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
 
 const loadHomeInstallTile = routeModule(() => import("./HomeInstallTile.tsx"));
 const HomeInstallTile = lazy(loadHomeInstallTile);
@@ -898,6 +905,181 @@ function kindClass(kind: string | undefined): string {
     : "av-tile-k-default";
 }
 
+function HomeTileContextMenuFallback(props: {
+  readonly id: string;
+  readonly name: string;
+  readonly pageHref: string;
+  readonly error: unknown;
+  readonly retry: () => void;
+  readonly getTileWrap: () => HTMLSpanElement | undefined;
+  readonly onNavigate: (event: MouseEvent) => void;
+  readonly onClose: (restoreFocus?: boolean) => void;
+}) {
+  const unrequested = props.error instanceof OfflineRouteError;
+  const staleAsset =
+    !unrequested &&
+    (Boolean(failedRouteModule(props.error)) || isLikelyStaleAssetError(props.error));
+  const offline = createOfflineState();
+  const [position, setPosition] = createSignal<{ readonly left: number; readonly top: number }>();
+  let menuRef: HTMLDivElement | undefined;
+  let manageLink: HTMLAnchorElement | undefined;
+  let disposed = false;
+  if (!unrequested) {
+    console.error("[dashboard] HomeTileContextMenu load error", props.error);
+  }
+  const updatePosition = () => {
+    if (disposed || typeof window === "undefined" || !menuRef?.isConnected) return;
+    const wrapRect = props.getTileWrap()?.getBoundingClientRect();
+    const menuRect = menuRef.getBoundingClientRect();
+    const margin = 12;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const menuWidth = menuRect.width || Math.min(224, Math.max(0, vw - margin * 2));
+    const menuHeight = menuRect.height || 140;
+    const maxLeft = Math.max(margin, vw - margin - menuWidth);
+    const maxTop = Math.max(margin, vh - margin - menuHeight);
+    const preferredLeft = wrapRect ? wrapRect.right - menuWidth : margin;
+    const belowTop = wrapRect ? wrapRect.top + 44 : margin;
+    const aboveTop = wrapRect ? wrapRect.top - menuHeight - 6 : margin;
+    const preferredTop = belowTop <= maxTop || aboveTop < margin ? belowTop : aboveTop;
+    setPosition({
+      left: Math.min(Math.max(margin, preferredLeft), maxLeft),
+      top: Math.min(Math.max(margin, preferredTop), maxTop),
+    });
+  };
+  onMount(() => {
+    updatePosition();
+    queueMicrotask(() => {
+      if (disposed) return;
+      updatePosition();
+      if (manageLink?.isConnected) manageLink.focus({ preventScroll: true });
+    });
+    const closeOutside = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && (props.getTileWrap()?.contains(target) || menuRef?.contains(target))) return;
+      props.onClose();
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      props.onClose(true);
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    onCleanup(() => {
+      disposed = true;
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("focusin", closeOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    });
+  });
+  onCleanup(() => {
+    disposed = true;
+    if (!unrequested) cancelDashboardRecovery(props.error);
+  });
+
+  return (
+    <div
+      ref={menuRef}
+      id={props.id}
+      class="av-tile-context-fallback"
+      data-testid="home-tile-menu-fallback"
+      role="group"
+      aria-label={t("apps.menuAria", { name: props.name })}
+      style={{
+        position: "fixed",
+        left: `${position()?.left ?? 12}px`,
+        top: `${position()?.top ?? 12}px`,
+        visibility: position() ? undefined : "hidden",
+        "z-index": "var(--tg-z-popover)",
+        "min-width": "min(14rem, calc(100vw - 24px))",
+        "max-width": "calc(100vw - 24px)",
+        "max-height": "calc(100vh - 24px)",
+        "overflow-y": "auto",
+        padding: "var(--tg-s-3)",
+        background: "var(--tg-bg-elev)",
+        border: "1px solid var(--tg-line)",
+        "border-radius": "var(--tg-r-md)",
+        "box-shadow": "var(--tg-shadow-md)",
+        display: "grid",
+        gap: "var(--tg-s-2)",
+        "text-align": "left",
+      }}
+    >
+      <A
+        ref={manageLink}
+        class="tg-btn tg-btn-primary tg-btn-sm"
+        href={props.pageHref}
+        onClick={(event) => {
+          props.onNavigate(event);
+          props.onClose();
+        }}
+      >
+        {t("apps.menuManage")}
+      </A>
+      <p
+        role="alert"
+        style={{
+          margin: "0",
+          "font-size": "var(--tg-fs-xs)",
+          color: "var(--tg-fg-muted)",
+        }}
+      >
+        {unrequested
+          ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeReconnected")
+          : staleAsset
+            ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeInterrupted")
+            : t("errorBoundary.routeBody")}
+      </p>
+      <div style={{ display: "flex", "flex-wrap": "wrap", gap: "var(--tg-s-2)" }}>
+        <Show when={!staleAsset}>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={offline()}
+            onClick={() => {
+              if (offline()) return;
+              props.retry();
+            }}
+          >
+            {t("errorBoundary.tryAgain")}
+          </Button>
+        </Show>
+        <Show when={staleAsset}>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            busy={checkingDashboardAsset(props.error)}
+            disabled={offline()}
+            onClick={() => {
+              if (offline()) return;
+              reloadDashboard(props.error);
+            }}
+          >
+            {t("errorBoundary.reload")}
+          </Button>
+        </Show>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => props.onClose(true)}
+        >
+          {t("common.cancel")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function HomeAppTile(props: {
   readonly name: string;
   readonly app: HomeApp;
@@ -1160,10 +1342,18 @@ function HomeAppTile(props: {
         </Show>
         <Show when={contextMenuOpen() && !manageMode()}>
           <ErrorBoundary
-            fallback={() => {
-              queueMicrotask(() => closeContextMenu(true));
-              return null;
-            }}
+            fallback={(error, retry) => (
+              <HomeTileContextMenuFallback
+                id={contextMenuId}
+                name={name()}
+                pageHref={pageHref()}
+                error={error}
+                retry={retry}
+                getTileWrap={() => tileWrap}
+                onNavigate={props.onNavigate}
+                onClose={closeContextMenu}
+              />
+            )}
           >
             <Suspense>
               <HomeTileContextMenu

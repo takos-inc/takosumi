@@ -96,7 +96,7 @@ describe("page errors stay inside the page", () => {
   test("DeferredSettings resets its error fallback when reopened across open cycles", async () => {
     const deferred = read("components/DeferredSettings.tsx");
     expect(deferred).toContain("() => Boolean(props.open)");
-    expect(deferred).toContain("if (open) retry();");
+    expect(deferred).toContain("if (open && !staleAsset && !offline()) props.retry();");
     expect(deferred).toContain("{ defer: true }");
 
     // Exercise the exact SolidJS ErrorBoundary + deferred open-cycle reset

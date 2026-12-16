@@ -142,7 +142,6 @@
 .ap-page:has(.ap-section-back) :is(.ap-section, .ap-review, :focus-visible) {
   scroll-margin-block-start: calc(var(--tg-topbar-h) + 56px);
 }
-.ap-review { min-width: 0; padding: var(--tg-s-4); border: 1px solid var(--tg-line-strong, var(--tg-line)); border-radius: var(--tg-r-lg); background: var(--tg-bg); scroll-margin-top: calc(var(--tg-topbar-h, 3.5rem) + var(--tg-s-4)); }
 
 /* The selected pane stays flat; individual notices keep their meaning. */
 .ap-page .ap-section.tg-card { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
@@ -151,21 +150,9 @@
 .ap-section-loading[hidden] { display: none; }
 .ap-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--tg-s-4); min-width: 0; scroll-margin-top: calc(var(--tg-topbar-h, 3.5rem) + var(--tg-s-4)); overflow: visible; }
 .ap-section > p { min-width: 0; overflow-wrap: anywhere; }
-.ap-section .tg-toast { min-width: 0; overflow-wrap: anywhere; }
-.ap-section :is(.tg-field, .tg-input, .tg-select, .tg-textarea, .tg-checkbox, input, select, textarea) { min-width: 0; max-width: 100%; }
-.ap-section .tg-checkbox > input { flex: none; }
-.ap-section .tg-checkbox > span { min-width: 0; overflow-wrap: anywhere; }
 .ap-section-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--tg-s-3); min-width: 0; }
 .ap-section-head h2 { margin: 0; font-size: var(--tg-fs-lg); letter-spacing: -0.01em; }
 .ap-section-head p { margin: var(--tg-s-1) 0 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); line-height: 1.6; }
-.ap-subsection { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--tg-s-2); padding-top: var(--tg-s-4); border-top: 1px solid var(--tg-line); min-width: 0; }
-.ap-section > h3, .ap-subsection h3 { margin: 0; font-size: var(--tg-fs-base); }
-
-/* Inline callout (shared between AppManagePage hidden-review banner and Version pane). */
-.ap-callout { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--tg-s-3); padding: var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-lg); background: var(--tg-bg-elev); }
-.ap-callout-info { border-color: var(--tg-info-border); background: var(--tg-info-soft); }
-.ap-callout > div { min-width: 0; flex: 1 1 16rem; }
-.ap-callout p { margin: var(--tg-s-1) 0 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
 
 @media (pointer: coarse), (max-width: 640px) {
   .ap-open-change { min-height: 44px; }
@@ -187,7 +174,6 @@
   .ap-menu-chevron { grid-column: 3; grid-row: 1; }
   .ap-menu-row:has(> .ap-menu-detail) > .ap-menu-icon,
   .ap-menu-row:has(> .ap-menu-detail) > .ap-menu-chevron { grid-row: 1 / span 2; }
-  .ap-callout .tg-btn { width: 100%; justify-content: center; }
 }
 
 @container dashboard-shell (width < 18rem) {

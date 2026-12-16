@@ -68,7 +68,7 @@ import {
 } from "../../lib/provider-connections.ts";
 import { providerConnectionStatusLabel } from "../../lib/labels.ts";
 import { providerRowLabels } from "../../lib/app-page-details.ts";
-import { isSameAppPaneNavigation } from "../../lib/app-links.ts";
+import { isSameAppPaneNavigation } from "../../lib/app-url.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
@@ -188,6 +188,8 @@ export default function AppSettingsSection(props: {
   readonly member?: boolean;
   readonly accessKnown?: boolean;
   readonly memberConnectionChoices?: readonly AppConnectionChoice[];
+  readonly memberChoicesLoading?: boolean;
+  readonly memberChoicesFailed?: boolean;
   readonly canCreateConnection?: boolean;
   readonly installConfig: InstallConfig | undefined;
   readonly installConfigLoading: boolean;
@@ -319,6 +321,18 @@ export default function AppSettingsSection(props: {
     !props.member && Boolean(props.connectionsFailed) && !props.connectionsLoading;
   const ownerConnectionsUnavailable = () =>
     ownerConnectionsLoading() || ownerConnectionsFailed();
+  const memberConnectionsLoading = () =>
+    Boolean(props.member) && Boolean(props.memberChoicesLoading);
+  const memberConnectionsFailed = () =>
+    Boolean(props.member) && Boolean(props.memberChoicesFailed) && !props.memberChoicesLoading;
+  const memberConnectionsUnavailable = () =>
+    memberConnectionsLoading() || memberConnectionsFailed();
+  const connectionsLoadingState = () =>
+    ownerConnectionsLoading() || memberConnectionsLoading();
+  const connectionsFailedState = () =>
+    ownerConnectionsFailed() || memberConnectionsFailed();
+  const connectionsUnavailable = () =>
+    ownerConnectionsUnavailable() || memberConnectionsUnavailable();
   const [ownerConnectionsLoaded, setOwnerConnectionsLoaded] = createSignal(false);
   let loadedConnectionsScope: string | undefined;
   createEffect(() => {
@@ -337,7 +351,9 @@ export default function AppSettingsSection(props: {
   // Keep already-loaded connection controls mounted during background
   // refetchConnections() so closing the inline form does not drop focus to the heading.
   const showConnectionControls = () =>
-    !ownerConnectionsFailed() && (!ownerConnectionsLoading() || ownerConnectionsLoaded());
+    !connectionsFailedState() &&
+    (!ownerConnectionsLoading() || ownerConnectionsLoaded()) &&
+    !memberConnectionsLoading();
   const hasSettingsReadError = () =>
     (!props.installConfigLoading && !configCurrent()) ||
     (!props.authorityLoading && (props.authorityFailed || !props.authorityGuard));
@@ -345,7 +361,7 @@ export default function AppSettingsSection(props: {
     props.installConfigLoading ||
     props.authorityLoading ||
     props.bindingsLoading ||
-    (ownerConnectionsLoading() && (connectionPane() || rows().length > 0));
+    (connectionsLoadingState() && (connectionPane() || rows().length > 0));
   createEffect(() => {
     if (!readPending()) setRetryingReads(false);
   });
@@ -355,7 +371,7 @@ export default function AppSettingsSection(props: {
   const showSettingsReadError = () =>
     hasSettingsReadError() ||
     props.bindingsFailed ||
-    (rows().length > 0 && ownerConnectionsFailed()) ||
+    (rows().length > 0 && connectionsFailedState()) ||
     (retryingReads() && readPending());
   const retryReads = () => {
     if (readPending()) return;
@@ -565,7 +581,7 @@ export default function AppSettingsSection(props: {
     setFormError(undefined);
     const read = currentRead();
     if (!read?.bindings || conflicts() || props.accessKnown === false || props.reviewBusy || !dirty()) return;
-    if (rows().length > 0 && ownerConnectionsUnavailable()) return;
+    if (rows().length > 0 && (ownerConnectionsUnavailable() || (bindingsDirty() && memberConnectionsUnavailable()))) return;
     const { config, guard } = read;
     const bindings = props.member && !bindingsDirty()
       ? { bindings: rows() } : reviewedBindings(rows(), props.connections, props.memberConnectionChoices);
@@ -655,9 +671,9 @@ export default function AppSettingsSection(props: {
                 const selected = () => choices().find((c) => c.id === row().connectionId);
                 const bound = () => selected() || (props.member && row().connectionId);
                 const connectionState = () =>
-                  ownerConnectionsLoading()
+                  connectionsLoadingState()
                     ? "loading"
-                    : ownerConnectionsFailed()
+                    : connectionsFailedState()
                       ? "error"
                       : bound()
                         ? "connected"
@@ -673,9 +689,9 @@ export default function AppSettingsSection(props: {
                     <div class="iv-connection-head">
                       <strong>{rowLabels()[index]}</strong>
                       <Show
-                        when={!ownerConnectionsUnavailable()}
+                        when={!connectionsUnavailable()}
                         fallback={
-                          <Show when={ownerConnectionsLoading()}>
+                          <Show when={connectionsLoadingState()}>
                             <Badge tone="muted">{t("common.loading")}</Badge>
                           </Show>
                         }
@@ -823,7 +839,15 @@ export default function AppSettingsSection(props: {
             <Show when={props.bindingsFailed}>
               <p class="wa-error" role="alert" data-settings-read-error="bindings">{t("app.settings.connectionsLoadFailed")}</p>
             </Show>
-            <Show when={(rows().length > 0 && ownerConnectionsFailed()) || (retryingReads() && rows().length > 0 && !props.member && Boolean(props.connectionsFailed))}>
+            <Show
+              when={
+                (rows().length > 0 && connectionsFailedState()) ||
+                (retryingReads() &&
+                  rows().length > 0 &&
+                  ((!props.member && Boolean(props.connectionsFailed)) ||
+                    (Boolean(props.member) && Boolean(props.memberChoicesFailed))))
+              }
+            >
               <p class="wa-error" role="alert" data-settings-read-error="connections">{t("conn.list.error")}</p>
             </Show>
             <Button type="button" variant="secondary" busy={readPending()} onClick={retryReads}>
@@ -871,7 +895,7 @@ export default function AppSettingsSection(props: {
               variant="primary"
               type="submit"
               busy={props.starting}
-              disabled={(props.reviewBusy && !props.starting) || composingVariables().size > 0 || (rows().length > 0 && ownerConnectionsUnavailable())}
+              disabled={(props.reviewBusy && !props.starting) || composingVariables().size > 0 || (rows().length > 0 && (ownerConnectionsUnavailable() || (bindingsDirty() && memberConnectionsUnavailable())))}
             >
               {t("app.settings.review")}
             </Button>

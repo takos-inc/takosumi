@@ -11,6 +11,7 @@ const read = (relativePath: string) =>
   );
 
 const cardSource = read("views/account/components/SignInMethodsCard.tsx");
+const formSource = read("views/account/components/SignInPasswordForm.tsx");
 const profileSource = read("views/account/sections/ProfileSection.tsx");
 const passwordAuthCss = read("styles/password-auth.css");
 const tokensCss = read("styles/tokens.css");
@@ -36,19 +37,19 @@ describe("SignInMethodsCard UX, feedback placement, and focus management", () =>
   });
 
   test("wires inline validation errors onto FormField controls without duplicating form banners", () => {
-    expect(cardSource).toContain("error={usernameFieldError(true)}");
-    expect(cardSource).toContain("invalid={Boolean(usernameFieldError(true))}");
-    expect(cardSource).toContain("error={passwordFieldError()}");
-    expect(cardSource).toContain("invalid={Boolean(passwordFieldError())}");
-    expect(cardSource).toContain("error={confirmFieldError()}");
-    expect(cardSource).toContain("invalid={Boolean(confirmFieldError())}");
+    expect(formSource).toContain("error={usernameFieldError()}");
+    expect(formSource).toContain("invalid={Boolean(usernameFieldError())}");
+    expect(formSource).toContain("error={passwordFieldError()}");
+    expect(formSource).toContain("invalid={Boolean(passwordFieldError())}");
+    expect(formSource).toContain("error={confirmFieldError()}");
+    expect(formSource).toContain("invalid={Boolean(confirmFieldError())}");
 
     // Client-side validation focuses the offending input.
-    expect(cardSource).toMatch(
-      /if \(!validNewPassword\(password\)\) \{\s*setError\("password\.error\.length"\);\s*newPasswordRef\?\.focus\(\);\s*return;\s*\}/u,
+    expect(formSource).toMatch(
+      /if \(!validNewPassword\(password\)\) \{\s*props\.onErrorChange\("password\.error\.length"\);\s*newPasswordRef\?\.focus\(\);\s*return;\s*\}/u,
     );
-    expect(cardSource).toMatch(
-      /if \(password !== fields\.get\("confirmPassword"\)\) \{\s*setError\("password\.error\.confirm"\);\s*confirmPasswordRef\?\.focus\(\);\s*return;\s*\}/u,
+    expect(formSource).toMatch(
+      /if \(password !== fields\.get\("confirmPassword"\)\) \{\s*props\.onErrorChange\("password\.error\.confirm"\);\s*confirmPasswordRef\?\.focus\(\);\s*return;\s*\}/u,
     );
 
     // Inline errors are suppressed from the form-level banner while the form is open.
@@ -62,21 +63,21 @@ describe("SignInMethodsCard UX, feedback placement, and focus management", () =>
   });
 
   test("prevents saved and error states from coexisting when refreshSession fails after password update", () => {
-    const submitSource = cardSource.slice(
-      cardSource.indexOf("async function submit("),
-      cardSource.indexOf("const passwordInfo ="),
+    const submitSource = formSource.slice(
+      formSource.indexOf("async function submit("),
+      formSource.indexOf("return (\n    <form"),
     );
-    expect(submitSource).toContain("setError(undefined);\n    setSaved(false);");
+    expect(submitSource).toContain("props.onErrorChange(undefined);\n    props.onSavedChange(false);");
     // Never marks saved before refreshSession() confirms the updated session.
     expect(submitSource.indexOf("const session = await refreshSession();")).toBeLessThan(
-      submitSource.indexOf("setSaved(true);"),
+      submitSource.indexOf("props.onSavedChange(true);"),
     );
     expect(submitSource).toMatch(
-      /if \(!session \|\| session\.subject !== result\.subject\) \{\s*setFormOpen\(false\);\s*setSaved\(false\);\s*setError\("account\.passkey\.session"\);\s*return;\s*\}/u,
+      /if \(!session \|\| session\.subject !== result\.subject\) \{\s*props\.onClose\(\);\s*props\.onSavedChange\(false\);\s*props\.onErrorChange\("account\.passkey\.session"\);\s*return;\s*\}/u,
     );
     // Catch path also clears saved before reporting an error.
     const catchBlock = submitSource.slice(submitSource.indexOf("} catch (err) {"));
-    expect(catchBlock).toContain("setSaved(false);");
+    expect(catchBlock).toContain("props.onSavedChange(false);");
     expect(catchBlock).toContain('"account.passkey.session"');
     expect(en["account.passkey.session"].length).toBeGreaterThan(0);
     expect(ja["account.passkey.session"].length).toBeGreaterThan(0);
@@ -84,28 +85,26 @@ describe("SignInMethodsCard UX, feedback placement, and focus management", () =>
 
   test("restores keyboard focus on open, cancel, save completion, and uses Toast for status announcements", () => {
     expect(cardSource).toContain("ref={toggleRef}");
-    expect(cardSource).toContain("ref={formRef}");
-    expect(cardSource).toContain("ref={usernameRef}");
-    expect(cardSource).toContain("ref={currentPasswordRef}");
-    expect(cardSource).toContain("ref={newPasswordRef}");
-    expect(cardSource).toContain("ref={confirmPasswordRef}");
-    // Opening the form focuses the first mounted input without stealing focus
+    expect(formSource).toContain("ref={formRef}");
+    expect(formSource).toContain("ref={usernameRef}");
+    expect(formSource).toContain("ref={currentPasswordRef}");
+    expect(formSource).toContain("ref={newPasswordRef}");
+    expect(formSource).toContain("ref={confirmPasswordRef}");
+    // Opening the lazy form focuses the first mounted input without stealing focus
     // if keyboard/autofill/script interaction already moved inside the form.
-    expect(cardSource).toMatch(
-      /setFormOpen\(true\);\s*focusFirstInput\(\);/u,
+    expect(formSource).toContain("onMount(focusFirstInput);");
+    expect(formSource).toContain("queueMicrotask(");
+    expect(formSource).toContain(
+      "if (props.signal.aborted || formRef?.contains(document.activeElement)) {",
     );
-    expect(cardSource).toContain("queueMicrotask(");
-    expect(cardSource).toContain(
-      "if (controller.signal.aborted || !formOpen() || formRef?.contains(document.activeElement)) return;",
+    expect(formSource).toContain("usernameRef?.isConnected ? usernameRef : undefined");
+    expect(formSource).toContain("currentPasswordRef?.isConnected ? currentPasswordRef : undefined");
+    expect(formSource).toContain("newPasswordRef?.isConnected ? newPasswordRef : undefined");
+    // Cancel and save completion restore focus to toggleRef (or fallback on refetch error).
+    expect(formSource).toMatch(
+      /props\.onClose\(\);\s*props\.onErrorChange\(undefined\);\s*props\.onRestoreFocus\(\);/u,
     );
-    expect(cardSource).toContain("usernameRef?.isConnected ? usernameRef : undefined");
-    expect(cardSource).toContain("currentPasswordRef?.isConnected ? currentPasswordRef : undefined");
-    expect(cardSource).toContain("newPasswordRef?.isConnected ? newPasswordRef : undefined");
-    // Cancel and save completion restore focus to toggleRef.
-    expect(cardSource).toMatch(
-      /setFormOpen\(false\);\s*setError\(undefined\);\s*restoreToggleFocus\(\);/u,
-    );
-    expect(cardSource).toContain("if (passwordSaved) restoreToggleFocus();");
+    expect(formSource).toContain("if (passwordSaved) props.onRestoreFocus();");
     // Uses Toast for reliable live-region announcements.
     expect(cardSource).toContain("<Toast");
     expect(cardSource).toContain('tone="success"');

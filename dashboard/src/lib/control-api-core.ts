@@ -17,10 +17,8 @@ import {
   throwIfAborted,
   throwIfReadRetired,
   withControlDeadline,
-  type ControlReadScope,
   type RequestOpts,
 } from "./control-transport.ts";
-import { SharedAuthSessionPreflightError } from "./shared-auth-session-preflight.ts";
 import type {
   ActivityEvent as ContractActivityEvent,
   BackupRecord as ContractBackupRecord,
@@ -195,33 +193,6 @@ export async function fetchAllPages<T>(
     cursor = body.nextCursor;
   }
   return all;
-}
-
-export function isMutationOutcomeUnknown(error: unknown): boolean {
-  // The guarded transport has not dispatched the mutation if health failed.
-  if (error instanceof SharedAuthSessionPreflightError) return false;
-  if (error instanceof ControlApiIndeterminateError) return true;
-  if (error instanceof ControlApiError) {
-    return error.status === 0 || error.status >= 500;
-  }
-  // `fetch` rejects with a transport error when no HTTP response was
-  // observed. A definite HTTP rejection is always represented by
-  // ControlApiError and is handled above.
-  return true;
-}
-
-/** Bound the write and preserve a client rejection even if its body stalls. */
-export async function submitBoundedControlWrite<T>(label: string, path: string, options: RequestOpts): Promise<T> {
-  let responseStatus: number | undefined;
-  try {
-    return await withControlDeadline(label, options, (scope) => controlFetch<T>(path, {
-      ...options,
-      ...scope,
-      onResponseStatus: (status) => { responseStatus = status; },
-    }));
-  } catch (failure) {
-    throw clientRejectionOnDeadline(responseStatus, failure) ?? failure;
-  }
 }
 
 export function isAbortError(error: unknown): boolean {
@@ -652,9 +623,6 @@ export interface WorkspaceListPage {
   readonly nextCursor?: string;
   readonly pinnedWorkspaceId?: string;
 }
-type WorkspaceEnvelope = {
-  readonly workspace: Workspace;
-};
 
 export const DASHBOARD_WORKSPACE_LIST_LIMIT = 50;
 
@@ -698,64 +666,6 @@ export async function listWorkspaces(
   ).workspaces;
 }
 
-export async function createWorkspace(input: {
-  readonly handle: string;
-  readonly displayName?: string;
-  readonly type?: WorkspaceType;
-}, options: Pick<RequestOpts, "beforeDispatch"> = {}): Promise<Workspace> {
-  const body = await controlFetch<WorkspaceEnvelope>(`${BASE}/workspaces`, {
-    ...options,
-    method: "POST",
-    body: {
-      handle: input.handle,
-      displayName: input.displayName ?? input.handle,
-      type: input.type ?? "personal",
-    },
-  });
-  return body.workspace;
-}
-
-export async function getWorkspace(workspaceId: string, options: ControlReadScope = {}): Promise<Workspace> {
-  const body = await controlFetch<WorkspaceEnvelope>(
-    `${BASE}/workspaces/${encodeURIComponent(workspaceId)}`,
-    options,
-  );
-  return body.workspace;
-}
-
-export async function getWorkspaceBilling(
-  workspaceId: string,
-): Promise<WorkspaceBilling> {
-  const body = await controlFetch<{ billing: WorkspaceBilling }>(
-    `${BASE}/workspaces/${encodeURIComponent(workspaceId)}/billing`,
-  );
-  return body.billing;
-}
-
-export async function listWorkspaceUsagePage(
-  workspaceId: string,
-  options: {
-    readonly cursor?: string;
-    readonly limit?: number;
-    readonly signal?: AbortSignal;
-  } = {},
-): Promise<UsageEventsPage> {
-  const body = await controlFetch<UsageEventsPage>(
-    `${BASE}/workspaces/${encodeURIComponent(workspaceId)}/usage${query({
-      cursor: options.cursor,
-      limit: options.limit,
-    })}`,
-    { signal: options.signal, identifyReadTransportFailure: !!options.cursor },
-  );
-  return {
-    usageEvents: body.usageEvents ?? [],
-    ...(typeof body.nextCursor === "string" && body.nextCursor !== ""
-      ? { nextCursor: body.nextCursor }
-      : {}),
-    ...(body.runQuota ? { runQuota: body.runQuota } : {}),
-  };
-}
-
 /** Per-app showback aggregate (sum of the Capsule's recorded usage). */
 export interface CapsuleUsageSummary {
   readonly capsuleId: string;
@@ -780,63 +690,6 @@ export interface PublicWorkspaceMember {
   readonly displayName?: string;
   /** Present only for owner/admin callers of the member list. */
   readonly email?: string;
-}
-
-export async function listMembers(
-  workspaceId: string,
-  options: ControlReadScope = {},
-): Promise<readonly PublicWorkspaceMember[]> {
-  const body = await controlFetch<{
-    members?: readonly PublicWorkspaceMember[];
-  }>(`${BASE}/workspaces/${encodeURIComponent(workspaceId)}/members`, options);
-  return body.members ?? [];
-}
-
-export async function listActivity(
-  workspaceId: string,
-  limit?: number,
-  opts: { readonly signal?: AbortSignal } = {},
-): Promise<readonly ActivityEvent[]> {
-  const body = await controlFetch<{ events?: readonly ActivityEvent[] }>(
-    `${BASE}/workspaces/${encodeURIComponent(workspaceId)}/activity${query({ limit })}`,
-    { signal: opts.signal },
-  );
-  return body.events ?? [];
-}
-
-/** Persist the signed-in account's notification acknowledgement watermark on the server. */
-export async function acknowledgeNotificationsOnServer(
-  acknowledgedAt?: string,
-): Promise<{ readonly acknowledgedAt: string }> {
-  return await controlFetch(`${BASE}/dashboard/notifications/acknowledge`, {
-    method: "POST",
-    body: acknowledgedAt ? { acknowledgedAt } : {},
-  });
-}
-
-export async function listPersonalUsagePage(workspaceId?: string, options: {
-  readonly cursor?: string;
-  readonly limit?: number;
-  readonly order?: "created_desc";
-  readonly signal?: AbortSignal;
-  readonly reuseRecentSharedAuthProbe?: boolean;
-} = {}): Promise<UsageEventsPage> {
-  // Kept as a positional compatibility argument for existing views only.
-  void workspaceId;
-  const body = await controlFetch<UsageEventsPage>(
-    `${BASE}/usage${query({ cursor: options.cursor, limit: options.limit, order: options.order })}`,
-    {
-      signal: options.signal,
-      identifyReadTransportFailure: !!options.cursor,
-      ...(options.reuseRecentSharedAuthProbe ? { reuseRecentSharedAuthProbe: true } : {}),
-    },
-  );
-  return {
-    usageEvents: body.usageEvents ?? [],
-    ...(body.appliedOrder === "created_desc" ? { appliedOrder: body.appliedOrder } : {}),
-    ...(body.nextCursor ? { nextCursor: body.nextCursor } : {}),
-    ...(body.runQuota ? { runQuota: body.runQuota } : {}),
-  };
 }
 
 // ===========================================================================
@@ -1187,16 +1040,6 @@ export async function listCapsules(
     `${BASE}/workspaces/${encodeURIComponent(workspaceId)}/capsules${qs}`,
     (body) => (body.capsules as readonly Capsule[]) ?? [],
   );
-}
-
-export async function getCapsuleProviderBindingSet(
-  capsuleId: string,
-  options: Pick<RequestOpts, "signal" | "isCurrent" | "reuseRecentSharedAuthProbe"> = {},
-): Promise<ProviderBindingSet | null> {
-  const body = await controlFetch<{
-    providerBindingSet: ProviderBindingSet | null;
-  }>(`${BASE}/capsules/${encodeURIComponent(capsuleId)}/provider-bindings`, options);
-  return body.providerBindingSet;
 }
 
 registerControlSessionReset(resetAppOwnershipCache);

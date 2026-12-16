@@ -154,6 +154,20 @@
 .tcs-dot.bad {
   background: var(--c-err);
 }
+@media (forced-colors: active) {
+  .tcs-dot {
+    border: 1px solid CanvasText;
+  }
+  .tcs-dot.ok {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .tcs-dot.bad {
+    forced-color-adjust: none;
+    border: 2px solid CanvasText;
+    background: Canvas;
+  }
+}
 .tcs-add {
   display: flex;
   gap: var(--tg-s-2, 8px);

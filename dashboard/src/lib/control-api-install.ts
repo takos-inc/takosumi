@@ -45,16 +45,13 @@ import {
   BASE,
   clientRejectionOnDeadline,
   ControlApiError,
-  createWorkspace,
   extractRunId,
   fetchAllPages,
   getAppOwnershipEpoch,
   isAbortError,
   isMissingControlRoute,
-  isMutationOutcomeUnknown,
   legacyWorkspaceFor404,
   query,
-  submitBoundedControlWrite,
   type Capsule,
   type CapsuleSourceIdentity,
   type InstallConfig,
@@ -62,6 +59,11 @@ import {
   type SourcePatchRequest,
   type SourceSnapshot,
 } from "./control-api-core.ts";
+import {
+  createWorkspace,
+  isMutationOutcomeUnknown,
+  submitBoundedControlWrite,
+} from "./control-api-write.ts";
 import { getCapsule, retryTransientControlRead } from "./control-api-apps.ts";
 import {
   decodeSourceEnvelope,

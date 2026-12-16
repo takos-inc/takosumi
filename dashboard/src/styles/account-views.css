@@ -1,20 +1,9 @@
-/* Account Profile surface (/account).
- * Shared .tg-settings-* primitives live in styles/settings-surface.css;
- * Subpage list/confirm/disclosure/sign-in-method rules live in styles/account-subpages.css;
- * API-key rules live in styles/api-keys.css; usage readout rules live in
- * views/workspace/connections/ConnectionUsageBlock.css; Connections rules live
- * in styles/connections-views.css. */
-
-.acct-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-4);
-}
-.acct-stack {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-4);
-}
+/* Account Profile surface (/account, loaded lazily with ProfileSection.tsx).
+ * Shared .tg-settings-* and .acct-account shell primitives live in
+ * styles/settings-surface.css; subpage list/confirm/disclosure rules live in
+ * styles/account-subpages.css; API-key rules live in styles/api-keys.css;
+ * usage readout rules live in views/workspace/connections/ConnectionUsageBlock.css;
+ * Connections rules live in styles/connections-views.css. */
 
 /* Account-only settings sections and selects. */
 .tg-settings-section {
@@ -41,27 +30,6 @@
 }
 
 /* Personal settings use quiet dividers, with the controls carrying the affordance. */
-.acct-account {
-  gap: var(--tg-s-3);
-}
-.acct-account > .acct-section {
-  margin-block-start: var(--tg-s-2);
-}
-.acct-account .acct-stack {
-  gap: var(--tg-s-5);
-}
-.acct-account .tg-settings-group {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.acct-account .tg-settings-group > * {
-  border-radius: 0;
-}
-.acct-account :is(.tg-settings-heading, .tg-settings-row),
-.acct-account .tg-settings-section > .tg-settings-note {
-  padding-inline: 0;
-}
 .acct-account .tg-settings-heading {
   color: var(--tg-fg);
   font-size: var(--tg-fs-base);
@@ -169,8 +137,7 @@
 .acct-account .acct-sign-out {
   border-top: 1px solid var(--tg-line);
 }
-.acct-account .acct-sign-out .tg-settings-link,
-.acct-account .tg-settings-group > p.tg-settings-row {
+.acct-account .acct-sign-out .tg-settings-link {
   color: var(--tg-fg-muted);
 }
 .acct-account .acct-sign-out .tg-settings-link:hover,

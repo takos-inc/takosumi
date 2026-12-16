@@ -8,7 +8,7 @@
  * has no screen, so its events are not links.
  */
 import type { ActivityEvent } from "./control-api.ts";
-import { appPageHref } from "./app-links.ts";
+import { appPageHref } from "./app-url.ts";
 
 export function activityEventHref(event: ActivityEvent): string | undefined {
   if (event.targetType === "run") {

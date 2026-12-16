@@ -25,7 +25,7 @@ import {
   appViewIncomplete,
   primaryProblem,
 } from "../../lib/app-page.ts";
-import { installAttemptHref, uninstallConnectionsHref } from "../../lib/app-links.ts";
+import { installAttemptHref, uninstallConnectionsHref } from "../../lib/app-url.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
 import {
   appUninstallAuthorizationBlocked,

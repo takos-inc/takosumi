@@ -51,7 +51,7 @@ import { runFailureHint, runApplyRequiresRecovery } from "../../lib/run-errors.t
 import { formatRunLogDisplay, isTerminalRunStatus } from "../../lib/run-logs.ts";
 import { defaultRetryPlanApi, retryPlanForRun } from "../../lib/run-retry.ts";
 import { isAppRemovalRun } from "../../lib/app-access.ts";
-import { appPageHref } from "../../lib/app-links.ts";
+import { appPageHref } from "../../lib/app-url.ts";
 import { runStatusLabel } from "../../lib/labels.ts";
 import {
   stateVersionReadinessAfterApply,
@@ -195,6 +195,8 @@ interface Props {
     disabled?: () => boolean,
   ) => JSX.Element;
   readonly uninstallConnectionScope?: string;
+  /** Fires once when the initial Run (and Plan cost, when reviewable) settles. */
+  readonly onInitialSettled?: () => void;
 }
 
 export type UninstallConnectionReviewStage = "before_approval" | "refused" | "failed";
@@ -1356,6 +1358,17 @@ export default function InstallExecution(props: Props) {
       target?.focus({ preventScroll: true });
     });
   };
+  let initialSettledSent = false;
+  createEffect(() => {
+    if (initialSettledSent || !props.onInitialSettled) return;
+    const runSettled = !run.loading && (runLatest() !== undefined || run.error !== undefined);
+    if (!runSettled) return;
+    const costPending = Boolean(reviewedPlanRunId()) && (planCost.loading || planCost.state === "unresolved");
+    if (costPending) return;
+    initialSettledSent = true;
+    props.onInitialSettled();
+  });
+
   const showVisibleReviewHead = () => {
     const current = runLatest();
     return Boolean(current && !(isInstall() && (planReady() || isApplyRun(current.type))));

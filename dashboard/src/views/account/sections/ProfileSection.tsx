@@ -1,7 +1,8 @@
 /** Profile, browser preferences, and the current device's sign-out. */
+import "../../../styles/account-views.css";
 import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, lazy, onCleanup, Show, Suspense, type JSX } from "solid-js";
 import { A, useIsRouting, useNavigate } from "@solidjs/router";
-import { ChevronRight, ExternalLink } from "lucide-solid";
+import { Bell, ChevronRight, ExternalLink, KeyRound, Receipt } from "lucide-solid";
 import { currentSessionCheck, readSharedAccountProfile, signOutSession, type SessionRecord } from "../lib/session.ts";
 import {
   accountProfileReturnKey,
@@ -28,22 +29,101 @@ import {
   platformContributionsForSlot,
 } from "../../../lib/platform-contributions.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
-import { listPersonalUsagePage } from "../../../lib/control-api-core.ts";
+import { listPersonalUsagePage } from "../../../lib/control-api-usage.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
 import { isImeComposing } from "../../../lib/ime.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
-import { routeModule } from "../../../lib/route-module.ts";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  isLikelyStaleAssetError,
+  reloadDashboard,
+  reloadForStaleAsset,
+} from "../../../lib/chunk-reload.ts";
+import { createOfflineState, OfflineRouteError } from "../../../lib/offline.ts";
+import { failedRouteModule, routeModule } from "../../../lib/route-module.ts";
 import { Button, Select } from "../../../components/ui/index.ts";
 import {
   compactRunQuotaDisplayRows,
   runQuotaDisplayRows,
   runQuotaDurationLabel,
 } from "../lib/run-quota.ts";
-import { preloadAccountSection } from "../AccountView.tsx";
+import { ACCOUNT_SECTIONS, preloadAccountSection } from "../AccountView.tsx";
 
 // A shared issuer owns sign-in settings. Keep local password and passkey
 // controls out of the shared account page and off unrelated subroutes.
 const SignInMethodsCard = lazy(routeModule(() => import("../components/SignInMethodsCard.tsx")));
+
+const ACCOUNT_LINK_ICONS = { usage: Receipt, cli: KeyRound, devices: Bell } as const;
+
+function SignInMethodsLoadError(props: {
+  readonly error: unknown;
+  readonly retry: () => void;
+}) {
+  const unrequested = props.error instanceof OfflineRouteError;
+  const staleAsset =
+    !unrequested &&
+    (Boolean(failedRouteModule(props.error)) || isLikelyStaleAssetError(props.error));
+  const offline = createOfflineState();
+  if (staleAsset) {
+    if (!offline()) reloadForStaleAsset(props.error);
+    onCleanup(() => cancelDashboardRecovery(props.error));
+  }
+  const handleRetry = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+    if (offline()) return;
+    const container = event.currentTarget.closest<HTMLElement>(".acct-profile");
+    const hadFocus = document.activeElement === event.currentTarget;
+    props.retry();
+    if (!hadFocus) return;
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const next =
+        container?.querySelector<HTMLElement>(
+          "#account-sign-in-methods-heading, [data-testid='sign-in-methods-load-error'] button:not([disabled])",
+        ) ?? document.getElementById("main");
+      next?.focus({ preventScroll: true });
+    });
+  };
+  return (
+    <div class="tg-settings-actions" data-testid="sign-in-methods-load-error">
+      <p class="tg-settings-note" role="alert">
+        {unrequested
+          ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeReconnected")
+          : staleAsset
+            ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeInterrupted")
+            : t("common.fetchFailedGeneric")}
+      </p>
+      <Show
+        when={staleAsset}
+        fallback={
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={offline()}
+            onClick={handleRetry}
+          >
+            {t("common.retry")}
+          </Button>
+        }
+      >
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          busy={checkingDashboardAsset(props.error)}
+          disabled={offline()}
+          onClick={() => {
+            if (!offline()) reloadDashboard(props.error);
+          }}
+        >
+          {t("errorBoundary.reload")}
+        </Button>
+      </Show>
+    </div>
+  );
+}
 
 const THEME_LABEL_KEY: Record<ThemePreference, MessageKey> = {
   system: "theme.system",
@@ -268,7 +348,29 @@ export default function ProfileSection(props: {
         <p class="tg-settings-note">{t("account.profile.nameHint")}</p>
       </section>
 
-      {props.children}
+      {props.children ?? (
+        <nav class="tg-settings-group" aria-label={t("account.sectionsLabel")}>
+          <For each={ACCOUNT_SECTIONS.filter((item) => item.id !== "me")}>
+            {(item) => {
+              const Icon = ACCOUNT_LINK_ICONS[item.id as keyof typeof ACCOUNT_LINK_ICONS];
+              return (
+                <A
+                  href={item.href}
+                  class="tg-settings-row tg-settings-link"
+                  data-account-section={item.id}
+                  onPointerEnter={() => preloadAccountSection(item.id)}
+                  onFocus={() => preloadAccountSection(item.id)}
+                  onTouchStart={() => preloadAccountSection(item.id)}
+                >
+                  <span class="tg-settings-symbol"><Icon size={17} aria-hidden="true" /></span>
+                  <span class="tg-settings-label">{t(item.labelKey)}</span>
+                  <ChevronRight size={16} aria-hidden="true" />
+                </A>
+              );
+            }}
+          </For>
+        </nav>
+      )}
 
       <section class="tg-settings-section acct-preferences" aria-labelledby="account-preferences-heading">
         <h2 id="account-preferences-heading" class="tg-settings-heading">{t("account.preferences.title")}</h2>
@@ -398,11 +500,8 @@ export default function ProfileSection(props: {
           selection. */}
       <Show when={!sharedAccount}>
         <ErrorBoundary
-          fallback={(_error, retry) => (
-            <div class="tg-settings-actions">
-              <p class="tg-settings-note" role="alert">{t("common.fetchFailedGeneric")}</p>
-              <Button type="button" size="sm" variant="secondary" onClick={retry}>{t("common.retry")}</Button>
-            </div>
+          fallback={(error, retry) => (
+            <SignInMethodsLoadError error={error} retry={retry} />
           )}
         >
           <Suspense

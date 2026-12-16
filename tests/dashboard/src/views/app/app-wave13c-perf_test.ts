@@ -48,12 +48,12 @@ import {
 } from "../../../../../dashboard/src/lib/re-adoption-inputs.ts";
 import { isSettled, settledValue } from "../../../../../dashboard/src/lib/app-page.ts";
 import { hasCredentialQueryParams } from "../../../../../contract/safe-link.ts";
-import { enApp } from "../../../../../dashboard/src/i18n/app/en.ts";
-import { jaApp } from "../../../../../dashboard/src/i18n/app/ja.ts";
+import { enAppManage } from "../../../../../dashboard/src/i18n/app-manage/en.ts";
+import { jaAppManage } from "../../../../../dashboard/src/i18n/app-manage/ja.ts";
+import { enAppOverview } from "../../../../../dashboard/src/i18n/app-overview/en.ts";
+import { jaAppOverview } from "../../../../../dashboard/src/i18n/app-overview/ja.ts";
 import { enConnections } from "../../../../../dashboard/src/i18n/connections/en.ts";
 import { jaConnections } from "../../../../../dashboard/src/i18n/connections/ja.ts";
-import { enFlow } from "../../../../../dashboard/src/i18n/flow/en.ts";
-import { jaFlow } from "../../../../../dashboard/src/i18n/flow/ja.ts";
 import { enHome } from "../../../../../dashboard/src/i18n/home/en.ts";
 import { jaHome } from "../../../../../dashboard/src/i18n/home/ja.ts";
 import { createI18nLoader, SCOPE_SLICES, type SliceLoaders } from "../../../../../dashboard/src/i18n/loader.ts";
@@ -730,12 +730,12 @@ describe("Wave 13C.3 & 13C.4: Synchronous install-handler via zero-dep contract 
     expect(profile).not.toContain("INSTALL_HANDLER_STORAGE_KEY");
     expect(profile).toContain("const registerThisDevice = () => {");
     expect(profile).toContain("registerInstallHandler();");
-    expect(profile).toContain('import { listPersonalUsagePage } from "../../../lib/control-api-core.ts";');
+    expect(profile).toContain('import { listPersonalUsagePage } from "../../../lib/control-api-usage.ts";');
     expect(profile).not.toContain('from "../../../lib/control-api.ts"');
   });
 
-  test("SCOPE_SLICES.app drops connections slice and moves the 15 app-only uninstall/link keys into app slice", () => {
-    expect(SCOPE_SLICES.app).toEqual(["home", "flow", "app"]);
+  test("SCOPE_SLICES.app drops connections slice and moves the 15 app-only uninstall/link keys into app-manage slice", () => {
+    expect(SCOPE_SLICES.app).toEqual(["home", "app-overview"]);
     const movedKeys = [
       "app.links.uninstallImpact",
       "app.uninstall.banner",
@@ -754,14 +754,14 @@ describe("Wave 13C.3 & 13C.4: Synchronous install-handler via zero-dep contract 
       "app.uninstall.exportSkipped",
     ] as const;
     for (const key of movedKeys) {
-      expect(Object.hasOwn(jaApp, key)).toBe(true);
-      expect(Object.hasOwn(enApp, key)).toBe(true);
+      expect(Object.hasOwn(jaAppManage, key)).toBe(true);
+      expect(Object.hasOwn(enAppManage, key)).toBe(true);
       expect(Object.hasOwn(jaConnections, key)).toBe(false);
       expect(Object.hasOwn(enConnections, key)).toBe(false);
     }
   });
 
-  test("cold /apps/:id Overview skips connections slice until a lazy settings/version/sharing pane loads it", async () => {
+  test("cold /apps/:id Overview skips app-manage & connections slices until lazy panes load them", async () => {
     let activeLocale: Locale = "ja";
     let dict: PartialDictionary = {};
     const requested: string[] = [];
@@ -775,26 +775,34 @@ describe("Wave 13C.3 & 13C.4: Synchronous install-handler via zero-dep contract 
         public: empty("ja", "public"),
         home: makeLoader("ja", "home", jaHome),
         account: empty("ja", "account"),
-        billing: empty("ja", "billing"),
+        usage: empty("ja", "usage"),
+        "commercial-billing": empty("ja", "commercial-billing"),
         notifications: empty("ja", "notifications"),
         connections: makeLoader("ja", "connections", jaConnections),
-        errors: empty("ja", "errors"),
-        flow: makeLoader("ja", "flow", jaFlow),
+        "run-errors": empty("ja", "run-errors"),
+        "error-copy": empty("ja", "error-copy"),
         runs: empty("ja", "runs"),
-        app: makeLoader("ja", "app", jaApp),
+        "run-review": empty("ja", "run-review"),
+        "app-overview": makeLoader("ja", "app-overview", jaAppOverview),
+        "app-manage": makeLoader("ja", "app-manage", jaAppManage),
+        "app-phone": empty("ja", "app-phone"),
         install: empty("ja", "install"),
       },
       en: {
         public: empty("en", "public"),
         home: makeLoader("en", "home", enHome),
         account: empty("en", "account"),
-        billing: empty("en", "billing"),
+        usage: empty("en", "usage"),
+        "commercial-billing": empty("en", "commercial-billing"),
         notifications: empty("en", "notifications"),
         connections: makeLoader("en", "connections", enConnections),
-        errors: empty("en", "errors"),
-        flow: makeLoader("en", "flow", enFlow),
+        "run-errors": empty("en", "run-errors"),
+        "error-copy": empty("en", "error-copy"),
         runs: empty("en", "runs"),
-        app: makeLoader("en", "app", enApp),
+        "run-review": empty("en", "run-review"),
+        "app-overview": makeLoader("en", "app-overview", enAppOverview),
+        "app-manage": makeLoader("en", "app-manage", enAppManage),
+        "app-phone": empty("en", "app-phone"),
         install: empty("en", "install"),
       },
     };
@@ -810,26 +818,32 @@ describe("Wave 13C.3 & 13C.4: Synchronous install-handler via zero-dep contract 
     });
 
     expect(await loader.initializeI18n()).toBe(true);
-    await loader.ensurePageMessages("app");
-    expect(requested).toEqual(["ja:home", "ja:flow", "ja:app"]);
-    expect(dict["app.uninstall.connectionRemoved"]).toBe(jaApp["app.uninstall.connectionRemoved"]);
-    expect(dict["app.uninstall.connectionUnavailable"]).toBe(jaApp["app.uninstall.connectionUnavailable"]);
+    await loader.ensurePageMessages("app-overview");
+    expect(requested).toEqual(["ja:home", "ja:app-overview"]);
+    expect(dict["app.accessDenied"]).toBe(jaAppOverview["app.accessDenied"]);
+    expect(dict["app.uninstall.connectionRemoved"]).toBeUndefined();
     expect(dict["conn.list.error"]).toBeUndefined();
 
-    // Opening a lazy pane that calls ensurePageMessages("connections") downloads ja:connections on demand.
-    await loader.ensurePageMessages("connections");
-    expect(requested).toEqual(["ja:home", "ja:flow", "ja:app", "ja:connections"]);
+    // Opening a lazy pane that calls ensurePageMessages("app-manage") + ensurePageMessages("connections") downloads them on demand.
+    await Promise.all([
+      loader.ensurePageMessages("app-manage"),
+      loader.ensurePageMessages("connections"),
+    ]);
+    expect(dict["app.uninstall.connectionRemoved"]).toBe(jaAppManage["app.uninstall.connectionRemoved"]);
+    expect(dict["app.uninstall.connectionUnavailable"]).toBe(jaAppManage["app.uninstall.connectionUnavailable"]);
     expect(dict["conn.list.error"]).toBe(jaConnections["conn.list.error"]);
 
-    // Subsequent locale switch atomically switches all loaded slices including connections.
+    // Subsequent locale switch atomically switches all loaded slices including app-manage and connections.
     expect(await loader.setLocale("en")).toBe(true);
     expect(requested.filter((id) => id.startsWith("en:")).sort()).toEqual([
-      "en:app",
+      "en:app-manage",
+      "en:app-overview",
       "en:connections",
-      "en:flow",
+      "en:error-copy",
       "en:home",
+      "en:run-errors",
     ]);
-    expect(dict["app.uninstall.connectionRemoved"]).toBe(enApp["app.uninstall.connectionRemoved"]);
+    expect(dict["app.uninstall.connectionRemoved"]).toBe(enAppManage["app.uninstall.connectionRemoved"]);
     expect(dict["conn.list.error"]).toBe(enConnections["conn.list.error"]);
   });
 });

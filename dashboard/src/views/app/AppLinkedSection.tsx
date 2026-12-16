@@ -5,7 +5,7 @@ import type { CapsuleAppLink, CapsuleAppView } from "takosumi-contract";
 import AppFace from "../../components/AppFace.tsx";
 import { Button, Select, Spinner } from "../../components/ui/index.ts";
 import { locale, t, type MessageKey } from "../../i18n/index.ts";
-import { appPageHref } from "../../lib/app-links.ts";
+import { appPageHref } from "../../lib/app-url.ts";
 import { decideInterfaceLink, getInterfaceLinkCandidates, revokeInterfaceLink, setInterfaceLink, type InterfaceLinkCandidate } from "../../lib/control-api-apps.ts";
 import { useConfirmDialog, type ConfirmDialogOptions } from "../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../lib/error-copy.ts";

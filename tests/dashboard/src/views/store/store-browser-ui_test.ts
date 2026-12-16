@@ -35,7 +35,7 @@ const storeDisplayOptionsCss = readFileSync(
   "utf8",
 );
 // The store grid has exactly one host: the merged ストア/追加 page.
-const storeHostSource = ["InstallView.tsx", "AppInstallPage.tsx"].map((file) =>
+const storeHostSource = ["InstallView.tsx", "StorePage.tsx", "AppInstallPage.tsx"].map((file) =>
   readFileSync(resolve(here, "../../../../../dashboard/src/views/new", file), "utf8")
 ).join("\n");
 
@@ -473,8 +473,8 @@ describe("StoreBrowser install UI", () => {
   });
 
   test("retains display-only Spotlight installed hint on Back, preserves focus on Spotlight/shelf moves, and clears stale focus on push nav", () => {
-    const installViewSource = readFileSync(
-      resolve(here, "../../../../../dashboard/src/views/new/InstallView.tsx"),
+    const storePageSource = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/new/StorePage.tsx"),
       "utf8",
     );
     const appInstallSource = readFileSync(
@@ -517,9 +517,7 @@ describe("StoreBrowser install UI", () => {
 
     // StorePage clears stale focusListing/focusTop/historyEntryKey on !historyStep push navigations,
     // and clears browse when neither historyStep nor browseTab is set (preserving verified activity back).
-    const storePageBlock = installViewSource.slice(
-      installViewSource.indexOf("function StorePage("),
-    );
+    const storePageBlock = storePageSource;
     expect(storePageBlock).toContain("if (tab?.historyStep) {");
     expect(storePageBlock).toContain("} else if (returningFromStoreActivity) {");
     expect(storePageBlock).toContain("props.catalogCache.historyEntryKey = undefined;");

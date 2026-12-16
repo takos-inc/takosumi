@@ -75,9 +75,10 @@ if (Bun.env.TAKOSUMI_WAVE7A_APP_CLIENT !== "1") {
       expect(settings).toContain("const ownerConnectionsFailed = () =>");
       expect(settings).toContain('data-settings-read-error="connections"');
       expect(settings).toContain('t("conn.list.error")');
-      expect(settings).toContain("rows().length > 0 && ownerConnectionsFailed()");
+      expect(settings).toContain("rows().length > 0 && connectionsFailedState()");
+      expect(settings).toContain("ownerConnectionsFailed() || memberConnectionsFailed()");
       expect(settings).toContain("data-connection-state={connectionState()}");
-      expect(settings).toContain("if (rows().length > 0 && ownerConnectionsUnavailable()) return;");
+      expect(settings).toContain("if (rows().length > 0 && (ownerConnectionsUnavailable() || (bindingsDirty() && memberConnectionsUnavailable()))) return;");
     });
 
     test("Item 8: AppSharingSection reconciles transfer recipient against active members and clears caches on Leave", () => {

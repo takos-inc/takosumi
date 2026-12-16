@@ -293,6 +293,17 @@
   border-color: var(--tg-danger);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--tg-danger) 24%, transparent);
 }
+@media (forced-colors: active) {
+  .tg-input:focus,
+  .tg-input:focus-visible,
+  .tg-select:focus,
+  .tg-select:focus-visible,
+  .tg-textarea:focus,
+  .tg-textarea:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
 .tg-textarea {
   resize: vertical;
   min-height: 96px;

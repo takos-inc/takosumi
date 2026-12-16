@@ -34,8 +34,8 @@ import {
   Spinner,
   Textarea,
 } from "../../components/ui/index.ts";
-import { locale, t, type MessageKey } from "../../i18n/index.ts";
-import { appPageHref } from "../../lib/app-links.ts";
+import { ensurePageMessages, locale, t, type MessageKey } from "../../i18n/index.ts";
+import { appPageHref } from "../../lib/app-url.ts";
 import { appStateSentence } from "../../lib/app-page.ts";
 import { getCapsuleApp } from "../../lib/control-api-app-view.ts";
 import { testConnection } from "../../lib/control-api-connections.ts";
@@ -76,7 +76,18 @@ import "./install-view.css";
 // Naming an app and providing its settings do not need the OAuth form,
 // the run log viewer, or any Apply controls.
 const ConnectionCreateForm = lazy(routeModule(() => import("../workspace/connections/ConnectionCreateForm.tsx")));
-const InstallExecution = lazy(routeModule(() => import("./InstallExecution.tsx")));
+const loadInstallExecutionMessages = async (): Promise<void> => {
+  await Promise.all([ensurePageMessages("run-review"), ensurePageMessages("runs")]);
+};
+const InstallExecution = lazy(
+  routeModule(() => import("./InstallExecution.tsx"), loadInstallExecutionMessages),
+);
+
+// Coalesce initial cold-URL review restoration (`getCapsuleApp` + lazy
+// `InstallExecution` + `getRun` + `planCost`) so restored `/new?installPlan=`
+// paints its settled review in a single frame (0 CLS) without stalling if a
+// read genuinely hangs.
+const INITIAL_REVIEW_COALESCE_MS = 800;
 
 type ChooseModule = Extract<GitInstallPlanUserAction, { kind: "choose_module" }>;
 type ReviewRun = Extract<GitInstallPlanUserAction, { kind: "review_run" }>;
@@ -424,8 +435,10 @@ function PlanReview(props: {
   readonly fromStore: boolean;
   readonly statusMount?: HTMLElement;
   readonly detailsMount?: HTMLElement;
+  readonly hidden?: boolean;
   readonly onApplyActive: (active: boolean) => void;
   readonly onProgressOwned: (owned: boolean) => void;
+  readonly onInitialSettled?: () => void;
   readonly onDone: (capsuleId: string, managementOnly?: boolean) => void;
 }) {
   // Read the already-saved app and fetch the review UI in parallel. Only
@@ -536,6 +549,19 @@ function PlanReview(props: {
       }
     }
   });
+  createEffect(() => {
+    if (fresh() || !props.onInitialSettled) return;
+    if (entry.error) {
+      props.onInitialSettled();
+      return;
+    }
+    if (!entry.loading) {
+      const value = resolved();
+      if (!value || value.existing || !value.verified) {
+        props.onInitialSettled();
+      }
+    }
+  });
   const block = () => props.attempt.view().applyBlock;
   const committedTarget = () => {
     if (block()) return;
@@ -570,6 +596,7 @@ function PlanReview(props: {
         onAutoApplyDisarm={props.attempt.disarmAutoApply}
         onInstallApplyActive={props.onApplyActive}
         onInstallProgressOwned={props.onProgressOwned}
+        onInitialSettled={props.onInitialSettled}
         installTarget={<Show when={committedTarget()}>{(target) => (
           <dl class="iv-install-target" data-testid="install-plan-target">
             <Show when={target().destinations.length > 0}>
@@ -598,7 +625,7 @@ function PlanReview(props: {
     </Suspense>
   );
   return (
-    <section class="iv-plan-review" data-testid="install-review" data-apply-block={block() ?? ""}>
+    <section class="iv-plan-review" data-testid="install-review" data-apply-block={block() ?? ""} hidden={props.hidden}>
       <Show when={!fresh()} fallback={executionElement(props.attempt.response()?.backgroundInstall?.applyRunId)}>
         <Show when={entry.error}>
           {placeStatus(<div class="iv-error" role="alert" data-testid="install-review-read-error">
@@ -1368,6 +1395,29 @@ export function InstallScreen(props: {
     const action = props.attempt.response()?.userAction;
     return view().stage === "review" && action?.kind === "review_run" ? action : undefined;
   };
+  const [initialReviewSettled, setInitialReviewSettled] = createSignal(
+    props.attempt.isFreshSession() || Boolean(props.attempt.pendingBackgroundId()) || !reviewAction(),
+  );
+  const [initialReviewTimedOut, setInitialReviewTimedOut] = createSignal(false);
+  if (!initialReviewSettled()) {
+    if (typeof navigator === "undefined" || navigator.onLine !== false) {
+      void InstallExecution.preload().catch(() => {});
+    }
+    const timer = setTimeout(() => {
+      if (!disposed) setInitialReviewTimedOut(true);
+    }, INITIAL_REVIEW_COALESCE_MS);
+    onCleanup(() => clearTimeout(timer));
+  }
+  createEffect(() => {
+    if (!initialReviewSettled() && (!reviewAction() || Boolean(props.attempt.pendingBackgroundId()))) {
+      setInitialReviewSettled(true);
+    }
+  });
+  const holdInitialReview = () =>
+    !initialReviewSettled() &&
+    !initialReviewTimedOut() &&
+    !Boolean(props.attempt.pendingBackgroundId()) &&
+    Boolean(reviewAction());
   const moduleAction = () => {
     const action = props.attempt.response()?.userAction;
     return view().stage === "choose_module" && action?.kind === "choose_module" ? action : undefined;
@@ -1423,16 +1473,24 @@ export function InstallScreen(props: {
       data-testid="install-configuration"
       data-install-state={view().applyBlock ?? "review"}
       data-apply-started={locked() ? "true" : undefined}
+      data-route-pending={holdInitialReview() ? "" : undefined}
       aria-labelledby="iv-sheet-title"
     >
       <div class="iv-section-head iv-visually-hidden">
         <h2 ref={title} id="iv-sheet-title" data-stage-heading tabindex="-1">{t("installStore.sheetTitle")}</h2>
       </div>
+      <Show when={holdInitialReview()}>
+        <InstallProgressCard
+          stage="preparing"
+          statusText={t("installStore.checkingSavedApp")}
+          testId="install-review-initial-pending"
+        />
+      </Show>
       <ScreenError attempt={props.attempt} />
-      <div class="iv-install-live" data-testid="install-live-status" ref={setStatusMount} />
-      <ProgressLine attempt={props.attempt} hidden={progressOwned()} />
+      <div class="iv-install-live" data-testid="install-live-status" ref={setStatusMount} hidden={holdInitialReview()} />
+      <ProgressLine attempt={props.attempt} hidden={progressOwned() || holdInitialReview()} />
 
-      <div class="iv-configuration-content" id="iv-configuration-editor">
+      <div class="iv-configuration-content" id="iv-configuration-editor" hidden={holdInitialReview()}>
         <Show when={resubmitting()}>
           <aside class="iv-setup-note" role="status" data-testid="install-resubmit">
             <strong>{t("installStore.resubmitTitle")}</strong>
@@ -1533,8 +1591,10 @@ export function InstallScreen(props: {
               fromStore={props.fromStore}
               statusMount={statusMount()}
               detailsMount={detailsMount()}
+              hidden={holdInitialReview()}
               onApplyActive={setApplyActive}
               onProgressOwned={setProgressOwned}
+              onInitialSettled={() => setInitialReviewSettled(true)}
               onDone={props.onDone}
             />
           )}
@@ -1544,6 +1604,7 @@ export function InstallScreen(props: {
       <details
         class="iv-disclosure iv-unified-details"
         data-testid="install-details"
+        hidden={holdInitialReview()}
         ref={(element) => revealWhen(element, detailsNeedsReveal)}
       >
         <summary>

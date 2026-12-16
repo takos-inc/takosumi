@@ -2,10 +2,23 @@
    stays free of Settings, History, Sharing, Attention, Version, Linked,
    Created, Danger, Uninstall, and Review-panel rules. */
 
-/* Review panel interior rules (base .ap-review shell + scroll-margin-top stay in
-   app-page.css so #app-review is styled immediately during load or error fallback). */
+/* Review panel shell, pane-only form/toast layout, subsections, and callouts. */
+.ap-review { min-width: 0; padding: var(--tg-s-4); border: 1px solid var(--tg-line-strong, var(--tg-line)); border-radius: var(--tg-r-lg); background: var(--tg-bg); scroll-margin-top: calc(var(--tg-topbar-h, 3.5rem) + var(--tg-s-4)); }
 .ap-review .iv-error, .ap-review .iv-review-warning { width: 100%; margin: 0; }
 .ap-review h2 { font-size: var(--tg-fs-lg); }
+
+.ap-section .tg-toast { min-width: 0; overflow-wrap: anywhere; }
+.ap-section :is(.tg-field, .tg-input, .tg-select, .tg-textarea, .tg-checkbox, input, select, textarea) { min-width: 0; max-width: 100%; }
+.ap-section .tg-checkbox > input { flex: none; }
+.ap-section .tg-checkbox > span { min-width: 0; overflow-wrap: anywhere; }
+.ap-subsection { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--tg-s-2); padding-top: var(--tg-s-4); border-top: 1px solid var(--tg-line); min-width: 0; }
+.ap-section > h3, .ap-subsection h3 { margin: 0; font-size: var(--tg-fs-base); }
+
+/* Inline callout (shared between AppManageWorkspace hidden-review banner and Version pane). */
+.ap-callout { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--tg-s-3); padding: var(--tg-s-4); border: 1px solid var(--tg-line); border-radius: var(--tg-r-lg); background: var(--tg-bg-elev); }
+.ap-callout-info { border-color: var(--tg-info-border); background: var(--tg-info-soft); }
+.ap-callout > div { min-width: 0; flex: 1 1 16rem; }
+.ap-callout p { margin: var(--tg-s-1) 0 0; color: var(--tg-fg-muted); font-size: var(--tg-fs-sm); }
 
 /* Shared pane disclosures (Version, Attention, Danger, Uninstall). */
 .ap-version-disclosure > summary,
@@ -119,6 +132,17 @@
 .ap-uninstall-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--tg-s-2); }
 .ap-uninstall-step { height: 4px; border-radius: var(--tg-r-full); background: var(--tg-line); transition: background var(--tg-dur) var(--tg-ease); }
 .ap-uninstall-step-active { background: var(--tg-accent); }
+@media (forced-colors: active) {
+  .ap-uninstall-step {
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+  .ap-uninstall-step-active {
+    forced-color-adjust: none;
+    background: CanvasText;
+    border-color: CanvasText;
+  }
+}
 .ap-uninstall-state-error .ap-uninstall-head { color: var(--tg-danger-text); }
 .ap-uninstall-state-warn .ap-uninstall-head { color: var(--tg-warn-text); }
 .ap-uninstall-details,
@@ -275,5 +299,6 @@
   .ap-sharing-members li { padding: var(--tg-s-3); }
   .ap-sharing-form > .tg-btn { justify-self: stretch; width: 100%; justify-content: center; white-space: normal; overflow-wrap: anywhere; }
   .ap-list-row .tg-btn { width: 100%; justify-content: center; }
+  .ap-callout .tg-btn { width: 100%; justify-content: center; }
   .ap-uninstall-schedule-body > .tg-btn { justify-self: stretch; width: 100%; justify-content: center; }
 }

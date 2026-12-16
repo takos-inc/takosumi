@@ -16,6 +16,7 @@ if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
   const appInstallPage = readSource("views/new/AppInstallPage.tsx");
   const installAttemptRunner = readSource("views/new/InstallAttemptRunner.tsx");
   const installView = readSource("views/new/InstallView.tsx");
+  const storePage = readSource("views/new/StorePage.tsx");
   const installSheet = readSource("views/new/InstallSheet.tsx");
   const installExecution = readSource("views/new/InstallExecution.tsx");
   const useInstallAttempt = readSource("views/new/use-install-attempt.ts");
@@ -52,9 +53,9 @@ if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
     });
 
     test("E#3: retains same-scope installedApps while refreshing and keeps completing Store rows in stage 'refreshing'", () => {
-      expect(installView).toContain('installedApps.state === "refreshing" &&');
-      expect(installView).toContain('{ ...item, stage: "refreshing" }');
-      expect(installView).toContain("checkingRoute={checkingRoute}");
+      expect(storePage).toContain('installedApps.state === "refreshing" &&');
+      expect(storePage).toContain('{ ...item, stage: "refreshing" }');
+      expect(storePage).toContain("checkingRoute={checkingRoute}");
     });
 
     test("E#3 (reactive): useInstalledAppTargets retains same-scope openRoutes during background additions and clears on workspace switch", async () => {

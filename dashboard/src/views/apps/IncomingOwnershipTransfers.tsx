@@ -1,9 +1,16 @@
 import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, lazy, onCleanup, Show, Suspense } from "solid-js";
 import { Button, Toast } from "../../components/ui/index.ts";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  isLikelyStaleAssetError,
+  reloadDashboard,
+} from "../../lib/chunk-reload.ts";
 import { listIncomingOwnershipTransfers } from "../../lib/control-api-apps-transfers.ts";
 import { friendlyError } from "../../lib/error-copy-core.ts";
+import { createOfflineState, OfflineRouteError } from "../../lib/offline.ts";
 import { settledOrUndefined } from "../../lib/resource-read.ts";
-import { routeModule } from "../../lib/route-module.ts";
+import { failedRouteModule, routeModule } from "../../lib/route-module.ts";
 import { ensurePageMessages, t } from "../../i18n/index.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 
@@ -11,6 +18,60 @@ const loadErrorsMessages = () => ensurePageMessages("errors");
 const IncomingOwnershipTransfersList = lazy(
   routeModule(() => import("./IncomingOwnershipTransfersList.tsx"), loadErrorsMessages),
 );
+
+function IncomingTransfersLoadError(props: {
+  readonly cause: unknown;
+  readonly retry: () => void;
+}) {
+  const unrequested = props.cause instanceof OfflineRouteError;
+  const staleAsset =
+    !unrequested &&
+    (Boolean(failedRouteModule(props.cause)) || isLikelyStaleAssetError(props.cause));
+  const offline = createOfflineState();
+  if (!unrequested) {
+    console.error("[dashboard] Incoming ownership transfers load error", props.cause);
+  }
+  onCleanup(() => {
+    if (!unrequested) cancelDashboardRecovery(props.cause);
+  });
+
+  return (
+    <Toast tone="error">
+      {unrequested
+        ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeReconnected")
+        : staleAsset
+          ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeInterrupted")
+          : friendlyError(props.cause, t).message}
+      <Show when={!staleAsset}>
+        <Button
+          variant="secondary"
+          type="button"
+          disabled={offline()}
+          onClick={() => {
+            if (offline()) return;
+            props.retry();
+          }}
+        >
+          {t(unrequested ? "errorBoundary.tryAgain" : "common.retry")}
+        </Button>
+      </Show>
+      <Show when={staleAsset}>
+        <Button
+          variant="secondary"
+          type="button"
+          busy={checkingDashboardAsset(props.cause)}
+          disabled={offline()}
+          onClick={() => {
+            if (offline()) return;
+            reloadDashboard(props.cause);
+          }}
+        >
+          {t("errorBoundary.reload")}
+        </Button>
+      </Show>
+    </Toast>
+  );
+}
 
 /** Recipients can discover and accept a transfer without already being a member. */
 export default function IncomingOwnershipTransfers(props: {
@@ -53,10 +114,7 @@ export default function IncomingOwnershipTransfers(props: {
       <Show when={hasEverHadIncoming()}>
         <ErrorBoundary
           fallback={(cause, retry) => (
-            <Toast tone="error">
-              {friendlyError(cause, t).message}
-              <Button variant="secondary" type="button" onClick={retry}>{t("common.retry")}</Button>
-            </Toast>
+            <IncomingTransfersLoadError cause={cause} retry={retry} />
           )}
         >
           <Suspense

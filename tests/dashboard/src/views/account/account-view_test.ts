@@ -28,9 +28,10 @@ describe("AccountView", () => {
     ] as const) {
       expect(source).toContain(`href: "${href}", labelKey: "${key}"`);
     }
-    expect(source).toContain('<A class="tg-settings-back" href="/account">');
-    expect(source).toContain('<nav class="tg-settings-group"');
-    expect(source).toContain("<ProfileSection session={props.session}>");
+    expect(source).toContain('class="tg-settings-back"');
+    expect(source).toContain('href="/account"');
+    expect(profile).toContain('<nav class="tg-settings-group"');
+    expect(source).toContain("<ProfileSection session={props.session} />");
     expect(source).not.toContain("ConnectionsTab");
     expect(source).not.toContain("/account/connections");
     expect(source).toContain("<BillingTab actionTarget={billingActions()} />");
@@ -177,8 +178,9 @@ describe("AccountView", () => {
 
   test("SignInMethodsCard collapses the password form behind a toggle and skips username when already set", () => {
     const signInMethods = read("views/account/components/SignInMethodsCard.tsx");
+    const passwordForm = read("views/account/components/SignInPasswordForm.tsx");
     expect(signInMethods).toContain("const [formOpen, setFormOpen] = createSignal(false)");
-    expect(signInMethods).toContain("<Show when={!method().hasPassword && !method().username}>");
+    expect(passwordForm).toContain("const showUsername = () => !props.hasPassword && !props.hasUsername;");
     expect(signInMethods).toContain('aria-expanded={false}');
   });
 
@@ -188,9 +190,9 @@ describe("AccountView", () => {
     expect(source).toContain("BillingTab.preload()");
     expect(source).toContain("TakosumiApiKeysCard.preload()");
     expect(source).toContain("NotificationDevicesCard.preload()");
-    expect(source).toContain("onPointerEnter={() => preloadAccountSection(item.id)}");
-    expect(source).toContain("onFocus={() => preloadAccountSection(item.id)}");
-    expect(source).toContain("onTouchStart={() => preloadAccountSection(item.id)}");
+    expect(profile).toContain("onPointerEnter={() => preloadAccountSection(item.id)}");
+    expect(profile).toContain("onFocus={() => preloadAccountSection(item.id)}");
+    expect(profile).toContain("onTouchStart={() => preloadAccountSection(item.id)}");
     expect(profile).toContain('onPointerEnter={() => preloadAccountSection("usage")}');
     expect(profile).toContain('onFocus={() => preloadAccountSection("usage")}');
     expect(profile).toContain('onTouchStart={() => preloadAccountSection("usage")}');

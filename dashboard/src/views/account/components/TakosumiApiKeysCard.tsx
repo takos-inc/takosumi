@@ -94,6 +94,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
   const [confirmingRevoke, setConfirmingRevoke] = createSignal<string>();
   const [formOpen, setFormOpen] = createSignal(false);
   let sectionRef: HTMLElement | undefined;
+  let listHeadingRef: HTMLHeadingElement | undefined;
   let createTriggerRef: HTMLButtonElement | undefined;
   let createdCopyRef: HTMLButtonElement | undefined;
   let formRef: HTMLFormElement | undefined;
@@ -253,6 +254,44 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
     }
   };
 
+  const retryScopeCatalog = (button: HTMLButtonElement) => {
+    if (scopeCatalog.loading || requests.signal.aborted) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+    void Promise.resolve(refetchScopeCatalog()).finally(() => {
+      if (!hadFocus || requests.signal.aborted || typeof document === "undefined") return;
+      queueMicrotask(() => {
+        if (requests.signal.aborted || button.isConnected) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        const target =
+          formRef?.querySelector<HTMLElement>(
+            ".wc-api-key-scopes input:not([disabled]), .wc-api-key-scope-field button:not([disabled])",
+          ) ??
+          (nameInputRef?.isConnected ? nameInputRef : undefined) ??
+          (createTriggerRef?.isConnected ? createTriggerRef : undefined);
+        target?.focus({ preventScroll: true });
+      });
+    });
+  };
+
+  const retryKeysList = (button: HTMLButtonElement) => {
+    if (keys.loading || requests.signal.aborted) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+    void Promise.resolve(refetch()).finally(() => {
+      if (!hadFocus || requests.signal.aborted || typeof document === "undefined") return;
+      queueMicrotask(() => {
+        if (requests.signal.aborted || button.isConnected) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        const target =
+          (listHeadingRef?.isConnected ? listHeadingRef : undefined) ??
+          (sectionRef?.isConnected ? sectionRef : undefined) ??
+          document.getElementById("main");
+        target?.focus({ preventScroll: true });
+      });
+    });
+  };
+
   const keyRows = () => settledOrUndefined(keys) ?? [];
 
   return (
@@ -409,7 +448,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                     size="sm"
                     type="button"
                     busy={scopeCatalog.loading}
-                    onClick={() => void refetchScopeCatalog()}
+                    onClick={(event) => retryScopeCatalog(event.currentTarget)}
                   >
                     {t("account.apiKeys.scopeCatalog.retry")}
                   </Button>
@@ -473,10 +512,11 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
           with a retry instead of taking the page down. */}
       <section
         ref={sectionRef}
+        tabindex="-1"
         class="acct-list-section"
         aria-label={t("account.apiKeys.listLabel")}
       >
-        <h2 class="acct-list-title">{t("account.apiKeys.listLabel")}</h2>
+        <h2 ref={listHeadingRef} tabindex="-1" class="acct-list-title">{t("account.apiKeys.listLabel")}</h2>
         <Switch>
           <Match when={keys.error}>
             <Toast tone="error">
@@ -487,7 +527,7 @@ export default function TakosumiApiKeysCard(props: { readonly subject: string })
                   size="sm"
                   type="button"
                   busy={keys.loading}
-                  onClick={() => void refetch()}
+                  onClick={(event) => retryKeysList(event.currentTarget)}
                 >
                   {t("common.retry")}
                 </Button>

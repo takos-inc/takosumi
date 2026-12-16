@@ -7,7 +7,7 @@ import {
   type Resource,
 } from "solid-js";
 import { ControlApiError, type Run } from "../../lib/control-api-core.ts";
-import { openRunStream } from "../../lib/control-api-runs.ts";
+import { openRunStream } from "../../lib/control-api-runs-read.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
 
 type RunScope = { readonly id: string };
@@ -82,6 +82,7 @@ export function observeRun<Scope extends RunScope>({
   refetchRun,
   refetchLogs,
   onSseActive,
+  onRegisterRetry,
 }: {
   readonly readScope: Accessor<Scope>;
   readonly readOptions: (scope: Scope) => { readonly isCurrent: () => boolean };
@@ -91,6 +92,7 @@ export function observeRun<Scope extends RunScope>({
   readonly refetchRun: () => unknown;
   readonly refetchLogs: () => unknown;
   readonly onSseActive?: (active: boolean) => void;
+  readonly onRegisterRetry?: (retry: () => Promise<void>) => void;
 }): Accessor<boolean> {
   // Visibility gates both the SSE connection and the fallback poll: pause on a
   // hidden tab, reopen SSE and recheck state/access when the user returns.
@@ -257,6 +259,18 @@ export function observeRun<Scope extends RunScope>({
     }, delay);
     onCleanup(() => clearTimeout(timer));
   });
+
+  const retryRun = async (): Promise<void> => {
+    setConsecutivePollFailures(0);
+    if (run.loading) return;
+    const current = runLatest();
+    const pending: unknown[] = [refetchRun()];
+    if (current && !isTerminalRunStatus(current.status)) {
+      pending.push(refetchLogs());
+    }
+    await Promise.allSettled(pending);
+  };
+  onRegisterRetry?.(retryRun);
 
   return pageVisible;
 }

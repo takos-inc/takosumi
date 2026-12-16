@@ -51,6 +51,10 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
     resolve(import.meta.dir, "../../../../../dashboard/src/views/runs/RunView.tsx"),
     "utf8",
   );
+  const completedLaunchSectionSource = readFileSync(
+    resolve(import.meta.dir, "../../../../../dashboard/src/views/runs/RunCompletedLaunchSection.tsx"),
+    "utf8",
+  );
   const phoneSectionSource = readFileSync(
     resolve(import.meta.dir, "../../../../../dashboard/src/views/app/AppPhoneSection.tsx"),
     "utf8",
@@ -111,19 +115,19 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
   }
 
   const readinessBlock = between(
-    runViewSource,
+    completedLaunchSectionSource,
     "  const [readinessRetryEpoch, setReadinessRetryEpoch] = createSignal(0);",
     "  const {\n    url: completedRunLaunchUrl,",
   );
   const pollingBlock = between(
-    runViewSource,
+    completedLaunchSectionSource,
     "  const readinessReadRefused = () =>",
-    "  const changes = createMemo(() =>",
+    "  const [reloadingLaunchSurfaces, setReloadingLaunchSurfaces] = createSignal(false);",
   );
   const hasHandoffSearchHelper = between(
     runViewSource,
     "function hasAppHandoffSearchParams(search: string): boolean {",
-    "/** Pure receipt check matching `applied-run-state-version.ts`",
+    "function hasReviewablePlanResources(",
   );
   const returnContextBlock = between(
     runViewSource,
@@ -267,17 +271,12 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
         "createMemo",
         "createSignal",
         "onCleanup",
-        "runLatest",
-        "capsule",
-        "capsuleLatest",
+        "props",
         "completedRunStateVersion",
         "stateVersions",
         "activity",
-        "capsuleId",
-        "pageVisible",
         "stateVersionReadinessAfterApply",
         "isRunReadUnavailable",
-        "refetchCapsule",
         "refetchStateVersions",
         "refetchActivity",
         "setTimeout",
@@ -290,17 +289,19 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
         createMemo,
         createSignal,
         onCleanup,
-        runLatest,
-        capsule,
-        capsuleLatest,
+        {
+          runLatest,
+          capsule,
+          capsuleLatest,
+          capsuleId,
+          pageVisible,
+          refetchCapsule,
+        },
         completedRunStateVersion,
         stateVersions,
         activity,
-        capsuleId,
-        pageVisible,
         stateVersionReadinessAfterApply,
         isRunReadUnavailable,
-        refetchCapsule,
         refetchStateVersions,
         refetchActivity,
         fakeSetTimeout,

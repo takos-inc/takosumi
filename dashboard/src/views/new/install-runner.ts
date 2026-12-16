@@ -1,5 +1,6 @@
 import { lazy } from "solid-js";
 import type { GitInstallPlanResponse } from "takosumi-contract";
+import { ensurePageMessages } from "../../i18n/index.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import type { InstallStage } from "./install-attempt.ts";
 import type { InstallMutation } from "./use-install-attempt.ts";
@@ -43,4 +44,5 @@ export interface InstallRunnerHandle {
 // candidate readiness and decides when an explicit Install starts an attempt.
 export const InstallAttemptRunner = lazy(routeModule(
   () => import("./InstallAttemptRunner.tsx"),
+  () => ensurePageMessages("run-review"),
 ));

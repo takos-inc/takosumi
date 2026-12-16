@@ -35,7 +35,7 @@ import {
   listProviderConnections,
   type ConnectionUsageSummary,
   type ProviderConnection,
-} from "../../../lib/control-api-connections.ts";
+} from "../../../lib/control-api-connections-read.ts";
 import { createOfflineState, OfflineRouteError } from "../../../lib/offline.ts";
 import { readableProviderSourceLabel } from "../../../lib/provider-labels.ts";
 import { failedRouteModule, routeModule } from "../../../lib/route-module.ts";

@@ -29,7 +29,7 @@ describe("ConfirmDialogRenderer accessibility", () => {
   test("cancels open dialogs on unmount and route navigation and wraps narrow action rows", () => {
     expect(source).toContain("try {\n    location = useLocation();\n  } catch {");
     expect(source).toContain("onCleanup(() => {\n    cancelConfirmDialog();\n  });");
-    expect(source).toContain("() => `${route.pathname}${route.search}`");
+    expect(source).toContain("() => `${route.pathname}${route.search}${route.hash}`");
     expect(source).toContain("if (state().isOpen) cancelConfirmDialog();");
     expect(source).toContain("{ defer: true }");
     expect(confirmDialogCss).toMatch(/\.tg-confirm-actions\s*\{[^}]*flex-wrap:\s*wrap;/u);

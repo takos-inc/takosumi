@@ -1,6 +1,7 @@
 /* Commercial billing extension panel (CommercialBillingPanel.tsx), split out of
    account-usage.css so /account/usage without commercial billing never downloads
-   wallet, top-up, auto-recharge, or ledger table styles. */
+   wallet or top-up styles. Lazy disclosure body and ledger table rules live in
+   CommercialBillingDetails.css. */
 
 /* ===== Billing: platform data, Takosumi-native presentation ===== */
 .wb-billing-native {
@@ -174,37 +175,6 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
 }
-.wb-billing-auto-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--tg-s-3);
-  padding-block: var(--tg-s-4);
-  border-top: 1px solid var(--tg-line);
-}
-.wb-billing-auto-body > span {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-}
-.wb-billing-auto-summary {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-  padding: var(--tg-s-3);
-  border-radius: var(--tg-r-md);
-  background: color-mix(in srgb, var(--tg-success) 8%, var(--tg-bg-subtle));
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-}
-.wb-billing-auto-summary svg {
-  flex-shrink: 0;
-}
-.wb-billing-auto-summary > span {
-  min-width: 0;
-  overflow-wrap: break-word;
-}
-.wb-billing-auto-body > .tg-btn {
-  justify-self: start;
-}
 .wb-billing-history {
   padding-block: 0;
 }
@@ -275,69 +245,6 @@
 .wb-billing-history-body > p {
   margin: var(--tg-s-4) 0 0;
 }
-.wb-billing-cell-stack {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.wb-billing-cell-stack small {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-xs);
-  overflow-wrap: anywhere;
-}
-/* Fit 6-column billing ledgers cleanly inside the 42rem settings card on desktop
-   (zero clipped AMOUNT column) while scrolling smoothly on 320px viewports. */
-.wb-billing-table {
-  max-width: 100%;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-}
-.wb-billing-table .tg-table {
-  width: 100%;
-  font-size: var(--tg-fs-xs);
-}
-.wb-billing-transactions-table .tg-table {
-  min-width: 32rem;
-}
-.wb-billing-table .tg-table th,
-.wb-billing-table .tg-table td {
-  padding: var(--tg-s-2);
-  vertical-align: top;
-}
-.wb-billing-table .tg-table th:first-child,
-.wb-billing-table .tg-table td:first-child {
-  padding-inline-start: var(--tg-s-3);
-}
-.wb-billing-table .tg-table th:last-child,
-.wb-billing-table .tg-table td:last-child {
-  padding-inline-end: var(--tg-s-3);
-}
-.wb-billing-table .tg-table th {
-  overflow-wrap: break-word;
-}
-.wb-billing-col-time {
-  white-space: normal;
-  overflow-wrap: break-word;
-}
-.wb-billing-col-resource,
-.wb-billing-col-operation {
-  overflow-wrap: anywhere;
-}
-.wb-billing-col-quantity {
-  overflow-wrap: break-word;
-}
-.wb-billing-col-status,
-.wb-billing-col-amount {
-  white-space: nowrap;
-}
-.wb-billing-payment-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--tg-s-3);
-  padding-top: var(--tg-s-4);
-}
 
 @media (max-width: 48em) {
   .wb-billing-wallet-main {
@@ -355,49 +262,5 @@
   }
   .wb-billing-stats {
     gap: 1px;
-  }
-  .wb-billing-auto-body > .tg-btn {
-    justify-self: stretch;
-  }
-  .wb-billing-payment-actions {
-    align-items: stretch;
-    flex-direction: column;
-  }
-}
-@media (max-width: 640px) {
-  .wb-billing-table {
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    background:
-      linear-gradient(to right, var(--tg-bg-elev) 30%, transparent),
-      linear-gradient(to left, var(--tg-bg-elev) 30%, transparent) 100% 0,
-      radial-gradient(
-        farthest-side at 0 50%,
-        color-mix(in srgb, var(--tg-fg) 18%, transparent),
-        transparent
-      ),
-      radial-gradient(
-        farthest-side at 100% 50%,
-        color-mix(in srgb, var(--tg-fg) 18%, transparent),
-        transparent
-      ) 100% 0;
-    background-repeat: no-repeat;
-    background-size: 24px 100%, 24px 100%, 10px 100%, 10px 100%;
-    background-attachment: local, local, scroll, scroll;
-  }
-  .wb-billing-table .tg-table {
-    min-width: 24rem;
-  }
-  .wb-billing-transactions-table .tg-table {
-    min-width: 32rem;
-  }
-  .wb-billing-table .tg-table :is(.tg-btn, a),
-  .wb-billing-table .tg-table td:last-child {
-    white-space: nowrap;
-  }
-}
-@media (forced-colors: active) {
-  .wb-billing-table {
-    background: none;
   }
 }

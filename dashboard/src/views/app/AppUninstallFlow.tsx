@@ -81,9 +81,34 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
   let disposed = false;
   let executionEpoch = 0;
   let recoveryController: AbortController | undefined;
+  let flowRef: HTMLDivElement | undefined;
+  let retryTriggerRef: HTMLElement | undefined;
+  let focusRecoveryFrame: number | undefined;
+  const cancelFocusRecovery = () => {
+    if (focusRecoveryFrame !== undefined) {
+      cancelAnimationFrame(focusRecoveryFrame);
+      focusRecoveryFrame = undefined;
+    }
+  };
+  const scheduleRetryFocusRecovery = (trigger?: HTMLElement | null) => {
+    if (!trigger || typeof document === "undefined" || typeof requestAnimationFrame !== "function") {
+      return;
+    }
+    cancelFocusRecovery();
+    focusRecoveryFrame = requestAnimationFrame(() => {
+      focusRecoveryFrame = undefined;
+      if (disposed || trigger.isConnected) return;
+      if (document.activeElement !== document.body) return;
+      const target =
+        flowRef?.querySelector<HTMLElement>("[data-uninstall-heading]") ??
+        flowRef?.querySelector<HTMLElement>("button:not([disabled]), summary, a[href]");
+      if (target?.isConnected) target.focus({ preventScroll: true });
+    });
+  };
   onCleanup(() => {
     disposed = true;
     recoveryController?.abort();
+    cancelFocusRecovery();
   });
 
   const [runId, setRunId] = createSignal(props.initialRunId ?? props.planRunId);
@@ -403,7 +428,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
 
   let manualRetryToken = 0;
   let approvalRecheckToken = 0;
-  const retryRead = async () => {
+  const retryRead = async (trigger?: HTMLButtonElement) => {
     if (manualRetrying()) return;
     const scope = readScope();
     if (!ownsRead(scope)) return;
@@ -414,6 +439,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
       await Promise.resolve(refetch());
     } finally {
       if (!disposed && manualRetryToken === token) setManualRetrying(false);
+      if (!disposed) scheduleRetryFocusRecovery(trigger ?? retryTriggerRef);
     }
   };
 
@@ -660,7 +686,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
     return undefined;
   };
 
-  const retryTransition = () => {
+  const retryTransition = (trigger?: HTMLButtonElement) => {
     const retryable = canRetryTransition();
     if (!retryable) return;
     if (retryable.kind === "approve") {
@@ -672,7 +698,23 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
       setRetryableTransition(undefined);
       setError(null);
     });
+    scheduleRetryFocusRecovery(trigger ?? retryTriggerRef);
   };
+
+  createEffect(
+    on(
+      () => [Boolean(run.error && !runLatest()), Boolean(canRetryTransition())] as const,
+      ([loadErrored, transitionRetryable], prev) => {
+        if (!prev) return;
+        const loadRecovered = prev[0] && !loadErrored;
+        const transitionRecovered = prev[1] && !transitionRetryable;
+        if ((loadRecovered || transitionRecovered) && retryTriggerRef) {
+          scheduleRetryFocusRecovery(retryTriggerRef);
+        }
+      },
+      { defer: true },
+    ),
+  );
 
   const isStep2 = () => {
     const latest = runLatest();
@@ -746,6 +788,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
 
   return (
     <div
+      ref={flowRef}
       class="ap-uninstall-flow"
       data-testid="app-uninstall-flow"
       data-uninstall-step={String(currentStep())}
@@ -755,7 +798,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
           <div class="ap-uninstall-state ap-uninstall-state-error" role="alert">
             <div class="ap-uninstall-head">
               <AlertCircle size={18} aria-hidden="true" />
-              <strong>{t("app.uninstall.failedTitle")}</strong>
+              <strong data-uninstall-heading tabindex="-1">{t("app.uninstall.failedTitle")}</strong>
             </div>
             <p class="ap-muted">{fetchFailedMessage(run.error, t)}</p>
             <div class="ap-row-actions">
@@ -763,7 +806,10 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
                 variant="secondary"
                 type="button"
                 busy={manualRetrying()}
-                onClick={() => void retryRead()}
+                onFocus={(event) => {
+                  retryTriggerRef = event.currentTarget;
+                }}
+                onClick={(event) => void retryRead(event.currentTarget)}
               >
                 {t("common.retry")}
               </Button>
@@ -778,7 +824,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
           <div class="ap-uninstall-state ap-uninstall-state-error" role="alert">
             <div class="ap-uninstall-head">
               <ShieldAlert size={18} aria-hidden="true" />
-              <strong>{t("app.uninstall.blockedTitle")}</strong>
+              <strong data-uninstall-heading tabindex="-1">{t("app.uninstall.blockedTitle")}</strong>
             </div>
             <RunPolicyReasons
               runId={runLatest()!.id}
@@ -799,7 +845,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
             <div class="ap-uninstall-state ap-uninstall-state-warn" role="alert">
               <div class="ap-uninstall-head">
                 <AlertCircle size={18} aria-hidden="true" />
-                <strong>{t("app.problem.connection")}</strong>
+                <strong data-uninstall-heading tabindex="-1">{t("app.problem.connection")}</strong>
               </div>
               <p class="ap-muted">{error() ?? t("app.uninstall.connectionPaused")}</p>
               <Show when={props.blockedReason}>
@@ -830,7 +876,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
           <div class="ap-uninstall-state ap-uninstall-state-warn" role="status">
             <div class="ap-uninstall-head">
               <AlertCircle size={18} aria-hidden="true" />
-              <strong>{t("app.uninstall.failedTitle")}</strong>
+              <strong data-uninstall-heading tabindex="-1">{t("app.uninstall.failedTitle")}</strong>
             </div>
             <p class="ap-muted">{error() ?? t("run.applyUnconfirmed")}</p>
             <div class="ap-row-actions">
@@ -854,7 +900,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
           <div class="ap-uninstall-state ap-uninstall-state-warn" role="status">
             <div class="ap-uninstall-head">
               <AlertCircle size={18} aria-hidden="true" />
-              <strong>{t("app.uninstall.failedTitle")}</strong>
+              <strong data-uninstall-heading tabindex="-1">{t("app.uninstall.failedTitle")}</strong>
             </div>
             <p class="ap-muted">{error() ?? t("common.fetchFailedGeneric")}</p>
             <div class="ap-row-actions">
@@ -878,7 +924,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
           <div class="ap-uninstall-state ap-uninstall-state-error" role="alert">
             <div class="ap-uninstall-head">
               <AlertCircle size={18} aria-hidden="true" />
-              <strong>{t("app.uninstall.failedTitle")}</strong>
+              <strong data-uninstall-heading tabindex="-1">{t("app.uninstall.failedTitle")}</strong>
             </div>
             <p class="ap-muted">
               {error() ?? runFailureHint(runLatest()?.errorCode)}
@@ -910,7 +956,14 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
             {technicalDetails()}
             <div class="ap-row-actions">
               <Show when={canRetryTransition()}>
-                <Button variant="secondary" type="button" onClick={retryTransition}>
+                <Button
+                  variant="secondary"
+                  type="button"
+                  onFocus={(event) => {
+                    retryTriggerRef = event.currentTarget;
+                  }}
+                  onClick={(event) => retryTransition(event.currentTarget)}
+                >
                   {t("common.retry")}
                 </Button>
               </Show>
@@ -930,7 +983,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
             <div class="ap-uninstall-state ap-uninstall-state-warn" role="status" data-testid="app-uninstall-blocked">
               <div class="ap-uninstall-head">
                 <AlertCircle size={18} aria-hidden="true" />
-                <strong>{t("app.uninstall.blockedTitle")}</strong>
+                <strong data-uninstall-heading tabindex="-1">{t("app.uninstall.blockedTitle")}</strong>
               </div>
               <p class="ap-muted">{reason()}</p>
               {technicalDetails()}
@@ -948,7 +1001,7 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
             <div class="ap-uninstall-head">
               <Spinner size={18} decorative />
               <div class="ap-uninstall-progress-copy">
-                <strong>
+                <strong data-uninstall-heading tabindex="-1">
                   {currentStep() === 1
                     ? t("app.uninstall.stepPreparing")
                     : t("app.uninstall.stepRemoving")}

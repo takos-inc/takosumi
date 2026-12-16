@@ -38,22 +38,18 @@ import { currentSessionCheck, type SessionRecord } from "../account/lib/session.
 import {
   ControlApiError,
   type ProviderConnection,
-  type PublicStateVersion,
   type Run,
   type RunDiagnostic,
   type RunLogs,
 } from "../../lib/control-api-core.ts";
-import {
-  getCapsule,
-  listCapsuleActivity,
-} from "../../lib/control-api-apps-read.ts";
+import { getCapsule } from "../../lib/control-api-apps-read.ts";
 import {
   getRun,
   getRunCostInfo,
   getRunLogs,
   listPlanApplyRunsWithDeadline,
   matchesReviewedApplyRun,
-} from "../../lib/control-api-runs.ts";
+} from "../../lib/control-api-runs-read.ts";
 import type { RunCostDisplayState, RunCostRead } from "../../lib/run-cost.ts";
 import {
   providerConnectionIdsFromResolutions,
@@ -76,10 +72,7 @@ import {
 import { canCancelRun } from "../../lib/run-cancel.ts";
 import { isUninstallReviewHeld } from "../../lib/uninstall-review-hold.ts";
 import { initialPlanRetryReport } from "../../lib/initial-plan-retry.ts";
-import {
-  stateVersionReadinessAfterApply,
-  type StateVersionReadiness,
-} from "../../lib/state-version-readiness.ts";
+import type { StateVersionReadiness } from "../../lib/state-version-readiness.ts";
 import {
   operationLabel,
   runStatusLabel,
@@ -91,13 +84,14 @@ import {
   runFailureHint,
   runFailureShowsHealthyStillRunning,
 } from "../../lib/run-errors.ts";
-import { createCompletedRunLaunch } from "./run-completed-launch.ts";
 import {
+  ensurePageMessages,
   locale,
   setDocumentTitle,
   t,
 } from "../../i18n/index.ts";
 import {
+  Badge,
   Button,
   Card,
   CardHeader,
@@ -107,7 +101,6 @@ import {
   StatusBadge,
 } from "../../components/ui/index.ts";
 import { appPageHref } from "../../lib/app-url.ts";
-import { forgetAppHistoryReturn, historyReturnKey, readAppHistoryReturn } from "../app/app-history-return.ts";
 import { runGroupReturnHref } from "../../lib/run-group-links.ts";
 import LazySectionError from "../../components/LazySectionError.tsx";
 import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";
@@ -118,6 +111,7 @@ import { routeModule } from "../../lib/route-module.ts";
 import { fetchFailedMessage } from "../../lib/error-copy-core.ts";
 import { observeRun } from "./run-observation.ts";
 import type { ApplyAttempt } from "./run-apply-recovery.ts";
+import type { CompletedLaunchState } from "./RunCompletedLaunchSection.tsx";
 import type { RunDecisionActions } from "./run-decision-actions.ts";
 import {
   createLastGoodValue,
@@ -126,34 +120,41 @@ import {
 } from "../../lib/resource-read.ts";
 
 const REVIEW_STATE_READ_TIMEOUT_MS = 5_000;
+const REVIEW_CHUNK_PRELOAD_CAP_MS = 2_000;
 const LIVE_LOGS_POLL_MS = 3_000;
 const LIVE_LOGS_POLL_MAX_MS = 30_000;
 const MAX_LIVE_LOGS_POLL_FAILURES = 4;
-const RELEASE_ACTIVATION_POLL_MS = 3_000;
-const READINESS_UNAVAILABLE_WAIT_MS = 30_000;
-const READINESS_UNAVAILABLE_MAX_RETRIES = Math.floor(
-  READINESS_UNAVAILABLE_WAIT_MS / RELEASE_ACTIVATION_POLL_MS,
-);
 
 // Most runs have no launcher, no policy blocks, no diagnostics, or never open
 // folded reference details. Load each conditional surface only when needed.
-const AppPhoneSection = lazy(routeModule(() => import("../app/AppPhoneSection.tsx")));
-const CostSummary = lazy(routeModule(() => import("../../components/run/CostSummary.tsx")));
-const PlanResourceList = lazy(routeModule(() => import("../../components/run/PlanResourceList.tsx")));
-const PolicyReasonList = lazy(routeModule(() => import("../../components/run/PolicyReasonList.tsx")));
+const RunCompletedLaunchSection = lazy(
+  routeModule(() => import("./RunCompletedLaunchSection.tsx")),
+);
+const loadRunReviewMessages = () => ensurePageMessages("run-review");
+const loadErrorCopyMessages = () => ensurePageMessages("error-copy");
+const CostSummary = lazy(routeModule(() => import("../../components/run/CostSummary.tsx"), loadRunReviewMessages));
+const PlanResourceList = lazy(routeModule(() => import("../../components/run/PlanResourceList.tsx"), loadRunReviewMessages));
+const PolicyReasonList = lazy(routeModule(() => import("../../components/run/PolicyReasonList.tsx"), loadRunReviewMessages));
 const loadRunExpertDetails = () => import("./RunExpertDetails.tsx");
-const loadRunDecisionActions = routeModule(() => import("./run-decision-actions.ts"));
+const loadRunDecisionActions = routeModule(() => import("./run-decision-actions.ts"), loadErrorCopyMessages);
 type AppHandoffModule = typeof import("../../lib/app-handoff.ts");
 const loadAppHandoffModule = routeModule(() => import("../../lib/app-handoff.ts"));
+type AppHistoryReturnModule = typeof import("../app/app-history-return.ts");
+const loadAppHistoryReturn = routeModule(() => import("../app/app-history-return.ts"));
 const loadControlApiConnections = routeModule(
   () => import("../../lib/control-api-connections.ts"),
 );
-const loadAppliedRunStateVersion = routeModule(
-  () => import("../../lib/applied-run-state-version.ts"),
-);
 const loadRunCost = routeModule(() => import("../../lib/run-cost.ts"));
 let cachedAppHandoffModule: AppHandoffModule | undefined;
+let cachedAppHistoryReturnModule: AppHistoryReturnModule | undefined;
 const EMPTY_PROVIDER_CONNECTIONS: readonly ProviderConnection[] = [];
+
+/** Cheap pre-screen so plain `/runs/:id` visits never download `app-history-return.ts`. */
+function readStateKey(state: unknown): string | undefined {
+  if (!state || typeof state !== "object" || !("takosumiAppHistory" in state)) return undefined;
+  const value = (state as { readonly takosumiAppHistory?: unknown }).takosumiAppHistory;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
 
 /** Cheap pre-screen so plain `/runs/:id` visits never download `app-handoff.ts`. */
 function hasAppHandoffSearchParams(search: string): boolean {
@@ -162,22 +163,47 @@ function hasAppHandoffSearchParams(search: string): boolean {
   return params.has("product") && params.has("return_uri");
 }
 
-/** Pure receipt check matching `applied-run-state-version.ts` without eager chunk pull. */
-function committedStateVersionIdForApply(run: Run | undefined): string | undefined {
-  const evidence = run?.executionEvidence;
-  if (
-    run?.type !== "apply" ||
-    run.status !== "succeeded" ||
-    !run.planRunId ||
-    evidence?.action !== "apply" ||
-    evidence.outcome !== "committed" ||
-    evidence.runId !== run.id ||
-    evidence.planRunId !== run.planRunId
-  ) {
-    return undefined;
+function hasReviewablePlanResources(run: Run | undefined): boolean {
+  return (run?.planResources ?? []).some((resource) =>
+    resource.actions.some((action) => action !== "no-op"),
+  );
+}
+
+/**
+ * Preload `PolicyReasonList` and/or `PlanResourceList` before initial route
+ * paint when the loaded Run needs them so approval screens render in one
+ * settled frame with 0 CLS instead of shifting out of 2-row skeletons.
+ * Bounded and failure-isolated so offline/failed chunks never trap
+ * `data-route-pending`.
+ */
+async function preloadInitialReviewChunks(
+  value: Run,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) return;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  const loaders: Promise<unknown>[] = [];
+  if ((value.policyReasons ?? []).length > 0) {
+    loaders.push(PolicyReasonList.preload());
   }
-  const id = evidence.commit?.stateVersionId;
-  return typeof id === "string" && id.trim().length > 0 ? id : undefined;
+  if (hasReviewablePlanResources(value)) {
+    loaders.push(PlanResourceList.preload());
+  }
+  if (loaders.length === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let releaseEarly!: () => void;
+  const early = new Promise<void>((resolve) => {
+    releaseEarly = resolve;
+  });
+  const onAbort = () => releaseEarly();
+  signal.addEventListener("abort", onAbort, { once: true });
+  timer = setTimeout(releaseEarly, REVIEW_CHUNK_PRELOAD_CAP_MS);
+  try {
+    await Promise.race([Promise.allSettled(loaders), early]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
 }
 const ProviderResolutionTable = lazy(
   routeModule(() =>
@@ -395,6 +421,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   let deployButtonRef: HTMLButtonElement | undefined;
   let destructiveConfirmButtonRef: HTMLButtonElement | undefined;
   let retryPlanButtonRef: HTMLButtonElement | undefined;
+  let diagnosticsSummaryRef: HTMLElement | undefined;
   const applyRecovery = {
     clearUnconfirmed: () => decisionActions()?.clearUnconfirmedApply(),
   };
@@ -521,9 +548,23 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   };
   const [run, { refetch: refetchRun, mutate: mutateRun }] = createResource<Run, ReturnType<typeof readScope>>(
     readScope,
-    (scope, { refetching }) => getRun(scope.id, {
-      ...readOptions(scope), reuseRecentSharedAuthProbe: !refetching,
-    }),
+    async (scope, { refetching }) => {
+      const options = readOptions(scope);
+      const value = await getRun(scope.id, {
+        ...options,
+        reuseRecentSharedAuthProbe: !refetching,
+      });
+      if (!refetching) {
+        await preloadInitialReviewChunks(value, options.signal);
+        if (options.signal.aborted || !options.isCurrent()) {
+          throw (
+            options.signal.reason ??
+            new DOMException("The operation was aborted", "AbortError")
+          );
+        }
+      }
+      return value;
+    },
   );
   // Keep the last good Run through a transport failure. A definitive refusal
   // or missing record retires the view and its actions.
@@ -532,9 +573,57 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     (r) => r.id === runId(),
     (error) => !isRunReadUnavailable(error),
   );
+  const [appHistoryReturnModule, setAppHistoryReturnModule] = createSignal<
+    AppHistoryReturnModule | undefined
+  >(cachedAppHistoryReturnModule);
+  let appHistoryReturnPromise: Promise<AppHistoryReturnModule | undefined> | undefined;
+  const ensureAppHistoryReturnModule = (): Promise<AppHistoryReturnModule | undefined> => {
+    const existing = cachedAppHistoryReturnModule;
+    if (existing) {
+      if (!disposed && currentSessionCheck()()) setAppHistoryReturnModule(() => existing);
+      return Promise.resolve(existing);
+    }
+    if (appHistoryReturnPromise) return appHistoryReturnPromise;
+    const isCurrentSession = currentSessionCheck();
+    const pending = loadAppHistoryReturn().then(
+      (mod) => {
+        if (appHistoryReturnPromise === pending) appHistoryReturnPromise = undefined;
+        cachedAppHistoryReturnModule = mod;
+        if (!disposed && isCurrentSession()) setAppHistoryReturnModule(() => mod);
+        return mod;
+      },
+      () => {
+        if (appHistoryReturnPromise === pending) appHistoryReturnPromise = undefined;
+        return undefined;
+      },
+    );
+    appHistoryReturnPromise = pending;
+    return pending;
+  };
   createEffect(() => {
-    if (isRunReadUnavailable(run.error)) forgetAppHistoryReturn(routeLocation.state, runId());
+    if (!readStateKey(routeLocation.state)) return;
+    if (appHistoryReturnModule() || offline()) return;
+    void ensureAppHistoryReturnModule();
   });
+  createEffect(() => {
+    if (!isRunReadUnavailable(run.error)) return;
+    const state = routeLocation.state;
+    const id = runId();
+    if (!readStateKey(state)) return;
+    const loaded = appHistoryReturnModule();
+    if (loaded) {
+      loaded.forgetAppHistoryReturn(state, id);
+      return;
+    }
+    if (!offline()) {
+      void ensureAppHistoryReturnModule().then((mod) => {
+        if (!disposed) mod?.forgetAppHistoryReturn(state, id);
+      });
+    }
+  });
+  const historyReturnKey = (state: unknown): string | undefined => readStateKey(state);
+  const readAppHistoryReturn = (state: unknown) =>
+    readStateKey(state) ? appHistoryReturnModule()?.readAppHistoryReturn(state) : undefined;
   const verifiedAppHistoryReturnKey = (appId: string): string | undefined => {
     if (!fromAppHistory()) return undefined;
     const state = routeLocation.state;
@@ -868,132 +957,38 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
           (capsuleLatest()?.currentStateGeneration ?? 0) > 0),
     );
   });
-  const appliedRunStateVersionKey = createMemo(() => {
-    const r = runLatest();
-    const id = capsuleId();
-    if (!id || !r || r.type !== "apply" || r.status !== "succeeded") {
-      return undefined;
-    }
-    return JSON.stringify([id, r.id, r.workspaceId, r.environment, committedStateVersionIdForApply(r)]);
+  const [completedLaunchState, setCompletedLaunchState] = createSignal<
+    CompletedLaunchState | undefined
+  >(undefined, {
+    equals: (prev, next) =>
+      prev === next ||
+      (prev !== undefined &&
+        next !== undefined &&
+        prev.readiness === next.readiness &&
+        prev.launchUrl === next.launchUrl &&
+        prev.launchNotice === next.launchNotice &&
+        prev.reloadingLaunchSurfaces === next.reloadingLaunchSurfaces &&
+        prev.retryReadiness === next.retryReadiness &&
+        prev.reloadLaunchSurfaces === next.reloadLaunchSurfaces),
   });
-  const [stateVersions, { refetch: refetchStateVersions }] = createResource<
-    PublicStateVersion | undefined, string
-  >(
-    appliedRunStateVersionKey,
-    async (key, { refetching }) => {
-      const [capsuleId, runId, workspaceId, environment, stateVersionId] = JSON.parse(key) as
-        [string, string, string, string | null, string | null];
-      const options = { ...readOptions(), reuseRecentSharedAuthProbe: !refetching };
-      const { readAppliedRunStateVersion } = await loadAppliedRunStateVersion();
-      if (options.signal.aborted || !options.isCurrent()) {
-        throw (
-          options.signal.reason ??
-          new DOMException("The operation was aborted", "AbortError")
-        );
-      }
-      return await readAppliedRunStateVersion({
-        capsuleId, runId, workspaceId, environment: environment ?? undefined,
-        stateVersionId: stateVersionId ?? undefined,
-      }, undefined, options);
-    },
-  );
-  const completedRunStateVersion = createMemo(() => {
-    const r = runLatest();
-    if (!r || r.type !== "apply" || r.status !== "succeeded") {
-      return undefined;
-    }
-    // Use a settled read; Solid can retain the previous value while reloading.
-    const version = readyOrUndefined(stateVersions);
-    return version?.createdByRunId === r.id && version.capsuleId === r.capsuleId &&
-      version.workspaceId === r.workspaceId &&
-      (r.environment === undefined || version.environment === r.environment) &&
-      (committedStateVersionIdForApply(r) === undefined ||
-        version.id === committedStateVersionIdForApply(r)) ? version : undefined;
-  });
-  // Activity is useful only after this Run's StateVersion is visible. Starting
-  // it then also prevents an older Activity read from authorizing a late version.
-  const [activity, { refetch: refetchActivity }] = createResource<
-    Awaited<ReturnType<typeof listCapsuleActivity>>, string
-  >(
-    () => {
-      const r = runLatest();
-      const version = completedRunStateVersion();
-      return version && r?.type === "apply" && r.status === "succeeded" &&
-        r.capsuleId === version.capsuleId
-        ? JSON.stringify([r.capsuleId, r.id, version.id]) : null;
-    },
-    (key, { refetching }) => {
-      const [id] = JSON.parse(key) as [string, string, string];
-      return listCapsuleActivity(id, 100, {
-        ...readOptions(), reuseRecentSharedAuthProbe: !refetching,
-      });
-    },
-  );
-  const [readinessRetryEpoch, setReadinessRetryEpoch] = createSignal(0);
-  let unavailablePollStartedAt: number | undefined;
-  let unavailablePollAttempts = 0;
-  // Distinguish initial readiness load from background poll refetches so
-  // already-resolved states (such as `"activation_pending"` or `"unavailable"`)
-  // do not flip back to `"settling"` and spam `aria-live` every 3 seconds.
-  const completedRunReadinessState = createMemo<{
-    readonly runId: string;
-    readonly retryEpoch: number;
-    readonly settled: boolean;
-    readonly value: StateVersionReadiness | "historical";
-  }>((previous) => {
-    const r = runLatest();
-    const retryEpoch = readinessRetryEpoch();
-    if (!r || r.type !== "apply" || r.status !== "succeeded") {
-      return { runId: r?.id ?? "", retryEpoch, settled: false, value: "settling" };
-    }
-    const hasSettled =
-      previous !== undefined &&
-      previous.settled &&
-      previous.runId === r.id &&
-      previous.retryEpoch === retryEpoch;
-    if (capsule.loading) {
-      return hasSettled
-        ? previous
-        : { runId: r.id, retryEpoch, settled: false, value: "settling" };
-    }
-    const app = capsuleLatest();
-    if (!app || app.workspaceId !== r.workspaceId) {
-      return { runId: r.id, retryEpoch, settled: true, value: "unavailable" };
-    }
-    const version = completedRunStateVersion();
-    if (app.status === "destroyed" || (version && app.currentStateGeneration > version.generation)) {
-      return { runId: r.id, retryEpoch, settled: true, value: "historical" };
-    }
-    if (stateVersions.loading || activity.loading) {
-      return hasSettled
-        ? previous
-        : { runId: r.id, retryEpoch, settled: false, value: "settling" };
-    }
-    if (stateVersions.error || activity.error) {
-      return { runId: r.id, retryEpoch, settled: true, value: "unavailable" };
-    }
-    // Older Capsule projections can omit the StateVersion id. In either
-    // case the current generation must match the one committed by this Run.
-    if (version && (app.currentStateGeneration !== version.generation ||
-      (app.currentStateVersionId !== undefined && app.currentStateVersionId !== version.id))) {
-      return { runId: r.id, retryEpoch, settled: true, value: "unavailable" };
-    }
-    const value = stateVersionReadinessAfterApply(
-      version,
-      activity.latest ?? [],
-      capsuleId() ?? undefined,
-    );
-    return { runId: r.id, retryEpoch, settled: value !== "settling", value };
-  });
-  const completedRunReadiness = createMemo((): StateVersionReadiness | "historical" =>
-    completedRunReadinessState().value
-  );
-  const {
-    url: completedRunLaunchUrl,
-    name: completedRunLaunchName,
-    notice: completedRunLaunchNotice,
-    refetch: refetchCompletedRunUiSurfaces,
-  } = createCompletedRunLaunch({ runLatest, capsuleId, completedRunReadiness, readOptions });
+  const [completedLaunchError, setCompletedLaunchError] = createSignal<unknown>();
+  const [completedLaunchRetry, setCompletedLaunchRetry] = createSignal<
+    (() => void) | undefined
+  >();
+  const completedRunReadiness = (): StateVersionReadiness | "historical" => {
+    if (completedLaunchError()) return "unavailable";
+    return completedLaunchState()?.readiness ?? "settling";
+  };
+  const retryCompletedRunReadiness = () =>
+    completedLaunchError()
+      ? completedLaunchRetry()?.()
+      : completedLaunchState()?.retryReadiness();
+  const completedRunLaunchUrl = () => completedLaunchState()?.launchUrl;
+  const completedRunLaunchNotice = () => Boolean(completedLaunchState()?.launchNotice);
+  const reloadingLaunchSurfaces = () =>
+    Boolean(completedLaunchState()?.reloadingLaunchSurfaces);
+  const reloadCompletedRunUiSurfaces = () =>
+    completedLaunchState()?.reloadLaunchSurfaces();
 
   const clearWorkspaceProjectionCaches = (
     workspaceId: string | undefined,
@@ -1035,6 +1030,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   });
 
   const [sseActive, setSseActive] = createSignal(false);
+  let retryObservedRun: (() => Promise<void>) | undefined;
   const pageVisible = observeRun({
     readScope,
     readOptions,
@@ -1044,7 +1040,48 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     refetchRun,
     refetchLogs,
     onSseActive: setSseActive,
+    onRegisterRetry: (retry) => {
+      retryObservedRun = retry;
+    },
   });
+
+  const retryRefreshRun = async (trigger?: HTMLElement): Promise<void> => {
+    setLogPollFailures(0);
+    try {
+      await (retryObservedRun ? retryObservedRun() : refetchRun());
+    } catch {
+      // Rendered via run.error notice.
+    } finally {
+      if (!disposed) {
+        restoreRunActionFocus(trigger, [
+          () => summaryHeadingRef,
+          () => approveButtonRef,
+          () => deployButtonRef,
+          () => destructiveConfirmButtonRef,
+          () => retryPlanButtonRef,
+        ]);
+      }
+    }
+  };
+
+  const restoreLogsRetryFocus = (trigger?: HTMLElement): void => {
+    if (disposed) return;
+    restoreRunActionFocus(trigger, [
+      () => diagnosticsSummaryRef,
+      () => summaryHeadingRef,
+    ]);
+  };
+
+  const retryLogs = async (trigger?: HTMLElement): Promise<void> => {
+    setLogPollFailures(0);
+    try {
+      await refetchLogs();
+    } catch {
+      // Rendered via logs.error alert.
+    } finally {
+      restoreLogsRetryFocus(trigger);
+    }
+  };
 
   if (typeof window !== "undefined") {
     const onOnline = () => {
@@ -1082,86 +1119,6 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       if (!logs.loading) void refetchLogs();
     }, delay);
-    onCleanup(() => clearTimeout(timer));
-  });
-
-  const readinessReadRefused = () =>
-    isRunReadUnavailable(capsule.error) ||
-    isRunReadUnavailable(stateVersions.error) ||
-    isRunReadUnavailable(activity.error);
-
-  const [readinessOnline, setReadinessOnline] = createSignal(
-    typeof navigator === "undefined" || navigator.onLine !== false,
-  );
-  if (typeof window !== "undefined") {
-    const onReadinessOnline = () => setReadinessOnline(true);
-    const onReadinessOffline = () => setReadinessOnline(false);
-    window.addEventListener("online", onReadinessOnline);
-    window.addEventListener("offline", onReadinessOffline);
-    onCleanup(() => {
-      window.removeEventListener("online", onReadinessOnline);
-      window.removeEventListener("offline", onReadinessOffline);
-    });
-  }
-
-  const refetchCompletedRunReadiness = () =>
-    Promise.all([
-      capsule.loading ? undefined : refetchCapsule(),
-      stateVersions.loading || completedRunStateVersion() ? undefined : refetchStateVersions(),
-      activity.loading || !completedRunStateVersion() ? undefined : refetchActivity(),
-    ]);
-
-  const retryCompletedRunReadiness = () => {
-    unavailablePollStartedAt = undefined;
-    unavailablePollAttempts = 0;
-    let pending: Promise<unknown> | undefined;
-    batch(() => {
-      setReadinessRetryEpoch((epoch) => epoch + 1);
-      pending = refetchCompletedRunReadiness();
-    });
-    return pending;
-  };
-
-  createEffect(() => {
-    const current = runLatest();
-    if (
-      !current ||
-      current.type !== "apply" ||
-      current.status !== "succeeded" ||
-      !capsuleId() ||
-      !pageVisible()
-    ) {
-      return;
-    }
-    if (!readinessOnline() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-      return;
-    }
-    readinessRetryEpoch();
-    const readiness = completedRunReadiness();
-    if (readiness !== "unavailable") {
-      unavailablePollStartedAt = undefined;
-      unavailablePollAttempts = 0;
-    }
-    if (readiness === "ready" || readiness === "activation_failed" || readiness === "historical") return;
-    // Wait for in-flight reads to settle before arming the next tick; tracking
-    // `.loading` also re-arms polling while readiness stays stably resolved.
-    if (capsule.loading || stateVersions.loading || activity.loading) return;
-    if (readiness === "unavailable") {
-      if (readinessReadRefused()) return;
-      const now = Date.now();
-      if (unavailablePollStartedAt === undefined) unavailablePollStartedAt = now;
-      if (
-        unavailablePollAttempts >= READINESS_UNAVAILABLE_MAX_RETRIES ||
-        now - unavailablePollStartedAt >= READINESS_UNAVAILABLE_WAIT_MS
-      ) {
-        return;
-      }
-    }
-    const timer = setTimeout(() => {
-      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-      if (readiness === "unavailable") unavailablePollAttempts += 1;
-      void refetchCompletedRunReadiness();
-    }, RELEASE_ACTIVATION_POLL_MS);
     onCleanup(() => clearTimeout(timer));
   });
 
@@ -1244,8 +1201,25 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
   const [needsConfirm, setNeedsConfirm] = createSignal(false);
   const [stalePlanId, setStalePlanId] = createSignal<string>();
   const [changesDetailsOpen, setChangesDetailsOpen] = createSignal(false);
+  const [diagnosticsDetailsEl, setDiagnosticsDetailsEl] = createSignal<HTMLDetailsElement>();
+  const [diagnosticsOpen, setDiagnosticsOpen] = createSignal(false);
+  let diagnosticsAutoOpened = false;
+  let appliedDiagnosticsAutoOpenEl: HTMLDetailsElement | undefined;
   const [expertDetailsOpen, setExpertDetailsOpen] = createSignal(false);
   const [providerAttentionOpen, setProviderAttentionOpen] = createSignal(false);
+  createEffect(() => {
+    const current = runLatest();
+    if (!current || diagnosticRows().length === 0) return;
+    if (!diagnosticsAutoOpened && (current.status === "failed" || current.status === "running")) {
+      diagnosticsAutoOpened = true;
+      setDiagnosticsOpen(true);
+    }
+    const el = diagnosticsDetailsEl();
+    if (el && diagnosticsAutoOpened && appliedDiagnosticsAutoOpenEl !== el) {
+      appliedDiagnosticsAutoOpenEl = el;
+      el.open = true;
+    }
+  });
   const stalePlan = () => runId() === stalePlanId();
   const unconfirmedApply = () => decisionActions()?.unconfirmedApply();
   const checkingApply = () => Boolean(decisionActions()?.checkingApply());
@@ -1270,20 +1244,6 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
       r.id,
     ]) ? r.capsuleId : undefined;
 
-  const [reloadingLaunchSurfaces, setReloadingLaunchSurfaces] = createSignal(false);
-  let launchReloadToken = 0;
-  const reloadCompletedRunUiSurfaces = async (): Promise<void> => {
-    if (reloadingLaunchSurfaces()) return;
-    const token = ++launchReloadToken;
-    setReloadingLaunchSurfaces(true);
-    try {
-      await refetchCompletedRunUiSurfaces();
-    } catch {
-      // Notice remains shown while incomplete/errored.
-    } finally {
-      if (!disposed && launchReloadToken === token) setReloadingLaunchSurfaces(false);
-    }
-  };
   const [retryingSummary, setRetryingSummary] = createSignal<(() => unknown) | undefined>();
   let summaryRetryToken = 0;
   const runSummaryRetry = async (
@@ -1604,9 +1564,9 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     if (id === lastRunId) return;
     lastRunId = id;
     runEpoch += 1;
-    unavailablePollStartedAt = undefined;
-    unavailablePollAttempts = 0;
-    setReadinessRetryEpoch(0);
+    setCompletedLaunchState(undefined);
+    setCompletedLaunchError(undefined);
+    setCompletedLaunchRetry(undefined);
     decisionConfirmation()?.controller.abort();
     setDecisionConfirmation(undefined);
     surfaceDecisionLoadError = false;
@@ -1617,11 +1577,12 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
     setNeedsConfirm(false);
     setStalePlanId(undefined);
     setChangesDetailsOpen(false);
+    diagnosticsAutoOpened = false;
+    appliedDiagnosticsAutoOpenEl = undefined;
+    setDiagnosticsOpen(false);
     setExpertDetailsOpen(false);
     setProviderAttentionOpen(false);
     setLogPollFailures(0);
-    launchReloadToken += 1;
-    setReloadingLaunchSurfaces(false);
     summaryRetryToken += 1;
     setRetryingSummary(undefined);
   });
@@ -2024,6 +1985,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
       logLabel="[dashboard] Run section render error"
     />
   );
+  const preloadDiagnosticsSection = () => preloadOnline(RunDiagnosticsSection.preload);
   const preloadExpertDetails = () => preloadOnline(RunExpertDetails.preload);
   const preloadProviderResolutionTable = () => preloadOnline(ProviderResolutionTable.preload);
   const preloadDecisionActions = () => {
@@ -2040,16 +2002,44 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
 
   createEffect(() => {
     const status = runLatest()?.status;
-    if (status === "failed" || status === "running") {
+    if (
+      status === "failed" ||
+      (status === "running" && diagnosticRows().length > 0)
+    ) {
       preloadOnline(RunDiagnosticsSection.preload);
     }
   });
+
+  const initialRoutePending = () => run.loading && !run.error && !runLatest();
+
+  function CompletedLaunchErrorFallback(fallbackProps: {
+    readonly error: unknown;
+    readonly retry: () => void;
+  }) {
+    const retryLaunch = () => {
+      setCompletedLaunchError(undefined);
+      setCompletedLaunchRetry(undefined);
+      fallbackProps.retry();
+    };
+    createEffect(() => {
+      setCompletedLaunchError(() => fallbackProps.error);
+      setCompletedLaunchRetry(() => retryLaunch);
+    });
+    onCleanup(() => {
+      setCompletedLaunchError(undefined);
+      setCompletedLaunchRetry(undefined);
+    });
+    return lazySectionFallback(fallbackProps.error, retryLaunch);
+  }
 
   return installConsole();
 
   function installConsole() {
     return (
-      <>
+      <div
+        class="wa-run-view"
+        data-route-pending={initialRoutePending() ? "" : undefined}
+      >
         <PageHeader
           title={
             <span class="wa-title-row">
@@ -2160,7 +2150,16 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                     the last-good run — mirrors RunGroupView's refresh notice. */}
                 <Show when={run.error}>
                   <p class="wa-notice" role="alert">
-                    {t("run.refreshFailed")}
+                    <span>{t("run.refreshFailed")}</span>{" "}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      type="button"
+                      busy={run.loading}
+                      onClick={(event) => void retryRefreshRun(event.currentTarget)}
+                    >
+                      {t("common.retry")}
+                    </Button>
                   </p>
                 </Show>
                 <Show when={completedRunLaunchNotice() || reloadingLaunchSurfaces()}>
@@ -2739,6 +2738,28 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                 <Show when={showDiagnosticsPanel()}>
                   <Card>
                     <CardHeader title={t("run.diagnostics.logs")} />
+                    <Show
+                      when={
+                        logs.error &&
+                        Boolean(logData()) &&
+                        !connectionVerificationRequired()
+                      }
+                    >
+                      <p class="wa-error" role="alert">
+                        {fetchFailedMessage(logs.error, t)}
+                      </p>
+                      <div class="wa-form-actions">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          type="button"
+                          busy={logs.loading}
+                          onClick={(event) => void retryLogs(event.currentTarget)}
+                        >
+                          {t("common.retry")}
+                        </Button>
+                      </div>
+                    </Show>
                     <Switch>
                       {/* Prefer last-good diagnostics: only skeleton / show the
                           fetch-failed line on the INITIAL load (no snapshot) —
@@ -2755,7 +2776,7 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                           <Skeleton variant="row" count={2} />
                         </div>
                       </Match>
-                      <Match when={connectionVerificationRequired() || diagnosticRows().length > 0}>
+                      <Match when={connectionVerificationRequired()}>
                         <ErrorBoundary fallback={lazySectionFallback}>
                           <Suspense
                             fallback={
@@ -2778,15 +2799,72 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                               logsLoading={logs.loading}
                               logsError={logs.error}
                               hasLogData={Boolean(logData())}
-                              onRetryLogs={() => {
-                                setLogPollFailures(0);
-                                void refetchLogs();
-                              }}
+                              onRetryLogs={(trigger) => void retryLogs(trigger)}
                               classifyCode={accessIssueFromErrorCode}
                               Pre={DiagnosticPre}
                             />
                           </Suspense>
                         </ErrorBoundary>
+                      </Match>
+                      <Match when={diagnosticRows().length > 0}>
+                        <Show
+                          when={
+                            r().status === "failed" &&
+                            runAccessIssue() === undefined
+                          }
+                        >
+                          <p class="wa-error">{t("run.diagnostics.failed")}</p>
+                        </Show>
+                        <details
+                          class="wb-disclosure"
+                          ref={setDiagnosticsDetailsEl}
+                          onToggle={(event) => {
+                            if (event.currentTarget.open) setDiagnosticsOpen(true);
+                          }}
+                        >
+                          <summary
+                            ref={diagnosticsSummaryRef}
+                            onPointerEnter={preloadDiagnosticsSection}
+                            onFocus={preloadDiagnosticsSection}
+                            onTouchStart={preloadDiagnosticsSection}
+                          >
+                            {t("run.diagnostics.logs")}{" "}
+                            <Badge tone="muted">
+                              {diagnosticRows().length}
+                            </Badge>
+                          </summary>
+                          <Show when={diagnosticsOpen()}>
+                            <ErrorBoundary fallback={lazySectionFallback}>
+                              <Suspense
+                                fallback={
+                                  <div
+                                    class={
+                                      r().status === "failed"
+                                        ? "wa-diags-loading wa-diags-loading-open"
+                                        : "wa-diags-loading"
+                                    }
+                                  >
+                                    <Skeleton variant="row" count={2} />
+                                  </div>
+                                }
+                              >
+                                <RunDiagnosticsSection
+                                  embeddedInDisclosure
+                                  runStatus={r().status}
+                                  accessIssue={runAccessIssue()}
+                                  diagnostics={diagnosticRows()}
+                                  logsInitialLoading={logs.loading && !logData()}
+                                  logsLoading={logs.loading}
+                                  logsError={undefined}
+                                  hasLogData={Boolean(logData())}
+                                  onRetryLogs={(trigger) => void retryLogs(trigger)}
+                                  classifyCode={accessIssueFromErrorCode}
+                                  Pre={DiagnosticPre}
+                                />
+                              </Suspense>
+                            </ErrorBoundary>
+                          </Show>
+                        </details>
                       </Match>
                       <Match when={logs.error && !logData()}>
                         <p class="wa-error" role="alert">
@@ -2798,9 +2876,12 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                             size="sm"
                             type="button"
                             busy={logs.loading}
-                            onClick={() => {
+                            onClick={(event) => {
+                              const trigger = event.currentTarget;
                               setLogPollFailures(0);
-                              void refetchLogs();
+                              void Promise.resolve(refetchLogs())
+                                .catch(() => {})
+                                .finally(() => restoreLogsRetryFocus(trigger));
                             }}
                           >
                             {t("common.retry")}
@@ -2838,34 +2919,37 @@ function Inner(props: { readonly session: SessionRecord; readonly signal: AbortS
                   </Show>
                 </details>
 
-                {/* A late QR card must not move the recorded changes or the
-                    reference disclosure while the person is reading them. */}
-                <Show when={!appHandoffPending()}>
-                  <Show when={!appHandoff() && r().status === "succeeded" && r().type === "apply" && completedRunLaunchUrl()}>
-                    {(url) => (
-                      <ErrorBoundary fallback={() => {
-                        const id = capsuleId();
-                        return id ? (
-                          <a class="tg-btn tg-btn-secondary" href={appPageHref(id, "phone")} rel="external">
-                            {t("app.phone.title")}
-                          </a>
-                        ) : null;
-                      }}>
-                        <Suspense fallback={<Skeleton variant="row" count={2} />}>
-                          <AppPhoneSection
-                            url={url()}
-                            appName={completedRunLaunchName() ?? appName() ?? ""}
-                          />
-                        </Suspense>
-                      </ErrorBoundary>
+                {/* Post-apply readiness polling & QR card live in a lazy island
+                    mounted only when a deploy apply has succeeded so review,
+                    running, and failed runs never pull readiness or phone code. */}
+                <Show when={r().status === "succeeded" && r().type === "apply"}>
+                  <ErrorBoundary
+                    fallback={(error, retry) => (
+                      <CompletedLaunchErrorFallback error={error} retry={retry} />
                     )}
-                  </Show>
+                  >
+                    <Suspense fallback={null}>
+                      <RunCompletedLaunchSection
+                        runLatest={runLatest}
+                        capsuleId={capsuleId}
+                        capsule={capsule}
+                        capsuleLatest={capsuleLatest}
+                        refetchCapsule={refetchCapsule}
+                        pageVisible={pageVisible}
+                        readOptions={readOptions}
+                        appName={appName}
+                        appHandoff={appHandoff}
+                        appHandoffPending={appHandoffPending}
+                        onStateChange={setCompletedLaunchState}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
                 </Show>
               </div>
             )}
           </Match>
         </Switch>
-      </>
+      </div>
     );
   }
 }

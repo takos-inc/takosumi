@@ -32,6 +32,13 @@ const decisionActionsSource = readFileSync(
   ),
   "utf8",
 );
+const completedLaunchSectionSource = readFileSync(
+  resolve(
+    import.meta.dir,
+    "../../../../../dashboard/src/views/runs/RunCompletedLaunchSection.tsx",
+  ),
+  "utf8",
+);
 const planResourceListSource = readFileSync(
   resolve(
     import.meta.dir,
@@ -289,7 +296,7 @@ describe("RunView", () => {
     expect(retryActionsSource).toContain("appendAppHandoff(`/runs/${newRunId}`, input.appHandoff())");
     expect(source).toContain("appHandoffModule()?.createAppHandoffConnectHref(");
     expect(source).toContain("appHandoff()!.product");
-    expect(source).toContain("<Show when={!appHandoff() &&");
+    expect(completedLaunchSectionSource).toContain("!props.appHandoff() &&");
   });
 
   test("applyRunHref preserves verified RunGroup return params and stopGoBack restores group or app history return context", () => {
@@ -313,14 +320,14 @@ describe("RunView", () => {
   });
 
   test("post-apply readiness avoids polling flicker, bounds unavailable retries, and exposes manual retry", () => {
-    expect(source).toContain("const READINESS_UNAVAILABLE_WAIT_MS = 30_000;");
-    expect(source).toContain("const completedRunReadinessState = createMemo");
-    expect(source).toContain("const readinessReadRefused = () =>");
-    expect(source).toContain("if (readinessReadRefused()) return;");
-    expect(source).toContain("unavailablePollAttempts >= READINESS_UNAVAILABLE_MAX_RETRIES");
-    expect(source).toContain("now - unavailablePollStartedAt >= READINESS_UNAVAILABLE_WAIT_MS");
+    expect(completedLaunchSectionSource).toContain("const READINESS_UNAVAILABLE_WAIT_MS = 30_000;");
+    expect(completedLaunchSectionSource).toContain("const completedRunReadinessState = createMemo");
+    expect(completedLaunchSectionSource).toContain("const readinessReadRefused = () =>");
+    expect(completedLaunchSectionSource).toContain("if (readinessReadRefused()) return;");
+    expect(completedLaunchSectionSource).toContain("unavailablePollAttempts >= READINESS_UNAVAILABLE_MAX_RETRIES");
+    expect(completedLaunchSectionSource).toContain("now - unavailablePollStartedAt >= READINESS_UNAVAILABLE_WAIT_MS");
     expect(source).toContain("retry: retryCompletedRunReadiness");
-    expect(source).toContain("const retryCompletedRunReadiness = () => {");
+    expect(completedLaunchSectionSource).toContain("const retryCompletedRunReadiness = () => {");
   });
 
   test("missing diagnostic message falls back to localized copy instead of hardcoded English", () => {
@@ -350,11 +357,11 @@ describe("RunView", () => {
     expect(source).not.toContain('from "../../lib/control-api-install.ts"');
     expect(source).not.toContain('from "../../lib/run-retry.ts"');
     expect(source).not.toContain('from "takosumi-contract/redaction"');
-    expect(source).toContain('const PlanResourceList = lazy(routeModule(() => import("../../components/run/PlanResourceList.tsx")));');
-    expect(source).toContain('const PolicyReasonList = lazy(routeModule(() => import("../../components/run/PolicyReasonList.tsx")));');
-    expect(source).toContain('const CostSummary = lazy(routeModule(() => import("../../components/run/CostSummary.tsx")));');
+    expect(source).toContain('const PlanResourceList = lazy(routeModule(() => import("../../components/run/PlanResourceList.tsx"), loadRunReviewMessages));');
+    expect(source).toContain('const PolicyReasonList = lazy(routeModule(() => import("../../components/run/PolicyReasonList.tsx"), loadRunReviewMessages));');
+    expect(source).toContain('const CostSummary = lazy(routeModule(() => import("../../components/run/CostSummary.tsx"), loadRunReviewMessages));');
     expect(source).toContain('const loadRunExpertDetails = () => import("./RunExpertDetails.tsx");');
-    expect(source).toContain('const loadRunDecisionActions = routeModule(() => import("./run-decision-actions.ts"));');
+    expect(source).toContain('const loadRunDecisionActions = routeModule(() => import("./run-decision-actions.ts"), loadErrorCopyMessages);');
     expect(decisionActionsSource).toContain('const loadRunRetryActions = routeModule(() => import("./run-retry-actions.ts"));');
     expect(source).toContain('import { clearLoadedInstallConfigListCache } from "../../lib/install-config-list-reset.ts";');
     expect(source).not.toContain("loadInstallConfigList");

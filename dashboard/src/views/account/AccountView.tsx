@@ -1,18 +1,18 @@
 /** Account settings and their direct links. */
 import "../../styles/settings-surface.css";
-import "../../styles/account-views.css";
-import { createEffect, createSignal, For, lazy, Match, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, createSignal, lazy, Match, onCleanup, Show, Switch } from "solid-js";
 import { A, Navigate, useBeforeLeave, useIsRouting, useParams } from "@solidjs/router";
-import { ArrowLeft, Bell, ChevronRight, KeyRound, Receipt } from "lucide-solid";
+import { ArrowLeft } from "lucide-solid";
 import { routeModule } from "../../lib/route-module.ts";
 import Page from "./components/auth/Page.tsx";
 import type { SessionRecord } from "./lib/session.ts";
-import ProfileSection from "./sections/ProfileSection.tsx";
 import { ensurePageMessages, type MessageKey, setDocumentTitle, t } from "../../i18n/index.ts";
 import { forgetAccountProfileReturn } from "./lib/profile-return-cache.ts";
 
-// Keep settings for keys, devices and billing out of a profile visit. The
-// shell's existing Suspense boundary keeps the previous view while navigating.
+// Keep Profile, keys, devices, and billing decoupled so visiting any
+// /account/:section loads only that section's code and CSS. The shell's
+// existing Suspense boundary keeps the previous view while navigating.
+const ProfileSection = lazy(routeModule(() => import("./sections/ProfileSection.tsx")));
 const TakosumiApiKeysCard = lazy(routeModule(() => import("./components/TakosumiApiKeysCard.tsx")));
 const NotificationDevicesCard = lazy(routeModule(() => import("./components/NotificationDevicesCard.tsx")));
 const BillingTab = lazy(routeModule(() => import("../workspace/tabs/BillingTab.tsx"), () => ensurePageMessages("billing")));
@@ -30,8 +30,6 @@ export const ACCOUNT_SECTIONS: readonly {
   { id: "devices", href: "/account/devices", labelKey: "account.section.devices" },
 ];
 
-const ACCOUNT_LINK_ICONS = { usage: Receipt, cli: KeyRound, devices: Bell } as const;
-
 function sectionFromParam(raw: string | undefined): AccountSection | undefined {
   if (raw === undefined || raw === "") return "me";
   return ACCOUNT_SECTIONS.find((section) => section.id === raw && raw !== "me")?.id;
@@ -39,17 +37,27 @@ function sectionFromParam(raw: string | undefined): AccountSection | undefined {
 
 function sectionFromPath(pathname: string): AccountSection | undefined {
   const path = pathname.replace(/\/+$/u, "");
+  if (path === "/account/billing") return "usage";
   return ACCOUNT_SECTIONS.find((item) => item.href === path)?.id;
 }
 
 // Fetch only the requested section's code on intent or direct entry.
 // The account guard still owns mounting the section and starting its reads.
-export function preloadAccountSection(sectionOrPath: AccountSection | string): void {
+export function preloadAccountSection(sectionOrPath: AccountSection | "profile" | string): void {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-  const section = sectionOrPath.startsWith("/")
-    ? sectionFromPath(sectionOrPath)
-    : sectionFromParam(sectionOrPath);
-  if (section === "usage") void BillingTab.preload().catch(() => {});
+  const section =
+    sectionOrPath === "profile" || sectionOrPath === "me"
+      ? "me"
+      : sectionOrPath.startsWith("/")
+        ? sectionFromPath(sectionOrPath)
+        : sectionFromParam(sectionOrPath);
+  if (section === "me") void ProfileSection.preload().catch(() => {});
+  else if (section === "usage") {
+    void BillingTab.preload()
+      .then(() => import("../workspace/tabs/BillingTab.tsx"))
+      .then((mod) => mod.preloadBillingSubsections())
+      .catch(() => {});
+  }
   else if (section === "cli") void TakosumiApiKeysCard.preload().catch(() => {});
   else if (section === "devices") void NotificationDevicesCard.preload().catch(() => {});
 }
@@ -119,7 +127,13 @@ function Inner(props: { readonly session: SessionRecord }) {
           <div class="acct-page tg-settings-page acct-account" ref={content}>
             <Show when={current() !== "me"}>
               <div classList={{ "acct-usage-nav": current() === "usage" }}>
-                <A class="tg-settings-back" href="/account">
+                <A
+                  class="tg-settings-back"
+                  href="/account"
+                  onPointerEnter={() => preloadAccountSection("profile")}
+                  onFocus={() => preloadAccountSection("profile")}
+                  onTouchStart={() => preloadAccountSection("profile")}
+                >
                   <ArrowLeft size={16} aria-hidden="true" />
                   {t("account.title")}
                 </A>
@@ -136,29 +150,7 @@ function Inner(props: { readonly session: SessionRecord }) {
             <div class="acct-section">
               <Switch>
                 <Match when={current() === "me"}>
-                  <ProfileSection session={props.session}>
-                    <nav class="tg-settings-group" aria-label={t("account.sectionsLabel")}>
-                      <For each={ACCOUNT_SECTIONS.filter((item) => item.id !== "me")}>
-                        {(item) => {
-                          const Icon = ACCOUNT_LINK_ICONS[item.id as keyof typeof ACCOUNT_LINK_ICONS];
-                          return (
-                            <A
-                              href={item.href}
-                              class="tg-settings-row tg-settings-link"
-                              data-account-section={item.id}
-                              onPointerEnter={() => preloadAccountSection(item.id)}
-                              onFocus={() => preloadAccountSection(item.id)}
-                              onTouchStart={() => preloadAccountSection(item.id)}
-                            >
-                              <span class="tg-settings-symbol"><Icon size={17} aria-hidden="true" /></span>
-                              <span class="tg-settings-label">{t(item.labelKey)}</span>
-                              <ChevronRight size={16} aria-hidden="true" />
-                            </A>
-                          );
-                        }}
-                      </For>
-                    </nav>
-                  </ProfileSection>
+                  <ProfileSection session={props.session} />
                 </Match>
                 <Match when={current() === "usage"}>
                   <BillingTab actionTarget={billingActions()} />

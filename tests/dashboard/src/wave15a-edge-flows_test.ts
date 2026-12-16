@@ -374,13 +374,14 @@ describe("Wave 15A: Billing, Account & App Edge Flows", () => {
 
   test("CommercialBillingPanel unlocks auto-recharge uncheck deadlock, locks controls while saving, and makes actionError dismissible", () => {
     const src = readDashboard("components/billing/CommercialBillingPanel.tsx");
-    expect(src).toContain("if (settingsBusy()) return;");
+    const details = readDashboard("components/billing/CommercialBillingDetails.tsx");
+    expect(details).toContain("if (settingsBusy()) return;");
     expect(src).toContain('<Toast tone="error" onDismiss={() => setActionError(undefined)}>');
-    expect(src).toContain("(!data().billing.credits.paymentMethodReady &&");
-    expect(src).toContain("autoRecharge()?.enabled !== true &&");
-    expect(src).toContain("serverAutoRecharge()?.enabled !== true)");
+    expect(details).toContain("(!props.billing.credits.paymentMethodReady &&");
+    expect(details).toContain("autoRecharge()?.enabled !== true &&");
+    expect(details).toContain("serverAutoRecharge()?.enabled !== true)");
     // Checkbox + all 3 selects lock while settingsBusy().
-    expect(src.match(/disabled=\{settingsBusy\(\)\}/gu)?.length).toBeGreaterThanOrEqual(3);
+    expect(details.match(/disabled=\{settingsBusy\(\)\}/gu)?.length).toBeGreaterThanOrEqual(3);
   });
 
   test("ProfileSection binds Theme select value, keeps Retry mounted during refetch, and cancels sign-out confirm on Escape", () => {

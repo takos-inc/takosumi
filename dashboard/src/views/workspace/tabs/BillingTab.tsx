@@ -10,7 +10,6 @@
  * billing records.
  */
 import "../../../styles/settings-surface.css";
-import "../../../styles/account-subpages.css";
 import "./account-usage.css";
 import { groupLoadedUsage, rollingSlotTime, usageDateRange, usageEstimate } from "./usage-summary.ts";
 import {
@@ -30,7 +29,7 @@ import {
 } from "solid-js";
 import { Portal } from "solid-js/web";
 import { ArrowDown, ChevronDown, ExternalLink } from "lucide-solid";
-import { readyOrUndefined } from "../../../lib/resource-read.ts";
+import { readyOrUndefined, settledOrUndefined } from "../../../lib/resource-read.ts";
 import { listViewport, onListInteraction, restoreListFocus } from "../../../lib/list-return.ts";
 import {
   formatBillingNumber,
@@ -40,13 +39,15 @@ import {
 import {
   ControlApiError,
   ControlReadTransportError,
-  getWorkspaceBilling,
   listWorkspacePage,
-  listWorkspaceUsagePage,
-  listPersonalUsagePage,
   type RunQuotaUsageSummary,
   type UsageEvent,
 } from "../../../lib/control-api-core.ts";
+import {
+  getWorkspaceBilling,
+  listPersonalUsagePage,
+  listWorkspaceUsagePage,
+} from "../../../lib/control-api-usage.ts";
 import {
   loadPlatformContributions,
   platformContributionDescription,
@@ -59,7 +60,7 @@ import { isKnownSharedAuthRoutePresent, SharedAuthSessionPreflightError } from "
 import { currentSessionCheck, readSession } from "../../account/lib/session.ts";
 import { listWorkspacesCached } from "../../../lib/workspace-list.ts";
 import { createServiceNames } from "../../../lib/service-names.ts";
-import { formatDateTime, intlLocale, locale, type MessageKey, t } from "../../../i18n/index.ts";
+import { ensurePageMessages, formatDateTime, intlLocale, locale, type MessageKey, t } from "../../../i18n/index.ts";
 import {
   Button,
   Card,
@@ -88,11 +89,22 @@ import {
 } from "../../account/lib/run-quota.ts";
 
 const CommercialBillingPanel = lazy(
-  routeModule(() => import("../../../components/billing/CommercialBillingPanel.tsx")),
+  routeModule(
+    () => import("../../../components/billing/CommercialBillingPanel.tsx"),
+    () => ensurePageMessages("commercial-billing"),
+  ),
 );
 const BillingCloudUsageSection = lazy(
   routeModule(() => import("./BillingCloudUsageSection.tsx")),
 );
+
+export function preloadBillingSubsections(): void {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  void BillingCloudUsageSection.preload().catch(() => {});
+  if (hasPlatformExtensionCapability("billing.commercial.v1")) {
+    void CommercialBillingPanel.preload().catch(() => {});
+  }
+}
 
 function CommercialBillingLoadError(props: {
   readonly err: unknown;
@@ -298,7 +310,9 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   let stackRef: HTMLDivElement | undefined;
   let cloudHeading: HTMLHeadingElement | undefined;
 
-  const current = createMemo(() => (billing.error ? undefined : billing()));
+  const current = createMemo(() =>
+    billing.error ? undefined : settledOrUndefined(billing),
+  );
   const mode = createMemo(() => current()?.settings.mode ?? "disabled");
   const billingContributions = createMemo(() =>
     platformContributionsForSlot(readyOrUndefined(contributions), "workspace.billing"),
@@ -547,14 +561,7 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
   // Start the history now. Preload optional commercial billing and cloud usage
   // chunks in parallel while online so mounting adds zero extra waterfall.
   onMount(() => void loadUsage("history"));
-  onMount(() => {
-    if (typeof navigator === "undefined" || navigator.onLine !== false) {
-      void BillingCloudUsageSection.preload().catch(() => {});
-      if (hasPlatformExtensionCapability("billing.commercial.v1")) {
-        void CommercialBillingPanel.preload().catch(() => {});
-      }
-    }
-  });
+  onMount(() => preloadBillingSubsections());
 
   const amount = (event: UsageEvent) =>
     event.ratingStatus === "rated"
@@ -751,7 +758,12 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
             {t("billing.loadError", {
               message: friendlyError(billing.error, t).message,
             })}
-            <Button size="sm" variant="secondary" onClick={() => void refetch()}>
+            <Button
+              size="sm"
+              variant="secondary"
+              busy={billing.loading}
+              onClick={() => void refetch()}
+            >
               {t("common.retry")}
             </Button>
           </Toast>

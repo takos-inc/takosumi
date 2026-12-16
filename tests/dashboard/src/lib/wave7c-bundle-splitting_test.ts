@@ -18,6 +18,9 @@ import {
 import { resolveInstallEntryTarget } from "../../../../dashboard/src/lib/install-route.ts";
 import * as controlApi from "../../../../dashboard/src/lib/control-api.ts";
 import * as controlApiCore from "../../../../dashboard/src/lib/control-api-core.ts";
+import * as controlApiUsage from "../../../../dashboard/src/lib/control-api-usage.ts";
+import * as controlApiNotifications from "../../../../dashboard/src/lib/control-api-notifications.ts";
+import * as controlApiWrite from "../../../../dashboard/src/lib/control-api-write.ts";
 import * as controlApiApps from "../../../../dashboard/src/lib/control-api-apps.ts";
 import * as controlApiAppsRead from "../../../../dashboard/src/lib/control-api-apps-read.ts";
 import * as controlApiAppView from "../../../../dashboard/src/lib/control-api-app-view.ts";
@@ -26,7 +29,11 @@ import * as controlApiSourceRead from "../../../../dashboard/src/lib/control-api
 import * as controlApiAppsTransfers from "../../../../dashboard/src/lib/control-api-apps-transfers.ts";
 import * as controlApiAppsManage from "../../../../dashboard/src/lib/control-api-apps-manage.ts";
 import * as controlApiConnections from "../../../../dashboard/src/lib/control-api-connections.ts";
+import * as controlApiConnectionsRead from "../../../../dashboard/src/lib/control-api-connections-read.ts";
+import * as controlApiConnectionsManage from "../../../../dashboard/src/lib/control-api-connections-manage.ts";
 import * as controlApiRuns from "../../../../dashboard/src/lib/control-api-runs.ts";
+import * as controlApiRunsRead from "../../../../dashboard/src/lib/control-api-runs-read.ts";
+import * as controlApiRunsManage from "../../../../dashboard/src/lib/control-api-runs-manage.ts";
 import * as controlApiInstall from "../../../../dashboard/src/lib/control-api-install.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -258,8 +265,10 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
 
   test("control-api.ts re-exports every runtime symbol from its 5 domain modules and preserves all 7 notifyConnectionMutated hooks", () => {
     const internalOnly = new Set([
+      "applyRunTypeForReview",
       "appsReadCache",
       "BASE",
+      "buildCapsuleRunsPath",
       "clientRejectionOnDeadline",
       "decodeSourceEnvelope",
       "fetchAllPages",
@@ -274,6 +283,7 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       "listOwnershipTransfers",
       "normalizeAppsRouteError",
       "normalizedWorkspaceId",
+      "parseCapsuleRunPage",
       "query",
       "readCachedAppsPage",
       "retryTransientControlRead",
@@ -285,6 +295,9 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
 
     for (const [label, mod] of [
       ["core", controlApiCore],
+      ["usage", controlApiUsage],
+      ["notifications", controlApiNotifications],
+      ["write", controlApiWrite],
       ["apps", controlApiApps],
       ["apps-read", controlApiAppsRead],
       ["apps-view", controlApiAppView],
@@ -293,7 +306,11 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       ["apps-transfers", controlApiAppsTransfers],
       ["apps-manage", controlApiAppsManage],
       ["connections", controlApiConnections],
+      ["connections-read", controlApiConnectionsRead],
+      ["connections-manage", controlApiConnectionsManage],
       ["runs", controlApiRuns],
+      ["runs-read", controlApiRunsRead],
+      ["runs-manage", controlApiRunsManage],
       ["install", controlApiInstall],
     ] as const) {
       for (const [key, value] of Object.entries(mod)) {
@@ -311,7 +328,7 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       }
     }
 
-    const connectionsSource = readLib("control-api-connections.ts");
+    const connectionsManageSource = readLib("control-api-connections-manage.ts");
     const writeFns = [
       "createConnection",
       "createSourceHttpsTokenConnection",
@@ -322,19 +339,26 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       "pollTakoformV1DirectLogin",
     ] as const;
     for (const fn of writeFns) {
-      const start = connectionsSource.indexOf(`export async function ${fn}(`);
-      expect(start, `expected ${fn} in control-api-connections.ts`).toBeGreaterThan(-1);
-      const nextExport = connectionsSource.indexOf("\nexport ", start + 1);
-      const body = connectionsSource.slice(start, nextExport === -1 ? undefined : nextExport);
+      const start = connectionsManageSource.indexOf(`export async function ${fn}(`);
+      expect(start, `expected ${fn} in control-api-connections-manage.ts`).toBeGreaterThan(-1);
+      const nextExport = connectionsManageSource.indexOf("\nexport ", start + 1);
+      const body = connectionsManageSource.slice(start, nextExport === -1 ? undefined : nextExport);
       expect(body, `${fn} must call notifyConnectionMutated()`).toContain("notifyConnectionMutated()");
     }
 
-    // Core, transfers, connections, and runs remain free of runtime takosumi-contract imports.
+    // Core, usage, notifications, write, transfers, connections, and runs remain free of runtime takosumi-contract imports.
     for (const name of [
       "control-api-core.ts",
+      "control-api-usage.ts",
+      "control-api-notifications.ts",
+      "control-api-write.ts",
       "control-api-apps-transfers.ts",
       "control-api-connections.ts",
+      "control-api-connections-read.ts",
+      "control-api-connections-manage.ts",
       "control-api-runs.ts",
+      "control-api-runs-read.ts",
+      "control-api-runs-manage.ts",
     ]) {
       expect(readLib(name)).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"takosumi-contract/mu);
     }
@@ -365,7 +389,12 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
     expect(viteConfig).toContain('name: "control-api-apps-read"');
     expect(viteConfig).toContain('name: "control-api-apps-transfers"');
     expect(viteConfig).toContain('name: "control-api-apps-manage"');
-    expect(viteConfig).not.toContain("LogoMark\\.tsx");
+    // LogoMark folds into universal `startup` (never signed-in `shell-tools`) so public /sign-in and /legal/* stay isolated.
+    const shellToolsGroup = viteConfig.slice(
+      viteConfig.indexOf('name: "shell-tools"'),
+      viteConfig.indexOf('name: "error-copy"'),
+    );
+    expect(shellToolsGroup).not.toContain("LogoMark");
   });
 
   test("ConnectionsView preloads ConnectionCreateForm on header Add connection intent", () => {

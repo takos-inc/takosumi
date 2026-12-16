@@ -1,7 +1,7 @@
-import type { jaErrors } from "./ja.ts";
+import type { jaErrorCopy } from "./ja.ts";
 
-// Detailed control-plane, uninstall-recovery, plan-timeout, and run-failure error copy.
-export const enErrors: Record<keyof typeof jaErrors, string> = {
+// Detailed control-plane action, quota retry, and uninstall recovery error copy.
+export const enErrorCopy: Record<keyof typeof jaErrorCopy, string> = {
   "app.uninstall.replacementAppliedEvidenceUnavailable": "The app's applied connection record is unavailable. Refresh the app before trying to choose another connection.",
   "app.uninstall.replacementAuthModeMismatch": "This connection uses a different authentication method from the one used to install the app. Choose a verified connection to the same cloud account that uses the original method.",
   "app.uninstall.replacementSettingsMismatch": "The current connections don't match the app's applied cloud account and settings. Check that the connections match the original setup.",
@@ -15,8 +15,6 @@ export const enErrors: Record<keyof typeof jaErrors, string> = {
   "controlError.compatibilityStale": "The check result is out of date. Check again.",
   "controlError.configNotFound": "Setup for this app couldn't be found. Install it again.",
   "controlError.connectionNotOwned": "Choose a connection belonging to this app’s owner.",
-  "controlError.dependencyRetired": "This app still has retired links to other apps. Move needed values into this app's own settings or Git configuration, then ask an operator to remove the old records before reviewing another change.",
-  "controlError.freeQuotaCapsules": "You have reached the app limit. Uninstall an unused app from Home to make room for a new one.",
   "controlError.freeQuotaConnections": "You have reached the connection limit. Remove an unused connection in Connections, then try again.",
   "controlError.freeQuotaDraftCapsules": "You have reached the limit for unfinished app drafts. Discard or finish an existing draft, then try again.",
   "controlError.freeQuotaSources": "Source limit reached. Remove an existing source before creating another.",
@@ -31,27 +29,11 @@ export const enErrors: Record<keyof typeof jaErrors, string> = {
   "controlError.retiredManagement": "This operation is retired. Manage members from the app’s sharing section.",
   "controlError.revisionAlreadyCurrent": "This app already runs the latest version. If it is pinned to a commit, use Choose a version to switch to a branch or tag.",
   "controlError.revisionInProgress": "Another update for this app is being prepared. Try again after it finishes.",
-  "controlError.runQuotaConcurrency": "Another app operation is currently running. Wait for it to finish, then try again.",
-  "controlError.runQuotaDaily": "You have reached the rolling 24-hour operation limit. Your limit recovers automatically over time; try again shortly.",
-  "controlError.runQuotaMonthly": "You have reached the rolling 30-day operation limit. Your limit recovers over time; check Billing and usage for current headroom.",
   "controlError.runnerUnavailable": "The run environment isn't available right now. Try again in a moment.",
   "controlError.slotLimitReached": "You've reached your limit. Uninstall an app you no longer need, or contact your operator.",
   "controlError.sourceBuildDisabled": "Repository source builds are disabled on this host. Use prebuilt artifacts or contact your operator.",
   "controlError.sourceChanged": "The source contents changed. Review the changes again.",
   "controlError.sourceRevisionMismatch": "The source identity or exact version changed. Review the current app again.",
   "controlError.sourceSyncPending": "The repository contents are still being fetched. Wait a moment and try again.",
-  "controlError.stateGenerationMismatch": "Another change was applied first. Review again before applying.",
   "error.planReconcileTimeout": "We stopped waiting for the changes to be ready for review. It may still be running; check the app's history before starting again.",
-  "runError.allowanceExhausted": "Your connected cloud is out of allowance or remaining balance. Check your balance in Connections or remove unused apps, then try again.",
-  "runError.applyFailed": "Check the reason and logs, then try again.",
-  "runError.backupFailed": "The restore point could not be created. Please try again.",
-  "runError.mutationIndeterminate": "The operation's outcome is unknown. Ask an operator to check it before running it again.",
-  "runError.outputProjectionFailed": "The changes were applied and their state was saved. The app's outputs are unavailable. Review the uninstall or ask an operator about recovery.",
-  "runError.planFailed": "The change review failed. Check the details, then try again.",
-  "runError.providerCredentialEnvConflict": "The selected keys conflict for a setting shared by this run. Check the connections. For affected rows of the same provider, choose the same verified connection. If providers differ, correct their conflicting settings. Then review the change again.",
-  "runError.resourcePreconditionFailed": "A requirement declared by this app was not met. Check the app's setup instructions, settings and connections before reviewing the change again.",
-  "runError.runFailed": "The run failed. Please try again.",
-  "runError.sourceRefNotFound": "The selected version was not found. Check the version, then try again.",
-  "runError.sourceSyncFailed": "The app's contents couldn't be fetched. Check the link and version, then try again.",
-  "runError.stateGenerationMismatch": "Another change was applied first. Review again before applying.",
 };

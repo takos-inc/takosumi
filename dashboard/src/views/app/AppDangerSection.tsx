@@ -9,7 +9,7 @@ import {
   appUninstallImpactMessage,
   appUninstallRecoveryMode,
 } from "../../lib/capsule-uninstall.ts";
-import { uninstallConnectionsHref } from "../../lib/app-links.ts";
+import { uninstallConnectionsHref } from "../../lib/app-url.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { runMutationOutcomeUnknown } from "../../lib/run-errors.ts";
 import { locale, t } from "../../i18n/index.ts";

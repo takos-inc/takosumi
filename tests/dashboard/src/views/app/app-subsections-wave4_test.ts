@@ -769,7 +769,7 @@ if (Bun.env.TAKOSUMI_WAVE4_LINK_RECONCILE_CLIENT === "1") {
     test("#sharing grids, member rows, and section form controls prevent horizontal blowout", () => {
       expect(cssSource).toMatch(/\.ap-page\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
       expect(cssSource).toMatch(/\.ap-section\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
-      expect(cssSource).toMatch(
+      expect(panesCssSource).toMatch(
         /\.ap-section\s+:is\([^)]*input[^)]*select[^)]*textarea[^)]*\)\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/u,
       );
       expect(panesCssSource).toMatch(/\.ap-sharing-form\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);[^}]*min-width:\s*0;/u);

@@ -33,17 +33,19 @@ import {
   extractRunId,
   fetchAllPages,
   isMissingControlRoute,
-  isMutationOutcomeUnknown,
   isRecord,
   query,
   resetAppOwnershipCache,
-  submitBoundedControlWrite,
   type BackupRecord,
   type Capsule,
   type CapsuleInterfaceMaterializationRetryReceipt,
   type CapsuleUsageSummary,
   type RetryCapsuleInterfaceMaterializationFailureInput,
 } from "./control-api-core.ts";
+import {
+  isMutationOutcomeUnknown,
+  submitBoundedControlWrite,
+} from "./control-api-write.ts";
 import { getCapsule, getCapsuleConfigurationContext, isCapsuleResponse } from "./control-api-apps-read.ts";
 
 export { getCapsuleConfigurationContext };

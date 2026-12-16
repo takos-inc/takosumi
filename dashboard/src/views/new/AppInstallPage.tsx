@@ -75,7 +75,7 @@ import {
   tcsListingIdentity,
   type TcsListing,
 } from "../../lib/tcs-client.ts";
-import { appPageHref } from "../../lib/app-links.ts";
+import { appPageHref } from "../../lib/app-url.ts";
 import {
   cancelDashboardRecovery,
   checkingDashboardAsset,

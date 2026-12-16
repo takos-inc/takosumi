@@ -173,7 +173,7 @@ describe("Wave 12A.3: AppUninstallFlow polling guards, manualRetrying, and expli
   test("wires manualRetrying busy state on initial read failure and explicit Retry on definite approve/apply errors only", () => {
     expect(flow).toContain("const [manualRetrying, setManualRetrying] = createSignal(false);");
     expect(flow).toContain("busy={manualRetrying()}");
-    expect(flow).toContain("onClick={() => void retryRead()}");
+    expect(flow).toContain("onClick={(event) => void retryRead(event.currentTarget)}");
 
     // Definite non-indeterminate failures expose an explicit user Retry button; indeterminate/refused never do.
     expect(flow).toContain("const [retryableTransition, setRetryableTransition] = createSignal<");
@@ -196,7 +196,7 @@ describe("Wave 12A.3: AppUninstallFlow polling guards, manualRetrying, and expli
     const policyBlockedMatch = between(flow, "<Match when={policyBlocked()}>", "<Match when={refusedConnectionPlan()}>");
     expect(policyBlockedMatch).not.toContain("canRetryTransition()");
     expect(flow).toContain("<Show when={canRetryTransition()}>");
-    expect(flow).toContain("onClick={retryTransition}");
+    expect(flow).toContain("onClick={(event) => retryTransition(event.currentTarget)}");
   });
 });
 

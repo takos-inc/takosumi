@@ -1,13 +1,16 @@
 import type { jaRuns } from "./ja.ts";
 
-// Run detail, diagnostics, expert details, and run-group copy.
+// Run detail, diagnostics, expert details, run status badges, and run-group copy.
 export const enRuns: Record<keyof typeof jaRuns, string> = {
   "app.surfaces.activationFailed": "Getting the screen ready failed. See the logs on this page for the reason.",
   "apps.openApp": "Open app",
   "common.none": "None",
   "run.accessDeniedMessage": "Open this run with an account that has access.",
   "run.accessDeniedTitle": "You don't have access to this run",
+  "run.approve": "Approve this change",
   "run.approveConfirm.destroyMessage": "This deletes {name}'s resources. It cannot be undone.",
+  "run.approveConfirm.destroyMessageGeneric": "This deletes the target resources. It cannot be undone.",
+  "run.approveConfirm.destroyTitle": "Run this deletion?",
   "run.approving": "Approving…",
   "run.audit.detail": "Record detail",
   "run.audit.empty": "No activity records.",
@@ -41,6 +44,7 @@ export const enRuns: Record<keyof typeof jaRuns, string> = {
   "run.connections.title": "Connected accounts",
   "run.cost.loading": "Checking costs…",
   "run.deploy": "Allow and apply",
+  "run.deployBlocked": "Can't apply",
   "run.deploying": "Applying…",
   "run.destructiveConfirm": "Run destructive changes anyway",
   "run.destructiveWarning": "This change replaces or deletes existing resources. Running it may lose data.",
@@ -77,6 +81,7 @@ export const enRuns: Record<keyof typeof jaRuns, string> = {
   "run.diagnostics.logs": "Diagnostic logs",
   "run.inputs.empty": "No input names were recorded.",
   "run.inputs.title": "Inputs recorded for this run",
+  "run.loadFailedTitle": "Couldn't load this run",
   "run.notFoundMessage": "It may have been deleted, or the link may be wrong.",
   "run.notFoundTitle": "This run was not found",
   "run.refreshFailed": "Couldn't fetch the latest status. Showing the last loaded state.",
@@ -151,4 +156,12 @@ export const enRuns: Record<keyof typeof jaRuns, string> = {
   "status.policy.deny": "Denied",
   "status.policy.pass": "Pass",
   "status.policy.warn": "Warnings",
+  "status.run.cancelled": "Cancelled",
+  "status.run.expired": "Expired",
+  "status.run.failed": "Failed",
+  "status.run.queued": "Queued",
+  "status.run.ready_to_deploy": "Ready to apply",
+  "status.run.running": "Running",
+  "status.run.succeeded": "Succeeded",
+  "status.run.waiting_approval": "Waiting for approval",
 };

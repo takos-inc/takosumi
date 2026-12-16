@@ -17,6 +17,7 @@ if (Bun.env.TAKOSUMI_WAVE8B_RUNNER_CLIENT !== "1") {
   const installAttemptRunner = readNew("InstallAttemptRunner.tsx");
   const installRunner = readNew("install-runner.ts");
   const installView = readNew("InstallView.tsx");
+  const storePage = readNew("StorePage.tsx");
   const installSheet = readNew("InstallSheet.tsx");
   const installExecution = readNew("InstallExecution.tsx");
   const installRunPolling = readNew("install-run-polling.ts");
@@ -43,12 +44,14 @@ if (Bun.env.TAKOSUMI_WAVE8B_RUNNER_CLIENT !== "1") {
       expect(appInstallPage).toContain('import("../../lib/control-api-connections.ts")');
       expect(appInstallPage).toContain('import("../../lib/provider-connections.ts")');
 
-      // InstallView also avoids pulling sha2/control-api-install via install-start-receipt,
-      // and co-locates clearLegacyStoreInstallReceipts in install-route.ts to avoid a micro-chunk.
-      expect(installView).toContain("clearLegacyStoreInstallReceipts");
-      expect(installView).toContain('from "./install-route.ts"');
+      // InstallView and StorePage also avoid pulling sha2/control-api-install via install-start-receipt,
+      // and co-locate clearLegacyStoreInstallReceipts in install-route.ts to avoid a micro-chunk.
+      expect(storePage).toContain("clearLegacyStoreInstallReceipts");
+      expect(storePage).toContain('from "./install-route.ts"');
       expect(installView).not.toContain('from "./install-start-receipt.ts"');
+      expect(storePage).not.toContain('from "./install-start-receipt.ts"');
       expect(installView).not.toContain("../../lib/control-api.ts");
+      expect(storePage).not.toContain("../../lib/control-api.ts");
     });
 
     test("narrows control-api domain imports across InstallSheet, InstallExecution, polling, and receipts", () => {

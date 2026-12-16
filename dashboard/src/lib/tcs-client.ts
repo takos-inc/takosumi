@@ -271,68 +271,11 @@ export async function fetchTcsListingsPage(
   return requestedSort ? { ...sanitized, appliedSort: requestedSort } : sanitized;
 }
 
-export async function fetchTcsListing(
-  base: string,
-  id: string,
-  signal?: AbortSignal,
-): Promise<TcsListing | null> {
-  const segments = id.split("/");
-  const scope = segments[0]?.trim();
-  const slug = segments[1]?.trim();
-  if (segments.length !== 2 || !scope || !slug) {
-    throw new Error("listing id must be a non-empty scope/slug pair");
-  }
-  const res = await fetchTcsRead(
-    base,
-    `/tcs/v2/listings/${encodeURIComponent(scope)}/${encodeURIComponent(slug)}`,
-    readOptions(signal),
-    `/tcs/v1/listings/${encodeURIComponent(id)}`,
-  );
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`listing ${res.status}`);
-  const body: unknown = await res.json();
-  return sanitizeTcsListing(body, base);
-}
-
-export async function fetchTcsReviewsPage(
-  base: string,
-  id: string,
-  query: Pick<TcsPageQuery, "cursor" | "signal"> = {},
-): Promise<TcsReviewsPage | null> {
-  const path = tcsListingPath(id);
-  if (!path) throw new Error("listing id must be a non-empty scope/slug pair");
-  const params = query.cursor ? `?${new URLSearchParams({ cursor: query.cursor })}` : "";
-  const res = await fetch(
-    joinBase(base, `/tcs/v2/listings${path}/reviews${params}`),
-    readOptions(query.signal),
-  );
-  if (res.status === 404 || res.status === 501) return null;
-  if (!res.ok) throw new Error(`reviews ${res.status}`);
-  const body: unknown = await res.json();
-  if (!isRecord(body) || !Array.isArray(body.items)) throw new Error("invalid reviews page");
-  return {
-    items: body.items.flatMap((item) => {
-      const review = sanitizeTcsReview(item);
-      return review ? [review] : [];
-    }),
-    ...cursorField(body),
-  };
-}
-
-/** A public listing page link never carries dashboard state or authentication. */
-export function tcsListingPageHref(
-  base: string,
-  id: string,
-  section?: "reviews" | "save",
-): string | undefined {
-  const path = tcsListingPath(id);
-  if (!path) return undefined;
-  const url = safeStoreUrl(base);
-  if (!url) return undefined;
-  url.pathname = `${url.pathname.replace(/\/+$/u, "")}${path}`;
-  if (section) url.hash = section;
-  return url.href;
-}
+export {
+  fetchTcsListing,
+  fetchTcsReviewsPage,
+  tcsListingPageHref,
+} from "./tcs-detail.ts";
 
 export function splitTcsListingId(
   id: string,
@@ -443,12 +386,6 @@ function sanitizeTcsListingsPage(page: unknown, base: string): TcsListingsPage {
   };
 }
 
-function cursorField(body: Record<string, unknown>): { nextCursor?: string } {
-  return typeof body.nextCursor === "string" && body.nextCursor.length > 0
-    ? { nextCursor: body.nextCursor }
-    : {};
-}
-
 function sanitizeRating(value: unknown): TcsRating | undefined {
   if (!isRecord(value)) return undefined;
   const { average, count } = value;
@@ -490,20 +427,6 @@ function sanitizeGallery(value: unknown, base: string): TcsGalleryItem[] {
     const alt = localized(entry.alt);
     return [{ kind, url: url.href, width, height, ...(alt ? { alt } : {}) }];
   });
-}
-
-function sanitizeTcsReview(value: unknown): TcsReview | undefined {
-  if (!isRecord(value)) return undefined;
-  const { stars } = value;
-  const id = text(value.id);
-  const author = text(value.author);
-  const createdAt = text(value.createdAt);
-  const updatedAt = text(value.updatedAt);
-  const message = text(value.text);
-  if (!id || !author || !createdAt || !updatedAt ||
-    typeof stars !== "number" || !Number.isInteger(stars) || stars < 1 || stars > 5
-  ) return undefined;
-  return { id, author, createdAt, updatedAt, stars, ...(message ? { text: message } : {}) };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

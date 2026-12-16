@@ -288,12 +288,14 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
 
     test("C9X-12 & C9X-13 & C9X-14: RunView gates readiness polling on navigator.onLine, resets logPollFailures, shows visible copy failure, restores focus on unmount, and falls back stopGoBack to /apps", () => {
       const runView = readSrc("views/runs/RunView.tsx");
+      const completedLaunchSection = readSrc("views/runs/RunCompletedLaunchSection.tsx");
       const diagCss = readSrc("views/runs/RunDiagnosticsSection.css");
 
       // C9X-12: readiness polling gated on navigator.onLine !== false & logPollFailures reset on online/visibility return.
       expect(runView).toContain("navigator.onLine === false");
-      expect(runView).toContain('window.addEventListener("online", onReadinessOnline)');
-      expect(runView).toContain('window.addEventListener("offline", onReadinessOffline)');
+      expect(completedLaunchSection).toContain("navigator.onLine === false");
+      expect(completedLaunchSection).toContain('window.addEventListener("online", onReadinessOnline)');
+      expect(completedLaunchSection).toContain('window.addEventListener("offline", onReadinessOffline)');
       expect(runView).toContain('window.addEventListener("online", onOnline)');
       expect(runView).toContain("if (wasHidden && !hidden) setLogPollFailures(0);");
 
@@ -436,7 +438,9 @@ if (Bun.env.TAKOSUMI_WAVE16C_CLIENT === "1") {
       const decisionActions = readSrc("views/runs/run-decision-actions.ts");
       const installConfigList = readSrc("lib/install-config-list.ts");
 
-      expect(runView).toContain('const loadRunDecisionActions = routeModule(() => import("./run-decision-actions.ts"));');
+      expect(runView).toContain(
+        'const loadRunDecisionActions = routeModule(() => import("./run-decision-actions.ts"), loadErrorCopyMessages);',
+      );
       expect(runView).not.toContain("loadInstallConfigList");
       expect(runView).not.toContain('from "../../lib/install-config-list.ts"');
       expect(runView).not.toContain('from "../../lib/capsule-list.ts"');

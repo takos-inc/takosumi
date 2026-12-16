@@ -1,13 +1,6 @@
-/* Account-scoped Takosumi API keys & notification devices styles, split out of
-   wave-c.css and account-views.css so /account Profile and /notifications avoid
-   downloading unrelated rules. */
-
-.wc-form-actions {
-  display: flex;
-  gap: var(--tg-s-3);
-  flex-wrap: wrap;
-  align-items: center;
-}
+/* Account-scoped Takosumi API keys styles, split out of wave-c.css and
+   account-views.css so /account Profile, /account/devices, and /notifications
+   avoid downloading API-key-only rules. */
 
 /* The secret reveal is intentionally visually distinct from the durable
    metadata table because it exists only in memory. */
@@ -81,19 +74,15 @@
   .wc-api-key-create {
     grid-template-columns: 1fr;
   }
-  .acct-account .acct-row-actions > .tg-btn-ghost,
   .wc-api-key-actions > .tg-btn-ghost {
     margin-inline-start: 0;
     border-color: var(--tg-line-strong);
     background: var(--tg-bg-elev);
     color: var(--tg-fg);
   }
-  .acct-account .acct-row-actions > .tg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]),
   .wc-api-key-actions > .tg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
     background: var(--tg-bg-subtle);
   }
-  .acct-account .acct-row-actions > .tg-btn-ghost:disabled,
-  .acct-account .acct-row-actions > .tg-btn-ghost[aria-disabled="true"],
   .wc-api-key-actions > .tg-btn-ghost:disabled,
   .wc-api-key-actions > .tg-btn-ghost[aria-disabled="true"] {
     border-color: var(--tg-line);

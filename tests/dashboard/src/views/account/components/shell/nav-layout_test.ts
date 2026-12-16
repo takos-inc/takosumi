@@ -177,11 +177,12 @@ describe("dashboard shell navigation layout", () => {
     expect(indexSource).toContain('<RedirectWithQuery to="/new" />');
     expect(indexSource).toContain('path="/install"');
     const storeBrowserHosts = [
-      "views/new/InstallView.tsx",
+      "views/new/StorePage.tsx",
       "views/apps/AppListView.tsx",
       "views/account/AccountView.tsx",
     ].filter((rel) => read(rel).includes("<StoreBrowser"));
-    expect(storeBrowserHosts).toEqual(["views/new/InstallView.tsx"]);
+    expect(storeBrowserHosts).toEqual(["views/new/StorePage.tsx"]);
+    expect(read("views/new/InstallView.tsx")).toContain('import("./StorePage.tsx")');
   });
 
   test("mobile bottom bar mirrors the sidebar with an icon and a short label", () => {

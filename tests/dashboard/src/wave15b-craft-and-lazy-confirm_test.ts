@@ -193,11 +193,11 @@ describe("Wave 15B — Failed-Run 0ms CLS (C8A2-01) and Mobile Rhythm (C8A2-11)"
     expect(runView).toContain("capsuleId() && capsule.loading");
     expect(runView).toContain('<span aria-hidden="true">{"\\u00A0"}</span>');
 
-    // Shift B: preload RunDiagnosticsSection on failed/running runs + 21rem reserved height for failed runs only.
+    // Shift B: preload RunDiagnosticsSection on failed runs (or running runs with diagnostics) + 21rem reserved height for failed runs only.
     expect(runView).toMatch(
-      /if \(status === "failed" \|\| status === "running"\) \{\s*preloadOnline\(RunDiagnosticsSection\.preload\);\s*\}/u,
+      /if \(\s*status === "failed" \|\|\s*\(status === "running" && diagnosticRows\(\)\.length > 0\)\s*\) \{\s*preloadOnline\(RunDiagnosticsSection\.preload\);\s*\}/u,
     );
-    expect(runView.match(/r\(\)\.status === "failed"\s*\?\s*"wa-diags-loading wa-diags-loading-open"\s*:\s*"wa-diags-loading"/gu)?.length).toBe(2);
+    expect(runView.match(/r\(\)\.status === "failed"\s*\?\s*"wa-diags-loading wa-diags-loading-open"\s*:\s*"wa-diags-loading"/gu)?.length).toBe(3);
     expect(waveACss).toMatch(/\.wa-diags-loading-open\s*\{\s*min-height:\s*21rem;\s*\}/u);
 
     // C8A2-11: mobile ghost back buttons align flush on the left rail.
@@ -209,8 +209,9 @@ describe("Wave 15B — Failed-Run 0ms CLS (C8A2-01) and Mobile Rhythm (C8A2-11)"
 });
 
 describe("Wave 15B — SignInMethodsCard Slimming, C8A2-08, and P1-14", () => {
-  test("replaces KVList with semantic .tg-settings-group <dl>, lazy-loads passkey-enrollment, fixes proof hint + noValidate + IME + readOnly + GET error separation", () => {
+  test("replaces KVList with semantic .tg-settings-group <dl>, lazy-loads passkey-enrollment and SignInPasswordForm, fixes proof hint + noValidate + IME + readOnly + GET error separation", () => {
     const card = readSrc("views/account/components/SignInMethodsCard.tsx");
+    const passwordForm = readSrc("views/account/components/SignInPasswordForm.tsx");
 
     expect(card).not.toContain("KVList");
     expect(card).toContain('<dl class="tg-settings-group acct-identity"');
@@ -224,18 +225,18 @@ describe("Wave 15B — SignInMethodsCard Slimming, C8A2-08, and P1-14", () => {
     expect(card).toContain("onFocus={preloadPasskeyEnrollment}");
     expect(card).toContain("onTouchStart={preloadPasskeyEnrollment}");
 
-    // C8A2-08: proof hint uses .tg-field-hint with aria-describedby and form uses noValidate.
-    expect(card).toContain("noValidate");
-    expect(card).toContain('<p class="tg-field-hint" id={proofHintId}>');
-    expect(card).toContain("aria-describedby={proofHintId}");
-    expect(card).not.toContain('<p class="muted">{t("password.methods.proofHint")}');
+    // C8A2-08: proof hint uses .tg-field-hint with aria-describedby and form uses noValidate (extracted into lazy SignInPasswordForm).
+    expect(passwordForm).toContain("noValidate");
+    expect(passwordForm).toContain('<p class="tg-field-hint" id={proofHintId}>');
+    expect(passwordForm).toContain("aria-describedby={proofHintId}");
+    expect(card + passwordForm).not.toContain('<p class="muted">{t("password.methods.proofHint")}');
 
     // P1-14: IME Enter guard, Escape with focus restore, readOnly inputs, GET vs mutation error split, distinct Retry aria-labels.
-    expect(card).toContain('import { isImeComposing } from "../../../lib/ime.ts";');
-    expect(card).toContain('if (event.key === "Enter" && isImeComposing(event))');
-    expect(card).toContain('event.key === "Escape"');
-    expect(card.match(/readOnly=\{busy\(\)\}/gu)?.length).toBe(4);
-    expect(card).not.toMatch(/<Input\b[^>]*\bdisabled=/u);
+    expect(passwordForm).toContain('import { isImeComposing } from "../../../lib/ime.ts";');
+    expect(passwordForm).toContain('if (event.key === "Enter" && isImeComposing(event))');
+    expect(passwordForm).toContain('event.key === "Escape"');
+    expect(passwordForm.match(/readOnly=\{props\.busy\}/gu)?.length).toBe(4);
+    expect(card + passwordForm).not.toMatch(/<Input\b[^>]*\bdisabled=/u);
     expect(card).toContain("t(methodsReadErrorKey(methods.error))");
     expect(card).not.toContain("t(passwordErrorKey(methods.error))");
     expect(card).toContain('aria-label={`${t("common.retry")}: ${t("password.methods.title")}`}');
@@ -332,7 +333,9 @@ describe("Wave 15B — Real-Browser CSS Craft (C8A2-02..C8A2-11) & Token Integri
     const waveCCss = readSrc("styles/wave-c.css");
     const waveACss = readSrc("styles/wave-a.css");
     const commercialBillingPanelCss = readSrc("components/billing/CommercialBillingPanel.css");
+    const commercialBillingDetailsCss = readSrc("components/billing/CommercialBillingDetails.css");
     const apiKeysCss = readSrc("styles/api-keys.css");
+    const accountSubpagesCss = readSrc("styles/account-subpages.css");
     const appPagePanesCss = readSrc("views/app/app-page-panes.css");
     const legalCss = readSrc("styles/legal.css");
     const confirmDialogCss = readSrc("components/ConfirmDialogRenderer.css");
@@ -368,18 +371,18 @@ describe("Wave 15B — Real-Browser CSS Craft (C8A2-02..C8A2-11) & Token Integri
     expect(commercialBillingPanelCss).toContain("minmax(min(100%, 14rem), 1fr)");
     expect(installViewCss).toMatch(/\.iv-meta-strip-item\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/u);
     expect(commercialBillingPanelCss).toMatch(/\.wb-billing-form-grid\s*\{[^}]*repeat\(auto-fit,\s*minmax\(min\(100%,\s*15rem\),\s*1fr\)\);[^}]*align-items:\s*end;/u);
-    expect(commercialBillingPanelCss).toContain("@media (max-width: 48em)");
-    expect(commercialBillingPanelCss).toMatch(/\.wb-billing-table \.tg-table :is\(\.tg-btn, a\),\s*\.wb-billing-table \.tg-table td:last-child\s*\{\s*white-space:\s*nowrap;/u);
+    expect(commercialBillingDetailsCss).toContain("@media (max-width: 48em)");
+    expect(commercialBillingDetailsCss).toMatch(/\.wb-billing-table \.tg-table :is\(\.tg-btn, a\),\s*\.wb-billing-table \.tg-table td:last-child\s*\{\s*white-space:\s*nowrap;/u);
     expect(commercialBillingPanelCss).toMatch(/\.wb-billing-add \.tg-card-header\s*\{[^}]*flex-direction:\s*row-reverse;[^}]*align-items:\s*center;/u);
 
     // C8A2-09 & C8A2-11: API key wrap + mobile ghost border affordance, settings ghost Reset rail alignment, legal header divider.
     expect(apiKeysCss).toMatch(/\.wc-api-key-created code\s*\{[^}]*white-space:\s*pre-wrap;[^}]*word-break:\s*break-all;/u);
-    expect(apiKeysCss).toMatch(/\.acct-account \.acct-row-actions > \.tg-btn-ghost[\s\S]*?border-color:\s*var\(--tg-line-strong\);/u);
+    expect(accountSubpagesCss).toMatch(/\.acct-account \.acct-row-actions > \.tg-btn-ghost[\s\S]*?border-color:\s*var\(--tg-line-strong\);/u);
     expect(appPagePanesCss).toMatch(/\.ap-variable-row > \.tg-btn-ghost\s*\{[^}]*padding-inline:\s*0 var\(--tg-s-3\);[^}]*justify-content:\s*flex-start;/u);
     expect(legalCss).toMatch(/@media \(max-width:\s*640px\)\s*\{[^@]*\.legal-header\s*\{[^}]*border-bottom:\s*1px solid var\(--tg-line\);/u);
 
     // Every --tg-* token used in our new/modified CSS files must exist in tokens.css.
-    const cssFiles = [confirmDialogCss, waveACss, waveCCss, signInCss, apiKeysCss, legalCss, appPhoneCss, appPagePanesCss];
+    const cssFiles = [confirmDialogCss, waveACss, waveCCss, signInCss, apiKeysCss, accountSubpagesCss, commercialBillingDetailsCss, legalCss, appPhoneCss, appPagePanesCss];
     for (const css of cssFiles) {
       for (const match of css.matchAll(/var\((--tg-[a-z0-9-]+)\)/gu)) {
         const token = match[1]!;

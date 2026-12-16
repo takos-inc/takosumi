@@ -168,7 +168,8 @@ describe("Cycle 7 Wave 13B visual craft, responsive polish, and cross-route CSS 
     const uiIndex = read("components/ui/index.ts");
     expect(uiIndex).not.toContain("DataTable");
     expect(uiIndex).not.toContain("KVList");
-    expect(read("components/billing/CommercialBillingPanel.tsx")).toContain('from "../ui/DataTable.tsx"');
+    expect(read("components/billing/CommercialBillingDetails.tsx")).toContain('from "../ui/DataTable.tsx"');
+    expect(read("components/billing/CommercialBillingPanel.tsx")).not.toContain('from "../ui/DataTable.tsx"');
     expect(read("views/runs/RunExpertDetails.tsx")).toContain('from "../../components/ui/KVList.tsx"');
     expect(read("views/account/components/SignInMethodsCard.tsx")).not.toContain("KVList");
     const viteConfig = readFileSync(resolve(here, "../../../../../dashboard/vite.config.ts"), "utf8");
@@ -209,7 +210,7 @@ describe("Cycle 7 Wave 13B visual craft, responsive polish, and cross-route CSS 
       'import "../../../styles/wave-c.css";',
     );
     expect(read("views/account/components/NotificationDevicesCard.tsx")).toContain(
-      'import "../../../styles/api-keys.css";',
+      'import "../../../styles/account-subpages.css";',
     );
     expect(read("views/account/components/NotificationDevicesCard.tsx")).not.toContain(
       'import "../../../styles/wave-c.css";',

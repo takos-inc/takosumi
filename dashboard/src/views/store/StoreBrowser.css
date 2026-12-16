@@ -149,6 +149,13 @@
   border-radius: var(--tg-r-full, 999px);
   background: var(--c-accent);
 }
+@media (forced-colors: active) {
+  .tcs-options-dot {
+    forced-color-adjust: none;
+    background: Highlight;
+    border: 1px solid Highlight;
+  }
+}
 .tcs-btn {
   background: var(--c-panel2);
   border: 1px solid var(--c-border);

@@ -1,22 +1,37 @@
-import { createResource, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
+import {
+  createResource,
+  createSignal,
+  ErrorBoundary,
+  lazy,
+  onCleanup,
+  Show,
+  Suspense,
+} from "solid-js";
 import type { TakosumiAccountsAuthProvidersResponse } from "@takosjp/takosumi-accounts-contract";
-import { Button, FormField, Input, Toast } from "../../../components/ui/index.ts";
+import { Button, Toast } from "../../../components/ui/index.ts";
 import { type MessageKey, t } from "../../../i18n/index.ts";
-import { isImeComposing } from "../../../lib/ime.ts";
+import {
+  cancelDashboardRecovery,
+  checkingDashboardAsset,
+  isLikelyStaleAssetError,
+  reloadDashboard,
+  reloadForStaleAsset,
+} from "../../../lib/chunk-reload.ts";
+import { createOfflineState, OfflineRouteError } from "../../../lib/offline.ts";
 import { settledOrUndefined } from "../../../lib/resource-read.ts";
-import { routeModule } from "../../../lib/route-module.ts";
+import { failedRouteModule, routeModule } from "../../../lib/route-module.ts";
 import { ApiError, apiFetch } from "../lib/http.ts";
 import { AUTH_PROVIDERS } from "../lib/paths.ts";
-import { passwordErrorKey, readSignInMethods, setAccountPassword, validNewPassword } from "../lib/password-auth.ts";
-import { currentSessionCheck, refreshSession } from "../lib/session.ts";
+import { readSignInMethods } from "../lib/password-auth.ts";
+import { currentSessionCheck } from "../lib/session.ts";
 import type { SessionRecord } from "../lib/session.ts";
 import "./SignInMethodsCard.css";
-import "../../../styles/password-auth.css";
-
-const USERNAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{2,31}$/u;
 
 const loadPasskeyEnrollment = routeModule(
   () => import("../lib/passkey-enrollment.ts"),
+);
+const SignInPasswordForm = lazy(
+  routeModule(() => import("./SignInPasswordForm.tsx")),
 );
 
 function passkeyCreationSupported(scope: typeof globalThis = globalThis): boolean {
@@ -100,61 +115,72 @@ export default function SignInMethodsCard(props: {
   const [passkeyBusy, setPasskeyBusy] = createSignal(false);
   const [passkeyError, setPasskeyError] = createSignal<MessageKey>();
   const [passkeySaved, setPasskeySaved] = createSignal(false);
-  const proofHintId = createUniqueId();
+  let sectionHeadingRef: HTMLHeadingElement | undefined;
+  let methodsRetryRef: HTMLButtonElement | undefined;
+  let passkeyRetryRef: HTMLButtonElement | undefined;
   let toggleRef: HTMLButtonElement | undefined;
-  let formRef: HTMLFormElement | undefined;
-  let usernameRef: HTMLInputElement | undefined;
-  let currentPasswordRef: HTMLInputElement | undefined;
-  let newPasswordRef: HTMLInputElement | undefined;
-  let confirmPasswordRef: HTMLInputElement | undefined;
   let addPasskeyRef: HTMLButtonElement | undefined;
   const signInHref = "/sign-in?return=%2Faccount";
 
-  const focusFirstInput = () => {
-    const focus = () => {
-      if (controller.signal.aborted || !formOpen() || formRef?.contains(document.activeElement)) return;
-      const first =
-        (usernameRef?.isConnected ? usernameRef : undefined) ??
-        (currentPasswordRef?.isConnected ? currentPasswordRef : undefined) ??
-        (newPasswordRef?.isConnected ? newPasswordRef : undefined);
-      first?.focus();
-    };
-    queueMicrotask(() => {
-      if (controller.signal.aborted || !formOpen() || formRef?.contains(document.activeElement)) return;
-      if (
-        usernameRef?.isConnected ||
-        currentPasswordRef?.isConnected ||
-        newPasswordRef?.isConnected
-      ) {
-        focus();
-        return;
-      }
-      requestAnimationFrame(focus);
-    });
-  };
   const restoreToggleFocus = () => {
     requestAnimationFrame(() => {
-      if (toggleRef?.isConnected) toggleRef.focus();
+      if (controller.signal.aborted) return;
+      const target =
+        (toggleRef?.isConnected ? toggleRef : undefined) ??
+        (methodsRetryRef?.isConnected ? methodsRetryRef : undefined) ??
+        (sectionHeadingRef?.isConnected ? sectionHeadingRef : undefined) ??
+        document.getElementById("main");
+      target?.focus({ preventScroll: true });
     });
   };
   const restorePasskeyFocus = () => {
     requestAnimationFrame(() => {
-      if (addPasskeyRef?.isConnected) addPasskeyRef.focus();
+      if (controller.signal.aborted) return;
+      const target =
+        (addPasskeyRef?.isConnected ? addPasskeyRef : undefined) ??
+        (passkeyRetryRef?.isConnected ? passkeyRetryRef : undefined) ??
+        (sectionHeadingRef?.isConnected ? sectionHeadingRef : undefined) ??
+        document.getElementById("main");
+      target?.focus({ preventScroll: true });
     });
   };
 
-  const usernameFieldError = (showUsername: boolean) => {
-    if (!showUsername) return undefined;
-    const key = error();
-    if (key === "password.error.usernameUnavailable" || key === "password.usernameHint") {
-      return t(key);
-    }
-    return undefined;
+  const retryMethods = (button: HTMLButtonElement) => {
+    if (methods.loading || controller.signal.aborted) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+    void Promise.resolve(refetch()).finally(() => {
+      if (!hadFocus || controller.signal.aborted || typeof document === "undefined") return;
+      queueMicrotask(() => {
+        if (controller.signal.aborted || button.isConnected) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        const target =
+          (toggleRef?.isConnected ? toggleRef : undefined) ??
+          (sectionHeadingRef?.isConnected ? sectionHeadingRef : undefined) ??
+          document.getElementById("main");
+        target?.focus({ preventScroll: true });
+      });
+    });
   };
-  const passwordFieldError = () =>
-    error() === "password.error.length" ? t("password.error.length") : undefined;
-  const confirmFieldError = () =>
-    error() === "password.error.confirm" ? t("password.error.confirm") : undefined;
+
+  const retryPasskey = (button: HTMLButtonElement) => {
+    if (passkeyAvailable.loading || controller.signal.aborted) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === button;
+    void Promise.resolve(refetchPasskey()).finally(() => {
+      if (!hadFocus || controller.signal.aborted || typeof document === "undefined") return;
+      queueMicrotask(() => {
+        if (controller.signal.aborted || button.isConnected) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        const target =
+          (addPasskeyRef?.isConnected ? addPasskeyRef : undefined) ??
+          (sectionHeadingRef?.isConnected ? sectionHeadingRef : undefined) ??
+          document.getElementById("main");
+        target?.focus({ preventScroll: true });
+      });
+    });
+  };
+
   const bannerError = (showUsername: boolean): MessageKey | undefined => {
     const key = error();
     if (!key) return undefined;
@@ -168,6 +194,11 @@ export default function SignInMethodsCard(props: {
       return undefined;
     }
     return key;
+  };
+
+  const preloadPasswordForm = () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    void SignInPasswordForm.preload().catch(() => {});
   };
 
   const preloadPasskeyEnrollment = () => {
@@ -202,81 +233,6 @@ export default function SignInMethodsCard(props: {
     }
   }
 
-  async function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
-    event.preventDefault();
-    if (busy() || passkeyBusy()) return;
-    const form = event.currentTarget;
-    const fields = new FormData(form);
-    const username = String(fields.get("username") ?? "").trim();
-    const password = String(fields.get("password") ?? "");
-    const currentPassword = String(fields.get("currentPassword") ?? "");
-    setError(undefined);
-    setSaved(false);
-    if (usernameRef?.isConnected && !USERNAME_PATTERN.test(username)) {
-      setError("password.usernameHint");
-      usernameRef.focus();
-      return;
-    }
-    if (!validNewPassword(password)) {
-      setError("password.error.length");
-      newPasswordRef?.focus();
-      return;
-    }
-    if (password !== fields.get("confirmPassword")) {
-      setError("password.error.confirm");
-      confirmPasswordRef?.focus();
-      return;
-    }
-    setBusy(true);
-    let passwordSaved = false;
-    let sessionConfirmed = false;
-    try {
-      const result = await setAccountPassword(
-        { password, ...(username ? { username } : {}), ...(currentPassword ? { currentPassword } : {}) },
-        controller.signal,
-      );
-      if (controller.signal.aborted) return;
-      passwordSaved = true;
-      form.reset();
-      const session = await refreshSession();
-      if (controller.signal.aborted) return;
-      if (!session || session.subject !== result.subject) {
-        setFormOpen(false);
-        setSaved(false);
-        setError("account.passkey.session");
-        return;
-      }
-      sessionConfirmed = true;
-      await refetch();
-      if (controller.signal.aborted) return;
-      setFormOpen(false);
-      if (methods.error) {
-        setSaved(false);
-        return;
-      }
-      setError(undefined);
-      setSaved(true);
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      if (passwordSaved) setFormOpen(false);
-      setSaved(false);
-      const key = passwordSaved
-        ? (sessionConfirmed ? "password.error.failed" : "account.passkey.session")
-        : passwordErrorKey(err);
-      setError(key);
-      if (!passwordSaved && key === "password.error.usernameUnavailable") {
-        requestAnimationFrame(() => {
-          if (usernameRef?.isConnected) usernameRef.focus();
-        });
-      }
-    } finally {
-      if (!controller.signal.aborted) {
-        setBusy(false);
-        if (passwordSaved) restoreToggleFocus();
-      }
-    }
-  }
-
   // A disabled provider with no saved identity has no setting to show.
   // Keep existing credentials, recovery guidance and read failures visible.
   const passwordInfo = () => {
@@ -285,16 +241,24 @@ export default function SignInMethodsCard(props: {
   };
   return <Show when={methods.loading || methods.error || passwordInfo() || passkeyAvailable.loading || passkeyAvailable.error || available() === true}>
     <section class="tg-settings-section" aria-labelledby="account-sign-in-methods-heading">
-      <h2 id="account-sign-in-methods-heading" class="tg-settings-heading">{t("password.methods.title")}</h2>
+      <h2
+        ref={sectionHeadingRef}
+        tabindex="-1"
+        id="account-sign-in-methods-heading"
+        class="tg-settings-heading"
+      >
+        {t("password.methods.title")}
+      </h2>
       <p class="tg-settings-note">{t("password.methods.body")}</p>
       <div class="acct-sign-in-methods">
         <Show when={methods.error}>
           <Toast tone="error">{t(methodsReadErrorKey(methods.error))}</Toast>
           <Button
+            ref={methodsRetryRef}
             type="button"
             busy={methods.loading}
             aria-label={`${t("common.retry")}: ${t("password.methods.title")}`}
-            onClick={() => void refetch()}
+            onClick={(event) => retryMethods(event.currentTarget)}
           >
             {t("common.retry")}
           </Button>
@@ -327,149 +291,53 @@ export default function SignInMethodsCard(props: {
                         size="sm"
                         aria-expanded={false}
                         disabled={busy() || passkeyBusy()}
+                        onPointerEnter={preloadPasswordForm}
+                        onFocus={preloadPasswordForm}
+                        onTouchStart={preloadPasswordForm}
                         onClick={() => {
                           setError(undefined);
                           setSaved(false);
                           setFormOpen(true);
-                          focusFirstInput();
                         }}
                       >
                         {t(method().hasPassword ? "password.methods.change" : "password.methods.set")}
                       </Button>
                     }
                   >
-                    <form
-                      ref={formRef}
-                      class="password-form"
-                      noValidate
-                      onSubmit={(event) => void submit(event)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" && isImeComposing(event)) {
-                          event.preventDefault();
-                          return;
-                        }
-                        if (
-                          event.key === "Escape" &&
-                          !event.defaultPrevented &&
-                          !isImeComposing(event) &&
-                          !busy()
-                        ) {
-                          event.preventDefault();
-                          setFormOpen(false);
-                          setError(undefined);
-                          restoreToggleFocus();
-                        }
-                      }}
-                      aria-label={t(method().hasPassword ? "password.methods.change" : "password.methods.set")}
-                    >
-                      <Show when={!method().hasPassword && !method().username}>
-                        <FormField
-                          label={t("password.username")}
-                          error={usernameFieldError(true)}
-                          required
-                        >
-                          <Input
-                            ref={usernameRef}
-                            aria-label={t("password.username")}
-                            name="username"
-                            autocomplete="username"
-                            autocapitalize="none"
-                            spellcheck={false}
-                            pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{2,31}"
-                            title={t("password.usernameHint")}
-                            required
-                            invalid={Boolean(usernameFieldError(true))}
-                            readOnly={busy()}
-                            onInput={() => {
-                              if (
-                                error() === "password.error.usernameUnavailable" ||
-                                error() === "password.usernameHint"
-                              ) {
-                                setError(undefined);
-                              }
-                            }}
-                          />
-                        </FormField>
-                      </Show>
-                      <Show when={method().hasPassword}>
-                        <FormField label={t("password.currentPassword")}>
-                          <Input
-                            ref={currentPasswordRef}
-                            aria-label={t("password.currentPassword")}
-                            aria-describedby={proofHintId}
-                            name="currentPassword"
-                            type="password"
-                            autocomplete="current-password"
-                            readOnly={busy()}
-                            onInput={() => {
-                              if (error() === "password.error.credentials") setError(undefined);
-                            }}
-                          />
-                        </FormField>
-                        <p class="tg-field-hint" id={proofHintId}>
-                          {t("password.methods.proofHint")}{" "}
-                          <a href={signInHref}>{t("password.methods.reauthenticate")}</a>
-                        </p>
-                      </Show>
-                      <FormField
-                        label={t("password.newPassword")}
-                        hint={t("password.passwordHint")}
-                        error={passwordFieldError()}
-                        required
-                      >
-                        <Input
-                          ref={newPasswordRef}
-                          aria-label={t("password.newPassword")}
-                          name="password"
-                          type="password"
-                          autocomplete="new-password"
-                          required
-                          invalid={Boolean(passwordFieldError())}
-                          readOnly={busy()}
-                          onInput={() => {
-                            if (error() === "password.error.length" || error() === "password.error.confirm") {
-                              setError(undefined);
-                            }
-                          }}
-                        />
-                      </FormField>
-                      <FormField
-                        label={t("password.confirmPassword")}
-                        error={confirmFieldError()}
-                        required
-                      >
-                        <Input
-                          ref={confirmPasswordRef}
-                          aria-label={t("password.confirmPassword")}
-                          name="confirmPassword"
-                          type="password"
-                          autocomplete="new-password"
-                          required
-                          invalid={Boolean(confirmFieldError())}
-                          readOnly={busy()}
-                          onInput={() => {
-                            if (error() === "password.error.confirm") setError(undefined);
-                          }}
-                        />
-                      </FormField>
-                      <div class="acct-sign-in-methods-actions">
-                        <Button type="submit" variant="primary" disabled={passkeyBusy()} busy={busy()}>
-                          {t(method().hasPassword ? "password.methods.change" : "password.methods.set")}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          disabled={busy()}
-                          onClick={() => {
+                    <ErrorBoundary
+                      fallback={(err, reset) => (
+                        <PasswordFormLoadError
+                          error={err}
+                          retry={reset}
+                          onClose={() => {
                             setFormOpen(false);
                             setError(undefined);
                             restoreToggleFocus();
                           }}
-                        >
-                          {t("common.cancel")}
-                        </Button>
-                      </div>
-                    </form>
+                        />
+                      )}
+                    >
+                      <Suspense fallback={<p role="status">{t("common.loading")}</p>}>
+                        <SignInPasswordForm
+                          hasPassword={method().hasPassword}
+                          hasUsername={Boolean(method().username)}
+                          signInHref={signInHref}
+                          signal={controller.signal}
+                          busy={busy()}
+                          passkeyBusy={passkeyBusy()}
+                          error={error()}
+                          onBusyChange={setBusy}
+                          onErrorChange={setError}
+                          onSavedChange={setSaved}
+                          onClose={() => setFormOpen(false)}
+                          onRefetchMethods={async () => {
+                            await refetch();
+                            return Boolean(methods.error);
+                          }}
+                          onRestoreFocus={restoreToggleFocus}
+                        />
+                      </Suspense>
+                    </ErrorBoundary>
                   </Show>
                 </Show>
               </Show>
@@ -496,10 +364,11 @@ export default function SignInMethodsCard(props: {
         <Show when={passkeyAvailable.error}>
           <Toast tone="error">{t("account.passkey.checkFailed")}</Toast>
           <Button
+            ref={passkeyRetryRef}
             type="button"
             busy={passkeyAvailable.loading}
             aria-label={`${t("common.retry")}: ${t("account.passkey.title")}`}
-            onClick={() => void refetchPasskey()}
+            onClick={(event) => retryPasskey(event.currentTarget)}
           >
             {t("common.retry")}
           </Button>
@@ -541,4 +410,63 @@ export default function SignInMethodsCard(props: {
       </div>
     </section>
   </Show>;
+}
+
+function PasswordFormLoadError(props: {
+  readonly error: unknown;
+  readonly retry: () => void;
+  readonly onClose: () => void;
+}) {
+  const unrequested = props.error instanceof OfflineRouteError;
+  const staleAsset =
+    !unrequested &&
+    (Boolean(failedRouteModule(props.error)) || isLikelyStaleAssetError(props.error));
+  const offline = createOfflineState();
+  if (staleAsset) {
+    if (!offline()) reloadForStaleAsset(props.error);
+    onCleanup(() => cancelDashboardRecovery(props.error));
+  }
+  return (
+    <div class="acct-sign-in-methods-actions" data-testid="password-form-load-error">
+      <Toast tone="error">
+        {unrequested
+          ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeReconnected")
+          : staleAsset
+            ? t(offline() ? "errorBoundary.routeOffline" : "errorBoundary.routeInterrupted")
+            : t("common.fetchFailedGeneric")}
+      </Toast>
+      <Show
+        when={staleAsset}
+        fallback={
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={offline()}
+            onClick={() => {
+              if (!offline()) props.retry();
+            }}
+          >
+            {t("common.retry")}
+          </Button>
+        }
+      >
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          busy={checkingDashboardAsset(props.error)}
+          disabled={offline()}
+          onClick={() => {
+            if (!offline()) reloadDashboard(props.error);
+          }}
+        >
+          {t("errorBoundary.reload")}
+        </Button>
+      </Show>
+      <Button type="button" size="sm" variant="ghost" onClick={() => props.onClose()}>
+        {t("common.cancel")}
+      </Button>
+    </div>
+  );
 }

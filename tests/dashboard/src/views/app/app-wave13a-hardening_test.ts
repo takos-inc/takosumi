@@ -115,7 +115,7 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
     });
 
     test("Group 5: Runs view/observation/API harden deadlines, mutual exclusion, focus, heading levels, and RunGroup retirement", () => {
-      const api = read("lib/control-api-runs.ts");
+      const api = read("lib/control-api-runs-read.ts") + "\n" + read("lib/control-api-runs-manage.ts");
       const obs = read("views/runs/run-observation.ts");
       const diag = read("views/runs/RunDiagnosticsSection.tsx");
       const expert = read("views/runs/RunExpertDetails.tsx");
@@ -123,7 +123,7 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
       const runGroup = read("views/runs/RunGroupView.tsx");
 
       // API deadlines & signal support.
-      expect(api).toContain('Pick<RequestOpts, "signal" | "cache" | "isCurrent" | "reuseRecentSharedAuthProbe">');
+      expect(api).toMatch(/Pick<\s*RequestOpts,\s*"signal" \| "cache" \| "isCurrent" \| "reuseRecentSharedAuthProbe"\s*>/u);
       expect(api).toContain('withControlDeadline("Run logs read", options');
       expect(api).toContain('withControlDeadline("Run group read", options');
 
