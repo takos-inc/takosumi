@@ -28,12 +28,12 @@ export function authenticateWithPassword(username: string, password: string, sig
   return passwordMutation("/api/v1/auth/password/login", { username: username.trim(), password }, signal);
 }
 
-export async function readSignInMethods(): Promise<SignInMethods | undefined> {
+export async function readSignInMethods(signal?: AbortSignal): Promise<SignInMethods | undefined> {
   // The product host delegates sign-in to the shared issuer. Its local
   // password management route is deliberately unavailable in that profile.
   if (isKnownSharedAuthRoutePresent()) return undefined;
   try {
-    const result = await apiFetch<SignInMethods>("/api/v1/account/sign-in-methods");
+    const result = await apiFetch<SignInMethods>("/api/v1/account/sign-in-methods", { signal });
     if (!result || typeof result.passwordEnabled !== "boolean" || typeof result.hasPassword !== "boolean" ||
       typeof result.canSetPassword !== "boolean" || typeof result.eligible !== "boolean" ||
       (result.username !== null && typeof result.username !== "string")) {

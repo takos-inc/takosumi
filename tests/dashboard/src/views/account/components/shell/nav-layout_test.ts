@@ -37,6 +37,8 @@ describe("dashboard shell navigation layout", () => {
     expect(appShellSource.match(/<MobileTabs\b/gu)).toHaveLength(1);
     expect(appShellSource).toContain('class="app-shell-main"');
     expect(appShellSource).toContain('class="app-shell-content"');
+    expect(appShellSource).toContain('<footer class="app-shell-footer">');
+    expect(appShellSource).toContain('<nav class="app-shell-footer-links" aria-label={t("legal.policiesNav")}>');
     expect(shellCssSource).toContain(".sidebar");
     expect(shellCssSource).toContain(".mobile-tabs");
     expect(appShellSource.match(/<TopBar\b/gu)).toHaveLength(1);

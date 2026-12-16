@@ -130,7 +130,7 @@
   color: var(--tg-fg-muted);
   padding: 0 var(--tg-s-3);
 }
-.tg-btn-ghost:hover:not(:disabled) {
+.tg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
   color: var(--tg-fg);
   background: color-mix(in srgb, var(--tg-fg) 6%, transparent);
 }

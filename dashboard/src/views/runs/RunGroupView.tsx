@@ -5,7 +5,6 @@
  * (TASK-0118 P9.1-g: `POST /api/v1/run-groups/:id/approve` answers 410), so the
  * view only says so; each member is reviewed and approved from its own Run.
  */
-import "../../styles/app-views.css";
 import "../../styles/wave-a.css";
 import "../../styles/wave-b.css";
 import {

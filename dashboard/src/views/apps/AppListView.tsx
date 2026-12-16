@@ -26,10 +26,9 @@ import { type AppState } from "../../lib/app-screens.ts";
 import { homeAppOpens, homeAppWaiting } from "../../lib/home-launcher.ts";
 import { type MessageKey, t } from "../../i18n/index.ts";
 import { Button, Input, Spinner, Toast } from "../../components/ui/index.ts";
-import { appPageHref } from "../../lib/app-url.ts";
+import { appPageHref, PROVIDER_CONNECTIONS_PATH } from "../../lib/app-url.ts";
 import { screenOpenRoute } from "../../lib/open-choice-state.ts";
 import { openRouteAnchor, openRouteAria } from "../../lib/app-launch-link.ts";
-import { PROVIDER_CONNECTIONS_PATH } from "../../lib/install-return-context.ts";
 import { listViewport, onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
@@ -805,6 +804,13 @@ function HomeAppTile(props: {
             closeContextMenu(true);
             return;
           }
+          if (event.key === "Tab") {
+            if (contextMenu?.contains(document.activeElement)) {
+              (menuTrigger === "button" ? menuButton : tileLink)?.focus({ preventScroll: true });
+            }
+            closeContextMenu();
+            return;
+          }
           const items = [...(contextMenu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
           const activeIndex = items.indexOf(document.activeElement as HTMLElement);
           let nextIndex: number | undefined;
@@ -834,9 +840,6 @@ function HomeAppTile(props: {
           aria-label={manageMode() ? t("apps.manageAria", { name: name() }) : route() ? openRouteAria(route()!, name()) : name()}
           aria-busy={props.opening ? "true" : undefined}
           aria-describedby={describedBy()}
-          aria-haspopup={manageMode() ? undefined : "menu"}
-          aria-controls={contextMenuOpen() && !manageMode() ? contextMenuId : undefined}
-          aria-expanded={contextMenuOpen() && !manageMode()}
           title={name()}
           onPointerDown={beginTouchLongPress}
           onPointerMove={(event) => {

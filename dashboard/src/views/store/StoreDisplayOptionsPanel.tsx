@@ -1,7 +1,8 @@
-import { createSignal, createUniqueId, For, Show } from "solid-js";
+import { createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
 import type { TcsServerStatus } from "../../lib/tcs-aggregate.ts";
 import type { TcsSort } from "../../lib/tcs-client.ts";
 import { addTcsServer, removeTcsServer } from "../../lib/tcs-servers.ts";
+import "./StoreDisplayOptionsPanel.css";
 
 export interface StoreDisplayOptionsLabels {
   readonly sortLabel: string;
@@ -40,6 +41,13 @@ export default function StoreDisplayOptionsPanel(
   const [serverError, setServerError] = createSignal(false);
   // Associates the invalid-server alert text with the URL input for AT.
   const serverErrorId = createUniqueId();
+  let serversListRef: HTMLUListElement | undefined;
+  let serverInputRef: HTMLInputElement | undefined;
+  let focusFrame = 0;
+
+  onCleanup(() => {
+    if (focusFrame) cancelAnimationFrame(focusFrame);
+  });
 
   const onAddServer = (e: Event) => {
     e.preventDefault();
@@ -54,9 +62,37 @@ export default function StoreDisplayOptionsPanel(
     }
   };
 
-  const onRemoveServer = (base: string) => {
+  const onRemoveServer = (base: string, trigger?: HTMLButtonElement) => {
+    const restoreFocus = trigger != null && document.activeElement === trigger;
+    const buttonsBefore = restoreFocus
+      ? [
+        ...(serversListRef?.querySelectorAll<HTMLButtonElement>(
+          "button[data-remove-store]",
+        ) ?? []),
+      ]
+      : [];
+    const removedIndex = trigger ? buttonsBefore.indexOf(trigger) : -1;
     removeTcsServer(base);
     props.onServersChanged();
+    if (!restoreFocus) return;
+    if (focusFrame) cancelAnimationFrame(focusFrame);
+    focusFrame = requestAnimationFrame(() => {
+      focusFrame = 0;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== trigger) return;
+      const remaining = [
+        ...(serversListRef?.querySelectorAll<HTMLButtonElement>(
+          "button[data-remove-store]",
+        ) ?? []),
+      ].filter((btn) => btn.isConnected && btn !== trigger);
+      const nextTarget =
+        (removedIndex >= 0
+          ? remaining[Math.min(removedIndex, remaining.length - 1)]
+          : remaining[0]) ?? serverInputRef;
+      if (nextTarget?.isConnected) {
+        nextTarget.focus();
+      }
+    });
   };
 
   return (
@@ -103,7 +139,7 @@ export default function StoreDisplayOptionsPanel(
       <Show when={props.showSourceControls}>
         <div class="tcs-servers">
           <strong>{props.labels.servers}</strong>
-          <ul>
+          <ul ref={serversListRef}>
             <For each={props.statuses}>
               {(st) => (
                 <li>
@@ -127,7 +163,8 @@ export default function StoreDisplayOptionsPanel(
                     <button
                       type="button"
                       class="tcs-btn tcs-sm"
-                      onClick={() => onRemoveServer(st.base)}
+                      data-remove-store={st.base}
+                      onClick={(e) => onRemoveServer(st.base, e.currentTarget)}
                     >
                       {props.labels.remove}
                     </button>
@@ -138,6 +175,7 @@ export default function StoreDisplayOptionsPanel(
           </ul>
           <form class="tcs-add" onSubmit={onAddServer}>
             <input
+              ref={serverInputRef}
               name="storeServerUrl"
               type="url"
               value={serverDraft()}

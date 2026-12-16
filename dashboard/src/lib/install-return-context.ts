@@ -1,3 +1,4 @@
+import { PROVIDER_CONNECTIONS_PATH } from "./app-url.ts";
 import {
   capsuleNameFromUrl,
   parseInstallPrefill,
@@ -23,7 +24,7 @@ export interface InstallReturnContext {
 }
 
 export const INSTALL_RETURN_QUERY_PARAM = "return";
-export const PROVIDER_CONNECTIONS_PATH = "/connections";
+export { PROVIDER_CONNECTIONS_PATH };
 
 /**
  * Extract the safe `/new?...` install prefill from a sign-in return URL.

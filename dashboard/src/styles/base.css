@@ -132,7 +132,7 @@ main {
 .skip-link {
   position: absolute;
   left: var(--tg-s-2);
-  top: -64px;
+  top: var(--tg-s-2);
   z-index: var(--tg-z-skip);
   display: inline-flex;
   align-items: center;
@@ -143,11 +143,12 @@ main {
   border-radius: var(--tg-r-md);
   font-size: var(--tg-fs-sm);
   font-weight: 600;
-  transition: top var(--tg-dur) var(--tg-ease);
+  transform: translateY(calc(-120% - var(--tg-s-2)));
+  transition: transform var(--tg-dur) var(--tg-ease);
 }
 .skip-link:focus,
 .skip-link:focus-visible {
-  top: var(--tg-s-2);
+  transform: translateY(0);
   text-decoration: none;
   color: var(--tg-accent-fg);
 }

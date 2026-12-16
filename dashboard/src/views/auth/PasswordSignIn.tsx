@@ -32,7 +32,11 @@ export default function PasswordSignIn(props: {
   async function finish(value: PasswordResult) {
     const session = await refreshSession();
     if (controller.signal.aborted) return false;
-    if (!session || session.subject !== value.subject) throw new Error("Session could not be confirmed");
+    if (!session || session.subject !== value.subject) {
+      setResult(undefined);
+      setError("auth.passkeySessionFailed");
+      return false;
+    }
     const destination = safeOAuthReturnTo(props.returnTo);
     if (destination === "/oauth" || destination.startsWith("/oauth/")) {
       location.assign(destination);
@@ -76,6 +80,19 @@ export default function PasswordSignIn(props: {
       </FormField>
     </Show>
     <Button type="submit" variant="primary" disabled={props.disabled} busy={busy()}>{t(result() ? "password.continue" : "password.login")}</Button>
+    <Show when={result() && error()}>
+      <Button
+        type="button"
+        variant="secondary"
+        disabled={busy() || props.disabled}
+        onClick={() => {
+          setResult(undefined);
+          setError(undefined);
+        }}
+      >
+        {t("auth.signIn")}
+      </Button>
+    </Show>
     <Show when={error()}><p class="sign-in-error" role="alert">{t(error()!)}</p></Show>
   </form>;
 }

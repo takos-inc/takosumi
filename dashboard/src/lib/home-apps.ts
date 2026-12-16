@@ -1,7 +1,7 @@
 import { batch, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js";
 import { sortHomeApps } from "./home-launcher.ts";
 import { listHomeAppsPage, resetAppOwnershipCache, type AccessibleApp } from "./control-api-core.ts";
-import { getCapsuleApp, safeInstalledAppIcon } from "./control-api-apps.ts";
+import { getCapsuleApp, safeInstalledAppIcon } from "./control-api-apps-read.ts";
 import { currentWorkspaceId, selectAvailableWorkspaceId, setCurrentWorkspaceId } from "./workspace-state.ts";
 import { openableScreens, type AppState } from "./app-screens.ts";
 import { locale } from "../i18n/index.ts";

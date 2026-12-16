@@ -185,6 +185,7 @@ const MAX_TEXT_LENGTH = 1_024;
 interface CommercialBillingRequest {
   readonly basePath: `/${string}`;
   readonly workspaceId: string;
+  readonly signal?: AbortSignal;
 }
 
 interface CommercialBillingCheckoutRequest extends CommercialBillingRequest {
@@ -198,19 +199,20 @@ interface CommercialBillingCheckoutRequest extends CommercialBillingRequest {
 interface CommercialBillingTransactionsRequest extends CommercialBillingRequest {
   readonly limit?: number;
   readonly cursor?: string;
-  readonly signal?: AbortSignal;
 }
 
 export async function loadCommercialBilling(
   input: CommercialBillingRequest,
 ): Promise<CommercialBillingSnapshot> {
   const workspaceQuery = workspaceSearch(input.workspaceId);
+  const init = input.signal ? { signal: input.signal } : undefined;
   const [configurationResult, summaryResult] = await Promise.allSettled([
-    requestJson(endpoint(input.basePath, "config")).then(
+    requestJson(endpoint(input.basePath, "config"), init).then(
       parseCommercialBillingConfiguration,
     ),
     requestJson(
       `${endpoint(input.basePath, "summary")}?${workspaceQuery.toString()}`,
+      init,
     ).then(parseCommercialBillingSummary),
   ]);
   const configurationError =
@@ -264,6 +266,7 @@ export async function beginCommercialBillingCheckout(
     `${endpoint(input.basePath, "checkout")}?${workspaceSearch(input.workspaceId).toString()}`,
     {
       method: "POST",
+      ...(input.signal ? { signal: input.signal } : {}),
       body: JSON.stringify({
         amountUsdMicros: input.amountUsdMicros,
         customerType: input.customerType,
@@ -283,6 +286,7 @@ export async function updateCommercialBillingAutoRecharge(
     `${endpoint(input.basePath, "auto-recharge")}?${workspaceSearch(input.workspaceId).toString()}`,
     {
       method: "PUT",
+      ...(input.signal ? { signal: input.signal } : {}),
       body: JSON.stringify({
         enabled: input.enabled,
         thresholdUsdMicros: input.thresholdUsdMicros,
@@ -305,6 +309,7 @@ export async function openCommercialBillingPortal(
     `${endpoint(input.basePath, "portal")}?${workspaceSearch(input.workspaceId).toString()}`,
     {
       method: "POST",
+      ...(input.signal ? { signal: input.signal } : {}),
       body: JSON.stringify({ returnUrl: input.returnUrl }),
     },
   );

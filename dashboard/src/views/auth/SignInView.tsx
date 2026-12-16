@@ -23,6 +23,7 @@ import { installReturnContext } from "../../lib/install-return-context.ts";
 import { probeInitialSharedAuthSession } from "../../lib/shared-auth-session-preflight.ts";
 import {
   canStartHostedBrowserLoginDirectly,
+  HOSTED_BROWSER_LOGIN_POST_NAVIGATE_RESET_MS,
   hostedLoginPath,
   startHostedBrowserLogin,
 } from "../../lib/hosted-browser-login.ts";
@@ -106,23 +107,42 @@ export function SignInPanel() {
   const [sharedSignInPending, setSharedSignInPending] = createSignal(false);
   const [password, setPassword] = createSignal<PasswordCapability>();
   const [passwordPending, setPasswordPending] = createSignal(false);
-  const [oauthPending, setOauthPending] = createSignal(false);
+  const [oauthPendingProvider, setOauthPendingProvider] = createSignal<Provider | undefined>(undefined);
+  const oauthPending = () => oauthPendingProvider() !== undefined;
   const [passkeyAdvertised, setPasskeyAdvertised] = createSignal(false);
   const [passkeyPending, setPasskeyPending] = createSignal(false);
   const [passkeyError, setPasskeyError] = createSignal<MessageKey>();
   const [passkeyResult, setPasskeyResult] = createSignal<PasskeySignInResult>();
   let passkeyController: AbortController | undefined;
+  let postNavigateResetTimer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
   let headingRef: HTMLHeadingElement | undefined;
   let providerCheck = 0;
+  const clearPostNavigateResetTimer = () => {
+    if (postNavigateResetTimer !== undefined) {
+      clearTimeout(postNavigateResetTimer);
+      postNavigateResetTimer = undefined;
+    }
+  };
+  const schedulePostNavigateReset = (reset: () => void) => {
+    clearPostNavigateResetTimer();
+    postNavigateResetTimer = setTimeout(() => {
+      postNavigateResetTimer = undefined;
+      if (!disposed) reset();
+    }, HOSTED_BROWSER_LOGIN_POST_NAVIGATE_RESET_MS);
+  };
   const restoreSignInChoices = (event: PageTransitionEvent) => {
     if (!event.persisted) return;
+    clearPostNavigateResetTimer();
     passkeyController?.abort();
     setPasskeyPending(false);
     setPasskeyResult(undefined);
-    setOauthPending(false);
+    setOauthPendingProvider(undefined);
     setSharedSignInPending(false);
   };
   onCleanup(() => {
+    disposed = true;
+    clearPostNavigateResetTimer();
     providerCheck += 1;
     passkeyController?.abort();
     window.removeEventListener("pageshow", restoreSignInChoices);
@@ -196,14 +216,21 @@ export function SignInPanel() {
   const select = (p: Provider) => {
     if (!isEnabled(p) || passwordPending() || passkeyPending() || oauthPending()) return;
     setStartError(null);
-    setOauthPending(true);
-    rpc.auth.startUpstreamOAuth(p).catch(() => {
-      setOauthPending(false);
+    setOauthPendingProvider(p);
+    let failed = false;
+    void rpc.auth.startUpstreamOAuth(p).catch(() => {
+      failed = true;
+      clearPostNavigateResetTimer();
+      setOauthPendingProvider(undefined);
       setStartError(
         globalThis.isSecureContext === false
           ? t("auth.startInsecureContext")
           : t("auth.startFailed"),
       );
+    }).then(() => {
+      if (!failed && !disposed) {
+        schedulePostNavigateReset(() => setOauthPendingProvider(undefined));
+      }
     });
   };
 
@@ -331,6 +358,10 @@ export function SignInPanel() {
                 returnPath: returnParam(),
                 fallbackHref: sharedSignInHref(),
                 navigationMode: "assign",
+              }).finally(() => {
+                if (!disposed) {
+                  schedulePostNavigateReset(() => setSharedSignInPending(false));
+                }
               });
             }}
           >
@@ -369,9 +400,17 @@ export function SignInPanel() {
             class="sign-in-btn"
             data-provider="passkey"
             disabled={passkeyPending() || passwordPending() || oauthPending()}
+            aria-busy={passkeyPending() ? "true" : undefined}
             onClick={() => void startPasskey()}
           >
-            <span class="sign-in-icon"><KeyRound size={20} aria-hidden="true" /></span>
+            <span class="sign-in-icon">
+              <Show
+                when={passkeyPending()}
+                fallback={<KeyRound size={20} aria-hidden="true" />}
+              >
+                <Spinner decorative size={18} />
+              </Show>
+            </span>
             <span class="sign-in-text">
               <span class="sign-in-label">{t(passkeyPending() ? "auth.processing" : "auth.passkeySignIn")}</span>
               <span class="sign-in-sub-text">{t("auth.passkeyExistingOnly")}</span>
@@ -385,16 +424,24 @@ export function SignInPanel() {
             class="sign-in-btn"
             data-provider={p.id}
             disabled={!isEnabled(p.id) || passwordPending() || passkeyPending() || oauthPending()}
+            aria-busy={oauthPendingProvider() === p.id ? "true" : undefined}
             onClick={() => select(p.id)}
           >
             <span class="sign-in-icon">
-              <LogIn size={20} aria-hidden="true" />
+              <Show
+                when={oauthPendingProvider() === p.id}
+                fallback={<LogIn size={20} aria-hidden="true" />}
+              >
+                <Spinner decorative size={18} />
+              </Show>
             </span>
             <span class="sign-in-text">
               <span class="sign-in-label">
-                {t("auth.continueWith", {
-                  provider: p.label?.trim() || t("auth.singleSignOn"),
-                })}
+                {oauthPendingProvider() === p.id
+                  ? t("auth.processing")
+                  : t("auth.continueWith", {
+                      provider: p.label?.trim() || t("auth.singleSignOn"),
+                    })}
               </span>
               <Show when={providerSubText(p.id)}>
                 {(subText) => <span class="sign-in-sub-text">{subText()}</span>}

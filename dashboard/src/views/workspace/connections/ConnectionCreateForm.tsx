@@ -40,25 +40,23 @@ import {
   type ProviderConnectionSetupGroup,
   type ProviderCredentialField,
   type ProviderConnectionSetupOption,
-} from "../../account/lib/api.ts";
+} from "../../account/lib/connections.ts";
 import { ActionError, createAction } from "../../account/lib/action.tsx";
+import { appOwnershipAvailable } from "../../../lib/control-api-core.ts";
 import {
   type ProviderConnection,
+  type TakoformV1DirectLoginPollResponse,
   type TakoformV1DirectLoginStartResponse,
   type TakoformV1PresetHost,
   createConnection,
-  appOwnershipAvailable,
   connectionSetupCatalog,
   pollTakoformV1DirectLogin,
   startTakoformV1DirectLogin,
-} from "../../../lib/control-api.ts";
+} from "../../../lib/control-api-connections.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
 import { friendlyError } from "../../../lib/error-copy.ts";
-import {
-  connectProviderWithPopup,
-  ProviderOAuthPopupError,
-  providerOAuthPopupErrorKey,
-} from "../../../lib/connection-oauth-popup.ts";
+import { isImeComposing } from "../../../lib/ime.ts";
+import { routeModule } from "../../../lib/route-module.ts";
 import { locale, t } from "../../../i18n/index.ts";
 import {
   Button,
@@ -72,6 +70,10 @@ import {
 
 /** Sentinel `<select>` value for the custom provider credential path. */
 const GENERIC_ENV_PROVIDER_OPTION = "__generic_env_provider__";
+const MAX_TRANSIENT_DIRECT_LOGIN_POLL_FAILURES = 5;
+const loadOAuthPopup = routeModule(
+  () => import("../../../lib/connection-oauth-popup.ts"),
+);
 
 type ConnectionSetupCatalog = Awaited<ReturnType<typeof connectionSetupCatalog>>;
 
@@ -366,24 +368,91 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   const [directLoginError, setDirectLoginError] = createSignal<
     string | undefined
   >(undefined);
+  const [directLoginEndpointError, setDirectLoginEndpointError] = createSignal<
+    string | undefined
+  >(undefined);
+  const [recipeFieldErrors, setRecipeFieldErrors] = createSignal<
+    Readonly<Record<string, string>>
+  >({});
+  const [genericProviderError, setGenericProviderError] = createSignal<
+    string | undefined
+  >(undefined);
+  const [envPairErrors, setEnvPairErrors] = createSignal<
+    Readonly<Record<number, string>>
+  >({});
   const [manualCredentials, setManualCredentials] = createSignal(false);
-  let formContainerRef: HTMLDivElement | undefined;
+  let cardContainerRef: HTMLDivElement | undefined;
+  let directLoginEndpointRef: HTMLInputElement | undefined;
+  let addEnvPairButtonRef: HTMLButtonElement | undefined;
+  const findFieldById = (id: string): HTMLElement | undefined => {
+    if (!cardContainerRef) return undefined;
+    for (const el of cardContainerRef.querySelectorAll<HTMLElement>(
+      "input, select, textarea, button",
+    )) {
+      if (el.id === id) return el;
+    }
+    return undefined;
+  };
+  const focusFieldById = (id: string) => {
+    findFieldById(id)?.focus();
+  };
+  const clearFieldErrors = () => {
+    setDirectLoginEndpointError(undefined);
+    setRecipeFieldErrors({});
+    setGenericProviderError(undefined);
+    setEnvPairErrors({});
+  };
+  const clearRecipeFieldError = (key: string) => {
+    setRecipeFieldErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+  const clearEnvPairError = (index: number) => {
+    setEnvPairErrors((prev) => {
+      if (!(index in prev)) return prev;
+      const next = { ...prev };
+      delete next[index];
+      return next;
+    });
+  };
   let wasOpen = !props.focusOnMount && props.open !== false;
   createEffect(() => {
     const isOpen = props.open !== false;
     if (isOpen && !wasOpen) {
       if (credentialRecipes.loading) return;
       requestAnimationFrame(() => {
-        if (disposed || props.open === false || !formContainerRef?.isConnected) return;
+        if (disposed || props.open === false || !cardContainerRef?.isConnected) return;
         // Do not reclaim focus if the visitor moved on while the form loaded.
         if (props.focusOnMount && document.activeElement !== document.body &&
           document.activeElement?.id !== "main") return;
-        if (formContainerRef.contains(document.activeElement)) return;
-        formContainerRef.querySelector<HTMLElement>("#connection-provider, #connection-display-name, input, select")?.focus();
+        if (cardContainerRef.contains(document.activeElement)) return;
+        const target =
+          cardContainerRef.querySelector<HTMLElement>(
+            "#connection-provider, #connection-display-name, input, select",
+          ) ??
+          cardContainerRef.querySelector<HTMLElement>(
+            '[data-testid="connection-catalog-error"] button:not([disabled]), [data-testid="connection-provider-disallowed"] button:not([disabled]), .tg-card-header-actions button:not([disabled]), button:not([disabled])',
+          );
+        target?.focus();
       });
     }
     wasOpen = isOpen;
   });
+  const handleCardKeyDown = (event: KeyboardEvent) => {
+    if (
+      event.key === "Escape" &&
+      !event.defaultPrevented &&
+      !isImeComposing(event) &&
+      props.onCancel
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      props.onCancel();
+    }
+  };
   let oauthController: AbortController | undefined;
   let oauthPopup: Window | null = null;
   let oauthTrigger: HTMLElement | null = null;
@@ -433,6 +502,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       cancelDirectLogin();
       setOauthError(undefined);
       setDirectLoginError(undefined);
+      clearFieldErrors();
       setManualCredentials(false);
       oauthWorkspace = current; oauthProvider = selected;
     }
@@ -474,8 +544,13 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     const controller = new AbortController(); oauthController = controller;
     const targetWorkspace = workspaceId();
     setOauthBusy(true); setOauthError(undefined);
+    let popupModule:
+      | typeof import("../../../lib/connection-oauth-popup.ts")
+      | undefined;
     try {
-      const connection = await connectProviderWithPopup({ helper, workspaceId: targetWorkspace,
+      popupModule = await loadOAuthPopup();
+      if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) return;
+      const connection = await popupModule.connectProviderWithPopup({ helper, workspaceId: targetWorkspace,
         displayName: displayName().trim() || undefined, signal: controller.signal, popup,
         onAuthorizationUrl: (url, controls) => {
           if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
@@ -490,8 +565,8 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     } catch (error) {
       if (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
         setOauthError(
-          error instanceof ProviderOAuthPopupError
-            ? t(providerOAuthPopupErrorKey(error.code, "create"))
+          popupModule && error instanceof popupModule.ProviderOAuthPopupError
+            ? t(popupModule.providerOAuthPopupErrorKey(error.code, "create"))
             : friendlyError(error, t).message,
         );
       }
@@ -550,9 +625,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     if (!catalog || !option || directLoginBusy() || !scopeReady()) return;
     const customEndpoint = directLoginEndpoint().trim().replace(/\/+$/u, "");
     if (!options.preset && !/^https:\/\/[^\s/]+$/iu.test(customEndpoint)) {
-      setDirectLoginError(t("conn.directLogin.endpointRequired"));
+      setDirectLoginError(undefined);
+      setDirectLoginEndpointError(t("conn.directLogin.endpointRequired"));
+      directLoginEndpointRef?.focus();
       return;
     }
+    setDirectLoginEndpointError(undefined);
     cancelDirectLogin();
     directLoginTrigger = trigger;
     const controller = new AbortController();
@@ -568,6 +646,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     setDirectLoginBusy(true);
     setDirectLoginError(undefined);
     try {
+      const popupModule = await loadOAuthPopup();
+      if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) {
+        return;
+      }
       const started = await startTakoformV1DirectLogin({
         ...(targetWorkspace ? { workspaceId: targetWorkspace } : {}),
         ...(options.preset
@@ -577,6 +659,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
         ...(displayName().trim()
           ? { displayName: displayName().trim() }
           : {}),
+        signal: controller.signal,
       });
       if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) {
         return;
@@ -597,6 +680,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       }
       const intervalMs = Math.max(1_000, started.pollIntervalSeconds * 1_000);
       const expiresAtMs = Date.parse(started.expiresAt);
+      let consecutivePollFailures = 0;
       while (!disposed && !controller.signal.aborted && workspaceId() === targetWorkspace) {
         if (Number.isFinite(expiresAtMs) && Date.now() >= expiresAtMs) {
           setDirectLoginError(t("conn.directLogin.expired"));
@@ -604,10 +688,24 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
         }
         const keepGoing = await waitForPollDelay(intervalMs, controller.signal);
         if (!keepGoing || disposed || workspaceId() !== targetWorkspace) return;
-        const polled = await pollTakoformV1DirectLogin(
-          started.state,
-          controller.signal,
-        );
+        let polled: TakoformV1DirectLoginPollResponse;
+        try {
+          polled = await pollTakoformV1DirectLogin(
+            started.state,
+            controller.signal,
+          );
+          consecutivePollFailures = 0;
+        } catch (pollError) {
+          if (
+            popupModule.isTransientPollError(pollError, controller.signal) &&
+            consecutivePollFailures + 1 < MAX_TRANSIENT_DIRECT_LOGIN_POLL_FAILURES &&
+            (!Number.isFinite(expiresAtMs) || Date.now() < expiresAtMs)
+          ) {
+            consecutivePollFailures += 1;
+            continue;
+          }
+          throw pollError;
+        }
         if (disposed || controller.signal.aborted || workspaceId() !== targetWorkspace) {
           return;
         }
@@ -651,10 +749,20 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   };
   const addEnvPair = () =>
     setEnvPairs((prev) => [...prev, { name: "", value: "" }]);
-  const removeEnvPair = (index: number) =>
-    setEnvPairs((prev) =>
-      prev.length > 1 ? prev.filter((_, i) => i !== index) : prev,
-    );
+  const removeEnvPair = (index: number) => {
+    const previousLength = envPairs().length;
+    if (previousLength <= 1) return;
+    setEnvPairs((prev) => prev.filter((_, i) => i !== index));
+    setEnvPairErrors({});
+    const nextIndex = Math.min(index, previousLength - 2);
+    requestAnimationFrame(() => {
+      if (disposed || !cardContainerRef?.isConnected) return;
+      const target =
+        findFieldById(`connection-generic-env-name-${nextIndex}`) ??
+        (addEnvPairButtonRef?.isConnected ? addEnvPairButtonRef : undefined);
+      target?.focus();
+    });
+  };
 
   const clearForm = () => {
     setValues({});
@@ -662,6 +770,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     // A restricted custom-key form keeps its fixed provider name.
     setGenericEnvProvider(restrictedProviderSource() ?? "");
     setEnvPairs([{ name: "", value: "" }]);
+    clearFieldErrors();
     createFromRecipe.clearError();
     createGenericEnvProvider.clearError();
   };
@@ -673,6 +782,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     setValues({});
     setGenericEnvProvider("");
     setEnvPairs([{ name: "", value: "" }]);
+    clearFieldErrors();
     createFromRecipe.clearError();
     createGenericEnvProvider.clearError();
   };
@@ -686,12 +796,23 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
       ProviderCredentialField["destination"],
       [string, string][]
     > = { env: [], providerConfig: [] };
+    const nextFieldErrors: Record<string, string> = {};
+    let firstInvalidKey: string | undefined;
     for (const field of option.fields) {
-      const raw = (values()[credentialFieldKey(field)] ?? "").trim();
+      const key = credentialFieldKey(field);
+      const raw = (values()[key] ?? "").trim();
       if (field.required && raw.length === 0) {
-        throw new Error(t("conn.error.fieldRequired", { field: field.label }));
+        nextFieldErrors[key] = t("conn.error.fieldRequired", {
+          field: field.label,
+        });
+        firstInvalidKey ??= key;
       }
       if (raw.length > 0) submitted[field.destination].push([field.name, raw]);
+    }
+    setRecipeFieldErrors(nextFieldErrors);
+    if (firstInvalidKey) {
+      focusFieldById(`connection-field-${firstInvalidKey}`);
+      return;
     }
     const connection = await createConnection({
       ...(workspaceId() ? { workspaceId: workspaceId() } : {}),
@@ -714,31 +835,63 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
   // provider not covered by a guided recipe.
   const createGenericEnvProvider = createAction(async () => {
     if (!scopeReady()) return;
+    let nextProviderError: string | undefined;
+    const nextPairErrors: Record<number, string> = {};
+    let firstInvalidId: string | undefined;
     const name = genericEnvProvider().trim();
-    if (!name) throw new Error(t("conn.genericEnv.providerRequired"));
+    if (!name) {
+      nextProviderError = t("conn.genericEnv.providerRequired");
+      firstInvalidId = "connection-generic-provider";
+    }
     const submitValues: Record<string, string> = {};
     const seenEnvNames = new Set<string>();
-    for (const pair of envPairs()) {
+    const pairs = envPairs();
+    for (let index = 0; index < pairs.length; index += 1) {
+      const pair = pairs[index]!;
       const envName = pair.name.trim();
       const value = pair.value;
       if (envName.length === 0 && value.length === 0) continue;
       if (envName.length === 0) {
-        throw new Error(t("conn.genericEnv.nameRequired"));
+        nextPairErrors[index] = t("conn.genericEnv.nameRequired");
+        firstInvalidId ??= `connection-generic-env-name-${index}`;
+        continue;
       }
       if (!isProviderEnvName(envName)) {
-        throw new Error(t("conn.genericEnv.invalidName", { name: envName }));
+        nextPairErrors[index] = t("conn.genericEnv.invalidName", {
+          name: envName,
+        });
+        firstInvalidId ??= `connection-generic-env-name-${index}`;
+        continue;
       }
       if (isReservedProviderEnvName(envName)) {
-        throw new Error(t("conn.genericEnv.reservedName", { name: envName }));
+        nextPairErrors[index] = t("conn.genericEnv.reservedName", {
+          name: envName,
+        });
+        firstInvalidId ??= `connection-generic-env-name-${index}`;
+        continue;
       }
       if (seenEnvNames.has(envName)) {
-        throw new Error(t("conn.genericEnv.duplicateName", { name: envName }));
+        nextPairErrors[index] = t("conn.genericEnv.duplicateName", {
+          name: envName,
+        });
+        firstInvalidId ??= `connection-generic-env-name-${index}`;
+        continue;
       }
       seenEnvNames.add(envName);
       submitValues[envName] = value;
     }
-    if (Object.keys(submitValues).length === 0) {
-      throw new Error(t("conn.genericEnv.oneRequired"));
+    if (
+      Object.keys(submitValues).length === 0 &&
+      Object.keys(nextPairErrors).length === 0
+    ) {
+      nextPairErrors[0] = t("conn.genericEnv.oneRequired");
+      firstInvalidId ??= "connection-generic-env-name-0";
+    }
+    setGenericProviderError(nextProviderError);
+    setEnvPairErrors(nextPairErrors);
+    if (firstInvalidId) {
+      focusFieldById(firstInvalidId);
+      return;
     }
     const genericRecipe = installedCredentialRecipes().find(
       (recipe) =>
@@ -767,12 +920,19 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
     on(
       () => [workspaceId(), provider(), authMethod()] as const,
       () => {
+        clearFieldErrors();
         createFromRecipe.clearError();
         createGenericEnvProvider.clearError();
       },
       { defer: true },
     ),
   );
+
+  const formBusy = () =>
+    createFromRecipe.busy() ||
+    createGenericEnvProvider.busy() ||
+    oauthBusy() ||
+    directLoginBusy();
 
   const providerDisallowedByPolicy = () =>
     !credentialRecipes.loading &&
@@ -783,6 +943,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
 
   return (
     <Show when={props.open ?? true}>
+      <div ref={cardContainerRef} onKeyDown={handleCardKeyDown}>
       <Card class={props.settingsAppearance ? "conn-create-settings" : undefined}>
         <Show when={personalScope.error}>
           <Toast tone="error">{friendlyError(personalScope.error, t).message}
@@ -838,7 +999,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
             </div>
           }
         >
-        <div class="wc-form" ref={formContainerRef}>
+        <div class="wc-form">
           <Show
             when={
               !isGenericEnvProvider() &&
@@ -852,6 +1013,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 name="provider"
                 ref={setProviderSelectEl}
                 value={provider()}
+                disabled={formBusy()}
                 onChange={(e) => {
                   const nextProvider = e.currentTarget.value;
                   setProvider(nextProvider);
@@ -863,6 +1025,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                   setValues({});
                   setGenericEnvProvider("");
                   setEnvPairs([{ name: "", value: "" }]);
+                  clearFieldErrors();
                   createFromRecipe.clearError();
                   createGenericEnvProvider.clearError();
                 }}
@@ -890,6 +1053,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
               name="displayName"
               type="text"
               value={displayName()}
+              disabled={formBusy()}
               onInput={(e) => setDisplayName(e.currentTarget.value)}
               placeholder={t("conn.add.displayNamePlaceholder")}
               autocomplete="off"
@@ -900,7 +1064,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
             <For each={oauthSetupFields()}>{(field) => <FormField
               label={groupFields().find((candidate) => candidate.destination === "env" && candidate.name === field.envName)?.label ?? field.key}
               hint={t("conn.oauth.accountSettingsHint")}>
-              <Input value={values()[field.envName] ?? ""} onInput={(event) => setFieldValue(field.envName, event.currentTarget.value)} autocomplete="off" />
+              <Input value={values()[field.envName] ?? ""} disabled={formBusy()} onInput={(event) => setFieldValue(field.envName, event.currentTarget.value)} autocomplete="off" />
             </FormField>}</For>
             <div class="wc-form-actions">
               <Button type="button" variant="primary" busy={oauthBusy()} disabled={!scopeReady()} onClick={(event) => void connectOAuth(event.currentTarget)}>
@@ -963,14 +1127,20 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                     void startDirectLogin({}, event.submitter);
                   }}
                 >
-                  <FormField label={t("conn.directLogin.customEndpointLabel")}>
+                  <FormField
+                    label={t("conn.directLogin.customEndpointLabel")}
+                    error={directLoginEndpointError()}
+                  >
                     <Input
+                      ref={directLoginEndpointRef}
                       id="connection-direct-login-endpoint"
                       name="directLoginEndpoint"
                       type="url"
                       value={directLoginEndpoint()}
+                      invalid={Boolean(directLoginEndpointError())}
                       onInput={(event) => {
                         setDirectLoginEndpoint(event.currentTarget.value);
+                        setDirectLoginEndpointError(undefined);
                         setDirectLoginError(undefined);
                       }}
                       placeholder={t("conn.directLogin.customEndpointPlaceholder")}
@@ -1053,10 +1223,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                       name="authMethod"
                       ref={setMethodSelectEl}
                       value={setupOption()?.id ?? ""}
+                      disabled={formBusy()}
                       onChange={(e) => {
                         setAuthMethod(e.currentTarget.value);
                         // Switching auth method drops any half-entered secret values.
                         setValues({});
+                        setRecipeFieldErrors({});
                         createFromRecipe.clearError();
                       }}
                     >
@@ -1105,6 +1277,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                   class="wc-form"
                   onSubmit={(e) => {
                     e.preventDefault();
+                    if (createFromRecipe.busy()) return;
                     void createFromRecipe.run();
                   }}
                 >
@@ -1113,18 +1286,22 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                       <FormField
                         label={field().label}
                         required={field().required}
+                        error={recipeFieldErrors()[credentialFieldKey(field())]}
                       >
                         <Input
                           id={`connection-field-${credentialFieldKey(field())}`}
                           name={`field:${credentialFieldKey(field())}`}
                           type={field().secret ? "password" : "text"}
                           value={values()[credentialFieldKey(field())] ?? ""}
-                          onInput={(e) =>
-                            setFieldValue(
-                              credentialFieldKey(field()),
-                              e.currentTarget.value,
-                            )
-                          }
+                          invalid={Boolean(
+                            recipeFieldErrors()[credentialFieldKey(field())],
+                          )}
+                          disabled={createFromRecipe.busy()}
+                          onInput={(e) => {
+                            const key = credentialFieldKey(field());
+                            setFieldValue(key, e.currentTarget.value);
+                            clearRecipeFieldError(key);
+                          }}
                           placeholder={field().placeholder}
                           autocomplete="off"
                           spellcheck={false}
@@ -1187,12 +1364,14 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 hidden={!credentialRecipes.loading && !genericEnvAvailable()}
                 onSubmit={(e) => {
                   e.preventDefault();
+                  if (createGenericEnvProvider.busy()) return;
                   void createGenericEnvProvider.run();
                 }}
               >
                 <FormField
                   label={t("conn.genericEnv.providerName")}
                   hint={t("conn.genericEnv.providerHint")}
+                  error={genericProviderError()}
                   required
                 >
                   <Input
@@ -1200,9 +1379,12 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                     name="genericProvider"
                     type="text"
                     value={genericEnvProvider()}
-                    onInput={(e) =>
-                      setGenericEnvProvider(e.currentTarget.value)
-                    }
+                    invalid={Boolean(genericProviderError())}
+                    disabled={createGenericEnvProvider.busy()}
+                    onInput={(e) => {
+                      setGenericEnvProvider(e.currentTarget.value);
+                      setGenericProviderError(undefined);
+                    }}
                     placeholder={t("conn.genericEnv.providerPlaceholder")}
                     autocomplete="off"
                     spellcheck={false}
@@ -1213,15 +1395,21 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                 <Index each={envPairs()}>
                   {(pair, index) => (
                     <div class="wc-env-pair">
-                      <FormField label={t("conn.genericEnv.envName")}>
+                      <FormField
+                        label={t("conn.genericEnv.envName")}
+                        error={envPairErrors()[index]}
+                      >
                         <Input
                           id={`connection-generic-env-name-${index}`}
                           name={`genericEnvName:${index}`}
                           type="text"
                           value={pair().name}
-                          onInput={(e) =>
-                            setEnvPair(index, { name: e.currentTarget.value })
-                          }
+                          invalid={Boolean(envPairErrors()[index])}
+                          disabled={createGenericEnvProvider.busy()}
+                          onInput={(e) => {
+                            setEnvPair(index, { name: e.currentTarget.value });
+                            clearEnvPairError(index);
+                          }}
                           placeholder={t(
                             "conn.genericEnv.envNamePlaceholder",
                           )}
@@ -1235,11 +1423,13 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                           name={`genericEnvValue:${index}`}
                           type="password"
                           value={pair().value}
-                          onInput={(e) =>
+                          disabled={createGenericEnvProvider.busy()}
+                          onInput={(e) => {
                             setEnvPair(index, {
                               value: e.currentTarget.value,
-                            })
-                          }
+                            });
+                            clearEnvPairError(index);
+                          }}
                           placeholder={t("conn.genericEnv.valuePlaceholder")}
                           autocomplete="off"
                           spellcheck={false}
@@ -1249,6 +1439,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
                         <Button
                           variant="ghost"
                           type="button"
+                          disabled={createGenericEnvProvider.busy()}
                           onClick={() => removeEnvPair(index)}
                           icon={<Trash size={16} />}
                         >
@@ -1261,8 +1452,10 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
 
                 <div class="wc-form-actions">
                   <Button
+                    ref={addEnvPairButtonRef}
                     variant="secondary"
                     type="button"
+                    disabled={createGenericEnvProvider.busy()}
                     onClick={() => addEnvPair()}
                     icon={<Plus size={16} />}
                   >
@@ -1301,6 +1494,7 @@ export default function ConnectionCreateForm(props: ConnectionCreateFormProps) {
         </Show>
         </Show>
       </Card>
+      </div>
     </Show>
   );
 }

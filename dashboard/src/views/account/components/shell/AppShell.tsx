@@ -155,8 +155,8 @@ export default function AppShell(props: Props) {
             </Suspense>
           </RouteErrorBoundary>
         </main>
-        <footer class="app-shell-footer" aria-label={t("legal.policiesNav")}>
-          <nav class="app-shell-footer-links">
+        <footer class="app-shell-footer">
+          <nav class="app-shell-footer-links" aria-label={t("legal.policiesNav")}>
             <A href="/legal/terms-of-service">{t("auth.termsOfService")}</A>
             <A href="/legal/privacy-policy">{t("auth.privacyPolicy")}</A>
             <A href="/support">{t("auth.support")}</A>

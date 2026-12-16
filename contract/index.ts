@@ -6,6 +6,7 @@ export {
 } from "./api-surface.ts";
 export * from "./capabilities.ts";
 export * from "./app-handoff.ts";
+export { isSafeLinkHref } from "./safe-link.ts";
 export * from "./mobile.ts";
 export * from "./public-session-control.ts";
 export * from "./notification-pushers.ts";
@@ -17,6 +18,11 @@ export * from "./interfaces.ts";
 export * from "./interface-types.ts";
 export * from "./interface-display.ts";
 export * from "./interface-clients.ts";
+export {
+  INTERFACE_CLIENT_BLOCKED_SCHEMES,
+  INTERFACE_CLIENT_LINK_MAX_LENGTH,
+  INTERFACE_CLIENT_NAME_MAX_LENGTH,
+} from "./interface-client-constants.ts";
 export * from "./native-client-identity.ts";
 export * from "./sources.ts";
 export * from "./install-plans.ts";

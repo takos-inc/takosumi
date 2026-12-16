@@ -248,8 +248,8 @@
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  min-width: 240px;
-  width: min(300px, calc(100vw - 24px));
+  min-width: min(240px, calc(100vw - 24px));
+  width: min(21rem, calc(100vw - 24px));
   max-height: calc(100dvh - var(--tg-topbar-h) - 16px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -445,6 +445,9 @@
    Keep navigation together and leave room for the legacy workspace picker. */
 @container dashboard-shell (width <= max(880px, 55rem)) {
   .sidebar-nav { display: none; }
+  .user-menu-pop {
+    max-height: calc(100dvh - var(--tg-topbar-h) - var(--tg-mobile-tab-h) - 20px - env(safe-area-inset-bottom, 0px));
+  }
   .topbar-inner { padding-inline: var(--tg-content-pad); gap: var(--tg-s-1); }
   .sidebar { min-width: var(--tg-control-height); gap: var(--tg-s-1); }
   .sidebar:has(.sidebar-link-back) { min-width: calc(2 * var(--tg-control-height) + var(--tg-s-1)); }
@@ -610,6 +613,7 @@
 }
 .auth-flow {
   width: min(100%, 416px);
+  width: min(100%, 26rem);
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -639,7 +643,7 @@
 }
 .sign-in-panel {
   width: 100%;
-  max-width: 416px;
+  max-width: 26rem;
   margin-inline: auto;
   padding: var(--tg-s-6);
   background: var(--tg-bg-elev);

@@ -198,6 +198,8 @@
 .ap-page .ap-section.tg-card { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
 .ap-page .ap-section[hidden],
 .ap-settings-fields[hidden] { display: none; }
+.ap-section-loading { display: grid; gap: var(--tg-s-3); }
+.ap-section-loading[hidden] { display: none; }
 .ap-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--tg-s-4); min-width: 0; scroll-margin-top: calc(var(--tg-topbar-h, 3.5rem) + var(--tg-s-4)); overflow: visible; }
 .ap-section > p { min-width: 0; overflow-wrap: anywhere; }
 .ap-section .tg-toast { min-width: 0; overflow-wrap: anywhere; }

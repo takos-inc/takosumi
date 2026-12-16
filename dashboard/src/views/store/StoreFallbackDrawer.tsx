@@ -1,5 +1,6 @@
 import { type JSX, onCleanup, onMount, Show } from "solid-js";
 import { openModalDialog } from "../../lib/modal-dialog.ts";
+import "./StoreFallbackDrawer.css";
 
 function repoUrl(git: string): string | undefined {
   const stripped = git.replace(/\.git$/i, "").trim();

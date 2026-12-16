@@ -1,11 +1,12 @@
+import { ControlReadTransportError } from "./control-transport.ts";
 import {
-  ControlReadTransportError,
   listProviderConnections,
   listLegacyProviderConnectionsWithSignal,
   startConnectionOAuth,
   type ConnectionOAuthSetup,
+  type ConnectionScopeHints,
   type ProviderConnection,
-} from "./control-api.ts";
+} from "./control-api-connections.ts";
 
 /**
  * Validates an external Direct Login verification URL strictly (`https:` only,
@@ -66,7 +67,7 @@ export interface ConnectionOAuthAuthorizationControls {
   readonly detachPopupWatch: () => void;
 }
 
-function isTransientPollError(error: unknown, signal: AbortSignal): boolean {
+export function isTransientPollError(error: unknown, signal: AbortSignal): boolean {
   if (signal.aborted) return false;
   if (
     (error instanceof DOMException || error instanceof Error) &&
@@ -102,7 +103,7 @@ export async function connectProviderWithPopup(input: {
   readonly helper: ConnectionOAuthSetup;
   readonly workspaceId?: string;
   readonly displayName?: string;
-  readonly scopeHints?: import("./control-api.ts").ConnectionScopeHints;
+  readonly scopeHints?: ConnectionScopeHints;
   readonly reconnectConnectionId?: string;
   readonly signal: AbortSignal;
   /** Optional popup window; when null/blocked, `onAuthorizationUrl` exposes a fallback link. */

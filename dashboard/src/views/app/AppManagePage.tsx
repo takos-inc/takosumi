@@ -461,14 +461,14 @@ function AppManageContent({ page: props, reads, homeLink }: {
   const settingsPane = () => activeSection() === "connections" ? "connections" : "settings";
   const resourcesVisited = () => sectionVisited("created");
   const sectionLoading = (section?: AppPageSection) => (
-    <p
-      class="ap-muted"
-      role="status"
+    <div
+      class="ap-section-loading"
       data-app-loading={section}
       hidden={section ? activeSection() !== section : undefined}
     >
-      {t("common.loading")}
-    </p>
+      <span class="sr-only" role="status">{t("common.loading")}</span>
+      <Skeleton variant="row" count={3} />
+    </div>
   );
   const [previousVersionsVisited, setPreviousVersionsVisited] = createSignal(false);
   const [shownVersionIds, setShownVersionIds] = createSignal<readonly string[]>([]);

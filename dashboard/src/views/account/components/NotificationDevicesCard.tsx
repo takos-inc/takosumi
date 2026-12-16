@@ -15,7 +15,7 @@ import {
 } from "../../../components/ui/index.ts";
 import RelativeTime from "./RelativeTime.tsx";
 import { fetchFailedMessage, friendlyError } from "../../../lib/error-copy.ts";
-import { latestOrUndefined } from "../../../lib/resource-read.ts";
+import { settledOrUndefined } from "../../../lib/resource-read.ts";
 import { formatDate, type MessageKey, t } from "../../../i18n/index.ts";
 import { ApiError } from "../lib/http.ts";
 import { currentSessionCheck } from "../lib/session.ts";
@@ -74,9 +74,9 @@ export default function NotificationDevicesCard() {
   };
 
   const rows = (): readonly TakosumiAccountsNotificationPusher[] =>
-    latestOrUndefined(list)?.pushers ?? [];
+    settledOrUndefined(list)?.pushers ?? [];
   const unavailable = (): MessageKey | undefined => {
-    switch (latestOrUndefined(list)?.web_push_unavailable_reason) {
+    switch (settledOrUndefined(list)?.web_push_unavailable_reason) {
       case "secret_not_configured":
         return "account.devices.unavailable.secret";
       case "relay_not_configured":
@@ -124,7 +124,7 @@ export default function NotificationDevicesCard() {
               </span>
             </Toast>
           </Match>
-          <Match when={list.loading && !list.latest}>
+          <Match when={list.state === "pending" || (list.loading && !settledOrUndefined(list))}>
             <Skeleton variant="card" count={1} />
           </Match>
           <Match when={rows().length === 0}>

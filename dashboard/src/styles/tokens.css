@@ -291,7 +291,7 @@
   --tg-sidebar-w: 232px;
   --tg-sidebar-w-collapsed: 64px;
   --tg-topbar-h: 56px;
-  --tg-mobile-tab-h: 60px;
+  --tg-mobile-tab-h: max(60px, 3.75rem);
 
   /* Stacking order. One legible scale so chrome, the menus anchored to it, and
      overlays never fight. The top bar sits ABOVE the fixed bottom bars: it owns

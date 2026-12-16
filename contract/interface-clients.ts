@@ -40,16 +40,22 @@
  */
 import { hasCredentialQueryParams } from "./interface-display.ts";
 import {
+  INTERFACE_CLIENT_BLOCKED_SCHEMES,
+  INTERFACE_CLIENT_LINK_MAX_LENGTH,
+  INTERFACE_CLIENT_NAME_MAX_LENGTH,
+} from "./interface-client-constants.ts";
+import {
   isTakosumiReservedAppId,
   isTakosumiReservedClientName,
   isTakosumiReservedHost,
-  TAKOSUMI_MOBILE_SCHEME,
 } from "./native-client-identity.ts";
 
-/** Maximum length of a native client's display name. */
-export const INTERFACE_CLIENT_NAME_MAX_LENGTH = 64;
-/** Maximum length of a link template, before and after filling it. */
-export const INTERFACE_CLIENT_LINK_MAX_LENGTH = 2_048;
+export {
+  INTERFACE_CLIENT_BLOCKED_SCHEMES,
+  INTERFACE_CLIENT_LINK_MAX_LENGTH,
+  INTERFACE_CLIENT_NAME_MAX_LENGTH,
+};
+
 /** Maximum length of an iOS bundle id or Android applicationId. */
 export const INTERFACE_CLIENT_IDENTIFIER_MAX_LENGTH = 155;
 /** Maximum number of `{origin}` / `{url}` placeholders in one template. */
@@ -62,83 +68,6 @@ export type InterfaceClientPlatform =
 
 /** How a screen opens on a platform with a verified client, by default. */
 export type InterfaceClientPreference = "native" | "web";
-
-/**
- * Custom schemes an `open` template may not use. `http`/`https` links belong in
- * `universalLink` / `appLink`; the rest run script, read local data, start
- * system actions (calls, messages, settings, store installs, shortcuts), open
- * an arbitrary web page in a browser app (Chrome, Firefox, Edge, Opera, Brave,
- * DuckDuckGo, Safari and the like), or target Takosumi Mobile itself.
- * `intent:` and `android-app:` are built by the dashboard for Android, never
- * declared. This list only removes the worst schemes; trust comes from the
- * trusted native clients, not from it.
- */
-export const INTERFACE_CLIENT_BLOCKED_SCHEMES: ReadonlySet<string> = new Set([
-  "http",
-  "https",
-  "javascript",
-  "vbscript",
-  "data",
-  "file",
-  "filesystem",
-  "blob",
-  "about",
-  "content",
-  "intent",
-  "android-app",
-  TAKOSUMI_MOBILE_SCHEME,
-  "tel",
-  "callto",
-  "sms",
-  "smsto",
-  "mms",
-  "mmsto",
-  "mailto",
-  "facetime",
-  "facetime-audio",
-  "facetime-prompt",
-  "facetime-audio-prompt",
-  "itms",
-  "itmss",
-  "itms-apps",
-  "itms-appss",
-  "itms-services",
-  "itms-beta",
-  "market",
-  "app-settings",
-  "app-prefs",
-  "prefs",
-  "shortcuts",
-  "x-web-search",
-  // Browser apps that open whatever web page the link names.
-  "x-safari-http",
-  "x-safari-https",
-  "googlechrome",
-  "googlechromes",
-  "googlechrome-x-callback",
-  "firefox",
-  "firefox-focus",
-  "focus",
-  "microsoft-edge",
-  "microsoft-edge-http",
-  "microsoft-edge-https",
-  "opera",
-  "opera-http",
-  "opera-https",
-  "touch-http",
-  "touch-https",
-  "brave",
-  "duckduckgo",
-  "ddgquicklink",
-  "samsunginternet",
-  "yandexbrowser-open-url",
-  "firefox-klar",
-  "onionhttp",
-  "onionhttps",
-  "ws",
-  "wss",
-  "ftp",
-]);
 
 // --- trusted native clients --------------------------------------------------------
 
@@ -826,7 +755,7 @@ function androidStoreLink(value: unknown, packageName: string): string {
   return fallback;
 }
 
-const STORE_HOSTS: ReadonlySet<string> = new Set([
+const STORE_HOSTS: ReadonlySet<string> = /*#__PURE__*/ new Set([
   "apps.apple.com",
   "testflight.apple.com",
   "play.google.com",
@@ -1112,7 +1041,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * universal links yet.
  */
 export const DEFAULT_TRUSTED_NATIVE_CLIENTS: readonly TrustedNativeClient[] =
-  parseTrustedNativeClients([
+  /*#__PURE__*/ parseTrustedNativeClients([
     defaultClient("yurucommu-mobile", "Yurucommu", "com.yurucommu", "yurucommu", "yurucommu"),
     defaultClient("yurumeet-mobile", "Yurumeet", "com.yurumeet", "yurume", "yurumeet"),
     defaultClient("takos-mobile", "Takos", "jp.takos.mobile", "takos", "takos"),
@@ -1124,7 +1053,7 @@ export const DEFAULT_TRUSTED_NATIVE_CLIENTS: readonly TrustedNativeClient[] =
  * the Yurucommu, Yurumeet or Takos names, schemes or link hosts.
  */
 export const RESERVED_DEFAULT_NATIVE_CLIENTS: readonly TrustedNativeClient[] =
-  Object.freeze(
+  /*#__PURE__*/ Object.freeze(
     DEFAULT_TRUSTED_NATIVE_CLIENTS.map((entry) =>
       Object.freeze({ ...entry, reservedOnly: true as const })
     ),

@@ -354,4 +354,24 @@ describe("SignInView disabled OAuth guidance", () => {
     expect(pageshowBlock).toContain("if (!event.persisted) return;");
     expect(pageshowBlock).toContain("setSharedSignInPending(false);");
   });
+
+  test("Wave 9A: SignInView adds post-navigate recovery timers and OAuth/Passkey spinners; PasswordSignIn clears result on unconfirmed session", () => {
+    const passwordSignInSource = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/auth/PasswordSignIn.tsx"),
+      "utf8",
+    );
+    expect(signInViewSource).toContain("HOSTED_BROWSER_LOGIN_POST_NAVIGATE_RESET_MS");
+    expect(signInViewSource).toContain("schedulePostNavigateReset(() => setOauthPendingProvider(undefined))");
+    expect(signInViewSource).toContain("schedulePostNavigateReset(() => setSharedSignInPending(false))");
+    expect(signInViewSource).toContain("const [oauthPendingProvider, setOauthPendingProvider] = createSignal<Provider | undefined>(undefined);");
+    expect(signInViewSource).toContain('aria-busy={passkeyPending() ? "true" : undefined}');
+    expect(signInViewSource).toContain('aria-busy={oauthPendingProvider() === p.id ? "true" : undefined}');
+    expect(signInViewSource.match(/<Spinner decorative size=\{18\} \/>/gu)?.length).toBe(3);
+
+    expect(passwordSignInSource).toMatch(
+      /if \(!session \|\| session\.subject !== value\.subject\) \{\s*setResult\(undefined\);\s*setError\("auth\.passkeySessionFailed"\);\s*return false;\s*\}/u,
+    );
+    expect(passwordSignInSource).toContain("<Show when={result() && error()}>");
+    expect(passwordSignInSource).toContain('{t("auth.signIn")}');
+  });
 });

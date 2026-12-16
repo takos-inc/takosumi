@@ -52,6 +52,8 @@ export default function Button(props: Props): JSX.Element {
     "class",
     "children",
     "disabled",
+    "aria-disabled",
+    "onClick",
   ]);
   const cls = () =>
     [
@@ -63,6 +65,43 @@ export default function Button(props: Props): JSX.Element {
     ]
       .filter(Boolean)
       .join(" ");
+
+  const invokeButtonClick: JSX.EventHandler<HTMLButtonElement, MouseEvent> = (
+    event,
+  ) => {
+    if (local.disabled || local.busy) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    const handler = local.onClick;
+    if (typeof handler === "function") {
+      handler(event);
+    } else if (Array.isArray(handler)) {
+      handler[0](handler[1], event);
+    }
+  };
+
+  const invokeAnchorClick: JSX.EventHandler<HTMLAnchorElement, MouseEvent> = (
+    event,
+  ) => {
+    if (local.disabled || local.busy) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    const handler = local.onClick as
+      | JSX.EventHandlerUnion<HTMLAnchorElement, MouseEvent>
+      | undefined;
+    if (typeof handler === "function") {
+      handler(event);
+    } else if (Array.isArray(handler)) {
+      handler[0](handler[1], event);
+    }
+  };
+
+  const ariaDisabled = () =>
+    local.disabled || local.busy ? "true" : local["aria-disabled"];
 
   const inner = (
     <>
@@ -87,8 +126,10 @@ export default function Button(props: Props): JSX.Element {
         <button
           {...(rest as JSX.ButtonHTMLAttributes<HTMLButtonElement>)}
           class={cls()}
-          disabled={local.disabled || local.busy}
+          disabled={local.disabled}
+          aria-disabled={ariaDisabled()}
           aria-busy={local.busy ? "true" : undefined}
+          onClick={invokeButtonClick}
         >
           {inner}
         </button>
@@ -108,7 +149,9 @@ export default function Button(props: Props): JSX.Element {
             : local.href
         }
         class={cls()}
-        aria-disabled={local.disabled || local.busy ? "true" : undefined}
+        aria-disabled={ariaDisabled()}
+        aria-busy={local.busy ? "true" : undefined}
+        onClick={local.onClick ? invokeAnchorClick : undefined}
       >
         {inner}
       </Dynamic>

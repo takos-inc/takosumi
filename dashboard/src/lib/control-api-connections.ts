@@ -602,13 +602,16 @@ export async function startTakoformV1DirectLogin(input: {
   readonly displayName?: string;
   readonly allowanceLimit?: string;
   readonly reconnectConnectionId?: string;
+  readonly signal?: AbortSignal;
 }): Promise<TakoformV1DirectLoginStartResponse> {
+  const { signal, ...body } = input;
   notifyConnectionMutated();
   return await controlFetch<TakoformV1DirectLoginStartResponse>(
     `${BASE}/connections/takoform-v1/login/start`,
     {
       method: "POST",
-      body: input,
+      body,
+      ...(signal ? { signal } : {}),
     },
   );
 }

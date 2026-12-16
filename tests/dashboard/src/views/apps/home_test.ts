@@ -76,4 +76,33 @@ describe("Home", () => {
     expect(router).not.toContain("prefetchDefaultStoreCatalog");
     expect(router).toContain("void InstallView.preload().catch(() => {});");
   });
+
+  test("tile context menu closes on Tab without preventDefault and binds menu ARIA exclusively on the menu button", () => {
+    const keyDownStart = appList.indexOf('<span class="av-tile-wrap"');
+    const tileStart = appList.indexOf('<a\n          class="av-tile"');
+    const menuBtnStart = appList.indexOf('data-testid="home-app-menu-btn"');
+    const keyDownBlock = appList.slice(keyDownStart, tileStart);
+    const tileAnchorBlock = appList.slice(tileStart, menuBtnStart);
+    const menuButtonBlock = appList.slice(menuBtnStart - 160, menuBtnStart + 320);
+
+    // Tab closes the open menu without preventDefault so Shift+Tab never orphans it.
+    expect(keyDownBlock).toContain('if (event.key === "Tab") {');
+    const tabBlock = keyDownBlock.slice(
+      keyDownBlock.indexOf('if (event.key === "Tab") {'),
+      keyDownBlock.indexOf("const items ="),
+    );
+    expect(tabBlock).toContain("closeContextMenu()");
+    expect(tabBlock).not.toContain("preventDefault()");
+    // Shift+F10 / ContextMenu on the tile and Escape focus restore stay intact.
+    expect(keyDownBlock).toContain('event.key === "F10" && event.shiftKey');
+    expect(keyDownBlock).toContain("closeContextMenu(true)");
+
+    // Menu ARIA belongs exclusively on button.av-tile-menu-btn, never on a.av-tile.
+    expect(tileAnchorBlock).not.toContain("aria-haspopup");
+    expect(tileAnchorBlock).not.toContain("aria-expanded");
+    expect(tileAnchorBlock).not.toContain("aria-controls");
+    expect(menuButtonBlock).toContain('aria-haspopup="menu"');
+    expect(menuButtonBlock).toContain("aria-expanded={contextMenuOpen()}");
+    expect(menuButtonBlock).toContain("aria-controls={contextMenuOpen() ? contextMenuId : undefined}");
+  });
 });

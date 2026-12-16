@@ -43,4 +43,25 @@ describe("dashboard button styles", () => {
     );
     expect(buttonSource).toContain("!isSafeLinkHref(local.href)");
   });
+
+  test("preserves keyboard focus while busy by omitting native disabled and blocking clicks via aria-disabled", () => {
+    expect(buttonSource).toContain("disabled={local.disabled}");
+    expect(buttonSource).not.toContain("disabled={local.disabled || local.busy}");
+    expect(buttonSource).toContain("aria-disabled={ariaDisabled()}");
+    expect(buttonSource).toContain(
+      'local.disabled || local.busy ? "true" : local["aria-disabled"]',
+    );
+    expect(buttonSource).toContain('aria-busy={local.busy ? "true" : undefined}');
+    expect(buttonSource).toContain("event.preventDefault();");
+    expect(buttonSource).toContain("event.stopPropagation();");
+  });
+
+  test("guards aria-disabled hover styling on ghost buttons", () => {
+    expect(componentsCssSource).toContain(
+      '.tg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"])',
+    );
+    expect(componentsCssSource).not.toContain(
+      ".tg-btn-ghost:hover:not(:disabled) {",
+    );
+  });
 });

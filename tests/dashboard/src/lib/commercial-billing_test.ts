@@ -14,14 +14,17 @@ import {
   setLocale,
 } from "../../../../dashboard/src/i18n/index.ts";
 import {
+  beginCommercialBillingCheckout,
   commercialBillingDestination,
   CommercialBillingLoadError,
   CommercialBillingRequestError,
   loadCommercialBilling,
   loadCommercialBillingTransactions,
+  openCommercialBillingPortal,
   parseCommercialBillingConfiguration,
   parseCommercialBillingSummary,
   parseCommercialBillingTransactionPage,
+  updateCommercialBillingAutoRecharge,
 } from "../../../../dashboard/src/lib/commercial-billing.ts";
 
 const DASHBOARD_ORIGIN = "https://app.takosumi.example";
@@ -718,7 +721,7 @@ test("CommercialBillingPanel formats sub-cent transaction amounts accurately, sh
   );
   expect(
     commercialBillingPanelSource.match(/busy=\{snapshot\.loading\}/gu)?.length,
-  ).toBe(3);
+  ).toBe(2);
 
   // Page-2+ loadMoreError renders inline below the table without replacing DataTable rows.
   expect(commercialBillingPanelSource).toContain(
@@ -776,4 +779,103 @@ test("wave-b.css constrains billing grids, disclosure summaries, focus rings, an
     ),
   ).toContain("outline-offset: -2px;");
   expect(section(".wb-billing-cell-stack {")).toContain("display: grid;");
+});
+
+test("Wave 9A: commercial billing endpoints forward AbortSignal and panel hardens navigation, errors, checkout result, and auto-recharge UX", async () => {
+  const originalFetch = globalThis.fetch;
+  const seenSignals: (AbortSignal | null | undefined)[] = [];
+  const validConfig = {
+    credits: {
+      currency: "USD",
+      purchaseOptionsUsdMicros: [5_000_000],
+      autoRecharge: {
+        defaultSettings: {
+          enabled: false,
+          thresholdUsdMicros: 5_000_000,
+          rechargeUsdMicros: 10_000_000,
+          monthlyLimitUsdMicros: 100_000_000,
+        },
+        thresholdOptionsUsdMicros: [5_000_000],
+        rechargeOptionsUsdMicros: [10_000_000],
+        monthlyLimitOptionsUsdMicros: [100_000_000],
+      },
+    },
+  };
+  const validSummary = {
+    billing: {
+      configured: true,
+      credits: {
+        currency: "USD",
+        availableUsdMicros: 5_000_000,
+        reservedUsdMicros: 0,
+        paymentMethodReady: true,
+        autoRecharge: validConfig.credits.autoRecharge.defaultSettings,
+      },
+      payments: [],
+    },
+  };
+  globalThis.fetch = (async (input, init) => {
+    seenSignals.push(init?.signal);
+    const path = new URL(String(input), DASHBOARD_ORIGIN).pathname;
+    if (path.endsWith("/config")) return Response.json(validConfig);
+    if (path.endsWith("/summary")) return Response.json(validSummary);
+    if (path.endsWith("/checkout") || path.endsWith("/portal")) {
+      return Response.json({ url: "https://checkout.example/session" });
+    }
+    if (path.endsWith("/auto-recharge")) {
+      return Response.json({
+        autoRecharge: validConfig.credits.autoRecharge.defaultSettings,
+      });
+    }
+    throw new Error(`unexpected ${path}`);
+  }) as typeof fetch;
+
+  try {
+    const controller = new AbortController();
+    await loadCommercialBilling({
+      basePath: "/api/v1/billing",
+      workspaceId: "workspace_1",
+      signal: controller.signal,
+    });
+    await beginCommercialBillingCheckout({
+      basePath: "/api/v1/billing",
+      workspaceId: "workspace_1",
+      amountUsdMicros: 5_000_000,
+      customerType: "individual",
+      country: "JP",
+      successUrl: "https://app.takosumi.example/account/billing?checkout=success",
+      cancelUrl: "https://app.takosumi.example/account/billing?checkout=cancelled",
+      signal: controller.signal,
+    });
+    await openCommercialBillingPortal({
+      basePath: "/api/v1/billing",
+      workspaceId: "workspace_1",
+      returnUrl: "https://app.takosumi.example/account/billing",
+      signal: controller.signal,
+    });
+    await updateCommercialBillingAutoRecharge({
+      basePath: "/api/v1/billing",
+      workspaceId: "workspace_1",
+      ...validConfig.credits.autoRecharge.defaultSettings,
+      signal: controller.signal,
+    });
+    expect(seenSignals).toHaveLength(5);
+    for (const signal of seenSignals) {
+      expect(signal).toBe(controller.signal);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  expect(commercialBillingPanelSource).toContain("const requests = new AbortController();");
+  expect(commercialBillingPanelSource).toContain("currentSessionCheck()");
+  expect(commercialBillingPanelSource).toContain('window.addEventListener("pageshow", restoreBillingNavigation)');
+  expect(commercialBillingPanelSource).toContain("schedulePostNavigateReset(");
+  expect(commercialBillingPanelSource).toContain("window.history.replaceState(\n        window.history.state,");
+  expect(commercialBillingPanelSource).toContain("onDismiss={() => setCheckoutResult(undefined)}");
+  expect(commercialBillingPanelSource).toContain("serverAutoRecharge()?.enabled === true");
+  expect(commercialBillingPanelSource).toContain("if (next.monthlyLimitUsdMicros < next.rechargeUsdMicros)");
+  expect(commercialBillingPanelSource).toContain("onDismiss={() => setAutoRechargeSaved(false)}");
+  expect(commercialBillingPanelSource).toContain('t("billing.commercial.country.select")');
+  expect(commercialBillingPanelSource).toContain("const snapshotLoadErrors = createMemo(");
 });

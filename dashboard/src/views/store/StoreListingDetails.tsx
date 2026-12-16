@@ -161,7 +161,7 @@ export function StoreGallery(props: {
         >
           <div class="tcs-product-media-dialog-frame">
             <header>
-              <h3 id={titleId}>{selected()?.kind === "video" ? labels().video : labels().screenshots}</h3>
+              <h2 id={titleId}>{selected()?.kind === "video" ? labels().video : labels().screenshots}</h2>
               <div class="tcs-product-media-dialog-controls">
                 <Show when={count() > 1 && selectedIndex() !== undefined}>
                   <span class="tcs-product-media-counter" data-testid="store-gallery-counter">

@@ -929,7 +929,12 @@ export default function BillingTab(props: { readonly workspaceId?: string; reado
               <Skeleton variant="card" count={2} />
             </Match>
             <Match when={usageRows().length === 0}>
-              <p class="muted">{t("billing.usage.empty")}</p>
+              <div class="usage-check">
+                <p class="usage-note">{t("billing.usage.empty")}</p>
+                <Button variant="secondary" size="sm" href="/new">
+                  {t("apps.browse")}
+                </Button>
+              </div>
             </Match>
             <Match when>
               <div class="usage-view" role="group" aria-label={t("billing.usage.display")}>

@@ -28,6 +28,19 @@ export function readyOrUndefined<T>(resource: Resource<T>): T | undefined {
 }
 
 /**
+ * The last settled value of a resource (`ready` or `refreshing` with no error),
+ * or `undefined` while pending/unresolved/errored. Unlike `.latest` or `r()`,
+ * reading `.state` and `.error` first never registers with `<Suspense>`, so
+ * cards keep initial skeletons local while retaining existing rows on refetch.
+ */
+export function settledOrUndefined<T>(resource: Resource<T>): T | undefined {
+  const state = resource.state;
+  return (state === "ready" || state === "refreshing") && !resource.error
+    ? untrack(() => resource.latest)
+    : undefined;
+}
+
+/**
  * The newest successfully loaded value, kept on screen when a later refetch
  * fails. `belongs` scopes every value to the entity the view currently shows:
  * while a different id loads, `latest` still holds the previous id's value,

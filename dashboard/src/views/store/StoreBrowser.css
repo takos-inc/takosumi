@@ -41,8 +41,7 @@
   min-width: min(100%, 10rem);
   position: relative;
 }
-.tcs-search input,
-.tcs-add input {
+.tcs-search input {
   width: 100%;
   background: var(--c-panel);
   border: 1px solid var(--tg-line-control, var(--tg-line-strong));
@@ -180,42 +179,10 @@
 }
 .tcs-options-panel { margin-bottom: var(--tg-s-5, 24px); padding: 14px 16px; background: var(--c-panel); border: 1px solid var(--c-border); border-radius: var(--tg-r-lg, 14px); }
 .tcs-options-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
-.tcs-options-row select { min-height: 44px; }
-.tcs-options-row:empty { display: none; }
-.tcs-sort {
-  background: var(--c-panel);
-  border: 1px solid var(--tg-line-control, var(--tg-line-strong));
-  border-radius: var(--tg-r-md, 10px);
-  color: var(--c-fg);
-  padding: 0 var(--tg-s-2, 8px);
-  font: inherit;
-  /* A long store-source URL option must not stretch the control past the row
-     and force horizontal page scroll. */
-  min-width: 0;
-  max-width: 100%;
-  transition: border-color var(--tg-dur, 140ms) var(--tg-ease, ease);
-}
 @media (hover: hover) {
   .tcs-sort:hover {
     border-color: var(--tg-fg-muted, var(--tg-line-strong, var(--c-border)));
   }
-}
-.tcs-select-label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-  min-width: 0;
-  max-width: 100%;
-  color: var(--c-muted);
-  font-size: var(--tg-fs-sm, 0.88rem);
-}
-.tcs-select-label > span {
-  white-space: nowrap;
-  flex: none;
-}
-.tcs-select-label .tcs-sort {
-  min-height: 37px;
-  flex: 1 1 auto;
 }
 .tcs-btn {
   background: var(--c-panel2);
@@ -263,50 +230,6 @@
 .tcs-btn:disabled {
   opacity: 0.55;
   cursor: default;
-}
-
-.tcs-servers {
-  min-width: 0;
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-}
-.tcs-servers ul {
-  list-style: none;
-  margin: 0 0 var(--tg-s-2, 8px);
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-1, 4px);
-}
-.tcs-servers li {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-}
-.tcs-servers li .tcs-mono {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.tcs-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-.tcs-dot.ok {
-  background: var(--c-accent2);
-}
-.tcs-dot.bad {
-  background: var(--c-err);
-}
-.tcs-add {
-  display: flex;
-  gap: var(--tg-s-2, 8px);
-}
-.tcs-add input {
-  min-width: 0;
-  flex: 1;
 }
 
 .tcs-grid {
@@ -466,13 +389,10 @@
   gap: var(--tg-s-1, 4px);
   margin-top: auto;
 }
-.tcs-card-actions,
-.tcs-detail-actions {
+.tcs-card-actions {
   display: flex;
   align-items: center;
   gap: var(--tg-s-2, 8px);
-}
-.tcs-card-actions {
   justify-content: flex-end;
   margin-top: auto;
 }
@@ -620,13 +540,6 @@
   min-height: 36px;
   min-width: 112px;
 }
-.tcs-card-state {
-  min-height: 36px;
-  display: inline-flex;
-  align-items: center;
-  color: var(--c-muted);
-  font-size: var(--tg-fs-xs, 0.78rem);
-}
 /* Card-level install: outlined accent in standalone drawer mode; calm elevated
    neutral pill in the Store page list (filled accent reserved for detail CTA). */
 .tcs-btn.tcs-install {
@@ -666,13 +579,6 @@
 }
 .tcs-muted {
   color: var(--c-muted);
-}
-.tcs-mono {
-  font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
-  font-size: var(--tg-fs-sm, 0.88rem);
-}
-.tcs-break {
-  word-break: break-all;
 }
 .tcs-err {
   color: var(--c-err);
@@ -727,17 +633,12 @@
   justify-content: center;
   margin-top: 20px;
 }
-.tcs-link {
-  /* AA-safe text-red leaf: raw --tg-accent measured 4.15:1 on the light ground
-     (below AA); --tg-accent-text clears 4.5:1 in both themes. */
-  color: var(--tg-accent-text, var(--c-accent));
-  text-decoration: none;
-  font-size: var(--tg-fs-sm, 0.88rem);
-}
-.tcs-link:hover {
-  text-decoration: underline;
+.tcs-compact {
+  margin: 0;
 }
 
+/* Fallback drawer shell rendered directly by StoreBrowser's ErrorBoundary and
+   Suspense fallbacks before the lazy StoreFallbackDrawer chunk loads. */
 .tcs-overlay {
   position: fixed;
   inset: 0;
@@ -761,13 +662,6 @@
   align-items: flex-start;
   gap: var(--tg-s-3, 12px);
 }
-.tcs-detail-title {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--tg-s-3, 12px);
-  min-width: 0;
-}
 .tcs-detail header h2 {
   margin: var(--tg-s-1, 4px) 0 0;
   /* Retagged h3 → h2 for heading order; keep the old h3 size. */
@@ -779,24 +673,10 @@
   border-top: 1px solid var(--c-border);
   padding-top: 14px;
 }
-.tcs-detail section h3 {
-  margin: 0 0 var(--tg-s-2, 8px);
-  color: var(--c-muted);
-  font-size: var(--tg-fs-sm, 0.88rem);
-}
-.tcs-compact {
-  margin: 0;
-}
-.tcs-advanced {
-  margin-top: 18px;
-  border-top: 1px solid var(--c-border);
-  padding-top: 14px;
-}
-.tcs-advanced summary {
-  color: var(--c-muted);
-  cursor: pointer;
-  font-size: var(--tg-fs-sm, 0.88rem);
-  font-weight: 600;
+.tcs-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--tg-s-2, 8px);
 }
 .tcs-detail-list {
   display: flex;
@@ -804,44 +684,10 @@
   gap: var(--tg-s-2, 8px);
   margin: 0 0 var(--tg-s-2, 8px);
 }
-.tcs-detail-list div {
-  display: grid;
-  gap: 0;
-}
-.tcs-detail-list dt {
-  color: var(--c-muted);
-  font-size: var(--tg-fs-xs, 0.78rem);
-}
-.tcs-detail-list dd {
-  margin: 0;
-}
-.tcs-bare {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-1, 4px);
-}
 
 @media (max-width: 520px) {
   .tcs-grid {
     grid-template-columns: 1fr;
-  }
-
-  .tcs-options-row {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .tcs-select-label {
-    display: grid;
-    gap: var(--tg-s-1, 4px);
-    width: 100%;
-  }
-
-  .tcs-select-label .tcs-sort {
-    width: 100%;
   }
 
   .tcs-card {
@@ -1195,7 +1041,6 @@
   .tcs-btn,
   .tcs-btn.tcs-sm,
   .tcs-active-chip,
-  .tcs-select-label .tcs-sort,
   .tcs-page-list .tcs-card-actions::before,
   .tcs-page-list .tcs-card-actions .tcs-btn {
     min-height: 44px;

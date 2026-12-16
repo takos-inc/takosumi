@@ -281,4 +281,16 @@ describe("Takosumi App Handoff contract", () => {
       }),
     ).toBe("/new");
   });
+
+  test("safe-link module stays dependency-free and shares identical isSafeLinkHref with app-handoff and contract root", async () => {
+    const safeLink = await import("../../contract/safe-link.ts");
+    const root = await import("../../contract/index.ts");
+    const source = await Bun.file(
+      new URL("../../contract/safe-link.ts", import.meta.url),
+    ).text();
+
+    expect(source).not.toMatch(/^\s*import\s/mu);
+    expect(safeLink.isSafeLinkHref).toBe(isSafeLinkHref);
+    expect(root.isSafeLinkHref).toBe(safeLink.isSafeLinkHref);
+  });
 });

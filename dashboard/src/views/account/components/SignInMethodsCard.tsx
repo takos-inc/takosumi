@@ -1,8 +1,9 @@
 import { createResource, createSignal, onCleanup, Show } from "solid-js";
 import { Button, FormField, Input, KVList, Toast } from "../../../components/ui/index.ts";
 import { type MessageKey, t } from "../../../i18n/index.ts";
+import { settledOrUndefined } from "../../../lib/resource-read.ts";
 import { passwordErrorKey, readSignInMethods, setAccountPassword, validNewPassword } from "../lib/password-auth.ts";
-import { refreshSession } from "../lib/session.ts";
+import { currentSessionCheck, refreshSession } from "../lib/session.ts";
 import type { SessionRecord } from "../lib/session.ts";
 import {
   enrollPasskey,
@@ -18,13 +19,27 @@ export default function SignInMethodsCard(props: {
 }) {
   const controller = new AbortController();
   onCleanup(() => controller.abort());
-  const [methods, { refetch }] = createResource(readSignInMethods);
+  const [methods, { refetch }] = createResource(async () => {
+    const sessionIsCurrent = currentSessionCheck();
+    const result = await readSignInMethods(controller.signal);
+    if (controller.signal.aborted || !sessionIsCurrent()) {
+      throw new Error("Session changed while loading sign-in methods");
+    }
+    return result;
+  });
   const [passkeyAvailable, { refetch: refetchPasskey }] = createResource(
-    () => props.issuerOwned && passkeyCreationSupported() ? true : undefined,
-    () => readPasskeyEnrollmentAvailability(controller.signal),
+    () => (props.issuerOwned && passkeyCreationSupported() ? true : undefined),
+    async () => {
+      const sessionIsCurrent = currentSessionCheck();
+      const result = await readPasskeyEnrollmentAvailability(controller.signal);
+      if (controller.signal.aborted || !sessionIsCurrent()) {
+        throw new Error("Session changed while checking passkey availability");
+      }
+      return result;
+    },
   );
-  const available = () => passkeyAvailable.error ? undefined : passkeyAvailable();
-  const data = () => methods.error ? undefined : methods();
+  const available = () => settledOrUndefined(passkeyAvailable);
+  const data = () => settledOrUndefined(methods);
   const [busy, setBusy] = createSignal(false);
   const [formOpen, setFormOpen] = createSignal(false);
   const [error, setError] = createSignal<MessageKey>();
@@ -182,7 +197,7 @@ export default function SignInMethodsCard(props: {
       <div class="acct-sign-in-methods">
         <Show when={methods.error}>
           <Toast tone="error">{t(passwordErrorKey(methods.error))}</Toast>
-          <Button type="button" onClick={() => void refetch()}>{t("common.retry")}</Button>
+          <Button type="button" busy={methods.loading} onClick={() => void refetch()}>{t("common.retry")}</Button>
         </Show>
         <Show when={methods.loading && !data()}><p role="status">{t("common.loading")}</p></Show>
         <Show when={passwordInfo()}>
@@ -341,7 +356,7 @@ export default function SignInMethodsCard(props: {
         </Show>
         <Show when={passkeyAvailable.error}>
           <Toast tone="error">{t("account.passkey.checkFailed")}</Toast>
-          <Button type="button" onClick={() => void refetchPasskey()}>{t("common.retry")}</Button>
+          <Button type="button" busy={passkeyAvailable.loading} onClick={() => void refetchPasskey()}>{t("common.retry")}</Button>
         </Show>
         <Show when={available() === true}>
           <div class="password-form">

@@ -21,16 +21,6 @@
   flex-direction: column;
   gap: var(--tg-s-3);
 }
-.wc-card-stack {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-4);
-}
-.wc-quick-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-3);
-}
 
 /* Form rows inside Cards */
 .wc-form {
@@ -50,25 +40,7 @@
   gap: var(--tg-s-3);
   flex-wrap: wrap;
 }
-.wc-card-action-row {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--tg-s-3);
-  margin-bottom: var(--tg-s-3);
-}
 @media (max-width: 640px) {
-  .wc-quick-links .tg-btn {
-    flex: 1 1 100%;
-  }
-
-  .wc-card-action-row {
-    justify-content: stretch;
-  }
-
-  .wc-card-action-row .tg-btn {
-    flex: 1 1 auto;
-  }
-
   .wc-inline-feedback {
     align-items: stretch;
   }
@@ -101,32 +73,12 @@
     align-items: stretch;
   }
 }
-.wc-conn-main {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
-}
-.wc-inline-details {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-xs);
-}
-.wc-inline-details > summary {
-  width: fit-content;
-  cursor: pointer;
-}
 @media (pointer: coarse), (max-width: 640px) {
-  .wc-inline-details > summary,
   .wc-conn-test-detail > summary {
     min-width: var(--tg-control-height);
     min-height: var(--tg-control-height);
     padding-block: 10px;
   }
-}
-.wc-conn-detail-line {
-  display: block;
-  margin-top: 3px;
-  color: var(--tg-fg-subtle);
 }
 /* Raw server detail under a connection-test failure toast: supplementary
    muted mono reference text — the localized sentence stays the headline.
@@ -286,54 +238,8 @@
   line-height: 1.55;
 }
 
-/* Code chips inside KVList / detail cards */
-.wc-code {
-  font-family: var(--tg-font-mono);
-  font-size: var(--tg-fs-xs);
-  background: var(--tg-code-bg);
-  color: var(--tg-code-fg);
-  padding: 2px 6px;
-  border-radius: var(--tg-r-sm);
-  word-break: break-all;
-}
-.wc-policy-editor {
-  min-height: 220px;
-  resize: vertical;
-  font-family: var(--tg-font-mono);
-  font-size: var(--tg-fs-sm);
-  line-height: 1.5;
-}
-.wc-advanced-settings {
-  display: grid;
-  gap: var(--tg-s-3);
-}
-
-/* Reason for a control the user cannot use. A `title` tooltip is invisible to
-   touch, keyboard and screen readers on a `disabled` element, so every
-   permanently-blocked action states its reason as readable text instead. */
-.wc-disabled-reason {
-  margin: var(--tg-s-2) 0 0;
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-  line-height: 1.5;
-}
-.wc-disabled-reason-link {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-sm);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.wc-disabled-reason-link:hover {
-  color: var(--tg-fg);
-}
-
 /* Account-scoped Takosumi API keys. The secret reveal is intentionally visually
    distinct from the durable metadata table because it exists only in memory. */
-.wc-card-title-with-icon {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--tg-s-2);
-}
 .wc-api-keys {
   display: grid;
   gap: var(--tg-s-4);
@@ -393,46 +299,14 @@
   gap: var(--tg-s-3);
   flex-wrap: wrap;
 }
-.wc-api-key-create-action {
-  display: grid;
-  justify-items: end;
-  gap: var(--tg-s-2);
-}
-.wc-api-key-identity,
-.wc-api-key-access,
-.wc-api-key-status {
-  display: grid;
-  gap: var(--tg-s-1);
-}
-.wc-api-key-identity code,
-.wc-api-key-access span:last-child,
-.wc-api-key-status > span {
-  color: var(--tg-fg-muted);
-  font-size: var(--tg-fs-xs);
-}
-.wc-api-key-identity code {
-  font-family: var(--tg-font-mono);
-}
-.wc-api-key-revoke {
-  display: inline-flex;
-  justify-content: flex-end;
-  gap: var(--tg-s-1);
-}
 
 @media (max-width: 980px) {
   .wc-api-key-create {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .wc-api-key-create-action {
-    justify-items: start;
-  }
 }
 @media (max-width: 640px) {
   .wc-api-key-create {
     grid-template-columns: 1fr;
-  }
-  .wc-api-key-create-action,
-  .wc-api-key-create-action .tg-btn {
-    width: 100%;
   }
 }

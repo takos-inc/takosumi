@@ -5,12 +5,16 @@ import { fileURLToPath } from "node:url";
 import type { CapsuleAppScreen } from "takosumi-contract";
 import * as appLinks from "../../../../dashboard/src/lib/app-links.ts";
 import * as appUrl from "../../../../dashboard/src/lib/app-url.ts";
+import { PROVIDER_CONNECTIONS_PATH as returnContextConnectionsPath } from "../../../../dashboard/src/lib/install-return-context.ts";
 import { openableScreens as appPageOpenableScreens } from "../../../../dashboard/src/lib/app-page.ts";
 import { openableScreens } from "../../../../dashboard/src/lib/app-screens.ts";
 import { resolveInstallEntryTarget } from "../../../../dashboard/src/lib/install-route.ts";
 import * as controlApi from "../../../../dashboard/src/lib/control-api.ts";
 import * as controlApiCore from "../../../../dashboard/src/lib/control-api-core.ts";
 import * as controlApiApps from "../../../../dashboard/src/lib/control-api-apps.ts";
+import * as controlApiAppsRead from "../../../../dashboard/src/lib/control-api-apps-read.ts";
+import * as controlApiAppsTransfers from "../../../../dashboard/src/lib/control-api-apps-transfers.ts";
+import * as controlApiAppsManage from "../../../../dashboard/src/lib/control-api-apps-manage.ts";
 import * as controlApiConnections from "../../../../dashboard/src/lib/control-api-connections.ts";
 import * as controlApiRuns from "../../../../dashboard/src/lib/control-api-runs.ts";
 import * as controlApiInstall from "../../../../dashboard/src/lib/control-api-install.ts";
@@ -22,6 +26,8 @@ const readLib = (name: string) =>
 describe("Wave 7C bundle-splitting helpers and domain control-api parity", () => {
   test("app-url.ts keeps 100% behavioral parity with app-links.ts", () => {
     expect(appUrl.GIT_INSTALL_ENTRY).toBe("/new?entry=git");
+    expect(appUrl.PROVIDER_CONNECTIONS_PATH).toBe("/connections");
+    expect(returnContextConnectionsPath).toBe(appUrl.PROVIDER_CONNECTIONS_PATH);
     expect(appUrl.APP_PAGE_SECTIONS).toEqual(appLinks.APP_PAGE_SECTIONS);
     for (const id of ["cap_a", "cap a/b", "cap-1"]) {
       expect(appUrl.appPageHref(id)).toBe(appLinks.appPageHref(id));
@@ -249,10 +255,12 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       "getAppOwnershipCached",
       "getAppOwnershipEpoch",
       "isAbortError",
+      "isCapsuleResponse",
       "isMutationOutcomeUnknown",
       "isNonEmptyString",
       "isRecord",
       "legacyWorkspaceFor404",
+      "listOwnershipTransfers",
       "normalizeAppsRouteError",
       "normalizedWorkspaceId",
       "query",
@@ -267,6 +275,9 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
     for (const [label, mod] of [
       ["core", controlApiCore],
       ["apps", controlApiApps],
+      ["apps-read", controlApiAppsRead],
+      ["apps-transfers", controlApiAppsTransfers],
+      ["apps-manage", controlApiAppsManage],
       ["connections", controlApiConnections],
       ["runs", controlApiRuns],
       ["install", controlApiInstall],
@@ -277,6 +288,12 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
           (controlApi as Record<string, unknown>)[key],
           `control-api.ts must re-export ${label}.${key}`,
         ).toBe(value);
+        if (label.startsWith("apps-")) {
+          expect(
+            (controlApiApps as Record<string, unknown>)[key],
+            `control-api-apps.ts must re-export ${label}.${key}`,
+          ).toBe(value);
+        }
       }
     }
 
@@ -298,10 +315,42 @@ describe("Wave 7C bundle-splitting helpers and domain control-api parity", () =>
       expect(body, `${fn} must call notifyConnectionMutated()`).toContain("notifyConnectionMutated()");
     }
 
-    // Core, connections, and runs remain free of runtime takosumi-contract imports.
-    for (const name of ["control-api-core.ts", "control-api-connections.ts", "control-api-runs.ts"]) {
+    // Core, transfers, connections, and runs remain free of runtime takosumi-contract imports.
+    for (const name of [
+      "control-api-core.ts",
+      "control-api-apps-transfers.ts",
+      "control-api-connections.ts",
+      "control-api-runs.ts",
+    ]) {
       expect(readLib(name)).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"takosumi-contract/mu);
     }
+  });
+
+  test("Wave 9C keeps Home and Vite config free of accidental management/handoff/dead-code pulls", () => {
+    const homeApps = readLib("home-apps.ts");
+    const appList = readFileSync(
+      resolve(here, "../../../../dashboard/src/views/apps/AppListView.tsx"),
+      "utf8",
+    );
+    const transfers = readFileSync(
+      resolve(here, "../../../../dashboard/src/views/apps/IncomingOwnershipTransfers.tsx"),
+      "utf8",
+    );
+    const viteConfig = readFileSync(
+      resolve(here, "../../../../dashboard/vite.config.ts"),
+      "utf8",
+    );
+
+    expect(homeApps).toContain('from "./control-api-apps-read.ts"');
+    expect(homeApps).not.toContain('from "./control-api-apps.ts"');
+    expect(transfers).toContain('from "../../lib/control-api-apps-transfers.ts"');
+    expect(transfers).not.toContain('from "../../lib/app-page.ts"');
+    expect(appList).toContain('import { appPageHref, PROVIDER_CONNECTIONS_PATH } from "../../lib/app-url.ts";');
+    expect(appList).not.toContain("install-return-context.ts");
+    expect(viteConfig).toContain('name: "control-api-apps-read"');
+    expect(viteConfig).toContain('name: "control-api-apps-transfers"');
+    expect(viteConfig).toContain('name: "control-api-apps-manage"');
+    expect(viteConfig).not.toContain("LogoMark\\.tsx");
   });
 
   test("ConnectionsView preloads ConnectionCreateForm on header Add connection intent", () => {

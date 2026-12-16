@@ -6,6 +6,7 @@
  */
 
 export const GIT_INSTALL_ENTRY = "/new?entry=git";
+export const PROVIDER_CONNECTIONS_PATH = "/connections";
 
 /** Section fragments the app page honors, mapped to their element ids. */
 export const APP_PAGE_SECTIONS = {

@@ -1,4 +1,4 @@
-import { createEffect, on, onCleanup, Show } from "solid-js";
+import { createEffect, createUniqueId, on, onCleanup, Show } from "solid-js";
 import { type Location, useLocation } from "@solidjs/router";
 import { AlertTriangle } from "lucide-solid";
 import { t } from "../i18n/index.ts";
@@ -23,6 +23,7 @@ import { openModalDialog } from "../lib/modal-dialog.ts";
 export function ConfirmDialogRenderer() {
   const state = useConfirmDialogState();
   const { handleConfirm, handleCancel } = useConfirmDialogActions();
+  const titleId = createUniqueId();
   let location: Location | undefined;
   try {
     location = useLocation();
@@ -72,7 +73,7 @@ export function ConfirmDialogRenderer() {
         class="tg-confirm-overlay"
         role="dialog"
         aria-modal="true"
-        aria-label={state().title}
+        aria-labelledby={titleId}
         // The message body is what the user is actually confirming — wire it
         // as the accessible description so SR users hear it with the title.
         aria-describedby="tg-confirm-message"
@@ -91,7 +92,9 @@ export function ConfirmDialogRenderer() {
               aria-hidden="true"
             />
           </div>
-          <h3 class="tg-confirm-title">{state().title}</h3>
+          <h2 id={titleId} class="tg-confirm-title">
+            {state().title}
+          </h2>
           <p class="tg-confirm-message" id="tg-confirm-message">
             {state().message}
           </p>

@@ -106,6 +106,8 @@ import {
   useInstalledAppTargets,
   useInstallHistoryDraft,
 } from "./install-route.ts";
+import "./install-browse.css";
+import "./install-view.css";
 
 function sourceHostLabel(url: string): string | undefined {
   if (!url) return undefined;
