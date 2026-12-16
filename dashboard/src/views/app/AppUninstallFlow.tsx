@@ -8,6 +8,7 @@
  * (policy denial, unavailable cloud connection, failure, or indeterminate
  * apply readback).
  */
+import "./app-page-panes.css";
 import {
   batch,
   createEffect,
@@ -616,13 +617,18 @@ export default function AppUninstallFlow(props: AppUninstallFlowProps): JSX.Elem
     >
       <summary>{t("installStore.runDetails")}</summary>
       <div class="ap-uninstall-details-body">
-        <Show when={logs.loading && !formattedLogs()}>
+        <Show when={logs.loading && !formattedLogs() && !logs.error}>
           <p class="ap-muted" role="status">
             {t("common.loading")}
           </p>
         </Show>
-        <Show when={logs.error && !formattedLogs()}>
-          <p class="ap-muted">{fetchFailedMessage(logs.error, t)}</p>
+        <Show when={logs.error}>
+          <div class="ap-row-actions">
+            <p class="ap-muted" role="alert">{fetchFailedMessage(logs.error, t)}</p>
+            <Button type="button" variant="secondary" size="sm" busy={logs.loading} onClick={() => void refetchLogs()}>
+              {t("common.retry")}
+            </Button>
+          </div>
         </Show>
         <Show when={formattedLogs() !== undefined}>
           <Show

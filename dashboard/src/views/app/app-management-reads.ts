@@ -4,7 +4,7 @@ import {
 } from "../../lib/control-api-core.ts";
 import {
   type CapsuleAppReadOptions, getCapsuleApp, getCapsuleConfigurationContext,
-} from "../../lib/control-api-apps.ts";
+} from "../../lib/control-api-apps-read.ts";
 import { createLastGoodValue, readyOrUndefined } from "../../lib/resource-read.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import { forgetAppHistory } from "./app-history-return.ts";

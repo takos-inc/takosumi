@@ -335,7 +335,7 @@ describe("Run review ProviderConnection evidence", () => {
     );
     expect(runViewSource + completedRunLaunchSource).not.toContain("publicUrlFromOutputs");
     expect(completedRunLaunchSource).toContain("completedRunUiSurfaces.error");
-    expect(runViewSource).toContain("<Show when={completedRunLaunchNotice()}>");
+    expect(runViewSource).toContain("<Show when={completedRunLaunchNotice() || reloadingLaunchSurfaces()}>");
     expect(runViewSource).toContain('t("apps.openApp")');
     expect(runViewSource).toContain('target="_blank"');
     expect(runViewSource).toContain('rel="noreferrer noopener"');

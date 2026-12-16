@@ -1,22 +1,7 @@
 import type { jaConnections } from "./ja.ts";
 
-// Provider connections list, inline connection setup, and uninstall impact.
+// Provider connections list and inline connection setup.
 export const enConnections: Record<keyof typeof jaConnections, string> = {
-  "app.links.uninstallImpact": "{apps} will lose access to {name}'s features (the apps themselves will remain installed)",
-  "app.uninstall.banner": "{name} will be uninstalled on {date}. Until then its data stays and you can cancel.",
-  "app.uninstall.bannerAuthorizationBlocked": "Automatic uninstall of {name} stopped because the permissions used to schedule it could no longer be verified.",
-  "app.uninstall.bannerBlocked": "Automatic uninstall of {name} was stopped because it couldn't be confirmed safe. Cancel it, or uninstall now.",
-  "app.uninstall.bannerConnection": "Uninstalling {name} requires a working cloud connection.",
-  "app.uninstall.bannerConnectionRemoved": "Uninstalling {name} is on hold.",
-  "app.uninstall.bannerDestroying": "Uninstalling {name}.",
-  "app.uninstall.bannerDue": "The grace period for {name} has ended. It will be uninstalled shortly.",
-  "app.uninstall.bannerFailed": "Uninstalling {name} didn't finish.",
-  "app.uninstall.connectionRemoved": "The cloud connection for this uninstall was removed.",
-  "app.uninstall.connectionUnavailable": "Resources stay in your cloud until this app's connection works again.",
-  "app.uninstall.exportExported": "Data was exported before uninstalling.",
-  "app.uninstall.exportExportedLedgerOnly": "The app's settings and state were exported before uninstalling. This app doesn't support exporting its own data.",
-  "app.uninstall.exportFailed": "Exporting data before uninstalling failed. The uninstall continues.",
-  "app.uninstall.exportSkipped": "This server can't export data, so nothing was exported.",
   "conn.add.displayName": "Connection name (optional)",
   "conn.add.displayNameHint": "Helps tell connections to the same cloud apart.",
   "conn.add.displayNamePlaceholder": "e.g. Production",

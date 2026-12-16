@@ -9,7 +9,7 @@
  * into that vocabulary without inventing anything the backend did
  * not record.
  */
-import { untrack, type Resource } from "solid-js";
+import type { Resource } from "solid-js";
 import type {
   Capsule,
   CapsuleAppAction,
@@ -29,6 +29,7 @@ import { isSafeLinkHref } from "takosumi-contract";
 import type { MessageKey } from "../i18n/index.ts";
 import { effectiveCapsuleStatus } from "./capsules-ui.ts";
 import { readableProviderSourceLabel } from "./provider-labels.ts";
+import { settledOrUndefined } from "./resource-read.ts";
 import { type AppState, appStateRank } from "./app-screens.ts";
 
 /**
@@ -36,16 +37,16 @@ import { type AppState, appStateRank } from "./app-screens.ts";
  * registering with the route's Suspense boundary. A failed read is simply
  * `undefined`; every section renders its own loading and failure state.
  */
-/** True once a supporting read has loaded (also while it refreshes). */
+/** True once a supporting read has loaded without error (also while it refreshes). */
 export function isSettled(resource: Resource<unknown>): boolean {
-  return resource.state === "ready" || resource.state === "refreshing";
+  return (
+    (resource.state === "ready" || resource.state === "refreshing") &&
+    !resource.error
+  );
 }
 
 export function settledValue<T>(resource: Resource<T>): T | undefined {
-  const state = resource.state;
-  return state === "ready" || state === "refreshing"
-    ? untrack(() => resource.latest)
-    : undefined;
+  return settledOrUndefined(resource);
 }
 
 // --- app state ---------------------------------------------------------------

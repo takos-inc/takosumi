@@ -28,7 +28,7 @@ import {
   platformContributionsForSlot,
 } from "../../../lib/platform-contributions.ts";
 import { currentWorkspaceId } from "../../../lib/workspace-state.ts";
-import { listPersonalUsagePage } from "../../../lib/control-api.ts";
+import { listPersonalUsagePage } from "../../../lib/control-api-core.ts";
 import { isKnownSharedAuthRoutePresent } from "../../../lib/shared-auth-session-preflight.ts";
 import { readyOrUndefined } from "../../../lib/resource-read.ts";
 import DeferredSettings from "../../../components/DeferredSettings.tsx";

@@ -41,7 +41,7 @@ export const SCOPE_SLICES: Readonly<
   billing: ["home", "account", "billing"],
   notifications: ["home", "notifications"],
   connections: ["home", "connections"],
-  app: ["home", "connections", "flow", "app"],
+  app: ["home", "flow", "app"],
   runs: ["home", "flow", "runs"],
   install: ["home", "connections", "flow", "install"],
   full: ALL_MESSAGE_SLICES,

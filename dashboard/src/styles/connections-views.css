@@ -1,5 +1,5 @@
 /* Connections page (/connections) and ConnectionsTab.
- * Shared .tg-settings-* primitives live in styles/components-app.css;
+ * Shared .tg-settings-* primitives live in styles/settings-surface.css;
  * Account-only rules live in styles/account-views.css. */
 
 /* Layout helpers used by ConnectionsTab so /connections avoids loading wave-c.css. */
@@ -87,7 +87,7 @@
   color: var(--tg-fg);
   font: inherit;
 }
-.conn-search input::placeholder { color: var(--tg-fg-muted); }
+.conn-search input::placeholder { color: var(--tg-fg-muted); opacity: 1; }
 .conn-search button {
   display: grid;
   place-items: center;

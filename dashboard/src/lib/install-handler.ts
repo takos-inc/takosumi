@@ -8,6 +8,9 @@
  * to read it back, so `installHandlerRegistered()` is only a best-effort
  * localStorage heuristic for reflecting the button state across reloads.
  */
+// Resolved directly to zero-dep `contract/app-handoff-constants.ts` via
+// `takosumi-contract` so synchronous protocol registration never pulls
+// `app-handoff.ts` or `sources.ts`.
 import {
   TAKOSUMI_APP_INSTALL_HANDLER_TEMPLATE,
   TAKOSUMI_APP_INSTALL_SCHEME,

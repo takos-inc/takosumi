@@ -11,10 +11,10 @@ import {
   on,
   onCleanup,
   Show,
+  type Signal,
   Switch,
   untrack,
 } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
 import { useBeforeLeave, useIsRouting, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import { ExternalLink, Inbox, MoreVertical, Plus, Search, Settings2, Trash2, Users, X } from "lucide-solid";
 import HomeAppGrid from "./HomeAppGrid.tsx";
@@ -117,9 +117,23 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     searching, searchComplete } = createHomeLibrary(initialQuery);
   type ScreenEntry = ReturnType<typeof screens> extends Map<string, infer V> ? V : never;
   type ScreenDetail = NonNullable<ScreenEntry["detail"]>;
-  // Bridge the home library's screen Map into a keyed store so each arriving
-  // readScreen updates only that single tile in O(1) instead of re-spreading every tile.
-  const [screenDetails, setScreenDetails] = createStore<Record<string, ScreenDetail | undefined>>({});
+  // Bridge the home library's screen Map into a per-key signal map so each arriving
+  // readScreen updates only that single tile in O(1) without pulling solid-js/store.
+  const screenDetailSignals = new Map<string, Signal<ScreenDetail | undefined>>();
+  const getScreenDetailSignal = (id: string) => {
+    let signal = screenDetailSignals.get(id);
+    if (!signal) {
+      signal = createSignal<ScreenDetail | undefined>(undefined);
+      screenDetailSignals.set(id, signal);
+    }
+    return signal;
+  };
+  const readScreenDetail = (id: string) => getScreenDetailSignal(id)[0]();
+  const setScreenDetail = (id: string, detail: ScreenDetail | undefined) => {
+    const signal = screenDetailSignals.get(id);
+    if (signal) signal[1](detail);
+    else if (detail !== undefined) screenDetailSignals.set(id, createSignal<ScreenDetail | undefined>(detail));
+  };
   const [retryingHome, setRetryingHome] = createSignal(false);
   const [retryingScreens, setRetryingScreens] = createSignal(false);
   const [retryingScreenIds, setRetryingScreenIds] = createSignal<ReadonlySet<string>>(new Set());
@@ -133,11 +147,11 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     prevScreens = current;
     batch(() => {
       for (const id of previous.keys()) {
-        if (!current.has(id)) setScreenDetails(id, undefined);
+        if (!current.has(id)) setScreenDetail(id, undefined);
       }
       for (const [id, entry] of current) {
         if (previous.get(id) !== entry) {
-          setScreenDetails(id, entry.detail === undefined ? undefined : reconcile(entry.detail));
+          setScreenDetail(id, entry.detail);
         }
       }
       const retrying = untrack(() => retryingScreenIds());
@@ -175,7 +189,10 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     setVisible(items);
   };
   let disposed = false;
-  onCleanup(() => { disposed = true; });
+  onCleanup(() => {
+    disposed = true;
+    screenDetailSignals.clear();
+  });
   const retryHome = async (button?: HTMLButtonElement) => {
     if (retryingHome() || home.loading) return;
     setRetryingHome(true);
@@ -488,7 +505,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
     const done = installCompletedToast();
     if (!done) return undefined;
     const base = apps().find((app) => app.id === done.capsuleId);
-    const detail = base ? screenDetails[base.id] : undefined;
+    const detail = base ? readScreenDetail(base.id) : undefined;
     const resolved = base ? (detail ? { ...base, ...detail } : base) : undefined;
     const name = names().get(done.capsuleId) ?? done.fallbackName;
     if (!name) return undefined;
@@ -732,7 +749,7 @@ function Inner(props: { readonly principalId: string; readonly accountId: string
                 render={(app, position) => {
                   const mergedApp = createMemo(() => {
                     const base = app();
-                    const detail = screenDetails[base.id];
+                    const detail = readScreenDetail(base.id);
                     return detail ? { ...base, ...detail } : base;
                   });
                   return <HomeAppTile managing={managing} opening={openingTile(app().id)} position={position} name={names().get(app().id) ?? app().name}

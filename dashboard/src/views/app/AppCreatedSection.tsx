@@ -4,6 +4,7 @@
  * connection each cloud is reached through, what the operator hosts for it,
  * and what it has cost so far. An unknown cost is said to be unknown.
  */
+import "./app-page-panes.css";
 import { createEffect, createMemo, For, type JSX, Match, on, Show, Switch } from "solid-js";
 import { Badge, Button, Skeleton } from "../../components/ui/index.ts";
 import type {

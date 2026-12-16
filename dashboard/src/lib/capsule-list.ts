@@ -1,4 +1,5 @@
 import { listCapsules, type Capsule } from "./control-api.ts";
+import { registerCapsuleListCacheClear } from "./capsule-list-reset.ts";
 import { registerControlSessionReset } from "./control-session-bridge.ts";
 
 const CACHE_TTL_MS = 5_000;
@@ -89,4 +90,5 @@ export async function listCapsulesCached(
   return request;
 }
 
+registerCapsuleListCacheClear(clearCapsuleListCache);
 registerControlSessionReset(() => clearCapsuleListCache());

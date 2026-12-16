@@ -355,6 +355,11 @@ interface StoreShelf {
 // Back can follow fresh cursors to a result the user already paged to, but
 // must never walk an unbounded catalogue or trust a stale listing.
 const MAX_RETURN_PAGES = 3;
+// Briefly coalesce multi-server and cold-inventory responses on initial /new
+// load so Spotlight, shelves, and the footer settle in one layout pass (<0.05 CLS)
+// without stalling behind a slow or unreachable secondary store.
+const INITIAL_BATCH_COALESCE_MS = 250;
+const INITIAL_INVENTORY_COALESCE_MS = 250;
 
 const EMPTY: TcsAggregateState = {
   servers: [],
@@ -465,6 +470,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   let disposed = false;
   let reqToken = 0;
   let loadedPages = 0;
+  let cancelInitialCoalesce: (() => void) | undefined;
   const returnTarget = props.catalogCache?.browse?.focusListing;
   let stopListening: (() => void) | undefined;
   function finishReturn() {
@@ -478,6 +484,8 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   onCleanup(() => {
     disposed = true;
     reqToken++;
+    cancelInitialCoalesce?.();
+    cancelInitialCoalesce = undefined;
     stopListening?.();
   });
   const cacheKey = (state: TcsAggregateState) => JSON.stringify([state.sort, state.servers]);
@@ -491,11 +499,45 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
 
   async function loadPage(base: TcsAggregateState, returnPages = 1, retry = false) {
     const token = ++reqToken;
+    cancelInitialCoalesce?.();
+    cancelInitialCoalesce = undefined;
     const deadline = performance.now() + PAGE_TIMEOUT_MS;
     const read = retry ? retryFailedTcs : loadMoreTcs;
-    let next = await read(base, undefined, (partial) => {
-      if (token === reqToken) publishPage(partial);
-    });
+    const coalesceInitial = base.items.length === 0 && !retry;
+    let pendingPartial: TcsAggregateState | undefined;
+    let coalesceTimer: number | undefined;
+    const clearCoalesce = () => {
+      if (coalesceTimer !== undefined) {
+        window.clearTimeout(coalesceTimer);
+        coalesceTimer = undefined;
+      }
+      pendingPartial = undefined;
+      if (cancelInitialCoalesce === clearCoalesce) cancelInitialCoalesce = undefined;
+    };
+    if (coalesceInitial) cancelInitialCoalesce = clearCoalesce;
+    let next: TcsAggregateState;
+    try {
+      next = await read(base, undefined, (partial) => {
+        if (token !== reqToken) return;
+        if (!coalesceInitial) {
+          publishPage(partial);
+          return;
+        }
+        pendingPartial = partial;
+        if (coalesceTimer === undefined) {
+          coalesceTimer = window.setTimeout(() => {
+            coalesceTimer = undefined;
+            if (token === reqToken && pendingPartial) {
+              const ready = pendingPartial;
+              pendingPartial = undefined;
+              publishPage(ready);
+            }
+          }, INITIAL_BATCH_COALESCE_MS);
+        }
+      });
+    } finally {
+      clearCoalesce();
+    }
     if (token !== reqToken) return;
     if (!retry) loadedPages++;
     // Share the first page's deadline. Keep the last successful page and its
@@ -731,10 +773,33 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   const displayed = createMemo(() =>
     filterTcsItems(storeScopedItems(), searchInput()),
   );
+  const [inventoryGraceDone, setInventoryGraceDone] = createSignal(false);
+  createEffect(() => {
+    if (inventoryGraceDone()) return;
+    if (
+      !props.onSelectListing ||
+      !props.installedAppsLoading ||
+      props.catalogCache?.spotlightInstalledHint?.isCurrent()
+    ) {
+      setInventoryGraceDone(true);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setInventoryGraceDone(true),
+      INITIAL_INVENTORY_COALESCE_MS,
+    );
+    onCleanup(() => window.clearTimeout(timer));
+  });
+  const waitingInitialInventory = () => displayed().length > 0 && !inventoryGraceDone();
+  const initialCatalogPending = () =>
+    (!catalogStarted() && (props.loadRemoteOnMount ?? true)) ||
+    (agg().loading && agg().items.length === 0) ||
+    waitingInitialInventory();
   const catalogAnnouncement = () => {
     if (!catalogStarted()) return "";
     const state = agg();
     if (state.loading) return s("loadingAnnounce", props.locale);
+    if (waitingInitialInventory()) return s("loadingAnnounce", props.locale);
     if (failedPage()) return s("pageFailed", props.locale);
     if (loadFailed()) return s("loadFailed", props.locale);
     const count = displayed().length;
@@ -806,7 +871,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   createEffect(() => {
     if (!returnTarget || props.catalogCache?.browse?.focusListing !== returnTarget || !catalogStarted()) return;
     // Wait for fresh pages to settle before choosing the card or search field.
-    if (agg().loading) return;
+    if (agg().loading || waitingInitialInventory()) return;
     const frame = requestAnimationFrame(() => {
       const browse = props.catalogCache?.browse;
       if (browse?.focusListing !== returnTarget) return;
@@ -1348,7 +1413,11 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
   };
 
   return (
-    <div class="tcs-root" classList={{ "tcs-page-list": Boolean(props.onSelectListing) }}>
+    <div
+      class="tcs-root"
+      classList={{ "tcs-page-list": Boolean(props.onSelectListing) }}
+      data-tcs-initial-load={initialCatalogPending() ? "" : undefined}
+    >
       <div class="tcs-controls">
         <form class="tcs-search" role="search" aria-label={s("search", props.locale)} onSubmit={onSearch}>
           <Search size={17} aria-hidden="true" />
@@ -1589,13 +1658,13 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
       </Show>
 
       <Show
-        when={displayed().length > 0 || failedPage()}
+        when={(displayed().length > 0 && inventoryGraceDone()) || failedPage()}
         fallback={
           <Show
             when={loadFailed()}
             fallback={
               <Show
-                when={agg().loading}
+                when={agg().loading || waitingInitialInventory()}
                 fallback={
                   <Show
                     when={agg().status.length > 0}
@@ -1784,7 +1853,7 @@ export const StoreBrowser: Component<StoreBrowserProps> = (props) => {
           </button>
         </div>
       </Show>
-      <Show when={!agg().done}>
+      <Show when={!agg().done && !initialCatalogPending()}>
         <div class="tcs-loadmore">
           <button
             type="button"

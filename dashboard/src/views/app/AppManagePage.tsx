@@ -58,28 +58,14 @@ import {
   type RunType,
 } from "../../lib/control-api-core.ts";
 import {
-  type CapsuleCurrentResourceInventory,
-  createCapsuleDestroyRecoveryPlan,
-  dismissCapsulePlan,
-  getAppConnectionChoices,
   getCapsule,
-  getCapsuleUsageSummary,
-  getCurrentResourceInventory,
   getStateVersion,
-  isInterfaceMaterializationRetryStale,
   listStateVersions,
-  retryCapsuleInterfaceMaterializationFailure,
-} from "../../lib/control-api-apps.ts";
-import {
-  type CapsuleRunPage,
-  getRun,
-  listCapsuleRuns,
-  planCapsule,
-} from "../../lib/control-api-runs.ts";
+} from "../../lib/control-api-apps-read.ts";
+import type { CapsuleCurrentResourceInventory } from "../../lib/control-api-apps-manage.ts";
+import type { CapsuleRunPage } from "../../lib/control-api-runs.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
-import { clearCapsuleListCache } from "../../lib/capsule-list.ts";
-import { refreshNotificationFeed } from "../../lib/notifications.ts";
 import { createLastGoodValue, readyOrUndefined } from "../../lib/resource-read.ts";
 import { createAppPaneLoading, type PaneLoaders } from "./app-pane-loading.tsx";
 import { chunkLoadErrorMessage, isChunkLoadError } from "../../lib/chunk-error.ts";
@@ -120,16 +106,22 @@ import {
   stateVersionLabels,
   versionLabel,
 } from "../../lib/app-page.ts";
-import { APP_PAGE_SECTIONS, appPageHref, installAttemptHref, reinstallHref, uninstallConnectionsHref, type AppPageSection } from "../../lib/app-links.ts";
+import {
+  APP_PAGE_SECTIONS,
+  appPageHref,
+  installAttemptHref,
+  uninstallConnectionsHref,
+  type AppPageSection,
+} from "../../lib/app-url.ts";
+import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";
 import type { RetryPlanApi } from "../../lib/run-retry.ts";
 import { runMutationOutcomeUnknown } from "../../lib/run-errors.ts";
-import { locale, setDocumentTitle, t, type MessageKey } from "../../i18n/index.ts";
+import { ensurePageMessages, locale, setDocumentTitle, t, type MessageKey } from "../../i18n/index.ts";
 import type { ReviewPurpose } from "../new/InstallExecution.tsx";
 import { AppManagementRow, AppSection, AppSectionVisibility, OpenAppButton } from "./app-ui.tsx";
 import { currentOpenPlatform, rememberedOpenChoice } from "../../lib/open-choice-state.ts";
 import { phoneClient } from "../../lib/open-routing.ts";
 import { attentionBannerRendersPrimaryAction, consolidateAttentionProblems } from "./app-attention-problems.ts";
-import { reAdoptionRevisionFromApp, reAdoptionRevisionFromError } from "../../lib/re-adoption-inputs.ts";
 import { forgetAppHistory, historyReturnKey } from "./app-history-return.ts";
 import { appPrimaryAllowed, isAppRemovalRun, resolveAppRole } from "../../lib/app-access.ts";
 import { HOME_RETURN_FOCUS, matchingHomeApp, useTabBrowse } from "../../lib/tab-browse.ts";
@@ -147,19 +139,127 @@ import type {
 
 const loadDangerBundle = routeModule(() => import("./AppDangerSection.tsx"));
 const loadSecondaryActions = routeModule(() => import("./app-secondary-actions.ts"));
+const loadAppsManageApi = routeModule(() => import("../../lib/control-api-apps-manage.ts"));
+const loadRunsApi = routeModule(() => import("../../lib/control-api-runs.ts"));
 const loadConnectionsApi = routeModule(() => import("../../lib/control-api-connections.ts"));
 const loadCreatedSection = routeModule(() => import("./AppCreatedSection.tsx"));
+const loadNotifications = routeModule(() => import("../../lib/notifications.ts"));
+const loadConnectionsMessages = () => ensurePageMessages("connections");
+
+const createCapsuleDestroyRecoveryPlan = async (
+  ...args: Parameters<typeof import("../../lib/control-api-apps-manage.ts").createCapsuleDestroyRecoveryPlan>
+) => {
+  const { createCapsuleDestroyRecoveryPlan: run } = await loadAppsManageApi();
+  if (args[2]?.isCurrent && !args[2].isCurrent()) return undefined;
+  return await run(...args);
+};
+const getAppConnectionChoices = async (
+  ...args: Parameters<typeof import("../../lib/control-api-apps-manage.ts").getAppConnectionChoices>
+) => (await loadAppsManageApi()).getAppConnectionChoices(...args);
+const getCapsuleUsageSummary = async (
+  ...args: Parameters<typeof import("../../lib/control-api-apps-manage.ts").getCapsuleUsageSummary>
+) => (await loadAppsManageApi()).getCapsuleUsageSummary(...args);
+const getCurrentResourceInventory = async (
+  ...args: Parameters<typeof import("../../lib/control-api-apps-manage.ts").getCurrentResourceInventory>
+) => (await loadAppsManageApi()).getCurrentResourceInventory(...args);
+const getRun = async (
+  ...args: Parameters<typeof import("../../lib/control-api-runs.ts").getRun>
+) => (await loadRunsApi()).getRun(...args);
+const listCapsuleRuns = async (
+  ...args: Parameters<typeof import("../../lib/control-api-runs.ts").listCapsuleRuns>
+) => (await loadRunsApi()).listCapsuleRuns(...args);
+const planCapsule = async (
+  ...args: Parameters<typeof import("../../lib/control-api-runs.ts").planCapsule>
+) => {
+  const { planCapsule: run } = await loadRunsApi();
+  if (args[1]?.isCurrent && !args[1].isCurrent()) return undefined;
+  return await run(...args);
+};
+
+/** The server binds this optional locator to the latest failed revision Plan. */
+function reAdoptionRevisionFromApp(app: CapsuleAppView | undefined): string | undefined {
+  const run = app?.latestRun;
+  return run?.type === "plan" && run.status === "failed" && typeof run.revisionPlanId === "string" && run.revisionPlanId.length > 0
+    ? run.revisionPlanId : undefined;
+}
+
+/** Only a structured, same-app/source target can offer its input context. */
+function reAdoptionRevisionFromError(cause: unknown, capsuleId: string, sourceId: string | undefined): string | undefined {
+  if (!(cause instanceof ControlApiError) || !sourceId || !cause.body || typeof cause.body !== "object") return undefined;
+  const body = cause.body as {
+    nextAction?: unknown;
+    revisionPlan?: {
+      id?: unknown; operation?: unknown; capsuleId?: unknown; sourceId?: unknown; sourceSnapshotId?: unknown;
+      compatibilityReportId?: unknown; phase?: unknown; revision?: { targetRef?: unknown };
+    };
+  };
+  const plan = body.revisionPlan;
+  if (!plan || plan.operation !== "revision" || plan.capsuleId !== capsuleId || plan.sourceId !== sourceId ||
+    typeof plan.id !== "string" || !plan.id || typeof plan.sourceSnapshotId !== "string" || !plan.sourceSnapshotId ||
+    typeof plan.revision?.targetRef !== "string" || !plan.revision.targetRef) return undefined;
+  if (cause.code === "revision_already_current" &&
+    (typeof plan.compatibilityReportId !== "string" || !plan.compatibilityReportId)) return undefined;
+  return plan.phase === "failed" || (cause.code === "re_adoption_target_changed" && body.nextAction === "review_run")
+    ? plan.id : undefined;
+}
+
+function isCanonicalRepoDirPath(value: string): boolean {
+  if (
+    !value || value.trim() !== value || value.length > 1_024 ||
+    value.startsWith("/") || value.startsWith("./") || value.endsWith("/") ||
+    value.includes("\\") || value.includes("\0") || /^[A-Za-z]:/u.test(value)
+  ) return false;
+  if (value === ".") return true;
+  return !value.split("/").some((segment) => !segment || segment === "." || segment === "..");
+}
+
+function credentialFreeHttpsUrl(raw: string | undefined): string | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:") return undefined;
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function reinstallHref(input: {
+  readonly repositoryUrl?: string;
+  readonly ref?: string;
+  readonly sourcePath?: string;
+  readonly path?: string;
+  readonly name?: string;
+}): string {
+  const url = credentialFreeHttpsUrl(input.repositoryUrl);
+  if (!url) return "/new";
+  const params = new URLSearchParams({ git: url });
+  const ref = input.ref?.trim();
+  if (ref && ref.length <= 512) params.set("ref", ref);
+  const sourcePath = input.sourcePath?.trim();
+  if (sourcePath && isCanonicalRepoDirPath(sourcePath)) params.set("sourcePath", sourcePath);
+  const path = input.path?.trim();
+  if (path && isCanonicalRepoDirPath(path)) params.set("path", path);
+  const name = input.name?.trim();
+  if (name && name.length <= 96 && !/[\r\n\0]/u.test(name)) params.set("name", name);
+  return `/new?${params.toString()}`;
+}
 
 const AppAttentionSection = lazy(routeModule(() => import("./AppAttentionSection.tsx")));
 const AppUninstallConnectionRecovery = lazy(routeModule(() => import("./AppUninstallConnectionRecovery.tsx")));
-const AppSettingsSection = lazy(routeModule(() => import("./AppSettingsSection.tsx")));
-const AppVersionSection = lazy(routeModule(() => import("./AppVersionSection.tsx")));
-const AppReAdoptionInputs = lazy(routeModule(() => import("./AppReAdoptionInputs.tsx")));
+const AppSettingsSection = lazy(routeModule(() => import("./AppSettingsSection.tsx"), loadConnectionsMessages));
+const AppVersionSection = lazy(routeModule(() => import("./AppVersionSection.tsx"), loadConnectionsMessages));
+const AppReAdoptionInputs = lazy(routeModule(() => import("./AppReAdoptionInputs.tsx"), loadConnectionsMessages));
 const AppCreatedSection = lazy(loadCreatedSection);
 const AppHistorySection = lazy(routeModule(() => import("./AppHistorySection.tsx")));
 const AppLinkedSection = lazy(routeModule(() => import("./AppLinkedSection.tsx")));
 const AppPhoneSection = lazy(routeModule(() => import("./AppPhoneSection.tsx")));
-const AppSharingSection = lazy(routeModule(() => import("./AppSharingSection.tsx")));
+const AppSharingSection = lazy(routeModule(() => import("./AppSharingSection.tsx"), loadConnectionsMessages));
 const AppReviewPanel = lazy(routeModule(() => import("./AppReviewPanel.tsx")));
 const AppDangerSection = lazy(loadDangerBundle);
 
@@ -411,7 +511,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
   reads: AppManagementReads;
   homeLink: () => JSX.Element;
 }): JSX.Element {
-  const { context, contextLatest, refetchContext, appView, app, refetchApp } = reads;
+  const { context, contextLatest, refetchContext, appView, app, refetchApp, retrying, retryAppReads } = reads;
   const navigate = useNavigate();
   const location = useLocation();
   const isRouting = useIsRouting();
@@ -1008,7 +1108,8 @@ function AppManageContent({ page: props, reads, homeLink }: {
       if (section) {
         if (section === "history" && restoredFocus && restoredFocus === historyReturnKey(location.state)) return;
         const heading = document.getElementById(`${APP_PAGE_SECTIONS[section]}-title`) ??
-          document.querySelector<HTMLElement>("[data-testid=app-section-back]");
+          document.querySelector<HTMLElement>("[data-testid=app-section-back]") ??
+          document.getElementById("ap-app-title");
         heading?.focus({ preventScroll: true });
         window.scrollTo({ top: 0, behavior: "instant" });
       } else {
@@ -1032,8 +1133,17 @@ function AppManageContent({ page: props, reads, homeLink }: {
 
   const clearCaches = () => {
     const workspace = workspaceId();
-    if (!workspace) return;
-    clearCapsuleListCache(workspace);
+    if (workspace) clearLoadedCapsuleListCache(workspace);
+  };
+
+  const refreshNotificationsInBackground = (stillCurrent: () => boolean) => {
+    if ((typeof navigator !== "undefined" && navigator.onLine === false) || !stillCurrent()) return;
+    void loadNotifications()
+      .then(({ refreshNotificationFeed }) => {
+        if (!stillCurrent() || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+        return refreshNotificationFeed({ force: true });
+      })
+      .catch(() => {});
   };
 
   let activeRefreshAll = 0;
@@ -1067,15 +1177,30 @@ function AppManageContent({ page: props, reads, homeLink }: {
   // work ends, re-read every section so they show what it changed.
   createEffect(() => {
     const view = app();
-    if (!view) return;
+    if (!view || typeof document === "undefined") return;
     const working = IN_PROGRESS_STATES.has(view.state) || view.progress.revisionPreparing ||
       view.uninstall.scheduled?.phase === "destroying";
     if (!working) return;
     const fast = view.progress.run !== undefined || view.uninstall.scheduled?.phase === "destroying";
-    const timer = setInterval(() => {
-      if (!document.hidden && !appView.loading) void refetchApp();
-    }, fast ? 5_000 : 15_000);
-    onCleanup(() => clearInterval(timer));
+    const pollIfVisible = () => {
+      if (
+        !document.hidden &&
+        (typeof navigator === "undefined" || navigator.onLine !== false) &&
+        !appView.loading &&
+        ownsPage()
+      ) {
+        void refetchApp();
+      }
+    };
+    const timer = setInterval(pollIfVisible, fast ? 5_000 : 15_000);
+    const onVisibility = () => {
+      if (!document.hidden) pollIfVisible();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    onCleanup(() => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    });
   });
   createEffect(
     on(
@@ -1708,7 +1833,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
       throw new ControlApiError(
         409,
         "revision_unavailable",
-        "The installed version is not known yet.",
+        t("app.incomplete.version"),
       );
     }
     const versionPlanApi = await loadVersionPlanApi();
@@ -1783,7 +1908,11 @@ function AppManageContent({ page: props, reads, homeLink }: {
     const purpose: ReviewPurpose = removal ? "uninstall" : applied() ? "apply" : "install";
     void startReview("attention", purpose, async (isCurrent) => {
       if (!runId) {
-        if (!applied()) return extractRunId(await planCapsule(capsuleId()));
+        if (!applied()) {
+          const { planCapsule } = await loadRunsApi();
+          if (!isCurrent()) return;
+          return extractRunId(await planCapsule(capsuleId(), { isCurrent }));
+        }
         const [installedCapsule, versionPlanApi] = await Promise.all([
           getCapsule(capsuleId(), { isCurrent }),
           loadVersionPlanApi(),
@@ -1853,8 +1982,13 @@ function AppManageContent({ page: props, reads, homeLink }: {
       "install",
       async (isCurrent) => {
         const attempt = app()?.progress.installPlanId;
-        if (!attempt) return extractRunId(await planCapsule(capsuleId()));
+        if (!attempt) {
+          const { planCapsule } = await loadRunsApi();
+          if (!isCurrent()) return;
+          return extractRunId(await planCapsule(capsuleId(), { isCurrent }));
+        }
         const { advanceGitInstallPlan } = await loadSecondaryActions();
+        if (!isCurrent()) return;
         const advanced = await advanceGitInstallPlan(attempt, { isCurrent, expectedCapsuleId: capsuleId() });
         if (!isCurrent()) return;
         if (advanced.installPlan.planRunId) return advanced.installPlan.planRunId;
@@ -1918,7 +2052,12 @@ function AppManageContent({ page: props, reads, homeLink }: {
     const { ownsScreen, read } = screenRecoveryScope();
     setScreenRetryBusy(true);
     setScreenRetryMessage(undefined);
+    let isRetryStale: ((error: unknown) => boolean) | undefined;
     try {
+      const { retryCapsuleInterfaceMaterializationFailure, isInterfaceMaterializationRetryStale } =
+        await loadAppsManageApi();
+      isRetryStale = isInterfaceMaterializationRetryStale;
+      if (!read.isCurrent()) return;
       const receipt = await retryCapsuleInterfaceMaterializationFailure(forApp, failure.id, {
         failureDigest: failure.failureDigest,
         stateVersionId: failure.stateVersionId,
@@ -1929,9 +2068,9 @@ function AppManageContent({ page: props, reads, homeLink }: {
       }
     } catch (cause) {
       if (read.isCurrent()) setScreenRetryMessage(
-        isInterfaceMaterializationRetryStale(cause)
+        isRetryStale?.(cause)
           ? t("app.problem.screenRetryStale")
-          : friendlyError(cause, t).message,
+          : chunkLoadErrorMessage(cause, t) ?? friendlyError(cause, t).message,
       );
     } finally {
       if (read.isCurrent()) await Promise.resolve(refetchApp(read)).catch(() => {});
@@ -1947,12 +2086,14 @@ function AppManageContent({ page: props, reads, homeLink }: {
     setDismissBusy(true);
     setSectionError(undefined);
     try {
-      await dismissCapsulePlan(forApp, runId);
+      const { dismissCapsulePlan } = await loadAppsManageApi();
+      if (!isCurrent()) return;
+      await dismissCapsulePlan(forApp, runId, { isCurrent });
       if (!isCurrent()) return;
       clearCaches();
       await Promise.resolve(refetchApp({ isCurrent, cache: "no-store" })).catch(() => {});
       if (!isCurrent()) return;
-      void refreshNotificationFeed({ force: true }).catch(() => {});
+      refreshNotificationsInBackground(isCurrent);
       queueMicrotask(() => {
         if (!isCurrent() || typeof document === "undefined") return;
         const focused = document.activeElement;
@@ -1967,7 +2108,10 @@ function AppManageContent({ page: props, reads, homeLink }: {
       });
     } catch (cause) {
       if (isCurrent()) {
-        setSectionError({ section: "attention", message: friendlyError(cause, t).message });
+        setSectionError({
+          section: "attention",
+          message: chunkLoadErrorMessage(cause, t) ?? friendlyError(cause, t).message,
+        });
       }
     } finally {
       if (ownsScreen()) setDismissBusy(false);
@@ -2003,9 +2147,10 @@ function AppManageContent({ page: props, reads, homeLink }: {
   // one-shot confirmation toast.
   const leaveRemovedApp = () => {
     const name = displayName();
+    const sessionIsCurrent = currentSessionCheck();
     resetAppOwnershipCache();
     clearCaches();
-    void refreshNotificationFeed({ force: true }).catch(() => {});
+    refreshNotificationsInBackground(sessionIsCurrent);
     navigate("/", {
       replace: true,
       ...(name
@@ -2425,7 +2570,12 @@ function AppManageContent({ page: props, reads, homeLink }: {
   const preloadPrimaryIntent = (action: CapsuleAppAction) => {
     if (action === "review" || action === "continue_install" || action === "retry") {
       preloadReviewPanel();
-      if (action === "continue_install" || action === "retry") preloadOnline(loadSecondaryActions);
+      if (action === "continue_install" || action === "retry") {
+        preloadOnline(loadSecondaryActions);
+        preloadOnline(loadRunsApi);
+      }
+    } else if (action === "retry_screen") {
+      preloadOnline(loadAppsManageApi);
     } else if (action === "uninstall_now" || action === "cancel_uninstall") {
       preloadUninstallIntent();
     }
@@ -2436,9 +2586,15 @@ function AppManageContent({ page: props, reads, homeLink }: {
     if (section === "version" || section === "settings" || section === "connections") {
       preloadReviewPanel();
     }
-    if (section === "version" || section === "history") preloadOnline(loadSecondaryActions);
+    if (section === "version" || section === "history") {
+      preloadOnline(loadSecondaryActions);
+      preloadOnline(loadRunsApi);
+    }
     if (section === "settings" || section === "connections" || section === "sharing" || section === "created") {
       preloadOnline(loadConnectionsApi);
+    }
+    if (section === "settings" || section === "connections" || section === "created" || section === "danger") {
+      preloadOnline(loadAppsManageApi);
     }
     if (section === "danger") preloadUninstallIntent();
   };
@@ -2620,7 +2776,18 @@ function AppManageContent({ page: props, reads, homeLink }: {
                 </div>
               </Show>
               <Show when={context.error || appView.error}>
-                <Toast tone="error">{t("app.refreshFailed")}</Toast>
+                <Toast tone="error">
+                  {t("app.refreshFailed")}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    type="button"
+                    busy={retrying() || context.loading || appView.loading}
+                    onClick={() => void retryAppReads()}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                </Toast>
               </Show>
               <header class="ap-header" data-testid="app-header">
                 <AppFace
@@ -2984,7 +3151,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
 
               <Show when={legacyRoleInput() && role.error}>
                 <Toast tone="error">{friendlyError(role.error, t).message}
-                  <Button variant="secondary" onClick={() => void refetchRole()}>{t("common.retry")}</Button>
+                  <Button variant="secondary" type="button" busy={role.loading} onClick={() => void refetchRole()}>{t("common.retry")}</Button>
                 </Toast>
               </Show>
               <Show when={uninstallRecovery() && isOwner()}>

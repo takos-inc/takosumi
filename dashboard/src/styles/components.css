@@ -24,6 +24,7 @@
   font-family: var(--tg-font-body);
   letter-spacing: 0;
   white-space: nowrap;
+  text-wrap: balance;
   cursor: pointer;
   text-decoration: none;
   transition:

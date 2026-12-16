@@ -213,7 +213,16 @@ function ProgressLine(props: { readonly attempt: InstallAttempt; readonly hidden
                 type="button"
                 variant="secondary"
                 size="sm"
-                disabled={props.attempt.mutating() !== undefined}
+                busy={
+                  props.attempt.driving() ||
+                  props.attempt.mutating() === "continue" ||
+                  props.attempt.mutating() === "replan"
+                }
+                disabled={
+                  props.attempt.mutating() !== undefined &&
+                  props.attempt.mutating() !== "continue" &&
+                  props.attempt.mutating() !== "replan"
+                }
                 onClick={() => props.attempt.resume()}
               >
                 {kind() === "failed" ? t("installStore.problem.retry") : t("installStore.continue")}
@@ -379,7 +388,12 @@ function PlanPreview(props: {
                 busy={props.attempt.confirming() || props.attempt.mutating() === "continue"}
                 aria-describedby={props.attempt.response()?.canInstallInBackground && view().readyToConfirm
                   ? "iv-background-note" : block() && !view().progress ? APPLY_REASON_ID : undefined}
-                disabled={props.composing || !view().readyToConfirm || props.attempt.mutating() !== undefined}
+                disabled={
+                  props.composing ||
+                  !view().readyToConfirm ||
+                  (props.attempt.mutating() !== undefined &&
+                    props.attempt.mutating() !== "continue")
+                }
                 onClick={() => void props.attempt.submitInstall()}
               >
                 {t("installStore.allowInstall")}
@@ -592,7 +606,7 @@ function PlanReview(props: {
         </Show>
         <Show when={!entry.error}>
         <Show
-          when={!entry.loading}
+          when={!entry.loading || (resolved() !== undefined && !resolved()?.verified && !resolved()?.existing)}
           fallback={placeStatus(<div class="iv-status" role="status" data-testid="install-review-reading">
             <Spinner size={18} decorative />
             <div><strong>{t("installStore.checkingSavedApp")}</strong><span>{t("installStore.checkingSavedAppHint")}</span></div>
@@ -1137,8 +1151,14 @@ export function InstallScreen(props: {
                 <Show when={suggestedUrl()} fallback={
                   <div class="iv-public-url-pending" role="status">
                     <span>{t(attempt().settingsChoicesLoading() ? "installStore.urlLoading" : "installStore.urlUnavailable")}</span>
-                    <Button size="sm" variant="secondary" disabled={fieldLocked() || attempt().settingsChoicesLoading() || resubmitting()}
-                      onClick={() => void attempt().loadConnectionSettings()}>{t("common.retry")}</Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      busy={attempt().settingsChoicesLoading()}
+                      disabled={fieldLocked() || resubmitting()}
+                      onClick={() => void attempt().loadConnectionSettings()}
+                    >{t("common.retry")}</Button>
                   </div>
                 }>{(url) => <output class="iv-public-url-value" data-variable-name={variable().name}>{url()}</output>}</Show>
               </Show>
@@ -1148,9 +1168,9 @@ export function InstallScreen(props: {
               >
                 <summary>{t("installStore.changePublicUrl")}<ChevronDown size={14} aria-hidden="true" /></summary>
                 <div class="iv-public-url-modes" role="group" aria-label={localizedText(variable().label, variable().name)}>
-                  <Button size="sm" variant="secondary" aria-pressed={standardUrl()} disabled={fieldLocked() || resubmitting()}
+                  <Button type="button" size="sm" variant="secondary" aria-pressed={standardUrl()} disabled={fieldLocked() || resubmitting()}
                     onClick={() => attempt().useStandardPublicUrl(variable().name)}>{t("installStore.standardUrl")}</Button>
-                  <Button size="sm" variant="secondary" aria-pressed={!standardUrl()} disabled={fieldLocked() || resubmitting()}
+                  <Button type="button" size="sm" variant="secondary" aria-pressed={!standardUrl()} disabled={fieldLocked() || resubmitting()}
                     onClick={() => {
                       if (standardUrl()) type(suggestedUrl() ?? "");
                       queueMicrotask(() => { customUrlInput?.focus(); });
@@ -1179,12 +1199,18 @@ export function InstallScreen(props: {
           <Match when={variable().type === "json" && !variable().sensitive}>
             <div>
             <Show when={variable().defaultValue === undefined && !variable().derivedDefault && !resubmitting()}>
-            <Button size="sm" variant="secondary" disabled={fieldLocked() || attempt().settingsChoicesLoading()}
-              onClick={() => void attempt().loadConnectionSettings()}>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              busy={attempt().settingsChoicesLoading()}
+              disabled={fieldLocked()}
+              onClick={() => void attempt().loadConnectionSettings()}
+            >
               {t("installStore.connectionSettings")}
             </Button>
             <For each={attempt().connectionSettings()}>{(choice) =>
-              <Button size="sm" variant="secondary" disabled={fieldLocked()}
+              <Button type="button" size="sm" variant="secondary" disabled={fieldLocked()}
                 onClick={() => attempt().applyConnectionSettings(variable().name, choice)}>
                 {choice.displayName} · {readableProviderSourceLabel(choice.provider)} · {choice.moduleLocalName}
                 {choice.childAlias ? ` · ${choice.childAlias}` : ""}{choice.rootAlias ? ` · ${choice.rootAlias}` : ""}: {JSON.stringify(choice.value)}
@@ -1402,7 +1428,12 @@ export function InstallScreen(props: {
         <Show when={!props.attempt.backgroundReadFailed()} fallback={
           <div class="iv-error" role="alert" data-testid="background-install-read-error">
             <span>{t("installStore.progress.readFailed")}</span>
-            <Button variant="secondary" type="button" onClick={props.attempt.retryBackgroundRead}>
+            <Button
+              variant="secondary"
+              type="button"
+              busy={props.attempt.backgroundRetrying()}
+              onClick={props.attempt.retryBackgroundRead}
+            >
               {t("common.retry")}
             </Button>
           </div>
@@ -1516,7 +1547,8 @@ export function InstallScreen(props: {
                         type="button"
                         variant="secondary"
                         size="sm"
-                        disabled={busy()}
+                        busy={props.attempt.mutating() === "answer"}
+                        disabled={busy() && props.attempt.mutating() !== "answer"}
                         onClick={() => {
                           attempt().setNameDraft(proposed());
                           void attempt().saveName();
@@ -1533,7 +1565,8 @@ export function InstallScreen(props: {
                   <Button
                     type="button"
                     variant="secondary"
-                    disabled={busy() || locked()}
+                    busy={props.attempt.mutating() === "replan"}
+                    disabled={(busy() && props.attempt.mutating() !== "replan") || locked()}
                     data-testid="install-review-edit"
                     onClick={() => void attempt().editReviewSummary()}
                   >

@@ -119,7 +119,7 @@ describe("attempt-driven install page", () => {
     expect(install).toContain("if (props.blockedReason ||");
     expect(between(execution, "const approve = async", "const install = async")).toContain("if (props.blockedReason) return;");
     // Auto-apply requires click-armed state, non-destructive/non-replace, safe free cost, and no block.
-    const autoApplyBlock = between(execution, "const autoApplyCandidate = () =>", "const [discarding, setDiscarding]");
+    const autoApplyBlock = between(execution, "const autoApplyCandidate = () =>", "const discard = async");
     expect(autoApplyBlock).toContain("props.autoApplyArmed");
     expect(autoApplyBlock).toContain("!destructive()");
     expect(autoApplyBlock).toContain("!hasReplace()");
@@ -197,7 +197,7 @@ describe("attempt-driven install page", () => {
     expect(review).toContain("getCapsuleApp(capsuleId, { isCurrent: current })");
     expect(review).toContain("getRun(candidateId, { isCurrent: current })");
     expect(review).toContain("fresh() ? false as const");
-    expect(review).toContain("when={!entry.loading}");
+    expect(review).toContain("when={!entry.loading || (resolved() !== undefined && !resolved()?.verified && !resolved()?.existing)}");
     expect(review).toContain("when={resolved()?.verified}");
     expect(review).toContain('app.applied && app.state === "installed" ? "complete" : "manage"');
     const complete = between(review, 'if (value.existing === "complete") {', 'const block =');

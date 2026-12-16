@@ -10,7 +10,7 @@
  */
 import "../../styles/wave-b.css";
 import "../../styles/wave-c.css";
-import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { A } from "@solidjs/router";
 import { AlertTriangle, Bell } from "lucide-solid";
 import Page from "../account/components/auth/Page.tsx";
@@ -180,10 +180,29 @@ export default function NotificationsView() {
           liveAttentionCount() === undefined && failureCount() > 0;
         const openFailures = createMemo(() => attentionEvents(feed()));
         const [acknowledgedNotice, setAcknowledgedNotice] = createSignal(false);
-        const markAllRead = () => {
+        let focusFrame: number | undefined;
+        onCleanup(() => {
+          if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
+        });
+        const markAllRead = (event?: MouseEvent) => {
+          const button = event?.currentTarget as HTMLButtonElement | null | undefined;
           acknowledgeNotifications(feed());
           setAcknowledgedNotice(true);
-          requestAnimationFrame(() => document.getElementById("main")?.focus());
+          if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
+          focusFrame = requestAnimationFrame(() => {
+            focusFrame = undefined;
+            const active = document.activeElement;
+            const unmounted = button
+              ? !button.isConnected
+              : active === document.body;
+            const focusDropped =
+              active === null ||
+              active === document.body ||
+              active === document.documentElement;
+            if (unmounted && focusDropped) {
+              document.getElementById("main")?.focus();
+            }
+          });
         };
 
         return (
@@ -215,7 +234,13 @@ export default function NotificationsView() {
               }
             />
             <p class="sr-only" role="status" aria-live="polite">
-              <Show when={acknowledgedNotice() && failureCount() === 0}>
+              <Show
+                when={
+                  acknowledgedNotice() &&
+                  failureCount() === 0 &&
+                  !showLiveAttentionBanner()
+                }
+              >
                 {t("notif.attention", { n: 0 })}
               </Show>
             </p>

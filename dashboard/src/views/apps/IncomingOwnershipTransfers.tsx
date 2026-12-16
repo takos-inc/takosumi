@@ -1,9 +1,10 @@
-import { createEffect, createResource, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { Button, Toast } from "../../components/ui/index.ts";
 import { appPageHref } from "../../lib/app-url.ts";
 import { acceptAppOwnershipTransfer, listIncomingOwnershipTransfers } from "../../lib/control-api-apps-transfers.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
+import { settledOrUndefined } from "../../lib/resource-read.ts";
 import { t } from "../../i18n/index.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 
@@ -21,13 +22,8 @@ export default function IncomingOwnershipTransfers(props: {
   onCleanup(() => controller.abort());
   const [transfers, { refetch }] = createResource(() => listIncomingOwnershipTransfers(owner));
   // Solid's latest accessor can suspend until the first response. Ownership
-  // notices should never hold back the app list.
-  const incoming = () => {
-    const state = transfers.state;
-    return state === "ready" || state === "refreshing"
-      ? untrack(() => transfers.latest)
-      : undefined;
-  };
+  // notices should never hold back the app list or flash stale rows during retry.
+  const incoming = () => settledOrUndefined(transfers);
   createEffect(() => props.onPending((incoming()?.length ?? 0) > 0));
   const [busyTransferId, setBusyTransferId] = createSignal<string>();
   const [error, setError] = createSignal<string>();

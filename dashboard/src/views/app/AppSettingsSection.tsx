@@ -236,6 +236,8 @@ export default function AppSettingsSection(props: {
   }>();
   const [formError, setFormError] = createSignal<string>();
   const [connecting, setConnecting] = createSignal<number>();
+  const [retryingReads, setRetryingReads] = createSignal(false);
+  const [retryingUnconfirmed, setRetryingUnconfirmed] = createSignal(false);
   const [connectionMessages, setConnectionMessages] = createSignal<
     Readonly<Record<number, string>>
   >({});
@@ -291,6 +293,7 @@ export default function AppSettingsSection(props: {
     setRows([...(read.bindings ?? [])]);
     setBindingsDirty(false);
     setConnecting(undefined);
+    setRetryingUnconfirmed(false);
     setConnectionMessages({});
     setFormError(undefined);
     setDraftBase({ read, seed });
@@ -324,6 +327,25 @@ export default function AppSettingsSection(props: {
     props.authorityLoading ||
     props.bindingsLoading ||
     (ownerConnectionsLoading() && (connectionPane() || rows().length > 0));
+  createEffect(() => {
+    if (!readPending()) setRetryingReads(false);
+  });
+  createEffect(() => {
+    if (!props.starting) setRetryingUnconfirmed(false);
+  });
+  const showSettingsReadError = () =>
+    hasSettingsReadError() ||
+    props.bindingsFailed ||
+    (rows().length > 0 && ownerConnectionsFailed()) ||
+    (retryingReads() && readPending());
+  const retryReads = () => {
+    if (readPending()) return;
+    setRetryingReads(true);
+    props.onRetryReads();
+    queueMicrotask(() => {
+      if (!disposed && !readPending()) setRetryingReads(false);
+    });
+  };
   useBeforeLeave((event) => {
     if (disposed || event.defaultPrevented) return;
     // Composition text is transient. Drop it before either allowing an
@@ -394,7 +416,10 @@ export default function AppSettingsSection(props: {
   };
   // Declared values reset to their default (undoable until reviewed); values
   // the app no longer declares are removed.
-  const resetVariable = (id: string) =>
+  const resetVariable = (id: string) => {
+    const currentOther = otherRows();
+    const otherIndex = currentOther.findIndex((row) => row.id === id);
+    const isRemoval = otherIndex >= 0;
     setVariableRows((prev) =>
       prev.map((row) => {
         if (row.id !== id) return row;
@@ -410,6 +435,19 @@ export default function AppSettingsSection(props: {
         };
       }),
     );
+    if (!isRemoval) return;
+    queueMicrotask(() => {
+      if (disposed || typeof document === "undefined") return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const remaining = otherRows();
+      const nextRow = remaining[Math.min(otherIndex, remaining.length - 1)];
+      const fallbackRow = nextRow ?? optionalRows().at(-1) ?? declaredRows().at(-1);
+      const target = (fallbackRow ? document.getElementById(configControlId(fallbackRow)) : null) ??
+        document.getElementById("settings-title");
+      target?.focus({ preventScroll: true });
+    });
+  };
   const experienceNames = createMemo(() => experienceVariableNames(draftBase()?.read.config));
   const visibleRows = createMemo(() => variableRows().filter((row) => !row.deleted));
   const declaredRows = createMemo(() =>
@@ -436,11 +474,29 @@ export default function AppSettingsSection(props: {
       else delete next[index];
       return next;
     });
+  const focusConnectionRow = (index: number) => {
+    const formId = `app-connect-${index}`;
+    queueMicrotask(() => {
+      if (disposed || typeof document === "undefined") return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const toggle = document.querySelector<HTMLElement>(`[aria-controls="${formId}"]`);
+      if (toggle?.isConnected) {
+        toggle.focus({ preventScroll: true });
+        return;
+      }
+      const row = document.querySelectorAll<HTMLElement>('[data-testid="app-connection-row"]')[index];
+      const select = row?.querySelector<HTMLElement>("select:not([disabled])");
+      (select ?? document.getElementById("connections-title") ?? document.getElementById("settings-title"))
+        ?.focus({ preventScroll: true });
+    });
+  };
   const adoptConnection = (index: number, connectionId: string) => {
     props.onConnectionsChanged();
     chooseConnection(index, connectionId);
     setConnectionMessage(index);
     setConnecting(undefined);
+    focusConnectionRow(index);
   };
   // Typed credentials are tested once after saving, as on the connections
   // screen. OAuth connections arrive verified and skip the test.
@@ -470,7 +526,7 @@ export default function AppSettingsSection(props: {
   };
 
   const submit = () => {
-    if (composingVariables().size > 0) return;
+    if (composingVariables().size > 0 || props.starting) return;
     setFormError(undefined);
     const read = currentRead();
     if (!read?.bindings || conflicts() || props.accessKnown === false || props.reviewBusy || !dirty()) return;
@@ -533,7 +589,12 @@ export default function AppSettingsSection(props: {
       current.config.id !== attempt.baseConfigId && current.guard !== attempt.guard;
   };
   const retryUnconfirmedReview = () => {
-    if (canRetryUnconfirmedReview() && configurationAttempt) props.onReview(configurationAttempt.create);
+    if (props.starting || !canRetryUnconfirmedReview() || !configurationAttempt) return;
+    setRetryingUnconfirmed(true);
+    props.onReview(configurationAttempt.create);
+    queueMicrotask(() => {
+      if (!disposed && !props.starting) setRetryingUnconfirmed(false);
+    });
   };
 
   return (
@@ -544,7 +605,8 @@ export default function AppSettingsSection(props: {
       <fieldset
         class="ap-settings-fields"
         hidden={!connectionPane()}
-        disabled={!connectionPane() || !currentRead()?.bindings || conflicts() || props.starting || ownerConnectionsUnavailable()}
+        disabled={!connectionPane() || !currentRead()?.bindings || conflicts() || ownerConnectionsUnavailable()}
+        aria-busy={props.starting ? "true" : undefined}
         data-testid="app-connections"
       >
         <Show when={draftBase()?.read.bindings}>
@@ -632,7 +694,18 @@ export default function AppSettingsSection(props: {
                       {(message) => <p class="ap-muted" role="alert">{message()}</p>}
                     </Show>
                     <Show when={props.canCreateConnection !== false && connecting() === index}>
-                      <div class="iv-inline-connect" id={formId}>
+                      <div
+                        class="iv-inline-connect"
+                        id={formId}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape" && !event.defaultPrevented && !isImeComposing(event)) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setConnecting(undefined);
+                            focusConnectionRow(index);
+                          }
+                        }}
+                      >
                         {/* The form reads the setup catalog; suspend here,
                             not the whole page. */}
                         <DeferredSettings open>
@@ -669,7 +742,8 @@ export default function AppSettingsSection(props: {
         <fieldset
           class="ap-settings-fields"
           hidden={connectionPane()}
-          disabled={connectionPane() || !currentRead() || conflicts() || props.starting}
+          disabled={connectionPane() || !currentRead() || conflicts()}
+          aria-busy={props.starting ? "true" : undefined}
         >
           <Show when={draftBase()}>
             <Show
@@ -699,18 +773,18 @@ export default function AppSettingsSection(props: {
         <Show when={props.changeWaits}>
           <p class="ap-muted" role="status" data-settings-waits>{t("app.settings.changeWaits")}</p>
         </Show>
-        <Show when={hasSettingsReadError() || props.bindingsFailed || (rows().length > 0 && ownerConnectionsFailed())}>
+        <Show when={showSettingsReadError()}>
           <div class="ap-settings-read-state">
-            <Show when={hasSettingsReadError()}>
+            <Show when={hasSettingsReadError() || (retryingReads() && (!configCurrent() || props.authorityFailed || !props.authorityGuard))}>
               <p class="wa-error" role="alert" data-settings-read-error="config">{t("app.settings.configLoadFailed")}</p>
             </Show>
             <Show when={props.bindingsFailed}>
               <p class="wa-error" role="alert" data-settings-read-error="bindings">{t("app.settings.connectionsLoadFailed")}</p>
             </Show>
-            <Show when={rows().length > 0 && ownerConnectionsFailed()}>
+            <Show when={(rows().length > 0 && ownerConnectionsFailed()) || (retryingReads() && rows().length > 0 && !props.member && Boolean(props.connectionsFailed))}>
               <p class="wa-error" role="alert" data-settings-read-error="connections">{t("conn.list.error")}</p>
             </Show>
-            <Button type="button" variant="secondary" onClick={props.onRetryReads}>
+            <Button type="button" variant="secondary" busy={readPending()} onClick={retryReads}>
               {t("common.retry")}
             </Button>
           </div>
@@ -734,7 +808,7 @@ export default function AppSettingsSection(props: {
             </Button>
           </div>
         </Show>
-        <Show when={readPending() && !hasSettingsReadError() && !props.bindingsFailed && !(rows().length > 0 && ownerConnectionsFailed())}>
+        <Show when={readPending() && !showSettingsReadError()}>
           <div class="ap-settings-read-state" role="status">
             <span><Spinner size={18} decorative /> {t("common.loading")}</span>
           </div>
@@ -745,8 +819,8 @@ export default function AppSettingsSection(props: {
               {t("app.settings.resumeReview")}
             </Button>
           </Show>
-          <Show when={canRetryUnconfirmedReview()}>
-            <Button type="button" variant="secondary" onClick={retryUnconfirmedReview}>
+          <Show when={canRetryUnconfirmedReview() || (retryingUnconfirmed() && props.starting)}>
+            <Button type="button" variant="secondary" busy={retryingUnconfirmed() && props.starting} onClick={retryUnconfirmedReview}>
               {t("app.review.retry")}
             </Button>
           </Show>
@@ -755,7 +829,7 @@ export default function AppSettingsSection(props: {
               variant="primary"
               type="submit"
               busy={props.starting}
-              disabled={props.reviewBusy || composingVariables().size > 0 || (rows().length > 0 && ownerConnectionsUnavailable())}
+              disabled={(props.reviewBusy && !props.starting) || composingVariables().size > 0 || (rows().length > 0 && ownerConnectionsUnavailable())}
             >
               {t("app.settings.review")}
             </Button>

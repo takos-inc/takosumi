@@ -1,0 +1,50 @@
+/* DataTable styles extracted from components-app.css so routes without tables
+   never download table layout rules. */
+
+.tg-table-wrap {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-lg);
+  overflow-x: auto;
+}
+.tg-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--tg-fs-sm);
+}
+.tg-table th,
+.tg-table td {
+  text-align: left;
+  padding: var(--tg-s-3) var(--tg-s-4);
+  border-bottom: 1px solid var(--tg-line);
+  vertical-align: middle;
+  font-variant-numeric: tabular-nums;
+}
+.tg-table thead th {
+  /* No position: sticky here — the .tg-table-wrap scroll ancestor has no
+     height cap, so overflow-y never scrolls and a sticky header would just
+     ride off with the page. If a sticky header is wanted, give .tg-table-wrap
+     a max-height first so it becomes a real vertical scrollport. */
+  background: var(--tg-bg-subtle);
+  color: var(--tg-fg-subtle);
+  font-size: var(--tg-fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0;
+  font-weight: 700;
+  font-family: var(--tg-font-body);
+}
+.tg-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.tg-table tbody tr {
+  transition: background 120ms ease;
+}
+.tg-table tbody tr:hover {
+  background: color-mix(in srgb, var(--tg-bg-subtle) 60%, transparent);
+}
+.tg-table-state {
+  padding: var(--tg-s-7) var(--tg-s-5);
+  text-align: center;
+  color: var(--tg-fg-muted);
+}

@@ -28,7 +28,6 @@ import {
   Show,
   Suspense,
   Switch,
-  untrack,
 } from "solid-js";
 import { useIsRouting, useLocation, useNavigate, useParams } from "@solidjs/router";
 import { Activity, Check, Copy, ExternalLink } from "lucide-solid";
@@ -131,17 +130,20 @@ import LazySectionError from "../../components/LazySectionError.tsx";
 import { chunkLoadErrorMessage } from "../../lib/chunk-error.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { fetchFailedMessage } from "../../lib/error-copy.ts";
-import { observeRun } from "./run-observation.ts";
+import { createScopedAbortSignal, observeRun } from "./run-observation.ts";
 import { createRunApplyRecovery, type ApplyAttempt } from "./run-apply-recovery.ts";
 import type { PendingRestartSnapshot, RestartConfirmationHandle } from "./run-retry-actions.ts";
 import {
   createLastGoodValue,
-  latestOrUndefined,
   readyOrUndefined,
+  settledOrUndefined,
 } from "../../lib/resource-read.ts";
 
 const APPLY_REQUEST_TIMEOUT_MS = 45_000;
 const REVIEW_STATE_READ_TIMEOUT_MS = 5_000;
+const LIVE_LOGS_POLL_MS = 3_000;
+const LIVE_LOGS_POLL_MAX_MS = 30_000;
+const MAX_LIVE_LOGS_POLL_FAILURES = 4;
 const RELEASE_ACTIVATION_POLL_MS = 3_000;
 const READINESS_UNAVAILABLE_WAIT_MS = 30_000;
 const READINESS_UNAVAILABLE_MAX_RETRIES = Math.floor(
@@ -271,25 +273,36 @@ function accessIssueSummary(issue: AccessIssueKind): {
 }
 
 function DiagnosticPre(props: { readonly text: string }) {
-  const [copied, setCopied] = createSignal(false);
+  const [copyState, setCopyState] = createSignal<"idle" | "copied" | "failed">("idle");
   let disposed = false;
   let resetTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => {
     disposed = true;
     if (resetTimer !== undefined) clearTimeout(resetTimer);
   });
+  const scheduleReset = () => {
+    if (resetTimer !== undefined) clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      if (!disposed) setCopyState("idle");
+    }, 2_000);
+  };
   const copy = async () => {
-    if (typeof navigator === "undefined" || !navigator.clipboard) return;
+    if (typeof navigator === "undefined" || !navigator.clipboard) {
+      setCopyState("failed");
+      scheduleReset();
+      return;
+    }
     try {
       await navigator.clipboard.writeText(props.text);
       if (disposed) return;
-      setCopied(true);
-      if (resetTimer !== undefined) clearTimeout(resetTimer);
-      resetTimer = setTimeout(() => {
-        if (!disposed) setCopied(false);
-      }, 2_000);
+      setCopyState("copied");
+      scheduleReset();
     } catch {
-      // Clipboard may be unavailable in restricted contexts; leave text selectable.
+      // Clipboard may be unavailable in restricted contexts; leave text selectable
+      // and announce failure politely instead of silent no-op.
+      if (disposed) return;
+      setCopyState("failed");
+      scheduleReset();
     }
   };
   return (
@@ -300,15 +313,19 @@ function DiagnosticPre(props: { readonly text: string }) {
           class="wa-pre-copy"
           onClick={() => void copy()}
         >
-          <Show when={copied()} fallback={<Copy size={14} aria-hidden="true" />}>
+          <Show when={copyState() === "copied"} fallback={<Copy size={14} aria-hidden="true" />}>
             <Check size={14} aria-hidden="true" />
           </Show>
           <span>
-            {copied() ? t("account.apiKeys.copied") : t("account.apiKeys.copy")}
+            {copyState() === "copied" ? t("account.apiKeys.copied") : t("account.apiKeys.copy")}
           </span>
         </button>
-        <span class="sr-only" aria-live="polite">
-          {copied() ? t("account.apiKeys.copied") : ""}
+        <span class="sr-only" role="status" aria-live="polite">
+          {copyState() === "copied"
+            ? t("account.apiKeys.copied")
+            : copyState() === "failed"
+              ? t("error.generic")
+              : ""}
         </span>
       </div>
       <pre class="wa-pre">{props.text}</pre>
@@ -332,6 +349,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   });
   let disposed = false;
   let runEpoch = 0;
+  const [logPollFailures, setLogPollFailures] = createSignal(0);
   const revisionRetryAttempts: RevisionPlanAttemptStore = new Map();
   const rollbackAttemptKeys = new Map<string, string>();
   const applyRecovery = createRunApplyRecovery(ownsApply);
@@ -355,9 +373,13 @@ function Inner(props: { readonly session: SessionRecord }) {
   const appReturnHref = (id: string) => appPageHref(id, fromAppHistory() ? "history" : undefined);
   const appReturnLabel = () => t(fromAppHistory() ? "run.backToAppHistory" : "run.backToApp");
   const readScope = createMemo(() => ({ id: runId() }));
+  const scopedSignal = createScopedAbortSignal(readScope);
   const readOptions = (scope = readScope()) => {
     const isCurrentSession = currentSessionCheck();
-    return { isCurrent: () => !disposed && readScope() === scope && isCurrentSession() };
+    return {
+      signal: scopedSignal(scope),
+      isCurrent: () => !disposed && readScope() === scope && isCurrentSession(),
+    };
   };
   const [run, { refetch: refetchRun, mutate: mutateRun }] = createResource<Run, ReturnType<typeof readScope>>(
     readScope,
@@ -405,12 +427,23 @@ function Inner(props: { readonly session: SessionRecord }) {
     ReturnType<typeof readScope>
   >(
     readScope,
-    async (scope, { refetching }) => ({
-      scope,
-      logs: await getRunLogs(scope.id, {
-        ...readOptions(scope), reuseRecentSharedAuthProbe: !refetching,
-      }),
-    }),
+    async (scope, { refetching }) => {
+      try {
+        const result = {
+          scope,
+          logs: await getRunLogs(scope.id, {
+            ...readOptions(scope), reuseRecentSharedAuthProbe: !refetching,
+          }),
+        };
+        if (readScope() === scope) setLogPollFailures(0);
+        return result;
+      } catch (cause) {
+        if (readScope() === scope && refetching) {
+          setLogPollFailures((count) => count + 1);
+        }
+        throw cause;
+      }
+    },
   );
   // Logs are supporting detail. Read .latest in an effect so a slow initial
   // log request never suspends the Run screen itself.
@@ -446,7 +479,7 @@ function Inner(props: { readonly session: SessionRecord }) {
     };
   });
   const costRead = () => {
-    const value = readyOrUndefined(cost);
+    const value = settledOrUndefined(cost);
     const scope = costScope();
     return scope && value?.scope === scope ? value.read : undefined;
   };
@@ -501,22 +534,26 @@ function Inner(props: { readonly session: SessionRecord }) {
       const id = capsuleId();
       return id ? { id, scope: readScope() } : null;
     },
-    async ({ id, scope }) => ({
-      scope,
-      value: await getCapsule(id, {
-        ...readOptions(scope),
-        // A Plan also uses this read to check the base state before approval.
-        reuseRecentSharedAuthProbe: isSucceededApplyRun(runLatest()),
-        cache: "no-store", signal: AbortSignal.timeout(REVIEW_STATE_READ_TIMEOUT_MS),
-      }),
-    }),
+    async ({ id, scope }) => {
+      const options = readOptions(scope);
+      const timeoutSignal = AbortSignal.timeout(REVIEW_STATE_READ_TIMEOUT_MS);
+      const signal = typeof AbortSignal.any === "function"
+        ? AbortSignal.any([options.signal, timeoutSignal])
+        : timeoutSignal;
+      return {
+        scope,
+        value: await getCapsule(id, {
+          ...options,
+          // A Plan also uses this read to check the base state before approval.
+          reuseRecentSharedAuthProbe: isSucceededApplyRun(runLatest()),
+          cache: "no-store",
+          signal,
+        }),
+      };
+    },
   );
   const capsuleLatest = () => {
-    const state = capsule.state;
-    const current =
-      state === "ready" || (state === "refreshing" && !capsule.error)
-        ? untrack(() => latestOrUndefined(capsule))
-        : undefined;
+    const current = settledOrUndefined(capsule);
     return current?.scope === readScope() && current.value.id === capsuleId() ? current.value : undefined;
   };
   const reviewState = (r: Run): "ready" | "checking" | "unavailable" | "changed" => {
@@ -746,6 +783,7 @@ function Inner(props: { readonly session: SessionRecord }) {
     clearWorkspaceProjectionCaches(r.workspaceId);
   });
 
+  const [sseActive, setSseActive] = createSignal(false);
   const pageVisible = observeRun({
     readScope,
     readOptions,
@@ -754,17 +792,25 @@ function Inner(props: { readonly session: SessionRecord }) {
     mutateRun,
     refetchRun,
     refetchLogs,
+    onSseActive: setSseActive,
   });
 
-  // Stream live OpenTofu progress lines while the Run is actively executing,
-  // even when SSE holds the status channel open without status transitions.
+  // Stream live OpenTofu progress lines while the Run is actively executing
+  // and SSE holds the status channel open without status transitions (when
+  // SSE is inactive, observeRun's fallback poll already refreshes logs).
   createEffect(() => {
+    void logs.state;
     const current = runLatest();
-    if (!current || current.status !== "running" || !pageVisible()) return;
-    const timer = setInterval(() => {
+    if (!current || current.status !== "running" || !pageVisible() || !sseActive()) return;
+    if (logs.loading) return;
+    const failures = logPollFailures();
+    if (failures >= MAX_LIVE_LOGS_POLL_FAILURES) return;
+    const delay = Math.min(LIVE_LOGS_POLL_MS * 2 ** failures, LIVE_LOGS_POLL_MAX_MS);
+    const timer = setTimeout(() => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       if (!logs.loading) void refetchLogs();
-    }, 3_000);
-    onCleanup(() => clearInterval(timer));
+    }, delay);
+    onCleanup(() => clearTimeout(timer));
   });
 
   const readinessReadRefused = () =>
@@ -782,10 +828,12 @@ function Inner(props: { readonly session: SessionRecord }) {
   const retryCompletedRunReadiness = () => {
     unavailablePollStartedAt = undefined;
     unavailablePollAttempts = 0;
+    let pending: Promise<unknown> | undefined;
     batch(() => {
       setReadinessRetryEpoch((epoch) => epoch + 1);
-      void refetchCompletedRunReadiness();
+      pending = refetchCompletedRunReadiness();
     });
+    return pending;
   };
 
   createEffect(() => {
@@ -931,9 +979,39 @@ function Inner(props: { readonly session: SessionRecord }) {
       r.id,
     ]) ? r.capsuleId : undefined;
 
+  const [reloadingLaunchSurfaces, setReloadingLaunchSurfaces] = createSignal(false);
+  let launchReloadToken = 0;
+  const reloadCompletedRunUiSurfaces = async (): Promise<void> => {
+    if (reloadingLaunchSurfaces()) return;
+    const token = ++launchReloadToken;
+    setReloadingLaunchSurfaces(true);
+    try {
+      await refetchCompletedRunUiSurfaces();
+    } catch {
+      // Notice remains shown while incomplete/errored.
+    } finally {
+      if (!disposed && launchReloadToken === token) setReloadingLaunchSurfaces(false);
+    }
+  };
+  const [retryingSummary, setRetryingSummary] = createSignal<(() => unknown) | undefined>();
+  let summaryRetryToken = 0;
+  const runSummaryRetry = async (retry: () => unknown): Promise<void> => {
+    if (retryingSummary()) return;
+    const token = ++summaryRetryToken;
+    setRetryingSummary(() => retry);
+    try {
+      await retry();
+    } catch {
+      // Rendered via summary() / resource error state.
+    } finally {
+      if (!disposed && summaryRetryToken === token) setRetryingSummary(undefined);
+    }
+  };
+
   const approve = createAction(async (attempt: ApplyAttempt) => {
     const current = runLatest();
     if (isRouting() || !ownsApply(attempt) || !canApproveCurrentRun(current) || heldUninstallApp(current)) return;
+    if (cancel.busy()) return;
     try {
       const approved = await approveRun(attempt.plan, {
         isCurrent: () => ownsApply(attempt),
@@ -949,6 +1027,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   const cancel = createAction(async (attempt: ApplyAttempt) => {
     const current = runLatest();
     if (isRouting() || !ownsApply(attempt) || !current || !canCancelRun(current)) return;
+    if (approve.busy()) return;
     const { isCurrent: ownsRead } = readOptions();
     const isCurrent = () => ownsRead() && ownsApply(attempt);
     try {
@@ -1017,6 +1096,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   // button is withheld — don't show a "ready to deploy" line during this
   // window (a settled 確認中 progress line instead of ready-copy-with-no-button).
   const deployApprovalResolving = (r: Run): boolean =>
+    Boolean(r.capsuleId) &&
     isDeployApprovalCandidate(r) &&
     !applied() &&
     !siblingRuns.error &&
@@ -1130,6 +1210,7 @@ function Inner(props: { readonly session: SessionRecord }) {
   let pendingRestart: PendingRestartSnapshot | undefined;
 
   const restartFailedInitialPlan = createAction(async () => {
+    if (retryPlan.busy()) return;
     const currentRun = runLatest();
     const instId = currentRun?.capsuleId;
     if (
@@ -1145,7 +1226,7 @@ function Inner(props: { readonly session: SessionRecord }) {
     const attempt = { plan: currentRun, epoch: runEpoch };
     const { subject, primaryAccountId } = props.session;
     const sessionIsCurrent = currentSessionCheck();
-    const isCurrent = () => ownsApply(attempt) && sessionIsCurrent() &&
+    const isCurrent = () => ownsApply(attempt) && sessionIsCurrent() && !retryPlan.busy() &&
       props.session.subject === subject && props.session.primaryAccountId === primaryAccountId;
     const canContinue = () => !isRouting() && isCurrent();
     if (!canContinue()) return;
@@ -1179,13 +1260,14 @@ function Inner(props: { readonly session: SessionRecord }) {
   });
 
   const retryPlan = createAction(async () => {
+    if (restartFailedInitialPlan.busy()) return;
     const currentRun = runLatest();
     const instId = currentRun?.capsuleId;
     if (!currentRun || !instId) return;
     const attempt = { plan: currentRun, epoch: runEpoch };
     const { subject, primaryAccountId } = props.session;
     // The router keeps the Run mounted while the destination loads.
-    const isCurrent = () => !isRouting() && ownsApply(attempt) &&
+    const isCurrent = () => !isRouting() && ownsApply(attempt) && !restartFailedInitialPlan.busy() &&
       props.session.subject === subject && props.session.primaryAccountId === primaryAccountId;
     if (!isCurrent()) return;
     try {
@@ -1243,11 +1325,17 @@ function Inner(props: { readonly session: SessionRecord }) {
     setChangesDetailsOpen(false);
     setExpertDetailsOpen(false);
     setProviderAttentionOpen(false);
+    setLogPollFailures(0);
+    launchReloadToken += 1;
+    setReloadingLaunchSurfaces(false);
+    summaryRetryToken += 1;
+    setRetryingSummary(undefined);
   });
 
   const confirmApprove = async (): Promise<void> => {
     const r = runLatest();
     if (isRouting() || !r || !canApproveCurrentRun(r) || approve.busy() || heldUninstallApp(r)) return;
+    if (cancel.busy()) return;
     const attempt = { plan: r, epoch: runEpoch };
     if (!ownsApply(attempt)) return;
     if (r.type !== "destroy_plan") {
@@ -1261,6 +1349,7 @@ function Inner(props: { readonly session: SessionRecord }) {
         !isRouting() &&
         ownsApply(attempt) &&
         canApproveCurrentRun(runLatest()) &&
+        !cancel.busy() &&
         !heldUninstallApp(r),
     };
     setDecisionConfirmation(pending);
@@ -1276,11 +1365,12 @@ function Inner(props: { readonly session: SessionRecord }) {
     });
     if (decisionConfirmation() === pending) setDecisionConfirmation(undefined);
     if (!ok || !ownsApply(attempt) || !canApproveCurrentRun(runLatest()) || approve.busy() || heldUninstallApp(r)) return;
+    if (cancel.busy()) return;
     await approve.run(attempt);
   };
   const confirmCancel = async (): Promise<void> => {
     const r = runLatest();
-    if (isRouting() || !r || !canCancelRun(r) || cancel.busy()) return;
+    if (isRouting() || !r || !canCancelRun(r) || cancel.busy() || approve.busy()) return;
     const attempt = { plan: r, epoch: runEpoch };
     if (!ownsApply(attempt)) return;
     const operation = operationLabel(r?.type);
@@ -1289,7 +1379,7 @@ function Inner(props: { readonly session: SessionRecord }) {
       controller: new AbortController(),
       isCurrent: () => {
         const current = runLatest();
-        return !isRouting() && ownsApply(attempt) && current !== undefined && canCancelRun(current);
+        return !isRouting() && ownsApply(attempt) && current !== undefined && canCancelRun(current) && !approve.busy();
       },
     };
     setDecisionConfirmation(pending);
@@ -1305,7 +1395,7 @@ function Inner(props: { readonly session: SessionRecord }) {
     });
     if (decisionConfirmation() === pending) setDecisionConfirmation(undefined);
     const current = runLatest();
-    if (!ok || !ownsApply(attempt) || !current || !canCancelRun(current) || cancel.busy()) return;
+    if (!ok || !ownsApply(attempt) || !current || !canCancelRun(current) || cancel.busy() || approve.busy()) return;
     await cancel.run(attempt);
   };
   // Only the states the run API's cancel route actually accepts: a `running`
@@ -1690,6 +1780,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                     <Button
                       variant="secondary"
                       type="button"
+                      busy={run.loading}
                       onClick={() => void refetchRun()}
                     >
                       {t("common.retry")}
@@ -1724,10 +1815,16 @@ function Inner(props: { readonly session: SessionRecord }) {
                     {t("run.refreshFailed")}
                   </p>
                 </Show>
-                <Show when={completedRunLaunchNotice()}>
+                <Show when={completedRunLaunchNotice() || reloadingLaunchSurfaces()}>
                   <p class="wa-notice" role="alert">
                     {t("app.incomplete.screens")}
-                    <Button variant="secondary" size="sm" type="button" onClick={() => void refetchCompletedRunUiSurfaces()}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      type="button"
+                      busy={reloadingLaunchSurfaces()}
+                      onClick={() => void reloadCompletedRunUiSurfaces()}
+                    >
                       {t("app.open.reload")}
                     </Button>
                   </p>
@@ -1770,9 +1867,14 @@ function Inner(props: { readonly session: SessionRecord }) {
                       </div>
                     )}
                   </Show>
-                  <Show when={summary()?.retry}>
+                  <Show when={summary()?.retry ?? retryingSummary()}>
                     {(retry) => (
-                      <Button variant="secondary" type="button" onClick={() => void retry()()}>
+                      <Button
+                        variant="secondary"
+                        type="button"
+                        busy={Boolean(retryingSummary())}
+                        onClick={() => void runSummaryRetry(retry())}
+                      >
                         {t("common.retry")}
                       </Button>
                     )}
@@ -1790,7 +1892,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                   {/* cost (backend values only). A failed read is an explicit
                       unknown-cost line, never silence; a rated-zero or
                       billing-disabled cost renders nothing unless blocked. */}
-                  <Show when={isDeployableRun(r()) && cost.loading}>
+                  <Show when={isDeployableRun(r()) && cost.loading && !costRead()}>
                     <p class="wa-cost-line" role="status">{t("run.cost.loading")}</p>
                   </Show>
                   <Show
@@ -1808,7 +1910,13 @@ function Inner(props: { readonly session: SessionRecord }) {
                           </Suspense>
                         </ErrorBoundary>
                         <Show when={state().kind === "unavailable"}>
-                          <Button variant="secondary" size="sm" type="button" onClick={() => void refetchCost()}>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            type="button"
+                            busy={cost.loading}
+                            onClick={() => void refetchCost()}
+                          >
                             {t("run.cost.retry")}
                           </Button>
                         </Show>
@@ -1836,6 +1944,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                           r().type === "destroy_plan" ? "danger" : "primary"
                         }
                         type="button"
+                        disabled={cancel.busy()}
                         busy={approve.busy()}
                         onClick={() => void confirmApprove()}
                       >
@@ -1863,7 +1972,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                           r().type === "destroy_plan" ? "danger" : "primary"
                         }
                         type="button"
-                        disabled={deploy.busy() || !canApplyWithCost()}
+                        disabled={!canApplyWithCost()}
                         busy={deploy.busy()}
                         onClick={() => void deploy.run(undefined)}
                       >
@@ -1882,6 +1991,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                       <Button
                         variant="secondary"
                         type="button"
+                        disabled={retryPlan.busy()}
                         busy={restartFailedInitialPlan.busy()}
                         onPointerEnter={preloadRetryActions}
                         onFocus={preloadRetryActions}
@@ -1908,6 +2018,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                       <Button
                         variant="secondary"
                         type="button"
+                        disabled={restartFailedInitialPlan.busy()}
                         busy={retryPlan.busy()}
                         onPointerEnter={preloadRetryActions}
                         onFocus={preloadRetryActions}
@@ -1922,6 +2033,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                       <Button
                         variant="ghost"
                         type="button"
+                        disabled={approve.busy()}
                         busy={cancel.busy()}
                         onClick={() => void confirmCancel()}
                       >
@@ -2009,7 +2121,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                       <Button
                         variant="danger"
                         type="button"
-                        disabled={deploy.busy() || !canApplyWithCost()}
+                        disabled={!canApplyWithCost()}
                         busy={deploy.busy()}
                         onClick={() => void deploy.run(true)}
                       >
@@ -2052,8 +2164,8 @@ function Inner(props: { readonly session: SessionRecord }) {
                     <Button
                       variant="secondary"
                       type="button"
-                      disabled={deploy.busy() || checkingApply() || recheckApply.busy()}
-                      busy={checkingApply()}
+                      disabled={deploy.busy()}
+                      busy={checkingApply() || recheckApply.busy()}
                       onClick={() => void recheckApply.run()}
                     >
                       {t("common.retry")}
@@ -2191,6 +2303,7 @@ function Inner(props: { readonly session: SessionRecord }) {
                           variant="secondary"
                           size="sm"
                           type="button"
+                          busy={providerConnectionsForRun.loading}
                           onClick={() => void refetchProviderConnections()}
                         >
                           {t("common.retry")}
@@ -2252,7 +2365,10 @@ function Inner(props: { readonly session: SessionRecord }) {
                               logsLoading={logs.loading}
                               logsError={logs.error}
                               hasLogData={Boolean(logData())}
-                              onRetryLogs={() => void refetchLogs()}
+                              onRetryLogs={() => {
+                                setLogPollFailures(0);
+                                void refetchLogs();
+                              }}
                               classifyCode={accessIssueFromErrorCode}
                               Pre={DiagnosticPre}
                             />
@@ -2269,7 +2385,10 @@ function Inner(props: { readonly session: SessionRecord }) {
                             size="sm"
                             type="button"
                             busy={logs.loading}
-                            onClick={() => void refetchLogs()}
+                            onClick={() => {
+                              setLogPollFailures(0);
+                              void refetchLogs();
+                            }}
                           >
                             {t("common.retry")}
                           </Button>

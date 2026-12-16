@@ -369,8 +369,9 @@ describe("StoreBrowser install UI", () => {
 
     // F#5: Store & detail craft rules.
     expect(installCss).toContain(".iv-app-summary { margin: var(--tg-s-5) 0; }");
-    expect(storeBrowserCss).toContain("align-self: flex-start;");
-    expect(storeBrowserCss).toContain("margin-top: 0.2em;");
+    expect(storeBrowserCss).toContain("display: inline-block;");
+    expect(storeBrowserCss).toContain("vertical-align: -0.18em;");
+    expect(storeBrowserCss).toContain("margin-inline-start: 0.2em;");
     expect(storeBrowserCss).toContain("var(--tg-line-control, var(--tg-line-strong))");
     expect(storeBrowserCss).toContain(".tcs-btn:not(:disabled):not(.tcs-primary):hover");
     expect(storeBrowserCss).toContain(".tcs-sort:hover");
@@ -638,5 +639,59 @@ describe("StoreBrowser install UI", () => {
     expect(offerBlock).toContain("if (loading()) return;");
     expect(offerBlock).toContain("if (hadMoreFocus && willRemoveMore)");
     expect(offerBlock).toContain('reviewList?.querySelectorAll<HTMLLIElement>(":scope > li")[firstNewIndex]');
+  });
+
+  test("Wave 13B: Store WCAG AA placeholders, inline chevron flow, 840px/360px layout, 44px touch targets, custom select, and cold-load CLS coalescing", () => {
+    const displayOptionsCss = readFileSync(
+      resolve(here, "../../../../../dashboard/src/views/store/StoreDisplayOptionsPanel.css"),
+      "utf8",
+    );
+
+    // C7A2-01: WCAG AA placeholder contrast + <=360px vertical stack for .tcs-add.
+    expect(storeBrowserCss).toMatch(
+      /\.tcs-search input::placeholder\s*\{[^}]*color:\s*var\(--tg-fg-subtle,\s*var\(--c-muted\)\);[^}]*opacity:\s*1;/u,
+    );
+    expect(displayOptionsCss).toMatch(
+      /\.tcs-add input::placeholder\s*\{[^}]*color:\s*var\(--tg-fg-subtle,\s*var\(--c-muted\)\);[^}]*opacity:\s*1;/u,
+    );
+    expect(displayOptionsCss).toMatch(
+      /@media \(max-width:\s*360px\)\s*\{[^@]*\.tcs-add\s*\{[^}]*flex-direction:\s*column;/u,
+    );
+
+    // C7A2-03: Inline title chevron flow, 840px tablet 1-column grid, 360px card wrapping.
+    expect(storeBrowserCss).toMatch(/\.tcs-page-list \.tcs-card-open\s*\{[^}]*display:\s*inline;/u);
+    expect(storeBrowserCss).toMatch(
+      /\.tcs-card-detail-cue\s*\{[^}]*display:\s*inline-block;[^}]*vertical-align:\s*-0\.18em;[^}]*margin-inline-start:\s*0\.2em;/u,
+    );
+    expect(storeBrowserCss).toMatch(
+      /@media \(max-width:\s*840px\)\s*\{[^@]*\.tcs-page-list \.tcs-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/u,
+    );
+    expect(storeBrowserCss).toMatch(
+      /@media \(max-width:\s*360px\)\s*\{[^@]*\.tcs-page-list \.tcs-card-actions\s*\{[^}]*grid-column:\s*2;/u,
+    );
+
+    // C7A2-10: 44x44 touch targets on .tcs-btn.tcs-sm and .tcs-search-clear.
+    expect(storeBrowserCss).toMatch(/\.tcs-btn\.tcs-sm\s*\{[^}]*min-width:\s*44px;[^}]*min-height:\s*44px;/u);
+    expect(storeBrowserCss).toMatch(/\.tcs-search-clear\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px;/u);
+
+    // C7A2-11: Custom chevron on .tcs-sort with light theme and forced-colors fallback
+    // matching the (0, 3, 0) Light-theme specificity so High Contrast Mode drops the SVG chevron.
+    expect(displayOptionsCss).toMatch(/\.tcs-sort\s*\{[^}]*appearance:\s*none;[^}]*background-position:\s*right 12px center;/u);
+    const lightSortIdx = displayOptionsCss.indexOf(':root[data-theme="light"] .tcs-sort {');
+    const forcedSortIdx = displayOptionsCss.indexOf("@media (forced-colors: active)");
+    expect(lightSortIdx).toBeGreaterThan(-1);
+    expect(forcedSortIdx).toBeGreaterThan(lightSortIdx);
+    expect(displayOptionsCss).toMatch(
+      /@media \(forced-colors:\s*active\)\s*\{\s*\.tcs-sort,\s*:root\[data-theme="light"\] \.tcs-sort\s*\{[^}]*appearance:\s*auto;[^}]*background-image:\s*none;/u,
+    );
+
+    // C7A2-02: Cold-load CLS coalescing, skeleton initial-load marker, and hidden Load More during initial skeleton.
+    expect(storeBrowserSource).toContain("const INITIAL_BATCH_COALESCE_MS = 250;");
+    expect(storeBrowserSource).toContain("const INITIAL_INVENTORY_COALESCE_MS = 250;");
+    expect(storeBrowserSource).toContain("(agg().loading && agg().items.length === 0)");
+    expect(storeBrowserSource).not.toContain("(agg().loading && displayed().length === 0)");
+    expect(storeBrowserSource).toContain('data-tcs-initial-load={initialCatalogPending() ? "" : undefined}');
+    expect(storeBrowserSource).toContain("<Show when={!agg().done && !initialCatalogPending()}>");
+    expect(storeBrowserSource).toContain("cancelInitialCoalesce?.();");
   });
 });

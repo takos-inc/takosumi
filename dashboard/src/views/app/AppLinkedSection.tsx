@@ -1,3 +1,4 @@
+import "./app-page-panes.css";
 import { createEffect, createRenderEffect, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import type { CapsuleAppLink, CapsuleAppView } from "takosumi-contract";

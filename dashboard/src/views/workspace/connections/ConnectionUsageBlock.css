@@ -1,0 +1,76 @@
+/* Base layout for ConnectionUsageBlock, shared between ConnectionsTab and
+   BillingTab (/account/usage). Extracted from account-views.css so /account
+   Profile never downloads connection-usage readout rules. */
+
+/* A provider's usage detail links back to its connection list. */
+.acct-quota-compact-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--tg-accent-text);
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.acct-quota-compact-link:hover {
+  text-decoration: underline;
+}
+.conn-usage-block {
+  display: grid;
+  min-width: 0;
+  gap: var(--tg-s-2);
+  padding: var(--tg-s-2) var(--tg-s-3);
+  border: 1px solid var(--tg-line);
+  border-radius: var(--tg-r-md);
+  background: var(--tg-bg-subtle);
+  font-size: var(--tg-fs-sm);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.conn-usage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--tg-s-1) var(--tg-s-3);
+}
+.conn-usage-head:not(:first-child) {
+  margin-top: var(--tg-s-2);
+}
+.conn-usage-primary {
+  font-weight: 620;
+  color: var(--tg-fg);
+}
+.conn-usage-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tg-s-1) var(--tg-s-3);
+  color: var(--tg-fg-muted);
+  font-size: var(--tg-fs-xs);
+}
+.conn-usage-meta a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  gap: var(--tg-s-1);
+  color: var(--tg-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.conn-usage-bar {
+  height: 6px;
+  width: 100%;
+  border-radius: var(--tg-r-full);
+  background: var(--tg-bg-hi);
+  overflow: hidden;
+}
+.conn-usage-bar-fill {
+  height: 100%;
+  border-radius: var(--tg-r-full);
+  background: var(--tg-info);
+  transition: width 160ms var(--tg-ease);
+}
+.usage-at-limit .conn-usage-bar-fill {
+  background: var(--tg-warn);
+}

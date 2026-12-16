@@ -1,5 +1,6 @@
 import { createResource, createSignal, onCleanup, Show } from "solid-js";
-import { Button, FormField, Input, KVList, Toast } from "../../../components/ui/index.ts";
+import { Button, FormField, Input, Toast } from "../../../components/ui/index.ts";
+import KVList from "../../../components/ui/KVList.tsx";
 import { type MessageKey, t } from "../../../i18n/index.ts";
 import { settledOrUndefined } from "../../../lib/resource-read.ts";
 import { passwordErrorKey, readSignInMethods, setAccountPassword, validNewPassword } from "../lib/password-auth.ts";

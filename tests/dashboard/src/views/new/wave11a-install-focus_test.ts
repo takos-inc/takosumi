@@ -14,13 +14,14 @@ describe("Wave 11A install flow focus, busy feedback, announcements, and error r
     expect(runner).toContain('<span class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="install-stage-status">');
     expect(runner).toContain("{stageAnnouncement()}");
 
-    // Install completion screen keeps the non-decorative Spinner accessible name ("Loading…").
+    // Install completion reading state uses decorative Spinner + visible role="status" finalizing copy.
     const completeSlice = runner.slice(
       runner.indexOf('data-testid="install-complete"'),
       runner.indexOf("function AttemptProblem("),
     );
-    expect(completeSlice).toContain("<Spinner size={18} />");
-    expect(completeSlice).not.toContain("<Spinner decorative size={18} />");
+    expect(completeSlice).toContain('<span class="iv-complete-reading" role="status">');
+    expect(completeSlice).toContain("<Spinner size={18} decorative />");
+    expect(completeSlice).not.toContain('class="iv-complete-reading-text" aria-hidden="true"');
 
     // copyHostUrl reports copied or failed feedback instead of swallowing errors silently.
     expect(runner).toContain('const [copyHostUrlState, setCopyHostUrlState] = createSignal<"idle" | "copied" | "failed">("idle");');
@@ -111,7 +112,7 @@ describe("Wave 11A install flow focus, busy feedback, announcements, and error r
     expect(exec).not.toContain("disabled={applying() || discarding()}");
     expect(exec).not.toContain("disabled={restarting()}");
     expect(exec).not.toContain("disabled={applying() || checkingApply()}");
-    expect(exec).toContain("if (discarding() || applying()) return;");
+    expect(exec).toContain("if (discarding() || applying() || restarting() || approving()) return;");
 
     // Reload costs keeps focus during retry and restores cleanly if the button unmounts on recovery.
     expect(exec).toContain("const [retryingPlanCostFor, setRetryingPlanCostFor] = createSignal<string>();");

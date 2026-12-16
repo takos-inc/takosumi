@@ -9,11 +9,10 @@ import {
   Badge,
   Card,
   CardHeader,
-  KVList,
-  type KVItem,
   StatusBadge,
   type Tone,
 } from "../../components/ui/index.ts";
+import KVList, { type KVItem } from "../../components/ui/KVList.tsx";
 
 function providerResolutionStatusLabel(
   status: ProviderResolution["status"],
@@ -220,9 +219,12 @@ export function RunChangesDetails(props: {
           const items = () => props.changesByAction[action];
           return (
             <div class="wa-change-col">
-              <h4>
+              <h2
+                class="wa-change-col-title"
+                style="margin:0 0 var(--tg-s-2);font-size:var(--tg-fs-sm);text-transform:uppercase;letter-spacing:0.06em;color:var(--tg-fg-muted)"
+              >
                 {t(`run.changes.${action}` as Parameters<typeof t>[0])}
-              </h4>
+              </h2>
               <Show
                 when={items().length > 0}
                 fallback={<p class="muted">{t("common.none")}</p>}

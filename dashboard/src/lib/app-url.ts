@@ -154,3 +154,12 @@ export function legacyInstallLocatorCapsuleId(search: string): string | undefine
   const id = params.get("capsule") ?? "";
   return CAPSULE_LINK_ID.test(id) ? id : undefined;
 }
+
+/**
+ * The install page of one unfinished install attempt. It shows that attempt
+ * as it stands (reading, the sheet, the review) and continues from there.
+ */
+export function installAttemptHref(installPlanId: string): string {
+  if (!/^gip_[a-f0-9]{16}$/u.test(installPlanId)) throw new TypeError("Invalid install attempt id");
+  return `/new?installPlan=${installPlanId}`;
+}

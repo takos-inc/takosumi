@@ -1,6 +1,6 @@
 import { useNavigate } from "@solidjs/router";
 import { currentSessionCheck } from "../views/account/lib/session.ts";
-import { safeInstalledAppIcon } from "./control-api.ts";
+import { safeInstalledAppIcon } from "./safe-app-icon.ts";
 import type { VerifiedInstallActivity } from "./install-activity-feed.ts";
 import { randomUuid } from "./random-uuid.ts";
 import { useTabBrowse } from "./tab-browse.ts";

@@ -57,11 +57,13 @@ describe("RunGroupView", () => {
     // read would never show members progressing. Mirror RunView's fallback
     // poll: ~5s while any member run is non-terminal, visibility-aware.
     expect(source).toContain("RUN_GROUP_POLL_MS");
+    expect(source).toContain("RUN_GROUP_POLL_MAX_MS");
+    expect(source).toContain("MAX_RUN_GROUP_ERROR_POLLS");
     expect(source).toContain("isTerminalRunStatus");
     expect(source).toContain("anyMemberActive");
     expect(source).toContain("visibilitychange");
     expect(source).toContain(
-      "setTimeout(() => void refetch(), RUN_GROUP_POLL_MS)",
+      "const delay = Math.min(RUN_GROUP_POLL_MS * 2 ** failures, RUN_GROUP_POLL_MAX_MS);",
     );
     // Manual refresh affordance in the header — busy ONLY for a user click,
     // never on the 5s poll refetch (that flickered and evicted focus).

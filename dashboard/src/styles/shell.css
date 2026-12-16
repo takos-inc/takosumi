@@ -319,13 +319,20 @@
   color: var(--tg-accent-text);
 }
 .user-menu-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
   margin-inline-start: auto;
-  min-width: 20px;
-  padding: 1px 5px;
+  min-width: 1.45em;
+  height: 1.45em;
+  padding: 0 0.4em;
   border-radius: var(--tg-r-full);
   background: var(--tg-danger-emphasis);
   color: var(--tg-danger-fg);
   font-size: var(--tg-fs-xs);
+  font-weight: 650;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -390,7 +397,7 @@
    footer link reachable throughout, including during a delayed response. */
 .app-shell-content:has(
   [data-route-pending], [data-app-initial-load], [data-app-loading="history"]:not([hidden]),
-  #history[aria-busy="true"]:not([hidden])
+  #history[aria-busy="true"]:not([hidden]), [data-tcs-initial-load]
 ) + .app-shell-footer:not(:focus-within) {
   visibility: hidden;
 }

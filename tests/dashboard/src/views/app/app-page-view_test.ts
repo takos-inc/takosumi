@@ -399,7 +399,10 @@ describe("installed app page", () => {
     expect(continueInstall).toContain("navigate(installAttemptHref(attempt));");
     expect(continueInstall).toContain("advanced.installPlan.createdBy !== props.principalId");
     expect(continueInstall).toContain('throw new Error(t("app.problem.installNeedsInput"));');
-    expect(continueInstall).toContain("if (!attempt) return extractRunId(await planCapsule(capsuleId()));");
+    expect(continueInstall).toContain("if (!attempt) {");
+    expect(continueInstall).toContain(
+      "return extractRunId(await planCapsule(capsuleId(), { isCurrent }));",
+    );
   });
 
   test("a stalled version change is continued through its own coordinator; updates wait while one is under way", () => {
@@ -443,7 +446,10 @@ describe("installed app page", () => {
     expect(page).toContain("planRevision: (_capsuleId, ref, isCurrent) => createRevisionRun(ref, isCurrent),");
     // A problem that names no run re-plans the installed version (never the
     // Source's default ref); only an unapplied app plans its saved settings.
-    expect(page).toContain("if (!applied()) return extractRunId(await planCapsule(capsuleId()));");
+    expect(page).toContain("if (!applied()) {");
+    expect(page).toContain(
+      "return extractRunId(await planCapsule(capsuleId(), { isCurrent }));",
+    );
     expect(page).toContain("return extractRunId(await versionPlanApi.planRollback(installed, isCurrent));");
     expect(page).toContain('const purpose: ReviewPurpose = removal ? "uninstall" : applied() ? "apply" : "install";');
     // The installed ref never falls back to the Source's default ref.

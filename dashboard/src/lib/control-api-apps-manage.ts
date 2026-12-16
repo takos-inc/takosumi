@@ -44,7 +44,9 @@ import {
   type CapsuleUsageSummary,
   type RetryCapsuleInterfaceMaterializationFailureInput,
 } from "./control-api-core.ts";
-import { getCapsule, isCapsuleResponse } from "./control-api-apps-read.ts";
+import { getCapsule, getCapsuleConfigurationContext, isCapsuleResponse } from "./control-api-apps-read.ts";
+
+export { getCapsuleConfigurationContext };
 import {
   listOwnershipTransfers,
   type AppOwnershipTransfer,
@@ -103,55 +105,6 @@ export async function getCapsuleUsageSummary(
     `${BASE}/capsules/${encodeURIComponent(capsuleId)}/usage-summary`,
   );
   return body.summary;
-}
-
-/**
- * Reads the Capsule and its exact deployment-intent CAS guard from one server
- * snapshot. Settings must echo this guard into the single Configuration Plan
- * request; separate GETs could accidentally combine different authorities.
- */
-export async function getCapsuleConfigurationContext(
-  id: string,
-  options: Pick<RequestOpts, "signal" | "isCurrent" | "cache" | "reuseRecentSharedAuthProbe"> = {},
-): Promise<{
-  readonly capsule: Capsule;
-  readonly authorityGuard: string;
-  readonly configurationPlanResumable?: true;
-}> {
-  let responseStatus: number | undefined;
-  const body = await withControlDeadline("App settings read", options, (scope) => controlFetch<{
-    capsule: Capsule;
-    installConfigReAdoption: {
-      readonly authorityGuard: string;
-      readonly configurationPlanResumable?: true;
-    };
-  }>(`${BASE}/capsules/${encodeURIComponent(id)}`, {
-    ...scope, reuseRecentSharedAuthProbe: options.reuseRecentSharedAuthProbe,
-    onResponseStatus: (status) => {
-      if (status === 403 || status === 404) responseStatus = status;
-    },
-  })).catch((failure: unknown) => {
-    throwIfReadRetired(options);
-    throw clientRejectionOnDeadline(responseStatus, failure) ?? failure;
-  });
-  if (
-    !isCapsuleResponse(body.capsule) ||
-    typeof body.installConfigReAdoption?.authorityGuard !== "string" ||
-    body.installConfigReAdoption.authorityGuard.length === 0
-  ) {
-    throw new ControlApiError(
-      502,
-      "invalid_capsule_authority_response",
-      "Capsule authority read returned an invalid response.",
-    );
-  }
-  return {
-    capsule: body.capsule,
-    authorityGuard: body.installConfigReAdoption.authorityGuard,
-    ...(body.installConfigReAdoption.configurationPlanResumable === true
-      ? { configurationPlanResumable: true }
-      : {}),
-  };
 }
 
 /** Creates one reviewed successor for the Capsule's complete configuration. */
@@ -595,10 +548,12 @@ export async function createStateVersionRollbackPlan(
 export async function dismissCapsulePlan(
   capsuleId: string,
   runId?: string,
+  options: Pick<RequestOpts, "isCurrent"> = {},
 ): Promise<{ readonly dismissed: true; readonly capsuleId: string; readonly runId: string; readonly dismissedAt: string }> {
   return await controlFetch(
     `${BASE}/capsules/${encodeURIComponent(capsuleId)}/dismiss-plan`,
     {
+      ...options,
       method: "POST",
       body: runId ? { runId } : {},
     },

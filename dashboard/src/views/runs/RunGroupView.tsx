@@ -21,6 +21,7 @@ import {
 import { useParams } from "@solidjs/router";
 import { Layers } from "lucide-solid";
 import Page from "../account/components/auth/Page.tsx";
+import { currentSessionCheck } from "../account/lib/session.ts";
 import {
   ControlApiError,
   type Run,
@@ -45,6 +46,8 @@ import { fetchFailedMessage } from "../../lib/error-copy.ts";
 import { appPageHref } from "../../lib/app-links.ts";
 
 const RUN_GROUP_POLL_MS = 5_000;
+const RUN_GROUP_POLL_MAX_MS = 30_000;
+const MAX_RUN_GROUP_ERROR_POLLS = 5;
 
 export default function RunGroupView() {
   return <Page title={t("runGroup.title")}>{() => <Inner />}</Page>;
@@ -55,8 +58,14 @@ function Inner() {
   const groupId = createMemo(() => params.id ?? "");
   const readScope = createMemo(() => ({ id: groupId() }));
   let disposed = false;
+  let activeController: AbortController | undefined;
+  const abortActiveRequest = () => {
+    activeController?.abort();
+    activeController = undefined;
+  };
   onCleanup(() => {
     disposed = true;
+    abortActiveRequest();
   });
 
   // Track which route scope produced the current error so navigating from an
@@ -66,6 +75,7 @@ function Inner() {
     readonly scope: ReturnType<typeof readScope>;
     readonly error: unknown;
   }>();
+  const [consecutivePollErrors, setConsecutivePollErrors] = createSignal(0);
   let requestSeq = 0;
   const [group, { refetch }] = createResource<
     RunGroupWithRuns,
@@ -73,19 +83,36 @@ function Inner() {
   >(
     readScope,
     async (scope, { refetching }) => {
+      abortActiveRequest();
+      const controller = new AbortController();
+      activeController = controller;
       const seq = ++requestSeq;
-      if (!refetching) setErrorState(undefined);
+      const isCurrentSession = currentSessionCheck();
+      const isCurrent = () =>
+        !disposed && seq === requestSeq && readScope() === scope && isCurrentSession();
+      if (!refetching) {
+        setErrorState(undefined);
+        setConsecutivePollErrors(0);
+      }
       try {
-        const value = await getRunGroup(scope.id);
-        if (seq === requestSeq && readScope() === scope) {
+        const value = await getRunGroup(scope.id, {
+          signal: controller.signal,
+          isCurrent,
+          reuseRecentSharedAuthProbe: !refetching,
+        });
+        if (isCurrent()) {
           setErrorState(undefined);
+          setConsecutivePollErrors(0);
         }
         return value;
       } catch (cause) {
-        if (seq === requestSeq && readScope() === scope) {
+        if (isCurrent()) {
           setErrorState({ scope, error: cause });
+          if (refetching) setConsecutivePollErrors((count) => count + 1);
         }
         throw cause;
+      } finally {
+        if (activeController === controller) activeController = undefined;
       }
     },
   );
@@ -101,6 +128,11 @@ function Inner() {
   // The router can keep this component mounted while :id changes. Never show
   // the last group's rows, links, or refresh action under the next group URL
   // or after a definitive access refusal. Transient reads keep the snapshot.
+  const readDenied = () => {
+    const error = groupError();
+    return error instanceof ControlApiError &&
+      (error.status === 401 || error.status === 403);
+  };
   const readRetired = () => {
     const error = groupError();
     return error instanceof ControlApiError &&
@@ -121,8 +153,8 @@ function Inner() {
   // A grouped update executes over minutes — a single static read would never
   // show members progressing to デプロイ済み. Mirror RunView's fallback poll:
   // refetch every ~5s while any member run is non-terminal, pause on a hidden
-  // tab (refetch on return), stop once every member has settled. Reads the
-  // snapshot, so a transient refetch error keeps the poll alive.
+  // tab (refetch on return), back off and cap consecutive poll failures, and
+  // stop once every member has settled.
   const anyMemberActive = createMemo(() => {
     const current = snapshot();
     if (!current) return false;
@@ -131,16 +163,40 @@ function Inner() {
   const [pageVisible, setPageVisible] = createSignal(
     typeof document === "undefined" || document.visibilityState !== "hidden",
   );
+  const [online, setOnline] = createSignal(
+    typeof navigator === "undefined" || navigator.onLine !== false,
+  );
   if (typeof document !== "undefined") {
     const onVisibility = () => {
       const visible = document.visibilityState !== "hidden";
       setPageVisible(visible);
-      if (visible && anyMemberActive() && !group.loading) void refetch();
+      if (visible) {
+        setConsecutivePollErrors(0);
+        if (anyMemberActive() && !group.loading && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+          void refetch();
+        }
+      }
     };
     document.addEventListener("visibilitychange", onVisibility);
     onCleanup(() =>
       document.removeEventListener("visibilitychange", onVisibility),
     );
+  }
+  if (typeof window !== "undefined") {
+    const onOnline = () => {
+      setOnline(true);
+      setConsecutivePollErrors(0);
+      if (pageVisible() && anyMemberActive() && !group.loading) void refetch();
+    };
+    const onOffline = () => {
+      setOnline(false);
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    onCleanup(() => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    });
   }
   createEffect(() => {
     // Re-arm after every settle so the poll chains (state flips
@@ -148,7 +204,14 @@ function Inner() {
     // arming while a read is already in flight so >5s responses never overlap.
     void group.state;
     if (!pageVisible() || !anyMemberActive() || group.loading) return;
-    const timer = setTimeout(() => void refetch(), RUN_GROUP_POLL_MS);
+    if (!online() || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+    const failures = consecutivePollErrors();
+    if (failures >= MAX_RUN_GROUP_ERROR_POLLS) return;
+    const delay = Math.min(RUN_GROUP_POLL_MS * 2 ** failures, RUN_GROUP_POLL_MAX_MS);
+    const timer = setTimeout(() => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      void refetch();
+    }, delay);
     onCleanup(() => clearTimeout(timer));
   });
 
@@ -201,6 +264,7 @@ function Inner() {
   const manualRefresh = async (): Promise<void> => {
     if (manualRefreshing()) return;
     const token = ++manualRefreshToken;
+    setConsecutivePollErrors(0);
     setManualRefreshing(true);
     try {
       await refetch();
@@ -235,6 +299,19 @@ function Inner() {
         }
       />
 
+      {/* One polite line so member-status transitions are not silent to
+          assistive tech (the visible badges swap with no announcement). Mount
+          the region EMPTY above `<Switch>` before `snapshot()` lands so the
+          first value announces as a change instead of pre-existing content. */}
+      <p class="sr-only" role="status" aria-live="polite">
+        <Show when={snapshot() && totalCount() > 0}>
+          {t("runGroup.progressStatus", {
+            done: doneCount(),
+            total: totalCount(),
+          })}
+        </Show>
+      </p>
+
       <Switch>
         <Match when={!snapshot() && group.loading && !groupError()}>
           <Card>
@@ -244,40 +321,47 @@ function Inner() {
         {/* Initial load failed — nothing to render yet. A refetch error while
             a snapshot exists falls through to the content match below. */}
         <Match when={groupError() && !snapshot()}>
-          <EmptyState
-            icon={<Layers size={28} />}
-            title={t("runGroup.title")}
-            message={fetchFailedMessage(groupError(), t)}
-            action={
-              <Button
-                variant="secondary"
-                size="sm"
-                type="button"
-                busy={manualRefreshing()}
-                onClick={() => void manualRefresh()}
-              >
-                {t("common.retry")}
-              </Button>
+          <Show
+            when={readRetired()}
+            fallback={
+              <EmptyState
+                icon={<Layers size={28} />}
+                title={t("runGroup.title")}
+                message={fetchFailedMessage(groupError(), t)}
+                action={
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    type="button"
+                    busy={manualRefreshing()}
+                    onClick={() => void manualRefresh()}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                }
+              />
             }
-          />
+          >
+            <EmptyState
+              icon={<Layers size={28} />}
+              title={t(readDenied() ? "run.accessDeniedTitle" : "run.notFoundTitle")}
+              message={t(readDenied() ? "run.accessDeniedMessage" : "run.notFoundMessage")}
+              action={
+                <Button
+                  variant="secondary"
+                  href="/"
+                  rel={readDenied() ? "external" : undefined}
+                >
+                  {t("app.backHome")}
+                </Button>
+              }
+            />
+          </Show>
         </Match>
         <Match when={snapshot()}>
           {(g) => {
             return (
               <div class="wa-stack">
-                {/* One polite line so member-status transitions are not
-                    silent to assistive tech (the visible badges swap with no
-                    announcement). Mount the region EMPTY and fill it once the
-                    snapshot lands so the first value announces as a change,
-                    not as pre-existing content the reader skips. */}
-                <p class="sr-only" role="status" aria-live="polite">
-                  <Show when={totalCount() > 0}>
-                    {t("runGroup.progressStatus", {
-                      done: doneCount(),
-                      total: totalCount(),
-                    })}
-                  </Show>
-                </p>
                 <Show when={groupError()}>
                   <p class="wa-notice" role="alert">
                     {t("runGroup.refreshFailed")}

@@ -38,7 +38,7 @@ test("an unfinished install continues in place from its saved settings, never th
   // review; the old `/new?capsule=` locator now redirects to the app page.
   const continueInstall = page.slice(page.indexOf("const continueInstall = () =>"), page.indexOf("const continueRevision ="));
   expect(continueInstall).toContain('"install",');
-  expect(continueInstall).toContain("extractRunId(await planCapsule(capsuleId()))");
+  expect(continueInstall).toContain("extractRunId(await planCapsule(capsuleId(), { isCurrent }))");
   expect(page).not.toContain("/new?capsule=");
   expect(read("dashboard/src/lib/app-page.ts")).toContain('return "app.problem.continueInstall";');
 });

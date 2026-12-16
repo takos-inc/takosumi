@@ -251,9 +251,51 @@ function isAbortError(cause: unknown): boolean {
   );
 }
 
+function abortReason(signal: AbortSignal): unknown {
+  return isAbortError(signal.reason)
+    ? signal.reason
+    : new DOMException("Request was aborted.", "AbortError");
+}
+
 function throwReadAbort(signal: AbortSignal): never {
-  if (isAbortError(signal.reason)) throw signal.reason;
-  throw new DOMException("Request was aborted.", "AbortError");
+  throw abortReason(signal);
+}
+
+function sleepWithSignal(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      globalThis.clearTimeout(timer);
+      reject(abortReason(signal!));
+    };
+    const timer = globalThis.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function waitForVisible(signal: AbortSignal): Promise<void> {
+  if (isDocumentVisible()) return Promise.resolve();
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const onVisibility = () => {
+      if (!isDocumentVisible()) return;
+      cleanup();
+      resolve();
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(abortReason(signal));
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 const defaultReadinessReaders: InstallReadinessReaders = {
@@ -281,8 +323,7 @@ export async function boundedRead<T>(
   );
   const sleep =
     options.sleep ??
-    ((duration: number) =>
-      new Promise<void>((resolve) => globalThis.setTimeout(resolve, duration)));
+    ((duration: number) => sleepWithSignal(duration, options.signal));
   let lastError: unknown;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (options.signal?.aborted) throwReadAbort(options.signal);
@@ -400,6 +441,13 @@ function isRunReadUnavailable(error: unknown): boolean {
     (error.status === 401 || error.status === 403 || error.status === 404);
 }
 
+function isDocumentVisible(): boolean {
+  return (
+    typeof document === "undefined" ||
+    (!document.hidden && document.visibilityState !== "hidden")
+  );
+}
+
 export default function InstallExecution(props: Props) {
   let disposed = false;
   let executionEpoch = 0;
@@ -420,22 +468,42 @@ export default function InstallExecution(props: Props) {
   const ownsRead = (scope: ReturnType<typeof readScope>) => !disposed && readScope() === scope;
   let authorizedRunScope: ReturnType<typeof readScope> | undefined;
   let terminalFrame: { scope: ReturnType<typeof readScope>; run: Run } | undefined;
+  const MAX_POLL_BACKOFF_TICKS = 8;
+  const MAX_CONSECUTIVE_POLL_FAILURES = 6;
+  let consecutivePollFailures = 0;
+  let pollTicksUntilRetry = 0;
+  const resetPollBackoff = () => {
+    consecutivePollFailures = 0;
+    pollTicksUntilRetry = 0;
+  };
   const [run, { mutate, refetch }] = createResource(runId, async (id) => {
     const scope = readScope();
     const frameAtStart = terminalFrame;
-    const value = await getRun(id, { cache: "no-store", isCurrent: () => ownsRead(scope) });
-    if (value.id !== id || value.capsuleId !== props.capsuleId ||
-      (props.backgroundApplyId === id && (value.type !== "apply" || value.planRunId !== props.planRunId))) {
-      throw new Error(t("installStore.recoveryUnverified"));
-    }
-    if (ownsRead(scope)) {
-      authorizedRunScope = scope;
-      // An overlapping GET can still return the Plan's earlier approval state.
-      if (terminalFrame?.scope === scope && terminalFrame !== frameAtStart && installRunNeedsFallbackRead(value)) {
-        return terminalFrame.run;
+    try {
+      const value = await getRun(id, { cache: "no-store", isCurrent: () => ownsRead(scope) });
+      if (value.id !== id || value.capsuleId !== props.capsuleId ||
+        (props.backgroundApplyId === id && (value.type !== "apply" || value.planRunId !== props.planRunId))) {
+        throw new Error(t("installStore.recoveryUnverified"));
       }
+      if (ownsRead(scope)) {
+        authorizedRunScope = scope;
+        resetPollBackoff();
+        // An overlapping GET can still return the Plan's earlier approval state.
+        if (terminalFrame?.scope === scope && terminalFrame !== frameAtStart && installRunNeedsFallbackRead(value)) {
+          return terminalFrame.run;
+        }
+      }
+      return value;
+    } catch (cause) {
+      if (ownsRead(scope) && !isRunReadUnavailable(cause)) {
+        consecutivePollFailures += 1;
+        pollTicksUntilRetry = Math.min(
+          2 ** Math.max(0, consecutivePollFailures - 1),
+          MAX_POLL_BACKOFF_TICKS,
+        );
+      }
+      throw cause;
     }
-    return value;
   });
   // Never `run()` / `run.latest`: both THROW once a load has failed, and the
   // 3s fallback read below must retain the last good Run through transient
@@ -500,6 +568,7 @@ export default function InstallExecution(props: Props) {
   const [approving, setApproving] = createSignal(false);
   const [confirmed, setConfirmed] = createSignal(false);
   const [restarting, setRestarting] = createSignal(false);
+  const [discarding, setDiscarding] = createSignal(false);
   // The load-failed Retry button must go busy ONLY for a user-initiated click —
   // tying it to `run.loading` made background 3s poll ticks disable the button
   // and evict keyboard focus.
@@ -508,6 +577,7 @@ export default function InstallExecution(props: Props) {
   const manualRetryRun = async (): Promise<void> => {
     if (manualRetrying()) return;
     const token = ++manualRetryToken;
+    resetPollBackoff();
     setManualRetrying(true);
     try {
       await refetch();
@@ -572,16 +642,25 @@ export default function InstallExecution(props: Props) {
       const latest = runLatest();
       // A pending fallback read already has its own deadline. Keep one read
       // in flight so later ticks cannot replace its eventual result/error.
-      // Definitive 401/403/404 refusals stop automatic polling and wait for an
-      // explicit Retry click.
+      // Pause while hidden or offline, back off and cap consecutive failures,
+      // and stop on definitive 401/403/404 refusals until an explicit Retry.
       if (
-        ownsRead(scope) &&
-        !run.loading &&
-        !isRunReadUnavailable(run.error) &&
-        installRunNeedsFallbackRead(latest)
+        !ownsRead(scope) ||
+        run.loading ||
+        !isDocumentVisible() ||
+        (typeof navigator !== "undefined" && navigator.onLine === false) ||
+        isRunReadUnavailable(run.error) ||
+        !installRunNeedsFallbackRead(latest)
       ) {
-        void refetch();
+        return;
       }
+      if (consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) return;
+      if (pollTicksUntilRetry > 1) {
+        pollTicksUntilRetry -= 1;
+        return;
+      }
+      pollTicksUntilRetry = 0;
+      void refetch();
     }, 3_000);
     onCleanup(() => {
       stopStream();
@@ -590,24 +669,41 @@ export default function InstallExecution(props: Props) {
   });
 
   if (typeof document !== "undefined") {
-    let wasHidden = document.visibilityState === "hidden";
+    let wasHidden = !isDocumentVisible();
     const onVisibility = () => {
-      const hidden = document.visibilityState === "hidden";
-      const returned = wasHidden && !hidden;
-      wasHidden = hidden;
-      // Active Runs already poll. Recheck a completed Run on return only, and
-      // never auto-retry after a definitive 401/403/404 refusal.
+      const visible = isDocumentVisible();
+      const returned = wasHidden && visible;
+      wasHidden = !visible;
+      if (returned) resetPollBackoff();
+      // Recheck both active Runs (whose 3s poll paused while hidden) and
+      // completed Runs on tab return; never auto-retry a 401/403/404 refusal.
       if (
         returned &&
         !run.loading &&
         !isRunReadUnavailable(run.error) &&
-        !installRunNeedsFallbackRead(runLatest())
+        (typeof navigator === "undefined" || navigator.onLine !== false)
       ) {
         void refetch();
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
     onCleanup(() => document.removeEventListener("visibilitychange", onVisibility));
+  }
+
+  if (typeof window !== "undefined") {
+    const onOnline = () => {
+      resetPollBackoff();
+      if (
+        isDocumentVisible() &&
+        !run.loading &&
+        !isRunReadUnavailable(run.error) &&
+        installRunNeedsFallbackRead(runLatest())
+      ) {
+        void refetch();
+      }
+    };
+    window.addEventListener("online", onOnline);
+    onCleanup(() => window.removeEventListener("online", onOnline));
   }
 
   const readinessKey = () => {
@@ -635,6 +731,7 @@ export default function InstallExecution(props: Props) {
       });
       const poll = async (): Promise<InstallReadinessResult> => {
         while (!signal.aborted) {
+          if (!isDocumentVisible()) await waitForVisible(signal);
           const state = await readInstallReadiness(
             key, defaultReadinessReaders, { signal }, stateVersionId,
             latest?.workspaceId, latest?.environment,
@@ -642,7 +739,7 @@ export default function InstallExecution(props: Props) {
           if (state === "ready" || state === "activation_failed") {
             return { kind: "state", value: state };
           }
-          await new Promise<void>((resolve) => setTimeout(resolve, READINESS_POLL_INTERVAL_MS));
+          await sleepWithSignal(READINESS_POLL_INTERVAL_MS, signal);
         }
         throwReadAbort(signal);
       };
@@ -695,6 +792,28 @@ export default function InstallExecution(props: Props) {
       : undefined;
   });
   const readinessPaused = () => !readiness.loading && readiness.latest?.kind === "paused";
+  const [retryingReadiness, setRetryingReadiness] = createSignal<
+    | {
+        readonly key: string;
+        readonly kind: "paused" | "read-failed";
+        readonly failure?: ReturnType<typeof friendlyError>;
+      }
+    | undefined
+  >();
+  createEffect(() => {
+    if (!readiness.loading) setRetryingReadiness(undefined);
+  });
+  const activeRetryingReadiness = () => {
+    const held = retryingReadiness();
+    return held && held.key === readinessKey() && readiness.loading ? held : undefined;
+  };
+  const displayReadinessFailure = () =>
+    readinessFailure() ??
+    (activeRetryingReadiness()?.kind === "read-failed"
+      ? activeRetryingReadiness()!.failure
+      : undefined);
+  const displayReadinessPaused = () =>
+    readinessPaused() || activeRetryingReadiness()?.kind === "paused";
 
   createEffect(() => {
     if (!readinessKey()) return;
@@ -747,7 +866,7 @@ export default function InstallExecution(props: Props) {
   const approve = async () => {
     // An out-of-date Plan is never approved either.
     if (props.blockedReason) return;
-    if (approving()) return;
+    if (approving() || discarding()) return;
     const plan = runLatest();
     if (!plan || plan.status !== "waiting_approval") return;
     const attempt = applyAttempt(plan);
@@ -770,7 +889,7 @@ export default function InstallExecution(props: Props) {
       if (approvalConfirmation === controller) approvalConfirmation = undefined;
       if (!ok) return;
     }
-    if (props.blockedReason || !isCurrent() || runLatest()?.status !== "waiting_approval" || approving()) return;
+    if (props.blockedReason || !isCurrent() || runLatest()?.status !== "waiting_approval" || approving() || discarding()) return;
     setApproving(true);
     setError(null);
     try {
@@ -789,6 +908,7 @@ export default function InstallExecution(props: Props) {
     // separate Run read starts. Its status is never taken from the listing.
     props.onAutoApplyDisarm?.();
     manualRetryToken += 1;
+    resetPollBackoff();
     batch(() => {
       setHasSeenApply(true);
       setLogsOpen(false);
@@ -825,7 +945,7 @@ export default function InstallExecution(props: Props) {
   };
   const install = async () => {
     if (planCost.loading || costIsBlocked()) return;
-    if (props.blockedReason || stalePlan() || refusedConnectionPlan() || applying() || applyUnconfirmed() || !planReady() || (destructive() && !confirmed())) return;
+    if (props.blockedReason || stalePlan() || refusedConnectionPlan() || applying() || discarding() || applyUnconfirmed() || !planReady() || (destructive() && !confirmed())) return;
     const plan = runLatest();
     if (!plan || plan.id !== runId() || plan.capsuleId !== props.capsuleId || !plan.workspaceId) return;
     const attempt = applyAttempt(plan);
@@ -898,6 +1018,7 @@ export default function InstallExecution(props: Props) {
     autoAppliedPlanId = undefined;
     executionEpoch += 1;
     manualRetryToken += 1;
+    resetPollBackoff();
     recoveryController?.abort();
     approvalConfirmation?.abort();
     batch(() => {
@@ -907,6 +1028,7 @@ export default function InstallExecution(props: Props) {
       setDispatched(false);
       setApproving(false);
       setRestarting(false);
+      setDiscarding(false);
       setManualRetrying(false);
       setLogsOpen(false);
       setConfirmed(false);
@@ -921,7 +1043,7 @@ export default function InstallExecution(props: Props) {
   const retryFailedInstall = async () => {
     const previous = runLatest();
     const capsuleId = previous?.capsuleId;
-    if (!previous || !capsuleId || restarting() || applyRequiresRecovery()) return;
+    if (!previous || !capsuleId || restarting() || discarding() || applyRequiresRecovery()) return;
     const attempt = applyAttempt(previous);
     const isCurrent = () => ownsApply(attempt);
     if (!isCurrent()) return;
@@ -933,6 +1055,7 @@ export default function InstallExecution(props: Props) {
       if (!isCurrent()) return;
       if (!id) throw new Error(t("installStore.planMissing"));
       manualRetryToken += 1;
+      resetPollBackoff();
       batch(() => {
         setLogsOpen(false);
         setManualRetrying(false);
@@ -949,13 +1072,19 @@ export default function InstallExecution(props: Props) {
   };
 
   const retryReadiness = () => {
+    const key = readinessKey();
+    if (!key || readiness.loading) return;
+    const paused = readinessPaused();
+    const failure = readinessFailure();
+    if (paused) setRetryingReadiness({ key, kind: "paused" });
+    else if (failure) setRetryingReadiness({ key, kind: "read-failed", failure });
     setError(null);
     void refetchReadiness();
   };
 
   const restartWithLatestSource = async () => {
     const previous = runLatest();
-    if (!previous || restarting() || applyRequiresRecovery()) return;
+    if (!previous || restarting() || discarding() || applyRequiresRecovery()) return;
     const attempt = applyAttempt(previous);
     if (!ownsApply(attempt)) return;
     setRestarting(true);
@@ -1045,9 +1174,8 @@ export default function InstallExecution(props: Props) {
     void install();
   });
 
-  const [discarding, setDiscarding] = createSignal(false);
   const discard = async () => {
-    if (discarding() || applying()) return;
+    if (discarding() || applying() || restarting() || approving()) return;
     setDiscarding(true);
     try {
       await props.onDiscard?.();
@@ -1062,7 +1190,7 @@ export default function InstallExecution(props: Props) {
         type="button"
         variant="ghost"
         busy={discarding()}
-        disabled={applying()}
+        disabled={applying() || restarting() || approving()}
         onClick={() => void discard()}
       >
         {props.purpose && props.purpose !== "install" ? t("app.review.cancel") : t("installStore.discard")}
@@ -1078,7 +1206,7 @@ export default function InstallExecution(props: Props) {
     isApplyRun(current.type) &&
     (current.status === "queued" || current.status === "running" ||
       (current.type === "apply" && current.status === "succeeded" &&
-        !readinessFailure() && !readinessPaused() && !readinessState()));
+        !displayReadinessFailure() && !displayReadinessPaused() && !readinessState()));
   const autoApplyingTransition = () =>
     isInstall() &&
     (awaitingAutoApplyCost() ||
@@ -1427,6 +1555,7 @@ export default function InstallExecution(props: Props) {
                       type="button"
                       variant="primary"
                       busy={approving()}
+                      disabled={discarding()}
                       aria-disabled={props.blockedReason ? "true" : undefined}
                       aria-describedby={props.blockedReason ? props.blockedReasonId ?? "iv-approve-outdated" : undefined}
                       onClick={() => void approve()}
@@ -1527,14 +1656,14 @@ export default function InstallExecution(props: Props) {
             <Show
               when={
                 current().type === "apply" &&
-                (readinessFailure() || readinessPaused())
+                ((readinessFailure() || readinessPaused()) || Boolean(activeRetryingReadiness()))
               }
             >
               {placeStatus(<div class="iv-error" role="alert">
                 <AlertCircle size={18} aria-hidden="true" />
                 <div>
-                  <strong>{t(readinessPaused() ? "installStore.readinessPaused" : "installStore.readinessFailed")}</strong>
-                  <Show when={readinessFailure()}>
+                  <strong>{t(displayReadinessPaused() ? "installStore.readinessPaused" : "installStore.readinessFailed")}</strong>
+                  <Show when={displayReadinessFailure()}>
                     {(failure) => (
                       <>
                         <p>{failure().message}</p>
@@ -1553,9 +1682,10 @@ export default function InstallExecution(props: Props) {
                     <Button
                       type="button"
                       variant="secondary"
+                      busy={readiness.loading}
                       onClick={retryReadiness}
                     >
-                      {t(readinessPaused() ? "installStore.checkReadinessAgain" : "common.retry")}
+                      {t(displayReadinessPaused() ? "installStore.checkReadinessAgain" : "common.retry")}
                     </Button>
                     <Show when={isInstall() && isApplyRun(current().type)}>
                       <Button href={appPageHref(props.capsuleId)} variant="secondary">
@@ -1580,16 +1710,17 @@ export default function InstallExecution(props: Props) {
                 <Show when={!isInstall() && isReviewRun(current().type) && !applyRequiresRecovery() && current().errorCode !== "capsule_lifecycle_action_failed"}>
                   <p>{t("app.problem.healthyStillRunning")}</p>
                 </Show>
-                <p>{runFailureHint(current().errorCode)}</p>
+                <p>{runFailureHint(current().errorCode, logLatest()?.logs.diagnostics)}</p>
                 <div class="iv-action-row">
                   <Show when={!applyRequiresRecovery() && isInstall() && isApplyRun(current().type) && canRetryApply()}>
-                    <Button type="button" variant="primary" busy={restarting()} onClick={() => void retryFailedInstall()}>{t("installStore.retryInstall")}</Button>
+                    <Button type="button" variant="primary" busy={restarting()} disabled={discarding()} onClick={() => void retryFailedInstall()}>{t("installStore.retryInstall")}</Button>
                   </Show>
                   <Show when={!applyRequiresRecovery() && isInstall() && isReviewRun(current().type)}>
                     <Button
                       type="button"
                       variant="primary"
                       busy={restarting()}
+                      disabled={discarding()}
                       onClick={() => void (canRestart() ? restartWithLatestSource() : retryFailedInstall())}
                     >
                       {canRestart() ? (props.restartLabel ?? t("installStore.restartWithLatestSource")) : t("installStore.retryInstall")}
@@ -1600,6 +1731,7 @@ export default function InstallExecution(props: Props) {
                       type="button"
                       variant="primary"
                       busy={restarting()}
+                      disabled={discarding()}
                       onClick={() => void restartWithLatestSource()}
                     >
                       {props.restartLabel ?? t("app.review.retry")}
@@ -1647,8 +1779,35 @@ export default function InstallExecution(props: Props) {
             </Show>
             <Show when={logsOpen()}>
               <Show when={logs.loading && !logLatest()}><Spinner size={16} /></Show>
-              <Show when={logs.error}><p role="alert">{fetchFailedMessage(logs.error, t)}</p></Show>
-              <Show when={!logs.error && logLatest()}>{(value) => <pre class="iv-log-lines" data-testid="install-run-logs">{
+              <Show when={logs.error && !logLatest()}>
+                <div class="iv-action-row" role="alert">
+                  <p>{fetchFailedMessage(logs.error, t)}</p>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    busy={logs.loading}
+                    onClick={() => void refetchLogs()}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              </Show>
+              <Show when={logs.error && logLatest()}>
+                <div class="iv-action-row" role="status">
+                  <p class="iv-muted">{fetchFailedMessage(logs.error, t)}</p>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    busy={logs.loading}
+                    onClick={() => void refetchLogs()}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              </Show>
+              <Show when={logLatest()}>{(value) => <pre class="iv-log-lines" data-testid="install-run-logs">{
                 formatRunLogDisplay(value().logs) || t("installStore.noLogs")
               }</pre>}</Show>
             </Show>

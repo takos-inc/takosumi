@@ -261,7 +261,13 @@ async function discardInstallAttempt(
     try {
       const discarded = confirmedDiscard(await discardGitInstallAttempt(plan.id, expected, scope));
       if (discarded) return discarded;
-      throw new Error("Discard response did not confirm the saved attempt");
+      throw new ControlApiError(
+        502,
+        "discard_response_unconfirmed",
+        "Discard response did not confirm the saved attempt",
+        undefined,
+        true,
+      );
     } catch (cause) {
       if (!isCurrent()) return undefined;
       if (outcomeUnknown(cause)) {
@@ -368,6 +374,7 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   const [submittingInstall, setSubmittingInstall] = createSignal(false);
   const [installDispatched, setInstallDispatched] = createSignal(false);
   const [backgroundReadFailed, setBackgroundReadFailed] = createSignal(false);
+  const [backgroundRetrying, setBackgroundRetrying] = createSignal(false);
   const [backgroundRetry, setBackgroundRetry] = createSignal(0);
   const pendingBackgroundId = createMemo(() => {
     const held = response();
@@ -728,6 +735,8 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     setSubmittingInstall(false);
     setInstallDispatched(false);
     setBackgroundReadFailed(false);
+    setBackgroundRetrying(false);
+    setBackgroundRetry(0);
     hasManualEdit = false;
     autoSentFor = undefined;
     unconfirmedPlanVersion = undefined;
@@ -837,14 +846,26 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
   // detail screen follows only its receipt with GETs. Leaving cancels reads,
   // never the job. A stalled or refused read offers a read-only retry.
   createEffect(on([pendingBackgroundId, backgroundRetry], ([id, retry]) => {
-    if (!id) return;
+    if (!id) {
+      setBackgroundReadFailed(false);
+      setBackgroundRetrying(false);
+      return;
+    }
     const expected = epoch;
     const session = currentSessionCheck();
     const controller = new AbortController();
     const { signal } = controller;
     const isCurrent = () => !disposed && !signal.aborted && session() && expected === epoch &&
       pendingBackgroundId() === id && retry === backgroundRetry();
-    setBackgroundReadFailed(false);
+    // Keep the read-failed alert and Retry button mounted (with busy) while
+    // a manual retry is in flight so focus is preserved until the read settles.
+    const isManualRetry = retry > 0 && untrack(backgroundReadFailed);
+    if (isManualRetry) {
+      setBackgroundRetrying(true);
+    } else {
+      setBackgroundReadFailed(false);
+      setBackgroundRetrying(false);
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     let reading = false;
     let polls = 0;
@@ -852,8 +873,11 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       if (document.hidden || !isCurrent() || backgroundReadFailed()) return;
       timer = setTimeout(() => void read(), Math.min(1_000 + polls * 500, 5_000));
     };
-    const read = async () => {
-      if (!isCurrent() || document.hidden || reading || backgroundReadFailed()) return;
+    const read = async (retrying = false) => {
+      if (!isCurrent() || document.hidden || reading || (backgroundReadFailed() && !retrying)) {
+        if (retrying && isCurrent()) setBackgroundRetrying(false);
+        return;
+      }
       reading = true;
       try {
         const receipt = await getGitInstallPlan(id, { signal, isCurrent });
@@ -862,11 +886,13 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
           setBackgroundReadFailed(true);
           return;
         }
+        setBackgroundReadFailed(false);
         if (isCurrent() && ++polls >= 60) setBackgroundReadFailed(true);
       } catch {
         if (isCurrent()) setBackgroundReadFailed(true);
       } finally {
         reading = false;
+        if (isCurrent()) setBackgroundRetrying(false);
         schedule();
       }
     };
@@ -879,8 +905,9 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
       clearTimeout(timer);
       controller.abort();
       document.removeEventListener("visibilitychange", visible);
+      setBackgroundRetrying(false);
     });
-    if (retry) void read();
+    if (retry) void read(isManualRetry);
     else schedule();
   }));
 
@@ -2120,7 +2147,12 @@ export function useInstallAttempt(options: InstallAttemptOptions) {
     installDispatched,
     pendingBackgroundId,
     backgroundReadFailed,
-    retryBackgroundRead: () => setBackgroundRetry((value) => value + 1),
+    backgroundRetrying,
+    retryBackgroundRead: () => {
+      if (backgroundRetrying() || !pendingBackgroundId()) return;
+      setBackgroundRetrying(true);
+      setBackgroundRetry((value) => value + 1);
+    },
     rememberSubmission,
     isFreshSession,
     submitInstall,

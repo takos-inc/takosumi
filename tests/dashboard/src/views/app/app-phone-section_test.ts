@@ -236,7 +236,8 @@ describe("use on your phone", () => {
 
   test("narrow viewports and 200% text zoom avoid horizontal overflow in app-page.css and app-phone.css", () => {
     const appPageCss = read("views/app/app-page.css");
-    expect(appPageCss).toContain("minmax(min(100%, 12rem), 1fr)");
+    const appPagePanesCss = read("views/app/app-page-panes.css");
+    expect(appPagePanesCss).toContain("minmax(min(100%, 12rem), 1fr)");
     expect(css).toContain("minmax(min(100%, 15rem), 1fr)");
     const narrowBlock = appPageCss.slice(
       appPageCss.indexOf("@media (max-width: 39.99rem)"),
