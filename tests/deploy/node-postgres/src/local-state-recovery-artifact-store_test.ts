@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import { ObjectKeyArtifactReferenceAllocator } from "../../../../core/adapters/storage/artifact-references.ts";
 import { sha256Digest } from "../../../../core/adapters/source/digest.ts";
@@ -70,7 +70,7 @@ async function adapter(
 }
 
 test("local recovery adapter stages encrypted state, verifies exact readback, and adopts only exact retries", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-state-recovery-adapter-"));
+  const tempDir = await mkdtemp(join(runnerTestDirectory(), "takosumi-local-state-recovery-adapter-"));
   try {
     const fileStore = createFileOpenTofuStateArtifactStore(join(tempDir, "state"), TEST_STATE_CRYPTO);
     const recoveryStore = await adapter(fileStore);
@@ -102,7 +102,7 @@ test("local recovery adapter stages encrypted state, verifies exact readback, an
 });
 
 test("local recovery adapter uses the persisted apps root for stage and verification", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-state-recovery-app-root-"));
+  const tempDir = await mkdtemp(join(runnerTestDirectory(), "takosumi-local-state-recovery-app-root-"));
   try {
     const fileStore = createFileOpenTofuStateArtifactStore(join(tempDir, "state"), TEST_STATE_CRYPTO);
     const recoveryStore = await adapter(fileStore, { storageRoot: "apps/capsule.local" });
@@ -126,7 +126,7 @@ test("local recovery adapter uses the persisted apps root for stage and verifica
 });
 
 test("local recovery adapter rejects unroundtrippable scope and oversized or invalid state", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-state-recovery-invalid-"));
+  const tempDir = await mkdtemp(join(runnerTestDirectory(), "takosumi-local-state-recovery-invalid-"));
   try {
     const recoveryStore = await adapter(createFileOpenTofuStateArtifactStore(join(tempDir, "state"), TEST_STATE_CRYPTO));
     const plaintextSha256 = await sha256Digest(TEST_STATE) as `sha256:${string}`;
@@ -157,7 +157,7 @@ test("local recovery adapter rejects unroundtrippable scope and oversized or inv
 
 test("local recovery ciphertext and authenticated scope metadata tampering fail closed", async () => {
   for (const tamper of ["ciphertext", "aad-metadata"] as const) {
-    const tempDir = await mkdtemp(join(tmpdir(), `takosumi-local-recovery-${tamper}-`));
+    const tempDir = await mkdtemp(join(runnerTestDirectory(), `takosumi-local-recovery-${tamper}-`));
     try {
       const root = join(tempDir, "state");
       const fileStore = createFileOpenTofuStateArtifactStore(root, TEST_STATE_CRYPTO);
@@ -188,7 +188,7 @@ test("local recovery ciphertext and authenticated scope metadata tampering fail 
 });
 
 test("concurrent exact local recovery stages converge and conflicting digest or owner never overwrites", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-recovery-race-"));
+  const tempDir = await mkdtemp(join(runnerTestDirectory(), "takosumi-local-recovery-race-"));
   try {
     const fileStore = createFileOpenTofuStateArtifactStore(join(tempDir, "state"), TEST_STATE_CRYPTO);
     const recoveryStore = await adapter(fileStore);
@@ -223,7 +223,7 @@ test("concurrent exact local recovery stages converge and conflicting digest or 
 });
 
 test("local recovery exact retry reconciles a lost commit acknowledgement without replacing ciphertext", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-recovery-lost-ack-"));
+  const tempDir = await mkdtemp(join(runnerTestDirectory(), "takosumi-local-recovery-lost-ack-"));
   try {
     const fileStore = createFileOpenTofuStateArtifactStore(join(tempDir, "state"), TEST_STATE_CRYPTO);
     let commitCalls = 0;
@@ -262,7 +262,7 @@ test("local recovery exact retry reconciles a lost commit acknowledgement withou
 });
 
 test("local recovery verifier bounds oversized occupied v2-prefixed files before allocation", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-recovery-verify-oversize-"));
+  const tempDir = await mkdtemp(join(runnerTestDirectory(), "takosumi-local-recovery-verify-oversize-"));
   try {
     const root = join(tempDir, "state");
     const fileStore = createFileOpenTofuStateArtifactStore(root, TEST_STATE_CRYPTO);
@@ -291,7 +291,7 @@ test("local recovery verifier bounds oversized occupied v2-prefixed files before
 });
 
 test("staged local recovery commits Core generation one and local Plan receives the exact recovered bytes", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-state-recovery-plan-"));
+  const tempDir = await mkdtemp(join(runnerTestDirectory(), "takosumi-local-state-recovery-plan-"));
   let server: ReturnType<typeof Bun.serve> | undefined;
   try {
     const stateArtifactStore = createFileOpenTofuStateArtifactStore(join(tempDir, "state"), TEST_STATE_CRYPTO);
@@ -460,7 +460,7 @@ test("staged local recovery commits Core generation one and local Plan receives 
 
 test("local recovery round-trips OpenTofu opaque hex lineages without RFC bit restrictions", async () => {
   type StateInput = Parameters<LocalOpenTofuStateRecoveryArtifactStore["stage"]>[0];
-  const tempDir = await mkdtemp(join(tmpdir(), "takosumi-local-recovery-lineage-"));
+  const tempDir = await mkdtemp(join(runnerTestDirectory(), "takosumi-local-recovery-lineage-"));
   try {
     const lineages = [
       "123e4567-e89b-42d3-a456-426614174000",

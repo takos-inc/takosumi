@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../helpers/isolated_workerd.ts";
 
 let workerContents: string | undefined;
 
 interface ActiveRuntime {
-  readonly runtime: Miniflare;
+  readonly runtime: Promise<Miniflare>;
   aborted: boolean;
   disposing?: Promise<void>;
 }
@@ -12,7 +13,7 @@ interface ActiveRuntime {
 const activeRuntimes = new Set<ActiveRuntime>();
 
 function disposeRuntime(handle: ActiveRuntime): Promise<void> {
-  return handle.disposing ??= Promise.resolve().then(() => handle.runtime.dispose());
+  return handle.disposing ??= handle.runtime.then((runtime) => runtime.dispose(), () => {});
 }
 
 async function loadWorkerContents(): Promise<string> {
@@ -68,7 +69,9 @@ function oauthCase(scenario: string, assert: (result: Result) => void) {
   return async () => {
     const contents = await loadWorkerContents();
     const handle: ActiveRuntime = {
-      runtime: new Miniflare({
+      // Register the pending setup as well, so a timed-out case still
+      // disposes workerd if the fixture directory becomes ready later.
+      runtime: isolatedWorkerRuntime({
         compatibilityDate: "2026-04-01",
         compatibilityFlags: ["nodejs_compat", "enable_request_signal"],
         modules: [{ type: "ESModule", path: "oauth-native.mjs", contents }],
@@ -80,7 +83,9 @@ function oauthCase(scenario: string, assert: (result: Result) => void) {
     let hasPrimaryError = false;
     try {
       try {
-        const response = await handle.runtime.dispatchFetch(`https://fixture.test/${scenario}`);
+        const runtime = await handle.runtime;
+        if (handle.aborted) return;
+        const response = await runtime.dispatchFetch(`https://fixture.test/${scenario}`);
         const result = await response.json() as Result;
         if (handle.aborted) return;
         assert(result);

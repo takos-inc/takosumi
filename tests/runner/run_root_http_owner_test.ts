@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { createConnection } from "node:net";
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runnerTestDirectory } from "../helpers/runner_test_directory.ts";
 
 import { handleRunnerRequestWithDependencies, startRunnerHttpServer } from "../../runner/entrypoint.ts";
 import {
@@ -158,7 +158,7 @@ if (import.meta.main && serverChild) {
 if (!serverChild && !fixtureChild) test.skipIf(process.platform !== "linux")(
   "private v2 HTTP runner owns one root, drains a pending restore, then releases it",
   runTrackedTest(async () => {
-    const root = await mkdtemp(join(tmpdir(), "takosumi-root-http-"));
+    const root = await mkdtemp(join(runnerTestDirectory(), "takosumi-root-http-"));
     await chmod(root, 0o700);
     const children: TrackedChild[] = [];
     const spawn = () => {
@@ -237,7 +237,7 @@ if (!serverChild && !fixtureChild) test.skipIf(process.platform !== "linux")(
 if (!serverChild && !fixtureChild) test(
   "default local HTTP v1 boots without a private run root or flock setup",
   runTrackedTest(async () => {
-    const parent = await mkdtemp(join(tmpdir(), "takosumi-v1-no-owner-"));
+    const parent = await mkdtemp(join(runnerTestDirectory(), "takosumi-v1-no-owner-"));
     const root = join(parent, "missing-parent", "runs");
     const child = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--v1-server"], {
       stdin: "pipe", stdout: "pipe", stderr: "ignore",
@@ -275,7 +275,7 @@ if (!serverChild && !fixtureChild) test(
 if (!serverChild && !fixtureChild) test.skipIf(process.platform !== "linux")(
   "private v2 HTTP runner refuses writes after root or lock permissions drift",
   runTrackedTest(async () => {
-    const root = await mkdtemp(join(tmpdir(), "takosumi-root-mode-drift-"));
+    const root = await mkdtemp(join(runnerTestDirectory(), "takosumi-root-mode-drift-"));
     await chmod(root, 0o700);
     const child = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--owner-server"], {
       stdin: "pipe", stdout: "pipe", stderr: "ignore",
@@ -319,8 +319,8 @@ if (!serverChild && !fixtureChild) test.skipIf(process.platform !== "linux")(
 if (!serverChild && !fixtureChild) test.skipIf(process.platform !== "linux")(
   "a root owner cannot authorize a different root or a replacement lock inode",
   async () => {
-    const first = await mkdtemp(join(tmpdir(), "takosumi-root-bound-first-"));
-    const second = await mkdtemp(join(tmpdir(), "takosumi-root-bound-second-"));
+    const first = await mkdtemp(join(runnerTestDirectory(), "takosumi-root-bound-first-"));
+    const second = await mkdtemp(join(runnerTestDirectory(), "takosumi-root-bound-second-"));
     await chmod(first, 0o700);
     await chmod(second, 0o700);
     const moved = `${first}-moved`;
@@ -392,7 +392,7 @@ if (!serverChild && !fixtureChild) for (const slowWriter of [false, true]) test.
   process.platform !== "linux" ||
     (process.arch !== "x64" && process.arch !== "arm64"),
 )(`HTTP Runner A is drained before Runner B adopts the same root lease${slowWriter ? " with a delayed writer" : ""}`, runTrackedTest(async () => {
-  const root = await mkdtemp(join(tmpdir(), "takosumi-root-http-supervisor-"));
+  const root = await mkdtemp(join(runnerTestDirectory(), "takosumi-root-http-supervisor-"));
   await chmod(root, 0o700);
   if (slowWriter) await writeFile(join(root, "slow-writer"), "yes", { mode: 0o600 });
   const port = await reservePort();
@@ -454,7 +454,7 @@ if (!serverChild && !fixtureChild) test.skipIf(
   process.platform !== "linux" ||
     (process.arch !== "x64" && process.arch !== "arm64"),
 )("a busy private entrypoint exits so a later process can acquire the released root", runTrackedTest(async () => {
-  const root = await mkdtemp(join(tmpdir(), "takosumi-private-entrypoint-"));
+  const root = await mkdtemp(join(runnerTestDirectory(), "takosumi-private-entrypoint-"));
   await chmod(root, 0o700);
   const port = await reservePort();
   const competingPort = await reservePort();
@@ -549,7 +549,7 @@ if (!serverChild && !fixtureChild) test("entrypoint rejects unknown private star
 }));
 
 if (!serverChild && !fixtureChild) test("no-argument entrypoint retains local HTTP v1 startup behavior", runTrackedTest(async () => {
-  const parent = await mkdtemp(join(tmpdir(), "takosumi-entrypoint-v1-"));
+  const parent = await mkdtemp(join(runnerTestDirectory(), "takosumi-entrypoint-v1-"));
   const root = join(parent, "missing", "runs");
   const port = await reservePort();
   const child = Bun.spawn(
@@ -589,7 +589,7 @@ if (!serverChild && !fixtureChild) test.skipIf(
   process.platform !== "linux" ||
     (process.arch !== "x64" && process.arch !== "arm64"),
 )("a rejected child handshake keeps the parent root lease until its process exits", runTrackedTest(async () => {
-  const root = await mkdtemp(join(tmpdir(), "takosumi-rejected-child-handoff-"));
+  const root = await mkdtemp(join(runnerTestDirectory(), "takosumi-rejected-child-handoff-"));
   await chmod(root, 0o700);
   const child = Bun.spawn(
     [process.execPath, "--no-env-file", import.meta.path, "http-rejected-handshake-fixture", root],

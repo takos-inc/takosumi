@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../helpers/isolated_workerd.ts";
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { ensureD1OpenTofuLedgerSchema, CloudflareD1OpenTofuControlStore } from "../../../worker/src/d1_opentofu_store.ts";
@@ -16,7 +16,7 @@ test("native service binding and DO transport preserves RP cookies and denies fo
   expect(build.success, build.logs.map(String).join("\n")).toBe(true);
   const artifact = build.outputs[0];
   if (!artifact) throw new Error("shared authentication runtime bundle missing");
-  const runtime = new Miniflare({ workers: [
+  const runtime = await isolatedWorkerRuntime({ workers: [
     { name: "gateway", compatibilityDate: "2026-07-17", compatibilityFlags: ["nodejs_compat"],
       modules: [{ type: "ESModule", path: "shared-auth-gateway.mjs", contents: await artifact.text() }],
       bindings: { TAKOSUMI_SHARED_AUTH_PROFILE: "shared-account", TAKOSUMI_SHARED_AUTH_ORIGIN: origin, TAKOSUMI_ENVIRONMENT: "staging" },
@@ -27,7 +27,7 @@ test("native service binding and DO transport preserves RP cookies and denies fo
       modules: [{ type: "ESModule", path: "shared-auth-rpc-runtime.mjs", contents: await readFile(resolve(import.meta.dir, "fixtures/shared-auth-rpc-runtime.mjs"), "utf8") }],
       durableObjects: { SESSIONS: "Sessions" },
     },
-  ] });
+  ] }, "database-and-durable-object");
   try {
     const native = await runtime.getD1Database("CONTROL", "gateway");
     const db = native as unknown as D1Database;

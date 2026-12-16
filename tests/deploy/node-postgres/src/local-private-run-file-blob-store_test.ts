@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { access, link, lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { dirname, join } from "node:path";
 import { PartitionedSecretBoundaryCrypto, PlaceholderSecretBoundaryCrypto } from "../../../../core/adapters/secret-store/memory.ts";
 import { createLocalPrivateRunFileBlobStore } from "../../../../deploy/node-postgres/src/local-private-run-file-blob-store.ts";
@@ -61,7 +61,7 @@ function blobIdFor(scope: PrivateRunFileScope, value: `sha256:${string}`): strin
 }
 
 async function fixture(maxBytes = 64) {
-  const directory = await mkdtemp(join(tmpdir(), "prf-"));
+  const directory = await mkdtemp(join(runnerTestDirectory(), "prf-"));
   const root = join(directory, "blobs");
   return {
     root,
@@ -195,7 +195,7 @@ async function waitForChild(child: ChildProcess): Promise<{ code: number | null;
 }
 
 test("waitForPath rechecks a marker on child exit and still rejects a missing marker", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "prf-race-"));
+  const directory = await mkdtemp(join(runnerTestDirectory(), "prf-race-"));
   const marker = join(directory, "ready");
   const script = `const { writeFile } = await import("node:fs/promises"); await writeFile(${JSON.stringify(marker)}, "ready");`;
   const child = spawn(process.execPath, ["--eval", script], { stdio: "ignore" });
@@ -488,7 +488,7 @@ test("malformed envelopes and writes over the configured byte bound are refused"
 
 test("read refuses symlinked and multiply-linked blob files", async () => {
   const f = await fixture();
-  const other = await mkdtemp(join(tmpdir(), "prf-"));
+  const other = await mkdtemp(join(runnerTestDirectory(), "prf-"));
   try {
     const bytes = new TextEncoder().encode("linked bytes");
     const stored = await f.store.putEncryptedImmutable({ scope: SCOPE, bytes, digest: digest(bytes) });

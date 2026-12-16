@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { runnerTestDirectory } from "../../../helpers/runner_test_directory.ts";
 import { join } from "node:path";
 import { createDefaultRunnerProfiles } from "../../../../core/domains/deploy-control/runner_profiles.ts";
 import { OpenTofuController, RUN_HEARTBEAT_STALE_MS, applyExpectedGuardFromPlanRun, type OpenTofuApplyJob, type OpenTofuApplyResult, type OpenTofuDestroyJob, type RunDispatchControl } from "../../../../core/domains/deploy-control/mod.ts";
@@ -19,7 +19,7 @@ const DIGEST = `sha256:${"a".repeat(64)}` as const;
 const STATE = new TextEncoder().encode('{"version":4,"serial":1,"lineage":"startup-fixture","outputs":{},"resources":[]}');
 
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "takosumi-startup-recovery-"));
+  const root = await mkdtemp(join(runnerTestDirectory(), "takosumi-startup-recovery-"));
   const store = new InMemoryOpenTofuControlStore();
   const seeded = await seedCapsuleModel(store, { requiredProviders: [] });
   const profile = createDefaultRunnerProfiles(1)[0]!;

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Miniflare } from "miniflare";
+import { isolatedWorkerRuntime } from "../../helpers/isolated_workerd.ts";
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
@@ -78,7 +78,7 @@ test("native platform HTTP closes primary and alias legacy ingress while preserv
   const bundleSha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bundleBytes)),
     (byte) => byte.toString(16).padStart(2, "0")).join("");
   console.info(`[legacy-ingress-native:bundle] sha256=${bundleSha256} utf8Bytes=${bundleBytes.byteLength}`);
-  const runtime = new Miniflare({ workers: [
+  const runtime = await isolatedWorkerRuntime({ workers: [
     { name: "gateway", compatibilityDate: "2026-07-17", compatibilityFlags: ["nodejs_compat"],
       unsafeDirectSockets: [{ host: "127.0.0.1", port: 0, proxy: true }],
       modules, bindings, serviceBindings: { HOSTED: { name: "rp", entrypoint: "Authentication" } },
@@ -94,7 +94,7 @@ test("native platform HTTP closes primary and alias legacy ingress while preserv
     { name: "rp", compatibilityDate: "2026-07-17",
       modules: [{ type: "ESModule", path: "rp.mjs", contents: await readFile(resolve(import.meta.dir, "fixtures/shared-auth-rpc-runtime.mjs"), "utf8") }],
       durableObjects: { SESSIONS: "Sessions" } },
-  ] });
+  ] }, "database-and-durable-object");
   const directAgent = new Agent({ keepAlive: false });
   try {
     const accountsDb = await runtime.getD1Database("TAKOSUMI_ACCOUNTS_DB", "gateway") as unknown as D1Database;

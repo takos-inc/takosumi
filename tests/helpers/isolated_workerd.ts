@@ -11,13 +11,14 @@ import {
 // used beside a caller-owned, persistent D1 directory. Never relocate code.
 export async function isolatedWorkerRuntime(
   options: MiniflareOptions,
-  storage: "cache" | "database" | "database-and-bucket" | "durable-object" = "cache",
+  storage: "cache" | "database" | "database-and-bucket" | "durable-object" | "database-and-durable-object" = "cache",
 ): Promise<Miniflare> {
   // A caller-specified root owns every plugin without an explicit override.
   const callerRoot = options.defaultPersistRoot !== undefined;
   const cache = options.cachePersist === undefined;
-  const database = (storage === "database" || storage === "database-and-bucket") && options.d1Persist === undefined;
-  const durable = storage === "durable-object" && options.durableObjectsPersist === undefined;
+  const paired = storage === "database-and-durable-object";
+  const database = (paired || storage === "database" || storage === "database-and-bucket") && options.d1Persist === undefined;
+  const durable = (paired || storage === "durable-object") && options.durableObjectsPersist === undefined;
   const bucket = storage === "database-and-bucket" && options.r2Persist === undefined;
   const directory = !callerRoot && (cache || database || bucket || durable) &&
     process.env.TAKOSUMI_TEST_D1_TMPDIR !== undefined
