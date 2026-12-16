@@ -1,7 +1,8 @@
-import type { AppOlderHistory } from "../../lib/app-page.ts";
+import type { AppOlderHistory } from "../../lib/app-page-details.ts";
 import type { CapsuleRunPage } from "../../lib/control-api-runs.ts";
 import { randomUuid } from "../../lib/random-uuid.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
+import { registerAppHistoryClear } from "./app-history-reset.ts";
 
 interface HistoryReturn {
   readonly appId: string;
@@ -86,6 +87,8 @@ export function forgetAppHistory(appId: string) {
     if (entry.appId === appId) entries.delete(id);
   }
 }
+
+registerAppHistoryClear(forgetAppHistory);
 
 export function forgetAppHistoryReturn(state: unknown, runId: string) {
   const id = historyReturnKey(state);

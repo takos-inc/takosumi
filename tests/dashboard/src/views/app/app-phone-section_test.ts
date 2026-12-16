@@ -15,6 +15,7 @@ const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 const section = read("views/app/AppPhoneSection.tsx");
 const css = read("views/app/app-phone.css");
 const page = read("views/app/AppManagePage.tsx");
+const workspace = read("views/app/AppManageWorkspace.tsx");
 const launchLink = read("lib/app-launch-link.ts");
 const appUi = read("views/app/app-ui.tsx");
 const install = read("views/new/InstallAttemptRunner.tsx");
@@ -24,18 +25,18 @@ const indexHtml = readFileSync(resolve(root, "../index.html"), "utf8");
 
 describe("use on your phone", () => {
   test("the app opens phone guidance on demand for the screen Open offers or the URL names", () => {
-    const attention = page.indexOf("<AppAttentionSection");
-    const phone = page.indexOf("<AppPhoneSection");
-    const settings = page.indexOf("<AppSettingsSection");
+    const attention = workspace.indexOf("<AppAttentionSection");
+    const phone = workspace.indexOf("<AppPhoneSection");
+    const settings = workspace.indexOf("<AppSettingsSection");
     expect(attention).toBeGreaterThan(0);
     expect(phone).toBeGreaterThan(attention);
     expect(phone).toBeGreaterThan(settings);
-    expect(page).toContain('sectionVisited("phone") && (view().primaryAction === "open" || secondaryScreens(view()))');
-    expect(page).toContain('? chooserScreen() : undefined');
+    expect(workspace).toContain('sectionVisited("phone") && (view().primaryAction === "open" || secondaryScreens(view()))');
+    expect(workspace).toContain('? chooserScreen() : undefined');
     // The chooser is for the screen the URL (`?open=`) or Open named, else the primary one.
     expect(page).toContain("list.find((screen) => screen.interfaceId === wanted) ?? list[0]");
     // It knows the app, the screen and its server-verified native clients.
-    const mount = page.slice(phone, phone + 600);
+    const mount = workspace.slice(phone, phone + 600);
     for (const prop of ["capsuleId={capsuleId()}", "interfaceId={screen().interfaceId}", "clients={screen().clients}"]) {
       expect({ prop, found: mount.includes(prop) }).toEqual({ prop, found: true });
     }

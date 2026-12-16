@@ -330,9 +330,10 @@ describe("Wave 13C.2: /apps/:id transitive JS de-tangle and Auditor R fixes", ()
     expect(reads).not.toContain('from "../../lib/control-api-apps.ts"');
   });
 
-  test("AppPage and AppManagePage use app-url.ts/capsule-list-reset.ts, keep zero bare import() calls, and guard post-load mutations with isCurrent()", () => {
+  test("AppPage, AppManagePage, and AppManageWorkspace use app-url.ts/capsule-list-reset.ts, keep zero bare import() calls, and guard post-load mutations with isCurrent()", () => {
     const appPage = read("views/app/AppPage.tsx");
     const page = read("views/app/AppManagePage.tsx");
+    const workspace = read("views/app/AppManageWorkspace.tsx");
     const capsuleListReset = read("lib/capsule-list-reset.ts");
     const capsuleList = read("lib/capsule-list.ts");
 
@@ -357,34 +358,37 @@ describe("Wave 13C.2: /apps/:id transitive JS de-tangle and Auditor R fixes", ()
     expect(appPage).not.toContain("app-links.ts");
 
     expect(page).toContain('from "../../lib/app-url.ts"');
-    expect(page).toContain("installAttemptHref");
-    expect(page).toContain('import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";');
-    expect(page).toContain('from "../../lib/control-api-apps-read.ts"');
-    expect(page).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/control-api-apps\.ts"/mu);
-    expect(page).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/control-api-apps-manage\.ts"/mu);
-    expect(page).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/control-api-runs\.ts"/mu);
-    expect(page).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/notifications\.ts"/mu);
-    expect(page).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/capsule-list\.ts"/mu);
-    expect(page).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/re-adoption-inputs\.ts"/mu);
-    expect(page).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/app-links\.ts"/mu);
-    expect(page).not.toContain("capsule-list.ts");
-    expect(page).not.toContain("app-links.ts");
+    expect(workspace).toContain('from "../../lib/app-url.ts"');
+    expect(workspace).toContain("installAttemptHref");
+    expect(workspace).toContain('import { clearLoadedCapsuleListCache } from "../../lib/capsule-list-reset.ts";');
+    expect(workspace).toContain('from "../../lib/control-api-apps-read.ts"');
+    for (const src of [page, workspace]) {
+      expect(src).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/control-api-apps\.ts"/mu);
+      expect(src).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/control-api-apps-manage\.ts"/mu);
+      expect(src).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/control-api-runs\.ts"/mu);
+      expect(src).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/notifications\.ts"/mu);
+      expect(src).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/capsule-list\.ts"/mu);
+      expect(src).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/re-adoption-inputs\.ts"/mu);
+      expect(src).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/app-links\.ts"/mu);
+      expect(src).not.toContain("capsule-list.ts");
+      expect(src).not.toContain("app-links.ts");
+      // Every runtime dynamic import goes through routeModule (zero bare import()).
+      const runtimeImportCalls = [...src.matchAll(/(?<!typeof )import\(/gu)].length;
+      const routeModuleWrapped = [...src.matchAll(/routeModule\(\(\) => import\(/gu)].length;
+      expect(runtimeImportCalls).toBe(routeModuleWrapped);
+    }
 
-    // Every runtime dynamic import in AppManagePage goes through routeModule (zero bare import()).
-    expect(page).toContain('const loadAppsManageApi = routeModule(() => import("../../lib/control-api-apps-manage.ts"));');
-    expect(page).toContain('const loadRunsApi = routeModule(() => import("../../lib/control-api-runs.ts"));');
-    expect(page).toContain('const loadNotifications = routeModule(() => import("../../lib/notifications.ts"));');
-    const runtimeImportCalls = [...page.matchAll(/(?<!typeof )import\(/gu)].length;
-    const routeModuleWrapped = [...page.matchAll(/routeModule\(\(\) => import\(/gu)].length;
-    expect(runtimeImportCalls).toBe(routeModuleWrapped);
+    expect(workspace).toContain('const loadAppsManageApi = routeModule(() => import("../../lib/control-api-apps-manage.ts"));');
+    expect(workspace).toContain('const loadRunsApi = routeModule(() => import("../../lib/control-api-runs.ts"));');
+    expect(workspace).toContain('const loadNotifications = routeModule(() => import("../../lib/notifications.ts"));');
 
     // clearCaches is synchronous and leaveRemovedApp orders it before navigate("/").
-    const clearCachesSlice = between(page, "  const clearCaches = () => {", "\n  const refreshNotificationsInBackground");
+    const clearCachesSlice = between(workspace, "  const clearCaches = () => {", "\n  const refreshNotificationsInBackground");
     expect(clearCachesSlice).toContain("if (workspace) clearLoadedCapsuleListCache(workspace);");
     expect(clearCachesSlice).not.toContain("import(");
 
     // dismissPlan guards isCurrent() after loadAppsManageApi() and formats chunk errors.
-    const dismissSlice = between(page, "  const dismissPlan = async (", "\n  const reviewDrift =");
+    const dismissSlice = between(workspace, "  const dismissPlan = async (", "\n  const reviewDrift =");
     expect(dismissSlice).toContain("const { dismissCapsulePlan } = await loadAppsManageApi();");
     expect(dismissSlice.indexOf("if (!isCurrent()) return;")).toBeLessThan(
       dismissSlice.indexOf("await dismissCapsulePlan(forApp, runId, { isCurrent });"),
@@ -393,25 +397,31 @@ describe("Wave 13C.2: /apps/:id transitive JS de-tangle and Auditor R fixes", ()
     expect(dismissSlice).toContain("refreshNotificationsInBackground(isCurrent);");
 
     // retry and continueInstall check isCurrent() after loadRunsApi() and pass { isCurrent } to planCapsule.
-    const retrySlice = between(page, "  const retry = (", "\n  // Continuing an install");
+    const retrySlice = between(workspace, "  const retry = (", "\n  // Continuing an install");
     expect(retrySlice).toContain("const { planCapsule } = await loadRunsApi();");
     expect(retrySlice).toContain("return extractRunId(await planCapsule(capsuleId(), { isCurrent }));");
-    const continueSlice = between(page, "  const continueInstall = () =>", "\n  // Continue the existing version");
+    const continueSlice = between(workspace, "  const continueInstall = () =>", "\n  // Continue the existing version");
     expect(continueSlice).toContain("const { planCapsule } = await loadRunsApi();");
     expect(continueSlice).toContain("return extractRunId(await planCapsule(capsuleId(), { isCurrent }));");
     expect(continueSlice).toContain("navigate(installAttemptHref(attempt));");
   });
 
-  test("inlined reinstallHref and reAdoptionRevision helpers in AppManagePage match library implementations 100%", () => {
+  test("inlined reinstallHref and reAdoptionRevision helpers in AppManagePage/AppManageWorkspace match library implementations 100%", () => {
     const page = read("views/app/AppManagePage.tsx");
-    const helpersSlice = between(
+    const workspace = read("views/app/AppManageWorkspace.tsx");
+    const reinstallSlice = between(
       page,
+      "function isCanonicalRepoDirPath(",
+      "\n/**\n * True when the app's view needs",
+    );
+    const reAdoptionSlice = between(
+      workspace,
       "/** The server binds this optional locator to the latest failed revision Plan. */",
       "\nconst AppAttentionSection =",
     );
     const { reAdoptionRevisionFromApp, reAdoptionRevisionFromError, reinstallHref } = new Function(
       "ControlApiError",
-      `${transpile(helpersSlice)}; return { reAdoptionRevisionFromApp, reAdoptionRevisionFromError, reinstallHref };`,
+      `${transpile(`${reinstallSlice}\n${reAdoptionSlice}`)}; return { reAdoptionRevisionFromApp, reAdoptionRevisionFromError, reinstallHref };`,
     )(ControlApiError) as {
       reAdoptionRevisionFromApp: typeof libReAdoptionRevisionFromApp;
       reAdoptionRevisionFromError: typeof libReAdoptionRevisionFromError;
@@ -530,17 +540,18 @@ describe("Wave 13C.2: /apps/:id transitive JS de-tangle and Auditor R fixes", ()
     }
   });
 
-  test("AppManagePage Auditor R fixes: #ap-app-title fallback, visibilitychange+online poll, localized revision_unavailable, refreshFailed Retry, and refetchRole button attrs", () => {
+  test("AppManagePage & AppManageWorkspace Auditor R fixes: #ap-app-title fallback, visibilitychange+online poll, localized revision_unavailable, refreshFailed Retry, and refetchRole button attrs", () => {
     const page = read("views/app/AppManagePage.tsx");
+    const workspace = read("views/app/AppManageWorkspace.tsx");
 
     // 1. Destroyed-app unavailable fragment falls back focus to #ap-app-title.
-    expect(page).toContain(
+    expect(workspace).toContain(
       'const heading = document.getElementById(`${APP_PAGE_SECTIONS[section]}-title`) ??\n          document.querySelector<HTMLElement>("[data-testid=app-section-back]") ??\n          document.getElementById("ap-app-title");',
     );
 
     // 2. Working poll adds visibilitychange + online check + !appView.loading + ownsPage().
     const pollSlice = between(
-      page,
+      workspace,
       "// While the server is working on the app",
       "createEffect(\n    on(\n      () => {\n        const view = app();\n        return view ? IN_PROGRESS_STATES.has(view.state)",
     );
@@ -551,8 +562,8 @@ describe("Wave 13C.2: /apps/:id transitive JS de-tangle and Auditor R fixes", ()
     expect(pollSlice).toContain('document.removeEventListener("visibilitychange", onVisibility)');
 
     // 3. revision_unavailable never throws raw English sentence; JA users see localized Japanese.
-    expect(page).not.toContain("The installed version is not known yet.");
-    expect(page).toContain('t("app.incomplete.version")');
+    expect(workspace).not.toContain("The installed version is not known yet.");
+    expect(workspace).toContain('t("app.incomplete.version")');
     setLocale("ja");
     const jaErr = new ControlApiError(409, "revision_unavailable", t("app.incomplete.version"));
     expect(friendlyError(jaErr, t).message).toBe("バージョンを読み取れませんでした");
@@ -600,9 +611,9 @@ describe("Wave 13C.2: /apps/:id transitive JS de-tangle and Auditor R fixes", ()
       },
     };
 
-    const page = read("views/app/AppManagePage.tsx");
+    const workspace = read("views/app/AppManageWorkspace.tsx");
     const pollSlice = between(
-      page,
+      workspace,
       "  createEffect(() => {\n    const view = app();\n    if (!view || typeof document === \"undefined\") return;",
       "\n  createEffect(\n    on(",
     );

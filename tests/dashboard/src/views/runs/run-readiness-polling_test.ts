@@ -25,7 +25,7 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
       new Response(child.stderr).text(),
     ]);
     expect({ code, stdout, stderr }).toMatchObject({ code: 0 });
-    expect(stderr).toContain("7 pass");
+    expect(stderr).toContain("8 pass");
   });
 } else {
   const { batch, createEffect, createMemo, createRoot, createSignal, on, onCleanup, untrack } = await import(
@@ -37,11 +37,11 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
   const { ControlApiError } = await import(
     "../../../../../dashboard/src/lib/control-api.ts"
   );
-  const { appendAppHandoff, appHandoffFromSearch } = await import(
+  const appHandoffMod = await import(
     "../../../../../dashboard/src/lib/app-handoff.ts"
   );
   const { appPageHref } = await import(
-    "../../../../../dashboard/src/lib/app-links.ts"
+    "../../../../../dashboard/src/lib/app-url.ts"
   );
   const { runGroupReturnHref } = await import(
     "../../../../../dashboard/src/lib/run-group-links.ts"
@@ -120,9 +120,14 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
     "  const readinessReadRefused = () =>",
     "  const changes = createMemo(() =>",
   );
+  const hasHandoffSearchHelper = between(
+    runViewSource,
+    "function hasAppHandoffSearchParams(search: string): boolean {",
+    "/** Pure receipt check matching `applied-run-state-version.ts`",
+  );
   const returnContextBlock = between(
     runViewSource,
-    "  const appHandoff = createMemo(() => appHandoffFromSearch(routeLocation.search));",
+    "  const [appHandoffModule, setAppHandoffModule] = createSignal<",
     "  const readScope = createMemo(() => ({ id: runId() }));",
   );
   const groupOriginBlock = between(
@@ -134,6 +139,11 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
     runViewSource,
     "  const applyRunHref = (id: string): string => {",
     "  const linkedApplyHref = (plan: Run): string | undefined => {",
+  );
+  const finishApplyBlock = between(
+    runViewSource,
+    "  const finishApply = async (applyRun: Run, attempt: ApplyAttempt) => {",
+    "  const recheckApply = createAction(",
   );
   const stopGoBackBlock = between(
     runViewSource,
@@ -523,9 +533,12 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
     }
   });
 
-  test("appHandoff updates reactively across route search changes and applyRunHref preserves only verified RunGroup params", () => {
-    createRoot((dispose: () => void) => {
-      try {
+  test("appHandoff updates reactively across route search changes and applyRunHref preserves only verified RunGroup params", async () => {
+    let disposeRoot: (() => void) | undefined;
+    try {
+      let handoffModuleLoads = 0;
+      const api = createRoot((dispose: () => void) => {
+        disposeRoot = dispose;
         const [search, setSearch] = createSignal("?from=run-group&group=rg_1");
         const [runLatest, setRunLatest] = createSignal<{ id: string; runGroupId?: string } | undefined>({
           id: "plan_1",
@@ -537,15 +550,22 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
           },
         };
         const script = `
+          let disposed = false;
+          let cachedAppHandoffModule = undefined;
+          ${hasHandoffSearchHelper}
           ${returnContextBlock}
           ${groupOriginBlock}
           ${applyRunHrefBlock}
           return { appHandoff, groupReturnPath, applyRunHref };
         `;
-        const api = new Function(
+        const built = new Function(
+          "batch",
+          "createEffect",
           "createMemo",
-          "appHandoffFromSearch",
-          "appendAppHandoff",
+          "createSignal",
+          "currentSessionCheck",
+          "loadAppHandoffModule",
+          "offline",
           "appPageHref",
           "runGroupReturnHref",
           "routeLocation",
@@ -553,9 +573,16 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
           "t",
           transpile(script),
         )(
+          batch,
+          createEffect,
           createMemo,
-          appHandoffFromSearch,
-          appendAppHandoff,
+          createSignal,
+          () => () => true,
+          async () => {
+            handoffModuleLoads += 1;
+            return appHandoffMod;
+          },
+          () => false,
           appPageHref,
           runGroupReturnHref,
           routeLocation,
@@ -566,35 +593,42 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
           groupReturnPath: () => string | undefined;
           applyRunHref: (id: string) => string;
         };
+        return { ...built, setSearch, setRunLatest };
+      });
 
-        // Verified RunGroup Plan -> Apply preserves from=run-group&group=rg_1.
-        expect(api.groupReturnPath()).toBe("/run-groups/rg_1");
-        expect(api.applyRunHref("apply_1")).toBe("/runs/apply_1?from=run-group&group=rg_1");
+      // Verified RunGroup Plan -> Apply preserves from=run-group&group=rg_1 without loading app-handoff.
+      expect(api.groupReturnPath()).toBe("/run-groups/rg_1");
+      expect(api.applyRunHref("apply_1")).toBe("/runs/apply_1?from=run-group&group=rg_1");
+      expect(handoffModuleLoads).toBe(0);
 
-        // Spoofed/mismatched group is NOT forwarded.
-        setRunLatest({ id: "plan_1", runGroupId: "rg_other" });
-        expect(api.groupReturnPath()).toBeUndefined();
-        expect(api.applyRunHref("apply_1")).toBe("/runs/apply_1");
+      // Spoofed/mismatched group is NOT forwarded.
+      api.setRunLatest({ id: "plan_1", runGroupId: "rg_other" });
+      expect(api.groupReturnPath()).toBeUndefined();
+      expect(api.applyRunHref("apply_1")).toBe("/runs/apply_1");
+      expect(handoffModuleLoads).toBe(0);
 
-        // Reactive appHandoff updates when routeLocation.search changes across SPA transitions.
-        expect(api.appHandoff()).toBeUndefined();
-        setSearch("?product=notes-app&return_uri=notesapp%3A%2F%2Fconnect");
-        expect(api.appHandoff()).toEqual({
-          product: "notes-app",
-          returnUri: "notesapp://connect",
-        });
-        const handoffHref = api.applyRunHref("apply_2");
-        expect(handoffHref).toContain("/runs/apply_2?");
-        expect(handoffHref).toContain("product=notes-app");
+      // Reactive appHandoff loads app-handoff lazily when handoff query params arrive.
+      expect(api.appHandoff()).toBeUndefined();
+      api.setSearch("?product=notes-app&return_uri=notesapp%3A%2F%2Fconnect");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(handoffModuleLoads).toBe(1);
+      expect(api.appHandoff()).toEqual({
+        product: "notes-app",
+        returnUri: "notesapp://connect",
+      });
+      const handoffHref = api.applyRunHref("apply_2");
+      expect(handoffHref).toContain("/runs/apply_2?");
+      expect(handoffHref).toContain("product=notes-app");
 
-        // Navigating to a plain run clears appHandoff reactively.
-        setSearch("");
-        expect(api.appHandoff()).toBeUndefined();
-        expect(api.applyRunHref("apply_3")).toBe("/runs/apply_3");
-      } finally {
-        dispose();
-      }
-    });
+      // Navigating to a plain run clears appHandoff reactively without reloading.
+      api.setSearch("");
+      expect(api.appHandoff()).toBeUndefined();
+      expect(api.applyRunHref("apply_3")).toBe("/runs/apply_3");
+      expect(handoffModuleLoads).toBe(1);
+    } finally {
+      disposeRoot?.();
+    }
   });
 
   test("destructive stopGoBack prefers verified RunGroup return, then App History with history state, else App page", () => {
@@ -618,6 +652,9 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
       const navigated: Array<{ readonly path: string; readonly opts: unknown }> = [];
       let needsConfirm = true;
       const script = `
+        let disposed = false;
+        let cachedAppHandoffModule = undefined;
+        ${hasHandoffSearchHelper}
         ${returnContextBlock}
         ${verifiedHistoryBlock}
         ${groupOriginBlock}
@@ -626,8 +663,13 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
         };
       `;
       const stopGoBack = new Function(
+        "batch",
+        "createEffect",
         "createMemo",
-        "appHandoffFromSearch",
+        "createSignal",
+        "currentSessionCheck",
+        "loadAppHandoffModule",
+        "offline",
         "appPageHref",
         "runGroupReturnHref",
         "routeLocation",
@@ -640,8 +682,13 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
         "t",
         transpile(script),
       )(
+        batch,
+        createEffect,
         createMemo,
-        appHandoffFromSearch,
+        createSignal,
+        () => () => true,
+        async () => appHandoffMod,
+        () => false,
         appPageHref,
         runGroupReturnHref,
         routeLocation,
@@ -799,6 +846,237 @@ if (Bun.env.TAKOSUMI_RUN_READINESS_TEST_CLIENT !== "1") {
       ]);
     } finally {
       h.dispose();
+    }
+  });
+
+  test("appHandoffPending suppresses AppPhoneSection while loading, offline->online recovers, and finishApply preserves handoff params", async () => {
+    const handoffQuery =
+      "?product=notes-app&return_uri=notesapp%3A%2F%2Fconnect&handoff_nonce=nonce_0123456789abcdef";
+
+    function createHandoffHarness(options: {
+      readonly initialSearch: string;
+      readonly initialOffline?: boolean;
+      readonly loadImpl: () => Promise<typeof appHandoffMod>;
+    }) {
+      return createRoot((dispose: () => void) => {
+        const [search, setSearch] = createSignal(options.initialSearch);
+        const [offline, setOffline] = createSignal(options.initialOffline ?? false);
+        const [runLatest] = createSignal<{ id: string; runGroupId?: string } | undefined>({
+          id: "plan_1",
+        });
+        let routing = false;
+        let owns = true;
+        const navigated: string[] = [];
+        const routeLocation = {
+          get search() {
+            return search();
+          },
+        };
+        const script = `
+          let disposed = false;
+          let cachedAppHandoffModule = undefined;
+          ${hasHandoffSearchHelper}
+          ${returnContextBlock}
+          ${groupOriginBlock}
+          ${applyRunHrefBlock}
+          ${finishApplyBlock}
+          return {
+            appHandoff,
+            appHandoffModule,
+            appHandoffLoadFailed,
+            appHandoffPending,
+            ensureAppHandoffModule,
+            applyRunHref,
+            finishApply,
+          };
+        `;
+        const built = new Function(
+          "batch",
+          "createEffect",
+          "createMemo",
+          "createSignal",
+          "currentSessionCheck",
+          "loadAppHandoffModule",
+          "offline",
+          "appPageHref",
+          "runGroupReturnHref",
+          "routeLocation",
+          "runLatest",
+          "ownsApply",
+          "applyRecovery",
+          "setNeedsConfirm",
+          "setApplied",
+          "clearWorkspaceProjectionCaches",
+          "isRouting",
+          "navigate",
+          "refetchRun",
+          "refetchLogs",
+          "t",
+          transpile(script),
+        )(
+          batch,
+          createEffect,
+          createMemo,
+          createSignal,
+          () => () => true,
+          options.loadImpl,
+          offline,
+          appPageHref,
+          runGroupReturnHref,
+          routeLocation,
+          runLatest,
+          () => owns,
+          { clearUnconfirmed: () => {} },
+          () => {},
+          () => {},
+          () => {},
+          () => routing,
+          (path: string) => {
+            navigated.push(path);
+          },
+          async () => {},
+          async () => {},
+          (k: string) => k,
+        ) as {
+          appHandoff: () => unknown;
+          appHandoffModule: () => typeof appHandoffMod | undefined;
+          appHandoffLoadFailed: () => boolean;
+          appHandoffPending: () => boolean;
+          ensureAppHandoffModule: () => Promise<typeof appHandoffMod | undefined>;
+          applyRunHref: (id: string) => string;
+          finishApply: (
+            applyRun: { id: string },
+            attempt: { plan: { id: string; workspaceId: string }; epoch: number },
+          ) => Promise<void>;
+        };
+        const phoneShownHistory: boolean[] = [];
+        createEffect(() => {
+          phoneShownHistory.push(!built.appHandoffPending() && !built.appHandoff());
+        });
+        return {
+          dispose,
+          setSearch,
+          setOffline,
+          setRouting: (v: boolean) => {
+            routing = v;
+          },
+          setOwns: (v: boolean) => {
+            owns = v;
+          },
+          navigated,
+          phoneShownHistory,
+          ...built,
+        };
+      });
+    }
+
+    // 1. Deferred cold load: appHandoffPending holds AppPhoneSection off (never flashes true)
+    //    AND finishApply awaits the deduped promise so product/return_uri/handoff_nonce survive.
+    let resolveDeferred!: (mod: typeof appHandoffMod) => void;
+    let loadCalls = 0;
+    const h1 = createHandoffHarness({
+      initialSearch: handoffQuery,
+      loadImpl: () => {
+        loadCalls += 1;
+        return new Promise((resolve) => {
+          resolveDeferred = resolve;
+        });
+      },
+    });
+    try {
+      expect(loadCalls).toBe(1);
+      expect(h1.appHandoffPending()).toBe(true);
+      expect(h1.phoneShownHistory).toEqual([false]);
+
+      const finishPromise = h1.finishApply(
+        { id: "apply_42" },
+        { plan: { id: "plan_1", workspaceId: "ws_1" }, epoch: 0 },
+      );
+      // Deduped — finishApply must reuse the in-flight load instead of starting a second one.
+      expect(loadCalls).toBe(1);
+      expect(h1.navigated).toEqual([]);
+
+      resolveDeferred(appHandoffMod);
+      await finishPromise;
+      expect(h1.appHandoffPending()).toBe(false);
+      expect(h1.appHandoff()).toEqual({
+        product: "notes-app",
+        returnUri: "notesapp://connect",
+        handoffNonce: "nonce_0123456789abcdef",
+      });
+      // AppPhoneSection condition must NEVER have flashed true across mount -> resolve.
+      expect(h1.phoneShownHistory.every((shown) => shown === false)).toBe(true);
+      expect(h1.navigated).toHaveLength(1);
+      expect(h1.navigated[0]).toContain("/runs/apply_42?");
+      expect(h1.navigated[0]).toContain("product=notes-app");
+      expect(h1.navigated[0]).toContain("return_uri=notesapp%3A%2F%2Fconnect");
+      expect(h1.navigated[0]).toContain("handoff_nonce=nonce_0123456789abcdef");
+    } finally {
+      h1.dispose();
+    }
+
+    // 2. Post-await fence: if routing starts while finishApply awaits ensureAppHandoffModule,
+    //    finishApply must NOT call navigate().
+    let resolveFenced!: (mod: typeof appHandoffMod) => void;
+    const h2 = createHandoffHarness({
+      initialSearch: handoffQuery,
+      loadImpl: () =>
+        new Promise((resolve) => {
+          resolveFenced = resolve;
+        }),
+    });
+    try {
+      const finishPromise = h2.finishApply(
+        { id: "apply_99" },
+        { plan: { id: "plan_1", workspaceId: "ws_1" }, epoch: 0 },
+      );
+      h2.setRouting(true);
+      resolveFenced(appHandoffMod);
+      await finishPromise;
+      expect(h2.navigated).toEqual([]);
+    } finally {
+      h2.dispose();
+    }
+
+    // 3. Offline mount + transient failure recovery: skips fetch while offline, marks failed
+    //    on transient error, and automatically recovers once offline -> online fires.
+    let recoveryAttempts = 0;
+    const h3 = createHandoffHarness({
+      initialSearch: handoffQuery,
+      initialOffline: true,
+      loadImpl: async () => {
+        recoveryAttempts += 1;
+        if (recoveryAttempts === 1) throw new Error("transient network error");
+        return appHandoffMod;
+      },
+    });
+    try {
+      expect(recoveryAttempts).toBe(0);
+      expect(h3.appHandoffPending()).toBe(true);
+
+      // Come online -> first attempt fails transiently -> loadFailed becomes true.
+      h3.setOffline(false);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(recoveryAttempts).toBe(1);
+      expect(h3.appHandoffLoadFailed()).toBe(true);
+      expect(h3.appHandoffPending()).toBe(false);
+      expect(h3.appHandoff()).toBeUndefined();
+
+      // Offline -> online transition retries automatically and recovers!
+      h3.setOffline(true);
+      h3.setOffline(false);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(recoveryAttempts).toBe(2);
+      expect(h3.appHandoffLoadFailed()).toBe(false);
+      expect(h3.appHandoff()).toEqual({
+        product: "notes-app",
+        returnUri: "notesapp://connect",
+        handoffNonce: "nonce_0123456789abcdef",
+      });
+    } finally {
+      h3.dispose();
     }
   });
 }

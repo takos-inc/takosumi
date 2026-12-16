@@ -14,6 +14,7 @@ const read = (relativePath: string) =>
 if (Bun.env.TAKOSUMI_WAVE7A_APP_CLIENT !== "1") {
   describe("Day-2 App Management Wave 7A", () => {
     const managePage = read("views/app/AppManagePage.tsx");
+    const manageWorkspace = read("views/app/AppManageWorkspace.tsx");
     const settings = read("views/app/AppSettingsSection.tsx");
     const sharing = read("views/app/AppSharingSection.tsx");
     const history = read("views/app/AppHistorySection.tsx");
@@ -24,17 +25,17 @@ if (Bun.env.TAKOSUMI_WAVE7A_APP_CLIENT !== "1") {
 
     test("Item 1: onDiscard refreshes after review, 409 authority conflicts refetch context/bindings, and Reload clears draft error & attempt", () => {
       // onDiscard matches onClose by calling refreshAfterReview().
-      const discardSlice = managePage.slice(
-        managePage.indexOf("onDiscard:"),
-        managePage.indexOf("onClose={() => {"),
+      const discardSlice = manageWorkspace.slice(
+        manageWorkspace.indexOf("onDiscard:"),
+        manageWorkspace.indexOf("onClose={() => {"),
       );
       expect(discardSlice).toContain("closeReview(active())");
       expect(discardSlice).toContain("refreshAfterReview()");
 
       // 409 configuration authority conflict triggers readback of app, context, and bindings.
-      const conflictSlice = managePage.slice(
-        managePage.indexOf("const configurationAuthorityConflict ="),
-        managePage.indexOf("const refreshAfterReview ="),
+      const conflictSlice = manageWorkspace.slice(
+        manageWorkspace.indexOf("const configurationAuthorityConflict ="),
+        manageWorkspace.indexOf("const refreshAfterReview ="),
       );
       expect(conflictSlice).toContain('cause.reason === "capsule_install_config_rebind_conflict"');
       expect(conflictSlice).toContain('cause.reason === "capsule_install_config_rebind_busy"');
@@ -45,7 +46,7 @@ if (Bun.env.TAKOSUMI_WAVE7A_APP_CLIENT !== "1") {
       // Reload clears stale configurationAttempt and parent settings sectionError.
       expect(settings).toContain("configurationAttempt = undefined;");
       expect(settings).toContain("props.onReloadDraft?.();");
-      expect(managePage).toContain('if (sectionError()?.section === "settings") setSectionError(undefined);');
+      expect(manageWorkspace).toContain('if (sectionError()?.section === "settings") setSectionError(undefined);');
     });
 
     test("Item 3: AppSharingSection uses non-suspending settledValue/isSettled reads", () => {
@@ -67,9 +68,9 @@ if (Bun.env.TAKOSUMI_WAVE7A_APP_CLIENT !== "1") {
     });
 
     test("Item 5: AppSettingsSection distinguishes owner connections loading/error/missing and retries connections", () => {
-      expect(managePage).toContain("if (isOwner() && connections.error && !connections.loading) void refetchConnections();");
-      expect(managePage).toContain("connectionsLoading={isOwner() && (connections.loading || (!connections.error && !isSettled(connections)))}");
-      expect(managePage).toContain("connectionsFailed={isOwner() && Boolean(connections.error)}");
+      expect(manageWorkspace).toContain("if (isOwner() && connections.error && !connections.loading) void refetchConnections();");
+      expect(manageWorkspace).toContain("connectionsLoading={isOwner() && (connections.loading || (!connections.error && !isSettled(connections)))}");
+      expect(manageWorkspace).toContain("connectionsFailed={isOwner() && Boolean(connections.error)}");
       expect(settings).toContain("const ownerConnectionsLoading = () =>");
       expect(settings).toContain("const ownerConnectionsFailed = () =>");
       expect(settings).toContain('data-settings-read-error="connections"');
@@ -94,15 +95,17 @@ if (Bun.env.TAKOSUMI_WAVE7A_APP_CLIENT !== "1") {
       expect(history).toContain('<span class="ap-history-link">');
       expect(history).not.toContain('<span class="ap-history-link" aria-hidden="true">');
 
-      // AppManagePage drops unused wave-a.css and wave-b.css (moving wave-a.css to lazy AppUninstallConnectionRecovery),
-      // preserves the destroyed app-home-back invariant, keeps #history waitingForCode intact, and adds unavailable pane fallback.
+      // AppManagePage/AppManageWorkspace drop unused wave-a.css and wave-b.css (moving wave-a.css to lazy AppUninstallConnectionRecovery),
+      // preserve the destroyed app-home-back invariant, keep #history waitingForCode intact, and add unavailable pane fallback.
       expect(managePage).not.toContain('import "../../styles/wave-a.css";');
       expect(managePage).not.toContain('import "../../styles/wave-b.css";');
+      expect(manageWorkspace).not.toContain('import "../../styles/wave-a.css";');
+      expect(manageWorkspace).not.toContain('import "../../styles/wave-b.css";');
       expect(uninstallRecovery).toContain('import "../../styles/wave-a.css";');
       expect(managePage).toContain('when={activeSection() && !destroyed()}');
-      expect(managePage).toContain('(!destroyed() || waitingForCode() === "history")');
-      expect(managePage).toContain('testId="app-section-unavailable"');
-      expect(managePage).toContain('t("app.manage.sectionUnavailable")');
+      expect(manageWorkspace).toContain('(!destroyed() || waitingForCode() === "history")');
+      expect(manageWorkspace).toContain('testId="app-section-unavailable"');
+      expect(manageWorkspace).toContain('t("app.manage.sectionUnavailable")');
 
       // Lazy ConnectionCreateForm inside DeferredSettings and hint outside .ap-variable-row with describedBy linkage.
       expect(settings).toContain('const ConnectionCreateForm = lazy(');
@@ -118,8 +121,8 @@ if (Bun.env.TAKOSUMI_WAVE7A_APP_CLIENT !== "1") {
       expect(created).toContain('data-testid="app-hosted-error"');
       expect(created).toContain('data-testid="app-cost-load-error"');
       expect(created).toContain('t("run.cost.retry")');
-      expect(managePage).toContain("onRetryUsage={retryUsage}");
-      expect(managePage).toContain("onRetryHosted={retryHosted}");
+      expect(manageWorkspace).toContain("onRetryUsage={retryUsage}");
+      expect(manageWorkspace).toContain("onRetryHosted={retryHosted}");
     });
 
     test("Item 9 (reactive): app-pane-loading retries OfflineRouteError and transitions through loading to loaded", async () => {

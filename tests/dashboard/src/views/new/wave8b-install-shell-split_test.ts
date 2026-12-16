@@ -43,8 +43,10 @@ if (Bun.env.TAKOSUMI_WAVE8B_RUNNER_CLIENT !== "1") {
       expect(appInstallPage).toContain('import("../../lib/control-api-connections.ts")');
       expect(appInstallPage).toContain('import("../../lib/provider-connections.ts")');
 
-      // InstallView also avoids pulling sha2/control-api-install via install-start-receipt.
-      expect(installView).toContain('from "./install-legacy-receipts.ts"');
+      // InstallView also avoids pulling sha2/control-api-install via install-start-receipt,
+      // and co-locates clearLegacyStoreInstallReceipts in install-route.ts to avoid a micro-chunk.
+      expect(installView).toContain("clearLegacyStoreInstallReceipts");
+      expect(installView).toContain('from "./install-route.ts"');
       expect(installView).not.toContain('from "./install-start-receipt.ts"');
       expect(installView).not.toContain("../../lib/control-api.ts");
     });

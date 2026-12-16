@@ -19,7 +19,7 @@ import {
   gitDraftOrigin,
   gitDraftScope,
   useInstallHistoryDraft,
-} from "./install-route.ts";
+} from "./install-draft-history.ts";
 import "./install-browse.css";
 import "./install-app-chrome.css";
 

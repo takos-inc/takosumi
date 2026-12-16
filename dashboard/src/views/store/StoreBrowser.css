@@ -342,13 +342,6 @@
   letter-spacing: -0.015em;
   overflow-wrap: break-word;
 }
-.tcs-card-sub {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--tg-s-1, 4px) var(--tg-s-2, 8px);
-  min-width: 0;
-}
 .tcs-card-cat {
   display: inline-flex;
   align-items: center;
@@ -393,12 +386,6 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-}
-.tcs-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tg-s-1, 4px);
-  margin-top: auto;
 }
 .tcs-card-actions {
   display: flex;
@@ -547,20 +534,6 @@
 .tcs-card-dev {
   white-space: nowrap;
 }
-.tcs-card-actions .tcs-btn {
-  min-height: 36px;
-  min-width: 112px;
-}
-/* Card-level install: outlined accent in standalone drawer mode; calm elevated
-   neutral pill in the Store page list (filled accent reserved for detail CTA). */
-.tcs-btn.tcs-install {
-  background: transparent;
-  border-color: var(--c-accent);
-  color: var(--tg-accent-text, var(--c-accent));
-}
-.tcs-btn.tcs-install:hover:not(:disabled) {
-  background: var(--tg-accent-soft, var(--c-panel2));
-}
 /* Publisher byline alongside the category tag. */
 .tcs-card-by {
   margin: 0;
@@ -569,13 +542,6 @@
   overflow-wrap: break-word;
 }
 
-.tcs-tag {
-  background: var(--c-panel2);
-  border-radius: var(--tg-r-sm, 6px);
-  padding: 0 var(--tg-s-2, 8px);
-  font-size: var(--tg-fs-xs, 0.78rem);
-  color: var(--c-muted);
-}
 .tcs-status-pill {
   display: inline-flex;
   align-items: center;
@@ -648,73 +614,6 @@
   margin: 0;
 }
 
-/* Fallback drawer shell rendered directly by StoreBrowser's ErrorBoundary and
-   Suspense fallbacks before the lazy StoreFallbackDrawer chunk loads. */
-.tcs-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.55);
-  display: flex;
-  justify-content: flex-end;
-  /* Modal layer: must cover the sticky top bar (--tg-z-header: 100). */
-  z-index: var(--tg-z-overlay, 1000);
-}
-.tcs-detail {
-  width: min(460px, 100%);
-  height: 100%;
-  overflow-y: auto;
-  background: var(--tg-bg, #f6f7f9);
-  border-left: 1px solid var(--c-border);
-  padding: var(--tg-s-4, 16px) var(--tg-s-4, 16px) var(--tg-s-8, 64px);
-}
-.tcs-detail header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: var(--tg-s-3, 12px);
-}
-.tcs-detail header h2 {
-  margin: var(--tg-s-1, 4px) 0 0;
-  /* Retagged h3 → h2 for heading order; keep the old h3 size. */
-  font-size: 1.17em;
-  overflow-wrap: anywhere;
-}
-.tcs-detail section {
-  margin-top: 18px;
-  border-top: 1px solid var(--c-border);
-  padding-top: 14px;
-}
-.tcs-detail-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-}
-.tcs-detail-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tg-s-2, 8px);
-  margin: 0 0 var(--tg-s-2, 8px);
-}
-
-@media (max-width: 520px) {
-  .tcs-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .tcs-card {
-    min-height: 0;
-  }
-
-  .tcs-root:not(.tcs-page-list) .tcs-card-actions .tcs-btn {
-    width: 100%;
-  }
-
-  .tcs-detail {
-    width: 100%;
-    border-left: 0;
-  }
-}
-
 /* Skeleton tiles while the store loads (matches .tcs-card footprint). */
 .tcs-card-skeleton {
   min-height: 204px;
@@ -734,32 +633,6 @@
   to {
     background-position: -200% 0;
   }
-}
-
-.tcs-installed-choice {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--tg-s-2, 8px);
-  min-width: 0;
-  width: 100%;
-}
-.tcs-installed-label {
-  width: 100%;
-  color: var(--c-muted);
-  font-size: var(--tg-fs-xs, 0.78rem);
-  font-weight: 600;
-}
-.tcs-installed-choice a {
-  text-decoration: none;
-  overflow-wrap: anywhere;
-}
-.tcs-installed-hint {
-  flex-basis: 100%;
-  margin: 0;
-  color: var(--c-muted);
-  font-size: var(--tg-fs-xs, 0.78rem);
-  line-height: 1.6;
 }
 
 /* ===== Calm, flat hairline store shelves & cards (host page mode) ===== */

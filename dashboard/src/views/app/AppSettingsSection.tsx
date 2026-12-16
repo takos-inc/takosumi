@@ -67,7 +67,7 @@ import {
   isProviderConnectionCandidate,
 } from "../../lib/provider-connections.ts";
 import { providerConnectionStatusLabel } from "../../lib/labels.ts";
-import { providerRowLabels } from "../../lib/app-page.ts";
+import { providerRowLabels } from "../../lib/app-page-details.ts";
 import { isSameAppPaneNavigation } from "../../lib/app-links.ts";
 import { useConfirmDialog } from "../../lib/confirm-dialog.ts";
 import { friendlyError } from "../../lib/error-copy.ts";

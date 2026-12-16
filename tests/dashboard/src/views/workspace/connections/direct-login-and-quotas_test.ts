@@ -170,21 +170,23 @@ describe("Dashboard free-tier quotas, Takoform v1 Direct Login, and P1 launch po
 
   test("StoreBrowser and InstallView gate in_development listings while keeping source link", () => {
     const storeBrowser = readDashboard("views/store/StoreBrowser.tsx");
+    const storeBrowserStandalone = readDashboard("views/store/StoreBrowserStandalone.tsx");
+    const storeFallbackDrawer = readDashboard("views/store/StoreFallbackDrawer.tsx");
     const storeBrowserCss = readDashboard("views/store/StoreBrowser.css");
     const installView = readDashboard("views/new/AppInstallPage.tsx");
     expect(storeBrowser).toContain('listing.badges?.includes("in_development")');
     expect(storeBrowser).toContain('inDevelopment: { ja: "開発中", en: "In development" }');
     expect(storeBrowser).toContain('data-testid="tcs-in-development"');
-    expect(storeBrowser).toContain('class="tcs-status-pill"');
-    expect(storeBrowser).toContain("const disabled = () => isInDevelopment(listing);");
+    expect(storeBrowserStandalone).toContain('class="tcs-status-pill"');
+    expect(storeBrowserStandalone).toContain("const disabled = () => props.isInDevelopment(listing);");
     // The development notice must win before either installed or new app
     // actions. The mobile browser case also clicks through the real listing.
-    const actions = storeBrowser.slice(storeBrowser.indexOf("const installButtonWithoutActivity ="));
+    const actions = storeBrowserStandalone.slice(storeBrowserStandalone.indexOf("const installButtonWithoutActivity ="));
     const development = actions.indexOf("<Match when={disabled()}>");
     expect(development).toBeGreaterThanOrEqual(0);
     expect(actions.indexOf("<Match when={installed().length > 0}>")).toBeGreaterThan(development);
     expect(actions.indexOf("<Match when={verifiedComplete()}>")).toBeGreaterThan(development);
-    expect(storeBrowser).toContain('s("openRepo", props.locale)');
+    expect(storeFallbackDrawer).toContain('s("openRepo", props.locale)');
     expect(storeBrowserCss).toContain(".tcs-status-pill");
     expect(installView).toContain("listingInDevelopment");
     expect(installView).toContain('badges?.includes("in_development")');

@@ -12,7 +12,8 @@ import type {
   CapsuleAppVersion,
   PublicStateVersion,
 } from "../../lib/control-api-core.ts";
-import { repositoryLabel, versionLabel } from "../../lib/app-page.ts";
+import { versionLabel } from "../../lib/app-page.ts";
+import { repositoryLabel } from "../../lib/app-page-details.ts";
 import { t } from "../../i18n/index.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
 

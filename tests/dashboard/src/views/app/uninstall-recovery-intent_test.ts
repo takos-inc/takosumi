@@ -7,7 +7,7 @@ import { ControlApiError, createCapsuleDestroyRecoveryPlan, extractRunId, getCap
 import { OfflineRouteError } from "../../../../../dashboard/src/lib/offline.ts";
 import { trackSubmittedUninstallReview } from "../../../../../dashboard/src/lib/uninstall-review-hold.ts";
 
-const source = readFileSync(new URL("../../../../../dashboard/src/views/app/AppManagePage.tsx", import.meta.url), "utf8");
+const source = readFileSync(new URL("../../../../../dashboard/src/views/app/AppManageWorkspace.tsx", import.meta.url), "utf8");
 function between(start: string, end: string): string {
   const from = source.indexOf(start), to = source.indexOf(end, from);
   if (from < 0 || to < 0) throw new Error("actual uninstall controller boundary changed");

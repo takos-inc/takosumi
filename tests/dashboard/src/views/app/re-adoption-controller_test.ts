@@ -10,7 +10,7 @@ import { reAdoptionContext } from "../../../fixtures/re-adoption-context.ts";
 const root = new URL("../../../../../", import.meta.url);
 // Resolve the UI's declared dependency from its own package, not root deps.
 const { createEffect, createRoot, createSignal, on, onCleanup } = createRequire(new URL("dashboard/package.json", root))("solid-js");
-const page = readFileSync(new URL("dashboard/src/views/app/AppManagePage.tsx", root), "utf8");
+const page = readFileSync(new URL("dashboard/src/views/app/AppManageWorkspace.tsx", root), "utf8");
 const form = readFileSync(new URL("dashboard/src/views/app/AppReAdoptionInputs.tsx", root), "utf8");
 function between(source: string, start: string, end: string) {
   const from = source.indexOf(start), to = source.indexOf(end, from);

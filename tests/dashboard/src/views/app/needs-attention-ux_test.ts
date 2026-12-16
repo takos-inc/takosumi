@@ -118,8 +118,8 @@ describe("Track 1B: needs-attention UX, 1-click recovery, notifications, and Jap
     expect(src).toContain('t("app.problem.connectionOwnerOnly")');
   });
 
-  test("AppManagePage wires dismissCapsulePlan (owner-gated), discard draft, canFixConnection, and return URL on scheduled-uninstall /connections link", () => {
-    const src = read("views/app/AppManagePage.tsx");
+  test("AppManageWorkspace wires dismissCapsulePlan (owner-gated), discard draft, canFixConnection, and return URL on scheduled-uninstall /connections link", () => {
+    const src = read("views/app/AppManageWorkspace.tsx");
     expect(src).toContain("dismissCapsulePlan(");
     expect(src).toContain("canFixConnection={isOwner()}");
     expect(src).toContain("if (!forApp || !isOwner() || dismissBusy()) return;");

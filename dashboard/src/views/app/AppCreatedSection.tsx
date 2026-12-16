@@ -19,7 +19,7 @@ import {
   appCostState,
   groupInventoryResources,
   recordedInventoryResources,
-} from "../../lib/app-page.ts";
+} from "../../lib/app-page-details.ts";
 import type { AppHostedResource } from "../../lib/app-hosted-resources.ts";
 import { providerConnectionDisplayName } from "../../lib/provider-connections.ts";
 import { t } from "../../i18n/index.ts";

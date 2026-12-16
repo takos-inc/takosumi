@@ -35,7 +35,6 @@ import {
   withoutInstallContext,
 } from "./install-attempt-url.ts";
 import { repositoryLabel, versionLabel, versionSummaryLabel } from "./install-labels.ts";
-import { clearLegacyStoreInstallReceipts } from "./install-legacy-receipts.ts";
 import {
   InstallAttemptRunner,
   type InstallRunnerHandle,
@@ -93,9 +92,13 @@ import { currentWorkspaceId } from "../../lib/workspace-state.ts";
 import InstallProgressCard, { HomeLinkInInstallHeader } from "./InstallProgressCard.tsx";
 import {
   activityPresentation,
-  useActivityVisit,
   copyGitDraft,
   installHistoryState,
+  useActivityVisit,
+  useInstallHistoryDraft,
+} from "./install-draft-history.ts";
+import {
+  clearLegacyStoreInstallReceipts,
   installPageIdentity,
   relatedStoreInstalls,
   storeBase,
@@ -104,7 +107,6 @@ import {
   type StoreInstalledProjectionHandoff,
   useInstalledAppsSource,
   useInstalledAppTargets,
-  useInstallHistoryDraft,
 } from "./install-route.ts";
 import "./install-browse.css";
 import "./install-app-chrome.css";

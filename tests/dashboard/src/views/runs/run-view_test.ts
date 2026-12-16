@@ -268,15 +268,16 @@ describe("RunView", () => {
     );
   });
 
-  test("appHandoff is reactive across SPA run transitions", () => {
-    expect(source).toContain(
-      'const appHandoff = createMemo(() => appHandoffFromSearch(routeLocation.search));',
-    );
+  test("appHandoff is reactive across SPA run transitions and loads lazily only when handoff params exist", () => {
+    expect(source).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+"\.\.\/\.\.\/lib\/app-handoff\.ts"/mu);
+    expect(source).toContain('const loadAppHandoffModule = routeModule(() => import("../../lib/app-handoff.ts"));');
+    expect(source).toContain("hasAppHandoffSearchParams(routeLocation.search)");
+    expect(source).toContain("appHandoffModule()?.appHandoffFromSearch(routeLocation.search)");
     expect(source).not.toContain('typeof location === "undefined" ? "" : location.search');
-    expect(source).toContain("appendAppHandoff(path, appHandoff())");
+    expect(source).toContain("appHandoffModule()?.appendAppHandoff(path, handoff)");
     expect(retryActionsSource).toContain("appendAppHandoff(restartPath, input.appHandoff())");
     expect(retryActionsSource).toContain("appendAppHandoff(`/runs/${newRunId}`, input.appHandoff())");
-    expect(source).toContain("createAppHandoffConnectHref(appHandoff(), completedRunLaunchUrl(),");
+    expect(source).toContain("appHandoffModule()?.createAppHandoffConnectHref(");
     expect(source).toContain("appHandoff()!.product");
     expect(source).toContain("<Show when={!appHandoff() &&");
   });

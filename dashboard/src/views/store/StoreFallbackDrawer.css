@@ -1,6 +1,6 @@
 /* Standalone fallback detail drawer (`StoreFallbackDrawer.tsx`), loaded lazily
    only when StoreBrowser runs without a host detail page (`onSelectListing`).
-   Shared overlay/drawer shell rules live in `StoreBrowser.css` so ErrorBoundary
+   Shared overlay/drawer shell rules live in `StoreBrowserStandalone.css` so ErrorBoundary
    and Suspense fallbacks render styled before this chunk loads. */
 
 .tcs-detail-title {

@@ -16,7 +16,11 @@ const gitView = read("dashboard/src/views/new/GitInstallPage.tsx");
 const appView = read("dashboard/src/views/new/AppInstallPage.tsx");
 const runnerView = read("dashboard/src/views/new/InstallAttemptRunner.tsx");
 const route = read("dashboard/src/views/new/install-route.ts");
-const view = [storeView, gitView, route, appView, runnerView].join("\n");
+const draftHistory = read("dashboard/src/views/new/install-draft-history.ts");
+const legacyCleanupIdx = route.indexOf("const LEGACY_STORE_INSTALL_KEY_RE =");
+const routeWithoutLegacyCleanup = legacyCleanupIdx >= 0 ? route.slice(0, legacyCleanupIdx) : route;
+const legacyCleanupSlice = legacyCleanupIdx >= 0 ? route.slice(legacyCleanupIdx) : "";
+const view = [storeView, gitView, routeWithoutLegacyCleanup, draftHistory, appView, runnerView].join("\n");
 const sheet = read("dashboard/src/views/new/InstallSheet.tsx");
 const controller = read("dashboard/src/views/new/use-install-attempt.ts");
 const state = read("dashboard/src/views/new/install-attempt.ts");
@@ -100,6 +104,11 @@ describe("attempt-driven install page", () => {
     expect(view).toContain("let pendingStoreDirectInstall:");
     expect(view).not.toContain("localStorage");
     expect(view).not.toContain("sessionStorage");
+    // The co-located legacy cleanup helper may only remove legacy receipt keys, never read/write.
+    expect(legacyCleanupSlice).toContain("export function clearLegacyStoreInstallReceipts(");
+    expect(legacyCleanupSlice).toContain("target.removeItem(key)");
+    expect(legacyCleanupSlice).not.toContain("setItem");
+    expect(legacyCleanupSlice).not.toContain("getItem");
   });
 
   test("browser auto-apply needs a fresh click and is disarmed by a server handoff", () => {

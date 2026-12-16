@@ -21,7 +21,7 @@ export {
   retryPlanForRun,
 };
 import type { CapsuleRunPage } from "../../lib/control-api-runs.ts";
-import { mergeAppHistoryPages } from "../../lib/app-page.ts";
+import { mergeAppHistoryPages } from "../../lib/app-page-details.ts";
 import { friendlyError } from "../../lib/error-copy.ts";
 import { onListInteraction, restoreListFocus } from "../../lib/list-return.ts";
 import { t } from "../../i18n/index.ts";

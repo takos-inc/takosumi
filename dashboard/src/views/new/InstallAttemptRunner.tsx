@@ -59,7 +59,7 @@ import {
   returnedInstallInputs,
   type InstallInputReturn,
 } from "./install-input-return.ts";
-import { installHistoryState } from "./install-route.ts";
+import { installHistoryState } from "./install-draft-history.ts";
 import type { InstallRunnerHandle, InstallStartRequest } from "./install-runner.ts";
 import { InstallScreen } from "./install-screen.ts";
 import InstallProgressCard from "./InstallProgressCard.tsx";

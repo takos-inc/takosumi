@@ -7,6 +7,11 @@ const source = readFileSync(
   "utf8",
 );
 
+const listSource = readFileSync(
+  resolve(import.meta.dir, "../../../../../dashboard/src/views/apps/IncomingOwnershipTransfersList.tsx"),
+  "utf8",
+);
+
 const appViewsCss = readFileSync(
   resolve(import.meta.dir, "../../../../../dashboard/src/styles/app-views.css"),
   "utf8",
@@ -26,36 +31,37 @@ describe("IncomingOwnershipTransfers error handling and busy feedback", () => {
   });
 
   test("tracks per-row busyTransferId so only the clicked row spins while siblings disable", () => {
-    expect(source).toContain("const [busyTransferId, setBusyTransferId] = createSignal<string>();");
-    expect(source).toContain("const isRowBusy = () => busyTransferId() === transfer.transferId;");
-    expect(source).toContain("const isOtherBusy = () => busyTransferId() !== undefined && busyTransferId() !== transfer.transferId;");
-    const acceptButtonIdx = source.indexOf('t("app.sharing.acceptTransfer")');
+    expect(listSource).toContain("const [busyTransferId, setBusyTransferId] = createSignal<string>();");
+    expect(listSource).toContain("const isRowBusy = () => busyTransferId() === transfer.transferId;");
+    expect(listSource).toContain("const isOtherBusy = () => busyTransferId() !== undefined && busyTransferId() !== transfer.transferId;");
+    const acceptButtonIdx = listSource.indexOf('t("app.sharing.acceptTransfer")');
     expect(acceptButtonIdx).toBeGreaterThan(0);
-    const buttonSlice = source.slice(source.lastIndexOf("<Button", acceptButtonIdx), acceptButtonIdx);
+    const buttonSlice = listSource.slice(listSource.lastIndexOf("<Button", acceptButtonIdx), acceptButtonIdx);
     expect(buttonSlice).toContain("busy={isRowBusy()}");
     expect(buttonSlice).toContain("disabled={isOtherBusy()}");
     expect(buttonSlice).not.toContain("busy={busy()}");
   });
 
   test("confirms accepted transfers with a dismissible success toast and restores focus cleanly", () => {
-    expect(source).toContain('data-testid="incoming-transfer-accepted-toast"');
-    expect(source).toContain('<Toast tone="success" onDismiss={() => setAccepted(undefined)}>');
-    expect(source).toContain("props.appNames?.get(transfer.capsuleId) ?? resolvedName");
-    expect(source).toContain("href={appPageHref(transfer().capsuleId)}");
-    expect(source).toContain('t("apps.manage")');
-    expect(source).toContain('sectionRef?.querySelectorAll<HTMLButtonElement>(".av-transfer-actions button")');
-    expect(source).toContain('document.querySelector<HTMLElement>(\'[data-testid="home-apps"] h1\')');
-    expect(source).toContain('target.setAttribute("tabindex", "-1")');
-    expect(source).toContain("target.focus({ preventScroll: true })");
+    expect(listSource).toContain('data-testid="incoming-transfer-accepted-toast"');
+    expect(listSource).toContain('<Toast tone="success" onDismiss={() => setAccepted(undefined)}>');
+    expect(listSource).toContain("props.appNames?.get(transfer.capsuleId) ?? resolvedName");
+    expect(listSource).toContain("href={appPageHref(transfer().capsuleId)}");
+    expect(listSource).toContain('t("apps.manage")');
+    expect(listSource).toContain('sectionRef?.querySelectorAll<HTMLButtonElement>(".av-transfer-actions button")');
+    expect(listSource).toContain('document.querySelector<HTMLElement>(\'[data-testid="home-apps"] h1\')');
+    expect(listSource).toContain('target.setAttribute("tabindex", "-1")');
+    expect(listSource).toContain("target.focus({ preventScroll: true })");
   });
 
   test("uses dedicated app-views.css transfer row layout with responsive stacking instead of .acct-row", () => {
     expect(source).not.toContain("acct-row");
-    expect(source).toContain('class="av-transfer-row tg-card"');
-    expect(source).toContain('class="av-transfer-main"');
-    expect(source).toContain('class="av-transfer-title"');
-    expect(source).toContain('class="av-transfer-copy"');
-    expect(source).toContain('class="av-transfer-actions"');
+    expect(listSource).not.toContain("acct-row");
+    expect(listSource).toContain('class="av-transfer-row tg-card"');
+    expect(listSource).toContain('class="av-transfer-main"');
+    expect(listSource).toContain('class="av-transfer-title"');
+    expect(listSource).toContain('class="av-transfer-copy"');
+    expect(listSource).toContain('class="av-transfer-actions"');
 
     expect(appViewsCss).toContain(".av-transfer-row {");
     expect(appViewsCss).toContain(".av-transfer-main {");

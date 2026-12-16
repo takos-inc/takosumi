@@ -261,7 +261,7 @@ if (Bun.env.TAKOSUMI_WAVE13A_CLIENT !== "1") {
     legacyInstallWorkspaceId: async (workspaceId?: string) => workspaceId,
   }));
   const { appRunHistory } = await import(
-    "../../../../../dashboard/src/lib/app-page.ts"
+    "../../../../../dashboard/src/lib/app-page-details.ts"
   );
   const { createScopedAbortSignal, observeRun } = await import(
     "../../../../../dashboard/src/views/runs/run-observation.ts"

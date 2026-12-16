@@ -1,6 +1,20 @@
 import { type JSX, onCleanup, onMount, Show } from "solid-js";
+import type { TcsLocale } from "../../lib/tcs-aggregate.ts";
 import { openModalDialog } from "../../lib/modal-dialog.ts";
 import "./StoreFallbackDrawer.css";
+
+const STR = {
+  inDevelopment: { ja: "開発中", en: "In development" },
+  close: { ja: "閉じる", en: "Close" },
+  technicalDetails: { ja: "取得元", en: "Source" },
+  source: { ja: "取得元の詳細", en: "Source details" },
+  sourceLocation: { ja: "取得元", en: "Source" },
+  openRepo: { ja: "取得元を開く", en: "Open source" },
+} as const;
+
+function s(key: keyof typeof STR, locale: TcsLocale): string {
+  return STR[key][locale];
+}
 
 function repoUrl(git: string): string | undefined {
   const stripped = git.replace(/\.git$/i, "").trim();
@@ -14,23 +28,14 @@ function repoUrl(git: string): string | undefined {
   }
 }
 
-export interface StoreFallbackDrawerLabels {
-  readonly inDevelopment: string;
-  readonly close: string;
-  readonly technicalDetails: string;
-  readonly source: string;
-  readonly sourceLocation: string;
-  readonly openRepo: string;
-}
-
 export interface StoreFallbackDrawerProps {
+  readonly locale: TcsLocale;
   readonly name: string;
   readonly description: string;
   readonly sourceUrl: string;
   readonly inDevelopment: boolean;
   readonly icon: JSX.Element;
   readonly actions: JSX.Element;
-  readonly labels: StoreFallbackDrawerLabels;
   readonly onClose: () => void;
 }
 
@@ -70,7 +75,7 @@ export default function StoreFallbackDrawer(props: StoreFallbackDrawerProps) {
               <h2>{props.name}</h2>
               <Show when={props.inDevelopment}>
                 <span class="tcs-status-pill" data-testid="tcs-in-development">
-                  {props.labels.inDevelopment}
+                  {s("inDevelopment", props.locale)}
                 </span>
               </Show>
             </div>
@@ -80,18 +85,18 @@ export default function StoreFallbackDrawer(props: StoreFallbackDrawerProps) {
             class="tcs-btn tcs-sm"
             onClick={props.onClose}
           >
-            {props.labels.close}
+            {s("close", props.locale)}
           </button>
         </header>
         <p class="tcs-muted">{props.description}</p>
         <div class="tcs-detail-actions">{props.actions}</div>
         <details class="tcs-advanced">
-          <summary>{props.labels.technicalDetails}</summary>
+          <summary>{s("technicalDetails", props.locale)}</summary>
           <section>
-            <h3>{props.labels.source}</h3>
+            <h3>{s("source", props.locale)}</h3>
             <dl class="tcs-detail-list">
               <div>
-                <dt>{props.labels.sourceLocation}</dt>
+                <dt>{s("sourceLocation", props.locale)}</dt>
                 <dd class="tcs-mono tcs-break">{props.sourceUrl}</dd>
               </div>
             </dl>
@@ -108,7 +113,7 @@ export default function StoreFallbackDrawer(props: StoreFallbackDrawerProps) {
                   target="_blank"
                   rel="noreferrer noopener"
                 >
-                  {props.labels.openRepo} ↗
+                  {s("openRepo", props.locale)} ↗
                 </a>
               )}
             </Show>

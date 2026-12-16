@@ -12,7 +12,7 @@ import { ChevronRight } from "lucide-solid";
 import { Badge, Button, Skeleton } from "../../components/ui/index.ts";
 import PolicyReasonList from "../../components/run/PolicyReasonList.tsx";
 import type { PublicStateVersion, Run, SourceSnapshot } from "../../lib/control-api-core.ts";
-import { appRunHistory, type AppHistoryEvent, type AppHistoryKind } from "../../lib/app-page.ts";
+import { appRunHistory, type AppHistoryEvent, type AppHistoryKind } from "../../lib/app-page-details.ts";
 import { intlLocale, type MessageKey, t } from "../../i18n/index.ts";
 import { AppSection, RelativeTime } from "./app-ui.tsx";
 
