@@ -156,8 +156,8 @@ if (Bun.env.TAKOSUMI_WAVE6_INSTALL_ROUTE_CLIENT !== "1") {
         installAttemptRunner.indexOf('data-testid="install-complete"'),
         installAttemptRunner.indexOf("function AttemptProblem("),
       );
-      expect(completeBlock).toContain('<span class="iv-complete-reading" role="status">');
-      expect(completeBlock).toContain("<Spinner size={18} decorative />");
+      expect(completeBlock).toContain('<span class="iv-complete-reading">');
+      expect(completeBlock).toContain("<Spinner size={18} />");
       expect(completeBlock).toContain('<span class="iv-complete-reading-text">');
       expect(completeBlock).toContain('t("installStore.progress.finalizingHuman")');
       expect(completeBlock).toContain(

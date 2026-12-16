@@ -347,13 +347,25 @@ function Inner() {
               title={t(readDenied() ? "run.accessDeniedTitle" : "run.notFoundTitle")}
               message={t(readDenied() ? "run.accessDeniedMessage" : "run.notFoundMessage")}
               action={
-                <Button
-                  variant="secondary"
-                  href="/"
-                  rel={readDenied() ? "external" : undefined}
-                >
-                  {t("app.backHome")}
-                </Button>
+                <div class="wa-title-row">
+                  <Show when={readDenied()}>
+                    <Button
+                      variant="secondary"
+                      type="button"
+                      busy={manualRefreshing()}
+                      onClick={() => void manualRefresh()}
+                    >
+                      {t("common.retry")}
+                    </Button>
+                  </Show>
+                  <Button
+                    variant={readDenied() ? "ghost" : "secondary"}
+                    href="/"
+                    rel={readDenied() ? "external" : undefined}
+                  >
+                    {t("app.backHome")}
+                  </Button>
+                </div>
               }
             />
           </Show>

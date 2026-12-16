@@ -490,6 +490,32 @@ function AppManageContent({ page: props, reads, homeLink }: {
       setWorkspaceActivated(true);
     }
   });
+  // Restore Overview row focus when returning from a pane before
+  // AppManageWorkspace has mounted (e.g. an offline first visit to a pane).
+  createEffect(
+    on(activeSection, (section, prev) => {
+      if (workspace() || section !== undefined || prev === undefined) return;
+      if (typeof document === "undefined") return;
+      let restoreFrame = 0;
+      const frame = requestAnimationFrame(() => {
+        if (disposed || activeSection() !== undefined || workspace()) return;
+        const row =
+          document.querySelector<HTMLElement>(`[data-app-section-link="${prev}"]`) ??
+          document.getElementById("ap-app-title");
+        const disclosure = row?.closest<HTMLDetailsElement>("details");
+        if (disclosure && !disclosure.open) {
+          disclosure.open = true;
+          restoreFrame = requestAnimationFrame(() => row?.focus());
+        } else {
+          row?.focus();
+        }
+      });
+      onCleanup(() => {
+        cancelAnimationFrame(frame);
+        cancelAnimationFrame(restoreFrame);
+      });
+    }),
+  );
   // Returning to a healthy Overview after an offline/failed workspace load
   // clears the failed boundary so the next pane click retries cleanly.
   // Selecting any management section (or chooser) after reconnecting recovers
@@ -1203,7 +1229,7 @@ function AppManageContent({ page: props, reads, homeLink }: {
                           setWorkspaceLoadFailed(false);
                           retry();
                         }}
-                        testId="app-lazy-panel-error"
+                        testId={activeSection() ? "app-pane-interrupted" : "app-lazy-panel-error"}
                         logLabel="[dashboard] App workspace render error"
                         hasDraft={hasSettingsDraft}
                         current={ownsPage}

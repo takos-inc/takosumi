@@ -119,7 +119,7 @@ import { chunkLoadErrorMessage } from "../../lib/chunk-error.ts";
 import { createOfflineState } from "../../lib/offline.ts";
 import { routeModule } from "../../lib/route-module.ts";
 import { fetchFailedMessage } from "../../lib/error-copy.ts";
-import { createScopedAbortSignal, observeRun } from "./run-observation.ts";
+import { observeRun } from "./run-observation.ts";
 import { createRunApplyRecovery, type ApplyAttempt } from "./run-apply-recovery.ts";
 import type { PendingRestartSnapshot, RestartConfirmationHandle } from "./run-retry-actions.ts";
 import {
@@ -204,11 +204,13 @@ function preloadOnline(load: () => Promise<unknown>): void {
 
 export default function RunView() {
   const params = useParams();
+  const lifetime = new AbortController();
+  onCleanup(() => lifetime.abort());
   return (
     <Page>
       {(session) => (
         <Show when={params.id ?? ""} keyed>
-          {(_runId) => <Inner session={session()} />}
+          {(_runId) => <Inner session={session()} signal={lifetime.signal} />}
         </Show>
       )}
     </Page>
@@ -358,7 +360,7 @@ function DiagnosticPre(props: { readonly text: string }) {
   );
 }
 
-function Inner(props: { readonly session: SessionRecord }) {
+function Inner(props: { readonly session: SessionRecord; readonly signal: AbortSignal }) {
   const params = useParams();
   const routeLocation = useLocation();
   const navigate = useNavigate();
@@ -455,11 +457,10 @@ function Inner(props: { readonly session: SessionRecord }) {
   const appReturnHref = (id: string) => appPageHref(id, fromAppHistory() ? "history" : undefined);
   const appReturnLabel = () => t(fromAppHistory() ? "run.backToAppHistory" : "run.backToApp");
   const readScope = createMemo(() => ({ id: runId() }));
-  const scopedSignal = createScopedAbortSignal(readScope);
   const readOptions = (scope = readScope()) => {
     const isCurrentSession = currentSessionCheck();
     return {
-      signal: scopedSignal(scope),
+      signal: props.signal,
       isCurrent: () => !disposed && readScope() === scope && isCurrentSession(),
     };
   };

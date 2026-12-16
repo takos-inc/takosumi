@@ -712,6 +712,14 @@ export default function InstallExecution(props: Props) {
       ? JSON.stringify([props.capsuleId, latest.id])
       : null;
   };
+  const [retryingReadiness, setRetryingReadiness] = createSignal<
+    | {
+        readonly key: string;
+        readonly kind: "paused" | "read-failed";
+        readonly failure?: ReturnType<typeof friendlyError>;
+      }
+    | undefined
+  >();
   let activeReadinessController: AbortController | undefined;
   const [readiness, { refetch: refetchReadiness }] = createResource(
     readinessKey,
@@ -736,6 +744,10 @@ export default function InstallExecution(props: Props) {
             key, defaultReadinessReaders, { signal }, stateVersionId,
             latest?.workspaceId, latest?.environment,
           );
+          if (signal.aborted) throwReadAbort(signal);
+          if (activeReadinessController === controller) {
+            setRetryingReadiness(undefined);
+          }
           if (state === "ready" || state === "activation_failed") {
             return { kind: "state", value: state };
           }
@@ -792,14 +804,6 @@ export default function InstallExecution(props: Props) {
       : undefined;
   });
   const readinessPaused = () => !readiness.loading && readiness.latest?.kind === "paused";
-  const [retryingReadiness, setRetryingReadiness] = createSignal<
-    | {
-        readonly key: string;
-        readonly kind: "paused" | "read-failed";
-        readonly failure?: ReturnType<typeof friendlyError>;
-      }
-    | undefined
-  >();
   createEffect(() => {
     if (!readiness.loading) setRetryingReadiness(undefined);
   });

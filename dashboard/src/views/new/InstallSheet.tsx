@@ -46,6 +46,7 @@ import { interfaceLabel } from "../../lib/interface-labels.ts";
 import { providerConnectionStatusLabel } from "../../lib/labels.ts";
 import { readableProviderSourceLabel } from "../../lib/provider-labels.ts";
 import { isTerminalRunStatus } from "../../lib/run-logs.ts";
+import { settledOrUndefined } from "../../lib/resource-read.ts";
 import { currentSessionCheck } from "../account/lib/session.ts";
 import DeferredSettings from "../../components/DeferredSettings.tsx";
 import { routeModule } from "../../lib/route-module.ts";
@@ -509,7 +510,7 @@ function PlanReview(props: {
       };
     },
   );
-  const resolved = () => entry.error ? undefined : entry.latest;
+  const resolved = () => settledOrUndefined(entry);
   createEffect(() => {
     if (fresh()) {
       releaseHold?.();

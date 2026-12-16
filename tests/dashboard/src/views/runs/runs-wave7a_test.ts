@@ -17,7 +17,7 @@ describe("Runs & RunGroup Wave 7A UX & resilience", () => {
       runView.indexOf("function isSucceededApplyRun"),
     );
     expect(outer).toContain("<Show when={params.id ?? \"\"} keyed>");
-    expect(outer).toContain("<Inner session={session()} />");
+    expect(outer).toContain("<Inner session={session()} signal={lifetime.signal} />");
 
     // Reset effect resets every action and aborts pending confirmations.
     const resetBlock = runView.slice(
